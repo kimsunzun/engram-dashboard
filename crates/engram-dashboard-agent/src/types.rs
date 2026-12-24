@@ -6,10 +6,20 @@ pub type SinkId = uuid::Uuid;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum AgentStatus {
+    /// A launch waiting for its runtime adapter — the manager's pending row (`AgentManager::list_agents`); no session, no
+    ///   process. Not live ([`AgentStatus::is_live`]).
+    // ADR-0475
+    Preparing {
+        runtime: RuntimeRef,
+    },
     Running,
     Exiting,
-    Exited { code: Option<i32> },
-    Failed { message: String },
+    Exited {
+        code: Option<i32>,
+    },
+    Failed {
+        message: String,
+    },
     Killed,
 }
 
@@ -21,6 +31,14 @@ impl AgentStatus {
     pub fn is_live(&self) -> bool {
         matches!(self, AgentStatus::Running | AgentStatus::Exiting)
     }
+}
+
+/// The runtime adapter a preparing launch waits for — the plugin id and its key in that plugin's runtime lock
+///   (`runtime::snapshot::RuntimeKey`'s two parts).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuntimeRef {
+    pub plugin: String,
+    pub adapter: String,
 }
 
 /// Internal pump→core output event. An extensible enum; core is variant-agnostic (_ => ignore).
@@ -45,7 +63,7 @@ pub enum OutputEvent {
     ToolCall {
         name: String,
         args_json: String,
-        /// Call identifier (for permission UX and result matching). claude tool_use id etc.
+        /// Call identifier (for permission UX and result matching).
         id: Option<String>,
         turn_id: Option<String>,
         message_id: Option<String>,
@@ -61,6 +79,13 @@ pub enum OutputEvent {
     ///   counts it as progress or error.
     // ADR-0241
     ToolResult { id: String, outcome: ToolOutcome },
+    /// The whole current output text of one tool call — points at the earlier [`ToolCall`](Self::ToolCall) by `id` (not a new row).
+    ///
+    /// ★It replaces, never appends★ — each one carries the whole text as of now; an empty `text` clears what was shown (ADR-0476
+    ///   decision 5).
+    /// ★Not a progress or end signal★ — like [`ToolResult`](Self::ToolResult) it can come after the turn end.
+    // ADR-0475 decision 10
+    ToolOutput { id: String, text: String },
     Usage {
         input_tokens: u64,
         output_tokens: u64,
@@ -91,32 +116,26 @@ pub enum OutputEvent {
     ///   split a turn into as many pieces as incidents.
     ///   - [`TurnEnd`](Self::TurnEnd) = **the turn ended**; a failed turn comes in this vocabulary too.
     /// ★「Is it retried」 is not a separate field★ — the event type carries it.
-    /// ★A failed claude turn comes as `Error` followed by [`MessageDone`](Self::MessageDone)★ — claude puts failures not in `TurnEnd`
-    ///   (only interrupted turns) but emits the two in this order from one failed `result` line; the turn classifier recognizes that
-    ///   `Error` by prefix and folds the following
-    ///   end into an error end (`RESULT_FAILURE_DETAIL` of `backend/claude`). ★An `Error` without that prefix is not a turn error★ — e.g.
-    ///   a line-buffer overflow (`partial-line buffer overflow`).
     Error(String),
     /// Escape hatch (forward-compat) for per-backend structured events not caught by the formal variants above.
     /// kind = event kind tag, json = original serialized payload. core does not interpret the content.
     Structured { kind: String, json: String },
     /// Queued input registry event — backend-neutral. Canonical interpretation (reduction rules): [`crate::queued_input`].
     ///
-    /// ★Not carried in the [`Structured`](Self::Structured) escape hatch★ — the claude turn classifier counts every `Structured` except
-    ///   the interrupted marker (`kind:"interrupted"` — ADR-0243) as progress, so a registry event coming after the turn end would turn
-    ///   「in a turn」 back on.
+    /// ★Not carried in the [`Structured`](Self::Structured) escape hatch★ — a classifier counting `Structured` as progress would turn
+    ///   「in a turn」 back on with a registry event coming after the turn end.
     // ADR-0231
     QueuedInput(QueuedInputEvent),
 }
 
 /// The event [`OutputEvent::QueuedInput`] carries — the registry (`crate::queued_input`) and the frontend accumulator read it with the
-///   same reduction rules. `id` = that input's identifier (claude = input uuid · codex = `clientId`).
+///   same reduction rules. `id` = that input's identifier.
 ///
 /// ★Producer obligations — what the reduction rules rely on★:
 ///   - `Queued` is emitted **once** per id (the reducer drops a second).
 ///   - `CancelRequested` is once per id too (idempotency on the producer side · the reducer is a second defense).
-///   - `AckUnavailable.delivered` **is emitted empty by the decoder** — the core fills the body copies of the entries that event closes as
-///   accepted when it writes to the ring (so bubbles redraw even if the ring cap pushes out `Queued`).
+///   - `AckUnavailable.delivered` carries the body copies of the entries that event closes as accepted (so bubbles redraw even if the ring
+///   cap pushes out `Queued`). No producer emits it today; the reducers still apply it.
 /// ★`Delivered` carries no body★ — the bubble body is our local copy (`Queued`'s `text`); the vendor may normalize it (ADR-0198).
 // ADR-0231
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,11 +151,11 @@ pub enum QueuedInputEvent {
     /// The cancel request itself failed (error response · cancel line write failure). ★It is not returned to the list★ — it stays pending cancel
     ///   as 「could not remove」, and the outcome is decided by the vendor lifecycle.
     CancelFailed { id: String },
-    /// The link handed that text to the vendor (`sent: true` — wrote codex `turn/steer`·`turn/start`) · put it back where it held it
+    /// The link handed that text to the vendor (`sent: true`) · put it back where it held it
     ///   (`false` — turn ended without an echo · steer refused · write failure). ★Not an outcome★ — the row stays on the list (a
     ///   handed-over row hides its ✕) and
     ///   `Delivered`·`Dropped`·the cancel response still remove it. A no-op for an id not on the list. ★The value is the link's current
-    ///   stage★ — it can come several times for one id, last wins. claude does not emit it.
+    ///   stage★ — it can come several times for one id, last wins.
     HandedOver { id: String, sent: bool },
     /// The vendor put it into a turn → it leaves the list and becomes a bubble at the end of the conversation.
     Delivered { id: String },
@@ -201,7 +220,7 @@ pub enum TurnOutcome {
 
 /// Neutral category of a tool call — carried by [`OutputEvent::ToolCall`], decided by each backend translator.
 ///
-/// ★Vendor tool names and item types do not come here★ (ADR-0004) — name tables and decisions stay in `backend/claude` · `backend/codex`;
+/// ★Vendor tool names and item types do not come here★ (ADR-0004) — name tables and decisions stay in each harness (the built-in ones in the built-in plugin and the ACP mapping);
 ///   the outside (core · daemon · wire · frontend) knows only these nine branches.
 // ADR-0239
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +249,9 @@ pub enum ToolOutcome {
     /// Not run — a refusal not attributed to our refusal (the vendor's own refusal · vendor preparation failure · our refusal whose
     ///   attribution memory was lost). The reason is unknown.
     Declined,
-    /// Not run because we (the host) refused the approval request. ★The translator does not emit it★ — attribution is the job of the codex link,
-    ///   which remembers the refused item (ADR-0241 decision 8 — after translation it rewrites `Failed`·`Declined` as this).
+    /// Not run because we (the host) refused the approval request. The ACP mapper emits it, asking the link's refused set by
+    ///   the bounded tool-call id (ADR-0475).
+    // ADR-0241 decision 8
     Refused,
 }
 
@@ -261,72 +281,11 @@ pub enum InputOrigin {
 pub enum MidTurnPolicy {
     /// Today's path as is (terminal · shell) — no list and nothing to cancel.
     None,
-    /// The session classifies inside the input lock and the vendor releases (claude JSON). `cancel_line` = one stdin line
-    /// requesting the cancellation of that id (newline included — the session `send_input`s it as is).
-    SessionClassified { cancel_line: fn(&str) -> Vec<u8> },
-    /// The link carries classification, release and cancellation (codex JSON) — the session hands over [`TurnInput`] and only passes
-    ///   cancellation to `AgentTransport::withdraw`; it does not take the input lock (order is carried by the link state lock).
+    /// The link carries classification, release and cancellation (the ACP link) — the session hands over [`TurnInput`] and only passes
+    ///   cancellation to `AgentTransport::withdraw`; order is carried by the link state lock.
     /// ★The session does not count the session id first-submission latch's submissions either★ — a backend reporting this policy must plug
     ///   the first-turn port into its link (pairing: `backend::FirstTurnSink` · ADR-0226 amendment).
     TransportOwned,
-}
-
-/// Whether this incarnation **can give per-entry acks** — three incarnation-shared values; the backend fills it, the session and link read it.
-///
-/// ★The transition happens only from `Unknown` — once decided it is not reverted★: reverting `Available` would diverge the decisions of
-///   entries listed before (the ack-unavailable verdict applies once to 「all entries listed until then」).
-/// ★The ack-unavailable verdict's ring order is set by the `AckUnavailable` in the ring, not by this atomic★ — the core does not read it
-///   (the list event door of `OutputCore`).
-// ADR-0231
-#[derive(Debug, Default)]
-pub struct DeliveryAck(std::sync::atomic::AtomicU8);
-
-/// The value of [`DeliveryAck`].
-// ADR-0231
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum DeliveryAckState {
-    /// Not known yet — before the incarnation's first decision.
-    Unknown = 0,
-    Available = 1,
-    /// An old version — goes with today's behavior as is.
-    Unavailable = 2,
-}
-
-impl DeliveryAck {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn state(&self) -> DeliveryAckState {
-        match self.0.load(std::sync::atomic::Ordering::Acquire) {
-            1 => DeliveryAckState::Available,
-            2 => DeliveryAckState::Unavailable,
-            _ => DeliveryAckState::Unknown,
-        }
-    }
-
-    /// `Unknown → Available`. `true` = this call made the transition. If already decided (either way), a no-op.
-    pub fn set_available(&self) -> bool {
-        self.leave_unknown(DeliveryAckState::Available)
-    }
-
-    /// `Unknown → Unavailable`. ★Exactly one call receives `true`★ — that winner emits `AckUnavailable` once.
-    /// After `Available` it is always `false` (not reverted).
-    pub fn try_set_unavailable(&self) -> bool {
-        self.leave_unknown(DeliveryAckState::Unavailable)
-    }
-
-    fn leave_unknown(&self, to: DeliveryAckState) -> bool {
-        self.0
-            .compare_exchange(
-                DeliveryAckState::Unknown as u8,
-                to as u8,
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-            )
-            .is_ok()
-    }
 }
 
 /// One turn a `TransportOwned` session hands to the link (`AgentTransport::send_turn`). `id` = this input's identifier — the
@@ -433,7 +392,7 @@ pub struct ReapMsg {
 
 /// Exit classification result (ADR-0019 §decide); reap_one applies it to the ProfileRegistry outside the lock.
 /// ★No delete disposition is intended (ADR-0083)★ — the reaper never auto-deletes a profile on any exit; deletion is only an explicit user
-///   command (AgentCommand::DeleteProfile / Tauri delete_profile) calling ProfileRegistry::try_remove directly, not through this enum.
+///   command (AgentLaunch::DeleteProfile / Tauri delete_profile) calling ProfileRegistry::try_remove directly, not through this enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {
     /// Every runtime exit (user kill · normal exit · crash · EOF · signal) → keep the profile + auto_restore=false
@@ -448,8 +407,41 @@ pub enum Disposition {
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
+    /// `Some` = start `program` with this text appended to its command line as is, instead of `args` (then empty) — the
+    ///   platform's `shell::LaunchCommand::ConsoleLine`, a Windows script shim behind `cmd.exe`. Only the PTY transport
+    ///   starts it; the pipe transports refuse it (`transport::spawn::spawn_piped`).
+    pub console_line: Option<String>,
     pub env: Vec<(String, String)>,
+    /// Variables removed from the environment the child inherits, before `env` is applied — so a key `env` sets is kept.
+    ///   Applied at process creation on both spawn paths (`transport::spawn::spawn_piped`, the PTY transport's builder), which
+    ///   is also the environment the program is resolved in.
+    // ADR-0475 decision 3
+    pub env_remove: Vec<String>,
     pub cwd: std::path::PathBuf,
+}
+
+impl CommandSpec {
+    /// The spec that starts `launch` (the platform's `shell::launch_command`) with `env` in `cwd`.
+    // ADR-0439
+    pub fn from_launch(
+        launch: engram_dashboard_platform::shell::LaunchCommand,
+        env: Vec<(String, String)>,
+        cwd: std::path::PathBuf,
+    ) -> Self {
+        use engram_dashboard_platform::shell::LaunchCommand;
+        let (program, args, console_line) = match launch {
+            LaunchCommand::Direct { program, args } => (program, args, None),
+            LaunchCommand::ConsoleLine { program, line } => (program, Vec::new(), Some(line)),
+        };
+        Self {
+            program,
+            args,
+            console_line,
+            env,
+            env_remove: Vec::new(),
+            cwd,
+        }
+    }
 }
 
 // ── ADR-0086: control channel entry (MCP) — agent seam ──────────────────────────────────────
@@ -600,7 +592,7 @@ pub const CLI_EXE_ENV: &str = "ENGRAM_CLI_EXE";
 ///
 /// ★The name itself became a contract — hence a constant★: codex receives **this variable name** in its MCP server settings instead of the
 ///   token **value** (`bearer_token_env_var`) and reads it from env itself; the planting side ([`crate::backend::inject_cli_entrance`])
-///   and the settings side (backend/codex) must look at one value.
+///   and the settings side (the codex harness) must look at one value.
 /// ★A divergence is quiet★: a mismatching name makes codex attach without an Authorization header and the daemon returns 401, visible not
 ///   on the agent screen but only as an MCP server startup failure.
 // ADR-0086
@@ -682,6 +674,9 @@ pub const CLI_HELP_SCREEN_KEY: &str = "screen";
 // ADR-0132
 pub const AGENT_STATE_LIVE: &str = "live";
 pub const AGENT_STATE_SLEEPING: &str = "sleeping";
+/// An agent waiting for its runtime adapter before it starts ([`AgentStatus::Preparing`]) — not live.
+// ADR-0475
+pub const AGENT_STATE_PREPARING: &str = "preparing";
 
 /// The `outcome` vocabulary of the rename response — owned by agent for the same reason. The two failure branches (absent · name space
 ///   exhausted) go out as rejection codes, so they are not here.
@@ -695,12 +690,12 @@ pub const RENAME_OUTCOME_UNCHANGED: &str = "unchanged";
 /// ★Why an abstract enum (single source · isolation)★: only the control channel knows the send entry's **identity** (which tool of which
 ///   MCP server, which CLI exe) — tool name (`eg_send`), server name (`engram`) and CLI path are canonical in its definitions. agent
 ///   carries it only as data (server/tool/exe strings) and
-///   does not know "permission" or "allowlist"; backend/claude/ translates it into claude syntax (`mcp__{server}__{tool}` /
+///   does not know "permission" or "allowlist"; the claude harness translates it into claude syntax (`mcp__{server}__{tool}` /
 ///   `Bash({exe}:*)` + `PowerShell({exe}:*)`) without retyping names (ADR-0004 + ADR-0094 single-source).
 /// ★Least privilege (ADR-0094)★: this list holds only send-entry tools — widening the *list* needs an explicit decision (ADR-0094
 ///   amendment). The spawn itself runs under `--permission-mode bypassPermissions` (auto), so this grant remains **a policy surface +
 ///   documentation for a future shared constraint layer**, not a
-///   runtime gate (see backend/claude/).
+///   runtime gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolGrant {
     /// One tool of an MCP server. The backend translates it into `mcp__{server}__{tool}` (claude).
@@ -711,7 +706,7 @@ pub enum ToolGrant {
 }
 
 /// The control channel endpoint the daemon issues (an abstract descriptor). The backend receives it and injects it into the command
-///   line/env its program's way (claude = `--mcp-config <path>` — that knowledge is backend/claude/ alone, ADR-0004). agent/transport
+///   line/env its program's way (claude = `--mcp-config <path>` — that knowledge is the harness's alone, ADR-0004). agent/transport
 ///   carry only url/token/path strings and know neither "MCP" nor claude flags.
 ///
 /// ★Each field has a different consumer — 「the backend translates」 does not mean 「one backend writes all fields」★:
@@ -740,7 +735,7 @@ pub struct ControlEndpoint {
     /// The bearer token dedicated to this (AgentId,epoch) (carried in the HTTP Authorization header).
     /// ★Security★: this value is not logged (recorded only in the mcp-config file — the file is deleted on revoke).
     pub token: String,
-    /// Per-agent mcp-config file path (the daemon creates it, deletes it on revoke). backend/claude/ writes url+token into it and injects
+    /// Per-agent mcp-config file path (the daemon creates it, deletes it on revoke) — url+token in it; the claude harness injects
     ///   it with `--mcp-config`.
     /// ★Option = absence encoded in the type (ADR-0099)★: `Some(path)` for an MCP-capable backend (claude), `None` for non-MCP
     ///   (codex/gemini stub) — the mcp-config is **not written at all**. The backend injects `--mcp-config` only when `Some` (no
@@ -839,7 +834,7 @@ pub struct ControlChannelNeeds {
     /// true → the MCP endpoint bits (the MCP send grant; `mail_allowed` false). false → none of them. ★Not "can it use
     ///   MCP"★ — a program turning MCP on by another mechanism also has this false (canonical decision: each backend folder).
     pub accepts_mcp_config: bool,
-    /// Whether the daemon **will write the mcp-config file** for this spawn (`AgentBackend::writes_mcp_config_file`).
+    /// Whether the daemon **will write the mcp-config file** for this spawn (`AgentHarness::writes_mcp_config_file`).
     ///
     /// true → the daemon writes `<data_dir>/mcp-config/<id>-<epoch>.json` (a plaintext Bearer token), and a failed
     /// write is **fail-closed** (the spawn is aborted). false → no file, and `config_path` goes out as `None`.
@@ -848,7 +843,7 @@ pub struct ControlChannelNeeds {
     ///   that combination (canonical: the third-field item of the type doc).
     // ADR-0209
     pub writes_mcp_config_file: bool,
-    /// Whether this spawn **is assigned a mail channel** (`AgentBackend::uses_mail`). false → no send grant goes out, and the daemon
+    /// Whether this spawn **is assigned a mail channel** (`AgentHarness::uses_mail`). false → no send grant goes out, and the daemon
     ///   refuses this credential's mail requests. Mail teaching is not decided here — the priming comes only from the launch materials
     ///   (ADR-0370). ★It still receives the control verbs and the CLI entry★ (last item of the type doc).
     // ADR-0209
@@ -1179,14 +1174,14 @@ pub struct SubscribeReply {
 ///   acceptance vs failure) and this turn's replay-dedup key (`msg_uuid`)
 /// must be observable at the write boundary. Returned only on the success path.
 ///
-/// ★★What `Ok` means **depends on which verb it came from**★★ (all three links — PTY · stdio · codex — put input into **a bounded input
+/// ★★What `Ok` means **depends on which verb it came from**★★ (both links — PTY · the ACP link — put input into **a bounded input
 ///   queue** that a dedicated writer pops and writes):
 ///   - The `Ok` of `AgentSession::submit_input_observed` (= the mail delivery verb, `AgentManager::submit_stdin_observed`) = ★**it
 ///   actually went out to the OS**★: that verb issues the receipt only after `AgentTransport::flush_input` confirms the landing — the
 ///   "send failure" vs "ignored by the model" split of ADR-0088 stands on it.
 ///   - The `Ok` of `AgentSession::write_input_observed` (keystroke streaming) = **the whole thing was accepted with its order settled**;
 ///   that path does not wait (waiting would stall the per-connection dispatch consumer on one stuck agent).
-///   ★A link without a confirmation means stays at the old level★: for the codex app-server and the test-rig seam `flush_input` is
+///   ★A link without a confirmation means stays at the old level★: for the ACP link and the test-rig seam `flush_input` is
 ///   `Unsupported`, so even the delivery verb knows only 「accepted」 — **for those links this record does not assert landing**.
 ///
 /// ★The completeness signal = Ok-vs-Err, not a byte comparison★: partial acceptance is never hidden as `Ok` — the whole thing is accepted
@@ -1196,7 +1191,7 @@ pub struct SubscribeReply {
 ///   observation record's self-description (logs and forensics), not as a completeness lever. Completeness must look at `Ok`.
 ///
 /// ★Byte units · layer★: both values are **the byte length of the logical message the caller handed to the session boundary**
-///   (`bytes.len()` — **before** encoder wrapping, not a char count). With json mode wrapping the wire bytes are larger, but that is not
+///   (`bytes.len()` — **before** link framing, not a char count). With framing the wire bytes are larger, but that is not
 ///   measured here. The daemon's `DeliveryObservation` uses the same
 /// "logical message bytes" meaning (there = the envelope string built by `wrap_message`).
 #[derive(Debug, Clone, Copy)]
@@ -1224,10 +1219,9 @@ pub struct SinkError;
 /// PTY output delivery abstraction — isolated so headless tests work without a Tauri dependency. ※S12: wire encoding is the
 ///   implementation's (ChannelOutputSink = base64 PtyEvent / the daemon frame sink = binary frame), so core is transport-agnostic.
 pub trait OutputSink: Send + Sync + 'static {
-    /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. Two callers hold an order lock (both exceptions to
-    ///   ADR-0006 「send without holding a lock」): the session's input lock (`input_order` — `SessionClassified` path) and the codex link's
-    ///   emit lane (`Announcer.order` — `announce`);
-    /// an implementation waiting here stops that incarnation's input and cancellation (codex: input and the writer's emits) together.
+    /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. One caller holds an order lock (an exception to ADR-0006
+    ///   「send without holding a lock」): the ACP link's emit lane (`acp/link.rs` `Lane`, held with its state lock); an implementation
+    ///   waiting here stops that incarnation's input and cancellation together.
     // ADR-0231
     fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError>;
     fn sink_id(&self) -> SinkId;
@@ -1241,6 +1235,10 @@ pub trait StatusSink: Send + Sync + 'static {
     fn agent_list_updated(&self, agents: Vec<AgentInfo>);
     /// Restore attempt result notification (S9 §18-d). Default no-op — sinks that do not use restore need not implement it.
     fn restore_result(&self, _report: crate::profile::RestoreReport) {}
+    /// A profile field the manager writes with no caller to announce it changed — a preparing launch's failure record
+    ///   (`last_failure` · `last_failure_reason`). `profiles` = the whole registry after the change. Default no-op.
+    // ADR-0475
+    fn profiles_changed(&self, _profiles: Vec<crate::profile::AgentProfile>) {}
     /// The backend observed a usage limit (missing-field meaning = [`crate::usage::UsageObservation`]). Default no-op.
     ///
     /// ★Same contract as [`Self::turn_ended`] (non-blocking · non-reentrant)★ — the caller is the output pump, so stopping here stops that
@@ -1250,15 +1248,15 @@ pub trait StatusSink: Send + Sync + 'static {
     ///
     /// ★Contract = non-blocking · non-reentrant (ADR-0006 callback discipline — never violate)★: at most a non-blocking notification
     ///   (channel send); IO, injection or reentrant calls stop the thread that called this callback until done.
-    /// ★That thread is the output pump **today**, not by structural guarantee (load-bearing)★: `emit` has two callers (the output pump ·
-    ///   the injection thread emitting the input echo — turn.rs header) and this hook runs on whichever emitted the end signal. It is
-    ///   pump-only now **because the input echo is classified as a
-    ///   progress signal** (backend classifier); a new non-pump emit path emitting end signals moves this contract's weight there — it
-    ///   must stay non-blocking so delivery work is not loaded onto the sending thread.
+    /// ★It runs on whichever thread rang it (load-bearing)★: the thread that emitted an end signal through `emit` (an injecting
+    ///   thread emits only list events, which are no turn signal, so it never rings here), and the ACP link's hold thread for an end through
+    ///   `OutputCore::observe_turn_signal` (the ready release and the end fold after a cancel hold — `acp/turn.rs`). Either thread
+    ///   stops for as long as this call takes, so it must stay non-blocking.
     /// ★It goes out on every end signal regardless of transition★: a consumer wanting "only when in a turn just before" decides on its own
     ///   side; narrowing here would drop the notification for a turn ending right away without assistant events, and a missing
     ///   notification makes the consumer wait forever.
     // ADR-0113
+    // ADR-0475 decision 11
     fn turn_ended(&self, _id: AgentId, _epoch: u32) {}
     /// This incarnation's user waiting list just became empty — the doorbell keeping parked mail from being tied up until the next turn
     ///   end when only the list empties. Default no-op.
@@ -1376,54 +1374,6 @@ mod tests {
         assert!(caps.output.terminal_bytes);
         assert!(caps.session.cwd_env);
         assert!(!caps.model.select);
-    }
-
-    // ── DeliveryAck — leaves Unknown only once and does not go back ──
-    #[test]
-    fn delivery_ack_leaves_unknown_once_and_never_goes_back() {
-        let ack = DeliveryAck::new();
-        assert_eq!(ack.state(), DeliveryAckState::Unknown);
-        assert!(ack.set_available(), "the first decision transitions");
-        assert!(
-            !ack.set_available(),
-            "does not transition again with the same value"
-        );
-        assert!(
-            !ack.try_set_unavailable(),
-            "after Available it does not flip to ack-unavailable"
-        );
-        assert_eq!(ack.state(), DeliveryAckState::Available);
-
-        let old_cli = DeliveryAck::new();
-        assert!(
-            old_cli.try_set_unavailable(),
-            "the winner gets true — it emits AckUnavailable once"
-        );
-        assert!(!old_cli.try_set_unavailable(), "there is no second winner");
-        assert!(
-            !old_cli.set_available(),
-            "after Unavailable it does not go to Available"
-        );
-        assert_eq!(old_cli.state(), DeliveryAckState::Unavailable);
-    }
-
-    #[test]
-    fn exactly_one_racer_wins_the_unavailable_verdict() {
-        let ack = std::sync::Arc::new(DeliveryAck::new());
-        let winners: usize = (0..8)
-            .map(|_| {
-                let ack = ack.clone();
-                std::thread::spawn(move || ack.try_set_unavailable())
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|h| usize::from(h.join().unwrap()))
-            .sum();
-        assert_eq!(
-            winners, 1,
-            "the ack-unavailable verdict happens only once per incarnation"
-        );
-        assert_eq!(ack.state(), DeliveryAckState::Unavailable);
     }
 
     // ── PtyEvent — the embedded output frame's JSON, read by the frontend's `PtyEvent` (`src/api/types.ts`) ──

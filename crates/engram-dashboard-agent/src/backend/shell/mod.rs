@@ -1,28 +1,27 @@
-//! ShellBackend — produces the CommandSpec for arbitrary shell programs only.
+//! ShellBackend — the native implementation of `Program` launches: produces the CommandSpec for arbitrary programs only.
 //!
-//! ★The rule this folder sets = shell knowledge lives only here (ADR-0004)★. Grounds, gates and what the gates cannot see: the
-//! `backend/claude/mod.rs` header (read it with names swapped). The only surface out is the one [`crate::backend::AgentBackend`] implementation.
+//! ★The rule this folder sets = shell knowledge lives only here (ADR-0004)★. The only surface out is the one
+//! [`crate::backend::AgentHarness`] implementation.
 //!
 //! tauri import 0.
 
 use std::path::PathBuf;
 
-use uuid::Uuid;
-
-use crate::backend::AgentBackend;
+use crate::backend::{AgentHarness, CallCtx, HarnessCallError};
 use crate::launch::LaunchArtifacts;
-use crate::profile::{AgentCommand, SpawnMode};
+use crate::profile::{AgentLaunch, SpawnMode};
+use crate::session_id::SessionId;
 use crate::types::{BackendCaps, CommandSpec, ControlEndpoint, ModelCaps, SessionCaps};
 
 pub struct ShellBackend;
 
-impl AgentBackend for ShellBackend {
+impl AgentHarness for ShellBackend {
     /// A shell has no conversation-session concept — both axes are false.
-    fn assigns_session_id(&self, _command: &AgentCommand) -> bool {
+    fn assigns_session_id(&self, _command: &AgentLaunch) -> bool {
         false
     }
 
-    fn can_resume_stored_session(&self, _command: &AgentCommand) -> bool {
+    fn can_resume_stored_session(&self, _command: &AgentLaunch) -> bool {
         false
     }
 
@@ -30,7 +29,7 @@ impl AgentBackend for ShellBackend {
         false
     }
 
-    fn accepts_mcp_config(&self) -> bool {
+    fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
         // provision is never called (false above), so this value is not consumed; honestly false for contract completeness.
         // ADR-0099
         false
@@ -45,31 +44,34 @@ impl AgentBackend for ShellBackend {
 
     fn build_spec(
         &self,
-        command: &AgentCommand,
+        command: &AgentLaunch,
         _mode: SpawnMode,
-        _session_id: Option<Uuid>,
-        _resume_session_id: Option<Uuid>,
+        _session_id: Option<SessionId>,
+        _resume_session_id: Option<SessionId>,
         cwd: PathBuf,
         env: Vec<(String, String)>,
         _control: Option<ControlEndpoint>,
         _artifacts: &LaunchArtifacts,
-    ) -> CommandSpec {
+        _ctx: &CallCtx,
+    ) -> Result<CommandSpec, HarnessCallError> {
         match command {
-            AgentCommand::Shell { program, args } => CommandSpec {
+            AgentLaunch::Program { program, args } => Ok(CommandSpec {
                 program: program.clone(),
                 args: args.clone(),
                 env,
                 cwd,
-            },
-            AgentCommand::Claude { .. } | AgentCommand::Codex { .. } => {
-                unreachable!("ShellBackend handles only the Shell variant. dispatch bug.")
+                console_line: None,
+                env_remove: Vec::new(),
+            }),
+            AgentLaunch::Harness { .. } => {
+                unreachable!("ShellBackend handles only the Program launch. dispatch bug.")
             }
         }
     }
 
     /// A general-purpose shell has no session-resume concept like `--resume` → resume=false (the transport once hardcoded true for every
     /// backend, wrong for shell). cwd_env=true — a shell also runs in the cwd.
-    fn capabilities(&self, _command: &AgentCommand) -> BackendCaps {
+    fn capabilities(&self, _command: &AgentLaunch) -> BackendCaps {
         BackendCaps {
             session: SessionCaps {
                 resume: false,
@@ -89,22 +91,25 @@ impl AgentBackend for ShellBackend {
 mod tests {
     use super::*;
 
-    fn spec(command: &AgentCommand) -> CommandSpec {
-        ShellBackend.build_spec(
-            command,
-            SpawnMode::Fresh,
-            None,
-            None,
-            PathBuf::from("."),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-        )
+    fn spec(command: &AgentLaunch) -> CommandSpec {
+        ShellBackend
+            .build_spec(
+                command,
+                SpawnMode::Fresh,
+                None,
+                None,
+                PathBuf::from("."),
+                vec![],
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec")
     }
 
     #[test]
     fn shell_passthrough() {
-        let s = spec(&AgentCommand::Shell {
+        let s = spec(&AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec!["/c".into(), "echo hi".into()],
         });
@@ -114,7 +119,7 @@ mod tests {
 
     #[test]
     fn capabilities_resume_is_false() {
-        let cmd = AgentCommand::Shell {
+        let cmd = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -125,19 +130,22 @@ mod tests {
     fn cwd_and_env_are_forwarded() {
         let cwd = PathBuf::from("C:/workspace");
         let env = vec![("BAR".to_string(), "baz".to_string())];
-        let s = ShellBackend.build_spec(
-            &AgentCommand::Shell {
-                program: "bash".into(),
-                args: vec![],
-            },
-            SpawnMode::Fresh,
-            None,
-            None,
-            cwd.clone(),
-            env.clone(),
-            None,
-            &LaunchArtifacts::default(),
-        );
+        let s = ShellBackend
+            .build_spec(
+                &AgentLaunch::Program {
+                    program: "bash".into(),
+                    args: vec![],
+                },
+                SpawnMode::Fresh,
+                None,
+                None,
+                cwd.clone(),
+                env.clone(),
+                None,
+                &LaunchArtifacts::default(),
+                &CallCtx::capped(),
+            )
+            .expect("a native harness builds its spec");
         assert_eq!(s.cwd, cwd);
         assert_eq!(s.env, env);
     }

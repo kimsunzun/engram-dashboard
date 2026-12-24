@@ -35,7 +35,7 @@ describe('StateFileNotice', () => {
   it('the row has an opaque background and the text field wraps anywhere', () => {
     render(<StateFileNotice stateFile="unreadable" saves={false} />)
     const row = screen.getByRole('status')
-    expect(row.className).toMatch(/\bbg-elevated\b/)
+    expect(row.className).toContain('bg-[var(--band-warning-bg)]')
     expect(row.firstElementChild?.className).toMatch(/\bwrap-anywhere\b/)
   })
 

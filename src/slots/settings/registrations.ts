@@ -3,6 +3,7 @@
 // The coming-soon entries are frontend registrations only: no panel, and their ids are not ones the shell accepts.
 
 import { t } from '../../i18n'
+import './agents/register'
 import './pcLink/register'
 import { registerSettingsTab } from './settingsTabs'
 

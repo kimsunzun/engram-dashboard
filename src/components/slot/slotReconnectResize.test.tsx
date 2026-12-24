@@ -96,6 +96,7 @@ vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     loadAddon = vi.fn()
     open = vi.fn()
+    attachCustomKeyEventHandler = vi.fn()
     reset = vi.fn()
     write = vi.fn()
     onData = vi.fn(() => ({ dispose: vi.fn() }))

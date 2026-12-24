@@ -34,6 +34,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { Modal } from '../../../components/ui/Modal'
+import { mayTakeFocus } from '../../../components/ui/modalStack'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
@@ -71,8 +72,8 @@ export default function ApprovalPopup() {
     if (open) return
     const el = returnTo.current
     returnTo.current = null
-    // After the dialog's unmount, which lifted the modal stack's inert.
-    if (el instanceof HTMLElement && el !== document.body && el.isConnected && el.closest('[inert]') === null) el.focus()
+    // After the dialog's unmount, which took it off the modal stack.
+    if (mayTakeFocus(el)) el.focus()
   }, [open])
   if (!shown) return null
   const answer = (request: PeerStateRequest): number => {

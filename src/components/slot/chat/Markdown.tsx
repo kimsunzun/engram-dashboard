@@ -1,4 +1,4 @@
-// Chat markdown renderer — our own implementation (benchmark = Claude Code VSCode extension look, pixels adjusted later). Only assistant body (trusted content) goes through it; tool IN/OUT and escape-hatch json are untrusted text, drawn by StructuredTextView only as a literal <pre> (InertCode). No custom remark plugin for bare URL autolinks — remark-gfm already handles them.
+// Chat markdown renderer — our own implementation (benchmark = Claude Code VSCode extension look, pixels adjusted later). Callers: the assistant body (trusted content — StructuredTextView) and library file bodies in the library detail pane (untrusted — any file in a mount; `untrusted` set). Untrusted markdown draws links as plain text (a click cannot navigate the app webview — the app sets no CSP) and images as their alt text (no remote fetch on display); raw HTML is never rendered (no rehype-raw), and KaTeX keeps `trust` off. Tool IN/OUT and escape-hatch json are untrusted text, drawn by StructuredTextView only as a literal <pre> (InertCode). No custom remark plugin for bare URL autolinks — remark-gfm already handles them.
 import type { ComponentProps, HTMLAttributes } from 'react'
 import { useCallback, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
@@ -53,12 +53,20 @@ function PreBlock({ children, ...preProps }: HTMLAttributes<HTMLPreElement>) {
 
 interface MarkdownProps {
   markdown?: string
+  /** Content not from the assistant (a library file): links drawn as plain text, images as their alt text. */
+  untrusted?: boolean
+}
+
+/** The untrusted-content overrides: nothing in the document can navigate the webview or fetch a resource. */
+const UNTRUSTED_COMPONENTS = {
+  a: ({ children }: ComponentProps<'a'>) => <span data-inert-link="">{children}</span>,
+  img: ({ alt }: ComponentProps<'img'>) => (alt ? <span data-inert-image="">{alt}</span> : null),
 }
 
 /**
  * Renders the whole markdown document as one <ReactMarkdown> (no block splitting — a split would collapse a uniformly indented document into a single code token).
  */
-export function Markdown({ markdown }: MarkdownProps) {
+export function Markdown({ markdown, untrusted = false }: MarkdownProps) {
   const clean = markdown ? stripZeroWidth(markdown) : ''
   if (!clean) return null
   return (
@@ -69,6 +77,7 @@ export function Markdown({ markdown }: MarkdownProps) {
         components={{
           pre: (props: HTMLAttributes<HTMLPreElement>) => <PreBlock {...props} />,
           code: (props: ComponentProps<'code'>) => <code {...props} />,
+          ...(untrusted ? UNTRUSTED_COMPONENTS : {}),
         }}
       >
         {clean}

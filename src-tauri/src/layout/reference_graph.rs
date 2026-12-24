@@ -1,17 +1,20 @@
 //! The shell's memory for `referenceGraph.show` (the LLM path that drives one Reference Graph viewer): which viewer
-//! instance is mounted in each Reference Graph slot, the one "touched last" value, and one pending request per slot.
+//! instance is mounted in each Reference Graph slot and one pending request per slot. Which viewer was touched last is the
+//! shared find-and-focus record (`super::find_focus`) — this module only checks a touch before handing it there.
 //!
 //! ## Rules (invariants)
 //! - **Memory only, never persisted.** The fields live in [`ViewManager`] beside `agent_names` / `closing` and are left
 //!   out of every save; an app restart starts empty, a webview reload leaves them as they are.
 //! - **Entries exist only for slots that hold a Reference Graph.** A registration and a request are refused for any
 //!   other slot, and every model change ([`ViewManager::bump_version`]) drops the entries of slots that stopped holding
-//!   one or closed — the last-touched value with them, so a new graph in the same slot inherits nothing, even a late
-//!   touch. That bounds every map by the number of Reference Graph slots.
+//!   one or closed — the find-and-focus entry with them, so a new graph in the same slot inherits nothing, even a late
+//!   touch (its old instance is no longer registered). That bounds every map by the number of Reference Graph slots.
 //! - **Under the layout lock only.** Every read and write goes through the `LayoutState` mutex; the event that tells a
 //!   viewer to take its request is emitted by the caller after the lock is released.
 //! - **The latest touch wins by when it happened** (epoch ms the viewer stamped), not by arrival, so a delayed wheel
 //!   report cannot overwrite a later click; a touch from an instance that is not the slot's registered one is ignored.
+//!   An equal time goes to the later arrival, and the record keeps one graph entry, so when the graph touched last closes the
+//!   choice falls back to window order (`super::find_focus` rules).
 //! - **Deadline.** The two changes a bus call makes — opening a viewer and queueing its request — take the bridge's
 //!   monotonic deadline for that request id and are refused once it has passed. A call made inside the window has no
 //!   bridge seat and passes `None`.
@@ -24,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
+use super::find_focus::{FocusKind, Wanted};
 use super::manager::{ViewManager, WindowLabel};
 use super::target::{tabs_of, windows_in_order};
 use super::tree;
@@ -68,37 +72,23 @@ pub struct GraphViewerOpened {
     pub opened: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Touch {
-    slot: Uuid,
-    at_ms: u64,
-}
-
 /// The state (module header). Kept in [`ViewManager`]; reached through its methods below.
 #[derive(Debug, Default)]
 pub struct GraphViewers {
     /// Slot → the instance id of the viewer mounted there now.
     registered: HashMap<Uuid, String>,
-    last: Option<Touch>,
     pending: HashMap<Uuid, GraphShowRequest>,
 }
 
 impl GraphViewers {
     fn is_empty(&self) -> bool {
-        self.registered.is_empty() && self.last.is_none() && self.pending.is_empty()
+        self.registered.is_empty() && self.pending.is_empty()
     }
 
     /// Keeps only the entries of slots in `holders`.
     fn retain(&mut self, holders: &HashSet<Uuid>) {
         self.registered.retain(|slot, _| holders.contains(slot));
         self.pending.retain(|slot, _| holders.contains(slot));
-        if self
-            .last
-            .as_ref()
-            .is_some_and(|t| !holders.contains(&t.slot))
-        {
-            self.last = None;
-        }
     }
 }
 
@@ -163,8 +153,9 @@ impl ViewManager {
         }
     }
 
-    /// A pointer-down or wheel inside the viewer: kept when `instance` is the slot's registered viewer, the call
-    /// comes from the slot's window, and `at_ms` is not earlier than the touch held now. Answers whether it was kept.
+    /// A pointer-down or wheel inside the viewer: recorded in the find-and-focus record as the Reference Graph touched last when
+    /// `instance` is the slot's registered viewer, the call comes from the slot's window, and `at_ms` is not earlier than the
+    /// graph touch held now. Answers whether it was kept.
     pub fn touch_graph_viewer(
         &mut self,
         slot: Uuid,
@@ -172,23 +163,17 @@ impl ViewManager {
         at_ms: u64,
         caller: &str,
     ) -> bool {
-        if self.graph_slot_in(slot, caller).is_none() {
+        if self.graph_slot_in(slot, caller).is_none()
+            || self.graph_viewers.registered.get(&slot).map(String::as_str) != Some(instance)
+        {
             return false;
         }
-        let viewers = &mut self.graph_viewers;
-        if viewers.registered.get(&slot).map(String::as_str) != Some(instance) {
-            return false;
-        }
-        if viewers.last.as_ref().is_some_and(|t| t.at_ms > at_ms) {
-            return false;
-        }
-        viewers.last = Some(Touch { slot, at_ms });
-        true
+        self.touch_slot(slot, at_ms)
     }
 
-    /// The slot touched last; every model change drops it when that slot stops holding a Reference Graph.
+    /// The Reference Graph touched last; every model change drops a slot's touch when it stops holding a Reference Graph.
     pub fn last_touched_graph(&self) -> Option<Uuid> {
-        self.graph_viewers.last.as_ref().map(|t| t.slot)
+        self.last_touched(FocusKind::ReferenceGraph)
     }
 
     /// Holds `request` for the viewer of `slot` (a newer one replaces it) and answers that slot's window — the
@@ -224,25 +209,12 @@ impl ViewManager {
         self.graph_viewers.pending.remove(&slot)
     }
 
-    /// The viewer `referenceGraph.show` drives now: the slot touched last while it holds a Reference Graph, else the
-    /// first Reference Graph slot in window-number order → tab row → tree preorder (the handler's `chooseViewer`
-    /// order); `None` when no window holds one.
+    /// The viewer `referenceGraph.show` drives now: the shared find-and-focus choice — the slot touched last while it holds
+    /// a Reference Graph, else the first Reference Graph slot in window-number order → tab row → tree preorder (the
+    /// handler's `chooseViewer` order); `None` when no window holds one.
     pub fn chosen_graph_slot(&self) -> Option<(WindowLabel, Uuid)> {
-        if let Some(slot) = self.last_touched_graph() {
-            if let Some(window) = self.graph_slot_window(slot) {
-                return Some((window, slot));
-            }
-        }
-        windows_in_order(self).into_iter().find_map(|(label, w)| {
-            tabs_of(self, w).find_map(|(_, v)| {
-                tree::slot_ids(&v.layout)
-                    .into_iter()
-                    .find(|slot| {
-                        tree::find_slot(&v.layout, *slot) == Some(&SlotContent::ReferenceGraph)
-                    })
-                    .map(|slot| (label.clone(), slot))
-            })
-        })
+        self.choose_slot(&Wanted::kind(FocusKind::ReferenceGraph), None)
+            .map(|c| (c.window, c.slot))
     }
 
     /// Drops the entries of slots that no longer hold a Reference Graph — called on every model change.
@@ -515,6 +487,37 @@ mod tests {
         assert!(!f.mgr.touch_graph_viewer(f.a, "a1", 20, MAIN));
         f.mgr.register_graph_viewer(f.a, "a2".into(), MAIN).unwrap();
         assert_eq!(f.mgr.take_graph_request(f.a, "a2", MAIN), None);
+    }
+
+    // The showChannel.test.ts contract: an equal happened-at time goes to the later arrival, whatever the window order.
+    #[test]
+    fn an_equal_time_goes_to_the_later_arrival() {
+        let mut f = two_graphs();
+        f.mgr.register_graph_viewer(f.a, "a1".into(), MAIN).unwrap();
+        f.mgr.register_graph_viewer(f.b, "b1".into(), MAIN).unwrap();
+        assert!(f.mgr.touch_graph_viewer(f.a, "a1", 100, MAIN));
+        assert!(f.mgr.touch_graph_viewer(f.b, "b1", 100, MAIN));
+        assert_eq!(f.mgr.chosen_graph_slot(), Some((MAIN.to_string(), f.b)));
+        assert!(f.mgr.touch_graph_viewer(f.a, "a1", 100, MAIN));
+        assert_eq!(f.mgr.chosen_graph_slot(), Some((MAIN.to_string(), f.a)));
+    }
+
+    // When the graph touched last closes, the choice is the first graph in window order — not the graph touched before it.
+    #[test]
+    fn when_the_last_touched_graph_closes_the_choice_falls_back_to_window_order() {
+        let mut f = two_graphs();
+        let c = f.mgr.split_slot(f.view, f.b, SplitDir::TopBottom).unwrap();
+        f.mgr
+            .set_slot_content(f.view, c, SlotContent::ReferenceGraph)
+            .unwrap();
+        f.mgr.register_graph_viewer(f.b, "b1".into(), MAIN).unwrap();
+        f.mgr.register_graph_viewer(c, "c1".into(), MAIN).unwrap();
+        f.mgr.touch_graph_viewer(f.b, "b1", 10, MAIN);
+        f.mgr.touch_graph_viewer(c, "c1", 20, MAIN);
+        assert_eq!(f.mgr.chosen_graph_slot(), Some((MAIN.to_string(), c)));
+        f.mgr.close_slot(f.view, c).unwrap();
+        assert_eq!(f.mgr.last_touched_graph(), None);
+        assert_eq!(f.mgr.chosen_graph_slot(), Some((MAIN.to_string(), f.a)));
     }
 
     #[test]

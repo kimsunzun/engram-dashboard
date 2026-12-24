@@ -17,6 +17,7 @@ use axum::extract::State;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use engram_dashboard_agent::acp::ATTACH_HEADER;
 use engram_dashboard_agent::commands::SHELL_ONLY;
 use engram_dashboard_agent::manager::AgentManager;
 use http::{Method, Request, StatusCode};
@@ -267,7 +268,7 @@ impl CommandTableSlot {
 const SESSION_ID_HEADER: &str = "mcp-session-id";
 
 /// The `eg_send` MCP tool name = single source (ADR-0094). The `#[tool]` method name below is the name rmcp exposes in `tools/list`; this const is its canonical source — the ADR-0094 send-permission grant uses it
-/// to build the `mcp__{server}__{tool}` pattern (DaemonControlChannel.provision). Knowledge of claude grammar (`mcp__..`) lives only in backend/claude/ (ADR-0004/0094).
+/// to build the `mcp__{server}__{tool}` pattern (DaemonControlChannel.provision). Knowledge of claude grammar (`mcp__..`) lives only in the claude harness (ADR-0004/0094).
 pub const SEND_MESSAGE_TOOL: &str = "eg_send";
 
 /// The `eg_messages` MCP tool name (D · spec §6) — same discipline as `SEND_MESSAGE_TOOL`. Not a grant target (intentional): ADR-0094 pre-authorizes only the send entrance (control/mod.rs `build_grants`).
@@ -568,7 +569,7 @@ impl ServerHandler for EngramMcpHandler {
 ///   1.5. Mcp-Session-Id format/required-ness → 400; this guarantees step 2's "a session op always resolves to a binding" without relying on rmcp's internal 4xx behavior.
 ///   2. Session binding check (FIX 7 + round-2 F1) — match = pass / identity mismatch = 403 / no binding = 404. initialize is skipped (no session id yet; the session is created in the response). On DELETE, after identity is confirmed, the binding is pruned (FIX 8/F6).
 ///   3. Plant the verified identity in the request extensions and pass to inner (StreamableHttpService); rmcp passes it to the tool as `http::request::Parts` (the official custom-extension pattern).
-///   4. If the response has a new Mcp-Session-Id (initialize succeeded), pin the identity once with `bind_session_if_absent`; a failure (duplicate/dead) skips the binding (a duplicate is harmless, a dead one gets 401/403 next).
+///   4. If the response has a new Mcp-Session-Id (initialize succeeded), pin the identity once with `bind_session_if_absent`, with the request's `X-Engram-Attach` value (a chat link's attach evidence, ADR-0475 decision 7); a failure (duplicate/dead) skips the binding (a duplicate is harmless, a dead one gets 401/403 next).
 ///
 /// 401/403 live in the middleware (before the handshake): rmcp has no built-in auth (the official pattern = axum middleware), and deferring verification into the handshake would let even a wrong token create a session — blocking here guarantees rejection precedes any MCP session state change.
 async fn bearer_auth<B>(
@@ -621,7 +622,7 @@ where
             Ok(s) => Some(s.to_string()),
             Err(_) => {
                 tracing::warn!(
-                    "control channel malformed Mcp-Session-Id header refused (400, ADR-0086 Codex LOW)"
+                    "control channel malformed Mcp-Session-Id header refused (400, ADR-0086 review LOW)"
                 );
                 return bad_request();
             }
@@ -667,6 +668,13 @@ where
         }
     }
 
+    // Kept only when the binding below is made — an authenticated request whose `initialize` failed is no attach evidence.
+    let attach = request
+        .headers()
+        .get(ATTACH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
     let mut request: Request<axum::body::Body> = request.into();
     request.extensions_mut().insert(identity);
     // The permission bit is carried separately from the identity: `BoundIdentity` is the session-pinning key, and mixing permission in would disguise an authorization problem as a false session-hijack alarm (see that type's doc).
@@ -681,7 +689,7 @@ where
         .get(SESSION_ID_HEADER)
         .and_then(|v| v.to_str().ok())
     {
-        registry.bind_session_if_absent(session_id, identity, &token);
+        registry.bind_session_if_absent(session_id, identity, &token, attach.as_deref());
     }
     response
 }

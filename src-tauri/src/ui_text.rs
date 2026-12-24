@@ -7,6 +7,8 @@
 // ADR-0372 — the shell keeps its own small en/ko table
 // ADR-0373 — no process-global language
 
+use engram_dashboard_platform::tray::IconClick;
+
 use crate::daemon_client::refusal::RefusalSite;
 use crate::settings::{SettingsService, UI_LANGUAGE};
 use crate::tray::core::{DaemonItem, MenuAction, MenuView, UiView};
@@ -201,15 +203,22 @@ pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
 // ADR-0456 decision 7
 pub(crate) const TRAY_HIDE_NOTICE_TITLE: &str = "Engram";
 
-/// The body of the first-hide notice (shown once per data folder, after the first hide a person started).
-// ADR-0456 decision 7
-pub(crate) const fn tray_hide_notice_body(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => {
-            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+/// The body of the first-hide notice (shown once per data folder, after the first hide a person started). It says to click the
+///   icon only where a click opens the window; elsewhere it names the menu items as [`window_label`] and [`tray_label`] do.
+// ADR-0456 decision 7 · ADR-0541
+pub(crate) const fn tray_hide_notice_body(lang: Lang, icon_click: IconClick) -> &'static str {
+    match (lang, icon_click) {
+        (Lang::En, IconClick::LeftOpensWindow) => {
+            "Engram is still running in the tray. To open it again, click the tray icon. To quit, right-click the icon and choose Quit."
         }
-        Lang::Ko => {
-            "Engram은 트레이에서 계속 실행됩니다. 트레이 아이콘으로 다시 열고, 종료는 트레이 메뉴에서 합니다." // hangul-ok: the Korean UI table
+        (Lang::Ko, IconClick::LeftOpensWindow) => {
+            "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 아이콘을 클릭하세요. 종료하려면 아이콘을 오른쪽 클릭하고 종료를 선택하세요." // hangul-ok: the Korean UI table
+        }
+        (Lang::En, IconClick::OpensMenu | IconClick::MenuOnly) => {
+            "Engram is still running in the tray. To open it again, choose Open main window from the tray menu. To quit, choose Quit from the same menu."
+        }
+        (Lang::Ko, IconClick::OpensMenu | IconClick::MenuOnly) => {
+            "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 메뉴에서 메인 창 열기를 선택하세요. 종료하려면 같은 메뉴에서 종료를 선택하세요." // hangul-ok: the Korean UI table
         }
     }
 }
@@ -248,6 +257,16 @@ pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
     }
 }
 
+/// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
+/// last). Built once, when the window opens.
+pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
+    let content = match lang {
+        Lang::En => "Launch blocked",
+        Lang::Ko => "실행 막힘",
+    };
+    format!("{content} - {agent} - Engram")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabWord {
     EmptySlot,
@@ -257,6 +276,10 @@ pub enum TabWord {
     ReferenceGraph,
     /// The settings slot, whatever tab it shows (ADR-0462).
     Settings,
+    /// A library slot — the tab name adds its number ("Library 1").
+    Library,
+    /// An agent preset slot — the tab name adds the agent ("Presets - <agent>", PRD SD42: content first).
+    Presets,
     /// A slot holding content this build does not know — not a `SlotContent` variant (the in-memory content is `Empty`, the
     /// raw value sits in a side table).
     Foreign,
@@ -264,13 +287,15 @@ pub enum TabWord {
 
 impl TabWord {
     // Add a new variant here too — a word missing from this list passes `tab_name::is_word` and is seeded as an agent name.
-    pub const ALL: [TabWord; 7] = [
+    pub const ALL: [TabWord; 9] = [
         TabWord::EmptySlot,
         TabWord::AgentUnknown,
         TabWord::AgentTree,
         TabWord::Usage,
         TabWord::ReferenceGraph,
         TabWord::Settings,
+        TabWord::Library,
+        TabWord::Presets,
         TabWord::Foreign,
     ];
 }
@@ -285,6 +310,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::En, TabWord::Usage) => "Usage",
         (Lang::En, TabWord::ReferenceGraph) => "Reference graph",
         (Lang::En, TabWord::Settings) => "Settings",
+        (Lang::En, TabWord::Library) => "Library",
+        (Lang::En, TabWord::Presets) => "Presets",
         (Lang::En, TabWord::Foreign) => "Unknown content",
         (Lang::Ko, TabWord::EmptySlot) => "빈 칸",
         (Lang::Ko, TabWord::AgentUnknown) => "에이전트",
@@ -292,6 +319,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::Ko, TabWord::Usage) => "사용량",
         (Lang::Ko, TabWord::ReferenceGraph) => "참조 그래프",
         (Lang::Ko, TabWord::Settings) => "설정",
+        (Lang::Ko, TabWord::Library) => "라이브러리",
+        (Lang::Ko, TabWord::Presets) => "프리셋",
         (Lang::Ko, TabWord::Foreign) => "알 수 없는 내용",
     }
 }
@@ -464,13 +493,42 @@ mod tests {
 
     #[test]
     fn the_first_hide_notice_exists_in_both_languages() {
-        let bodies = Lang::ALL.map(tray_hide_notice_body);
+        let bodies = Lang::ALL.map(|lang| tray_hide_notice_body(lang, IconClick::LeftOpensWindow));
         assert_distinct_and_filled(&bodies, "first-hide notice bodies");
         assert_eq!(
-            tray_hide_notice_body(Lang::En),
-            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+            tray_hide_notice_body(Lang::En, IconClick::LeftOpensWindow),
+            "Engram is still running in the tray. To open it again, click the tray icon. To quit, right-click the icon and choose Quit."
+        );
+        assert_eq!(
+            tray_hide_notice_body(Lang::Ko, IconClick::LeftOpensWindow),
+            "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 아이콘을 클릭하세요. 종료하려면 아이콘을 오른쪽 클릭하고 종료를 선택하세요." // hangul-ok: the Korean UI table
         );
         assert_eq!(TRAY_HIDE_NOTICE_TITLE, "Engram");
+    }
+
+    #[test]
+    fn the_first_hide_notice_names_the_menu_items_where_a_click_does_not_open_the_window() {
+        for icon_click in [IconClick::OpensMenu, IconClick::MenuOnly] {
+            assert_eq!(
+                tray_hide_notice_body(Lang::En, icon_click),
+                "Engram is still running in the tray. To open it again, choose Open main window from the tray menu. To quit, choose Quit from the same menu."
+            );
+            assert_eq!(
+                tray_hide_notice_body(Lang::Ko, icon_click),
+                "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 메뉴에서 메인 창 열기를 선택하세요. 종료하려면 같은 메뉴에서 종료를 선택하세요." // hangul-ok: the Korean UI table
+            );
+            for lang in Lang::ALL {
+                let body = tray_hide_notice_body(lang, icon_click);
+                let quit = tray_label(
+                    lang,
+                    MenuAction::QuitApp,
+                    menu_view(DaemonItem::Start, UiView::Hidden),
+                );
+                for label in [window_label(lang, false), quit] {
+                    assert!(body.contains(label), "{lang:?} {icon_click:?}: {label}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -506,5 +564,17 @@ mod tests {
             all.extend(words);
         }
         assert_distinct_and_filled(&all, "both languages");
+    }
+
+    // PRD SD42: content first, the agent next, the app name last — in both languages.
+    #[test]
+    fn the_block_window_title_reads_content_agent_then_app() {
+        assert_eq!(
+            launch_blocked_title(Lang::En, "reviewer"),
+            "Launch blocked - reviewer - Engram"
+        );
+        let ko = launch_blocked_title(Lang::Ko, "reviewer");
+        assert!(ko.ends_with(" - reviewer - Engram"), "{ko}");
+        assert_ne!(ko, launch_blocked_title(Lang::En, "reviewer"));
     }
 }

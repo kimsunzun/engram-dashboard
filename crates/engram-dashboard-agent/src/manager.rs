@@ -6,49 +6,61 @@
 //! Canonical names are unique across the roster (ADR-0120), enforced at creation, new registration (spawn) and rename.
 //!
 //! Lock order (LLD §10 rule 1): `sessions` is lookup-only — clone the `Arc<AgentSession>`, release the lock, only then take
-//! session-internal locks (core/transport). Taking them while holding `sessions` is forbidden (deadlock).
+//! session-internal locks (core/transport). Taking them while holding `sessions` is forbidden (deadlock). The pending launch table
+//! comes before all of them (`pending_launch.rs` header, ADR-0475).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
 
-use crate::backend;
+use crate::acp::McpAttachWatch;
+use crate::backend::native::NativeHarnesses;
+use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::failure::AgentFailureKind;
+use crate::harness_lookup::{HarnessHandle, HarnessLookup};
 use crate::inputs_pending::InputsPendingTable;
 #[cfg(test)]
 use crate::launch::LaunchArtifacts;
-use crate::launch::{LaunchKitGuard, LaunchLease, LaunchPorts, LaunchScope, Notice};
-use crate::output_core::{OutputCore, QueuedWiring, TurnWiring};
+use crate::launch::{BlockReason, LaunchKitGuard, LaunchLease, LaunchPorts, LaunchScope, Notice};
+use crate::output_core::{DoorSignal, OutputCore, QueuedWiring, TurnWiring};
+use crate::pending_launch::{one_row_per_agent, PendingTable};
 use crate::profile::{
-    AgentCommand, AgentProfile, ProfileRegistry, RestoreOutcome, RestoreReport, SpawnMode,
-    StoreError, StoreStatus,
+    AgentLaunch, AgentProfile, NewAgentPreset, ProfileRegistry, RestoreOutcome, RestoreReport,
+    SpawnMode, StoreError, StoreStatus,
 };
 use crate::queued_input::{QueuedInputs, QueuedListing};
 use crate::reaper::{self, ReaperCmd, ReaperDeps};
+use crate::runtime::port::{AdapterRuntime, NoRuntime};
+use crate::runtime::store::AdapterLaunch;
 use crate::session::AgentSession;
+use crate::session_id::SessionId;
 use crate::session_id_latch::SessionIdLatch;
 use crate::session_tracker::SessionTracker;
 use crate::transport::{LinkResolution, LinkSink};
 use crate::turn::TurnObservations;
 use crate::types::{
     AgentId, AgentInfo, AgentStatus, CancelError, CancelOutcome, CommandSpec, ControlChannel,
-    InputOrigin, NoopControlChannel, OutputChunk, OutputEvent, OutputSink, PtyError, ReapMsg,
-    SinkId, StatusSink, SubscribeReply, TerminalReason, TerminationIntent,
+    InputOrigin, NoopControlChannel, OutputChunk, OutputSink, PtyError, ReapMsg, SinkId,
+    StatusSink, SubscribeReply, TerminalReason, TerminationIntent,
 };
 
+mod acp_launch;
 mod prelaunch;
+// ADR-0475
+mod preparing;
 mod profile_edit;
 mod roster_edit;
 
+use acp_launch::{AcpGate, AcpSinks};
 pub use roster_edit::{WorkspaceRefusal, WorkspaceSet};
 
-const DEFAULT_COLS: u16 = 80;
-const DEFAULT_ROWS: u16 = 24;
+pub(crate) const DEFAULT_COLS: u16 = 80;
+pub(crate) const DEFAULT_ROWS: u16 = 24;
 
 /// Within this time after a resume spawn, an abnormal exit (code≠0/Failed/Killed) **or a diagnostic stream saying it failed** decides a
 /// resume failure (H-1.7 "early exit window"); a successful resume is a TUI and stays up.
@@ -61,15 +73,16 @@ pub(crate) const EARLY_EXIT_WINDOW: Duration = Duration::from_secs(3);
 /// A liveness backstop used only when the link **never produces the connection outcome**.
 ///
 /// ★Not a decision window — the decision is the connection itself★: resume success is 「the agent signaled it is ready to take input」
-/// (codex: handshake completion, `Link::Up`) and a refusal is answered at once, so [`AgentManager::early_activation_verdict`] returns the
+/// (ACP: handshake completion) and a refusal is answered at once, so [`AgentManager::early_activation_verdict`] returns the
 /// moment the outcome exists. Do not bring back the old 15-second connection decision window.
-/// ★The one reason this value remains★: the link's handshake cap ([`crate::backend::codex`]) bounds waiting for **responses**, not
+/// ★The one reason this value remains★: the link's handshake budget (`acp/`) bounds waiting for **responses**, not
 /// **writes** — a peer that does not read our stdin hangs `write_all` and leaves the link in `Connecting`, so `activate_profile` would block
 /// **forever** (one daemon dispatch worker). So this is 「giving up」, not 「deciding」: reaching it is a failure and **triggers the teardown
 /// below** (that kill also releases the hung write).
 /// ★It must be larger than the link's handshake cap★ — else a reasonless give-up covers a refusal with a reason (measured by the test rig).
 pub(crate) const LINK_RESOLUTION_BACKSTOP: Duration = Duration::from_secs(15);
-/// Spawn interval between agents during restore (stagger to prevent concurrent bursts).
+/// Spawn interval between agents during restore, and between the pending launches one pass of the `agent-preparing` thread opens
+/// (stagger to prevent concurrent bursts).
 const RESTORE_STAGGER: Duration = Duration::from_millis(200);
 
 /// The outcome of one spawn request. ★The caller **must be able to tell** "launched" from "there was nothing to do"★, so registration,
@@ -83,9 +96,14 @@ const RESTORE_STAGGER: Duration = Duration::from_millis(200);
 pub enum SpawnOutcome {
     /// This call launched an incarnation.
     Started(AgentInfo),
-    /// **This request had nothing to do** — the entry was already up or launching. `Some` = the live session seen at that moment · `None` = the
-    /// winner had not yet put it on the roster. Either way **this call created nothing**.
+    /// **This request had nothing to do** — the entry was already up or launching. `Some` = the live session seen at that moment, or its
+    /// preparing row ([`AgentStatus::Preparing`]) · `None` = the winner had not yet put it on the roster. Either way **this call created
+    /// nothing**.
     Moot(Option<AgentInfo>),
+    /// This call entered the agent's launch in the preparing phase — its runtime adapter is not usable yet, so no process was started;
+    ///   the info is the pending row (`manager/preparing.rs`). Not a start: no failure to record, no ground to clear.
+    // ADR-0475
+    Preparing(AgentInfo),
 }
 
 impl SpawnOutcome {
@@ -97,33 +115,51 @@ impl SpawnOutcome {
     /// "That agent now" information regardless of the outcome. Moot is a session someone else launched, so it can be `None`.
     pub fn into_info(self) -> Option<AgentInfo> {
         match self {
-            SpawnOutcome::Started(info) => Some(info),
+            SpawnOutcome::Started(info) | SpawnOutcome::Preparing(info) => Some(info),
             SpawnOutcome::Moot(info) => info,
         }
     }
 
-    /// Only the incarnation **this call launched**. `None` if moot — for callers that want to do cleanup only on "what I made".
+    /// Only the incarnation **this call launched**. `None` if moot or preparing — for callers that want to do cleanup only on "what I made".
     pub fn into_started(self) -> Option<AgentInfo> {
         match self {
             SpawnOutcome::Started(info) => Some(info),
-            SpawnOutcome::Moot(_) => None,
+            SpawnOutcome::Moot(_) | SpawnOutcome::Preparing(_) => None,
         }
     }
 }
 
-/// Whether the caller of an activation shows the returned notices to a reader (a person, an LLM, the CLI).
+/// Whether the caller of an activation shows the returned notices to a reader (a person, an LLM, the CLI), and when
+/// the set counts as shown.
 ///
-/// Notices are shown once per agent: only a caller that delivers them may mark them as seen, so only `Delivered`
-/// records the notice fingerprint ([`AgentProfile::notice_fingerprint`]). Either way the notices are returned and
-/// every launch logs them.
+/// Notices are shown once per agent: only a set a reader was shown may be marked as seen, so only `Delivered` and an
+/// acknowledged `OnAcknowledgement` record the notice fingerprint ([`AgentProfile::notice_fingerprint`]) — and an
+/// `OnAcknowledgement` of a changed empty set, which has nothing to show. Either way the notices are returned and every
+/// launch logs them.
 // ADR-0341
+// ADR-0491
+// ADR-0503 d2
 // TRD S25 §1-5 「Notices once per agent」
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeDelivery {
     /// The caller puts the notices on its success reply — a launch that started a process records their fingerprint.
     Delivered,
+    /// The caller shows them later (the screen's popup): a launch that started a process with a changed set answers a
+    /// token ([`Activated::notice_token`]), and the set is recorded only when [`AgentManager::notices_shown`] gets it
+    /// back — a reply lost with its window records nothing. A changed empty set is recorded at once, with no token.
+    OnAcknowledgement,
     /// The caller does not show them — nothing is recorded, so the next delivering caller still gets the set.
     Withheld,
+}
+
+/// Who asked for an activation. Only a launch a person asked for from the screen (a WS request) keeps the rows it was
+/// refused with ([`AgentProfile::last_refusal`]); a bus caller (an LLM, the CLI) gets them in its reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchOrigin {
+    /// The screen — a person's launch.
+    Screen,
+    /// The bus, or the daemon itself.
+    Other,
 }
 
 /// A successful activation and the launch notices for its reply.
@@ -137,6 +173,53 @@ pub struct Activated {
     // ADR-0341
     // ADR-0420
     pub notices: Vec<Notice>,
+    /// This launch's notice set differs from the one stored as shown — also for an empty set (X → none) — or this launch
+    /// dropped a set of the agent handed out with [`NoticeDelivery::OnAcknowledgement`] and not acknowledged yet (it is
+    /// out of date: the token no longer records it). `false` when this call launched nothing.
+    // ADR-0491
+    // ADR-0503 d2
+    pub notices_changed: bool,
+    /// With [`NoticeDelivery::OnAcknowledgement`] and a changed set that is not empty: what the caller hands back to
+    /// [`AgentManager::notices_shown`] once it showed the set. `None` otherwise, and when the agent was deleted meanwhile.
+    // ADR-0491
+    pub notice_token: Option<String>,
+}
+
+impl Activated {
+    /// A success that launched nothing (already running, or another request's launch) — no notices to show or record.
+    fn launched_nothing(info: AgentInfo) -> Self {
+        Self {
+            info,
+            notices: Vec::new(),
+            notices_changed: false,
+            notice_token: None,
+        }
+    }
+}
+
+/// A launch's notice set as the record compares and writes it ([`ProfileRegistry::record_notice_fingerprint`]).
+// ADR-0341
+struct ShownSet {
+    epoch: u32,
+    baseline: Option<String>,
+    fingerprint: String,
+}
+
+/// A set handed to an acknowledging caller and not acknowledged yet, with the token that acknowledges it.
+// ADR-0491
+struct PendingNotices {
+    token: String,
+    set: ShownSet,
+}
+
+/// Drops `id`'s waiting token unless it is a newer launch's (`newer`, [`AgentManager::newer_token_waits`]) — `true` = one
+///   was dropped.
+fn drop_older_token(
+    table: &mut HashMap<AgentId, PendingNotices>,
+    id: AgentId,
+    newer: bool,
+) -> bool {
+    !newer && table.remove(&id).is_some()
 }
 
 /// A create ([`AgentManager::create_and_activate`]) that did not end in a started agent.
@@ -186,7 +269,7 @@ enum EarlyVerdict {
     /// **Still alive**, but the diagnostic stream already said a known failure — settled without waiting for death.
     Diagnosed(AgentFailureKind),
     /// It passed the window and no evidence stood = activation holds. ★**Weak** success evidence★ — only 「did not die within N seconds」;
-    /// links without a connection axis (claude · shell · stdio) have only this.
+    /// links without a connection axis (shell · terminal mode) have only this.
     Alive,
     /// The agent **signaled it is ready to take input** = activation holds. Split from `Alive` because ① this is a positive signal (codex
     /// handshake completion) with nothing to wait for, and ② this optimistic success **does not clear** the last-failure record (the clearing
@@ -213,6 +296,12 @@ pub struct RosterEntry {
     pub cwd: String,
     /// Tree parent. The stored hierarchy is the only source, so live entries also read it from the profile — `None` = top level.
     pub parent: Option<AgentId>,
+    /// `Some` = its launch waits for the runtime adapter (the pending row, [`AgentStatus::Preparing`]); `live` is then `None`.
+    // ADR-0475
+    pub pending: Option<AgentInfo>,
+    /// The reason text of the profile's last failure, when it has one ([`AgentProfile::last_failure_reason`]) — asleep rows only.
+    // ADR-0475
+    pub failure: Option<String>,
 }
 
 /// **Today the only path carrying an override is rename** (`RenameProfile`); the create/spawn side has no such field, so calls from
@@ -441,38 +530,48 @@ fn refused_before_spawn(e: &PtyError) -> bool {
 /// ★The launch path carries this one value to the shared function — no per-entry launch copies★: boot restore and manual wake-up using the
 /// same verb closes 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
 // ADR-0291 R17 (E3)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entry {
+#[derive(Clone, Copy)]
+enum Entry<'g> {
     /// A change with a caller (bus · WS · launches those two called) — if the save is `Err`, memory is left as is and it errors.
     Caller,
     /// A change without a caller (boot restore) — applied to memory + dirty on any save `Err`. There is no request to revert, and
     /// it keeps one momentary lock from blocking restore.
     Internal,
+    /// A new agent's create ([`AgentManager::create_and_activate`]) — a change with a caller whose registration inserts only
+    /// while the guard, asked inside the registry lock with the registry's "Preset attached to new agents", answers `true`.
+    // ADR-0400 decision 18
+    // ADR-0490
+    Create(&'g dyn Fn(&NewAgentPreset) -> bool),
 }
 
-impl Entry {
+impl Entry<'_> {
     fn update_preserving_hierarchy(
         self,
         profiles: &ProfileRegistry,
         profile: AgentProfile,
     ) -> Result<bool, StoreError> {
         match self {
-            Entry::Caller => profiles.try_update_preserving_hierarchy(profile),
+            Entry::Caller | Entry::Create(_) => profiles.try_update_preserving_hierarchy(profile),
             Entry::Internal => Ok(profiles.update_preserving_hierarchy(profile)),
         }
     }
 
+    /// `Ok(false)` = a create's guard answered `false`: nothing inserted.
     fn upsert_preserving_hierarchy(
         self,
         profiles: &ProfileRegistry,
         profile: AgentProfile,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         match self {
-            Entry::Caller => profiles.try_upsert_preserving_hierarchy(profile),
+            Entry::Caller => profiles
+                .try_upsert_preserving_hierarchy(profile)
+                .map(|()| true),
             Entry::Internal => {
                 profiles.upsert_preserving_hierarchy(profile);
-                Ok(())
+                Ok(true)
             }
+            // Only an id not in the roster is registered here, so the snapshot is inserted as is.
+            Entry::Create(still) => profiles.try_upsert_where(profile, still),
         }
     }
 
@@ -482,7 +581,7 @@ impl Entry {
         id: AgentId,
     ) -> Result<Option<bool>, StoreError> {
         match self {
-            Entry::Caller => profiles.try_release_session_id(id),
+            Entry::Caller | Entry::Create(_) => profiles.try_release_session_id(id),
             Entry::Internal => Ok(profiles.release_session_id(id)),
         }
     }
@@ -494,7 +593,7 @@ impl Entry {
 ///
 /// ★The enumeration of 2 is **managed by hand**★: first-submission draw ([`backend::assigns_session_id`]) · link connection
 /// ([`backend::declares_link`] — the handshake response feeds the latch) · control plane ([`backend::supports_control_channel`]). A fourth
-/// path must be added here — the compiler cannot catch the omission. Today: claude · gemini · codex true, shell false.
+/// path must be added here — the compiler cannot catch the omission. Today: claude · codex true, shell false.
 /// ★codex's terminal mode is true **by chance**★ — its field is on for MCP mail (ADR-0214) while the real fill path is the child's writer
 /// lock (ADR-0218); turning that field off for mail reasons would **silently** flip this to false. App-server mode stands on `declares_link`.
 /// ★Without it (do not bring back)★: the previous incarnation's value stays in the field `resume_session_id` reads, so **the resume rewinds
@@ -506,24 +605,63 @@ impl Entry {
 // ADR-0217
 // ADR-0218
 // ADR-0226
-pub(crate) fn fresh_spawn_release_session_id(command: &AgentCommand, mode: SpawnMode) -> bool {
+pub(crate) fn fresh_spawn_release_session_id(
+    harness: &dyn AgentHarness,
+    command: &AgentLaunch,
+    mode: SpawnMode,
+) -> bool {
     matches!(mode, SpawnMode::Fresh)
-        && (backend::assigns_session_id(command)
-            || backend::supports_control_channel(command)
-            || backend::declares_link(command))
+        && (backend::assigns_session_id(harness, command)
+            || backend::supports_control_channel(harness)
+            || backend::declares_link(harness, command))
+}
+
+/// One activation's launch budget — the launch reply bound from now. An activation entry (a wake, a spawn, a boot restore)
+///   starts it once and hands it to everything that activation asks its harness: the mode decision, the resolve, the spawn
+///   body and the resume-failure classification — no second independent deadline. No caller deadline reaches the manager,
+///   so the budget is measured from where the activation starts.
+// ADR-0360
+// ADR-0441
+pub fn launch_budget() -> CallCtx {
+    CallCtx::until(Instant::now() + Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS))
+}
+
+/// The harness an activation runs and that activation's launch budget — resolved once at the activation entry and handed
+///   down, so every harness call of one activation answers within one deadline.
+// ADR-0441
+struct LaunchHarness {
+    handle: HarnessHandle,
+    call: CallCtx,
+}
+
+impl LaunchHarness {
+    fn harness(&self) -> &dyn AgentHarness {
+        self.handle.harness()
+    }
 }
 
 /// The **resume handle** this spawn hands to the backend — ★`None` on Fresh even if a value is stored★. This line makes 「`resume_session_id`
 /// exists ⟺ resuming incarnation」 hold for two consumers that look at different arguments (argv assembly looks at `(mode, handle)`, the
 /// reclamation decision at the handle only); only this place could produce "Fresh with a handle". Not passing the mode to the backend is the
-/// `AgentBackend::open_spawn` contract, and this function is what makes that inexpressibility real.
+/// `AgentHarness::open_spawn` contract, and this function is what makes that inexpressibility real.
 // ADR-0185
 // ADR-0218
-fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid::Uuid> {
+fn resume_handle_for(mode: SpawnMode, stored: Option<SessionId>) -> Option<SessionId> {
     match mode {
         SpawnMode::Resume => stored,
         SpawnMode::Fresh => None,
     }
+}
+
+/// Whether a spawn handed `resume_session_id` continues a conversation. Outside ACP a nil UUID ([`SessionId::is_nil_uuid`])
+///   is no handle: a harness whose id the held-file capture discovers launches fresh on it, and one that resumes by the
+///   stored id refuses it, so no spawn that came up resumed a nil id. Same rule as the plugin harness's `resume_handle`
+///   (plugin-host `agent_impl.rs`) and the built-in guest's codex `resume_argument`
+///   (`plugins/builtin-agent-harnesses/src/codex/mod.rs`). An ACP launch reopens whatever id it holds, so any handle continues.
+// ADR-0218
+// ADR-0475 decision 9
+fn continues_conversation(acp: bool, resume_session_id: Option<&SessionId>) -> bool {
+    resume_session_id.is_some_and(|id| acp || !id.is_nil_uuid())
 }
 
 /// **Our side's session id** handed to the backend and the first-submission latch — `Some` only for issuing-axis backends (Fresh = newly
@@ -534,11 +672,12 @@ fn resume_handle_for(mode: SpawnMode, stored: Option<uuid::Uuid>) -> Option<uuid
 // ADR-0185
 // ADR-0226
 fn session_id_to_hand_over(
-    command: &AgentCommand,
+    harness: &dyn AgentHarness,
+    command: &AgentLaunch,
     mode: SpawnMode,
-    stored_handle: Option<uuid::Uuid>,
-) -> Option<uuid::Uuid> {
-    if !backend::assigns_session_id(command) {
+    stored_handle: Option<SessionId>,
+) -> Option<SessionId> {
+    if !backend::assigns_session_id(harness, command) {
         return None;
     }
     match mode {
@@ -553,9 +692,9 @@ fn session_id_to_hand_over(
 /// ★Compare-and-swap ([`ProfileRegistry::commit_session_id`])★: writes only if the field is `expected` (what this incarnation saw at start —
 /// Fresh `None` after clearing · Resume the stored value) or already that value; ★not the overwrite `observe_session_id`★ (a claude file
 /// watcher change before the first submission would be rewound). On success `expected` moves (defensive; production calls once).
-/// The `String` → `Uuid` decoding is here (profile schema knowledge, not `backend/` — ADR-0004). ★Do not assume v4★: codex gives UUIDv7
-/// (`01a0a08f-…`) while claude's is a drawn v4, in the same `backend_session_id` field; ★no version validation★ (`Uuid::parse_str` accepts both).
-/// ★Unreadable → logged and **dropped**, never a panic★: this call runs outside the containment marker, so a panic would let the hook end the
+/// The `String` → [`SessionId`] decoding is here (profile schema knowledge, not `backend/` — ADR-0004): an opaque id of 1–256 bytes
+///   with no control character — a UUID of any version, or an ACP adapter's own id (ADR-0475 decision 9).
+/// ★Unusable → logged and **dropped**, never a panic★: this call runs outside the containment marker, so a panic would let the hook end the
 /// daemon over a format change (ADR-0292); a failed record just makes the resume fall to Fresh, honestly reported. ★The value is not logged★.
 /// ★Pins the incarnation marker (ADR-0007/0163)★: bound to one spawn, a record arriving after **a newer incarnation stood** is refused; a
 /// session that **only ended** keeps the marker, so this is no late-record block (that window: the link's `record_session_id` doc).
@@ -570,24 +709,24 @@ fn session_id_sink(
     profiles: Arc<ProfileRegistry>,
     id: AgentId,
     incarnation: u32,
-    expected: Option<uuid::Uuid>,
+    expected: Option<SessionId>,
 ) -> backend::SessionIdSink {
     let expected = Mutex::new(expected);
     Arc::new(move |raw: &str| {
         // ★Do not put the record call in a match guard★ — a side-effecting guard runs 0 or 2 times if an arm slips in front; keep decision and branching apart.
-        let sid = match uuid::Uuid::parse_str(raw) {
+        let sid = match SessionId::parse(raw) {
             Ok(sid) => sid,
             Err(e) => {
                 tracing::warn!(
                     agent = %id,
                     epoch = incarnation,
-                    "could not read the session id the backend gave as a uuid, dropping it: {e}"
+                    "could not read the session id the backend gave, dropping it: {e}"
                 );
                 return;
             }
         };
         let mut seen = sync::lock(&expected);
-        let written = profiles.commit_session_id(id, incarnation, *seen, sid);
+        let written = profiles.commit_session_id(id, incarnation, seen.as_ref(), sid.clone());
         if written {
             *seen = Some(sid);
         }
@@ -642,11 +781,15 @@ fn first_turn_sink_recording_hash(
 /// **every resume silently disappears**; a wiring structure test measures the carrying. `continues_conversation` = this spawn carried a
 /// resume handle (not that the resume succeeded).
 /// `launch_lease` = this incarnation's launch-material reclaim lease — carried on the session and reclaimed by the reaper (TRD S25 §5-2 4 (c2) ②).
+/// `handshake_hold` = the link holds a handshake until ready (an ACP link): the turn table shows the publication in a turn, so mail
+///   waits for the ready fold.
 // ADR-0226
+// ADR-0475 decision 12
 struct SpawnIncarnation {
     continues_conversation: bool,
     latch: Arc<SessionIdLatch>,
     launch_lease: LaunchLease,
+    handshake_hold: bool,
 }
 
 pub struct AgentManager {
@@ -687,7 +830,7 @@ pub struct AgentManager {
     name_allocation: Arc<Mutex<()>>,
 
     /// The turn observation table (the ADR-0113 fact layer) — shared by every `OutputCore` this manager launched. Written by `OutputCore::emit`
-    /// (★two calling threads★: the output pump and the injection thread emitting the input echo — turn.rs header), cleaned by
+    /// (★several calling threads★ — turn.rs header), cleaned by
     /// `OutputCore::finish` (★not the reaper★: the late-emit race must close at the finalize flag — ADR-0127 decision 5), read by consumers (the
     /// mail idle gate). ★A leaf★: nothing takes sessions/profiles while holding it (ADR-0006).
     // ADR-0113
@@ -703,6 +846,39 @@ pub struct AgentManager {
     // ADR-0334
     launch: LaunchPorts,
 
+    /// The harness registry port — default = [`NativeHarnesses`] (the native harnesses only); the daemon plugs its registry. An
+    ///   activation resolves its harness here once and hands the handle down; profile-level questions (resume) ask here too.
+    // ADR-0441
+    harnesses: Arc<dyn HarnessLookup>,
+
+    /// The runtime-store port an ACP launch asks for its adapter — default = [`NoRuntime`]; the daemon plugs its store.
+    // ADR-0475 decision 2
+    runtime: Arc<dyn AdapterRuntime>,
+
+    /// The control plane's MCP attach evidence every ACP link reads — default = no binding ever seen; the daemon plugs its
+    ///   control registry ([`AgentManager::with_attach_watch`]).
+    // ADR-0475 decision 7
+    attach: Arc<dyn McpAttachWatch>,
+
+    /// The launches waiting for their runtime adapter — read by `list_agents` · `roster` and the reaper's list, consulted by
+    ///   `kill_agent` · `try_delete_agent` · `shutdown_all`, settled only in `manager/preparing.rs`.
+    // ADR-0475
+    pending_launches: Arc<PendingTable>,
+
+    /// Set once the `agent-preparing` thread runs ([`AgentManager::start_preparing`]) — until then nothing could open a pending
+    ///   launch, so a launch whose adapter is not usable fails at once with the store's state.
+    // ADR-0475
+    preparing: OnceLock<()>,
+
+    /// How often the `agent-preparing` thread looks at every waiting entry again without a change notice — a missed push or a
+    ///   dead notifier cannot strand an entry.
+    // ADR-0475
+    pending_rescan: Duration,
+
+    /// Test only — called at the named points of a delete and of a pending publication, so a test can hold one side of a race there.
+    #[cfg(test)]
+    pending_points: Mutex<Option<preparing::PointHook>>,
+
     /// The window the resume verdict waits on a link without a connection axis (the link branch waits [`LINK_RESOLUTION_BACKSTOP`]) —
     /// always [`EARLY_EXIT_WINDOW`] outside tests. A test seam: tests expecting a refusal widen it so the verdict rests on the child's
     /// death or evidence, not on machine speed. ★Production must not change it★: [`crate::types::LAUNCH_REPLY_BOUND_SECS`] sums the
@@ -710,6 +886,13 @@ pub struct AgentManager {
     // ADR-0172
     // ADR-0360
     early_exit_window: Duration,
+
+    /// Per agent, the last notice set handed out with [`NoticeDelivery::OnAcknowledgement`] and not acknowledged yet. In
+    /// memory only: a daemon restart forgets it, so the set shows again on the next launch. ★Lock order★: only the roster
+    /// lock ([`ProfileRegistry`]) may be taken while it is held ([`AgentManager::deliver_notices`] checks the profile under
+    /// it); it is never taken while the roster lock is held.
+    // ADR-0491
+    pending_notices: Mutex<HashMap<AgentId, PendingNotices>>,
 
     /// Test only — when filled, the spawn sends the command it assembled and the materials on it here and stops before launching the process
     /// (measures argv without a real CLI).
@@ -729,6 +912,52 @@ pub struct AgentManager {
 struct SpawnReservation {
     spawning: Reservations,
     id: AgentId,
+}
+
+/// What a launch body is handed once its reservation is held ([`AgentManager::open_reserved`]) — the two steps the ordinary path and a
+///   pending launch's open do differently.
+// ADR-0475
+struct HeldLaunch {
+    reservation: SpawnReservation,
+    /// `Some` = a pending launch's open: its entry's tag drawn at the entry (reused, not drawn again) and this opening's ticket;
+    ///   `None` = an ordinary launch, which draws its tag (`ProfileRegistry::epoch_for_spawn`).
+    pending: Option<preparing::PendingOpen>,
+    /// The usable runtime adapter the launch needs; `None` = it needs none.
+    adapter: Option<AdapterLaunch>,
+}
+
+/// A pending launch's open as its publication sees it: the opening, and whether a Fresh open retires the stored session id once
+///   it is published.
+#[derive(Clone, Copy)]
+struct PendingPublication {
+    open: preparing::PendingOpen,
+    retire_handle: bool,
+}
+
+/// Why a launch body ended without a session.
+// ADR-0475
+enum OpenFailure {
+    Failed(PtyError),
+    /// A pending launch's open whose publication an earlier event withheld — its entry was settled in the publication section.
+    Withheld(preparing::Withheld),
+}
+
+impl From<PtyError> for OpenFailure {
+    fn from(error: PtyError) -> Self {
+        OpenFailure::Failed(error)
+    }
+}
+
+impl OpenFailure {
+    /// The error an ordinary launch answers — only a pending launch's open is ever withheld.
+    fn into_error(self, id: AgentId) -> PtyError {
+        match self {
+            OpenFailure::Failed(error) => error,
+            OpenFailure::Withheld(withheld) => PtyError::SpawnFailed(format!(
+                "the preparing launch of agent {id} was not published ({withheld:?})"
+            )),
+        }
+    }
 }
 
 /// The reservation table — each reserved id with who holds it.
@@ -824,16 +1053,21 @@ impl AgentManager {
         let sessions = Arc::new(RwLock::new(HashMap::new()));
         let turns = Arc::new(TurnObservations::new());
         let inputs_pending = Arc::new(InputsPendingTable::new());
+        let pending_launches = Arc::new(PendingTable::default());
 
         let deps = ReaperDeps {
             sessions: sessions.clone(),
             profiles: profiles.clone(),
             status_sink: status_sink.clone(),
             control: control.clone(),
+            pending: pending_launches.clone(),
         };
         let (reaper_tx, reaper_handle) = reaper::spawn_reaper(deps);
 
         Self {
+            pending_launches,
+            preparing: OnceLock::new(),
+            pending_rescan: preparing::PENDING_RESCAN,
             sessions,
             status_sink,
             profiles,
@@ -847,7 +1081,13 @@ impl AgentManager {
             turns,
             inputs_pending,
             launch: LaunchPorts::noop(),
+            harnesses: Arc::new(NativeHarnesses),
+            runtime: Arc::new(NoRuntime),
+            attach: Arc::new(acp_launch::NoAttachWatch),
+            #[cfg(test)]
+            pending_points: Mutex::new(None),
             early_exit_window: EARLY_EXIT_WINDOW,
+            pending_notices: Mutex::new(HashMap::new()),
             #[cfg(test)]
             spec_probe: Mutex::new(None),
         }
@@ -858,6 +1098,105 @@ impl AgentManager {
     pub fn with_launch_ports(mut self, launch: LaunchPorts) -> Self {
         self.launch = launch;
         self
+    }
+
+    /// Swaps the harness registry port — call before sharing (`Arc`).
+    // ADR-0441
+    pub fn with_harnesses(mut self, harnesses: Arc<dyn HarnessLookup>) -> Self {
+        self.harnesses = harnesses;
+        self
+    }
+
+    /// Swaps the runtime-store port — call before sharing (`Arc`).
+    // ADR-0475 decision 2
+    pub fn with_runtime(mut self, runtime: Arc<dyn AdapterRuntime>) -> Self {
+        self.runtime = runtime;
+        self
+    }
+
+    /// Swaps the MCP attach watch every ACP link reads — call before sharing (`Arc`).
+    // ADR-0475 decision 7
+    pub fn with_attach_watch(mut self, attach: Arc<dyn McpAttachWatch>) -> Self {
+        self.attach = attach;
+        self
+    }
+
+    /// The harness registry port this manager resolves launches through.
+    pub fn harnesses(&self) -> Arc<dyn HarnessLookup> {
+        self.harnesses.clone()
+    }
+
+    /// The harness `profile` launches, with the activation's launch budget `call` — a `Program` by its kind, a harness
+    ///   through the port (which may wait for a loading harness up to `call`, so never on an async task). An unavailable
+    ///   harness is a `SpawnFailed` naming it and the reason.
+    // ADR-0441
+    fn resolve_harness(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<LaunchHarness, PtyError> {
+        crate::harness_lookup::resolve(self.harnesses.as_ref(), &profile.command, call)
+            .map(|handle| LaunchHarness {
+                handle,
+                call: *call,
+            })
+            .map_err(|why| {
+                PtyError::SpawnFailed(format!(
+                    "agent harness '{}' unavailable: {why}",
+                    profile.command.harness_id().unwrap_or_default()
+                ))
+            })
+    }
+
+    /// [`AgentManager::resolve_harness`] for an activation entry: an unavailable harness fails the wake and is recorded as
+    ///   that entry's last failure — the agent stays asleep and shows why, never a silent fresh start (ADR-0082).
+    // ADR-0172
+    // ADR-0441
+    fn resolve_for_activation(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<LaunchHarness, PtyError> {
+        self.resolve_harness(profile, call).inspect_err(|e| {
+            self.note_activation_result(profile.id, None, Some(spawn_error_kind(e)));
+        })
+    }
+
+    /// Whether this stored profile resumes its stored session — the profile-level resume question, asked through the port
+    ///   within the activation's launch budget `call` ([`backend::can_resume_profile`]). `Err` = its harness is
+    ///   unavailable (the reason).
+    // ADR-0185
+    // ADR-0441
+    pub fn can_resume_profile(
+        &self,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<bool, PtyError> {
+        let harness = self.resolve_harness(profile, call)?;
+        Ok(backend::can_resume_profile(harness.harness(), profile))
+    }
+
+    /// The mode a wake of this stored profile starts in (ADR-0076): `Resume` when asked, or when its harness resumes the stored
+    ///   session ([`AgentManager::can_resume_profile`]); else `Fresh`. `call` = the activation's launch budget
+    ///   ([`launch_budget`]) — the caller hands the same one to [`AgentManager::activate_profile_within`]. `Err` = its
+    ///   harness is unavailable — recorded as the entry's last failure, so the agent stays asleep and shows why (ADR-0082).
+    ///   Blocking (it may wait for a loading harness).
+    // ADR-0185
+    // ADR-0441
+    pub fn activation_mode(
+        &self,
+        profile: &AgentProfile,
+        resume_requested: bool,
+        call: &CallCtx,
+    ) -> Result<SpawnMode, PtyError> {
+        let harness = self.resolve_for_activation(profile, call)?;
+        Ok(
+            if resume_requested || backend::can_resume_profile(harness.harness(), profile) {
+                SpawnMode::Resume
+            } else {
+                SpawnMode::Fresh
+            },
+        )
     }
 
     /// Test seam — swaps the resume early-exit window (the branch without a link watch only); call before sharing (`Arc`).
@@ -884,6 +1223,42 @@ impl AgentManager {
         self.profiles.store_status()
     }
 
+    /// "Preset attached to new agents" — every creation path applies it before registration
+    /// ([`crate::profile::NewAgentPreset::apply_to`]).
+    // ADR-0490
+    pub fn new_agent_preset(&self) -> crate::profile::NewAgentPreset {
+        self.profiles.new_agent_preset()
+    }
+
+    /// Whether the default preset is there for a new agent's Default slot — the launch-material source's judgement
+    /// ([`crate::launch::LaunchKitSource::default_preset_present`]).
+    // ADR-0520 decision 6
+    pub fn default_preset_present(&self) -> bool {
+        self.launch.kits.default_preset_present()
+    }
+
+    /// Sets "Preset attached to new agents" — a change with a caller (committed only if the save succeeds).
+    // ADR-0490
+    pub fn try_set_new_agent_preset(
+        &self,
+        next: crate::profile::NewAgentPreset,
+    ) -> Result<(), crate::profile::StoreError> {
+        self.profiles.try_set_new_agent_preset(next)
+    }
+
+    /// [`AgentManager::try_set_new_agent_preset`] only while `still` answers `true`, asked inside the registry lock —
+    /// `Ok(None)` = it did not hold and nothing changed (`agent.setNewAgentPreset` compares the library's change number
+    /// its judgement was made at — ADR-0400 decision 18); `Ok(Some(changed))` as
+    /// [`ProfileRegistry::try_set_new_agent_preset_if`].
+    // ADR-0490
+    pub fn try_set_new_agent_preset_if(
+        &self,
+        next: crate::profile::NewAgentPreset,
+        still: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, crate::profile::StoreError> {
+        self.profiles.try_set_new_agent_preset_if(next, still)
+    }
+
     // ★No mail-eligibility query verb here (do not revert)★: consumers read `AgentInfo::reads_messages` of the list snapshot; an ask-back verb by id
     //   would revive TOCTOU and per-session locks. The source is the value the session received from the backend at spawn
     //   (`AgentSession::reads_messages`), **not the profile** — `DeleteProfile` does not kill a live session, so the profile axis fails open
@@ -906,8 +1281,17 @@ impl AgentManager {
     /// and releases, then `profiles.list()` takes the profile lock, **sequential, not nested** (one lock would let profile saves block the
     /// envelope injection path — ADR-0119). ★Not atomic, not to be made atomic★: the residue between the two lookups was accepted by ADR-0116
     /// (bounded by a 24h TTL).
+    /// ★Pending rows are read first, then the sessions, then the profiles — three lookups, none nested★: a session wins over a
+    ///   pending row of the same id (`list_agents`'s rule), so the hand-over moment shows one entry.
     // ADR-0119
+    // ADR-0475
     pub fn roster(&self) -> Vec<RosterEntry> {
+        let mut pending: HashMap<AgentId, AgentInfo> = self
+            .pending_launches
+            .rows(&self.profiles)
+            .into_iter()
+            .map(|row| (row.id, row))
+            .collect();
         // ★The profile snapshot is **one sheet**; live entries' names and hierarchy come from it too (load-bearing)★ — taken separately, a rename +
         //   hierarchy move committed in between would put a combination that never existed (old name + new parent) in one row. The sessions↔profiles
         //   non-atomicity remains (ADR-0116); what is closed is profile↔profile. Side effect: no per-session `profiles.get` clone on the mail-send
@@ -944,15 +1328,24 @@ impl AgentManager {
                 cwd: info.cwd.clone(),
                 parent: profiles.get(&info.id).and_then(|p| p.parent_id),
                 live: Some(info),
+                pending: None,
+                failure: None,
             });
         }
         for (_, p) in profiles.drain() {
             if live_ids.contains(&p.id) {
                 continue;
             }
+            let pending = pending.remove(&p.id);
             entries.push(RosterEntry {
                 id: p.id,
                 canonical_name: p.canonical_name_when_live(),
+                failure: if pending.is_none() {
+                    p.last_failure_reason.clone()
+                } else {
+                    None
+                },
+                pending,
                 // It is an owned value, so it is **moved** — if valid UTF-8 the buffer is reused, otherwise a lossy copy only then.
                 cwd: p
                     .cwd
@@ -977,7 +1370,7 @@ impl AgentManager {
         self.profiles.list_presented()
     }
 
-    pub fn agent_backend_session_id(&self, id: AgentId) -> Option<uuid::Uuid> {
+    pub fn agent_backend_session_id(&self, id: AgentId) -> Option<SessionId> {
         self.profiles.get(id).and_then(|p| p.backend_session_id)
     }
 
@@ -992,20 +1385,21 @@ impl AgentManager {
     /// ★A change with a caller★ — `Err` = roster cap · suffix space exhausted · save refusal/failure ([`PtyError::Store`]); no registration then.
     // ADR-0291 R17 (E4)
     pub fn try_create_agent(&self, profile: AgentProfile) -> Result<AgentProfile, PtyError> {
-        let created = self.try_create_agent_if(profile, || true)?;
+        let created = self.try_create_agent_if(profile, |_| true)?;
         Ok(created.expect("an unconditional create always inserts"))
     }
 
-    /// [`AgentManager::try_create_agent`] whose insert also asks `still` inside the registry lock, just before it —
-    /// `Ok(None)` = `still` answered `false`: nothing registered, and the name-allocation gate and the registry lock
-    /// are released on return, so the caller may judge again (`agent.new {presets}` compares the library's change
-    /// number there — ADR-0400 decision 18). `still` takes no lock but a leaf and never calls back into the manager.
+    /// [`AgentManager::try_create_agent`] whose insert also asks `still` inside the registry lock, just before it, with the
+    /// registry's "Preset attached to new agents" — `Ok(None)` = `still` answered `false`: nothing registered, and the
+    /// name-allocation gate and the registry lock are released on return, so the caller may judge again (`agent.new
+    /// {presets}` compares the library's change number there — ADR-0400 decision 18; a create with the setting compares
+    /// the setting it applied — ADR-0490). `still` takes no lock but a leaf and never calls back into the manager.
     // ADR-0291 R17 (E4)
     // ADR-0400 decision 18
     pub fn try_create_agent_if(
         &self,
         mut profile: AgentProfile,
-        still: impl FnOnce() -> bool,
+        still: impl FnOnce(&NewAgentPreset) -> bool,
     ) -> Result<Option<AgentProfile>, PtyError> {
         profile.display_name = normalize_display_name(profile.display_name.take());
         // ★The derivation is also inside the gate★: a read outside would open a window **between derivation and observation** (someone commits the same name in between, both see it free).
@@ -1018,7 +1412,7 @@ impl AgentManager {
         profile.display_name = Some(self.assign_new_name(&roster, profile.id, desired)?);
         let inserted = self
             .profiles
-            .try_upsert_if(profile.clone(), still)
+            .try_upsert_where(profile.clone(), still)
             .map_err(PtyError::Store)?;
         Ok(inserted.then_some(profile))
     }
@@ -1045,9 +1439,29 @@ impl AgentManager {
     }
 
     /// Agent deletion (tree "delete") — a change with a caller: a save `Err` does not delete ([`PtyError::Store`]); a missing id also attempts a save, so in a refusal state it is `Err`.
+    ///
+    /// ★Three steps around the pending lock — the commit boundary it shares with a pending launch's publication★: ① mark the id,
+    ///   ② save the removal outside any pending section, ③ on a saved removal drop the mark and the pending launch (a waiting one is
+    ///   removed, an opening one is cancelled), on a refused save drop the mark only. `profiles.try_remove` commits in memory only
+    ///   after its save, so the profile check alone cannot see a delete that is still saving; the mark makes a publication between
+    ///   ① and ③ back off to waiting instead of putting a session on a profile being deleted.
+    /// A deletion also drops the agent's unacknowledged notice set — there is no profile left to record it on.
     // ADR-0291 R17 (E4)
+    // ADR-0475
+    // ADR-0491
     pub fn try_delete_agent(&self, id: AgentId) -> Result<(), PtyError> {
-        self.profiles.try_remove(id).map_err(PtyError::Store)
+        self.mark_pending_delete(id);
+        #[cfg(test)]
+        self.pending_point(preparing::PendingPoint::DeleteMarked);
+        let saved = self.profiles.try_remove(id);
+        #[cfg(test)]
+        self.pending_point(preparing::PendingPoint::DeleteSaved);
+        self.finish_pending_delete(id, saved.is_ok());
+        saved.map_err(PtyError::Store)?;
+        // The profile goes before this lock is taken: `deliver_notices` inserts a token only while the profile exists,
+        //   under this lock, so a launch finishing around the delete leaves no token behind.
+        sync::lock(&self.pending_notices).remove(&id);
+        Ok(())
     }
 
     /// Display name override set/clear (tree "rename").
@@ -1227,14 +1641,16 @@ impl AgentManager {
         }
     }
 
-    /// The point where spawn adds a profile **not in the roster** — before launch preprocessing (only `spawn_agent_watching_link` calls it),
-    /// so preprocessing always reads an entry that is in the roster. Present = does nothing (updates: [`Self::register_for_spawn`]).
+    /// The point where spawn adds a profile **not in the roster** — called by the launch body ([`Self::open_reserved`], before launch
+    /// preprocessing, so preprocessing always reads an entry that is in the roster) and by a pending entry (`manager/preparing.rs`
+    /// `enter_pending`, before its row; its open later finds the id present). Present = does nothing (updates: [`Self::register_for_spawn`]).
     /// `entry` picks the registry entry. Returns = whether it added.
     ///
     /// ★The launch material is checked on the caller's copy **before** the add — a block adds nothing★ (a create path
     ///   checks before it creates): a block after the add would leave in the roster an entry that cannot start, which
     ///   the caller then has to wake or delete by the id its answer names. A block on the re-check after the add can
-    ///   still happen (partial success). That check runs in `scope`, the launch's one scope.
+    ///   still happen (partial success). That check runs in `scope` — the launch's one scope, or the pending entry's own (one per
+    ///   launch attempt).
     ///
     /// ★★Uniqueness · the cap apply **only to new registrations** — epoch replacement is not a rename (ADR-0115 §Impact · ADR-0007)★★:
     /// restart / restore (`restore_all` · `restore_one`) / reactivation (`activate_profile`) / `resume_no_fallback` replace the map entry of
@@ -1245,8 +1661,8 @@ impl AgentManager {
     /// would pay a full scan + canonicalize per asleep agent inside the gate.
     /// ★Not every resurrection path is closed★: a deletion finished **before** registration started looks 「absent」 and goes to new
     /// registration; telling them apart needs the caller to say "this entry existed" — not in the `spawn_agent` signature (unresolved).
-    /// ★`Err` = launch block · roster cap · suffix exhausted · (`Entry::Caller`) save refusal/failure★ — the spawn aborts (no duplicate
-    /// name; roster unchanged on save `Err`).
+    /// ★`Err` = launch block · roster cap · suffix exhausted · (`Entry::Caller`) save refusal/failure · (`Entry::Create`) its guard
+    /// refusing ([`PtyError::LaunchRaced`], nothing inserted)★ — the spawn aborts (no duplicate name; roster unchanged on save `Err`).
     // ADR-0115
     // ADR-0291 R17 (E3)
     // ADR-0319
@@ -1256,6 +1672,7 @@ impl AgentManager {
         scope: &LaunchScope,
         profile: &AgentProfile,
         entry: Entry,
+        call: &CallCtx,
     ) -> Result<bool, PtyError> {
         // An existing id has no name allocation at all, so the gate is not taken. Between 「is it there」 and 「insert」 this id's spawn
         //   reservation covers — two spawns of the same id never come here together.
@@ -1264,7 +1681,7 @@ impl AgentManager {
         }
         // **Before** taking the name-assignment gate — the check is called holding no manager lock (asset-library lock → manager lock, one
         //   direction).
-        self.check_before_create(scope, profile)?;
+        self.check_before_create(scope, profile, call)?;
         let mut fresh = profile.clone();
         fresh.display_name = normalize_display_name(fresh.display_name.take());
         let _gate = self.lock_name_allocation();
@@ -1273,19 +1690,26 @@ impl AgentManager {
         check_roster_capacity(&roster)?;
         let desired = fresh.canonical_name_when_live();
         fresh.display_name = Some(self.assign_new_name(&roster, fresh.id, desired)?);
-        entry
+        // ADR-0490: a create's guard refusing means its presets changed under it — nothing inserted; it builds again.
+        if !entry
             .upsert_preserving_hierarchy(&self.profiles, fresh)
-            .map_err(PtyError::Store)?;
+            .map_err(PtyError::Store)?
+        {
+            return Err(PtyError::LaunchRaced);
+        }
         Ok(true)
     }
 
-    /// The point where spawn merges the caller copy into the roster (only `spawn_agent_watching_link` calls it · after launch preprocessing) —
-    /// fields whose author is the runtime keep the roster value (`merge_preserving_live`). `entry` picks the registry entry.
+    /// The point where spawn merges the caller copy into the roster — fields whose author is the runtime keep the roster value
+    /// (`merge_preserving_live`). `entry` picks the registry entry. Called by the launch body ([`Self::open_reserved`], after launch
+    /// preprocessing) and by a pending entry (`manager/preparing.rs` `enter_pending`, with no preprocessing — no process starts from it,
+    /// and its open preprocesses the merged roster values before anything is launched).
     ///
     /// ★Never inserts an absent id★ — new registration was finished by [`Self::ensure_registered`] before preprocessing, so absent here means
     ///   deleted in between. Not called for a just-inserted id — the inserted value is that copy, so there is nothing to merge, and calling it
     ///   would make two saves for an on-the-spot creation, the second failure misreported as 「not created」.
-    /// Command · env are the fields this merge moves from the copy to the roster — it is reached only when launch preprocessing found them equal to the checked values.
+    /// Command · env are the fields this merge moves from the copy to the roster — on the launch body's path it is reached only when launch
+    /// preprocessing found them equal to the checked values.
     /// ★Err = deleted in between · (`Entry::Caller`) save refusal · failure★ — the spawn aborts on that Err.
     // ADR-0115
     // ADR-0291 R17 (E3)
@@ -1331,7 +1755,8 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<SpawnOutcome, PtyError> {
-        self.spawn_agent_watching_link(profile, mode, Entry::Caller)
+        let harness = self.resolve_harness(profile, &launch_budget())?;
+        self.spawn_agent_watching_link(&harness, profile, mode, Entry::Caller, LaunchOrigin::Other)
             .map(|(o, _, _)| o)
     }
 
@@ -1347,34 +1772,45 @@ impl AgentManager {
     /// insert (the same shape).
     /// The third slot = this launch's notices — `Some` exactly when this call started a process (`Started`), `None` on
     ///   a moot request. It records nothing; a caller-facing entry decides that ([`NoticeDelivery`]).
+    /// An ACP launch whose runtime adapter is still being prepared starts nothing: it becomes a pending row and answers
+    ///   [`SpawnOutcome::Preparing`] (`manager/preparing.rs`); the open later runs [`AgentManager::open_reserved`] with the
+    ///   entry's tag.
     // ADR-0291 R17 (E3 · D8)
     // ADR-0319
     // ADR-0341
     fn spawn_agent_watching_link(
         &self,
+        harness: &LaunchHarness,
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
+        origin: LaunchOrigin,
     ) -> Result<(SpawnOutcome, Option<LinkWatch>, Option<LaunchNotices>), PtyError> {
+        // ADR-0441: `harness` is the one the activation entry resolved — every harness call of this launch goes to it, within
+        //   that activation's launch budget.
+        let call = harness.call;
+        let harness = harness.harness();
         // ★The reservation is taken **before the roster lookup** — do not revert the order★: on a link declaring a connection it lives **until the
         //   connection outcome** ([`LinkWatch`]), while the session is on the roster but **not yet known to take input**. Looking up first would let a
         //   second request answer `Moot(Some(..))` 「it is up」, and when the first then fails and collects it the second caller **holds as alive an
         //   agent about to die**. Reservation first answers `Moot(None)` (「already launching」). ★On links without a connection axis the order changes
         //   nothing★ (the reservation ends with this function).
-        let reservation = match SpawnReservation::reserve(
-            self.spawning.clone(),
-            profile.id,
-            ReservationHolder::Launch,
-        ) {
-            Ok(reservation) => reservation,
+        // ADR-0475: taken in one pending-lock section with the look at the agent's pending entry, which also ends an earlier
+        //   stop's answer for the agent ([`AgentManager::reserve_ordinary_launch`]).
+        let (reservation, waiting) = match self.reserve_ordinary_launch(profile.id) {
+            Ok(reserved) => reserved,
             // The winner has not yet put it on the roster, or even if it has, that connection has not produced its outcome yet — either way
-            // we have no ground to answer 「it is up」.
+            // we have no ground to answer 「it is up」. A pending launch being opened answers with its row (ADR-0475).
             Err(ReservationHolder::Launch) => {
                 tracing::info!(
                     agent = %profile.id,
                     "spawn_agent: already launching — this request has nothing to do (moot)"
                 );
-                return Ok((SpawnOutcome::Moot(None), None, None));
+                return Ok((
+                    SpawnOutcome::Moot(self.pending_launches.row(profile.id, &self.profiles)),
+                    None,
+                    None,
+                ));
             }
             // ADR-0386: a refusal, not moot — no other launch is bringing the agent up.
             Err(ReservationHolder::WorkingFolder) => return Err(PtyError::WorkingFolderChanging),
@@ -1397,6 +1833,70 @@ impl AgentManager {
             ));
         }
 
+        // ADR-0475: a launch waiting for its runtime adapter is a pending row, not a session — this request has nothing to do and
+        //   answers with that row, as the reservation's section read it (no entry can enter while this launch holds the reservation).
+        if let Some(row) = waiting {
+            tracing::info!(
+                agent = %profile.id,
+                "spawn_agent: preparing — this request has nothing to do (moot)"
+            );
+            return Ok((SpawnOutcome::Moot(Some(row)), None, None));
+        }
+
+        // ADR-0475 decision 2: a launch the harness serves over ACP passes its host checks and the runtime gate before anything
+        //   of it is registered, prepared or issued — the bridge then replaces `build_spec` and `open_spawn` below. An adapter
+        //   still being prepared makes the launch a pending row instead (`manager/preparing.rs`).
+        let adapter = if backend::transport_shape(harness, &profile.command) == TransportShape::Acp
+        {
+            match self.acp_preflight(harness, profile)? {
+                AcpGate::Ready(adapter) => adapter,
+                AcpGate::Prepare(key) => {
+                    let row =
+                        self.enter_pending(harness, profile, mode, entry, origin, key, &call)?;
+                    // The entry stands with no reservation — its open takes one again.
+                    drop(reservation);
+                    return Ok((SpawnOutcome::Preparing(row), None, None));
+                }
+            }
+        } else {
+            None
+        };
+        self.open_reserved(
+            harness,
+            call,
+            profile,
+            mode,
+            entry,
+            HeldLaunch {
+                reservation,
+                pending: None,
+                adapter,
+            },
+        )
+        .map_err(|failure| failure.into_error(profile.id))
+    }
+
+    /// The launch once its reservation is held — shared by the ordinary path ([`AgentManager::spawn_agent_watching_link`]) and a
+    ///   pending launch's open (`manager/preparing.rs`), which differ only in those two steps: the reservation and the
+    ///   incarnation tag ([`HeldLaunch`]). Everything after them is this one body.
+    // ADR-0475
+    fn open_reserved(
+        &self,
+        harness: &dyn AgentHarness,
+        call: CallCtx,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        entry: Entry,
+        held: HeldLaunch,
+    ) -> Result<(SpawnOutcome, Option<LinkWatch>, Option<LaunchNotices>), OpenFailure> {
+        let HeldLaunch {
+            reservation,
+            pending,
+            adapter,
+        } = held;
+        let given_epoch = pending.map(|open| open.epoch);
+        let acp = backend::transport_shape(harness, &profile.command) == TransportShape::Acp;
+
         // One scope for this whole launch, opened after the reservation and the running check (a moot request opens
         //   none) and passed to every kit call below; every launch kind passes through here. Contract =
         //   `LaunchKitSource::begin_launch`.
@@ -1405,11 +1905,15 @@ impl AgentManager {
         let scope = self.launch.kits.begin_launch();
         // Preprocessing reads the roster entry, so an absent id (on-the-spot creation) is inserted first (the pre-insert check runs inside).
         // TRD S25 §1-5 (ga) 0
-        let inserted = self.ensure_registered(&scope, profile, entry)?;
+        // ADR-0475: a pending launch's open never creates its profile — one deleted meanwhile is refused by `register_for_spawn`.
+        let inserted = match given_epoch {
+            Some(_) => false,
+            None => self.ensure_registered(&scope, profile, entry, &call)?,
+        };
         // ★Launch preprocessing goes here — **after** the reservation · running check, **before** the incarnation marker · session derivation
         //   (ADR-0319)★: before the reservation, two launches of one agent would check together; after the marker · session derivation, the
         //   latch · marker would see a copy before alignment. A block cuts off before the control channel is issued.
-        let (plan, plan_notices) = self.prelaunch(&scope, profile)?;
+        let (plan, plan_notices) = self.prelaunch(&scope, profile, &call)?;
 
         // A just-inserted id is not merged — the inserted value is the copy, and with no previous incarnation there is no late record to slip in
         //   before the marker below.
@@ -1433,9 +1937,12 @@ impl AgentManager {
         //   (the roster reread · the session id clearing · the resume handle read) would make them silently return `None` — a resume silently
         //   becoming a new conversation, or a session without a profile on the roster. Four places, this line included, each check.
         // ADR-0007
-        let epoch = self.profiles.epoch_for_spawn(profile.id).ok_or_else(|| {
-            profile_vanished_mid_spawn(profile.id, "settling the incarnation marker")
-        })?;
+        // ADR-0475: a pending launch reuses the tag drawn at its entry, so its row, its failure record and its session carry one.
+        let epoch = match given_epoch {
+            Some(epoch) => self.profiles.get(profile.id).map(|_| epoch),
+            None => self.profiles.epoch_for_spawn(profile.id),
+        }
+        .ok_or_else(|| profile_vanished_mid_spawn(profile.id, "settling the incarnation marker"))?;
 
         // ★The launch-material guard is armed **before** preparation★ — on a failure during preparation or any failure afterwards
         //   before the session takes over, the Err path reclaims this incarnation's materials exactly once (`release` is safe for an
@@ -1464,7 +1971,7 @@ impl AgentManager {
             .get(profile.id)
             .ok_or_else(|| profile_vanished_mid_spawn(profile.id, "roster reread"))?;
         let profile = &reread;
-        // ADR-0337: the stored hash from this re-read — the value the codex translation compares against to decide
+        // ADR-0337: the stored hash from this re-read — the value a harness's translation compares against to decide
         //   whether to resend the instructions (the first-turn recording writes the new hash under the registry lock).
         kit.last_applied_instructions_hash = profile.last_applied_instructions_hash.clone();
 
@@ -1484,7 +1991,10 @@ impl AgentManager {
         //   - Resume: **only reads** the stored sid. Who gets our sid: [`session_id_to_hand_over`].
         // ★`None` = 「the profile vanished」 — cut, do not swallow★ (deleted after the marker settled).
         // ADR-0226
-        if fresh_spawn_release_session_id(&profile.command, mode) {
+        // ADR-0475: a pending launch's open retires the old handle only once it is published (`spawn_session`) — an open an
+        //   earlier event withholds leaves the profile's resume handle as it was.
+        let retire_handle = fresh_spawn_release_session_id(harness, &profile.command, mode);
+        if retire_handle && pending.is_none() {
             entry
                 .release_session_id(&self.profiles, profile.id)
                 .map_err(PtyError::Store)?
@@ -1519,17 +2029,18 @@ impl AgentManager {
         // ADR-0226
         if mode == SpawnMode::Resume
             && stored_handle.is_none()
-            && backend::can_resume_stored_session(&profile.command)
+            && backend::can_resume_stored_session(harness, &profile.command)
         {
             return Err(PtyError::SpawnFailed(format!(
                 "the resume handle vanished during spawn (agent {}) — not launching the process",
                 profile.id
-            )));
+            ))
+            .into());
         }
-        let resume_session_id = resume_handle_for(mode, stored_handle);
+        let resume_session_id = resume_handle_for(mode, stored_handle.clone());
 
-        let assigns_sid = backend::assigns_session_id(&profile.command);
-        let sid = session_id_to_hand_over(&profile.command, mode, stored_handle);
+        let assigns_sid = backend::assigns_session_id(harness, &profile.command);
+        let sid = session_id_to_hand_over(harness, &profile.command, mode, stored_handle.clone());
 
         // ADR-0086 ★Called right before spec assembly★ — `build_command_spec` must inject the endpoint the backend's way (claude=`--mcp-config`); the
         //   marker is the value settled above, so a token is issued per incarnation (lifetime = (AgentId,epoch)).
@@ -1539,7 +2050,7 @@ impl AgentManager {
         // ★Fail-closed (FIX 2)★: for a calling backend, `Err` (CSPRNG/file write failure) **aborts the spawn** (no agent running without a control
         //   channel). `Ok(None)` = legitimately not using one (Noop) → proceed. `Ok(Some)` → armed with ProvisionGuard below, so any failure before
         //   session registration reclaims the token/config; a non-calling backend (supports_control_channel=false) flows as `None`, outside fail-closed.
-        let control_endpoint = if backend::supports_control_channel(&profile.command) {
+        let control_endpoint = if backend::supports_control_channel(harness) {
             // ADR-0099: hand the backend's MCP capability to provision so the channel's physical wiring, the grants
             //   and the mail permission split together (consistency invariant = taught channels ⊆ wired channels —
             //   made one-directional by ADR-0126 decision 4). Priming does not split here: it comes only from the
@@ -1552,9 +2063,9 @@ impl AgentManager {
             // ★The third axis too★: deriving 「does it read the file we wrote」 from 「uses mail through MCP」 would hand a backend that enables MCP another way
             //   a plaintext token file it never reads (ADR-0209 · `backend::writes_mcp_config_file`).
             let needs = crate::types::ControlChannelNeeds {
-                accepts_mcp_config: backend::accepts_mcp_config(&profile.command),
-                writes_mcp_config_file: backend::writes_mcp_config_file(&profile.command),
-                uses_mail: backend::uses_mail(&profile.command),
+                accepts_mcp_config: backend::accepts_mcp_config(harness, &profile.command),
+                writes_mcp_config_file: backend::writes_mcp_config_file(harness, &profile.command),
+                uses_mail: backend::uses_mail(harness),
             };
             self.control
                 .provision(profile.id, epoch, needs)
@@ -1578,13 +2089,17 @@ impl AgentManager {
         //   entries, every request an unanswerable contract. ★Placed **after** the guard is armed★ so the issued token and file are reclaimed. Backend
         //   dispatch (ADR-0004).
         // ADR-0209
-        backend::precheck_control_endpoint(&profile.command, control_endpoint.as_ref()).map_err(
-            |e| {
-                PtyError::SpawnFailed(format!(
-                    "backend cannot use the provisioned control channel (fail-closed): {e}"
-                ))
-            },
-        )?;
+        backend::precheck_control_endpoint(
+            harness,
+            &profile.command,
+            control_endpoint.as_ref(),
+            &call,
+        )
+        .map_err(|e| {
+            PtyError::SpawnFailed(format!(
+                "the harness cannot use the provisioned control channel (fail-closed): {e}"
+            ))
+        })?;
 
         // ★`sid` is not passed as is — this field is **the stored backend sid** (ADR-0185 two axes)★: `sid` is filled only for issuing backends, so for codex
         //   it is always `None` even when a resumable value exists.
@@ -1599,47 +2114,79 @@ impl AgentManager {
         // TRD S25 §1-5 (na) 6
         // TODO(TRD S25 §5-2 4 (a)): `command` · `env` of `build_command_spec` · `materialize` still come from the reread roster — when a path that
         //   writes `command` · `env` appears, take them from the plan or redo the comparison.
-        let artifacts = backend::materialize(&profile.command, &kit, &cwd, &*self.launch.fs)
+        let artifacts = backend::materialize(
+            harness,
+            &profile.command,
+            &kit,
+            &cwd,
+            &*self.launch.fs,
+            &call,
+        )
+        .map_err(|e| {
+            PtyError::SpawnFailed(format!(
+                "launch-material placement failed: {e} (agent {})",
+                profile.id
+            ))
+        })?;
+        // ADR-0475 decision 2: an ACP launch is built by `chat_launch` — the same materials, the same endpoint (its MCP entry is
+        //   host-built from it) and the same resume handle — and its command is the adapter's.
+        let chat = if acp {
+            Some(
+                harness
+                    .chat_launch(
+                        &profile.command,
+                        adapter,
+                        resume_session_id.as_ref(),
+                        cwd.clone(),
+                        profile.env.clone(),
+                        control_endpoint.as_ref(),
+                        &artifacts,
+                        &call,
+                    )
+                    .map_err(|e| {
+                        PtyError::SpawnFailed(format!(
+                            "chat launch assembly failed: {e} (agent {})",
+                            profile.id
+                        ))
+                    })?,
+            )
+        } else {
+            None
+        };
+        let spec = match &chat {
+            Some(chat) => chat.spec.clone(),
+            None => backend::build_command_spec(
+                harness,
+                &profile.command,
+                mode,
+                sid.clone(),
+                resume_session_id.clone(),
+                cwd.clone(),
+                profile.env.clone(),
+                control_endpoint.clone(),
+                &artifacts,
+                &call,
+            )
             .map_err(|e| {
                 PtyError::SpawnFailed(format!(
-                    "launch-material placement failed: {e} (agent {})",
+                    "launch command assembly failed: {e} (agent {})",
                     profile.id
                 ))
-            })?;
-        let spec = backend::build_command_spec(
-            &profile.command,
-            mode,
-            sid,
-            resume_session_id,
-            cwd.clone(),
-            profile.env.clone(),
-            control_endpoint.clone(),
-            &artifacts,
-        );
+            })?,
+        };
         #[cfg(test)]
         self.probe_spec(&spec, &artifacts)?;
-
-        // ADR-0079: only json-mode claude actually reads the transcript — the terminal is restored by TUI PTY repaint
-        //   and shell has no conversation, so other backends return an empty Vec.
-        let seed_events = match mode {
-            SpawnMode::Resume => match sid {
-                Some(s) => backend::resume_transcript_events(&profile.command, &cwd, s),
-                None => Vec::new(),
-            },
-            SpawnMode::Fresh => Vec::new(),
-        };
 
         // ADR-0191: the backend hands out the real link and the session-carried values (caps · encoder · turn classifier · mail eligibility) **in one
         //   dispatch**; this place does not know the link's real type. Mail eligibility rides the session so a live session keeps it after profile
         //   deletion (`AgentManager::reads_messages`).
-        // ★This call launches the child — after the transcript read above★ (else the file is read while the program runs).
         // ADR-0185: where a backend that **fetches** the session id (codex) announces it — this incarnation's first-submission latch (ADR-0226), which writes
         //   the roster right before the first user turn. ★Handed unconditionally on purpose — no `receives_session_id()` axis★: it has no effect on
         //   backends that do not read it (unlike tokens/config files), so a declaration table would duplicate the impl's decision. The commit port binds the
         //   `epoch` above so a record after this spawn died cannot overwrite the next incarnation.
-        // ★The delivery port only for backends declaring a connection★ — elsewhere the supervisor would wait on a channel nobody calls (claude · shell ·
-        //   stdio · codex terminal get `None` and stay byte-identical). ★The marker is stamped **here**★ (`link_verdict_sink` has the reason).
-        let (link_sink, link_rx) = if backend::declares_link(&profile.command) {
+        // ★The delivery port only for backends declaring a connection★ — elsewhere the supervisor would wait on a channel nobody calls (shell ·
+        //   terminal mode get `None` and stay byte-identical). ★The marker is stamped **here**★ (`link_verdict_sink` has the reason).
+        let (link_sink, link_rx) = if backend::declares_link(harness, &profile.command) {
             let (tx, rx) = std::sync::mpsc::channel();
             (Some(link_verdict_sink(tx, epoch)), Some(rx))
         } else {
@@ -1655,46 +2202,69 @@ impl AgentManager {
             epoch,
             session_id_sink(self.profiles.clone(), profile.id, epoch, stored_handle),
         );
-        if let Some(s) = sid {
-            latch.offer(&s.to_string());
+        if let Some(s) = &sid {
+            latch.offer(s.as_str());
         }
-        let parts = backend::open_spawn(
-            &profile.command,
-            &spec,
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-            Some(latch.offer_sink()),
-            // ★A backend whose link owns the turn counts submissions here★ — that mode's session does not; whether to plug it in is the backend's decision (others drop it).
-            // ADR-0226 · ADR-0231: persisted when the id became real (the peer's first user message echo).
-            // ADR-0337: the hash recorded is the kit's (what this launch carried), not the re-read roster's.
-            Some(first_turn_sink_recording_hash(
-                &latch,
-                self.profiles.clone(),
-                profile.id,
-                epoch,
-                kit.instructions_hash.clone(),
-            )),
-            resume_session_id,
-            link_sink,
-            // ★The **same endpoint** passed to `build_command_spec` above★ — the command-line translation is done
-            //   there; this hands the same value over again for a backend whose channel needs control-plane data
-            //   when it opens (today only claude's leftover cleaner, which reads the agent id; codex ignores it —
-            //   its priming comes from the kit, ADR-0370). What a backend reads from it is the backend's call —
-            //   this site does not know (ADR-0004).
-            control_endpoint.as_ref(),
-            &artifacts,
-        )?;
+        // ★A backend whose link owns the turn counts submissions here★ — that mode's session does not; whether to plug it in is the backend's decision (others drop it).
+        // ADR-0226 · ADR-0231: persisted when the id became real (the peer's first user message echo).
+        // ADR-0337: the hash recorded is the kit's (what this launch carried), not the re-read roster's.
+        let first_turn_sink = first_turn_sink_recording_hash(
+            &latch,
+            self.profiles.clone(),
+            profile.id,
+            epoch,
+            kit.instructions_hash.clone(),
+        );
+        let parts = match chat {
+            // ADR-0475 decision 6: `acp::open` only spawns; the handshake starts after publication (`spawn_session`).
+            Some(chat) => self.open_acp(
+                harness,
+                &profile.command,
+                &profile.env,
+                chat,
+                AcpSinks {
+                    resume: resume_session_id.clone(),
+                    instructions_changed: artifacts.instructions_changed,
+                    session_id: latch.offer_sink(),
+                    first_turn: first_turn_sink,
+                    link: link_sink,
+                },
+            )?,
+            None => backend::open_spawn(
+                harness,
+                &profile.command,
+                &spec,
+                DEFAULT_COLS,
+                DEFAULT_ROWS,
+                Some(latch.offer_sink()),
+                Some(first_turn_sink),
+                resume_session_id.clone(),
+                link_sink,
+                // ★The **same endpoint** passed to `build_command_spec` above★ — the command-line translation is done
+                //   there; this hands the same value over again for a backend whose channel needs control-plane data
+                //   when it opens (today only claude's leftover cleaner, which reads the agent id; codex ignores it —
+                //   its priming comes from the kit, ADR-0370). What a backend reads from it is the backend's call —
+                //   this site does not know (ADR-0004).
+                control_endpoint.as_ref(),
+                &artifacts,
+            )?,
+        };
 
         // ADR-0226: these incarnation facts are held only by the session (what carries them on the wire is the subscription response).
         // ★The materials reclaim lease comes from the guard★ — so it reclaims through the source that prepared (not the port caught at manager construction).
         // TRD S25 §5-2 4 (c2) ③
         let incarnation = SpawnIncarnation {
-            continues_conversation: resume_session_id.is_some(),
+            continues_conversation: continues_conversation(acp, resume_session_id.as_ref()),
             latch,
             launch_lease: kit_guard.lease(),
+            handshake_hold: acp,
         };
+        let publication = pending.map(|open| PendingPublication {
+            open,
+            retire_handle,
+        });
         let (session, child_pid) =
-            self.spawn_session(profile.id, spec, parts, epoch, seed_events, incarnation)?;
+            self.spawn_session(profile.id, spec, parts, epoch, incarnation, publication)?;
 
         if let Some(g) = provision_guard.as_mut() {
             g.disarm();
@@ -1709,9 +2279,7 @@ impl AgentManager {
         //   reference value, so the resume axis would attach it to one without.
         if let (Some(s), Some(pid)) = (sid, child_pid) {
             if assigns_sid {
-                if let Some(source) =
-                    backend::session_id_source(&profile.command, profile.id, pid, s)
-                {
+                if let Some(source) = backend::session_id_source(harness, profile.id, pid, s) {
                     self.tracker.watch(profile.id, source);
                 }
             }
@@ -1748,8 +2316,8 @@ impl AgentManager {
     /// 2. **Fresh (truly new — no session)** — `spawn_fresh_settled`; normal creation, not a failure fallback (ADR-0076).
     /// 3. **Resume** — `resume_no_fallback` only; its Failed outcome is exposed as `Err`.
     ///
-    /// ★blocking★ is decided by the link's connection axis, not the mode: links not declaring a connection (claude · shell · stdio · codex terminal) —
-    /// Resume polls up to EARLY_EXIT_WINDOW (3s), Fresh returns at once; links declaring one (codex app-server) — **both** wait for the connection
+    /// ★blocking★ is decided by the link's connection axis, not the mode: links not declaring a connection (shell · terminal mode) —
+    /// Resume polls up to EARLY_EXIT_WINDOW (3s), Fresh returns at once; links declaring one (ACP chat) — **both** wait for the connection
     /// outcome, a **signal** (ADR-0201) returning immediately normally (~130ms), capped by [`LINK_RESOLUTION_BACKSTOP`] (giving up, not deciding).
     /// The reactivation and in-flight guards return at once on either axis. A failure can return sooner when the diagnostic stream speaks first.
     /// **Contract: call only on a blocking pool** — worst case is the backstop (15 s) plus the teardown's `session.kill` (pump join ≤ 5 s) with **no
@@ -1773,23 +2341,92 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<AgentInfo, PtyError> {
-        self.activate_profile_reporting(profile, mode, NoticeDelivery::Withheld)
-            .map(|a| a.info)
+        self.activate_profile_reporting(
+            profile,
+            mode,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Other,
+        )
+        .map(|a| a.info)
     }
 
     /// [`AgentManager::activate_profile`] plus the launch notices for the caller's reply ([`Activated::notices`]).
     ///
     /// `delivery` = whether the caller shows them. With [`NoticeDelivery::Delivered`] a success that started a process
     ///   (a fresh start, or a resume — incl. a resume request that opened a new conversation) records the notice
-    ///   fingerprint; an activation that launched nothing (already running) or failed anywhere — before the process,
-    ///   or after it (`EarlyVerdict::LinkFailed`, an early exit, a diagnosed resume failure) — records nothing.
+    ///   fingerprint; with [`NoticeDelivery::OnAcknowledgement`] such a success with a changed set answers a token
+    ///   ([`Activated::notice_token`]) and the set is recorded only when [`AgentManager::notices_shown`] gets it back —
+    ///   except a changed empty set, which gets no token and is recorded at once (ADR-0503 d2). An
+    ///   activation that launched nothing (already running) or failed anywhere — before the process, or after it
+    ///   (`EarlyVerdict::LinkFailed`, an early exit, a diagnosed resume failure) — records nothing and answers no token.
     // ADR-0341
+    // ADR-0491
+    // ADR-0503 d2
     // TRD S25 §1-5 「Notices once per agent」
+    /// `origin` = who asked ([`LaunchOrigin`]).
     pub fn activate_profile_reporting(
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+    ) -> Result<Activated, PtyError> {
+        self.activate_through(
+            profile,
+            mode,
+            delivery,
+            origin,
+            Entry::Caller,
+            &launch_budget(),
+        )
+    }
+
+    /// The caller activation body — `entry` = [`Entry::Caller`], or a create's [`Entry::Create`] (Fresh only); `call` = the
+    /// activation's launch budget (ADR-0441). A launch block of a screen launch keeps its launch-only rows
+    /// ([`AgentProfile::last_refusal`]).
+    fn activate_through(
+        &self,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        entry: Entry<'_>,
+        call: &CallCtx,
+    ) -> Result<Activated, PtyError> {
+        let activated = self.activate_entry(profile, mode, delivery, origin, entry, call);
+        if let (LaunchOrigin::Screen, Err(PtyError::LaunchBlocked(blocked))) = (origin, &activated)
+        {
+            // A block refuses before any incarnation — no epoch to compare.
+            self.note_refusal(profile.id, None, blocked.launch_only.clone());
+        }
+        activated
+    }
+
+    /// [`AgentManager::activate_profile_reporting`] within a launch budget the caller already started — a caller that decided
+    ///   the mode first ([`AgentManager::activation_mode`]) hands the same `call` here, so one activation runs on one deadline.
+    // ADR-0360
+    // ADR-0441
+    pub fn activate_profile_within(
+        &self,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        call: &CallCtx,
+    ) -> Result<Activated, PtyError> {
+        self.activate_through(profile, mode, delivery, origin, Entry::Caller, call)
+    }
+
+    /// The activation body under [`AgentManager::activate_through`] — the entry and the launch budget it was handed; `origin` goes
+    ///   with a launch that waits for its runtime adapter, whose open has no caller to answer.
+    fn activate_entry(
+        &self,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        entry: Entry<'_>,
+        call: &CallCtx,
     ) -> Result<Activated, PtyError> {
         // ★Before answering 「it is up」, check 「an activation without an outcome yet」 — do not revert the order★: on a link declaring a connection the
         //   incarnation on the roster may not yet take input ([`LinkWatch`]) and the request opening that interval holds the reservation; answering `Ok`
@@ -1797,6 +2434,15 @@ impl AgentManager {
         // ★`Err` is honest★: this request did nothing and has no live session to return (the Fresh branch below uses the same text) — extended here until the
         //   connection stands. ★Narrows the window, does not close it★: a few-command window remains before the reservation in
         //   `spawn_agent_watching_link` (ADR-0082 「Open items」 ③); what closed is the long one-handshake window.
+        // ADR-0475: a launch waiting for its runtime adapter answers with its row — read before the reservation, which an opening
+        //   one holds, so a wake during the whole pending phase gets the same answer.
+        if let Some(row) = self.pending_launches.row(profile.id, &self.profiles) {
+            tracing::info!(
+                agent = %profile.id,
+                "activate_profile: preparing — this request has nothing to do"
+            );
+            return Ok(Activated::launched_nothing(row));
+        }
         match self.reservation_holder(profile.id) {
             Some(ReservationHolder::Launch) => {
                 tracing::info!(
@@ -1820,32 +2466,26 @@ impl AgentManager {
             );
             // ★Writes nothing to 「the last failure」★: no activation was attempted — no failure to record, no ground to clear (as the moot branch of `spawn_agent`, ADR-0172).
             // No launch, so no notices and no fingerprint record either.
-            return Ok(Activated {
-                info: self.agent_info(&session),
-                notices: Vec::new(),
-            });
+            return Ok(Activated::launched_nothing(self.agent_info(&session)));
         }
 
+        // ADR-0441: the activation resolves its harness once here, within its launch budget, and hands both down to the spawn
+        //   and the resume verdict.
+        let harness = self.resolve_for_activation(profile, call)?;
         if mode == SpawnMode::Fresh {
             // ★The record is made inside it — writing here would make two clearing points★ (only the place that saw the outcome knows what happened; as the Resume branch leaving it to `resume_no_fallback`).
-            let outcome = self.spawn_fresh_settled(profile, Entry::Caller);
+            let outcome = self.spawn_fresh_settled(&harness, profile, entry, origin);
             // If moot, return the session someone else launched (is launching); if not on the roster yet, look once more.
             // ★The text when still missing is not "a nonexistent agent"★: the profile exists and **another request is launching it**; `NotFound` would
             //   misidentify the cause to the caller and the LLM.
             // ADR-0172
             let (outcome, launched) = outcome?;
             return match outcome.into_info() {
-                Some(info) => Ok(Activated {
-                    info,
-                    notices: self.deliver_notices(profile.id, launched, delivery),
-                }),
+                Some(info) => Ok(self.deliver_notices(info, launched, delivery)),
                 // A moot spawn launched nothing — no notices.
                 None => self
                     .agent_info_by_id(profile.id)
-                    .map(|info| Activated {
-                        info,
-                        notices: Vec::new(),
-                    })
+                    .map(Activated::launched_nothing)
                     .map_err(|e| match e {
                         PtyError::NotFound(id) => PtyError::SpawnFailed(format!(
                             "another request is already starting agent {id}; this one did nothing"
@@ -1857,7 +2497,8 @@ impl AgentManager {
 
         // A refusal before launch (save · launch block · preparation race) is returned in its original form — the same answer as the
         //   Fresh branch's `?` (ADR-0291 R17 · ADR-0334).
-        let (outcome, spawned, launched) = self.resume_no_fallback(profile, Entry::Caller)?;
+        let (outcome, spawned, launched) =
+            self.resume_no_fallback(&harness, profile, entry, origin)?;
         match outcome {
             // Success and failure were already recorded inside `resume_no_fallback` (the only place knowing what happened); recording here would make two
             //   clearing points.
@@ -1881,12 +2522,18 @@ impl AgentManager {
                         None => return Err(e),
                     },
                 };
-                Ok(Activated {
-                    info,
-                    notices: self.deliver_notices(profile.id, launched, delivery),
-                })
+                Ok(self.deliver_notices(info, launched, delivery))
             }
             RestoreOutcome::Failed { reason } => Err(PtyError::SpawnFailed(reason)),
+            // ADR-0475: the launch waits for its runtime adapter — the pending row is what the caller is told.
+            RestoreOutcome::Preparing => {
+                spawned.map(Activated::launched_nothing).ok_or_else(|| {
+                    PtyError::SpawnFailed(format!(
+                        "activate_profile: agent {} is preparing but no row was returned",
+                        profile.id
+                    ))
+                })
+            }
             // Only resumable profiles enter, so other outcomes are unreachable (defensive Err). ★The defensive branch does not touch state★ — it does not know what happened and an assertive failure could stamp an
             //   agent that just launched (with no epoch guard).
             other => Err(PtyError::SpawnFailed(format!(
@@ -1895,28 +2542,141 @@ impl AgentManager {
         }
     }
 
-    /// The reply's notices of a successful caller activation — and, when the caller delivers them, the record that
-    /// this agent has been shown this set. `launched` is `None` when the activation launched nothing.
+    /// The answer of a successful caller activation with its notices — and, by `delivery`, the record that this agent
+    /// has been shown this set (`Delivered`, and `OnAcknowledgement` with a changed empty set — nothing to show) or the
+    /// token that records it later (`OnAcknowledgement` with another changed set). A launch of the same agent replaces
+    /// the token handed out before — unless that token is a newer launch's ([`AgentManager::newer_token_waits`]), which it
+    /// leaves alone and hands out none; an agent deleted meanwhile gets no token. `launched` is `None` when the activation
+    /// launched nothing.
     /// ★Call only on a success the caller is answered with★ — a failure must not mark the set as seen.
     // ADR-0341
+    // ADR-0491
+    // ADR-0503 d2
     fn deliver_notices(
         &self,
-        id: AgentId,
+        info: AgentInfo,
         launched: Option<LaunchNotices>,
         delivery: NoticeDelivery,
-    ) -> Vec<Notice> {
+    ) -> Activated {
         let Some(launched) = launched else {
-            return Vec::new();
+            return Activated::launched_nothing(info);
         };
-        if delivery == NoticeDelivery::Delivered {
-            self.profiles.record_notice_fingerprint(
-                id,
-                launched.epoch,
-                launched.baseline.as_deref(),
-                launched.fingerprint,
-            );
+        let id = info.id;
+        let changed = launched.baseline.as_deref() != Some(launched.fingerprint.as_str());
+        let set = ShownSet {
+            epoch: launched.epoch,
+            baseline: launched.baseline,
+            fingerprint: launched.fingerprint,
+        };
+        // Run notices are outside the fingerprint, so a set with only run notices is the empty set too.
+        let empty = set.fingerprint == crate::launch::notice_fingerprint(&[]);
+        let mut table = sync::lock(&self.pending_notices);
+        // ADR-0475: a launch completing after a newer launch of the agent handed out its token (a deferred open's notices,
+        //   `manager/preparing.rs`) leaves that token to it — neither dropped nor replaced.
+        let newer = self.newer_token_waits(&table, id, set.epoch);
+        // `superseded` = this call dropped a set handed out earlier and not acknowledged yet. An unchanged answer reports
+        //   it as a change: the screen drops a set it has not displayed only on a changed answer
+        //   (`launchNoticeQueue.ts` `queueLaunchNotices`), and a launch that started nothing answers the same as an
+        //   unchanged set but leaves the token valid, so the screen cannot tell the two apart itself.
+        let (notice_token, superseded) = match delivery {
+            NoticeDelivery::OnAcknowledgement if changed && !empty => {
+                // `try_delete_agent` removes the profile, then the token under this lock — checked under it, a token is
+                //   never inserted after that removal.
+                if newer {
+                    tracing::debug!(agent = %id, "notices pending: a newer launch's token waits — no token");
+                    (None, false)
+                } else if self.profiles.get(id).is_some() {
+                    let token = uuid::Uuid::new_v4().to_string();
+                    table.insert(
+                        id,
+                        PendingNotices {
+                            token: token.clone(),
+                            set,
+                        },
+                    );
+                    (Some(token), false)
+                } else {
+                    tracing::debug!(agent = %id, "notices pending: the agent is gone — no token");
+                    (None, false)
+                }
+            }
+            NoticeDelivery::Delivered => {
+                let superseded = drop_older_token(&mut table, id, newer);
+                drop(table);
+                self.record_shown(id, set);
+                (None, superseded)
+            }
+            // ADR-0503 d2: a changed empty set has nothing to show, so it counts as shown at once.
+            NoticeDelivery::OnAcknowledgement if changed => {
+                drop_older_token(&mut table, id, newer);
+                drop(table);
+                self.record_shown(id, set);
+                (None, false)
+            }
+            NoticeDelivery::OnAcknowledgement | NoticeDelivery::Withheld => {
+                (None, drop_older_token(&mut table, id, newer))
+            }
+        };
+        Activated {
+            info,
+            notices: launched.notices,
+            notices_changed: changed || superseded,
+            notice_token,
         }
-        launched.notices
+    }
+
+    /// Whether `id`'s waiting token belongs to a launch newer than the one of `epoch`. Incarnation tags are unordered
+    ///   (ADR-0163), so newer = the token's launch is the agent's current incarnation and `epoch`'s is not — a newer launch
+    ///   draws its tag before it inserts its token, and this reads both under the token table's lock
+    ///   (`pending_notices → profiles`). A token of an earlier incarnation is out of date either way: its set can no longer be
+    ///   recorded (`ProfileRegistry::record_notice_fingerprint` writes only for the current incarnation).
+    // ADR-0491
+    fn newer_token_waits(
+        &self,
+        table: &HashMap<AgentId, PendingNotices>,
+        id: AgentId,
+        epoch: u32,
+    ) -> bool {
+        table.get(&id).is_some_and(|pending| {
+            pending.set.epoch != epoch
+                && self
+                    .profiles
+                    .get(id)
+                    .is_some_and(|profile| profile.epoch == pending.set.epoch)
+        })
+    }
+
+    /// `agent.noticesShown`: records the set handed out with `token` as shown for `id` — `true` = the record changed.
+    /// A token that is not the agent's latest (a later launch replaced it, it was used already, or the daemon
+    /// restarted since) records nothing; the record itself is the compare-and-set of
+    /// [`ProfileRegistry::record_notice_fingerprint`], so a set a later launch compared against is never overwritten.
+    // ADR-0491
+    pub fn notices_shown(&self, id: AgentId, token: &str) -> bool {
+        let pending = {
+            let mut table = sync::lock(&self.pending_notices);
+            match table.get(&id) {
+                Some(pending) if pending.token == token => table.remove(&id),
+                _ => None,
+            }
+        };
+        match pending {
+            Some(pending) => self.record_shown(id, pending.set),
+            None => {
+                tracing::debug!(agent = %id, "notices shown: not the agent's latest token — nothing recorded");
+                false
+            }
+        }
+    }
+
+    /// The one record of a shown set — [`ProfileRegistry::record_notice_fingerprint`] with what the launch compared.
+    // ADR-0341
+    fn record_shown(&self, id: AgentId, set: ShownSet) -> bool {
+        self.profiles.record_notice_fingerprint(
+            id,
+            set.epoch,
+            set.baseline.as_deref(),
+            set.fingerprint,
+        )
     }
 
     /// `launched` with the link's run notices appended — each logged first at `warn` (a run notice is an anomaly, and a
@@ -1944,7 +2704,9 @@ impl AgentManager {
         })
     }
 
-    /// ★**The only point** writing 「the last failure」 (ADR-0172 decision 4 — amended)★. `None` = the activation held → clear. `Some(kind)` = record now.
+    /// ★**The only point** writing 「the last failure」 of an activation that reached a launch (ADR-0172 decision 4 — amended)★ — a preparing
+    /// launch's failure is written by its settlement instead, inside the pending section with its reason (`manager/preparing.rs`, ADR-0475).
+    /// `None` = the activation held → clear. `Some(kind)` = record now.
     ///
     /// ★The clearing condition is 「activation success」, not 「a conversation round trip held」 — do not revert★: a round trip is observed only by the turn-end
     /// signal (structured output only), while failure **classification** comes only from console bytes (structured sessions send diagnostics to stderr);
@@ -1961,7 +2723,15 @@ impl AgentManager {
         incarnation: Option<u32>,
         failure: Option<AgentFailureKind>,
     ) {
-        self.profiles.set_last_failure(id, incarnation, failure);
+        self.profiles
+            .set_last_failure(id, incarnation, failure, None);
+    }
+
+    /// ★The one point writing [`AgentProfile::last_refusal`]★: `rows` = a screen launch's launch-only block rows
+    /// (`incarnation` `None` — refused before one), or empty once a launch started a process (`Some(its epoch)` — the
+    /// late-write guard of `ProfileRegistry::set_last_refusal`).
+    fn note_refusal(&self, id: AgentId, incarnation: Option<u32>, rows: Vec<BlockReason>) {
+        self.profiles.set_last_refusal(id, incarnation, rows);
     }
 
     /// Whether this entry's activation is **still in progress without an outcome** — a launch holds its reservation. ★Reading the reservation table as is suffices — no second state★: its
@@ -1993,6 +2763,8 @@ impl AgentManager {
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
+        still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
         // Without this, `ensure_registered` would see the id, skip the add, and the call would silently become a wake
         //   that merges the caller's copy.
@@ -2005,12 +2777,19 @@ impl AgentManager {
                 created: false,
             });
         }
-        self.activate_profile_reporting(profile, SpawnMode::Fresh, delivery)
-            .map_err(|error| NotStarted {
-                error,
-                // A delete landing between the add and this read reports `false` — the end state still matches.
-                created: self.profiles.get(profile.id).is_some(),
-            })
+        self.activate_through(
+            profile,
+            SpawnMode::Fresh,
+            delivery,
+            origin,
+            Entry::Create(still),
+            &launch_budget(),
+        )
+        .map_err(|error| NotStarted {
+            error,
+            // A delete landing between the add and this read reports `false` — the end state still matches.
+            created: self.profiles.get(profile.id).is_some(),
+        })
     }
 
     /// The record of branches **settled by one spawn** — launched: clear with that incarnation's epoch; failed: record; **nothing to do: write nothing**.
@@ -2027,7 +2806,10 @@ impl AgentManager {
             Ok(SpawnOutcome::Started(info)) => {
                 self.note_activation_result(id, Some(info.epoch), None)
             }
-            Ok(SpawnOutcome::Moot(_)) | Err(PtyError::WorkingFolderChanging) => {}
+            // ADR-0475: a preparing launch has not started — its open records its own outcome.
+            Ok(SpawnOutcome::Moot(_))
+            | Ok(SpawnOutcome::Preparing(_))
+            | Err(PtyError::WorkingFolderChanging) => {}
             // There is no incarnation, so there is no generation to compare (the `None` branch of the `set_last_failure` contract).
             Err(e) => self.note_activation_result(id, None, Some(spawn_error_kind(e))),
         }
@@ -2052,14 +2834,22 @@ impl AgentManager {
     // ADR-0341
     fn spawn_fresh_settled(
         &self,
+        harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
+        origin: LaunchOrigin,
     ) -> Result<(SpawnOutcome, Option<LaunchNotices>), PtyError> {
-        let attempt = self.spawn_agent_watching_link(profile, SpawnMode::Fresh, entry);
+        let attempt =
+            self.spawn_agent_watching_link(harness, profile, SpawnMode::Fresh, entry, origin);
         let (result, watch, launched) = match attempt {
             Ok((outcome, watch, launched)) => (Ok(outcome), watch, launched),
             Err(e) => (Err(e), None, None),
         };
+        // A process started, so the checks a kept refusal holds passed — whatever the verdict below, the ready one too
+        //   (where ADR-0202 keeps the last failure).
+        if let Ok(SpawnOutcome::Started(info)) = &result {
+            self.note_refusal(profile.id, Some(info.epoch), Vec::new());
+        }
 
         // The three with no outcome to wait for fall out here — links without a connection axis · a request that made nothing (moot) · a failure before a process opened; all follow the old record discipline
         // (`note_spawn_result`).
@@ -2067,6 +2857,21 @@ impl AgentManager {
             self.note_spawn_result(profile.id, &result);
             return result.map(|outcome| (outcome, launched));
         };
+        self.settle_fresh_link(profile, info, watch, launched)
+    }
+
+    /// The link verdict of a Fresh launch that started a process — the success, failure and user-stop arms, each with its record. Also
+    ///   the verdict a pending launch's Fresh open waits for (`manager/preparing.rs`), holding the reservation in `watch` as here;
+    ///   that open clears a `RuntimeFailed` record after a success (`clear_runtime_failure`).
+    // ADR-0202
+    // ADR-0475
+    fn settle_fresh_link(
+        &self,
+        profile: &AgentProfile,
+        info: &AgentInfo,
+        watch: &LinkWatch,
+        launched: Option<LaunchNotices>,
+    ) -> Result<(SpawnOutcome, Option<LaunchNotices>), PtyError> {
         // ★The marker is carried **out of** the outcome★ — cleanup and record below happen as late as the decision, and the incarnation may have been collected and the next launched; a carried value makes
         //   both reach only this incarnation (ADR-0163/0164, match/mismatch only).
         let incarnation = info.epoch;
@@ -2153,15 +2958,16 @@ impl AgentManager {
         spec: CommandSpec,
         parts: backend::SpawnParts,
         epoch: u32,
-        seed_events: Vec<OutputEvent>,
         incarnation: SpawnIncarnation,
-    ) -> Result<(Arc<AgentSession>, Option<u32>), PtyError> {
+        pending: Option<PendingPublication>,
+    ) -> Result<(Arc<AgentSession>, Option<u32>), OpenFailure> {
         // ★Destructured by name — never `{ latch: _, .. }`★: the required argument carries the latch only this far; the wiring is measured by a structure test (`SpawnIncarnation` doc).
         // ADR-0226
         let SpawnIncarnation {
             continues_conversation,
             latch,
             launch_lease,
+            handshake_hold,
         } = incarnation;
         let backend::SpawnParts {
             transport,
@@ -2171,7 +2977,6 @@ impl AgentManager {
             turn_classifier,
             reads_messages,
             mid_turn,
-            delivery_ack,
         } = parts;
 
         // ADR-0113: plug in the shared turn observation table + this backend's signal classifier together — without them only this session falls out of observation.
@@ -2189,21 +2994,7 @@ impl AgentManager {
                 pending: self.inputs_pending.clone(),
             }),
         );
-
-        // 2.1. ★ADR-0079 seed-before-publish (load-bearing order)★: seed the restored past events of resume into the core Ring **before the session becomes
-        //      observable** (before the sessions map insert) — the core is still this function's local Arc, unreachable by subscribe/emit paths. Closes (a)
-        //      empty-ring replay: a reconnecting subscription slipping in between would replay an empty Ring and, since seed does not fan out, lose the past
-        //      permanently; (b) seq interleave: concurrent emits would break Ring order ([0,2,1]) and replay's `partition_point` premise. Still before
-        //      `start_pump`. Empty `seed_events` (Fresh · non-json · no transcript) is a no-op.
-        if !seed_events.is_empty() {
-            tracing::info!(
-                agent = %id,
-                epoch,
-                count = seed_events.len(),
-                "ADR-0079: resume transcript seed (before publish)"
-            );
-            core.seed(seed_events);
-        }
+        let hold_core = handshake_hold.then(|| core.clone());
 
         // ★ADR-0019 finish-snapshot hook★: called once on the finalize winner path of core.finish; snapshots intent · shutting_down **at that moment** and sends ReapMsg (no live read at reap time — avoids the
         //   crash→user-kill misclassification race). A send failure (reaper ended) is ignored.
@@ -2245,33 +3036,56 @@ impl AgentManager {
             // TRD S25 §5-2 4 (c2) ②: omitting this still compiles with no error — nobody reclaims the launched incarnation's volatile folder.
             .with_launch_lease(launch_lease)
             // ADR-0231: omitting this still compiles with no error — all of this incarnation's input goes to today's path.
-            .with_mid_turn(mid_turn, delivery_ack),
+            .with_mid_turn(mid_turn),
         );
 
-        // ★ADR-0113 claim the turn observation slot **before** the sessions map insert★: this incarnation takes that id's entry (replacing the previous one).
-        //   Before insert nothing can reach this core, so it is **always before the first signal**; reversed, that signal would mismatch the previous marker and
-        //   be dropped, and the incarnation would answer unobserved (not in a turn) — mail injection mid-turn. ★The old marker-ordering filter moved here★
-        //   (random markers order correctly only half the time — `turn::TurnObservations::register`).
-        // ADR-0113
-        self.turns.register(id, epoch);
-        // The waiting-list table goes in the same place for the same reason — it drops unregistered writes, so a late registration leaves that incarnation's list invisible to mail.
-        // ADR-0231
-        self.inputs_pending.register(id, epoch);
+        // ADR-0475: the publication is one pending-lock section — for a pending launch's open it checks the entry, publishes and
+        //   removes the entry together (`manager/preparing.rs`), so a stop finds either the entry or the session, never neither.
+        let publication = self.publish_in_pending_section(id, pending.map(|p| p.open), || {
+            // ★ADR-0113 claim the turn observation slot **before** the sessions map insert★: this incarnation takes that id's entry (replacing the previous one).
+            //   Before insert nothing can reach this core, so it is **always before the first signal**; reversed, that signal would mismatch the previous marker and
+            //   be dropped, and the incarnation would answer unobserved (not in a turn) — mail injection mid-turn. ★The old marker-ordering filter moved here★
+            //   (random markers order correctly only half the time — `turn::TurnObservations::register`).
+            // ADR-0113
+            self.turns.register(id, epoch);
+            // The waiting-list table goes in the same place for the same reason — it drops unregistered writes, so a late registration leaves that incarnation's list invisible to mail.
+            // ADR-0231
+            self.inputs_pending.register(id, epoch);
+            // ADR-0475 decision 12: the handshake hold — after the slot is claimed and before the session is visible to mail, so mail
+            //   arriving at publication waits for the link's ready fold.
+            if let Some(core) = hold_core {
+                core.observe_turn_signal(DoorSignal::Progress);
+            }
 
-        // ★ADR-0019 — register in sessions **before** starting the pump★: the finish hook sends ReapMsg; on a fast exit EOF→finish must find the session in the map
-        //    or reap is a no-op and the session becomes a zombie. `attach_pump` completes synchronously inside start, so `join_pump` is independent of insert order.
-        let replaced = self
-            .sessions
-            .write()
-            .expect("sessions poisoned")
-            .insert(id, session.clone());
-        // A replaced incarnation would miss the reaper's marker comparison and lose its material reclaim · permission revoke — the reservation ·
-        //   running check keeps this spot empty.
-        // TRD S25 §5-2 4 (c2) ②
-        debug_assert!(
-            replaced.is_none(),
-            "replaced the roster's incarnation — agent={id}"
-        );
+            // ★ADR-0019 — register in sessions **before** starting the pump★: the finish hook sends ReapMsg; on a fast exit EOF→finish must find the session in the map
+            //    or reap is a no-op and the session becomes a zombie. `attach_pump` completes synchronously inside start, so `join_pump` is independent of insert order.
+            let replaced = self
+                .sessions
+                .write()
+                .expect("sessions poisoned")
+                .insert(id, session.clone());
+            // A replaced incarnation would miss the reaper's marker comparison and lose its material reclaim · permission revoke — the reservation ·
+            //   running check keeps this spot empty.
+            // TRD S25 §5-2 4 (c2) ②
+            debug_assert!(
+                replaced.is_none(),
+                "replaced the roster's incarnation — agent={id}"
+            );
+        });
+        if let Err(withheld) = publication {
+            // Nothing of this incarnation was published: end the adapter it spawned here — the caller's guards revoke the token and
+            //   reclaim the materials when this error returns.
+            session.kill(Duration::ZERO);
+            return Err(OpenFailure::Withheld(withheld));
+        }
+        // ADR-0226: a pending launch's Fresh open retires the stored handle now that it stands — before the pump starts the
+        //   handshake that reports the new one. Internal entry: the process is up, so a save failure cannot revert it.
+        // ADR-0475
+        if pending.is_some_and(|p| p.retire_handle)
+            && self.profiles.release_session_id(id).is_none()
+        {
+            tracing::debug!(agent = %id, epoch, "profile gone before the stored session id was retired");
+        }
 
         // 5.5. ★ADR-0019 activation — before start_pump★: a spawned (= up) profile is persisted `auto_restore=true`. Flipping before the pump closes the race where an
         //      immediate crash (`cmd /c exit 1`) makes the reaper lower it to false and a later flip overwrite it — the crashed session would stay a boot restore target
@@ -2320,14 +3134,27 @@ impl AgentManager {
     // ADR-0291 R17 (E1 · E3)
     fn restore_one(&self, profile: &AgentProfile) -> RestoreOutcome {
         // ADR-0185: the resume axis — **does not ask who issued** the stored sid (that axis is `assigns_session_id` at spawn). One rule with the other activation entries, held by dispatch.
-        let resumable = backend::can_resume_profile(profile);
+        // ADR-0441: the profile-level question and the activation share one handle; an unavailable harness fails this restore
+        //   with its reason (recorded — ADR-0082: no silent fresh start).
+        let harness = match self.resolve_for_activation(profile, &launch_budget()) {
+            Ok(harness) => harness,
+            Err(e) => {
+                return RestoreOutcome::Failed {
+                    reason: e.to_string(),
+                }
+            }
+        };
+        let resumable = backend::can_resume_profile(harness.harness(), profile);
 
         if !resumable {
             // ADR-0172: boot restore follows the same discipline — clear if launched, record on the spot if failed.
             // ★The **same verb** as manual activation (ADR-0201/0202)★: a codex profile without a resume handle also lands here, and a refused `thread/start` would
             //   leave the unseen-outcome hole for **every profile** at once; per-entry decisions would let one fall behind.
-            let outcome = self.spawn_fresh_settled(profile, Entry::Internal);
+            let outcome =
+                self.spawn_fresh_settled(&harness, profile, Entry::Internal, LaunchOrigin::Other);
             return match outcome {
+                // ADR-0475: restored-pending — the launch opens once its runtime adapter is ready; `auto_restore` stays as it is.
+                Ok((SpawnOutcome::Preparing(_), _)) => RestoreOutcome::Preparing,
                 // moot (already up) folds into the same report ("that entry is up") — the restore report vocabulary has no 「nothing to do」 (adding one is a wire change, separate).
                 Ok(_) => RestoreOutcome::Started,
                 Err(e) => RestoreOutcome::Failed {
@@ -2337,7 +3164,7 @@ impl AgentManager {
         }
 
         // Boot restore answers no caller, so its launch notices are only logged — never recorded (ADR-0341).
-        match self.resume_no_fallback(profile, Entry::Internal) {
+        match self.resume_no_fallback(&harness, profile, Entry::Internal, LaunchOrigin::Other) {
             Ok((outcome, _, _)) => outcome,
             // A refusal before launch (the internal entry gets no save `Err`, only a launch block · preparation race · working-folder change) is folded into the restore report text.
             Err(refused) => RestoreOutcome::Failed {
@@ -2374,8 +3201,10 @@ impl AgentManager {
     // ADR-0341
     fn resume_no_fallback(
         &self,
+        harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
+        origin: LaunchOrigin,
     ) -> Result<(RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>), PtyError> {
         // ★A resume request without a handle **opens a new conversation** — consequence of D1 (「a stored id exists ⟺ there is a conversation to resume · no id → Fresh」)★. What reaches it is WS
         //   `SpawnProfile`'s explicit `resume: true` (it stays Resume even without a stored session). ★Handed entirely to the Fresh path, not launched as Resume with a changed report★: a stored-handle
@@ -2383,12 +3212,13 @@ impl AgentManager {
         //   ★No clash with 「no new conversation」 (ADR-0082)★ — that guards requests **with a conversation to resume**; this is normal creation. This is the front door filtering the common case; the race where the
         //   field empties before spawn's handle read is refused by spawn before launching (same predicate). Backends not resuming with the stored handle (shell) are not caught and take the old way.
         // ADR-0226
-        let opens_a_new_conversation = backend::can_resume_stored_session(&profile.command)
-            && self
-                .profiles
-                .get(profile.id)
-                .and_then(|p| p.backend_session_id)
-                .is_none();
+        let opens_a_new_conversation =
+            backend::can_resume_stored_session(harness.harness(), &profile.command)
+                && self
+                    .profiles
+                    .get(profile.id)
+                    .and_then(|p| p.backend_session_id)
+                    .is_none();
         if opens_a_new_conversation {
             // It is info because it is a normal lifecycle — the set outcome of a request with no conversation to resume (D1).
             tracing::info!(
@@ -2396,7 +3226,11 @@ impl AgentManager {
                 "resume requested but there is no stored handle — opening a new conversation (the outcome is reported as `Started`, not `Resumed`)"
             );
             // The record is made inside the new-conversation path — writing here again would make two clearing points.
-            return match self.spawn_fresh_settled(profile, entry) {
+            return match self.spawn_fresh_settled(harness, profile, entry, origin) {
+                // ADR-0475: a launch waiting for its runtime adapter reports that, not a start.
+                Ok((SpawnOutcome::Preparing(info), _)) => {
+                    Ok((RestoreOutcome::Preparing, Some(info), None))
+                }
                 Ok((outcome, launched)) => {
                     Ok((RestoreOutcome::Started, outcome.into_info(), launched))
                 }
@@ -2411,7 +3245,8 @@ impl AgentManager {
             };
         }
 
-        let attempt = self.spawn_agent_watching_link(profile, SpawnMode::Resume, entry);
+        let attempt =
+            self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry, origin);
         let (outcome, watch, launched) = match attempt {
             // ADR-0172 · ADR-0386: lost to a working-folder change — nothing was tried, so nothing is recorded.
             Err(PtyError::WorkingFolderChanging) => return Err(PtyError::WorkingFolderChanging),
@@ -2445,8 +3280,30 @@ impl AgentManager {
                 return Ok((RestoreOutcome::Resumed, info, None));
             }
             SpawnOutcome::Started(info) => info,
+            // ADR-0475: no process yet — the pending launch's open runs this verdict when it publishes (`manager/preparing.rs`).
+            SpawnOutcome::Preparing(info) => {
+                return Ok((RestoreOutcome::Preparing, Some(info), None));
+            }
         };
+        Ok(self.resume_verdict(harness, profile, spawned, watch.as_ref(), launched))
+    }
 
+    /// The early verdict of a resume that started a process — split by the link's axis — and its record. Also the verdict a pending
+    ///   launch's resume open waits for (`manager/preparing.rs`), holding the reservation in `watch` as here; that open clears a
+    ///   `RuntimeFailed` record after `Resumed` (`clear_runtime_failure`).
+    // ADR-0172
+    // ADR-0475
+    fn resume_verdict(
+        &self,
+        harness: &LaunchHarness,
+        profile: &AgentProfile,
+        spawned: AgentInfo,
+        watch: Option<&LinkWatch>,
+        launched: Option<LaunchNotices>,
+    ) -> (RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>) {
+        // As in `spawn_fresh_settled`: a process started, so the kept refusal no longer holds — before every verdict (also the
+        //   one a pending launch's resume open waits for here).
+        self.note_refusal(profile.id, Some(spawned.epoch), Vec::new());
         // ★fable M-1★: a successful claude resume is a TUI and does not exit within the window, so entering terminal in it is a resume failure whatever the code
         //   (a code==0 early exit judged Resumed would report an empty screen as "restore succeeded").
         // ★`spawned.epoch` is carried **out of** the window (late-write guard)★: the writes below happen up to EARLY_EXIT_WINDOW later with the reservation
@@ -2455,7 +3312,7 @@ impl AgentManager {
         // ADR-0172
         // ★The decision path splits **by the link's axis**★: with a delivery channel it waits for the outcome, without one the old window decision (why not one
         //   loop: `link_activation_verdict`).
-        let verdict = match watch.as_ref() {
+        let verdict = match watch {
             Some(w) => self.link_activation_verdict(
                 profile.id,
                 spawned.epoch,
@@ -2464,12 +3321,13 @@ impl AgentManager {
             ),
             None => self.early_activation_verdict(
                 profile.id,
-                &profile.command,
+                harness.harness(),
+                &harness.call,
                 self.early_exit_window,
                 LINK_RESOLUTION_BACKSTOP,
             ),
         };
-        Ok(match verdict {
+        match verdict {
             EarlyVerdict::Terminal { status, evidence } => {
                 let reason = format!("resume exited early ({status:?})");
                 // ★What the user interrupted is not an activation failure — not recorded★: a kill within the window (tree termination · WS `Kill` frame · daemon shutdown)
@@ -2485,8 +3343,9 @@ impl AgentManager {
                     );
                 } else {
                     // If the kind cannot be recognized from the evidence, the contextual default — 「early exit right after resume」 (retryable).
-                    let kind = backend::resume_failure_kind(&profile.command, &evidence)
-                        .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
+                    let kind =
+                        backend::resume_failure_kind(harness.harness(), &evidence, &harness.call)
+                            .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                     self.note_activation_result(profile.id, Some(spawned.epoch), Some(kind));
                     tracing::warn!(
                         agent = %profile.id,
@@ -2520,7 +3379,7 @@ impl AgentManager {
             //   never runs, so `tear_down_failed_activation` below collects it with the existing 2 verbs (its doc: why the manager). It does not conflict with
             //   ADR-0082 「kill nothing」 (an observed corpse vs an incarnation whose terminal point never stood).
             EarlyVerdict::LinkFailed { reason } => {
-                let kind = backend::resume_failure_kind(&profile.command, &reason)
+                let kind = backend::resume_failure_kind(harness.harness(), &reason, &harness.call)
                     .unwrap_or(AgentFailureKind::EarlyExitAfterResume);
                 let reason = format!("resume connection failed: {reason}");
                 // ★★Cleanup **first** — before the record★★: the record takes the profile mutex, which the session id record path may hold **across a disk write**; reversed,
@@ -2541,7 +3400,8 @@ impl AgentManager {
             //   connection drops) is **a different event on a different path**, and a success report erasing the failure evidence was half the original defect.
             // ★Nothing is cleared automatically★: the record answers 「how the last activation ended」; only **the next failure overwriting it**
             //   (`set_last_failure(Some(..))`) or **the profile disappearing** invalidates it. ★Cost★: a stale failure may sit next to a live agent — drawn with
-            //   「running wins」 (ADR-0173); the opposite error (evidence loss) is irreversible.
+            //   「running wins」 (ADR-0173); the opposite error (evidence loss) is irreversible. The one exception, a pending launch's
+            //   open clearing `RuntimeFailed` after this, is the caller's (`manager/preparing.rs` `clear_runtime_failure`).
             // ★claude does not come here★ (no connection axis → `Alive` below); do not widen the clearing rule to it.
             EarlyVerdict::Ready { notices } => {
                 // A request without a handle already fell out to a new conversation at the head above, so what comes here is only resumes.
@@ -2550,11 +3410,11 @@ impl AgentManager {
             }
             EarlyVerdict::Alive => {
                 // ★Passed the early-exit window with silent diagnostics = the conversation to resume really existed★ — the ground of 「clearing」 (`note_activation_result`).
-                // ★Only **links without a connection axis** reach here★ (claude · shell · stdio); connection-declaring links split at `Ready`/`LinkFailed` above.
+                // ★Only **links without a connection axis** reach here★ (shell · terminal mode); connection-declaring links split at `Ready`/`LinkFailed` above.
                 self.note_activation_result(profile.id, Some(spawned.epoch), None);
                 (RestoreOutcome::Resumed, Some(spawned), launched)
             }
-        })
+        }
     }
 
     /// Ends a session whose activation is **settled as failed** — meaningful only while the process is still alive.
@@ -2604,12 +3464,14 @@ impl AgentManager {
     /// ★The first lookup failure is not "no session"★: the child may have died and been collected between `spawn_agent` returning and here; the tail is missed and the
     /// classification falls to the retryable contextual default (fail-open) — causes are not told apart.
     /// ★The two evidence kinds are exclusive, passed merged★: PTY sessions merge stderr into the console ring, pipe sessions keep it in the diagnostic buffer; both empty →
-    /// contextual default. `command` is received because what the text means is backend knowledge (ADR-0004).
+    /// contextual default. `harness` (the activation's) is received because what the text means is harness knowledge (ADR-0004).
     // ADR-0172
     fn early_activation_verdict(
         &self,
         id: AgentId,
-        command: &AgentCommand,
+        harness: &dyn AgentHarness,
+        // The activation's launch budget — the resume-failure classification answers within it.
+        call: &CallCtx,
         window: Duration,
         // ★This branch is only for links without a connection axis, so it does not use the backstop★ — the argument keeps the two decisions' call shape the same; being unused is the contract.
         _link_backstop: Duration,
@@ -2629,9 +3491,11 @@ impl AgentManager {
                 }
             }
         };
-        // ★Only links **without** a connection axis come here★ (claude · shell · stdio · codex terminal); the axis side waits for delivery in [`AgentManager::link_activation_verdict`]. **Byte for byte** as before
+        // ★Only links **without** a connection axis come here★ (shell · terminal mode); the axis side waits for delivery in [`AgentManager::link_activation_verdict`]. **Byte for byte** as before
         //   round 2 (one window, outcome `Alive`).
         let deadline = Instant::now() + window;
+        // One log line per activation, not one per 100 ms poll.
+        let mut unanswered_logged = false;
         loop {
             let status = session.status();
             if matches!(
@@ -2643,8 +3507,18 @@ impl AgentManager {
                     evidence: Self::terminal_evidence(&session),
                 };
             }
-            if let Some(kind) = backend::resume_failure_kind(command, &session.diagnostic_tail()) {
-                return EarlyVerdict::Diagnosed(kind);
+            match backend::live_resume_failure_kind(harness, &session.diagnostic_tail(), call) {
+                Ok(Some(kind)) => return EarlyVerdict::Diagnosed(kind),
+                Ok(None) => {}
+                Err(why) => {
+                    if !std::mem::replace(&mut unanswered_logged, true) {
+                        tracing::warn!(
+                            agent = %id,
+                            "live resume_failure_kind unanswered; not settled: {}",
+                            crate::launch::escape_controls(&why.to_string())
+                        );
+                    }
+                }
             }
             if Instant::now() >= deadline {
                 return EarlyVerdict::Alive;
@@ -2657,8 +3531,8 @@ impl AgentManager {
     /// reason string and the `matches!(status, AgentStatus::Killed)` decision (same as `early_activation_verdict`'s `"session gone"`).
     /// ★It means 「the user decided to interrupt」, not 「already dead」★ (`session.kill()` may still be running); the caller only uses it to 「not record a failure」.
     /// ★The reason of the intercepted delivery is **not carried here — nowhere to carry it**★: `spawn_fresh_settled` · `resume_no_fallback` record nothing and do not read
-    /// `evidence` in the `Killed` branch, and the text already remains (the link `tracing::warn!`s it in the failure branch — `writer_loop` of
-    /// `backend/codex/transport.rs` — before `deliver_link`, not suppressed by the exit latch). ★Nor dump the tail to the log★: up to 4 KiB of possible conversation body
+    /// `evidence` in the `Killed` branch, and the text already remains (the link logs it in its failure branch before `deliver_link`, not
+    /// suppressed by the exit latch). ★Nor dump the tail to the log★: up to 4 KiB of possible conversation body
     /// per user turn-off, for nothing.
     fn cancelled_verdict(session: &AgentSession) -> EarlyVerdict {
         EarlyVerdict::Terminal {
@@ -2878,7 +3752,7 @@ impl AgentManager {
         data: &[u8],
         origin: InputOrigin,
     ) -> Result<(), PtyError> {
-        self.get_session(agent_id)?
+        self.input_session(agent_id)?
             .write_input_from(data, origin)
             .map(|_| ())
     }
@@ -2888,7 +3762,20 @@ impl AgentManager {
         agent_id: AgentId,
         data: &[u8],
     ) -> Result<crate::types::WriteOutcome, PtyError> {
-        self.get_session(agent_id)?.write_input_observed(data)
+        self.input_session(agent_id)?.write_input_observed(data)
+    }
+
+    /// The session input goes to — an agent whose launch waits for its runtime adapter refuses it with that reason (there is no
+    ///   session to hold it), any other absence is `NotFound`.
+    // ADR-0475
+    fn input_session(&self, agent_id: AgentId) -> Result<Arc<AgentSession>, PtyError> {
+        self.get_session(agent_id).map_err(|e| {
+            if self.pending_row(agent_id).is_some() {
+                PtyError::Unsupported(preparing::PREPARING_INPUT_REFUSAL.to_owned())
+            } else {
+                e
+            }
+        })
     }
 
     /// The **submit-including** version of `write_stdin_observed` — if the backend requires submit bytes (terminal) they go out again as a separate write after the body
@@ -2899,7 +3786,7 @@ impl AgentManager {
         agent_id: AgentId,
         data: &[u8],
     ) -> Result<crate::types::WriteOutcome, PtyError> {
-        self.get_session(agent_id)?.submit_input_observed(data)
+        self.input_session(agent_id)?.submit_input_observed(data)
     }
 
     /// ★Incarnation-conditional write★ — writes only when `expected_epoch` equals the epoch of the session the AgentId points at **now**; otherwise it touches nothing and
@@ -3019,7 +3906,12 @@ impl AgentManager {
 
     /// Agent termination (delegated to the ADR-0019 reaper). **No map removal, disposition or notification here** — the reaper singly consumes the pump's ReapMsg, so the session may remain in the map right
     /// after return; a caller asserting "gone" must poll (headless tests do).
+    /// ★The pending table is consulted first★ (ADR-0475): a waiting launch is removed here, an opening one is marked cancelled and its
+    ///   opener settles it; only an agent with no pending launch reaches the session path, so a stop finds the entry or the session.
     pub fn kill_agent(&self, agent_id: AgentId) -> Result<(), PtyError> {
+        if self.stop_pending(agent_id) {
+            return Ok(());
+        }
         let session = self.get_session(agent_id)?;
         // ★The retreat notice is the first step — before the permission revoke · intent · `Exiting` · `session.kill`★: it narrows the window where the link's background work overlaps the termination. It collects no
         //   resources, so the ADR-0001 causality is unchanged; the roster lock was released by `get_session` (ADR-0006).
@@ -3049,12 +3941,19 @@ impl AgentManager {
 
     // ── Lookup/termination ─────────────────────────────────────────────────────────────
 
+    /// Sessions ∪ pending rows, one row per agent: the pending table is read first and the sessions second, never nested, and a session
+    ///   wins over a pending row with the same id ([`one_row_per_agent`]). The reaper builds the same list (`reaper::list_agents`).
+    // ADR-0475
     pub fn list_agents(&self) -> Vec<AgentInfo> {
+        let pending = self.pending_launches.rows(&self.profiles);
         let sessions: Vec<Arc<AgentSession>> = {
             let guard = self.sessions.read().expect("sessions poisoned");
             guard.values().cloned().collect()
         };
-        sessions.iter().map(|s| self.agent_info(s)).collect()
+        one_row_per_agent(
+            pending,
+            sessions.iter().map(|s| self.agent_info(s)).collect(),
+        )
     }
 
     pub fn get_snapshot(&self, agent_id: AgentId) -> Result<Vec<OutputChunk>, PtyError> {
@@ -3079,6 +3978,11 @@ impl AgentManager {
 
         // S9: stop the session tracking thread first (so polling does not touch sessions being cleaned up).
         self.tracker.stop();
+
+        // ADR-0475: after the flag, before the sessions are enumerated — waiting launches are dropped (`auto_restore` untouched, so they
+        //   are restored next start) and an opening one is left to its opener, which sees the flag in its settlement; a publication
+        //   that took the pending lock first is in the sessions map below and is stopped with the rest.
+        self.drop_waiting_launches();
 
         let ids: Vec<AgentId> = {
             let guard = self.sessions.read().expect("sessions poisoned");
@@ -3184,24 +4088,29 @@ mod tests {
             args: vec!["/c".into(), "echo select-probe".into()],
             env: vec![],
             cwd: std::path::PathBuf::from("."),
+            console_line: None,
+            env_remove: Vec::new(),
         }
     }
 
     // ── ADR-0185: the record verb for 「the fetched session id」 ────────────────────────────────────────────
     //
-    // Measured here: the one verb `session_id_sink` builds; that it is carried on spawn is measured by `backend/codex/mod.rs`'s app-server end-to-end entry.
+    // Measured here: the one verb `session_id_sink` builds; that the ACP link carries it is measured by the `acp/` tests.
 
     /// ★The store being **memory** is intended★ — these entries assert only the registry's decision; file storage (as `bare_manager`) leaves a temp folder per call (9 piled up in one regression run).
     fn sink_fixture() -> (Arc<crate::profile::ProfileRegistry>, AgentId, u32) {
         #[derive(Default)]
         struct MemStore(Mutex<Vec<AgentProfile>>);
         impl crate::profile::ProfileStore for MemStore {
-            fn save(&self, profiles: &[AgentProfile]) -> Result<(), crate::profile::StoreError> {
-                *self.0.lock().expect("mem store poisoned") = profiles.to_vec();
+            fn save(
+                &self,
+                profiles: &crate::profile::StoredProfiles,
+            ) -> Result<(), crate::profile::StoreError> {
+                *self.0.lock().expect("mem store poisoned") = profiles.profiles.clone();
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.0.lock().expect("mem store poisoned").clone()
+            fn load(&self) -> crate::profile::StoredProfiles {
+                self.0.lock().expect("mem store poisoned").clone().into()
             }
         }
         let profiles = Arc::new(crate::profile::ProfileRegistry::new(Arc::new(
@@ -3209,10 +4118,11 @@ mod tests {
         )));
         let p = AgentProfile::new(
             "raw".into(),
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: crate::profile::AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness(
+                "codex",
+                crate::profile::AgentOutputFormat::StreamJson,
+                vec![],
+            ),
             std::path::PathBuf::from("."),
             vec![],
             true,
@@ -3227,53 +4137,71 @@ mod tests {
 
     use uuid::Uuid;
 
-    fn codex(output_format: crate::profile::AgentOutputFormat) -> AgentCommand {
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format,
-        }
+    fn codex(output_format: crate::profile::AgentOutputFormat) -> AgentLaunch {
+        AgentLaunch::harness("codex", output_format, vec![])
     }
 
     /// ★Decision table — split by **reading** the backend declarations (not a literal copy)★. Not measured: that this predicate is carried on `spawn_agent` (needs a real process).
     #[test]
     fn fresh_spawn_releases_the_handle_only_where_something_can_refill_it() {
         use crate::profile::AgentOutputFormat as Fmt;
-        let shell = AgentCommand::Shell {
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
-        let claude = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: Fmt::Terminal,
-        };
+        let claude = AgentLaunch::harness("claude", Fmt::Terminal, vec![]);
 
         // The two shapes with the issuing axis off and a report path — they clear.
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson)] {
             assert!(
-                fresh_spawn_release_session_id(&c, SpawnMode::Fresh),
+                fresh_spawn_release_session_id(
+                    crate::backend::stand_in::harness_for(&c).expect("a test harness"),
+                    &c,
+                    SpawnMode::Fresh
+                ),
                 "{c:?}: Fresh must start from an empty field"
             );
             // ★Resume **never** clears★ — that field is the handle to resume (ADR-0083).
             assert!(
-                !fresh_spawn_release_session_id(&c, SpawnMode::Resume),
+                !fresh_spawn_release_session_id(
+                    crate::backend::stand_in::harness_for(&c).expect("a test harness"),
+                    &c,
+                    SpawnMode::Resume
+                ),
                 "{c:?}: Resume erased the handle"
             );
         }
 
         // There is no report path at all — clearing would make a hand-planted value disappear with nobody filling it.
-        assert!(!fresh_spawn_release_session_id(&shell, SpawnMode::Fresh));
-        assert!(!fresh_spawn_release_session_id(&shell, SpawnMode::Resume));
+        assert!(!fresh_spawn_release_session_id(
+            crate::backend::stand_in::harness_for(&shell).expect("a test harness"),
+            &shell,
+            SpawnMode::Fresh
+        ));
+        assert!(!fresh_spawn_release_session_id(
+            crate::backend::stand_in::harness_for(&shell).expect("a test harness"),
+            &shell,
+            SpawnMode::Resume
+        ));
 
         // The side we issue for — the new value is written only at the first submission, so Fresh also starts from an empty field (ADR-0226).
-        assert!(fresh_spawn_release_session_id(&claude, SpawnMode::Fresh));
-        assert!(!fresh_spawn_release_session_id(&claude, SpawnMode::Resume));
+        assert!(fresh_spawn_release_session_id(
+            crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
+            &claude,
+            SpawnMode::Fresh
+        ));
+        assert!(!fresh_spawn_release_session_id(
+            crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
+            &claude,
+            SpawnMode::Resume
+        ));
     }
 
     /// The cleared field is filled right away by the commit port — the value the Fresh commit compares against is the `None` after clearing.
     #[test]
     fn releasing_the_handle_does_not_disturb_a_transport_that_refills_it() {
         let (profiles, id, epoch) = sink_fixture();
-        profiles.observe_session_id(id, Some(epoch), Uuid::new_v4());
+        profiles.observe_session_id(id, Some(epoch), SessionId::from(Uuid::new_v4()));
         let next_epoch = profiles.epoch_for_spawn(id).expect("profile");
         assert_eq!(profiles.release_session_id(id), Some(true));
 
@@ -3283,7 +4211,7 @@ mod tests {
 
         assert_eq!(
             profiles.get(id).and_then(|p| p.backend_session_id),
-            Some(from_transport)
+            Some(SessionId::from(from_transport))
         );
     }
 
@@ -3293,17 +4221,22 @@ mod tests {
     fn the_commit_port_does_not_rewind_a_value_another_writer_set() {
         let (profiles, id, epoch) = sink_fixture();
         let started_with = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, Some(epoch), started_with));
+        assert!(profiles.observe_session_id(id, Some(epoch), SessionId::from(started_with)));
         let tracker_wrote = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, None, tracker_wrote));
+        assert!(profiles.observe_session_id(id, None, SessionId::from(tracker_wrote)));
         let history = profiles.get(id).expect("profile").old_session_ids;
 
-        session_id_sink(profiles.clone(), id, epoch, Some(started_with))(&started_with.to_string());
+        session_id_sink(
+            profiles.clone(),
+            id,
+            epoch,
+            Some(SessionId::from(started_with)),
+        )(&started_with.to_string());
 
         let p = profiles.get(id).expect("profile");
         assert_eq!(
             p.backend_session_id,
-            Some(tracker_wrote),
+            Some(SessionId::from(tracker_wrote)),
             "the port rewound another writer's value to the start value — it changed to an overwrite verb"
         );
         assert_eq!(
@@ -3318,19 +4251,19 @@ mod tests {
     fn a_resumed_thread_s_first_echo_changes_nothing() {
         let (profiles, id, epoch) = sink_fixture();
         let stored = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, Some(epoch), stored));
+        assert!(profiles.observe_session_id(id, Some(epoch), SessionId::from(stored)));
         let history = profiles.get(id).expect("profile").old_session_ids;
         let latch = SessionIdLatch::new(
             id,
             epoch,
-            session_id_sink(profiles.clone(), id, epoch, Some(stored)),
+            session_id_sink(profiles.clone(), id, epoch, Some(SessionId::from(stored))),
         );
 
         (latch.offer_sink())(&stored.to_string());
         (latch.first_turn_sink())(true);
 
         let p = profiles.get(id).expect("profile");
-        assert_eq!(p.backend_session_id, Some(stored));
+        assert_eq!(p.backend_session_id, Some(SessionId::from(stored)));
         assert_eq!(
             p.old_session_ids, history,
             "the same value but the history moved"
@@ -3375,7 +4308,7 @@ mod tests {
         assert_eq!(stored_hash(&profiles, id).as_deref(), Some("k"));
         assert_eq!(
             profiles.get(id).expect("profile").backend_session_id,
-            Some(sid),
+            Some(SessionId::from(sid)),
             "the wrapped port no longer reaches the latch"
         );
 
@@ -3389,7 +4322,7 @@ mod tests {
     }
 
     /// `false` first → nothing is recorded, so the stored value stays the old one and the next launch's translation
-    /// still sees a change (`the_stored_instructions_hash_reaches_the_codex_translation`); a later `true` through the same
+    /// still sees a change (`the_stored_instructions_hash_reaches_the_harness_materials`); a later `true` through the same
     /// port records nothing either — the latch keeps the first report.
     #[test]
     fn an_undelivered_first_turn_records_nothing_even_if_a_true_follows() {
@@ -3458,14 +4391,19 @@ mod tests {
     fn only_a_backend_that_assigns_ids_gets_one_handed_over() {
         use crate::profile::AgentOutputFormat as Fmt;
         let stored = Some(Uuid::new_v4());
-        let shell = AgentCommand::Shell {
+        let shell = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson), shell] {
             for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
                 assert_eq!(
-                    session_id_to_hand_over(&c, mode, stored),
+                    session_id_to_hand_over(
+                        crate::backend::stand_in::harness_for(&c).expect("a test harness"),
+                        &c,
+                        mode,
+                        stored.map(SessionId::from)
+                    ),
                     None,
                     "{c:?} {mode:?}: a sid went out to a backend we do not issue for"
                 );
@@ -3473,18 +4411,25 @@ mod tests {
         }
 
         for format in [Fmt::Terminal, Fmt::StreamJson] {
-            let claude = AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: format,
-            };
+            let claude = AgentLaunch::harness("claude", format, vec![]);
             assert_eq!(
-                session_id_to_hand_over(&claude, SpawnMode::Resume, stored),
-                stored,
+                session_id_to_hand_over(
+                    crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
+                    &claude,
+                    SpawnMode::Resume,
+                    stored.map(SessionId::from)
+                ),
+                stored.map(SessionId::from),
                 "{claude:?}: Resume hands over the stored value read"
             );
-            let minted = session_id_to_hand_over(&claude, SpawnMode::Fresh, stored);
+            let minted = session_id_to_hand_over(
+                crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
+                &claude,
+                SpawnMode::Fresh,
+                stored.map(SessionId::from),
+            );
             assert!(
-                minted.is_some() && minted != stored,
+                minted.is_some() && minted != stored.map(SessionId::from),
                 "{claude:?}: Fresh must be a newly drawn value (no reuse of the stored value — ADR-0076): {minted:?}"
             );
         }
@@ -3502,8 +4447,8 @@ mod tests {
         port(&second.to_string());
 
         let p = profiles.get(id).expect("profile");
-        assert_eq!(p.backend_session_id, Some(second));
-        assert_eq!(p.old_session_ids, vec![first]);
+        assert_eq!(p.backend_session_id, Some(SessionId::from(second)));
+        assert_eq!(p.old_session_ids, vec![SessionId::from(first)]);
     }
 
     /// Clearing an empty field again is a no-op (it does not save either).
@@ -3525,12 +4470,12 @@ mod tests {
     fn fresh_never_carries_a_resume_handle() {
         let stored = uuid::Uuid::new_v4();
         assert_eq!(
-            resume_handle_for(SpawnMode::Resume, Some(stored)),
-            Some(stored)
+            resume_handle_for(SpawnMode::Resume, Some(SessionId::from(stored))),
+            Some(SessionId::from(stored))
         );
         assert_eq!(resume_handle_for(SpawnMode::Resume, None), None);
         assert_eq!(
-            resume_handle_for(SpawnMode::Fresh, Some(stored)),
+            resume_handle_for(SpawnMode::Fresh, Some(SessionId::from(stored))),
             None,
             "a handle was carried out on Fresh — the moment that combination becomes expressible, the two consumers' decisions split"
         );
@@ -3544,7 +4489,10 @@ mod tests {
 
         session_id_sink(profiles.clone(), id, epoch, None)(&sid.to_string());
 
-        assert_eq!(profiles.get(id).unwrap().backend_session_id, Some(sid));
+        assert_eq!(
+            profiles.get(id).unwrap().backend_session_id,
+            Some(SessionId::from(sid))
+        );
     }
 
     /// ★A dead incarnation's late record cannot overwrite the live one's value★ — this verb holds its own spawn's marker, which goes stale when the next spawn draws a new one.
@@ -3565,19 +4513,20 @@ mod tests {
 
         assert_eq!(
             profiles.get(id).unwrap().backend_session_id,
-            Some(live_sid),
+            Some(SessionId::from(live_sid)),
             "the dead incarnation's record overwrote the live incarnation's value"
         );
     }
 
-    /// A value that cannot be read as a uuid is **dropped** — a panic would end the daemon, being outside the marker ([`session_id_sink`] doc).
+    /// A value that is not a usable session id is **dropped** — a panic would end the daemon, being outside the marker ([`session_id_sink`] doc).
     #[test]
-    fn a_non_uuid_session_id_is_dropped_without_panicking() {
+    fn an_unusable_session_id_is_dropped_without_panicking() {
         let (profiles, id, epoch) = sink_fixture();
         let sink = session_id_sink(profiles.clone(), id, epoch, None);
 
-        sink("not-a-uuid");
         sink("");
+        sink(&"a".repeat(crate::session_id::MAX_SESSION_ID_BYTES + 1));
+        sink("line\nbreak");
 
         assert_eq!(
             profiles.get(id).unwrap().backend_session_id,
@@ -3586,60 +4535,47 @@ mod tests {
         );
     }
 
-    /// ★Measures the **cost** of dropping — 「diverged」, not 「not written」★: with a stored handle **already present** and a non-uuid thread id from the peer, the link keeps sending with that string
-    /// while the disk stays old — the next resume opens a thread this incarnation never talked in, silently. Pair: `backend/codex/mod.rs`
-    /// `tests::a_resume_target_makes_the_handshake_issue_thread_resume` (its fake returns `resumed-<uuid>`). ★Not about flipping 「must drop」★ (reason: [`session_id_sink`]); it pins that the
-    /// outcome **has a cost**, so silence is a decision, not a regression.
+    /// ★An opaque id the peer answers on a resume replaces the stored one★ — the link talks in that id from then on, so the next resume
+    ///   must open it, not the old one (ADR-0475 decision 9).
     #[test]
-    fn a_non_uuid_thread_id_leaves_the_stored_one_diverged() {
+    fn a_non_uuid_thread_id_replaces_the_stored_one() {
         let (profiles, id, epoch) = sink_fixture();
-        let stored = Uuid::new_v4();
-        assert!(profiles.observe_session_id(id, Some(epoch), stored));
+        let stored = SessionId::from(Uuid::new_v4());
+        assert!(profiles.observe_session_id(id, Some(epoch), stored.clone()));
 
-        session_id_sink(profiles.clone(), id, epoch, Some(stored))("resumed-abc");
+        session_id_sink(profiles.clone(), id, epoch, Some(stored.clone()))("resumed-abc");
 
+        let profile = profiles.get(id).unwrap();
         assert_eq!(
-            profiles.get(id).unwrap().backend_session_id,
-            Some(stored),
-            "a value that failed decoding touched the stored handle — the decision to drop was broken"
+            profile.backend_session_id,
+            Some(SessionId::parse("resumed-abc").unwrap()),
+            "the id the peer answered was not recorded"
+        );
+        assert_eq!(
+            profile.old_session_ids,
+            vec![stored],
+            "the stored id did not go into history"
         );
     }
 
-    // ── ADR-0044/0191: what the link the backend handed over carries ──────────────────────────────
+    // ── ADR-0191: what the link the backend handed over carries ──────────────────────────────
     //
-    // ★Measured by the caps the link reports, not its **type**★ (the building code lives in `backend/<name>/`, ADR-0191). `probe_spec` launches an immediately-ending probe through that
-    //   backend's link choice and looks only at which implementation was chosen (ADR-0012, no real claude).
-    #[cfg(windows)]
-    #[test]
-    fn stream_json_backend_hands_over_structured_pipe() {
-        let parts = backend::open_spawn(
-            &claude_stream_json_command(),
-            &probe_spec(),
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
-        .expect("open_spawn");
-        let caps = parts.transport.capabilities();
-        assert!(
-            caps.output.structured && !caps.output.terminal_bytes,
-            "stream-json → structured pipe (structured output, not terminal bytes)"
-        );
-        assert!(!caps.control.resize, "a pipe cannot resize");
-        parts.transport.shutdown();
-    }
+    // ★Measured by the caps the link reports, not its **type**★. `probe_spec` launches an immediately-ending probe through that
+    //   backend's link choice and looks only at which implementation was chosen (ADR-0012).
 
     // ── Regression ──
     #[cfg(windows)]
     #[test]
     fn terminal_backend_hands_over_pty() {
+        // A `Program` launch: the one terminal-mode launch a native harness still opens (the built-in ids' terminal mode is the
+        //   built-in plugin's since S52.3b — plugin-host `PluginHarness::open_spawn` opens its PTY).
+        let program = crate::profile::AgentLaunch::Program {
+            program: "cmd.exe".to_string(),
+            args: vec![],
+        };
         let parts = backend::open_spawn(
-            &claude_terminal_command(),
+            crate::backend::stand_in::harness_for(&program).expect("a test harness"),
+            &program,
             &probe_spec(),
             DEFAULT_COLS,
             DEFAULT_ROWS,
@@ -3780,6 +4716,7 @@ mod tests {
             Arc::new(|_, _| {}),
         ));
         AgentManager::new_with_control(Arc::new(NoopStatus), profiles, tracker, control)
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses))
     }
 
     /// Reinserting the same id = imitating a restart (incarnation replacement).
@@ -3988,12 +4925,225 @@ mod tests {
             let launched = AgentManager::with_run_notices(id, Some(launched), run.clone())
                 .expect("a launch that started a process");
             assert_eq!(launched.fingerprint, "plan");
+            let info = manager.agent_info_by_id(id).expect("the fixture's session");
             assert_eq!(
-                manager.deliver_notices(id, Some(launched), NoticeDelivery::Delivered),
+                manager
+                    .deliver_notices(info, Some(launched), NoticeDelivery::Delivered)
+                    .notices,
                 expected
             );
         }
         assert!(AgentManager::with_run_notices(id, None, run).is_none());
+    }
+
+    /// The unacknowledged token `id` holds, if any.
+    fn pending_token(manager: &AgentManager, id: AgentId) -> Option<String> {
+        sync::lock(&manager.pending_notices)
+            .get(&id)
+            .map(|pending| pending.token.clone())
+    }
+
+    /// A changed set launched by `epoch` against nothing recorded.
+    fn changed_set(epoch: u32, fingerprint: &str) -> LaunchNotices {
+        LaunchNotices {
+            epoch,
+            fingerprint: fingerprint.to_string(),
+            notices: Vec::new(),
+            baseline: None,
+        }
+    }
+
+    /// ★A launch that is not acknowledged drops the token handed out before★ — reply-recorded and withheld alike, in
+    /// the same incarnation (no epoch bump, so the record's compare-and-set alone would not stop the old token), and
+    /// so does deleting the agent; a launch that finishes after the delete hands out none.
+    // ADR-0491
+    #[test]
+    fn a_later_launch_or_a_delete_drops_the_unacknowledged_token() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let info = || manager.agent_info_by_id(id).expect("the fixture's session");
+        for later in [NoticeDelivery::Delivered, NoticeDelivery::Withheld] {
+            let token = manager
+                .deliver_notices(
+                    info(),
+                    Some(changed_set(4, "x")),
+                    NoticeDelivery::OnAcknowledgement,
+                )
+                .notice_token
+                .expect("a changed set has a token");
+            assert_eq!(pending_token(&manager, id), Some(token.clone()));
+            let answered = manager.deliver_notices(info(), Some(changed_set(4, "y")), later);
+            assert_eq!(answered.notice_token, None, "{later:?}");
+            assert_eq!(pending_token(&manager, id), None, "{later:?} drops it");
+            assert!(!manager.notices_shown(id, &token), "{later:?}");
+        }
+
+        let token = manager
+            .deliver_notices(
+                info(),
+                Some(changed_set(4, "x")),
+                NoticeDelivery::OnAcknowledgement,
+            )
+            .notice_token
+            .expect("a changed set has a token");
+        assert_eq!(pending_token(&manager, id), Some(token));
+        manager.try_delete_agent(id).expect("the delete saves");
+        assert_eq!(pending_token(&manager, id), None, "the delete drops it");
+
+        // An activation that waited past the delete (the session is still in the roster) answers its notices but
+        //   leaves no token behind.
+        let late = manager.deliver_notices(
+            info(),
+            Some(changed_set(4, "z")),
+            NoticeDelivery::OnAcknowledgement,
+        );
+        assert_eq!(late.notice_token, None, "no token for a deleted agent");
+        assert_eq!(pending_token(&manager, id), None, "no orphan token");
+    }
+
+    /// ADR-0491 · ADR-0475: a launch completing after a newer launch of the agent handed out its token leaves that token —
+    /// whatever its own delivery: an acknowledging one hands out none, the others drop nothing.
+    #[test]
+    fn a_stale_launch_leaves_a_newer_launchs_token() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        profile.epoch = 5;
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let info = || manager.agent_info_by_id(id).expect("the fixture's session");
+        let token = manager
+            .deliver_notices(
+                info(),
+                Some(changed_set(5, "x")),
+                NoticeDelivery::OnAcknowledgement,
+            )
+            .notice_token
+            .expect("the current launch's changed set has a token");
+        for stale in [
+            NoticeDelivery::OnAcknowledgement,
+            NoticeDelivery::Delivered,
+            NoticeDelivery::Withheld,
+        ] {
+            let answered = manager.deliver_notices(info(), Some(changed_set(4, "y")), stale);
+            assert_eq!(answered.notice_token, None, "{stale:?}");
+            assert_eq!(
+                pending_token(&manager, id),
+                Some(token.clone()),
+                "{stale:?} touched the newer token"
+            );
+        }
+        assert!(manager.notices_shown(id, &token));
+    }
+
+    /// A changed empty set has nothing to show, so an acknowledging caller gets no token and the set is recorded at
+    /// once — also when the launch carries run notices, which are outside the fingerprint.
+    // ADR-0503 d2
+    #[test]
+    fn a_changed_empty_set_is_recorded_at_once_without_a_token() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        profile.epoch = 4;
+        profile.notice_fingerprint = Some("x".to_string());
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let run = Notice {
+            code: crate::launch::CODEX_HOOKS_UNTRUSTED.to_string(),
+            args: serde_json::json!({}),
+            line: None,
+        };
+        let empty = LaunchNotices {
+            epoch: 4,
+            fingerprint: crate::launch::notice_fingerprint(&[]),
+            notices: vec![run.clone()],
+            baseline: Some("x".to_string()),
+        };
+        let info = manager.agent_info_by_id(id).expect("the fixture's session");
+        let answered =
+            manager.deliver_notices(info, Some(empty), NoticeDelivery::OnAcknowledgement);
+        assert!(answered.notices_changed);
+        assert_eq!(
+            answered.notices,
+            [run],
+            "the run notices are still answered"
+        );
+        assert_eq!(answered.notice_token, None);
+        assert_eq!(pending_token(&manager, id), None);
+        assert_eq!(
+            manager.profiles.get(id).and_then(|p| p.notice_fingerprint),
+            Some(String::new()),
+            "recorded at once"
+        );
+    }
+
+    /// ★An unchanged set that drops a waiting token says so★ — a set handed out for acknowledgement and not acknowledged
+    /// yet is out of date once a later launch of the agent goes back to the recorded set: the token is dropped and the
+    /// answer reports `notices_changed`, so a screen still holding that set drops it instead of showing it later. With
+    /// nothing waiting, an unchanged set stays unchanged.
+    // ADR-0491
+    // ADR-0503 d2
+    #[test]
+    fn an_unchanged_set_that_drops_a_waiting_token_reports_a_change() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        profile.epoch = 4;
+        profile.notice_fingerprint = Some("x".to_string());
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let info = || manager.agent_info_by_id(id).expect("the fixture's session");
+        let unchanged = || LaunchNotices {
+            epoch: 4,
+            fingerprint: "x".to_string(),
+            notices: Vec::new(),
+            baseline: Some("x".to_string()),
+        };
+        for later in [
+            NoticeDelivery::OnAcknowledgement,
+            NoticeDelivery::Withheld,
+            NoticeDelivery::Delivered,
+        ] {
+            let quiet = manager.deliver_notices(info(), Some(unchanged()), later);
+            assert!(!quiet.notices_changed, "{later:?}: nothing was waiting");
+            let changed = LaunchNotices {
+                baseline: Some("x".to_string()),
+                ..changed_set(4, "y")
+            };
+            let token = manager
+                .deliver_notices(info(), Some(changed), NoticeDelivery::OnAcknowledgement)
+                .notice_token
+                .expect("a changed set has a token");
+            let answered = manager.deliver_notices(info(), Some(unchanged()), later);
+            assert!(
+                answered.notices_changed,
+                "{later:?}: the waiting set is out of date"
+            );
+            assert!(answered.notices.is_empty(), "{later:?}");
+            assert_eq!(answered.notice_token, None, "{later:?}");
+            assert_eq!(pending_token(&manager, id), None, "{later:?} drops it");
+            assert!(!manager.notices_shown(id, &token), "{later:?}");
+            assert_eq!(
+                manager.profiles.get(id).and_then(|p| p.notice_fingerprint),
+                Some("x".to_string()),
+                "{later:?}: the record stays the unchanged set"
+            );
+        }
     }
 
     /// ★A delivered `Ready` finishes the decision **on the spot**★ — no window wait. A large backstop is given and the elapsed time measured; a decision that waits for time again is caught here.
@@ -4033,7 +5183,7 @@ mod tests {
         tx.send(LinkVerdict {
             epoch: 3,
             resolution: LinkResolution::Failed {
-                reason: "thread/resume: -32600 no rollout found for thread id".into(),
+                reason: "session/load: no conversation found with this session id".into(),
             },
         })
         .expect("deliver");
@@ -4044,7 +5194,7 @@ mod tests {
             panic!("the delivered failure was not read as a failure");
         };
         assert_eq!(
-            backend::resume_failure_kind(&codex_app_server_command(), &reason),
+            backend::resume_failure_kind(crate::backend::stand_in::harness_for(&codex_app_server_command()).expect("a test harness"), &reason, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the reason does not reach the classification — then the contextual default is stamped as the last failure instead of the cause"
         );
@@ -4203,41 +5353,6 @@ mod tests {
                 }
             ),
             "a queued ready signal beat the user's cancellation — it reports an agent the user just turned off as success: got {verdict:?}"
-        );
-    }
-
-    /// ★★Even if the cancellation intercepts the delivery, **its reason already remains in the link's log**★★ — the ground for not carrying it. Two properties: ① on entering the failure branch the reason is
-    /// **logged** ② **before** `deliver_link` (after it, the reason vanishes when the exit latch suppresses delivery). ★Measured in the source★: the crate has no `tracing` collector, and what must be
-    /// measured is **the order of two lines**.
-    #[test]
-    fn the_transport_logs_the_rejection_reason_before_it_may_be_suppressed() {
-        // ★Comments are stripped before scanning — else **a comment line poses as a real call**★: that branch's comments quote the names they guard, so a `deliver_link(` mention before the log line would make this
-        //   **green while measuring nothing** (two link-side order guards were empty this way). Another file's `writer_loop_code` is unreachable here, so the stripping is copied.
-        let src = include_str!("backend/codex/transport.rs");
-        let production = src.split("mod tests {").next().expect("production section");
-        let failure_arm: String = production
-            .split("fn writer_loop(")
-            .nth(1)
-            .expect("`writer_loop` body")
-            .split("Err(failure) => {")
-            .nth(1)
-            .expect("handshake failure branch")
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let logged = failure_arm
-            .find("tracing::warn!(\"{}: {reason}\", failure.headline());")
-            .expect(
-                "the link does not log the failure reason — the ground for the supervisor not carrying it disappears",
-            );
-        let delivered = failure_arm
-            .find("deliver_link(")
-            .expect("the failure branch does not deliver — this entry's premise is stale");
-        assert!(
-            logged < delivered,
-            "the reason log is after the delivery — in the interleaving where the exit latch suppresses delivery, that text remains nowhere (what is suppressed is the delivery, not the log)"
         );
     }
 
@@ -4545,7 +5660,127 @@ mod tests {
     const EARLIER: AgentFailureKind = AgentFailureKind::EarlyExitAfterResume;
 
     fn seed_earlier_failure(manager: &AgentManager, id: AgentId) {
-        assert!(manager.profiles.set_last_failure(id, None, Some(EARLIER)));
+        assert!(manager
+            .profiles
+            .set_last_failure(id, None, Some(EARLIER), None));
+    }
+
+    /// A registry answering every id with one unavailability — what a plugin harness that failed, was switched off or is
+    /// still loading looks like to the manager.
+    struct Unavailable(crate::harness_lookup::HarnessUnavailable);
+
+    impl HarnessLookup for Unavailable {
+        fn get(
+            &self,
+            _: &str,
+            _: &CallCtx,
+        ) -> Result<HarnessHandle, crate::harness_lookup::HarnessUnavailable> {
+            Err(self.0.clone())
+        }
+        fn known(&self, _: &str) -> Result<(), crate::harness_lookup::HarnessUnavailable> {
+            Err(self.0.clone())
+        }
+        fn list(&self) -> Vec<crate::harness_lookup::HarnessListing> {
+            Vec::new()
+        }
+    }
+
+    /// ★An unavailable harness fails the wake with its reason and records it — never a silent fresh start★ (ADR-0082 ·
+    /// ADR-0441): every activation entry (caller activation, the wake-mode question, boot restore) answers the reason, the
+    /// entry's last failure is recorded and nothing launches.
+    #[test]
+    fn an_unavailable_harness_fails_the_wake_with_its_reason_and_records_it() {
+        use crate::harness_lookup::HarnessUnavailable;
+        for unavailable in [
+            HarnessUnavailable::Unknown,
+            HarnessUnavailable::Loading,
+            HarnessUnavailable::Untrusted,
+            HarnessUnavailable::Error("bad manifest".into()),
+            HarnessUnavailable::Disabled("3 traps".into()),
+        ] {
+            let manager = bare_manager().with_harnesses(Arc::new(Unavailable(unavailable.clone())));
+            let mut profile = claude_profile_that_cannot_launch();
+            profile.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
+            manager.profiles.upsert(profile.clone());
+            let reason = format!("agent harness 'claude' unavailable: {unavailable}");
+
+            for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+                seed_earlier_failure(&manager, profile.id);
+                let err = manager
+                    .activate_profile(&profile, mode)
+                    .expect_err("an unavailable harness");
+                assert_eq!(
+                    err.to_string(),
+                    PtyError::SpawnFailed(reason.clone()).to_string(),
+                    "{mode:?}"
+                );
+                assert_eq!(
+                    last_failure_of(&manager, profile.id),
+                    Some(AgentFailureKind::SpawnFailed),
+                    "{unavailable:?} {mode:?}: recorded"
+                );
+            }
+            seed_earlier_failure(&manager, profile.id);
+            assert!(
+                manager
+                    .activation_mode(&profile, false, &launch_budget())
+                    .is_err(),
+                "{unavailable:?}"
+            );
+            assert_eq!(
+                last_failure_of(&manager, profile.id),
+                Some(AgentFailureKind::SpawnFailed)
+            );
+            match manager.restore_one(&profile) {
+                RestoreOutcome::Failed { reason: got } => {
+                    assert_eq!(got, PtyError::SpawnFailed(reason.clone()).to_string())
+                }
+                other => panic!("{unavailable:?}: {other:?}"),
+            }
+            assert!(
+                manager.list_agents().is_empty(),
+                "{unavailable:?}: nothing launched"
+            );
+            let _ = std::fs::remove_dir(&profile.cwd);
+        }
+    }
+
+    /// The wake mode asks the harness: a resumable harness with a stored id resumes, an explicit resume resumes, a
+    /// `Program` launch (no lookup) starts fresh.
+    #[test]
+    fn the_wake_mode_asks_the_harness_and_an_explicit_resume_wins() {
+        let manager = bare_manager();
+        let mut claude = claude_profile_that_cannot_launch();
+        assert_eq!(
+            manager
+                .activation_mode(&claude, false, &launch_budget())
+                .unwrap(),
+            SpawnMode::Fresh
+        );
+        claude.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
+        assert_eq!(
+            manager
+                .activation_mode(&claude, false, &launch_budget())
+                .unwrap(),
+            SpawnMode::Resume
+        );
+        let mut program = claude.clone();
+        program.command = AgentLaunch::program("cmd.exe", vec![]);
+        let none = manager.with_harnesses(Arc::new(Unavailable(
+            crate::harness_lookup::HarnessUnavailable::Unknown,
+        )));
+        assert_eq!(
+            none.activation_mode(&program, false, &launch_budget())
+                .unwrap(),
+            SpawnMode::Fresh,
+            "a program launch never asks the registry"
+        );
+        assert_eq!(
+            none.activation_mode(&program, true, &launch_budget())
+                .unwrap(),
+            SpawnMode::Resume
+        );
+        let _ = std::fs::remove_dir(&claude.cwd);
     }
 
     /// The caller activation's in-flight check answers the working-folder variant for both modes — nothing launched,
@@ -4554,7 +5789,7 @@ mod tests {
     fn an_activation_during_a_working_folder_change_is_refused_and_records_nothing() {
         let manager = bare_manager();
         let mut profile = claude_profile_that_cannot_launch();
-        profile.backend_session_id = Some(Uuid::new_v4());
+        profile.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
         manager.profiles.upsert(profile.clone());
         seed_earlier_failure(&manager, profile.id);
         let _held = hold_working_folder(&manager, profile.id);
@@ -4583,7 +5818,7 @@ mod tests {
         let fresh = claude_profile_that_cannot_launch();
         manager.profiles.upsert(fresh.clone());
         let mut resume = claude_profile_that_cannot_launch();
-        resume.backend_session_id = Some(Uuid::new_v4());
+        resume.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
         manager.profiles.upsert(resume.clone());
         seed_earlier_failure(&manager, fresh.id);
         seed_earlier_failure(&manager, resume.id);
@@ -4595,11 +5830,21 @@ mod tests {
             Err(PtyError::WorkingFolderChanging)
         ));
         assert!(matches!(
-            manager.spawn_fresh_settled(&fresh, Entry::Caller),
+            manager.spawn_fresh_settled(
+                &manager.resolve_harness(&fresh, &launch_budget()).unwrap(),
+                &fresh,
+                Entry::Caller,
+                LaunchOrigin::Other
+            ),
             Err(PtyError::WorkingFolderChanging)
         ));
         assert!(matches!(
-            manager.resume_no_fallback(&resume, Entry::Caller),
+            manager.resume_no_fallback(
+                &manager.resolve_harness(&resume, &launch_budget()).unwrap(),
+                &resume,
+                Entry::Caller,
+                LaunchOrigin::Other
+            ),
             Err(PtyError::WorkingFolderChanging)
         ));
         for p in [&fresh, &resume] {
@@ -4725,47 +5970,47 @@ mod tests {
             "the old record path of links without a connection axis (claude · shell) disappeared — that path is outside this change's scope"
         );
 
-        let activate = production
-            .split("pub fn activate_profile(")
-            .nth(1)
-            .expect("`activate_profile` body")
-            .split("fn note_activation_result(")
-            .next()
-            .expect("up to the next function");
+        let activate =
+            squashed_production_body("pub fn activate_profile(", "fn note_activation_result(");
         assert!(
-            activate.contains("self.spawn_fresh_settled(profile, Entry::Caller)"),
-            "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the caller entry: {activate}"
+            activate.contains(
+                "self.activate_through(profile,mode,delivery,origin,Entry::Caller,&launch_budget())"
+            ),
+            "manual activation does not carry the caller entry into the activation body: {activate}"
+        );
+        assert!(
+            activate.contains("self.spawn_fresh_settled(&harness,profile,entry,origin)"),
+            "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the received entry: {activate}"
         );
 
-        let restore = production
-            .split("fn restore_one(")
-            .nth(1)
-            .expect("`restore_one` body")
-            .split("fn resume_no_fallback(")
-            .next()
-            .expect("up to the next function");
+        let restore = squashed_production_body("fn restore_one(", "fn resume_no_fallback(");
         assert!(
-            restore.contains("self.spawn_fresh_settled(profile, Entry::Internal)"),
+            restore.contains(
+                "self.spawn_fresh_settled(&harness,profile,Entry::Internal,LaunchOrigin::Other)"
+            ),
             "the non-resume branch of boot restore went back to a verb that does not run the decision, or does not carry the internal entry: {restore}"
         );
 
         // ★The two entries pass **different entry values** to **the same verb** (ADR-0291 E3)★ — per-entry launch copies would bring back 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
         assert!(
-            activate.contains(".resume_no_fallback(profile, Entry::Caller)"),
-            "the resume branch of manual activation does not carry the caller entry: {activate}"
+            activate.contains(".resume_no_fallback(&harness,profile,entry,origin)"),
+            "the resume branch of manual activation does not carry the received entry: {activate}"
         );
         assert!(
-            restore.contains(".resume_no_fallback(profile, Entry::Internal)"),
+            restore.contains(
+                ".resume_no_fallback(&harness,profile,Entry::Internal,LaunchOrigin::Other)"
+            ),
             "the resume branch of boot restore does not carry the internal entry: {restore}"
         );
         let spawn_agent =
             squashed_production_body("pub fn spawn_agent(", "fn spawn_agent_watching_link(");
         assert!(
-            spawn_agent.contains("self.spawn_agent_watching_link(profile,mode,Entry::Caller)"),
+            spawn_agent
+                .contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::Caller,LaunchOrigin::Other)"),
             "the instant creation entry does not carry the caller entry: {spawn_agent}"
         );
         for (name, body) in [
-            ("activate_profile", activate),
+            ("activate_profile", activate.as_str()),
             ("spawn_agent", spawn_agent.as_str()),
         ] {
             assert!(
@@ -4782,8 +6027,10 @@ mod tests {
         let create =
             squashed_production_body("pub fn create_and_activate(", "fn note_spawn_result(");
         assert!(
-            create.contains("self.activate_profile_reporting(profile,SpawnMode::Fresh,delivery)"),
-            "the create entrance does not run the Fresh activation path: {create}"
+            create.contains(
+                "self.activate_through(profile,SpawnMode::Fresh,delivery,origin,Entry::Create(still),&launch_budget())"
+            ),
+            "the create entrance does not run the Fresh activation path with its guarded entry: {create}"
         );
         assert!(
             !create.contains("spawn_agent"),
@@ -4792,14 +6039,16 @@ mod tests {
         // The two verbs pass the received value as is, and the shared body uses that value to choose the entry of ① registration · ③ clearing.
         let fresh = squashed_production_body("fn spawn_fresh_settled(", "fn spawn_session(");
         assert!(
-            fresh.contains("self.spawn_agent_watching_link(profile,SpawnMode::Fresh,entry)"),
+            fresh.contains(
+                "self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry,origin)"
+            ),
             "the Fresh verb does not pass the received entry: {fresh}"
         );
         let resume =
             squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
         for call in [
-            "self.spawn_fresh_settled(profile,entry)",
-            "self.spawn_agent_watching_link(profile,SpawnMode::Resume,entry)",
+            "self.spawn_fresh_settled(harness,profile,entry,origin)",
+            "self.spawn_agent_watching_link(harness,profile,SpawnMode::Resume,entry,origin)",
         ] {
             assert!(
                 resume.contains(call),
@@ -5006,6 +6255,42 @@ mod tests {
         );
     }
 
+    /// TRD 11a (7): a started process clears the kept refusal **before** the link verdict, in the Fresh and the Resume
+    /// verb — so the codex ready branches (where ADR-0202 keeps the last failure) clear it too. Measured in the source:
+    /// those branches need a real codex; `activation.rs` runs the same lines with a script.
+    // ADR-0202
+    #[test]
+    fn a_started_process_clears_the_refusal_before_the_link_verdict() {
+        let fresh = squashed_production_body("fn spawn_fresh_settled(", "fn spawn_session(");
+        let resume =
+            squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
+        for (verb, body, clear) in [
+            (
+                "spawn_fresh_settled",
+                &fresh,
+                "self.note_refusal(profile.id,Some(info.epoch),Vec::new())",
+            ),
+            (
+                "resume_no_fallback",
+                &resume,
+                "self.note_refusal(profile.id,Some(spawned.epoch),Vec::new())",
+            ),
+        ] {
+            let cleared = body.find(clear).unwrap_or_else(|| {
+                panic!("{verb} does not clear the refusal when a process starts")
+            });
+            let verdict = body
+                .find("self.link_activation_verdict(")
+                .unwrap_or_else(|| {
+                    panic!("{verb} has no link verdict — this entry's premise is stale")
+                });
+            assert!(
+                cleared < verdict,
+                "{verb} clears the refusal after the link verdict — a ready branch would keep it"
+            );
+        }
+    }
+
     /// ★The failure branch does **cleanup first, record later**★ — reversed, the record's profile mutex (possibly held across the session id record's disk write) turns the stall into **「never kills the child」**,
     /// disabling the backstop. ★The cleanup must carry **the incarnation marker**★ or it kills the live successor (defect ①).
     #[test]
@@ -5041,7 +6326,7 @@ mod tests {
         tx.send(LinkVerdict {
             epoch: 9,
             resolution: LinkResolution::Failed {
-                reason: "thread/resume: -32600 no rollout found for thread id".into(),
+                reason: "session/load: no conversation found with this session id".into(),
             },
         })
         .expect("deliver");
@@ -5056,32 +6341,26 @@ mod tests {
             other => panic!("premise: observed as a failure — got {other:?}"),
         };
         assert_eq!(
-            backend::resume_failure_kind(&codex_app_server_command(), &carried),
+            backend::resume_failure_kind(crate::backend::stand_in::harness_for(&codex_app_server_command()).expect("a test harness"), &carried, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the delivered reason did not get out of the decision — the contextual default (early exit) is stamped as the last failure instead of the cause: verdict={verdict:?}"
         );
     }
 
-    fn codex_app_server_command() -> crate::profile::AgentCommand {
-        crate::profile::AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::StreamJson,
-        }
+    fn codex_app_server_command() -> crate::profile::AgentLaunch {
+        crate::profile::AgentLaunch::harness(
+            "codex",
+            crate::profile::AgentOutputFormat::StreamJson,
+            vec![],
+        )
     }
 
-    fn claude_terminal_command() -> crate::profile::AgentCommand {
-        crate::profile::AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::Terminal,
-        }
-    }
-
-    #[cfg(windows)]
-    fn claude_stream_json_command() -> crate::profile::AgentCommand {
-        crate::profile::AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::StreamJson,
-        }
+    fn claude_terminal_command() -> crate::profile::AgentLaunch {
+        crate::profile::AgentLaunch::harness(
+            "claude",
+            crate::profile::AgentOutputFormat::Terminal,
+            vec![],
+        )
     }
 
     // ── ADR-0172: the decision also stands on **evidence**, not only death ────────────────────────────────
@@ -5102,7 +6381,9 @@ mod tests {
         //   out "passing by hitting the deadline" (cost: a slow red on regression).
         let verdict = manager.early_activation_verdict(
             id,
-            &claude_terminal_command(),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
+            &launch_budget(),
             Duration::from_secs(30),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5143,7 +6424,9 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            &claude_terminal_command(),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
+            &launch_budget(),
             Duration::from_millis(250),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5161,6 +6444,144 @@ mod tests {
         );
     }
 
+    /// A harness that could not answer the live classification (busy, late) has not settled the session — it stays `Alive`,
+    ///   never `Diagnosed(Other)`, which would end a live resume (ADR-0441) — and the unanswered polls log one warning for
+    ///   the activation, not one per poll.
+    #[test]
+    fn a_live_session_whose_harness_cannot_answer_is_not_diagnosed() {
+        struct Unanswering(std::sync::atomic::AtomicUsize);
+        impl AgentHarness for Unanswering {
+            fn assigns_session_id(&self, _: &crate::profile::AgentLaunch) -> bool {
+                false
+            }
+            fn can_resume_stored_session(&self, _: &crate::profile::AgentLaunch) -> bool {
+                true
+            }
+            fn supports_control_channel(&self) -> bool {
+                false
+            }
+            fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
+                false
+            }
+            #[allow(clippy::too_many_arguments)]
+            fn build_spec(
+                &self,
+                _: &crate::profile::AgentLaunch,
+                _: SpawnMode,
+                _: Option<SessionId>,
+                _: Option<SessionId>,
+                _: std::path::PathBuf,
+                _: Vec<(String, String)>,
+                _: Option<crate::types::ControlEndpoint>,
+                _: &crate::launch::LaunchArtifacts,
+                _: &CallCtx,
+            ) -> Result<CommandSpec, crate::backend::HarnessCallError> {
+                Err(crate::backend::HarnessCallError::Refused("unused".into()))
+            }
+            fn capabilities(
+                &self,
+                command: &crate::profile::AgentLaunch,
+            ) -> crate::types::BackendCaps {
+                crate::backend::stand_in::STAND_INS[0].capabilities(command)
+            }
+            fn resume_failure_kind(
+                &self,
+                _: &str,
+                _: &CallCtx,
+            ) -> Result<Option<AgentFailureKind>, crate::backend::HarnessCallError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(crate::backend::HarnessCallError::Unavailable("busy".into()))
+            }
+        }
+        /// Counts the warnings logged on this thread.
+        struct Warnings(Arc<std::sync::atomic::AtomicUsize>);
+        impl tracing::Subscriber for Warnings {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let manager = bare_manager();
+        let id = AgentId::new_v4();
+        let core = put_live_session(&manager, id, 1);
+        core.push_diagnostic("No conversation found with session ID: 8b1c");
+
+        let harness = Unanswering(std::sync::atomic::AtomicUsize::new(0));
+        let warnings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let verdict = tracing::subscriber::with_default(Warnings(warnings.clone()), || {
+            manager.early_activation_verdict(
+                id,
+                &harness,
+                &launch_budget(),
+                Duration::from_millis(250),
+                LINK_RESOLUTION_BACKSTOP,
+            )
+        });
+        assert!(
+            harness.0.load(Ordering::SeqCst) >= 2,
+            "premise: the window polls more than once"
+        );
+        assert_eq!(
+            warnings.load(Ordering::SeqCst),
+            1,
+            "one warning per activation"
+        );
+
+        assert!(
+            matches!(verdict, EarlyVerdict::Alive),
+            "an unanswered live classification is not a failure — got {}",
+            match verdict {
+                EarlyVerdict::Diagnosed(k) => format!("Diagnosed({k:?})"),
+                EarlyVerdict::Alive => "Alive".into(),
+                EarlyVerdict::Terminal { ref status, .. } => format!("Terminal({status:?})"),
+                EarlyVerdict::LinkFailed { ref reason } => format!("LinkFailed({reason})"),
+                EarlyVerdict::Ready { .. } => "Ready".into(),
+            }
+        );
+    }
+
+    /// A nil stored id, in any UUID spelling, is no handle outside ACP: the spawn it was handed to did not continue a
+    ///   conversation (ADR-0218).
+    #[test]
+    fn a_nil_resume_handle_does_not_continue_a_conversation() {
+        assert!(!continues_conversation(false, None));
+        assert!(!continues_conversation(
+            false,
+            Some(&SessionId::from(Uuid::nil()))
+        ));
+        assert!(!continues_conversation(
+            false,
+            Some(&SessionId::parse(Uuid::nil().simple().to_string()).unwrap())
+        ));
+        assert!(continues_conversation(
+            false,
+            Some(&SessionId::from(Uuid::new_v4()))
+        ));
+    }
+
+    /// ★An ACP launch applies no nil reading★ — the link reopens the stored id as it is (`session/load` or `session/resume`),
+    ///   so an adapter id spelled as the nil UUID continues its conversation.
+    // ADR-0475 decision 9
+    #[test]
+    fn an_acp_handle_spelled_as_the_nil_uuid_continues_its_conversation() {
+        assert!(continues_conversation(
+            true,
+            Some(&SessionId::from(Uuid::nil()))
+        ));
+        assert!(!continues_conversation(true, None));
+    }
+
     /// ★A dead session's evidence includes **the diagnostic stream**★ — a structured session's console ring is empty and only stderr fills; missing it was defect (2) (stream-json is the default, so the classifier ran
     /// blind for most agents).
     #[test]
@@ -5174,7 +6595,9 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            &claude_terminal_command(),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
+            &launch_budget(),
             Duration::from_secs(5),
             LINK_RESOLUTION_BACKSTOP,
         );
@@ -5193,7 +6616,7 @@ mod tests {
             ),
         };
         assert_eq!(
-            backend::resume_failure_kind(&claude_terminal_command(), &evidence),
+            backend::resume_failure_kind(crate::backend::stand_in::harness_for(&claude_terminal_command()).expect("a test harness"), &evidence, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "even with the console ring empty, stderr must set up the classification — got evidence {evidence:?}"
         );
@@ -5464,7 +6887,7 @@ mod tests {
     pub(super) fn agent_profile(cwd: &str, display_name: Option<&str>) -> AgentProfile {
         let mut p = AgentProfile::new(
             "raw".into(),
-            crate::profile::AgentCommand::Shell {
+            crate::profile::AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -5485,7 +6908,12 @@ mod tests {
     impl AgentManager {
         /// The two registration steps of a spawn (insert if absent · merge the copy if the id existed) — launch preprocessing runs between them in production.
         fn register_like_spawn(&self, profile: &AgentProfile) -> Result<(), PtyError> {
-            if self.ensure_registered(&LaunchScope::default(), profile, Entry::Caller)? {
+            if self.ensure_registered(
+                &LaunchScope::default(),
+                profile,
+                Entry::Caller,
+                &CallCtx::capped(),
+            )? {
                 return Ok(());
             }
             self.register_for_spawn(profile, Entry::Caller)
@@ -5546,12 +6974,15 @@ mod tests {
         #[derive(Default)]
         struct MemStore(Mutex<Vec<AgentProfile>>);
         impl crate::profile::ProfileStore for MemStore {
-            fn save(&self, profiles: &[AgentProfile]) -> Result<(), crate::profile::StoreError> {
-                *self.0.lock().expect("mem store poisoned") = profiles.to_vec();
+            fn save(
+                &self,
+                profiles: &crate::profile::StoredProfiles,
+            ) -> Result<(), crate::profile::StoreError> {
+                *self.0.lock().expect("mem store poisoned") = profiles.profiles.clone();
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.0.lock().expect("mem store poisoned").clone()
+            fn load(&self) -> crate::profile::StoredProfiles {
+                self.0.lock().expect("mem store poisoned").clone().into()
             }
         }
         let profiles = Arc::new(crate::profile::ProfileRegistry::new(Arc::new(
@@ -5565,6 +6996,7 @@ mod tests {
             Arc::new(|_, _| {}),
         ));
         AgentManager::new(Arc::new(NoopStatus), profiles, tracker)
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses))
     }
 
     /// Fills up to just below the cap. The uniqueness-bypassing seam is used only for speed (the normal path scans the roster per registration, O(n²)).
@@ -5609,6 +7041,7 @@ mod tests {
                 &LaunchScope::default(),
                 &agent_profile("C:/adhoc", Some("adhoc")),
                 Entry::Caller,
+                &CallCtx::capped(),
             )
             .expect_err("ad-hoc new registration is also refused");
         assert!(matches!(err, PtyError::RosterFull { .. }), "{err}");
@@ -5621,7 +7054,12 @@ mod tests {
         // ★Existing agents are not hostages★: re-registration of the same id (restore · respawn) and rename keep working even at the cap.
         assert!(
             !manager
-                .ensure_registered(&LaunchScope::default(), &last, Entry::Caller)
+                .ensure_registered(
+                    &LaunchScope::default(),
+                    &last,
+                    Entry::Caller,
+                    &CallCtx::capped()
+                )
                 .expect("an existing id passes without insertion — the cap does not apply"),
             "answers that it inserted an existing id"
         );
@@ -5636,6 +7074,53 @@ mod tests {
             ),
             "if the cap froze the roster, recovery itself would become impossible"
         );
+    }
+
+    /// ADR-0490 · ADR-0400 decision 18: a create's registration asks its guard inside the registry lock with the
+    /// registry's "Preset attached to new agents" — after a path rewrite of the setting, a guard holding the old value
+    /// refuses: `LaunchRaced`, nothing inserted; holding the value now there, it inserts.
+    #[test]
+    fn a_creates_registration_inserts_only_while_its_guard_holds_the_registry_setting() {
+        use crate::profile::NewAgentPreset;
+        use crate::profile_edit::{PresetPathRename, ProfileEditPort};
+
+        let manager = capacity_manager();
+        let old = NewAgentPreset::Path("old/P.yaml".into());
+        manager.try_set_new_agent_preset(old.clone()).unwrap();
+        manager
+            .rewrite_preset_paths(&[PresetPathRename {
+                from: "old/P.yaml".into(),
+                to: "new/P.yaml".into(),
+            }])
+            .unwrap();
+        let profile = agent_profile("C:/create", Some("create"));
+
+        let stale = |now: &NewAgentPreset| *now == old;
+        let err = manager
+            .ensure_registered(
+                &LaunchScope::default(),
+                &profile,
+                Entry::Create(&stale),
+                &launch_budget(),
+            )
+            .expect_err("the setting moved under the create");
+        assert!(matches!(err, PtyError::LaunchRaced), "{err}");
+        assert!(
+            manager.profiles.get(profile.id).is_none(),
+            "nothing inserted"
+        );
+
+        let now = NewAgentPreset::Path("new/P.yaml".into());
+        let holds = |setting: &NewAgentPreset| *setting == now;
+        assert!(manager
+            .ensure_registered(
+                &LaunchScope::default(),
+                &profile,
+                Entry::Create(&holds),
+                &launch_budget(),
+            )
+            .expect("inserts"));
+        assert!(manager.profiles.get(profile.id).is_some());
     }
 
     /// ★The check and the commit are the same critical section★ — no window where concurrent registrations each observe below the cap and all commit together.
@@ -6615,6 +8100,7 @@ mod tests {
             id,
             None,
             Some(AgentFailureKind::NoConversationToResume),
+            None,
         );
         assert!(seeded, "premise: the seed actually changes the value");
 
@@ -6669,6 +8155,7 @@ mod tests {
             id,
             None,
             Some(AgentFailureKind::EarlyExitAfterResume),
+            None,
         );
         assert!(seeded, "premise: the seed actually changes the value");
 
@@ -6714,6 +8201,7 @@ mod tests {
             id,
             None,
             Some(AgentFailureKind::NoConversationToResume),
+            None,
         );
         assert!(seeded, "premise: the seed actually changes the value");
 
@@ -6739,6 +8227,7 @@ mod tests {
             id,
             Some(info.epoch),
             Some(AgentFailureKind::SpawnFailed),
+            None,
         );
         assert!(seeded, "premise: the seed actually changes the value");
         assert!(
@@ -6773,7 +8262,7 @@ mod tests {
 
         let manager = bare_manager();
         let mut draft = agent_profile(&std::env::temp_dir().to_string_lossy(), Some("tail-probe"));
-        draft.command = AgentCommand::Shell {
+        draft.command = AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec!["/c".into(), batch.to_string_lossy().to_string()],
         };
@@ -6787,7 +8276,9 @@ mod tests {
         // ★A shell profile, so the diagnostic buffer is empty (the PTY merges stderr into the console)★ — the evidence here is solely **the console tail**, which this test measures.
         let EarlyVerdict::Terminal { status, evidence } = manager.early_activation_verdict(
             profile.id,
-            &claude_terminal_command(),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
+            &launch_budget(),
             Duration::from_secs(10),
             LINK_RESOLUTION_BACKSTOP,
         ) else {
@@ -6806,7 +8297,12 @@ mod tests {
         );
         // That tail actually continues into the classification (claude vocabulary — runs only dispatch without a real claude).
         assert_eq!(
-            backend::resume_failure_kind(&claude_terminal_command(), &evidence),
+            backend::resume_failure_kind(
+                crate::backend::stand_in::harness_for(&claude_terminal_command())
+                    .expect("a test harness"),
+                &evidence,
+                &crate::backend::CallCtx::capped()
+            ),
             Some(AgentFailureKind::NoConversationToResume),
             "the tail read from the real session must be classified as no conversation to resume"
         );
@@ -6818,7 +8314,7 @@ mod tests {
     /// between **the previous incarnation's marker** stands and a late record of it is **not refused**; cwd normalization (a syscall) or the Fresh clearing (whole profile-file write) in between would open the interval.
     /// 2. The resume handle read is **after** `epoch_for_spawn`: until this spawn hands over the record port no record passes, so the roster value is frozen and 「read = resumed」 holds.
     /// ★The read must be **from the roster**★ — the caller snapshot would miss the thread id the peer gave meanwhile. ★Measured in the source★: running needs a real codex and a window for a late record; a divergence is
-    /// **a low-probability silent miswrite**. Precedent: `backend::codex::transport::tests::the_session_id_is_recorded_before_the_gate_opens`.
+    /// **a low-probability silent miswrite**.
     #[test]
     fn the_resume_handle_is_read_from_the_roster_after_the_incarnation_tag_is_stamped() {
         let src = include_str!("manager.rs");
@@ -6870,7 +8366,8 @@ mod tests {
         // ★The anchor is **the line reading from the roster**★ — one more line follows (`resume_handle_for` clearing Fresh); the order assertion measures the place of 「the read」.
         let resume_read = only("let stored_handle = match mode {");
         let handle_gated = only("let resume_session_id = resume_handle_for(");
-        let spec_built = only("let spec = backend::build_command_spec(");
+        let spec_built = only("None => backend::build_command_spec(");
+        let chat_built = only(".chat_launch(");
 
         // ★The read must be **before** the spec assembly (ADR-0208)★ — a command-line-resuming backend (codex terminal `resume <id>`) takes the value at argv assembly; pushed after, the resume **silently becomes a new
         //   conversation** in that mode only.
@@ -6882,13 +8379,28 @@ mod tests {
         // Reading but not passing would let a state where only the order above matches and the value is `None` pass green.
         let spec_call_end = code[spec_built..]
             .iter()
-            .position(|l| l.starts_with(");"))
+            .position(|l| *l == ")" || l.starts_with(");"))
             .expect("end of the spec assembly call");
         let spec_call = &code[spec_built..spec_built + spec_call_end];
         assert!(
             spec_call.iter().any(|l| l.contains("resume_session_id")),
             "the spec assembly does not receive the resume handle — the terminal-mode codex cannot emit `resume <id>`: \
              {spec_call:?}"
+        );
+        // ADR-0475 decision 8: the ACP launch's assembly takes the same handle, read before it — the handshake reopens it.
+        assert!(
+            resume_read < chat_built,
+            "the handle read is after the chat launch assembly (read {resume_read} · assembly {chat_built})"
+        );
+        let chat_call_end = code[chat_built..]
+            .iter()
+            .position(|l| *l == ")" || l.starts_with(");"))
+            .expect("end of the chat launch call");
+        assert!(
+            code[chat_built..chat_built + chat_call_end]
+                .iter()
+                .any(|l| l.contains("resume_session_id")),
+            "the chat launch assembly does not receive the resume handle — an ACP chat could never reopen its session"
         );
 
         assert!(
@@ -6964,6 +8476,125 @@ mod tests {
             .replace(",)", ")")
     }
 
+    /// One activation, one launch budget: [`launch_budget`] is the launch reply bound from now; the activation entries start
+    /// it once (a wake through [`AgentManager::activate_profile_reporting`], a create through
+    /// [`AgentManager::create_and_activate`], [`AgentManager::spawn_agent`], boot restore)
+    /// or take the caller's ([`AgentManager::activation_mode`] · [`AgentManager::activate_profile_within`]), and every
+    /// harness call of that activation — the resolve, the spawn body, the resume-failure classification — answers within
+    /// that same one. Pinned in the source: a fresh budget or the shorter call cap anywhere below the entries fails here.
+    // ADR-0360
+    // ADR-0441
+    #[test]
+    fn one_activation_runs_its_harness_calls_on_one_launch_budget() {
+        let bound = Duration::from_secs(crate::types::LAUNCH_REPLY_BOUND_SECS);
+        assert!(
+            bound > crate::backend::CALL_CAP,
+            "the premise: the budget is longer than the call cap"
+        );
+        let before = Instant::now();
+        let ctx = launch_budget();
+        let after = Instant::now();
+        assert!(
+            ctx.deadline() >= before + bound && ctx.deadline() <= after + bound,
+            "the deadline is the launch reply bound from now"
+        );
+
+        let src = include_str!("manager.rs");
+        let production = src.split("mod tests {").next().expect("production section");
+        assert!(
+            !production.contains("CallCtx::capped()"),
+            "a launch fell back to the call cap"
+        );
+        // Exactly the four entries that start a budget of their own.
+        for (start, end) in [
+            (
+                "pub fn activate_profile_reporting(",
+                "pub fn activate_profile_within(",
+            ),
+            ("pub fn create_and_activate(", "fn note_spawn_result("),
+            ("pub fn spawn_agent(", "fn spawn_agent_watching_link("),
+            ("fn restore_one(", "fn resume_no_fallback("),
+        ] {
+            assert!(
+                squashed_production_body(start, end).contains("&launch_budget()"),
+                "{start} starts no launch budget"
+            );
+        }
+        assert_eq!(
+            production.matches("launch_budget()").count(),
+            5,
+            "a launch budget is started somewhere other than the definition and the four entries"
+        );
+        // Everything below the entries takes the budget it is handed.
+        for (start, end, call) in [
+            (
+                "fn resolve_harness(",
+                "fn resolve_for_activation(",
+                "crate::harness_lookup::resolve(self.harnesses.as_ref(),&profile.command,call)",
+            ),
+            (
+                "fn resolve_for_activation(",
+                "pub fn can_resume_profile(",
+                "self.resolve_harness(profile,call)",
+            ),
+            (
+                "pub fn can_resume_profile(",
+                "pub fn activation_mode(",
+                "self.resolve_harness(profile,call)",
+            ),
+            (
+                "pub fn activation_mode(",
+                "pub fn turns(",
+                "self.resolve_for_activation(profile,call)",
+            ),
+            (
+                "pub fn activate_profile_within(",
+                "pub fn create_and_activate(",
+                "self.resolve_for_activation(profile,call)",
+            ),
+            (
+                "fn spawn_agent_watching_link(",
+                "pub fn activate_profile(",
+                "letcall=harness.call;",
+            ),
+            (
+                "fn ensure_registered(",
+                "fn register_for_spawn(",
+                "self.check_before_create(scope,profile,call)?;",
+            ),
+            (
+                "fn resume_no_fallback(",
+                "fn tear_down_failed_activation(",
+                "resume_failure_kind(harness.harness(),&reason,&harness.call)",
+            ),
+            (
+                "fn resume_no_fallback(",
+                "fn tear_down_failed_activation(",
+                "resume_failure_kind(harness.harness(),&evidence,&harness.call)",
+            ),
+            (
+                "fn resume_no_fallback(",
+                "fn tear_down_failed_activation(",
+                "self.early_activation_verdict(profile.id,harness.harness(),&harness.call,",
+            ),
+            (
+                "fn early_activation_verdict(",
+                "fn link_activation_verdict(",
+                "resume_failure_kind(harness,&session.diagnostic_tail(),call)",
+            ),
+        ] {
+            let body = squashed_production_body(start, end);
+            assert!(
+                body.contains(call),
+                "{start} does not use the budget it is handed: {body}"
+            );
+            assert!(
+                !body.contains("launch_budget()"),
+                "{start} starts a second, independent budget"
+            );
+        }
+    }
+
     /// ★The queued input registry is carried on the spawn path (ADR-0231)★ — wiring pinned in the source: the core gets this incarnation's new registry + the manager's waiting-list table, registered **before** the sessions
     /// map insert. Omitting either compiles; the symptom is the user list invisible to mail (mail reaches stdin before user text).
     #[test]
@@ -6976,8 +8607,8 @@ mod tests {
             "the spawn core is not plugged with this incarnation's new registry + the manager's waiting-list table"
         );
         assert!(
-            session.contains(".with_mid_turn(mid_turn,delivery_ack)"),
-            "the mid-turn input policy and ack value the backend reported are not carried on the session — all input goes to today's path"
+            session.contains(".with_mid_turn(mid_turn)"),
+            "the mid-turn input policy the backend reported is not carried on the session — all input goes to today's path"
         );
         let register = session
             .find("self.inputs_pending.register(id,epoch);")
@@ -7009,9 +8640,15 @@ mod tests {
         //   kit's hash (what the wrapper does = `first_turn_sink_recording_hash` tests).
         assert!(
             spawning.contains(
-                "Some(first_turn_sink_recording_hash(&latch,self.profiles.clone(),profile.id,epoch,kit.instructions_hash.clone()))"
-            ),
+                "letfirst_turn_sink=first_turn_sink_recording_hash(&latch,self.profiles.clone(),profile.id,epoch,kit.instructions_hash.clone());"
+            ) && spawning.contains("Some(first_turn_sink)"),
             "the latch's first-turn port is not carried on `open_spawn` — the id of the mode where the link owns the turn is never persisted"
+        );
+        // ADR-0475 decision 13: an ACP link owns the turn too — its sinks are the same latch's ports.
+        assert!(
+            spawning.contains("session_id:latch.offer_sink()")
+                && spawning.contains("first_turn:first_turn_sink"),
+            "the ACP link does not get the latch's ports — an ACP chat never persists its session id"
         );
         assert!(
             !spawning.contains("Some(session_id_sink("),
@@ -7027,10 +8664,10 @@ mod tests {
         //   measured by `only_a_backend_that_assigns_ids_gets_one_handed_over`.
         assert!(
             spawning
-                .contains("letsid=session_id_to_hand_over(&profile.command,mode,stored_handle);"),
+                .contains("letsid=session_id_to_hand_over(harness,&profile.command,mode,stored_handle.clone());"),
             "the sid to put into the latch does not go through the issuing-axis decision (`session_id_to_hand_over`)"
         );
-        let offer = spawning.find("ifletSome(s)=sid{latch.offer(").expect(
+        let offer = spawning.find("ifletSome(s)=&sid{latch.offer(").expect(
             "there is no line putting the issued value into the latch — the id of an issuing backend is never committed",
         );
         let open = spawning
@@ -7040,22 +8677,27 @@ mod tests {
             offer < open,
             "the offer of the issued value is after `open_spawn` — the first submission may go out without knowing the id"
         );
+        let open_acp = spawning.find("self.open_acp(").expect("`open_acp` call");
+        assert!(
+            offer < open_acp,
+            "the offer of the issued value is after the ACP link opens — the first submission may go out without knowing the id"
+        );
         assert!(
             spawning.contains(
-                "SpawnIncarnation{continues_conversation:resume_session_id.is_some(),latch,launch_lease:kit_guard.lease()}"
+                "SpawnIncarnation{continues_conversation:continues_conversation(acp,resume_session_id.as_ref()),latch,launch_lease:kit_guard.lease(),handshake_hold:acp}"
             ),
             "the latch spawn made · the materials lease of the source that prepared are not carried in `SpawnIncarnation`"
         );
         assert!(
             spawning.contains(
-                "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)"
+                "self.spawn_session(profile.id,spec,parts,epoch,incarnation,publication)"
             ),
             "`SpawnIncarnation` does not go to `spawn_session`"
         );
 
         let session = squashed_production_body("fn spawn_session(", "pub fn restore_all(");
         let head = session
-            .find("letSpawnIncarnation{continues_conversation,latch,launch_lease}=incarnation;")
+            .find("letSpawnIncarnation{continues_conversation,latch,launch_lease,handshake_hold}=incarnation;")
             .expect("`spawn_session` does not destructure `SpawnIncarnation` by name");
         let parts = session
             .find("letbackend::SpawnParts{")
@@ -7181,7 +8823,8 @@ mod tests {
             },
             Arc::new(|_, _| {}),
         ));
-        let manager = AgentManager::new(Arc::new(NoopStatus), profiles, tracker);
+        let manager = AgentManager::new(Arc::new(NoopStatus), profiles, tracker)
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses));
         (manager, store)
     }
 
@@ -7215,7 +8858,7 @@ mod tests {
             let insert = {
                 let (manager, number) = (Arc::clone(&manager), Arc::clone(&number));
                 thread::spawn(move || {
-                    let still = || {
+                    let still = |_: &NewAgentPreset| {
                         let before = number.load(Ordering::SeqCst) == 0;
                         parked_tx.send(()).unwrap();
                         release_rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -7252,7 +8895,7 @@ mod tests {
             }
             release.send(()).unwrap();
             let inserted = insert.join().unwrap().unwrap();
-            let changed = pass.join().unwrap().unwrap();
+            let changed = pass.join().unwrap().unwrap().agents;
             match compared_before_the_raise {
                 true => {
                     assert!(inserted.is_some(), "inserted before the pass");
@@ -7433,7 +9076,7 @@ mod tests {
 
             assert_eq!(
                 profiles.get(id).and_then(|p| p.backend_session_id),
-                Some(sid),
+                Some(SessionId::from(sid)),
                 "{failure:?}"
             );
             assert!(profiles.is_dirty(), "{failure:?}");
@@ -7472,7 +9115,7 @@ mod tests {
 
         assert_eq!(
             profiles.get(id).and_then(|p| p.backend_session_id),
-            Some(sid)
+            Some(SessionId::from(sid))
         );
         assert!(profiles.is_dirty());
         assert_eq!(
@@ -7577,10 +9220,11 @@ mod tests {
         let path = dir.to_string_lossy().to_string();
         AgentProfile::new(
             "raw".into(),
-            AgentCommand::Claude {
-                extra_args: vec![],
-                output_format: crate::profile::AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness(
+                "claude",
+                crate::profile::AgentOutputFormat::Terminal,
+                vec![],
+            ),
             dir,
             vec![("PATH".into(), path)],
             false,
@@ -7595,7 +9239,7 @@ mod tests {
             for stored in [Some(Uuid::new_v4()), None] {
                 let (manager, store) = scripted_manager();
                 let mut profile = claude_profile_that_cannot_launch();
-                profile.backend_session_id = stored;
+                profile.backend_session_id = stored.map(SessionId::from);
                 manager.profiles.upsert(profile.clone());
                 store.set(failure);
 
@@ -7615,7 +9259,7 @@ mod tests {
                     manager
                         .agent_snapshot(profile.id)
                         .and_then(|p| p.backend_session_id),
-                    stored,
+                    stored.map(SessionId::from),
                     "{failure:?}: in-memory roster unchanged"
                 );
                 assert_eq!(
@@ -7672,7 +9316,7 @@ mod tests {
             let old = Uuid::new_v4();
             let mut profile = claude_profile_that_cannot_launch();
             profile.display_name = Some("d8".into());
-            profile.backend_session_id = Some(old);
+            profile.backend_session_id = Some(SessionId::from(old));
             store.script(&[Outcome::Saves], failure);
 
             let err = manager
@@ -7685,7 +9329,7 @@ mod tests {
                 .expect("the registration is not reverted");
             assert_eq!(
                 mem.backend_session_id,
-                Some(old),
+                Some(SessionId::from(old)),
                 "{failure:?}: the clearing was not applied, so the old handle remains"
             );
             assert!(mem.old_session_ids.is_empty(), "{failure:?}");
@@ -7705,16 +9349,16 @@ mod tests {
             );
             assert_eq!(
                 store.disk(profile.id).and_then(|p| p.backend_session_id),
-                Some(old),
+                Some(SessionId::from(old)),
                 "{failure:?}: the registration was saved"
             );
             let _ = std::fs::remove_dir(&profile.cwd);
         }
     }
 
-    // ── ADR-0337: the stored instructions hash reaches the codex translation ──
+    // ── ADR-0337: the stored instructions hash reaches the harness's materials ──
 
-    /// A real codex kit hashed `k` whose merged instructions file is `.0`; `prepare` leaves the stored hash `None`, as
+    /// A real kit hashed `k` whose merged instructions file is `.0`; `prepare` leaves the stored hash `None`, as
     /// every kit source does.
     struct HashedKits(std::path::PathBuf);
 
@@ -7744,11 +9388,11 @@ mod tests {
     }
 
     /// ★The manager fills the kit's stored hash from the registry re-read★, not from the caller's copy — observed
-    /// through the real codex `materialize`: a stored `h` against the kit's `k` is a change, a stored `k` is not. The
+    /// through the stand-in harness's `materialize`: a stored `h` against the kit's `k` is a change, a stored `k` is not. The
     /// caller's copy holds the other hash each time (the registration keeps the live value), so reading it fails.
     // ADR-0337
     #[test]
-    fn the_stored_instructions_hash_reaches_the_codex_translation() {
+    fn the_stored_instructions_hash_reaches_the_harness_materials() {
         let instructions =
             std::env::temp_dir().join(format!("engram-hash-instructions-{}.md", Uuid::new_v4()));
         std::fs::write(&instructions, "merged instructions").unwrap();
@@ -7761,10 +9405,11 @@ mod tests {
             let (tx, specs) = std::sync::mpsc::channel();
             *engram_dashboard_base::sync::lock(&manager.spec_probe) = Some(tx);
             let mut profile = agent_profile("C:/hash/work", Some("hash"));
-            profile.command = AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: crate::profile::AgentOutputFormat::StreamJson,
-            };
+            profile.command = AgentLaunch::harness(
+                "codex",
+                crate::profile::AgentOutputFormat::StreamJson,
+                Vec::new(),
+            );
             profile.last_applied_instructions_hash = Some(stored.to_string());
             manager.profiles.upsert(profile.clone());
             profile.last_applied_instructions_hash = Some(caller_copy.to_string());

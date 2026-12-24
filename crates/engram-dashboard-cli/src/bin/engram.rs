@@ -118,9 +118,9 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use engram_dashboard_agent::types::{
-    AGENT_STATE_LIVE, AGENT_STATE_SLEEPING, CLI_AGENT_FLAGS, CLI_AGENT_VERBS,
-    CLI_CONTROL_READ_TIMEOUT_SECS, CLI_EXE_NAME, CLI_GROUP_AGENT, CLI_GROUP_MAIL, CLI_HELP_ROUTE,
-    CLI_HELP_SCREEN_KEY, CLI_HELP_TOPIC_KEY, CLI_MAIL_FLAGS, CLI_MAIL_VERBS,
+    AGENT_STATE_LIVE, AGENT_STATE_PREPARING, AGENT_STATE_SLEEPING, CLI_AGENT_FLAGS,
+    CLI_AGENT_VERBS, CLI_CONTROL_READ_TIMEOUT_SECS, CLI_EXE_NAME, CLI_GROUP_AGENT, CLI_GROUP_MAIL,
+    CLI_HELP_ROUTE, CLI_HELP_SCREEN_KEY, CLI_HELP_TOPIC_KEY, CLI_MAIL_FLAGS, CLI_MAIL_VERBS,
     LAUNCH_RELAY_CALLER_WAIT_SECS, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED, TOKEN_ENV,
 };
 use engram_dashboard_command::DeadlineClass;
@@ -1371,7 +1371,7 @@ fn exit_code_for_agent_response(agent: &ParsedAgent, status: u16, resp_body: &st
     //   a parent attached, is not the result of what we asked even with every field present; read as success, the caller records something
     //   that did not happen as fact.
     let ok = match agent {
-        // An empty registry is a normal answer — only the array-ness and each row's shape are checked (exactly the five fields `help
+        // An empty registry is a normal answer — only the array-ness and each row's shape are checked (exactly the six fields `help
         //   agent` promises; if promise and check diverge, one becomes a lie).
         ParsedAgent::List => v
             .get("agents")
@@ -1423,7 +1423,7 @@ fn exit_code_for_agent_response(agent: &ParsedAgent, status: u16, resp_body: &st
     EXIT_MALFORMED_SUCCESS
 }
 
-/// One `list` row — the **five fields that `engram help agent` promises** are the source of truth.
+/// One `list` row — the **six fields that `engram help agent` promises** are the source of truth.
 ///
 /// ★`cwd`·`parent` are checked only for **shape**, not value★: a path may be empty and the parent is null at the top level; what is
 ///   required is that the slot was answered.
@@ -1435,6 +1435,10 @@ fn list_row_ok(row: &serde_json::Value) -> bool {
         && row
             .get("parent")
             .is_some_and(|p| p.is_null() || p.as_str().is_some_and(|s| !s.is_empty()))
+        // ADR-0475: why a sleeping agent's last start failed while it prepared — null when there is none.
+        && row
+            .get("failed")
+            .is_some_and(|f| f.is_null() || f.is_string())
 }
 
 fn nonempty_str(v: &serde_json::Value, key: &str) -> bool {
@@ -1450,7 +1454,7 @@ fn has_agent_state(v: &serde_json::Value) -> bool {
 }
 
 fn is_agent_state(s: &str) -> bool {
-    s == AGENT_STATE_LIVE || s == AGENT_STATE_SLEEPING
+    s == AGENT_STATE_LIVE || s == AGENT_STATE_SLEEPING || s == AGENT_STATE_PREPARING
 }
 
 /// The "which agent is it" that a mutating verb response carries. No value check is done — whether it is non-empty and within the
@@ -3707,7 +3711,7 @@ mod tests {
             (&["agent", "list"], r#"{"agents":[]}"#, 0),
             (
                 &["agent", "list"],
-                r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"c","parent":null}]}"#,
+                r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"c","parent":null,"failed":null}]}"#,
                 0,
             ),
             // A value outside the state vocabulary = not a response we know.
@@ -3866,21 +3870,27 @@ mod tests {
         }
     }
 
-    /// A `list` row carries all five fields help promises — when the promise and the check diverge, one of the two is a lie.
+    /// A `list` row carries all six fields help promises — when the promise and the check diverge, one of the two is a lie.
     #[test]
     fn agent_exit_code_requires_every_list_field_the_help_screen_promises() {
-        let full =
-            r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"C:/x","parent":null}]}"#;
+        let full = r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"C:/x","parent":null,"failed":null}]}"#;
         assert_eq!(
             exit_code_for_agent_response(&agent_of(&["agent", "list"]), 200, full),
             0
         );
+        // ADR-0475: a preparing agent, and a sleeping one whose start failed while it prepared.
+        let preparing = r#"{"agents":[{"id":"i","name":"n","state":"preparing","cwd":"C:/x","parent":null,"failed":null},{"id":"j","name":"m","state":"sleeping","cwd":"C:/x","parent":null,"failed":"p/a: down"}]}"#;
+        assert_eq!(
+            exit_code_for_agent_response(&agent_of(&["agent", "list"]), 200, preparing),
+            0
+        );
         for missing in [
-            r#"{"agents":[{"name":"n","state":"live","cwd":"C:/x","parent":null}]}"#,
-            r#"{"agents":[{"id":"i","state":"live","cwd":"C:/x","parent":null}]}"#,
-            r#"{"agents":[{"id":"i","name":"n","cwd":"C:/x","parent":null}]}"#,
-            r#"{"agents":[{"id":"i","name":"n","state":"live","parent":null}]}"#,
-            r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"C:/x"}]}"#,
+            r#"{"agents":[{"name":"n","state":"live","cwd":"C:/x","parent":null,"failed":null}]}"#,
+            r#"{"agents":[{"id":"i","state":"live","cwd":"C:/x","parent":null,"failed":null}]}"#,
+            r#"{"agents":[{"id":"i","name":"n","cwd":"C:/x","parent":null,"failed":null}]}"#,
+            r#"{"agents":[{"id":"i","name":"n","state":"live","parent":null,"failed":null}]}"#,
+            r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"C:/x","failed":null}]}"#,
+            r#"{"agents":[{"id":"i","name":"n","state":"live","cwd":"C:/x","parent":null}]}"#,
         ] {
             assert_eq!(
                 exit_code_for_agent_response(&agent_of(&["agent", "list"]), 200, missing),
@@ -3888,11 +3898,11 @@ mod tests {
                 "a field help promised is missing: {missing}"
             );
         }
-        // We also bind here that the help screen really promises those five (preventing only one side from changing). The screen is
+        // We also bind here that the help screen really promises those six (preventing only one side from changing). The screen is
         //   rendered by the daemon,
         //   so it is compared against the original text of the body file that ships.
         let help = help_file_section(CLI_GROUP_AGENT);
-        for promised in ["id", "name", "state", "cwd", "parent"] {
+        for promised in ["id", "name", "state", "cwd", "parent", "failed"] {
             assert!(help.contains(promised), "{promised} in help: {help}");
         }
     }
@@ -4176,7 +4186,7 @@ mod tests {
     #[test]
     fn the_priming_pointer_lines_parse_as_help_requests() {
         let priming =
-            std::fs::read_to_string(help_repo_root().join("builtin/instructions/priming.md"))
+            std::fs::read_to_string(help_repo_root().join("defaults/instructions/priming.md"))
                 .expect("priming file exists");
         let pointer = format!("{CLI_EXE_NAME} help ");
         assert_eq!(

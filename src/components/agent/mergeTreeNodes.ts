@@ -3,6 +3,7 @@
 // ★Hierarchy (ADR-0072)★: returns a forest grouping children under their parent by profile.parent_id. Only 1 level (A > B·C·D) — the backend enforces "a child cannot become a parent" but the frontend nests defensively *one level only* (see nestByParent). parent_id exists only on AgentProfile (not the AgentInfo wire), so a running node inherits it from the matching profile (like the display_name override).
 
 import type { AgentFailureKind, AgentInfo, AgentProfile } from '../../api/types'
+import { basename } from '../../util/basename'
 
 /**
  * What a single id is right now — the tree's "running vs reserved" decision asked by **a single id** (ADR-0148).
@@ -32,12 +33,28 @@ export type AgentTreeNode = {
   status: string
   /** ★Separate axis from status★ (ADR-0172): the matching profile's "last failure". A running node can hold it, and "running wins" hides it on screen (decided in one place, `statusGlyph.isFailureBlocked`). An ad-hoc running node with no profile is null. */
   lastFailure: AgentFailureKind | null
+  /** The matching profile's reason text of `lastFailure` (`last_failure_reason` — a preparing launch's failure); null when none. */
+  lastFailureReason: string | null
   kind: 'running' | 'reserved'
   canInterrupt: boolean
   /** Whether a matching profile is held (ADR-0072 drop guard): reserved = always true; running = whether a profile exists (an ad-hoc SpawnByCwd shell has none → false). Reparent needs a real profile on both child and parent (the backend rejects otherwise), so a false node cannot be dragged or be a drop parent. */
   hasProfile: boolean
   /** react-arborist childrenAccessor (ADR-0072). Only 1 level, so a child's children is always empty, but the type stays recursive (react-arborist walks the forest). */
   children: AgentTreeNode[]
+}
+
+/** The name the tree shows for a node — the display_name override, else the cwd basename (ADR-0061). */
+export function treeDisplayName(node: AgentTreeNode): string {
+  return node.displayName ?? basename(node.cwd)
+}
+
+/** The name the tree shows for agent `id` (running or reserved) — `null` when the tree has no such node. */
+export function agentTreeName(id: string, agents: AgentInfo[], profiles: AgentProfile[]): string | null {
+  for (const root of mergeTreeNodes(profiles, agents)) {
+    const node = root.id === id ? root : root.children.find(child => child.id === id)
+    if (node) return treeDisplayName(node)
+  }
+  return null
 }
 
 /**
@@ -59,6 +76,7 @@ export function mergeTreeNodes(
     status: a.status.type,
     // ADR-0172: an axis absent from the AgentInfo wire, so like display_name it is inherited from the matching profile.
     lastFailure: profileById.get(a.id)?.last_failure ?? null,
+    lastFailureReason: profileById.get(a.id)?.last_failure_reason ?? null,
     kind: 'running' as const,
     canInterrupt: a.capabilities?.control?.interrupt ?? false,
     hasProfile: profileById.has(a.id),
@@ -75,6 +93,7 @@ export function mergeTreeNodes(
       displayName: p.display_name ?? null,
       status: 'Reserved',
       lastFailure: p.last_failure ?? null,
+      lastFailureReason: p.last_failure_reason ?? null,
       kind: 'reserved' as const,
       canInterrupt: false,
       hasProfile: true,

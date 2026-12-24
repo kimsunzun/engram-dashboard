@@ -1,11 +1,14 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import LaunchBlockedPage, { LAUNCH_BLOCKED_ROUTE } from "./pages/LaunchBlockedPage";
+import { RootErrorBoundary } from "./components/ui/RootErrorBoundary";
 import "./index.css";
 import { useThemeStore } from "./store/themeStore";
 import { useAgentStore } from "./store/agentStore";
 import { applyBootTheme } from "./theme/bootTheme";
 import { settingsClient } from "./api/settingsClient";
+import { keybindingsClient } from "./api/keybindingsClient";
 import { installChatStyleApplier } from "./store/chatStyleStore";
 import { installLanguageApplier } from "./i18n/languageSetting";
 
@@ -17,6 +20,8 @@ installChatStyleApplier();
 // ADR-0373: the setting `ui.language` switches this window's UI language live — same once-per-page rule as above.
 installLanguageApplier();
 settingsClient.install();
+// ADR-0527: the user's keybindings from the shell — same once-per-page rule; until the first snapshot only the default rows apply.
+keybindingsClient.install();
 
 // ★Always plant data-theme before the first paint★ — color tokens exist only inside `:root[data-theme='…']` in `styles/theme.css`
 // and have no fallback. While the attribute is absent `--text`·`--border` are entirely undefined, so index.css lays down only a dark background
@@ -39,8 +44,18 @@ if (import.meta.env.DEV) {
   };
 }
 
+// A launch-block window renders only its own page, which boots just what its agent editor reads through — none of the tab windows'
+// boot in `App` (`pages/LaunchBlockedPage.tsx`).
+const isLaunchBlocked = window.location.hash.startsWith(LAUNCH_BLOCKED_ROUTE);
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    {isLaunchBlocked ? (
+      <RootErrorBoundary>
+        <LaunchBlockedPage />
+      </RootErrorBoundary>
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 );

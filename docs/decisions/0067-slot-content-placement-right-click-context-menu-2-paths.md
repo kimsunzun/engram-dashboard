@@ -1,7 +1,7 @@
 # ADR-0067: Slot content placement = right-click context menu, 2 paths + search popup (replaces focus-then-place)
 
-- Status: Accepted (2026-07-10, basis: user decision (right-click 2 paths + search popup · spawn = the tree's responsibility) + `/research medium` OSS survey (VS Code, JetBrains, tmux, wezterm, i3/sway, dual-pane mc/TC, WCAG 2.5.7) + 4 Codex adversarial review FIX items)
-- Related: Amends ADR-0066 (Decision 2 (focus-then-place placement) + Decision 5 (cross-window place target) → replaced by right-click context menu placement) · CLAUDE.md §5 (LLM-first control) · ADR-0011 (assign_agent) · ADR-0060 (SlotContent union) · ADR-0063 (set_slot_content) · ADR-0064/0065 (slot menu single contribution API · descriptor hideOn/children) · ADR-0035 (layout authority) · `src/commands/slotContentCommands.ts` · `src/components/slot/SlotContextMenu.tsx` · `src/components/agent/AgentList.tsx` (openInFocusedSlot) · step-log
+- Status: Accepted (2026-07-10, basis: user decision (right-click 2 paths + search popup · spawn = the tree's responsibility) + `/research medium` OSS survey (VS Code, JetBrains, tmux, wezterm, i3/sway, dual-pane mc/TC, WCAG 2.5.7) + 4 Codex adversarial review FIX items) · partly replaced by ADR-0531 (search popup)
+- Related: Amends ADR-0066 (Decision 2 (focus-then-place placement) + Decision 5 (cross-window place target) → replaced by right-click context menu placement) · CLAUDE.md §5 (LLM-first control) · ADR-0011 (assign_agent) · ADR-0060 (SlotContent union) · ADR-0063 (set_slot_content) · ADR-0064/0065 (slot menu single contribution API · descriptor hideOn/children) · ADR-0035 (layout authority) · `src/commands/slotContentCommands.ts` · `src/components/slot/SlotContextMenu.tsx` · `src/components/agent/AgentList.tsx` (openInFocusedSlot) · step-log · Amended by ADR-0531 (search popup)
 
 ## Context
 

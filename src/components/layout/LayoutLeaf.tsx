@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { FileQuestionMark, Plus } from 'lucide-react'
 
 import type { LayoutNode, SlotRect } from '../../api/layoutTypes'
+import type { AgentInfo, AgentProfile } from '../../api/types'
 import { useCurrentViewId, useViewStore } from '../../store/viewStore'
 import { useAgentStore } from '../../store/agentStore'
 import TerminalSlot from '../slot/TerminalSlot'
@@ -14,12 +15,15 @@ import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
 import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
 import SettingsSlot from '../../slots/settings/SettingsSlot'
+import LibrarySlot from '../../slots/library/LibrarySlot'
+import AgentPresetsSlot from '../../slots/agent-presets/AgentPresetsSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
-import { agentPresence } from '../agent/mergeTreeNodes'
+import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
 import SlotContextMenu from '../slot/SlotContextMenu'
 import { SlotErrorBoundary } from '../slot/SlotErrorBoundary'
 import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
+import { RuntimeFailurePanel } from '../slot/RuntimePanels'
 import { buildSlotMenu } from '../../commands/slotMenu'
 import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
 import { t } from '../../i18n'
@@ -75,7 +79,11 @@ function LayoutLeaf({
       className="engram-slot-frame"
       style={frameStyle}
       // Data attributes to identify the slot (a cdp eval counts slots from the DOM). Placed on the frame with the events: cdp recipes and tests fire events at [data-slot-id], and inner clicks bubble here.
+      // ADR-0526: `.engram-slot-frame[data-slot-id]` is also the keymap's `slot` area marker and its `slotId` (`src/keymap/areas.ts`).
       data-slot-id={node.id}
+      // ADR-0066: content-slot marker for the keymap (`keymap/areas.ts` `chainTargetArgs`) — a key-run command that places content
+      //   treats a frame without it (the agent tree) as no target, by the same classifier as the click gate below.
+      data-content-slot={isContentSlot(node.content) ? '1' : undefined}
       // ADR-0066: click-to-focus — clicking the slot pane focuses this slot. viewStore.focusSlot → invoke(focus_slot) → emit(layout:updated), a single control surface (human click = LLM = slot.focus, §5).
       //   ★No optimistic update★: the ring (isFocused) is updated only by the backend emit snapshot (authority = src-tauri, ADR-0035).
       //   ★Bubbling allowed (no stopPropagation/preventDefault)★: do not intercept inner interactions (terminal focus, AgentList buttons, etc.).
@@ -178,6 +186,9 @@ const SlotBody = memo(function SlotBody({
       : null
   const renderAs = mode ?? kept?.mode
   const presence = slotAgentId != null ? agentPresence(slotAgentId, agents, profiles) : 'unknown'
+  // ADR-0475: a 'stopped' slot whose profile's last failure is a runtime failure shows its reason and a start action instead of the bare veil — with or without a
+  //   mount memory (a slot that kept its view draws the same panel inside its renderer — `SlotAbsenceCover`, shared by the terminal, DOM and chat slots).
+  const slotProfile = slotAgentId != null ? (profiles.find(p => p.id === slotAgentId) ?? null) : null
   // ★ADR-0149 state verdict — the axis for keeping the view is "has memory"; the display is the table in TRD S21-storage §6-8★
   //   agent present                → as before (caps decide the renderer)
   //   memory + absent              → keep the view (= keepDeadView). Dimming, symbol and input block are the slot component's job.
@@ -202,15 +213,19 @@ const SlotBody = memo(function SlotBody({
           : presence === 'reserved'
             ? 'stopped'
             : 'noTarget'
-  // The agent_list, usage, reference_graph and settings variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
+  // The agent_list, usage, reference_graph, settings, library and agent_presets variants are renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
   const isAgentList = node.content.type === 'agent_list'
   const isUsage = node.content.type === 'usage'
   const isReferenceGraph = node.content.type === 'reference_graph'
   const isSettings = node.content.type === 'settings'
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings
+  const isLibrary = node.content.type === 'library'
+  const isAgentPresets = node.content.type === 'agent_presets'
+  const hasContent =
+    agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isLibrary || isAgentPresets
   return (
     <div
       ref={borderRef}
+      // The slot menu reads its key labels' place from the content here, its first child, before the menu (`SlotContextMenu.tsx`).
       data-slot-border=""
       style={{
         position: 'absolute',
@@ -245,7 +260,11 @@ const SlotBody = memo(function SlotBody({
             <span className="engram-status-text">{t('agent.connecting')}</span>
           ) : agentSlot === 'stopped' ? (
             // Do not bring up the slot component — no mount memory of that agent (never mounted, or dropped on re-assignment), so nothing to subscribe to or keep. Restart/restore, popout/slot-id remount and A→B→A re-assignment all come here.
-            <SlotUnavailableVeil />
+            slotProfile?.last_failure === 'RuntimeFailed' ? (
+              <RuntimeFailurePanel agentId={slotProfile.id} reason={slotProfile.last_failure_reason} />
+            ) : (
+              <SlotUnavailableVeil />
+            )
           ) : agentSlot === 'noTarget' ? (
             // No profile either (deleted in the tree) — an invalid assignment. ★The conversation being preserved disappearing here is intended★: profile deletion is the user's explicit cleanup, and ADR-0149 fixed the display for that case as text.
             <span className="engram-status-text">{t('agent.noTarget')}</span>
@@ -277,6 +296,14 @@ const SlotBody = memo(function SlotBody({
         ) : node.content.type === 'settings' ? (
           // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
           <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
+        ) : node.content.type === 'library' ? (
+          <LibrarySlot slotId={node.id} number={node.content.number} />
+        ) : node.content.type === 'agent_presets' ? (
+          <AgentPresetsSlot
+            slotId={node.id}
+            agentId={node.content.agent_id}
+            title={t('slot.presetsTitle', { agent: presetsAgentName(node.content.agent_id, agents, profiles) })}
+          />
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280
@@ -331,6 +358,15 @@ const SlotBody = memo(function SlotBody({
     </div>
   )
 })
+
+/**
+ * The agent an agent preset slot edits, by the tree's name (`agentTreeName`). It must equal the shell's tab name for the slot
+ * (`src-tauri/src/layout/tab_name.rs` `slot_label`), which is the daemon's display name — rename, else folder name (ADR-0101).
+ */
+function presetsAgentName(agentId: string, agents: AgentInfo[], profiles: AgentProfile[]): string {
+  const name = agentTreeName(agentId, agents, profiles)
+  return name !== null && name.trim() !== '' ? name : t('slot.presetsAgentUnknown')
+}
 
 /**
  * The open slot menu — assembles the menu ctx. ★If the menu gains store state to show, subscribe here and carry it in ctx (ADR-0252)★ — menu contributions read only ctx (ADR-0064), and subscribing here makes the open menu redraw with that state, the subscription living only while the menu is open. No store state is carried now.

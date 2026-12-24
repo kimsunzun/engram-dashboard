@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { LibraryReferenceGraphOk } from '../../api/busTypes'
-import { startGraphSource, type Trigger } from './graphSource'
+import type { Trigger } from '../libraryTriggers'
+import { startGraphSource } from './graphSource'
 
 function deferred<T>() {
   let resolve!: (v: T) => void

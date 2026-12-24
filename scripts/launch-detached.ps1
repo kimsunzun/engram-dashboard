@@ -14,26 +14,31 @@
 #   The `0xc00000fd` in `wezterm-gui` was that terminal's own bug (no cycle guard in its process-tree recursion), and
 #   an injected security-software DLL was not the cause. Cause and evidence record = git history (the old qa binding 「분리 실행」). # hangul-ok
 #
-# Usage: launch-detached.ps1 -Exe <path> [-WorkDir <path>] [-LogFile <path>] [-EnvVars "K=V","K2=V2"]
+# Usage: launch-detached.ps1 -Exe <path> [-Args <arguments>] [-NoWait] [-WorkDir <path>] [-LogFile <path>] [-EnvVars "K=V","K2=V2"]
+#   `-Args` goes onto the command line as is — quote a value with spaces yourself; no `%` (the wrapper .bat expands it).
+#   `-NoWait` = for an exe that hands over and exits at once (`engram-tray.exe`): it waits for that exit instead of a process that stays.
 # The wrapper console always comes up minimized and inactive (exception = the ShowWindow=7 comment below). This script cannot decide the app window's first show state (see the `$appLine` comment below).
 # ★If an app with the same bundle identifier is already running (release = `com.engram.dashboard` — e.g. a release the user has installed and uses),
 #   the new app does not come up★ — the new instance, through the single-instance callback, makes the **existing** window show·unminimize·focus and ends itself
-#   (`tauri_plugin_single_instance::init` in `src-tauri/src/lib.rs` → `show_main_ui` in `src-tauri/src/tray/actions.rs` ·
+#   (`tauri_plugin_single_instance::init` in `src-tauri/src/lib.rs` → `show_main_ui` in `src-tauri/src/ui_windows.rs` ·
 #   `std::process::exit(0)` in `platform_impl/windows.rs` of tauri-plugin-single-instance 2.4.2). Then the foreground window
 #   changes, and the 20-second polling below catches the pid of that new instance that is about to vanish, or emits `LAUNCH_FAILED`.
 #   Debug is the same — the dev identifier `com.engram.dashboard.dev` is the same for all worktrees (`src-tauri/tauri.dev.conf.json`), so
 #   if another worktree's debug app is running, this worktree's debug launch is handed over to that app in the same way (observed 2026-09-24 — the `/qa` feedback item 「다른 워크트리의 dev 앱」). # hangul-ok
-# Returns: the pid of the started process (last line of standard output "PID=<n>")
+# Returns: the pid of the started process (last line of standard output "PID=<n>"). With `-NoWait`: "EXIT=<code>" of the exe — or
+#   "PID=<n>" if it is still running after 20 seconds.
 # Log: if `-LogFile` is given, that path is used (a relative path is made absolute against `-WorkDir` — see the comment below).
 #   If omitted, `%TEMP%\detached-<exe name>-<this run's tag>.log` — **a new file every run** (see the comment below).
 #   The actual path is reported with the `LOG=` line on success and the `LAUNCH_FAILED` line on failure.
-# Failure: `LAUNCH_FAILED (...)` + exit code 1.
+# Failure: `LAUNCH_FAILED (...)` + exit code 1 — with `-NoWait` also when the exe exits with a non-zero code.
 
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [string]$WorkDir = "",
   [string]$LogFile = "",
-  [string[]]$EnvVars = @()
+  [string[]]$EnvVars = @(),
+  [Alias('Args')][string]$ArgumentList = "",
+  [switch]$NoWait
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,7 +117,8 @@ $bat = Join-Path $env:TEMP "engram-detach-$tag.bat"
 #   parked at (-25600,-25600), the WebView is built at 175×0, the page is skewed to `visibilityState=hidden` · viewport 2051×1440, and
 #   `cdp.mjs shot` hangs (force-killed at 20 seconds). Minimizing **after** the first show is harmless (viewport · visibility · screenshot normal).
 #   Launching the app window minimized or unfocused needs support on the app side — not there yet.
-$appLine = "`"$Exe`" > `"$LogFile`" 2>&1"
+$argText = if ($ArgumentList -ne "") { " $ArgumentList" } else { "" }
+$appLine = "`"$Exe`"$argText > `"$LogFile`" 2>&1"
 
 # ★Put only the tag and fixed wording in the console title — do not splice in a path★: the title line is parsed by cmd too, so
 #   `& | < > ^ %` in it breaks the batch. What the title warns about = a debug build, a console-subsystem app, shares this console, so
@@ -121,9 +127,13 @@ $appLine = "`"$Exe`" > `"$LogFile`" 2>&1"
 $lines = @('@echo off', "title engram launch-detached $tag - closing this window kills a debug-build app", "cd /d `"$WorkDir`"")
 foreach ($e in $EnvVars) { $lines += "set `"$e`"" }
 $lines += $appLine
+# The exit code goes to its own file, not to the log — a process the exe started may still hold the log open.
+$exitFile = Join-Path $env:TEMP "engram-detach-$tag.exit"
+if ($NoWait) { $lines += "> `"$exitFile`" echo %ERRORLEVEL%" }
 Set-Content -LiteralPath $bat -Value $lines -Encoding ASCII
 
 $newPid = $null
+$exitCode = $null
 $launchError = $null
 try {
   # ★Launch the wrapper cmd console 「minimized without activation」 (`ShowWindow = 7` = SW_SHOWMINNOACTIVE)★ —
@@ -145,13 +155,18 @@ try {
   } else {
     for ($i = 0; $i -lt 40; $i++) {
       Start-Sleep -Milliseconds 500
+      if ($NoWait) {
+        $code = Get-Content -LiteralPath $exitFile -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($code) { $exitCode = [int]$code; break }
+        if ($i -lt 39) { continue }
+      }
       $now = @(Get-DeploymentPids $Exe)
       $diff = @($now | Where-Object { $before -notcontains $_ })
       if ($diff.Count -gt 0) { $newPid = $diff[0]; break }
     }
   }
 } finally {
-  Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $bat, $exitFile -Force -ErrorAction SilentlyContinue
 }
 
 if ($launchError) {
@@ -159,9 +174,16 @@ if ($launchError) {
   exit 1
 }
 
+if ($exitCode -eq 0) {
+  Write-Output "LOG=$LogFile"
+  Write-Output "EXIT=0"
+  exit 0
+}
+
 if ($null -eq $newPid) {
   # Print the path too — the log name differs every run, so without this line the caller does not know which file to look at.
-  Write-Output "LAUNCH_FAILED (no new $imageName within 20s). log: $LogFile"
+  $why = if ($null -ne $exitCode) { "$imageName exited with code $exitCode" } else { "no new $imageName within 20s" }
+  Write-Output "LAUNCH_FAILED ($why). log: $LogFile"
   Write-Output "log tail:"
   if (Test-Path $LogFile) { Get-Content $LogFile -Tail 20 | ForEach-Object { "  $_" } }
   exit 1

@@ -1,5 +1,5 @@
 // ADR-0237 (U6 「anywhere in the area」): if a button in the area disappears or locks after being pressed, focus falls to document body, and that area's Esc
-//   does not reach the area root's capture (interrupt becomes unresponsive). Moves the focus the button held to the nearest 「area container that takes focus on click」
+//   no longer starts inside the area, so the keymap's `chat` rows do not apply (interrupt becomes unresponsive). Moves the focus the button held to the nearest 「area container that takes focus on click」
 //   (tabindex -1 — scroll viewport · RichSlot root).
 
 /**

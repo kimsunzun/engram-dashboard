@@ -103,7 +103,10 @@ pub(crate) fn show_tray_hide_notice(app: &AppHandle) {
     tracing::info!("[tray] first-hide notice shown");
     let lang = crate::ui_language::current(app);
     app.dialog()
-        .message(ui_text::tray_hide_notice_body(lang))
+        .message(ui_text::tray_hide_notice_body(
+            lang,
+            engram_dashboard_platform::tray::icon_click(),
+        ))
         .title(ui_text::TRAY_HIDE_NOTICE_TITLE)
         .kind(MessageDialogKind::Info)
         .show(|_| {});

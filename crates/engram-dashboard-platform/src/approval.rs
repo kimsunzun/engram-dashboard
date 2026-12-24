@@ -283,6 +283,23 @@ fn show(prepared: &Prepared, closer: &DialogCloser) -> io::Result<i32> {
     outcome.map(|()| button)
 }
 
+/// Raises `window` topmost without activating it.
+#[cfg(windows)]
+fn raise_topmost(window: HWND) -> windows::core::Result<()> {
+    // SAFETY: value arguments only; a handle that is not a live window makes the call fail, nothing is dereferenced.
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    }
+}
+
 /// Keeps Approve and the third choice disabled for [`APPROVE_ARM_MS`] (the dialog's timer enables them), raises the window topmost without activating it once
 ///   it exists, and records it for [`DialogCloser::dismiss`] — closing it at once if
 ///   the dismissal came first. ★It runs on the dialog's thread inside the OS's message loop★, so it neither panics nor returns errors; a
@@ -307,18 +324,7 @@ unsafe extern "system" fn callback(
         //   one "start fresh"); the timer below enables them after `APPROVE_ARM_MS`.
         enable_acting_buttons(window, false);
         // Outside the lock: a window call can wait on other windows, and `dismiss` must not wait behind it.
-        // SAFETY: the dialog's own live window.
-        if let Err(e) = unsafe {
-            SetWindowPos(
-                window,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        } {
+        if let Err(e) = raise_topmost(window) {
             tracing::warn!(error = %e, "could not raise the approval dialog topmost");
         }
         let failed_close = {
@@ -765,7 +771,18 @@ mod tests {
         closer.dismiss().expect("nothing open yet");
         notify(stand_in.hwnd(), TDN_CREATED, &closer);
         assert!(took_close(stand_in.hwnd()), "WM_CLOSE posted at creation");
-        assert!(is_topmost(stand_in.hwnd()), "raised topmost");
+        if !is_topmost(stand_in.hwnd()) {
+            // ADR-0038: no retry — the callback only logs a failed raise, so one more raise puts the Windows error in the panic (T-202).
+            let second = match raise_topmost(stand_in.hwnd()) {
+                Ok(()) => "second raise succeeded".to_owned(),
+                Err(e) => format!(
+                    "second raise failed: HRESULT {:#010x} {}",
+                    e.code().0,
+                    e.message()
+                ),
+            };
+            panic!("raised topmost: not topmost after TDN_CREATED; {second}");
+        }
     }
 
     /// After creation `dismiss` posts the close itself; after destruction it posts nothing (the handle may be reused).

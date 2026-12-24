@@ -9,18 +9,18 @@
 //   A resumed incarnation draws loading instead (ADR-0226): when 'live' announces an incarnation that came up to resume a saved conversation, a loading panel covers the
 //   conversation area until history that draws rows arrives · the user sends · or the agent becomes absent. The bottom-layout input stays active — the way out if history never comes.
 //
-// Backend notation (title · marker · color tone; richBranding.ts) is a display value derived from the profile — no setting or command; observe it via `data-rich-brand`.
+// Harness notation (title · marker · color tone; `harness-display/harnessDisplay.ts`) is a display value derived from the profile — no setting or command; observe it via `data-rich-brand`.
 //   Do not pick the renderer with it: capabilities (api/types.ts) decide which slot to show.
 //
 // Layer separation: parsing/accumulation = structuredAccumulator.ts (pure TS), rendering = StructuredTextView; this component is only the I/O wiring
 // (subscribe → feed → render + capture input; §5 hands/brain separation).
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { agentClient } from '../../api/clientFactory'
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
-import { fireAndForget } from '../../commands/dispatch'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { useAgentStore } from '../../store/agentStore'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 import { pendingInterrupt, useInterruptStore } from '../../store/interruptStore'
@@ -29,9 +29,8 @@ import type { QueuedEntry } from './queuedInputReducer'
 import { QueuedInputList } from './QueuedInputList'
 import { isRenderedItem, StructuredTextView } from './StructuredTextView'
 import { WaitStrip } from './chat/WaitRow'
-import { richBranding } from './richBranding'
-import { SlotUnavailableVeil } from './SlotUnavailableVeil'
-import { ESC_SCOPE, isInterruptEscape, OVERLAY_SELECTOR } from './interruptKey'
+import { harnessDisplay, launchHarness } from '../../harness-display/harnessDisplay'
+import { SlotAbsenceCover } from './RuntimePanels'
 import './richBranding.css' // Where the tone class is defined (the convention that a component imports the css next to it).
 import { ScrollArea } from '../ui/scroll-area' // ADR-0053: the app-wide Radix overlay scrollbar seam
 import { REPIN_ON_SEND, useScrollFollow } from './scrollFollow/useScrollFollow'
@@ -106,18 +105,21 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   useEffect(() => agentClient.onConnectionStateChange((s) => setConnected(s === 'connected')), [])
   // Subscription phase too: socket up but agent not in the registry ('detached') or the re-request ladder exhausted ('error') — connection state alone would call these normal.
   const subscriptionDown = phase === 'detached' || phase === 'error'
-  const agentUnavailable = agentGone || !connected || subscriptionDown
+  // ADR-0475: waiting for its runtime adapter — no session yet, so typed input is refused and the subscription stays detached (protocolClient.observeRoster).
+  //   Read from the status itself, not the phase: the phase turns 'detached' only after the subscription's connection wait, and the input must be off from the first frame.
+  const preparing = agent?.status.type === 'Preparing'
+  const agentUnavailable = agentGone || !connected || subscriptionDown || preparing
 
   // Identity label: json mode has no "which agent" signal (the terminal has the welcome banner). The name is shown on the right of WaitStrip, same rule as the tree (displayNameOf).
   const profiles = useAgentStore((s) => s.profiles)
   // profiles is always an array in the real store; some test mocks omit it → optional.
   const profile = profiles?.find((p) => p.id === agentId) ?? null
   const cwd = agent?.cwd ?? profile?.cwd ?? ''
-  // basename only: agent.name is the full cwd passed to createClaudeProfile; like the tree (displayNameOf), use basename(cwd) without a display_name override.
+  // basename only: agent.name is the full cwd passed to createHarnessProfile; like the tree (displayNameOf), use basename(cwd) without a display_name override.
   const headerName = profile?.display_name ?? basename(cwd)
-  // Backend notation (title·marker·color tone) from the profile's run-command kind; no profile → the claude notation (regression-free default, see richBranding.ts).
+  // Harness notation (title·marker·color tone) from the profile's launch; no profile → the default harness's notation (regression-free, see harnessDisplay.ts).
   //   Renderer selection is still by capabilities. `command` is read optionally: some mocks omit it, and a missing field must not kill the slot.
-  const branding = richBranding(profile?.command?.kind)
+  const branding = harnessDisplay(launchHarness(profile?.command))
 
   // Output subscription — same discipline as TerminalSlot: seq dedup (component defense; the client also dedups), exact unsubscribe.
   useEffect(() => {
@@ -280,12 +282,13 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     if (!isLast) follow.unpin()
   }
 
-  const send = (): void => {
-    // 1 send == 1 completed user turn (ADR-0044): the whole text is sent at once; the backend encoder wraps it in a claude user JSON line, so raw text bytes only.
+  // The returned promise rejects when the write fails: `chat.send` is run by a key, and the key run logs that failure and shows its band (`runFromKey`, `commands/dispatch.ts`).
+  const send = (): Promise<void> | undefined => {
+    // 1 send == 1 completed user turn (ADR-0044): the whole text is sent at once as raw text bytes; the agent side wraps it into one prompt.
     // ★The send gate does not check turnDone — intended★ (ADR-0044 mechanism A: mid-turn guidance injection while streaming). Do not add a turn lock.
     // Blocking condition = the curtain's (agentUnavailable): the curtain is pointer-events-none and `disabled` cannot stop programmatic key events, so exit alone would let a
     //   send from a disconnected slot fail, shaking only the wait indicator while the user sees no response.
-    if (!input.trim() || agentUnavailable) return
+    if (!input.trim() || agentUnavailable) return undefined
     // FIX 5a: the guard decides by trim, so the actual send is trim-consistent.
     const text = input.trim()
     setInput('')
@@ -296,7 +299,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     // ★Revert on write failure★: if writeStdin rejects no response event comes — awaiting would stick the 'streaming' indicator and hasSent would keep a nothing-sent slot off the first-run screen.
     // ★Only the latest send's failure reverts★: after sending A→B a belated A rejection would erase B's wait indicator. An outcome after the incarnation changes is absorbed by the same
     //   sequence guard (onReset bumps it; a re-spawn keeps the instance, so that outcome lands on this instance).
-    void agentClient
+    return agentClient
       .writeStdin(agentId, new TextEncoder().encode(text))
       .then(() => {
         // Success passes the same sequence guard as failure: a success after clearing belongs to the vanished incarnation (guarding only one of the two leaves a window).
@@ -304,13 +307,21 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         sendOkRef.current = true
       })
       .catch((err) => {
-        console.warn('[RichSlot] writeStdin failed — clearing awaiting:', err)
-        if (sendSeqRef.current !== token) return
-        setAwaiting(false)
-        // An earlier successful send's response may be on its way — do not revert to the first-run screen.
-        if (!sendOkRef.current) setHasSent(false)
+        if (sendSeqRef.current === token) {
+          setAwaiting(false)
+          // An earlier successful send's response may be on its way — do not revert to the first-run screen.
+          if (!sendOkRef.current) setHasSent(false)
+        }
+        throw err // Whichever send it was — its write failed or was not confirmed (a dropped connection rejects a write whose answer was lost).
       })
   }
+
+  // ADR-0505: Enter in the input box is the keymap's `chat > textInput` rows (`chat.send`, `commands/chatCommands.ts`); the box provides their handler.
+  //   No deps: the handler closes over this render's text and absence.
+  useLayoutEffect(() => {
+    const box = inputRef.current
+    return box === null ? undefined : provideWidgetHandler(box, 'chat.send', send)
+  })
 
   // Has at least one history row arrived? — first term ending the resume loading (ADR-0226).
   //   ★Not items.length★: a resume's first live frame is usage, which draws no row. Turn dividers (separator) do not count either: closeTurn attaches an empty 12px spacer even
@@ -350,35 +361,20 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     if (agentOrConnectionDown && interrupting) useInterruptStore.getState().end(agentId)
   }, [agentOrConnectionDown, interrupting, agentId])
 
-  // ADR-0237: a bare Esc anywhere in the area = interrupt the running turn. Captured because the input box onKeyDown cuts propagation first. It does not change the optimistic conversation state
-  //   (awaiting · turnDone; the turn-end event announces it) or the input text. 「interrupting」 is set by the command (ADR-0244 — same path for the human key and the LLM).
-  //   An Esc before a turn opens is refused by the path and fireAndForget swallows it as a warning — press again.
+  // ADR-0237 · ADR-0244: can a key interrupt the running turn now? Published on the root for the `when` of `agent.interrupt` (`commands/agentCommands.ts`), which the
+  //   keymap's `chat` Esc row runs from anywhere in the area. An interrupt does not change the optimistic conversation state (awaiting · turnDone; the turn-end event announces it)
+  //   or the input text. 「interrupting」 is set by the command (same path for the human key and the LLM).
   // The capability is read optionally — unreadable means do not interrupt (same reason as `command` above).
   const canInterrupt = agent?.capabilities?.control?.interrupt === true
-  const onRootKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>): void => {
-    // Filter Esc before measuring the overlay so the document is not scanned on every keystroke.
-    if (e.key !== 'Escape') return
-    const fire = isInterruptEscape(e, {
-      streaming,
-      interrupting,
-      agentUnavailable,
-      canInterrupt,
-      overlayOpen: document.querySelector(OVERLAY_SELECTOR) !== null,
-      scope: ESC_SCOPE,
-      textarea: inputRef.current,
-    })
-    if (!fire) return
-    e.preventDefault()
-    fireAndForget('agent.interrupt', { agentId })
-  }
+  const interruptible = streaming && !interrupting && !agentUnavailable && canInterrupt
 
   return (
     <div
       // Empty state: the root is the alignment container (justify-center), centering the [mascot·text·input box] group as a whole.
       // relative = anchor of the absent overlay (absolute inset-0). The tone comes as one class (richBranding.css; claude is '').
-      // tabIndex -1: the root receives focus by click · code only (outside tab order), so Esc reaches this area from a body-margin press (ADR-0237); conversation text focuses the scroll viewport first, but keydown still bubbles here.
+      // tabIndex -1: the root receives focus by click · code only (outside tab order), so a body-margin press puts focus in this area and Esc works there (ADR-0237): the keymap finds its `chat` area from the focused element's ancestors. Conversation text focuses the scroll viewport first, which is inside this root too.
+      // ADR-0531: it is also the focus-return fallback of the picker and the slot menus (`returnFocus` takes the frame's first `[tabindex="-1"]`) — keep it on the root.
       tabIndex={-1}
-      onKeyDownCapture={onRootKeyDownCapture}
       className={[
         'relative flex h-full w-full flex-col bg-background outline-none',
         branding.tintClass,
@@ -386,11 +382,13 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
       ]
         .filter(Boolean)
         .join(' ')}
+      // Also the keymap's `chat` area marker (`src/keymap/areas.ts`) and the slot menu's key-label place (`SlotContextMenu.tsx`).
       data-rich-live="1" // For checking in cdp eval whether the live RichSlot is mounted
       data-agent-id={agentId}
-      // Same token is on the marker too — keep it here: when a conversation starts the marker folds away and this is the only DOM telling the backend (ADR-0145).
+      // Same token is on the marker too — keep it here: when a conversation starts the marker folds away and this is the only DOM telling the harness (ADR-0145).
       data-rich-brand={branding.brand}
       data-rich-awaiting-history={awaitingHistory ? '1' : undefined}
+      data-rich-interruptible={interruptible ? '1' : '0'} // Read by `agent.interrupt`'s `when` at key time — keep both values.
     >
       {/* Conversation render (scroll) — ScrollArea seam (ADR-0053). The seam forwards the ref to the real scroll node (Radix Viewport); scroll-follow (ADR-0242) measures and writes it. */}
       {!showEmpty && (
@@ -434,9 +432,11 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           Only the mascot shrinks when space shrinks (shrink + overflow-hidden), so it is cut off naturally while the text and input box stay whole (flex-none); a threshold-height hide-all was rejected as abrupt. */}
       {showEmpty && (
         <div data-rich-empty="1" className="flex min-h-0 flex-col items-center px-4 pb-8">
-          <div className="min-h-0 shrink overflow-hidden">
-            <branding.Mascot />
-          </div>
+          {branding.Mascot && (
+            <div className="min-h-0 shrink overflow-hidden">
+              <branding.Mascot />
+            </div>
+          )}
           <div className="mt-3 flex-none text-[20px] font-semibold tracking-tight text-foreground">
             {branding.title}
           </div>
@@ -447,8 +447,9 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           The textarea is the same element in both layouts (ADR-0145): fixed position (parent children index), only className·rows swap, so React does not remount — splitting would make
           send · IME · focus guard two sets and break the focus being typed in at the transition. The list likewise holds one child position via `{cond && …}`. */}
       <div className={showEmpty ? 'flex flex-none flex-col' : 'flex flex-none flex-col border-t border-border'}>
-        {hasQueued && <QueuedInputList agentId={agentId} entries={queued} />}
-        {/* Input box — Enter sends / Shift+Enter newline. Focus guard: stopPropagation keeps keys from leaking to parent/global keybindings (same as the terminal slot's onData capture). */}
+        {/* ADR-0475: hidden while preparing — the rows are an earlier incarnation's and there is no session to cancel them against. */}
+        {hasQueued && !preparing && <QueuedInputList agentId={agentId} entries={queued} />}
+        {/* Input box — Enter is a keymap row (`chat.send` above), Shift+Enter is left to the box by a `textInput` unbind row (native newline). */}
         <div
           className={
             showEmpty
@@ -460,16 +461,9 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              e.stopPropagation()
-              // Enter that confirms Korean IME composition arrives as keydown with isComposing=true (keyCode 229) in WebView2; handling it as a send would send unfinished input —
-              //   let it through before the send branch.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                send()
-              }
-            }}
+            // T-281 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
+            //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
+            onKeyDown={(e) => e.stopPropagation()}
             // Priority = ended > empty state > bottom. Disabled is wider than this; the text speaks only of exit — "ended" for disconnect/subscription stop would assert something in a span
             //   where the decision wavers (same reason the curtain has no text, SlotUnavailableVeil header).
             placeholder={
@@ -491,9 +485,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         </div>
       </div>
 
-      {/* ADR-0148: target agent not there (exit · connection lost · subscription cannot produce output) kills the slot; look shared by the three slots (SlotUnavailableVeil).
+      {/* ADR-0148: target agent not there (exit · connection lost · subscription cannot produce output) kills the slot; look shared by the three slots (SlotAbsenceCover —
+          the veil, or in its place the runtime panels, ADR-0475).
           Last child so earlier children's indexes do not shift and the input box is not remounted (textarea comment). */}
-      {agentUnavailable && <SlotUnavailableVeil phase={phase} />}
+      {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>
   )
 }

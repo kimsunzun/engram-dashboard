@@ -100,7 +100,32 @@ describe('applyParticles', () => {
         expect(applyParticles(value, all('본점'), 'ko'), `${ns}.${key}`).not.toBe(applyParticles(value, all('회사'), 'ko'))
       }
     }
-    expect(fired.sort()).toEqual(['pcLink.nameHint', 'pcLink.removeTitle'])
+    expect(fired.sort()).toEqual([
+      'agentPresetsEdit.whyMountUnavailable',
+      'graphLinks.agentFailed',
+      'graphLinks.graphFailed',
+      'graphLinks.revealFailed',
+      'launch.agentHarnessUnavailable',
+      'launch.builtinUnavailable',
+      'launch.codexSameNameSkills',
+      'launch.harnessTagNotAllowed',
+      'launch.libraryUnavailableSkipped',
+      'launch.libraryUnavailableSkippedItems',
+      'launch.skillNameInvalid',
+      'libraryList.createFailed',
+      'libraryList.notSearched',
+      'libraryList.openFailed',
+      'libraryList.restoreDefaultFailed',
+      'libraryMount.notFound',
+      'libraryMount.planAlready',
+      'libraryMount.unusable',
+      'pcLink.nameHint',
+      'pcLink.removeTitle',
+      'presetDrafts.openFailed',
+      'presetDrafts.stillSavingTitle',
+      'presetEditorB.graphFailed',
+      'presetEditorB.revealFailed',
+    ])
   })
 })
 

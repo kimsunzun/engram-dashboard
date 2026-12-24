@@ -4,7 +4,7 @@
 //!   the replay lock, so **registry state = the reduced value of the ring prefix**; there is no other way to change it (the session's
 //!   cancel · classification only emit events).
 //!
-//! - ★Pure · leaf★: the reducer calls nothing outside; in the lock order `input_order → replay → registry (this module) → waiting-list
+//! - ★Pure · leaf★: the reducer calls nothing outside; in the lock order `replay → registry (this module) → waiting-list
 //!   table (`inputs_pending`)` the registry and the table are both leaves under replay (the registry guard is released before writing the
 //!   table — `OutputCore::record_list_event`).
 //! - ★Rules stand on the current state, not history★: the same event sequence always lands in the same state; the two cancel-pending
@@ -150,18 +150,6 @@ impl Registry {
 
     pub fn as_of_seq(&self) -> Option<u64> {
         self.as_of_seq
-    }
-
-    /// Copies of the bodies of the items `AckUnavailable` closes with a receipt (= all open items) — to fill that event's `delivered`
-    ///   before writing it into the ring (the decoder emits it empty).
-    pub fn open_copies(&self) -> Vec<DeliveredCopy> {
-        self.items
-            .iter()
-            .map(|row| DeliveredCopy {
-                id: row.id.clone(),
-                text: row.text.clone(),
-            })
-            .collect()
     }
 
     /// That id's tombstone. `Some(true)` = revivable · `None` = no tombstone (an item or unknown).
@@ -769,25 +757,21 @@ mod tests {
     }
 
     #[test]
-    fn open_copies_are_the_rows_an_ack_unavailable_closes() {
+    fn an_ack_unavailable_closes_every_open_row_as_delivered() {
         let mut registry = Registry::new();
         registry.reduce(1, &queued("a", "one"));
         registry.reduce(2, &queued("b", "two"));
         registry.reduce(3, &QueuedInputEvent::CancelRequested { id: "b".into() });
-        let copies = registry.open_copies();
-        assert_eq!(
-            copies,
-            vec![
-                DeliveredCopy {
-                    id: "a".into(),
-                    text: "one".into()
-                },
-                DeliveredCopy {
-                    id: "b".into(),
-                    text: "two".into()
-                },
-            ]
-        );
+        let copies = vec![
+            DeliveredCopy {
+                id: "a".into(),
+                text: "one".into(),
+            },
+            DeliveredCopy {
+                id: "b".into(),
+                text: "two".into(),
+            },
+        ];
         let closed = registry.reduce(4, &QueuedInputEvent::AckUnavailable { delivered: copies });
         assert_eq!(
             closed,

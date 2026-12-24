@@ -492,7 +492,7 @@ pub trait RestoreWindows: Send + Sync {
     fn visibility(&self, label: &str) -> Option<bool>;
     /// Apply the copy's normal placement (`at`; `None` = leave current) and maximize to main; maximize is followed both ways (`false` unmaximizes and clears the deferred maximize). A hidden main's maximize is deferred until first shown — set the deferral before applying the placement, else the `Moved` · `Resized` it emits are recorded as 「not maximized」. A visible main uses the same deferral, cleared only if applied: if it could not be applied it stays, main's placement is not recorded meanwhile (including [`Self::record_placement`]) and the next show applies it again.
     fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool);
-    /// Show (`true`) or hide, and tell usage interest — same order as the tray show · hide (ADR-0229 · `tray::actions::for_each_ui_window`). The show comes after that window's first paint (at once if already notified, else at the time limit — `first_paint`) and applies the deferred maximize; it activates and fronts the window (`placement::show_placed`). Hiding withdraws the first-paint wait. No window: nothing.
+    /// Show (`true`) or hide, and tell usage interest — same order as a show or hide of all windows (ADR-0229 · `ui_windows::for_each_ui_window`). The show comes after that window's first paint (at once if already notified, else at the time limit — `first_paint`) and applies the deferred maximize; it activates and fronts the window (`placement::show_placed`). Hiding withdraws the first-paint wait. No window: nothing.
     fn set_shown(&self, label: &str, shown: bool);
     /// Record that window's current placement in the model — after the window is in the model (an earlier `Moved` is dropped). A window with a deferred maximize is not recorded.
     fn record_placement(&self, label: &str);
@@ -690,9 +690,13 @@ impl RestoreCoordinator {
     }
 
     fn prepare(&self, copy: &CrashCopy) -> Result<Prepared, String> {
-        let Restored { layout, warnings } =
-            ViewManager::from_persisted(copy.file.windows.clone(), self.labels.as_ref());
+        let Restored {
+            mut layout,
+            warnings,
+        } = ViewManager::from_persisted(copy.file.windows.clone(), self.labels.as_ref());
         warnings.iter().for_each(report_restore_warning);
+        // ADR-0428: accepting the copy brings back its library view state too (`adopt_restored` takes it).
+        layout.restore_panels(copy.file.panels.clone());
         if let Some(RestoreWarning::Internal(reason)) = warnings
             .iter()
             .find(|w| matches!(w, RestoreWarning::Internal(_)))
@@ -976,6 +980,7 @@ mod tests {
             text: "raw".into(),
             hash: hash.into(),
             file: StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 1234,
                 clean_exit: false,
@@ -1466,6 +1471,7 @@ mod tests {
             text: "raw".into(),
             hash: "h".into(),
             file: StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: false,

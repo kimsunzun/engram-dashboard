@@ -1,0 +1,248 @@
+{
+  "about": "AgentHarness::resume_failure_kind (WIT resume-failure-kind) of the native claude and codex harnesses: input = harness id + the evidence text (console tail and stderr tail merged); expected.kind = the AgentFailureKind variant name, or null when the text does not settle it. The guest must reproduce every case.",
+  "normalization": "none — inputs and outputs are plain text; guest output is compared as it is",
+  "comparison": "Recorded from the native code on Windows (host-os windows); CI replays these goldens on Windows only. A case's expected value is the native recording. Its guest_rules, applied in their listed order to the expected side only, turn it into the guest expectation; the guest's raw answer, built in the same shape, is then compared with that expectation exactly. No rule changes the guest's answer, so a guest that does the host's work (sets an env name the host sets, puts the folder the host prepends on PATH, writes the value the host substitutes instead of the placeholder, writes an absolute path where the WIT gives a relative one) fails. Each rule names one spot of expected by a JSON pointer (at, RFC 6901): host_replaces {guest} = the spot becomes guest (the guest's own answer where the host answers in its place); remove_env [names] = the env pairs with those names go (the host sets them); unprepend_path D = the PATH value (entries joined with ;) loses its first entry D (the host puts it first); placeholder {host_value, placeholder} = the one occurrence of host_value (the exact field the host fills) in the string at the spot becomes placeholder (the guest writes the placeholder the WIT gives it, the host substitutes the value after the call; the same text anywhere else is the guest's as written); strip_prefix P = every string at the spot loses a leading P (native wrote an absolute path where the guest writes it relative). skip {kind, guest_may_carry} = the object member at the spot goes from the expectation; kind = native-only (native behaviour the WIT contract cannot carry), host-answered (the host answers itself and never calls the guest), host-set (the host sets the value) or host-observed (the host's record of what it did, not a guest output). guest_may_carry false = the guest's answer must not hold that member either; true = the WIT gives the guest a value there that cannot be compared, so that member is taken off the guest's answer before the compare — the only change ever made to the guest's side. A skip names an object member holding a single value; only /result (where the WIT gives the guest no way to give the native answer) and /written (host-observed) may hold an array or object. native_cases = cases that pin native code the guest does not implement (why says which); the guest crate does not replay them. os_dependent = the cases whose native answer depends on the host OS (they count codex's session-flags source, which each OS spells with a different length); the native replay skips exactly these on an OS other than Windows. A guest replaying with host-os windows compares them like every other case.",
+  "os_dependent": [],
+  "cases": [
+    {
+      "id": "claude/empty",
+      "input": {
+        "harness": "claude",
+        "evidence": ""
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/whitespace",
+      "input": {
+        "harness": "claude",
+        "evidence": " \n\t "
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/unrelated-error",
+      "input": {
+        "harness": "claude",
+        "evidence": "Error: connect ECONNREFUSED 127.0.0.1:443"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/ansi-noise",
+      "input": {
+        "harness": "claude",
+        "evidence": "\u001b[2J\u001b[H\u001b[31mfatal\u001b[0m"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "codex/empty",
+      "input": {
+        "harness": "codex",
+        "evidence": ""
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "codex/whitespace",
+      "input": {
+        "harness": "codex",
+        "evidence": " \n\t "
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "codex/unrelated-error",
+      "input": {
+        "harness": "codex",
+        "evidence": "Error: connect ECONNREFUSED 127.0.0.1:443"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "codex/ansi-noise",
+      "input": {
+        "harness": "codex",
+        "evidence": "\u001b[2J\u001b[H\u001b[31mfatal\u001b[0m"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/marker",
+      "input": {
+        "harness": "claude",
+        "evidence": "No conversation found with session ID: 2222"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "claude/marker-upper",
+      "input": {
+        "harness": "claude",
+        "evidence": "NO CONVERSATION FOUND WITH SESSION ID: 2222"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "claude/marker-mid-tail",
+      "input": {
+        "harness": "claude",
+        "evidence": "line 1\r\nline 2\r\nError: No conversation found with session ID: x\r\n> "
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "claude/marker-split-by-line-break",
+      "input": {
+        "harness": "claude",
+        "evidence": "No conversation\nfound with session ID"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/marker-bare",
+      "input": {
+        "harness": "claude",
+        "evidence": "No conversation found"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "claude/marker-partial",
+      "input": {
+        "harness": "claude",
+        "evidence": "No conversation"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/marker-extra-space",
+      "input": {
+        "harness": "claude",
+        "evidence": "No conversation  found with session ID"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/codex-marker",
+      "input": {
+        "harness": "claude",
+        "evidence": "thread/resume failed: no rollout found for thread id 2222"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "claude/non-ascii-before-marker",
+      "input": {
+        "harness": "claude",
+        "evidence": "İİ no conversation found with session id: 1"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "codex/marker",
+      "input": {
+        "harness": "codex",
+        "evidence": "Error: thread/resume failed: no rollout found for thread id 2222"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "codex/marker-upper",
+      "input": {
+        "harness": "codex",
+        "evidence": "NO ROLLOUT FOUND FOR THREAD ID 2222"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "codex/marker-in-stderr-tail",
+      "input": {
+        "harness": "codex",
+        "evidence": "2026-12-04T00:00:00Z ERROR codex_core: No rollout found for thread id abc\n"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "codex/marker-bare",
+      "input": {
+        "harness": "codex",
+        "evidence": "no rollout found"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    },
+    {
+      "id": "codex/marker-partial",
+      "input": {
+        "harness": "codex",
+        "evidence": "no rollout"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "codex/claude-marker",
+      "input": {
+        "harness": "codex",
+        "evidence": "No conversation found with session ID: 2222"
+      },
+      "expected": {
+        "kind": null
+      }
+    },
+    {
+      "id": "codex/non-ascii-before-marker",
+      "input": {
+        "harness": "codex",
+        "evidence": "İ no rollout found for thread id 1"
+      },
+      "expected": {
+        "kind": "NoConversationToResume"
+      }
+    }
+  ]
+}

@@ -39,7 +39,7 @@ vi.mock('../../api/clientFactory', () => ({
     subscribeOutput: vi.fn(async () => ({ unsubscribe: vi.fn() })),
     writeStdin: vi.fn(async () => undefined),
     resizePty: vi.fn(async () => undefined),
-    spawnAgent: vi.fn(async () => ({ id: 'spawned-agent-id' })),
+    spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned-agent-id' }, notices: [] })),
     killAgent: vi.fn(async () => undefined),
     connectionState: 'down',
     onConnectionStateChange: (cb: (s: string) => void) => {
@@ -60,9 +60,6 @@ vi.mock('../../store/agentStore', () => ({
     (selector: (s: typeof agentStoreState) => unknown) => selector(agentStoreState),
     { getState: () => agentStoreState },
   ),
-}))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: vi.fn(async () => null),
 }))
 
 // ── Slot stub — attaches a mount counter ─────────────────────────────────────────────

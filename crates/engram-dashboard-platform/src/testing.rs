@@ -203,6 +203,32 @@ impl Drop for HeldProcess {
     }
 }
 
+/// Whether files carry an executable bit on this OS — the bit [`crate::fs::is_executable`] reads and a tar's mode keeps.
+// ADR-0516
+pub const HAS_EXECUTABLE_BIT: bool = cfg!(unix);
+
+/// Sets the file's mode to `0o755`. `Unsupported` where files carry no executable bit ([`HAS_EXECUTABLE_BIT`]).
+#[cfg(unix)]
+pub fn make_executable(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+#[cfg(not(unix))]
+pub fn make_executable(_path: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Makes a symbolic link to a file at `link` whose target text is `target` as written (relative or absolute). Windows needs
+/// the privilege or developer mode; without it the OS refuses (raw 1314).
+#[cfg(unix)]
+pub fn symlink_file(target: &str, link: &std::path::Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+#[cfg(windows)]
+pub fn symlink_file(target: &str, link: &std::path::Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

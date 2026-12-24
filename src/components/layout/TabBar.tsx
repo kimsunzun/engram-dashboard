@@ -22,9 +22,12 @@ import {
 } from 'react'
 
 import { Plus, Settings, X } from 'lucide-react'
+import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
 import { fireAndForget } from '../../commands/dispatch'
 import { t } from '../../i18n'
+import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
 import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_HEAD_GAP, TAB_HEAD_PAD, TAB_MIN_ACTIVE_W, TAB_STANDARD_W } from './tabStrip/layout'
@@ -50,6 +53,15 @@ interface TabBarProps {
   pullFrame?: boolean
   /** `UseTabDragSourceOptions.titleRow`. */
   titleRow?: RefObject<HTMLElement | null>
+  /** The tabs showing a preset with an unsaved draft — a small dot after the name (SD9). */
+  unsaved?: ReadonlySet<string>
+  /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
+  keybindings?: KeybindingsClient
+}
+
+/** A button's tooltip with the key that runs its command here — `Title (Ctrl+T)` (VS Code), the title alone with none. */
+function withKey(title: string, key: string | null): string {
+  return key === null ? title : `${title} (${key})`
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -75,7 +87,16 @@ export default function TabBar({
   canvas,
   pullFrame,
   titleRow,
+  keybindings,
+  unsaved,
 }: TabBarProps) {
+  // R12: the close, new-tab and ⚙ tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
+  const barRef = useRef<HTMLDivElement>(null)
+  const labels = useKeyLabels(keybindings)
+  const chain = usePlaceChain(barRef)
+  // The chain fills `window`; `tab.close` without `view` closes the active tab.
+  const windowTarget: PlaceTarget = { window: { value: label } }
+  const closeTarget = (view: string): PlaceTarget => ({ ...windowTarget, view: { value: view, fallback: active } })
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   // ★Stable ref★: a new callback ref on every render is re-attached each time → select() runs on every keystroke and the next character overwrites everything ("New"→"w"); a stable ref + effect runs select() exactly once, when edit is entered (editingId changes).
@@ -116,6 +137,19 @@ export default function TabBar({
     if (editingId !== null && !ids.includes(editingId)) setEditingId(null)
   }, [editingId, ids])
   const metaById = new Map(tabs.map(tab => [tab.id, tab]))
+  // ADR-0505: Enter/Esc in the name field are the keymap's `tabbar > textInput` rows (`rename.commit` / `rename.cancel`,
+  //   `keymap/coreBindings.ts`); the open field provides their handlers. No deps: the handlers close over this render's draft.
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    const tab = editingId === null ? undefined : metaById.get(editingId)
+    if (input === null || tab === undefined) return
+    const releaseCommit = provideWidgetHandler(input, 'rename.commit', () => commitEdit(tab, true))
+    const releaseCancel = provideWidgetHandler(input, 'rename.cancel', cancelEdit)
+    return () => {
+      releaseCommit()
+      releaseCancel()
+    }
+  })
   const source = useTabDragSource({
     label,
     tabs: ids,
@@ -253,7 +287,9 @@ export default function TabBar({
 
   return (
     <div
+      ref={barRef}
       data-testid="tab-bar"
+      // ADR-0526: the keymap's `tabbar` area marker — its `window` target argument is read from here (`src/keymap/areas.ts`).
       data-window-label={label}
       style={{
         display: 'flex',
@@ -373,12 +409,9 @@ export default function TabBar({
                     // Calling select() from an inline callback ref here would rerun on every render and break typing (FIX 1).
                     ref={inputRef}
                     onChange={e => setDraft(e.target.value)}
-                    onKeyDown={e => {
-                      // ★Bubble block★: a key during editing must not leak into the global key bindings.
-                      e.stopPropagation()
-                      if (e.key === 'Enter') commitEdit(tab, true)
-                      else if (e.key === 'Escape') cancelEdit()
-                    }}
+                    // T-281 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
+                    //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
+                    onKeyDown={e => e.stopPropagation()}
                     onBlur={() => commitEdit(tab, false)}
                     style={{
                       // ★Fit to content width★: with field-sizing:content the input takes only the draft text's width (a default input is fixed at the ~160px size attribute width); the browser measures real glyph width, so CJK · proportional fonts are exact (WebView2 = Chromium 123+). minWidth guards empty / one character, maxWidth is the upper limit.
@@ -402,11 +435,22 @@ export default function TabBar({
                     {tab.name}
                   </span>
                 )}
+                {unsaved?.has(id) && (
+                  <span
+                    data-testid="tab-unsaved"
+                    aria-label={t('presetEditor.unsaved')}
+                    title={t('presetEditor.unsaved')}
+                    style={{ flex: '0 0 auto', color: 'var(--cue-unsaved)', fontSize: '8px', lineHeight: 1 }}
+                  >
+                    ●
+                  </span>
+                )}
                 {/* Like Chrome, an inactive head narrower than the active minimum width hides the close button (`layout.ts` `TAB_MIN_ACTIVE_W`). */}
                 {(isActive || head.w >= TAB_MIN_ACTIVE_W) && (
                   <button
                     type="button"
                     aria-label={t('tab.close', { name: tab.name })}
+                    title={withKey(t('tab.close', { name: tab.name }), labels('tab.close', chain, closeTarget(id)))}
                     data-testid="tab-close"
                     // A close button press is not a head press (switch · drag).
                     onPointerDown={e => e.stopPropagation()}
@@ -432,6 +476,7 @@ export default function TabBar({
           ref={addRef}
           type="button"
           aria-label={t('tab.create')}
+          title={withKey(t('tab.create'), labels('tab.create', chain, windowTarget))}
           data-testid="tab-add"
           onClick={onCreate}
           className="group/add"
@@ -452,7 +497,7 @@ export default function TabBar({
       <button
         type="button"
         aria-label={t('settings.open')}
-        title={t('settings.open')}
+        title={withKey(t('settings.open'), labels('settings.open', chain))}
         data-testid="tab-settings"
         onClick={() => fireAndForget('settings.open')}
         className="group/settings"

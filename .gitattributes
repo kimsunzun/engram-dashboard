@@ -15,3 +15,7 @@
 
 # Git hooks run under sh — a CRLF checkout breaks them (and with them every commit in that worktree).
 scripts/git-hooks/* text eol=lf
+
+# ADR-0469: the runtime store names an adapter's install folder after the SHA-256 of its package-lock.json bytes, so git must
+#   hand those bytes over unchanged on every checkout (no line-end conversion, whatever core.autocrlf says).
+plugins/*/runtime/*/package-lock.json -text

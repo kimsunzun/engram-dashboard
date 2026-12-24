@@ -2,7 +2,7 @@
 //!
 //! The bottom foundation layer of the dependency graph — general helpers and foundation infrastructure go into **purpose-named modules**
 //!   (ADR-0269 decisions 1 · 9). Ten tenants: [`file`](mod@file) (read/write decisions for data files, capped reads, atomic writes/copies,
-//! corrupt copies, temp sweeping — the OS-dependent part passed in by the caller) · [`logging`](tracing global init + a file log for one
+//! corrupt copies, temp sweeping, path containment below a root — the OS-dependent part passed in by the caller) · [`logging`](tracing global init + a file log for one
 //!   process run) · [`text`](bytes → lowercase hex) · [`time`](wall-clock epoch ms · the "read now" clock seam) ·
 //! [`path`](normalizing hand-typed path spelling) · [`sync`](reclaiming lock poisoning — no warning, poison mark kept) · `testing`(polls
 //!   until a condition holds) · [`writable`](can a folder really be written to — write probe · one retry for a folder that vanished mid-check) ·

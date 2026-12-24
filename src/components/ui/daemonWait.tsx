@@ -19,8 +19,9 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { LoaderCircle } from 'lucide-react'
 
-import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
+import { BusCommandError } from '../../api/agentClient'
 import type { PlainKey } from '../../i18n'
+import { isNoAnswer } from '../../lib/refusalCode'
 import './loading-panel.css' // The rotation keyframes (always spins, even under reduced-motion · e-ink).
 
 /** How long a run waits before its button shows the caller's "<Verb>ing…" label with a spinner — under it nothing changes but the lock. */
@@ -54,13 +55,6 @@ export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: Plain
 export interface RunLabels {
   noAnswerLabel?: PlainKey
   notFoundLabel?: PlainKey
-}
-
-/** The daemon's answers that leave the outcome unknown (`engram-dashboard-command` `ErrorCode`). */
-const NO_ANSWER_CODES: ReadonlySet<string> = new Set(['TIMEOUT', 'OUTCOME_UNKNOWN'])
-
-function isNoAnswer(e: unknown): boolean {
-  return e instanceof OutcomeUnknownError || (e instanceof BusCommandError && NO_ANSWER_CODES.has(e.code))
 }
 
 function messageOf(e: unknown): string {

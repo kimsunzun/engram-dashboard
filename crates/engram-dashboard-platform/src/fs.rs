@@ -1,12 +1,13 @@
 //! The OS rules for handling files — opening while denying others' writes (Windows share mode; unix an exclusive `flock`)
 //! and classifying that failure · the verdict
 //! and retry for a failure caused by someone holding the file briefly · folder sync · creating and walking directory
-//! links (`link`) · path keys and path comparison (`path_key`) · folder-path normalization and the Win32
-//! reserved-device-name test (`normalize`) · file identity (`identity`) · the network share a path is on
+//! links (`link`) · path keys and path comparison (`path_key`) · folder-path normalization, the plain spelling of a
+//! verbatim path and the Win32 reserved-device-name test (`normalize`) · file identity (`identity`) · the network share a path is on
 //! (`share_root`) · the kind of a path's root (`root_kind`) · a rename that never replaces (`rename` — `rename_no_replace`) · making what is below a folder
 //! removable without following links (`removable` — `make_removable` · `make_entry_removable` ·
 //! `make_entries_removable`) · a folder's modified time (`times` —
-//! `set_folder_modified`) · opening a file for reading without following its last name (`open_read_no_follow`) · a
+//! `set_folder_modified`) · opening with the final path of the handle and listing a folder through it (`opened` —
+//! `open_final` · `open_final_local` · `list_dir`) · whether a path is under another (`is_within`) · opening a file for reading without following its last name (`open_read_no_follow`) · a
 //! path as forward-slash text (`forward_slash_text`). The Windows opens in this file use std only —
 //! `OpenOptionsExt::share_mode` goes down as is to `CreateFileW`'s share mode, so the same kernel behaviour comes
 //! without unsafe; the unix lock is one `flock` call through `libc` (ADR-0430).
@@ -21,6 +22,7 @@ use std::time::Duration;
 mod identity;
 mod link;
 mod normalize;
+mod opened;
 mod path_key;
 mod removable;
 mod rename;
@@ -28,8 +30,9 @@ mod times;
 
 pub use identity::{file_identity, opened_identity, FileIdentity};
 pub use link::{link_dir, unlink_dir};
-pub use normalize::{is_reserved_device_name, normalize_folder, NotAbsolute};
-pub use path_key::{path_key, same_path, PathKey};
+pub use normalize::{is_reserved_device_name, normalize_folder, plain_path, NotAbsolute};
+pub use opened::{list_dir, open_final, open_final_local, EntryKind};
+pub use path_key::{is_within, path_key, same_path, PathKey};
 pub use removable::{make_entries_removable, make_entry_removable, make_removable};
 pub use rename::rename_no_replace;
 pub use times::set_folder_modified;
@@ -435,6 +438,19 @@ pub fn forward_slash_text(path: &Path) -> String {
     }
 }
 
+/// Whether `meta` (a file's, not followed through a link) carries an executable bit: any of the unix `x` bits. Windows
+/// has no such bit, so there it is always false.
+// ADR-0516: the runtime bundle's tree digest and its tar entries record this bit.
+#[cfg(unix)]
+pub fn is_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+#[cfg(not(unix))]
+pub fn is_executable(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// [`share_root`] with the drive-letter question (`network(letter, "X:\")` — whether that drive is a network drive)
 /// passed in, so the path rules are tested without a mapped drive.
 #[cfg(windows)]
@@ -638,6 +654,24 @@ mod tests {
         };
         assert_eq!(forward_slash_text(Path::new(share)), expected);
         assert_eq!(forward_slash_text(Path::new("/srv/a b/x")), "/srv/a b/x");
+    }
+
+    // ADR-0516
+    #[test]
+    fn a_file_is_executable_only_with_a_unix_x_bit() {
+        let scratch = Scratch::new("exec-bit");
+        let file = scratch.0.join("tool");
+        std::fs::write(&file, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!is_executable(&std::fs::metadata(&file).unwrap()));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o744)).unwrap();
+            assert!(is_executable(&std::fs::metadata(&file).unwrap()));
+        }
+        #[cfg(not(unix))]
+        assert!(!is_executable(&std::fs::metadata(&file).unwrap()));
     }
 
     // ADR-0365: a file opens and reads; a link at the name is never opened through — opened as itself (its metadata says

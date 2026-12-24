@@ -269,10 +269,111 @@ describe('children one-level submenu (ADR-0065)', () => {
   })
 })
 
-describe('shape validation — execution item XOR container (ADR-0065, fail-loud but crash-free)', () => {
-  it('2-level nesting (children inside children) → console.error + that child skipped', () => {
+describe('second submenu level (ADR-0514)', () => {
+  it('a container inside a container resolves its title, id and children; its rows run the registry command', () => {
+    const r2 = vi.fn(() => 'r2')
+    reg('fill.a')
+    register({ id: 'lib.1', title: () => 'Library 1', run: vi.fn() })
+    register({ id: 'lib.2', title: () => 'Library 2', run: r2 })
+    registerSlotMenu('empty', [
+      {
+        id: 'newContent', title: () => 'New content',
+        group: 'content',
+        order: 10,
+        children: [
+          { commandId: 'fill.a', group: 'content', order: 10 },
+          {
+            id: 'library', title: () => 'Library',
+            group: 'content',
+            order: 20,
+            children: [
+              { commandId: 'lib.1', group: 'content', order: 1 },
+              { commandId: 'lib.2', group: 'content', order: 2 },
+            ],
+          },
+        ],
+      },
+    ])
+    const [top] = buildSlotMenu('empty')
+    expect(top.children!.map(c => c.id)).toEqual(['fill.a', 'container:library'])
+    const library = top.children![1]
+    expect(library.title).toBe('Library')
+    expect(library.children!.map(c => [c.id, c.title])).toEqual([['lib.1', 'Library 1'], ['lib.2', 'Library 2']])
+    expect(library.children![1].run()).toBe('r2')
+    expect(r2).toHaveBeenCalled()
+  })
+
+  it('hideOn applies at the second level — on the nested container itself and on its rows', () => {
+    reg('kid.a'); reg('kid.b'); reg('kid.c')
+    registerSlotMenu('*', [
+      {
+        id: 'top', title: () => 'Top',
+        group: 'content',
+        order: 10,
+        children: [
+          { id: 'hiddenOnUsage', title: () => 'Gone on usage', group: 'content', order: 10, hideOn: ['usage'], children: [{ commandId: 'kid.a', group: 'content', order: 10 }] },
+          {
+            id: 'kept', title: () => 'Kept',
+            group: 'content',
+            order: 20,
+            children: [
+              { commandId: 'kid.b', group: 'content', order: 10, hideOn: ['usage'] },
+              { commandId: 'kid.c', group: 'content', order: 20 },
+            ],
+          },
+        ],
+      },
+    ])
+    const onUsage = buildSlotMenu('usage')[0]
+    expect(onUsage.children!.map(c => c.id)).toEqual(['container:kept'])
+    expect(onUsage.children![0].children!.map(c => c.id)).toEqual(['kid.c'])
+    const onEmpty = buildSlotMenu('empty')[0]
+    expect(onEmpty.children!.map(c => c.id)).toEqual(['container:hiddenOnUsage', 'container:kept'])
+    expect(onEmpty.children![1].children!.map(c => c.id)).toEqual(['kid.b', 'kid.c'])
+  })
+
+  it('a second-level container whose rows are all skipped is omitted; its parent keeps its other rows', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    reg('ok.child'); reg('deep')
+    reg('kid')
+    registerSlotMenu('empty', [
+      {
+        id: 'top', title: () => 'Top',
+        group: 'content',
+        order: 10,
+        children: [
+          { commandId: 'kid', group: 'content', order: 10 },
+          { id: 'empty', title: () => 'Empty', group: 'content', order: 20, children: [{ commandId: 'nope', group: 'content', order: 10 }] },
+        ],
+      },
+    ])
+    expect(buildSlotMenu('empty')[0].children!.map(c => c.id)).toEqual(['kid'])
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/container "empty".*all children were skipped/))
+  })
+
+  it('a top container whose only row is an omitted second-level container is omitted too', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    reg('s1')
+    registerSlotMenu('empty', [
+      {
+        id: 'top', title: () => 'Top',
+        group: 'content',
+        order: 10,
+        children: [{ id: 'inner', title: () => 'Inner', group: 'content', order: 10, children: [{ commandId: 'nope', group: 'content', order: 10 }] }],
+      },
+    ])
+    registerSlotMenu('*', [{ commandId: 's1', group: 'slot-ops', order: 10 }])
+    const items = buildSlotMenu('empty')
+    expect(items.map(i => i.id)).toEqual(['s1'])
+    expect(items[0].separatorBefore).toBe(false)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/container "top".*all children were skipped/))
+  })
+})
+
+describe('shape validation — execution item XOR container (ADR-0065, fail-loud but crash-free)', () => {
+  // ADR-0514: top menu → container → container → execution items is the limit.
+  it('3-level nesting (a container inside a second-level container) → console.error + that container skipped', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    reg('ok.child'); reg('ok.grandchild'); reg('deep')
     registerSlotMenu('empty', [
       {
         id: 'newContent', title: () => 'New content',
@@ -280,14 +381,24 @@ describe('shape validation — execution item XOR container (ADR-0065, fail-loud
         order: 10,
         children: [
           { commandId: 'ok.child', group: 'content', order: 10 },
-          { id: 'deeper', title: () => 'Deeper', group: 'content', order: 20, children: [{ commandId: 'deep', group: 'content', order: 10 }] },
+          {
+            id: 'second', title: () => 'Second',
+            group: 'content',
+            order: 20,
+            children: [
+              { commandId: 'ok.grandchild', group: 'content', order: 10 },
+              { id: 'third', title: () => 'Third', group: 'content', order: 20, children: [{ commandId: 'deep', group: 'content', order: 10 }] },
+            ],
+          },
         ],
       },
     ])
     let items!: ReturnType<typeof buildSlotMenu>
     expect(() => { items = buildSlotMenu('empty') }).not.toThrow()
-    expect(items[0].children!.map(c => c.id)).toEqual(['ok.child'])
-    expect(error).toHaveBeenCalledWith(expect.stringMatching(/nesting of 2\+ levels not allowed/))
+    expect(items[0].children!.map(c => c.id)).toEqual(['ok.child', 'container:second'])
+    expect(items[0].children![1].children!.map(c => c.id)).toEqual(['ok.grandchild'])
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/"third".*nesting deeper than 2 submenu levels not allowed/))
   })
 
   it('a container that also has a commandId (both) → console.error + skip', () => {
@@ -336,6 +447,30 @@ describe('shape validation — execution item XOR container (ADR-0065, fail-loud
     ])
     expect(buildSlotMenu('empty')).toHaveLength(0)
     expect(error).toHaveBeenCalledWith(expect.stringMatching(/needs a title function/))
+  })
+
+  // An empty children array does not make a container — the shape check, resolve and the boot check agree on it.
+  it('an execution item with an empty children array resolves as an execution item at every level and is checked at boot', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    reg('top.cmd'); reg('kid.cmd')
+    registerSlotMenu('empty', [
+      { commandId: 'top.cmd', group: 'content', order: 10, children: [] },
+      {
+        id: 'bundle', title: () => 'Bundle', group: 'content', order: 20,
+        children: [{ commandId: 'kid.cmd', group: 'content', order: 10, children: [] }],
+      },
+      { commandId: 'typo.empty', group: 'content', order: 30, children: [] },
+    ])
+    const items = buildSlotMenu('empty')
+    expect(items.map(i => i.id)).toEqual(['top.cmd', 'container:bundle'])
+    expect(items[0].children).toBeUndefined()
+    expect(items[1].children!.map(c => [c.id, c.children])).toEqual([['kid.cmd', undefined]])
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/unregistered commandId "typo\.empty"/))
+    error.mockClear()
+    validateSlotMenuContributions()
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/unregistered commandId "typo\.empty"/))
   })
 
   it('a container without an id is skipped', () => {
@@ -435,9 +570,9 @@ describe('validateSlotMenuContributions — full check at boot (FIX-1)', () => {
     expect(error).toHaveBeenCalledWith(expect.stringMatching(/cannot have both commandId and children/))
   })
 
-  it('FIX-3: catches 2-level nesting and unregistered commandIds of container children recursively', () => {
+  it('FIX-3: catches 3-level nesting and unregistered commandIds at every submenu level recursively', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    reg('ok.child')
+    reg('ok.child'); reg('ok.grandchild')
     registerSlotMenu('empty', [
       {
         id: 'newContent', title: () => 'New content',
@@ -445,14 +580,38 @@ describe('validateSlotMenuContributions — full check at boot (FIX-1)', () => {
         order: 10,
         children: [
           { commandId: 'ok.child', group: 'content', order: 10 },
-          { id: 'deeper', title: () => 'Deeper', group: 'content', order: 20, children: [{ commandId: 'x', group: 'content', order: 10 }] },
+          {
+            id: 'second', title: () => 'Second',
+            group: 'content',
+            order: 20,
+            children: [
+              { commandId: 'ok.grandchild', group: 'content', order: 10 },
+              { id: 'third', title: () => 'Third', group: 'content', order: 20, children: [{ commandId: 'x', group: 'content', order: 10 }] },
+              { commandId: 'typo.grandchild', group: 'content', order: 30 },
+            ],
+          },
           { commandId: 'typo.child', group: 'content', order: 30 },
         ],
       },
     ])
     validateSlotMenuContributions()
-    expect(error).toHaveBeenCalledWith(expect.stringMatching(/nesting of 2\+ levels not allowed/))
+    expect(error).toHaveBeenCalledTimes(3)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/"third".*nesting deeper than 2 submenu levels not allowed/))
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/unregistered commandId "typo\.grandchild"/))
     expect(error).toHaveBeenCalledWith(expect.stringMatching(/unregistered commandId "typo\.child"/))
+  })
+
+  it('a valid two-level contribution passes the boot check quietly', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    reg('kid')
+    registerSlotMenu('empty', [
+      {
+        id: 'top', title: () => 'Top', group: 'content', order: 10,
+        children: [{ id: 'second', title: () => 'Second', group: 'content', order: 10, children: [{ commandId: 'kid', group: 'content', order: 10 }] }],
+      },
+    ])
+    validateSlotMenuContributions()
+    expect(error).not.toHaveBeenCalled()
   })
 })
 

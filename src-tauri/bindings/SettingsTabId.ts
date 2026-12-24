@@ -4,4 +4,4 @@
  * The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
  * one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
  */
-export type SettingsTabId = "pc_connection";
+export type SettingsTabId = "pc_connection" | "agents";

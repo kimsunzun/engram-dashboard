@@ -17,7 +17,7 @@ describe('computeRailRunPositions (ADR-0051 dot-rail clean-ends)', () => {
     expect(computeRailRunPositions(kinds)).toEqual(['top', 'bottom', null, 'single'])
   })
 
-  it('skip (usage/absorbed tool_result) does not break the run (no DOM → visually adjacent)', () => {
+  it('skip (usage/empty thinking) does not break the run (no DOM → visually adjacent)', () => {
     const kinds: ChatRowKind[] = ['assistant', 'skip', 'assistant']
     expect(computeRailRunPositions(kinds)).toEqual(['top', null, 'bottom'])
   })

@@ -101,6 +101,64 @@ fn writes_are_refused_until_enabled() {
 
 // ── set ──
 
+// ADR-0493: one unknown id refuses the whole value — the ids travel in the error, nothing is written and nothing changes.
+#[test]
+fn an_unknown_confirmation_id_is_refused_with_the_ids_and_writes_nothing() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let err = svc
+        .set("confirm.hidden", "mount-remove,no-such-confirmation")
+        .unwrap_err();
+    assert_eq!(
+        err,
+        SettingsError::UnknownIds {
+            message: err.to_string(),
+            key: "confirm.hidden".to_string(),
+            unknown: vec!["no-such-confirmation".to_string()],
+            unknown_count: 1,
+            known: vec![
+                "app.quit".to_string(),
+                "detach-default".to_string(),
+                "mount-remove".to_string()
+            ],
+        }
+    );
+    assert!(err.to_string().starts_with("confirm.hidden: "), "{err}");
+    assert_eq!(files.disk().writes, 0);
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+    assert_eq!(svc.get(None).unwrap().rev, 0);
+}
+
+// ADR-0493: the Settings reset button and the LLM both clear the set with `reset confirm.hidden`.
+#[test]
+fn hidden_confirmations_round_trip_through_set_reset_and_a_reload() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let set = svc
+        .set("confirm.hidden", " mount-remove , DETACH-DEFAULT ")
+        .unwrap();
+    assert_eq!(set.value, "detach-default,mount-remove");
+    assert!(set.changed);
+    assert_eq!(
+        value_of(&service(&files), "confirm.hidden"),
+        "detach-default,mount-remove",
+        "survives a reload"
+    );
+
+    let reset = svc.reset("confirm.hidden").unwrap();
+    assert_eq!(reset.reset, vec!["confirm.hidden".to_string()]);
+    assert_eq!(
+        reset.changed,
+        vec![SettingItem {
+            key: "confirm.hidden".to_string(),
+            value: String::new(),
+            is_default: true,
+        }]
+    );
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+    assert_eq!(value_of(&service(&files), "confirm.hidden"), "");
+}
+
 #[test]
 fn set_writes_the_canonical_value_and_bumps_rev() {
     let files = MemFiles::default();
@@ -593,17 +651,97 @@ fn the_launch_reads_the_effective_start_on_launch_value() {
     assert!(on.starts_daemon_on_launch());
 }
 
-// ADR-0456: each Quit click reads the effective value — the stored one, else the default.
+// T-234 · ADR-0513: each Quit click asks unless `app.quit` is in the effective `confirm.hidden` — the stored set, else none.
 #[test]
-fn a_quit_click_reads_the_effective_confirm_quit_value() {
+fn a_quit_click_asks_unless_the_quit_id_is_in_the_hidden_set() {
     assert!(service(&MemFiles::default()).confirms_quit(), "default on");
-    let off = service(&MemFiles::with_text(r#"{"app.confirmQuit":"false"}"#));
-    assert!(!off.confirms_quit());
-    let on = service(&MemFiles::with_text(r#"{"app.confirmQuit":"true"}"#));
-    assert!(on.confirms_quit());
+    let hidden = service(&MemFiles::with_text(r#"{"confirm.hidden":"app.quit"}"#));
+    assert!(!hidden.confirms_quit());
+    let others = service(&MemFiles::with_text(
+        r#"{"confirm.hidden":"detach-default,mount-remove"}"#,
+    ));
+    assert!(others.confirms_quit(), "other hidden ids leave Quit asking");
     let svc = service(&MemFiles::default());
-    svc.set(APP_CONFIRM_QUIT, "false").unwrap();
+    svc.set("confirm.hidden", "app.quit").unwrap();
     assert!(!svc.confirms_quit(), "a write is read by the next click");
+}
+
+// T-234: the old `app.confirmQuit` is dropped with no migration — a stored value hides nothing, is no key, and the load goes on.
+#[test]
+fn a_stored_app_confirm_quit_value_is_ignored() {
+    let svc = service(&MemFiles::with_text(r#"{"app.confirmQuit":"false"}"#));
+    assert!(svc.confirms_quit());
+    assert_eq!(svc.effective("app.confirmQuit"), None);
+    assert!(matches!(
+        svc.set("app.confirmQuit", "true"),
+        Err(SettingsError::NotFound(_))
+    ));
+}
+
+// T-234: the tray Quit's "Don't ask again" adds its id to the set read at the write, keeping the ids already there.
+#[test]
+fn hiding_a_confirmation_adds_its_id_and_keeps_the_others() {
+    let files = MemFiles::with_text(r#"{"confirm.hidden":"mount-remove"}"#);
+    let svc = service(&files);
+    let heard = Heard::default();
+    let added = hide_confirm_and_notify(&svc, &heard, QUIT_CONFIRM_ID).unwrap();
+    assert_eq!(
+        (added.value.as_str(), added.changed),
+        ("app.quit,mount-remove", true)
+    );
+    assert!(!svc.confirms_quit());
+    assert_eq!(
+        value_of(&service(&files), "confirm.hidden"),
+        "app.quit,mount-remove",
+        "survives a reload"
+    );
+    let again = hide_confirm_and_notify(&svc, &heard, QUIT_CONFIRM_ID).unwrap();
+    assert!(!again.changed);
+    assert_eq!(
+        heard.changes(),
+        vec![SettingsSnapshot {
+            rev: 1,
+            items: vec![SettingItem {
+                key: "confirm.hidden".to_string(),
+                value: "app.quit,mount-remove".to_string(),
+                is_default: false,
+            }],
+        }],
+        "one notification, for the write that changed the set"
+    );
+    assert!(matches!(
+        hide_confirm_and_notify(&svc, &heard, "no-such-confirmation"),
+        Err(SettingsError::UnknownIds { .. })
+    ));
+    for not_one in ["", " ", "detach-default,mount-remove"] {
+        assert!(
+            matches!(
+                hide_confirm_and_notify(&svc, &heard, not_one),
+                Err(SettingsError::InvalidArgument(_))
+            ),
+            "{not_one:?}"
+        );
+    }
+    let tray_then_window = service(&MemFiles::default());
+    hide_confirm_and_notify(&tray_then_window, &heard, QUIT_CONFIRM_ID).unwrap();
+    hide_confirm_and_notify(&tray_then_window, &heard, " Mount-Remove ").unwrap();
+    assert_eq!(
+        value_of(&tray_then_window, "confirm.hidden"),
+        "app.quit,mount-remove",
+        "a window's add after the tray's keeps both, in the table spelling"
+    );
+    assert_eq!(value_of(&svc, "confirm.hidden"), "app.quit,mount-remove");
+}
+
+// T-234: the reset button's and the LLM's `reset confirm.hidden` brings the Quit confirmation back with every other one.
+#[test]
+fn resetting_the_hidden_set_brings_the_quit_confirmation_back() {
+    let svc = service(&MemFiles::default());
+    svc.set("confirm.hidden", "app.quit,mount-remove").unwrap();
+    assert!(!svc.confirms_quit());
+    svc.reset("confirm.hidden").unwrap();
+    assert!(svc.confirms_quit());
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
 }
 
 #[test]

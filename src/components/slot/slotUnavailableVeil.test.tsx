@@ -79,6 +79,7 @@ vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     loadAddon = vi.fn()
     open = vi.fn()
+    attachCustomKeyEventHandler = vi.fn()
     reset = vi.fn()
     write = vi.fn()
     onData = vi.fn(() => ({ dispose: vi.fn() }))
@@ -200,6 +201,30 @@ describe.each(SLOTS)('%s — absence veil (common to the three slots)', (_name, 
     expect(veil()).not.toBeNull()
 
     act(() => captured.onState!('buffering'))
+    expect(veil()).toBeNull()
+  })
+
+  // ADR-0475: the runtime panels take the veil's place in every renderer — a slot that kept a terminal or DOM view shows them as the chat view does.
+  it('a preparing agent shows the progress panel, not the veil', async () => {
+    agentStoreState.agents = [
+      { id: AGENT, cwd: 'C:/x', status: { type: 'Preparing', runtime: { plugin: 'p', adapter: 'a' } }, epoch: 0 },
+    ]
+    agentStoreState.agentsLoaded = true
+    render(mount())
+    await flush()
+
+    expect(document.querySelector('[data-runtime-preparing="p/a"]')).not.toBeNull()
+    expect(veil()).toBeNull()
+  })
+
+  it('an agent that left the roster with RuntimeFailed shows the failure panel with its reason, not the veil', async () => {
+    agentStoreState.agents = []
+    agentStoreState.agentsLoaded = true
+    agentStoreState.profiles = [{ id: AGENT, last_failure: 'RuntimeFailed', last_failure_reason: 'p/a: download failed' }]
+    render(mount())
+    await flush()
+
+    expect(document.querySelector('[data-runtime-failed]')?.textContent).toContain('p/a: download failed')
     expect(veil()).toBeNull()
   })
 

@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 use engram_dashboard_base::sync;
 use ts_rs::TS;
 
-use registry::SettingDef;
+use registry::{Refusal, SettingDef};
 pub use store::SettingsFiles;
 
 /// The theme of windows with no per-window override — when this key changes the shell pushes every window's effective theme again ([`SettingsEvents::theme_default_changed`]).
@@ -33,9 +33,14 @@ pub const UI_LANGUAGE: &str = "ui.language";
 // ADR-0442
 pub const DAEMON_START_ON_LAUNCH: &str = "daemon.startOnLaunch";
 
-/// Whether the tray's Quit asks first (`"true"` | `"false"`) — read at each Quit click; the Quit dialog's "Don't ask again" writes `"false"`.
-// ADR-0456
-pub const APP_CONFIRM_QUIT: &str = "app.confirmQuit";
+/// The confirmations hidden by "Do not ask me again" (an id-set) — the shell reads it for its own confirmation
+/// ([`SettingsService::confirms_quit`]) and adds to it with [`hide_confirm_and_notify`].
+// ADR-0493 · T-234, ADR-0513
+pub const CONFIRM_HIDDEN: &str = "confirm.hidden";
+
+/// The tray Quit confirmation's id in [`CONFIRM_HIDDEN`] — read at each Quit click; the Quit dialog's "Don't ask again" adds it.
+// ADR-0456 · T-234, ADR-0513
+pub const QUIT_CONFIRM_ID: &str = "app.quit";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
@@ -43,6 +48,18 @@ pub enum SettingsError {
     NotFound(String),
     #[error("{0}")]
     InvalidArgument(String),
+    /// An id-set value named ids its key does not list — the whole value is refused (nothing written). `unknown` = the first 10 of
+    /// those ids, each cut to 64 characters · `unknown_count` = how many distinct ones · `known` = the key's ids
+    /// (`registry::Refusal::UnknownIds`); the bus carries all four fields as the refusal's `args`.
+    // ADR-0493
+    #[error("{message}")]
+    UnknownIds {
+        message: String,
+        key: String,
+        unknown: Vec<String>,
+        unknown_count: usize,
+        known: Vec<String>,
+    },
     /// The settings file was written by a version newer than this shell, so it was not overwritten (memory · `rev` unchanged · no notification · file as is). Retrying gives the same result until that file changes.
     // ADR-0291 R2
     #[error("{0}")]
@@ -113,13 +130,13 @@ pub struct ResetOutcome {
 #[ts(export)]
 pub struct SchemaItem {
     pub key: String,
-    /// `"choice"` · `"css-length"` · `"css-number"`.
+    /// `"choice"` · `"css-length"` · `"css-number"` · `"id-set"`.
     pub kind: &'static str,
     pub default: String,
-    /// Only `choice` — canonical spelling.
+    /// `choice` = the values · `id-set` = the ids the set may hold — canonical spelling. Other kinds `None`.
     pub choices: Option<Vec<String>>,
     /// Both ends inclusive · canonical form. `css-length` joins one value per accepted unit with `, ` (`"8px, 0.5rem, 0.5em"`).
-    /// `choice` is `None`.
+    /// `choice` · `id-set` are `None`.
     pub min: Option<String>,
     /// Same shape as [`SchemaItem::min`].
     pub max: Option<String>,
@@ -189,6 +206,24 @@ impl State {
 
 const NOT_FOUND: &str =
     "unknown settings key, or a prefix matching no key — see settings.schema for the list";
+
+/// A normalize refusal as the service error — the key in front of the message; an id-set's unknown ids carry the key's ids too.
+fn refused(def: &SettingDef, refusal: Refusal) -> SettingsError {
+    match refusal {
+        Refusal::Format(e) => SettingsError::InvalidArgument(format!("{}: {e}", def.key)),
+        Refusal::UnknownIds {
+            message,
+            unknown,
+            unknown_count,
+        } => SettingsError::UnknownIds {
+            message: format!("{}: {message}", def.key),
+            key: def.key.to_string(),
+            unknown,
+            unknown_count,
+            known: def.choices().unwrap_or_default(),
+        },
+    }
+}
 
 fn select(selector: Option<&str>) -> Result<Vec<&'static SettingDef>, SettingsError> {
     let defs = match selector {
@@ -275,8 +310,8 @@ impl SettingsService {
             registry::find(key).ok_or_else(|| SettingsError::NotFound(NOT_FOUND.to_string()))?;
         let value = def
             .normalize(value)
-            .map_err(|e| SettingsError::InvalidArgument(format!("{}: {e}", def.key)))?;
-        self.write_one(def, |_| value, announce)
+            .map_err(|refusal| refused(def, refusal))?;
+        self.write_one(def, |_| Ok(value), announce)
     }
 
     /// Inverts a `"true"` | `"false"` key — writes the inverse of its effective value, read inside the write serialization; otherwise as [`Self::set`]. A key with other choices is `InvalidArgument`. It emits no notification — the shell's write calls [`toggle_and_notify`].
@@ -299,16 +334,50 @@ impl SettingsService {
         }
         self.write_one(
             def,
-            |current| if current == "true" { "false" } else { "true" }.to_string(),
+            |current| Ok(if current == "true" { "false" } else { "true" }.to_string()),
             announce,
         )
     }
 
-    /// One key's write — `pick` gives the new value from the effective one, read under `io`.
+    /// Adds one confirmation id to [`CONFIRM_HIDDEN`] — the set is read inside the write serialization, so an id another write added
+    /// just before is kept; otherwise as [`Self::set`]. The id and the joined set go through the key's own normalize: an unknown id is
+    /// `UnknownIds`, an empty value or more than one id `InvalidArgument`. It emits no notification — the shell's write calls
+    /// [`hide_confirm_and_notify`].
+    // T-234, ADR-0513: every "Do not ask me again" adds through here — never a whole value from a copy the writer read earlier
+    //   (like `toggle_announced`, ADR-0444 decision 6).
+    fn hide_confirm_announced(
+        &self,
+        id: &str,
+        announce: impl FnOnce(&SetOutcome),
+    ) -> Result<SetOutcome, SettingsError> {
+        let def = registry::find(CONFIRM_HIDDEN)
+            .ok_or_else(|| SettingsError::NotFound(NOT_FOUND.to_string()))?;
+        let id = def.normalize(id).map_err(|refusal| refused(def, refusal))?;
+        if id.is_empty() || id.contains(',') {
+            return Err(SettingsError::InvalidArgument(format!(
+                "{CONFIRM_HIDDEN}: takes exactly one confirmation id"
+            )));
+        }
+        self.write_one(
+            def,
+            |current| {
+                let joined = if current.is_empty() {
+                    id
+                } else {
+                    format!("{current},{id}")
+                };
+                def.normalize(&joined)
+                    .map_err(|refusal| refused(def, refusal))
+            },
+            announce,
+        )
+    }
+
+    /// One key's write — `pick` gives the new value from the effective one, read under `io`; its error stops the write.
     fn write_one(
         &self,
         def: &'static SettingDef,
-        pick: impl FnOnce(&str) -> String,
+        pick: impl FnOnce(&str) -> Result<String, SettingsError>,
         announce: impl FnOnce(&SetOutcome),
     ) -> Result<SetOutcome, SettingsError> {
         let io = self.lock_io();
@@ -316,7 +385,7 @@ impl SettingsService {
             let state = self.lock_state();
             state.ensure_writable()?;
             let current = state.effective(def);
-            let value = pick(current);
+            let value = pick(current)?;
             let changed = current != value;
             (value, changed)
         };
@@ -452,6 +521,13 @@ impl SettingsService {
             .collect())
     }
 
+    /// Whether `key` takes an empty value — only an id-set, whose canonical "none" is `""`.
+    // ADR-0493: the bus `settings.set` (`layout/commands.rs` `verb_settings_set`) lets an empty value past its unset-variable guard
+    //   only for these keys.
+    pub fn takes_empty_value(key: &str) -> bool {
+        registry::find(key).is_some_and(|def| matches!(def.kind, registry::Kind::IdSet(_)))
+    }
+
     pub fn effective(&self, key: &str) -> Option<String> {
         let def = registry::find(key)?;
         Some(self.lock_state().effective(def).to_string())
@@ -462,9 +538,11 @@ impl SettingsService {
         self.effective(DAEMON_START_ON_LAUNCH).as_deref() != Some("false")
     }
 
-    /// The effective [`APP_CONFIRM_QUIT`] — only `"false"` turns it off.
+    /// `false` only while [`QUIT_CONFIRM_ID`] is in the effective [`CONFIRM_HIDDEN`].
     pub fn confirms_quit(&self) -> bool {
-        self.effective(APP_CONFIRM_QUIT).as_deref() != Some("false")
+        !self
+            .effective(CONFIRM_HIDDEN)
+            .is_some_and(|ids| ids.split(',').any(|id| id == QUIT_CONFIRM_ID))
     }
 
     /// Called while holding `io` — on failure memory · `rev` stay. A newer-version file = `Conflict` · cannot read the current file = `Unreadable` · write failure = `Internal`.
@@ -560,6 +638,18 @@ pub fn toggle_and_notify(
     key: &str,
 ) -> Result<SetOutcome, SettingsError> {
     let outcome = service.toggle_announced(key, |outcome| announce_set(events, outcome))?;
+    hooks_after_set(events, &outcome);
+    Ok(outcome)
+}
+
+/// [`SettingsService::hide_confirm_announced`] + notification — a shell-side "Do not ask me again" (the tray Quit); notifies like
+/// [`set_and_notify`].
+pub fn hide_confirm_and_notify(
+    service: &SettingsService,
+    events: &dyn SettingsEvents,
+    id: &str,
+) -> Result<SetOutcome, SettingsError> {
+    let outcome = service.hide_confirm_announced(id, |outcome| announce_set(events, outcome))?;
     hooks_after_set(events, &outcome);
     Ok(outcome)
 }

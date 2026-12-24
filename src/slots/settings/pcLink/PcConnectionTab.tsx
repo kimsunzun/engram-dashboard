@@ -27,7 +27,7 @@
 //   in-page leave reads.
 // ★The new-ID-key confirm, a PC's remove confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 ·
 //   ADR-0431 — `Modal.tsx`), one at a time (settings-ui rule 11); a confirm's default answer is Cancel and its confirm button waits out
-//   the hold (`ConfirmDialog`). The tab opens the add and edit dialogs through `PcDialogHost` (`PcDialogs.tsx`).
+//   the hold (the shared `components/ui/ConfirmDialog.tsx`). The tab opens the add and edit dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 import {
@@ -51,6 +51,7 @@ import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/b
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait, WaitLabel, WaitScope, WaitScopeProvider, WaitSpinner, type DaemonWait } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
@@ -60,7 +61,6 @@ import { register, type CardPatch, type SaveResult } from '../leaveCheck'
 import type { SettingsPanelProps } from '../settingsTabs'
 import { CARD_KEYS, isMethod, type CardKey, type Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
-import { ConfirmDialog } from './ConfirmDialog'
 import { pcNameError } from './pcName'
 import {
   Btn,
@@ -619,7 +619,7 @@ function Toggle({
         borderRadius: 8,
         border: '1px solid var(--border)',
         background: checked ? 'var(--accent)' : 'var(--bg-secondary)',
-        cursor: unavailable ? 'not-allowed' : 'pointer',
+        cursor: unavailable ? 'default' : 'pointer',
         opacity: unavailable ? 0.45 : undefined,
       }}
     >
@@ -927,9 +927,14 @@ function RemoveConfirm({
       testId="pc-remove"
       title={<Sentence text={t('pcLink.removeTitle', { name: '{name}' })} values={{ name: pc.name }} />}
       confirmLabel={t('peers.remove')}
-      notice={notice}
-      onCancel={onClose}
-      onConfirm={() => {
+      danger
+      hold
+      notice={notice && <NoticeLine notice={notice} />}
+      onAnswer={answer => {
+        if (answer !== 'confirm') {
+          onClose()
+          return
+        }
         setNotice(undefined)
         setMayHaveRemoved(true)
         guard.remove()
@@ -1490,10 +1495,11 @@ function NewKeyRow({
         <ConfirmDialog
           testId="pc-new-key"
           title={t('pcLink.newKeyTitle')}
-          line={t('pcLink.newKeyLine')}
+          body={t('pcLink.newKeyLine')}
           confirmLabel={t('pcLink.newKeyConfirm')}
-          onCancel={close}
-          onConfirm={() => void make()}
+          danger
+          hold
+          onAnswer={answer => (answer === 'confirm' ? void make() : close())}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />
       )}

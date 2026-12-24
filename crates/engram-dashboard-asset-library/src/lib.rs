@@ -15,14 +15,14 @@
 //!
 //! ## Backend extensibility (invariant — TRD S25 step-7 §1-1)
 //!
-//! Adding a backend to agent (its `AgentCommand` variant, backend word and settings check in the registry) must make
+//! Adding a harness to the registry (its id, its launch and its settings view) must make
 //! tags, raw settings fields, the selection of what an agent loads, the hand-over checks and the notices work with no
 //! change here. So:
 //!
 //! - A backend tag and a raw-field name are strings, accepted only when the registry knows the word (ASCII
 //!   case-insensitive). There is no backend enum here.
 //! - The registry is reached only through [`backends::Backends`]; [`backends::AgentBackends`] is the only code here that
-//!   calls agent's settings-check registry.
+//!   calls the injected harness port (ADR-0441).
 //! - Every per-backend difference comes from a port answer; the code never branches on a backend word, and no backend
 //!   name appears in the source outside tests, doc comments describing today's port answers and built-in content.
 //!
@@ -39,10 +39,12 @@
 //! [`LibraryService`] owns the catalog behind the ADR-0324 gate (`gate.rs` — the lock order and the ticket rules are
 //! there). Library files in a mount's folder are read with the store directly (local by assumption). Every stat, list,
 //! canonicalize, file identity or read of a folder outside the library — folder entries, native skill roots, the working
-//! folder, a mount's folder itself and its ancestors (`mounts::overlap`) — goes through
+//! folder, a mount's folder itself and its ancestors (`mounts::overlap`, and the detail reads' containment check, which
+//! canonicalizes the mount's folder before it resolves anything below it — `detail.rs`, ADR-0492) — goes through
 //! [`folder::BoundedIo`], never under the library lock — except a rename's one bounded stat of a mount folder whose file
-//! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-ins
-//! (`Builtins::new`), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
+//! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-in copy's
+//! sync (`defaults.rs`, run by the daemon) and a restore's read of the shipped originals and of the digest record
+//! (`defaults.rs` — before and after its hold, never under the library lock), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
 //! folder a mount command's `create` or the first start creates, and the `.git/info/exclude` line of a mount's `.trash`
 //! ([`LibraryService::exclude_trash`] — a job of the service's spawner, holding no library lock) use std `fs`.
 //!
@@ -51,16 +53,19 @@
 //! The library is one virtual root whose top holds named mounts, each mapped to a folder (`mounts.rs` — ADR-0396 ·
 //! ADR-0400). Every path the service takes, keeps or answers is virtual (`<mount>/…`); it is joined to a mount's folder
 //! only at the disk boundary, through `mounts.rs`, and a path whose first name names no registered mount reads as
-//! absent. The built-in mount `engram` is always present and read-only: `list`, `folders` and `read` answer it from the
-//! built-ins (`builtin.rs`), never from the catalog or a walk, and a write into it refuses [`MOUNT_READ_ONLY`]
-//! (ADR-0400 decision 20). A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
+//! absent. The built-in mount `built-in` maps to the editable copy of the shipped originals, which the daemon syncs
+//! before [`LibraryService::new`] (`defaults.rs` — ADR-0515); it is in the mount table after the registered mounts,
+//! scanned into the catalog, read and written like any of them — its own `.trash` included — and never stored in
+//! `library.json`; it keeps its reserved name, and a mount command naming it refuses [`MOUNT_RESERVED`] (ADR-0520
+//! decisions 1, 3 and 4). The paths other features look up there are [`path::WellKnown`]. A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
 //! `read_states` — ADR-0400 decision 19); what it stats or reads ahead of resolving follows references by the
 //! resolution's own tag rule (`resolve::TagRule`). The mount list is persisted in `library.json` (`config.rs` — ADR-0375 ·
-//! ADR-0376), read by the daemon before [`LibraryService::new`]; `new` does no disk work beyond the built-ins. The
+//! ADR-0376), read by the daemon before [`LibraryService::new`]; `new` does no disk work. The
 //! mount commands ([`LibraryService::add_mount`] · [`LibraryService::remove_mount`] ·
 //! [`LibraryService::relocate_mount`] · [`LibraryService::rename_mount`]) and [`LibraryService::first_start`] are the
 //! only writers of the setting. Add and
-//! relocate judge the folder's overlap with the other mounts — only mounts — and stat it on one read budget
+//! relocate judge the folder's overlap with the other mounts (the built-in's included) and with the shipped originals
+//! the built-in is copied from (ADR-0515 — they stay outside the library) and stat it on one read budget
 //! (`mounts::overlap` — fail closed; a folder `create` makes is made only after the judgement passed), then walk it and
 //! publish it under a `Root` ticket (`gate.rs` `Gate::change_mount`); remove drops the mount and its range, touching no
 //! file; rename re-points every reference to the mount in the preset files and the agents, re-keys its range and
@@ -85,7 +90,10 @@
 //! Once per run, before any mount is stat'ed or changed — by that job, a reader, a launch, `status` or a mount command,
 //! whichever comes first, the others waiting for it — the mounts are judged against each other: a mount overlapping an
 //! earlier one is held — registered, never walked, read as unreadable naming the other — until it is relocated or
-//! removed (ADR-0400 decision 10). Catalog readers wait for the scan at the first-scan entrance; launch checks skip the
+//! removed, or a mount change frees it: every hold is recomputed in mount order after each mount change, and a mount
+//! it releases is walked once the change is saved (ADR-0400 decision 10). The built-in mount and
+//! the shipped originals are judged first and never held: a saved mount overlapping either is (ADR-0520 decision 4).
+//! Catalog readers wait for the scan at the first-scan entrance; launch checks skip the
 //! entrance and do not wait.
 //! Every scan stats the mounts it would walk in one bounded batch before it draws its ticket; a mount that does not stat
 //! `Ok`, or whose walk fails, is not walked and is kept as that mount's last known state ([`State::seen`]) — the scan
@@ -143,9 +151,17 @@
 //! a plan confirmation; across volumes — found by a volume probe — a staged copy made before the ticket and checked
 //! again in the hold, the original then into its own mount's trash), and copy (every copy, one inside a mount too, staged
 //! before the ticket the same way and placed in the hold by the no-replace rename — into its own folder as ` - Copy` —,
-//! a staging that does not take its place into the trash, the copy walked into the catalog after the hold; from the
-//! built-in mount its items) — each one `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
+//! a staging that does not take its place into the trash, the copy walked into the catalog after the hold) — each one
+//! `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
 //! are in its header.
+//!
+//! ## Detail reads
+//!
+//! `read` answers an item's row, references, excerpt and settings fields from the catalog with no
+//! disk read. Asked for `text`, it also reads the item's file after the library lock is released, and
+//! [`LibraryService::skill_members`] · [`LibraryService::skill_member`] list and preview a skill folder's files — all
+//! in `detail.rs`, through the store's containment check, which the app's re-check before an OS open shares, against
+//! the mount's folder canonicalized on [`folder::BoundedIo`] (ADR-0492). The rules are in its header.
 //!
 //! ## Refusals
 //!
@@ -173,13 +189,15 @@
 // ADR-0386
 // ADR-0409
 // ADR-0419
+// ADR-0492
 
 pub mod agent_edit;
 pub mod backends;
-pub mod builtin;
 pub mod catalog;
 pub mod config;
 pub mod create;
+pub mod defaults;
+pub mod detail;
 pub mod edit;
 pub mod excerpt;
 pub mod folder;
@@ -199,16 +217,16 @@ pub mod store;
 pub mod trash;
 pub mod validate;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::SystemTime;
 
-use engram_dashboard_agent::launch::{
-    backend_word, escape_controls, BlockReason, Reason, BUILTIN_UNAVAILABLE,
-};
+use engram_dashboard_agent::backend::CallCtx;
+use engram_dashboard_agent::launch::{backend_word, escape_controls, BlockReason, Reason};
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
 };
 use engram_dashboard_agent::profile_edit::ProfileEditPort;
 use engram_dashboard_agent::types::AgentId;
@@ -217,28 +235,27 @@ use engram_dashboard_platform::fs::{normalize_folder, path_key, same_path, PathK
 use serde_json::json;
 
 use crate::backends::Backends;
-use crate::builtin::file_of;
-use crate::builtin::Builtins;
 use crate::catalog::{
     key, list_marker_folders, preset_refs, within, Catalog, Item, ItemContent, ItemKind, ScanItem,
     ScanResult,
 };
 use crate::config::{ConfigFile, ConfigHealth, LibraryConfig, MountPlace, MountSetting};
-use crate::folder::{BoundedIo, FolderStatus, LaunchIo, Need, NOT_CHECKED, SPAWN_FAILED};
+use crate::detail::{FileTarget, FileText, OpenTarget, Parse};
+use crate::folder::{
+    BoundedIo, FolderStatus, JobKey, LaunchIo, Need, NOT_CHECKED, SPAWN_FAILED, TIMEOUT,
+};
 use crate::format::read::ITEM_PATH_INVALID;
 pub use crate::gate::{
     ChangeAnswer, Hold, MountSeen, MountState, MountsNow, Numbers, State, NOT_FOUND,
 };
 use crate::gate::{Gate, MountChange, Tags};
 use crate::mounts::{
-    builtin_rest, in_builtin, is_builtin, overlap, overlapping, virtual_path, DiskProbe, Mount,
-    MountName, MountNameError, MountPath, Mounts, BUILTIN_MOUNT,
+    is_builtin, overlap, overlapping, virtual_path, DiskProbe, Mount, MountName, MountNameError,
+    MountPath, Mounts, Overlapped, BUILTIN_MOUNT,
 };
-use crate::path::{AssetRef, BuiltinId, LibPath, PathError};
-use crate::refs::{closure_by, default_slot_count, reference_count, referrers_of};
-use crate::resolve::{
-    resolve, CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target,
-};
+use crate::path::{AssetRef, LibPath, PathError, WellKnown};
+use crate::refs::{closure_by, reference_count, referrers_of};
+use crate::resolve::{CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target};
 use crate::store::LibraryStore;
 
 /// The largest library file a scan or the list safety net reads. A longer file is a failed read: its item is kept as
@@ -275,9 +292,10 @@ pub const LISTING_UNANSWERED: &str = "the bounded listing gave no answer";
 // ADR-0377
 pub const ROOT_GENERATION_STALE: &str = "root-generation-stale";
 
-/// The code of a write into the built-in mount `engram` — it is read-only (`args` = `{mount, path}`).
-// ADR-0400 decision 20
-pub const MOUNT_READ_ONLY: &str = "mount-read-only";
+/// The code of a mount command (remove, relocate, rename) naming the built-in mount `built-in` — its name is reserved
+/// and it stays mounted (`args` = `{mount}`, as given).
+// ADR-0520 decision 4
+pub const MOUNT_RESERVED: &str = "mount-reserved";
 
 /// The code of a write whose target is the virtual root or a mount's top — a path of one name, or none (`args` =
 /// `{path}`, absent for none): nothing is created at the top, and a mount's top changes only through the mount
@@ -413,8 +431,21 @@ pub struct LibraryValues {
     /// The root generation this run starts at — drawn by the daemon at random below 2^52, so a generation kept from an
     /// earlier run does not match; compared only for equality (ADR-0381).
     pub root_generation_base: u64,
-    /// The built-in assets folder (`builtin::Builtins`) — read once by `new`; `None` = there is none.
+    /// The built-in mount's folder — the editable copy the daemon syncs before `new` (`defaults::sync`); `None` = the
+    /// service has no built-in mount.
+    // ADR-0515
+    // ADR-0520 decision 1
     pub builtin_dir: Option<PathBuf>,
+    /// The shipped originals the built-in copy is synced from (`<install root>\defaults`); `None` = none known. Never a
+    /// mount: a mount at, inside or holding it is refused, and one saved there is held (ADR-0515 — the originals stay
+    /// outside the library).
+    // ADR-0515
+    pub shipped_dir: Option<PathBuf>,
+    /// The shipped files' digests as `defaults::sync` read them at start — what a built-in item is compared with
+    /// (`default_state`) and which paths the missing count stats (`deleted_defaults`); `None` = not known (no shipped
+    /// folder, or it could not be read). A restore replaces the service's copy with its own read.
+    // ADR-0515
+    pub shipped_digests: Option<defaults::ShippedDigests>,
     /// The volatile launch folder — written by the launch materials (step-7 P9).
     pub launch_root: PathBuf,
     /// The home folder handed to the backend's native skill roots (step-7 P9).
@@ -438,13 +469,13 @@ pub struct LibraryService {
     store: Arc<dyn LibraryStore>,
     io: BoundedIo,
     gate: Arc<Gate>,
-    builtins: Builtins,
     config: ConfigFile,
     /// Serializes the mount commands and the first start, each across its change and its save (module header).
     mount_change: Mutex<()>,
-    /// The mounts held as overlapping an earlier one at load, each with the `why` it is read as unreadable by — never
-    /// walked until relocated or removed (ADR-0400 decision 10). A leaf lock: nothing else is taken while it is held.
-    overlapping: Mutex<Vec<(Mount, String)>>,
+    /// The mounts held as overlapping another place at load — never walked until relocated or removed, or judged free
+    /// again at a mount change ([`LibraryService::recompute_holds`]) (ADR-0400 decision 10). A leaf lock:
+    /// nothing else is taken while it is held.
+    overlapping: Mutex<Vec<Held>>,
     /// How far the load-time overlap judgement is ([`LibraryService::judge_at_load`]); `load_judged` wakes its waiters.
     /// A leaf held for no IO: the judgement runs outside it, never under a library lock or a ticket, and is run only
     /// before the mount-change mutex — under it (a mount command's final status) the judgement is already done.
@@ -458,12 +489,57 @@ pub struct LibraryService {
     /// no other lock.
     // ADR-0409 M12
     exclude: Arc<Mutex<()>>,
+    /// The shipped files' digests ([`LibraryValues::shipped_digests`], replaced by a restore's read once the restore
+    /// passed its hold) — a leaf held for no IO, taken under the library read lock by the rows that compare with it.
+    // ADR-0515
+    shipped: Mutex<Option<defaults::ShippedDigests>>,
+    /// The built-in copy's digest record, in the state folder `library.json` lives in (`defaults::DIGEST_RECORD_FILE`).
+    digest_record: PathBuf,
+    /// Serializes a restore's read and write of the digest record — a leaf, taken after the restore's hold.
+    record_write: Mutex<()>,
     /// How many mount-change takes found it held — tests observe a waiter.
     #[cfg(test)]
     mount_change_blocked: std::sync::atomic::AtomicUsize,
     /// How many callers found the load judgement running and waited for it — tests observe the waiters.
     #[cfg(test)]
     load_judge_blocked: std::sync::atomic::AtomicUsize,
+}
+
+/// A mount held as overlapping another place ([`LibraryService::hold_overlapping`]).
+struct Held {
+    mount: Mount,
+    with: OverlapWith,
+}
+
+/// What a mount's folder overlaps.
+#[derive(Clone, Debug)]
+enum OverlapWith {
+    /// The folder of this mount — the built-in's included.
+    Mount(MountName),
+    /// The shipped originals ([`LibraryValues::shipped_dir`]).
+    Shipped,
+}
+
+impl OverlapWith {
+    /// The mount a refusal names — the built-in for the shipped originals it is copied from.
+    fn mount(&self) -> MountName {
+        match self {
+            OverlapWith::Mount(name) => name.clone(),
+            OverlapWith::Shipped => MountName::builtin(),
+        }
+    }
+
+    /// The `why` a held mount reads as unreadable by.
+    fn why(&self) -> String {
+        match self {
+            OverlapWith::Mount(name) => {
+                format!("overlaps the library mount {}; relocate or remove it", name.as_str())
+            }
+            OverlapWith::Shipped => format!(
+                "overlaps the shipped originals of the library mount {BUILTIN_MOUNT}; relocate or remove it"
+            ),
+        }
+    }
 }
 
 /// How far the load-time overlap judgement of one run is ([`LibraryService::judge_at_load`]).
@@ -502,7 +578,7 @@ impl Drop for JudgementRun<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryStatus {
     pub daemon_id: String,
-    /// Every mount: the registered ones in list order, then the built-in `engram`.
+    /// Every mount: the registered ones in list order, then the built-in `built-in`.
     pub mounts: Vec<MountRow>,
     pub config: ConfigHealth,
     /// The default place.
@@ -515,15 +591,19 @@ pub struct LibraryStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountRow {
     pub name: String,
-    /// The folder it maps to — the built-in's: the install's built-in folder, empty when there is none.
+    /// The folder it maps to — the built-in's: its editable copy.
     pub folder: PathBuf,
     /// Its folder is the default place — stored as `"default"`.
     pub default: bool,
-    /// The built-in mount `engram`.
+    /// The built-in mount `built-in`.
     pub builtin: bool,
-    /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it); the built-in's as read at
-    /// start.
+    /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it).
     pub state: MountState,
+    /// The built-in only, when its state is `Ok`: how many shipped files are missing from the copy on disk — the ones
+    /// `restore_deleted_defaults` copies back (`defaults::deleted_defaults`); `None` = a user mount, a built-in that
+    /// cannot be read, shipped files not known, or a count that did not answer within the status read's budget.
+    // ADR-0520 decision 3
+    pub deleted_defaults: Option<usize>,
 }
 
 /// What a mount command answers besides the status: what points at the mount's name from outside it.
@@ -584,11 +664,10 @@ pub enum FirstStart {
 /// The answer of [`LibraryService::folders`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldersAnswer {
-    /// Every mount's top (the built-in `engram` included), then every folder of the mounts that can be read and the
-    /// built-in's virtual folders, by path; a skill folder and a hook folder are marked.
+    /// Every mount's top (the built-in `built-in` included), then every folder of the mounts that can be read, by path;
+    /// a skill folder and a hook folder are marked.
     pub folders: Vec<FolderNode>,
-    /// The mounts that cannot be read: a library mount's folders were left out; the built-in mount keeps its virtual
-    /// folders.
+    /// The mounts that cannot be read — their folders were left out.
     // ADR-0400 decision 6
     pub unavailable: Vec<UnavailableMount>,
 }
@@ -605,11 +684,11 @@ pub struct FolderNode {
     pub mount_state: Option<MountState>,
 }
 
-/// A mount a whole-tree answer names because its items cannot be read, with the state it was last seen in — a library
-/// mount (its items left out) or the built-in mount `engram` with no built-in folder (its rows stay, as stand-ins).
+/// A mount a whole-tree answer names because its items cannot be read, with the state it was last seen in (its items
+/// left out).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnavailableMount {
-    /// The mount's name — [`BUILTIN_MOUNT`] for the built-in, which no [`MountName`] can hold.
+    /// The mount's name — [`BUILTIN_MOUNT`] for the built-in.
     pub mount: String,
     pub state: MountState,
 }
@@ -619,7 +698,7 @@ pub struct UnavailableMount {
 pub struct ReadAnswer {
     /// Kind, name, state, description and reference count as `list` shows it.
     pub row: ListRow,
-    /// The item on disk in its mount's folder; a built-in's file in the built-in folder.
+    /// The item on disk in its mount's folder.
     pub absolute: PathBuf,
     /// Presets that list it.
     pub presets_direct: Vec<String>,
@@ -629,10 +708,19 @@ pub struct ReadAnswer {
     pub agents_direct: Vec<AgentId>,
     /// Agents that attach a preset reaching it, and do not attach it.
     pub agents_indirect: Vec<AgentId>,
+    /// "Preset attached to new agents" names it (a library preset only; it counts in `row`'s references).
+    // ADR-0490 decision 6
+    pub new_agent_preset: bool,
     /// An instruction's excerpt (`excerpt::EXCERPT_CHARS`).
     pub excerpt: Option<String>,
     /// A settings asset's raw-field names, in file order.
     pub settings_fields: Vec<String>,
+    /// Asked for: the text of the item's file (a skill's or hook's: its `SKILL.md` or `hooks.json`).
+    // ADR-0492 decision 5
+    pub text: Option<FileText>,
+    /// Asked for with `text`: where an OS open or reveal of that file may go.
+    // ADR-0492 decision 2
+    pub open: Option<OpenTarget>,
 }
 
 /// What one read computation resolves, before the root state is known.
@@ -648,13 +736,12 @@ struct Want {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListAnswer {
     pub folder: Option<LibPath>,
-    /// The items directly in the folder, by path — a skill folder is an item (kind = skill), a built-in is an item of
-    /// the mount `engram`; with a query, every matching item below it.
+    /// The items directly in the folder, by path — a skill folder is an item (kind = skill); with a query, every
+    /// matching item below it.
     pub rows: Vec<ListRow>,
     /// The plain folders directly in the folder (not skill folders), by path; none with a query.
     pub folders: Vec<FolderRow>,
-    /// With a query and no folder: the mounts that cannot be read — a library mount's items were left out; the
-    /// built-in mount's rows stay, as stand-ins.
+    /// With a query and no folder: the mounts that cannot be read — their items were left out.
     // ADR-0400 decision 6
     pub unavailable: Vec<UnavailableMount>,
 }
@@ -705,10 +792,14 @@ pub struct ListRow {
     /// A broken file's reason, a settings asset's first refusal (in any backend's field), or [`PATH_THROUGH_LINK`];
     /// `None` = it reads.
     pub state: Option<Reason>,
-    /// Presets that reach it plus agents that attach it (`refs::reference_count`).
+    /// Presets that reach it, agents that attach it and "Preset attached to new agents" naming it
+    /// (`refs::reference_count`) — the default preset's also the agents whose Default slot is on.
     pub references: usize,
     /// An instruction's excerpt, a skill's description, a preset's or settings asset's `description`; else empty.
     pub description: String,
+    /// A built-in item beside its shipped original (`defaults::default_state`); `None` = no shipped original.
+    // ADR-0515
+    pub default_state: Option<defaults::DefaultState>,
 }
 
 /// The answer of [`LibraryService::refresh`] — over the folder asked for.
@@ -741,19 +832,24 @@ enum Observed {
 }
 
 impl LibraryService {
-    /// `io` bounds every folder operation outside the library and spawns the service's jobs (short merge jobs and the boot scan). The built-ins
-    /// are read here, once.
-    pub fn new(values: LibraryValues, store: Arc<dyn LibraryStore>, io: BoundedIo) -> Self {
-        let mounts = ConfigFile::initial_mounts(&values.config, &values.default_root);
+    /// `io` bounds every folder operation outside the library and spawns the service's jobs (short merge jobs and the boot scan).
+    pub fn new(mut values: LibraryValues, store: Arc<dyn LibraryStore>, io: BoundedIo) -> Self {
+        let mut mounts = ConfigFile::initial_mounts(&values.config, &values.default_root);
+        // ADR-0520 decision 1: the built-in mount is a mount like the registered ones, after them.
+        if let Some(folder) = &values.builtin_dir {
+            mounts
+                .push(Mount::builtin(folder.clone()))
+                .expect("no registered mount takes the built-in's reserved name");
+        }
         let gate = Arc::new(Gate::new(mounts, values.root_generation_base));
-        let builtins = Builtins::new(values.builtin_dir.as_deref(), &*values.backends);
         let config = ConfigFile::new(&values.config);
+        let shipped = Mutex::new(std::mem::take(&mut values.shipped_digests));
+        let digest_record = values.config.state_dir().join(defaults::DIGEST_RECORD_FILE);
         LibraryService {
             values,
             store,
             io,
             gate,
-            builtins,
             config,
             mount_change: Mutex::new(()),
             overlapping: Mutex::new(Vec::new()),
@@ -761,6 +857,9 @@ impl LibraryService {
             load_judged: Condvar::new(),
             profile_edit: OnceLock::new(),
             exclude: Arc::new(Mutex::new(())),
+            shipped,
+            digest_record,
+            record_write: Mutex::new(()),
             #[cfg(test)]
             mount_change_blocked: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -783,13 +882,6 @@ impl LibraryService {
         if self.profile_edit.set(port).is_err() {
             tracing::warn!("profile-edit port already plugged; second plug ignored");
         }
-    }
-
-    /// The built-in priming text read when the service was made — what a launch whose plan includes the priming merges
-    /// in first. Empty for its stand-in; then no plan includes it, and the launch check tells `builtin-unavailable` when
-    /// the preset reaches `engram/priming` (a preset that does not list it includes no priming and tells nothing).
-    pub fn builtin_priming_text(&self) -> &str {
-        self.builtins.priming_text()
     }
 
     /// One library preset on its own (the edit area — no agent: everything is shown, no format verdict), after the
@@ -841,9 +933,10 @@ impl LibraryService {
     }
 
     /// [`LibraryService::resolve_wants`] with `draft` standing in for the catalog item at its path (`preset.check`)
-    /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that resolves.
+    /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that takes what the
+    /// resolutions read — they resolve after it is released (ADR-0441).
     /// `library` = the computation reads library items; `false` skips the first-scan entrance and the mount stats and
-    /// takes every mount as usable (only built-ins and `draft` are looked up).
+    /// takes every mount as usable (only `draft` is looked up).
     pub(crate) fn resolve_over<R>(
         &self,
         wants: &[&Want],
@@ -857,11 +950,19 @@ impl LibraryService {
             Ok(())
         };
         let backends = &*self.values.backends;
+        // ADR-0441: one call context for this read.
+        let ctx = CallCtx::capped();
+        // The Default slot's preset is reached like an attached one: its mount and those it reaches are stat'ed too.
+        let default = AssetRef::Library(WellKnown::DefaultPreset.path());
         let attached: Vec<(TagRule, &AssetRef)> = wants
             .iter()
             .flat_map(|want| {
                 let rule = TagRule::of(backends, want.backend.as_deref(), want.mode);
-                want.presets.iter().map(move |preset| (rule, preset))
+                want.default_preset
+                    .then_some(&default)
+                    .into_iter()
+                    .chain(&want.presets)
+                    .map(move |preset| (rule.clone(), preset))
             })
             .collect();
         let reached = match library {
@@ -872,7 +973,9 @@ impl LibraryService {
         };
         let io = self.io.begin_read();
         let stats = self.stat_reached(&io, &reached);
-        let (mounts, mut resolved, extra) = self.gate.with_read(|state| {
+        // ADR-0441: the read lock below only takes what the resolutions read (`Snapshot`); every registry question and
+        //   harness call — a loading wait, the guest's answers — runs after it is released.
+        let (mounts, targets, snapshot, extra) = self.gate.with_read(|state| {
             // The states are judged over the mounts this lock resolves with: a mount renamed or removed after the
             //   stats is not judged under a name the lookup no longer knows.
             let states = match library {
@@ -882,14 +985,13 @@ impl LibraryService {
             let catalog = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
             let overlaid = draft.map(|draft| draft.over(&catalog));
             let lookup: &dyn Lookup = match &overlaid {
                 Some(overlaid) => overlaid,
                 None => &catalog,
             };
-            let resolved: Vec<Resolution> = wants
+            let targets: Vec<Target> = wants
                 .iter()
                 .map(|want| Target {
                     backend: want.backend.clone(),
@@ -899,11 +1001,20 @@ impl LibraryService {
                     unparsed: want.unparsed.clone(),
                     mounts: states.clone(),
                 })
-                .map(|target| resolve(&target, lookup, backends))
                 .collect();
+            let snapshot = resolve::Snapshot::take(&targets, lookup);
             let extra = extra(state, lookup, &states);
-            (state.mounts.clone(), resolved, extra)
+            (state.mounts.clone(), targets, snapshot, extra)
         });
+        let mut resolved: Vec<Resolution> = targets
+            .iter()
+            .map(|target| {
+                let asked = resolve::ask(target.backend.as_deref(), target.mode, backends, &ctx);
+                let resolution = resolve::resolve_asked(target, &asked, &snapshot, backends, &ctx);
+                self.keep_rechecked(&resolution);
+                resolution
+            })
+            .collect();
         let folders: Vec<(PathBuf, Need)> = resolved
             .iter()
             .flat_map(Resolution::folder_paths)
@@ -912,7 +1023,7 @@ impl LibraryService {
         let statuses = self.io.stat_all(&io, &folders);
         for resolution in &mut resolved {
             resolution.attach_folder_status(&statuses);
-            self.mark_links(&mounts, resolution);
+            self.mark_links(&mounts, resolution, None);
         }
         (resolved, extra)
     }
@@ -1075,23 +1186,31 @@ impl LibraryService {
             .collect();
         let statuses = self.io.stat_all(&self.io.begin_read(), &asks);
         resolution.attach_folder_status(&statuses);
-        self.mark_links(mounts, resolution);
+        self.mark_links(mounts, resolution, None);
     }
 
     /// Turns each ① `not-found` row of a library reference that lies at or below a link inside the library into ②
     /// [`PATH_THROUGH_LINK`] (R11), or into ② [`launch::LIBRARY_READ_FAILED`] when the probe fails — the rule of
     /// [`link_verdict`]. Asks the store's `first_link` per row in its mount's folder (a row of a mount not in `mounts`,
-    /// of a mount's top, or of a mount the resolution found absent is left as it is) — call it outside every lock.
+    /// of a mount's top, or of a mount the resolution found absent is left as it is) — call it outside every lock. With
+    /// `bound` (a read computation's dry launch check) each probe is bounded by that budget.
     // ADR-0387
     // ADR-0400 decision 19: an absent mount's folder is not touched.
-    pub(crate) fn mark_links(&self, mounts: &Mounts, resolution: &mut Resolution) {
+    pub(crate) fn mark_links(
+        &self,
+        mounts: &Mounts,
+        resolution: &mut Resolution,
+        bound: Option<&LaunchIo>,
+    ) {
         let absent: Vec<PathKey> = resolution
             .absent_mounts
             .iter()
             .map(|(name, _)| path_key(Path::new(name)))
             .collect();
-        for problem in &mut resolution.problems {
-            let BlockReason::Missing { item, via, reason } = problem else {
+        let mut rows = Vec::new();
+        let mut asks = Vec::new();
+        for (at, problem) in resolution.problems.iter().enumerate() {
+            let BlockReason::Missing { item, reason, .. } = problem else {
                 continue;
             };
             let Ok(AssetRef::Library(path)) = AssetRef::parse(item) else {
@@ -1104,11 +1223,18 @@ impl LibraryService {
             if absent.contains(&path_key(Path::new(first))) {
                 continue;
             }
-            let Some(probe) = self.first_link(mounts, &path) else {
+            let Some((mount, Some(rest))) = mounts.locate(&path) else {
+                continue;
+            };
+            rows.push(at);
+            asks.push((mount.folder.clone(), rest));
+        }
+        for (at, probe) in rows.into_iter().zip(self.first_links(asks, bound)) {
+            let BlockReason::Missing { item, via, reason } = &resolution.problems[at] else {
                 continue;
             };
             if let Some(verdict) = link_verdict(probe, item, reason.line) {
-                *problem = BlockReason::Broken {
+                resolution.problems[at] = BlockReason::Broken {
                     item: item.clone(),
                     via: via.clone(),
                     reason: verdict,
@@ -1145,10 +1271,14 @@ impl LibraryService {
         )
     }
 
-    /// What `profile` attaches; `None` = its backend has no settings check (it takes no preset — B13).
+    /// What `profile` attaches; `None` = no harness the registry accepts has its word (it takes no preset — B13). A known
+    /// harness whose settings view cannot answer is the launch check's to refuse (ADR-0441), not a reason to drop the
+    /// presets here — so this asks only the no-wait known-id check.
     fn want_of(&self, profile: &AgentProfile) -> Option<Want> {
         let backend = backend_word(&profile.command);
-        self.values.backends.for_word(&backend)?;
+        if !self.values.backends.knows(&backend) {
+            return None;
+        }
         let mut presets = Vec::new();
         let mut unparsed = Vec::new();
         for attached in &profile.presets {
@@ -1179,18 +1309,13 @@ impl LibraryService {
 
     /// [`LibraryService::list`] through `filter`: with a query, the matching items below `folder` and no folder
     /// lines; rows outside `filter.kinds` dropped. A folder at or below a link still answers its one
-    /// [`PATH_THROUGH_LINK`] row, unfiltered — it describes the folder asked for, not an item. A folder in the built-in
-    /// mount answers from the built-ins, with no first-scan entrance ([`LibraryService::builtin_answer`]).
+    /// [`PATH_THROUGH_LINK`] row, unfiltered — it describes the folder asked for, not an item.
     // ADR-0386
-    // ADR-0400 decision 20
     pub fn list_with(
         &self,
         folder: Option<&LibPath>,
         filter: &ListFilter,
     ) -> Result<ListAnswer, Reason> {
-        if let Some(folder) = folder.filter(|folder| in_builtin(folder)) {
-            return Ok(self.builtin_answer(folder, filter));
-        }
         self.first_scan_join().map_err(|why| Reason {
             code: LIBRARY_UNAVAILABLE.to_owned(),
             args: json!({ "message": why }),
@@ -1237,14 +1362,8 @@ impl LibraryService {
     /// walking (ADR-0324 decision 7). Before the first scan is raised a folder refresh passes through a full scan
     /// (decision 6): it joins a queued one or runs its own and takes its share; if a full scan is already walking, it
     /// waits for it and then scans its folder like any refresh — or, when what it waited for failed, goes through a full
-    /// scan once more. A folder in the built-in mount is not scanned — its files
-    /// are read once at start — and answers that as its one error, with nothing walked (ADR-0400 decision 20).
+    /// scan once more.
     pub fn refresh(&self, folder: Option<&LibPath>) -> RefreshReport {
-        if folder.is_some_and(in_builtin) {
-            return failed(format!(
-                "the built-in mount {BUILTIN_MOUNT} is not scanned: its files are read once at start"
-            ));
-        }
         match self.gate.refresh(
             folder,
             &|mounts| self.scan_stats(mounts),
@@ -1253,6 +1372,97 @@ impl LibraryService {
             Ok(report) => report.share(folder),
             Err(why) => failed(why),
         }
+    }
+
+    /// Stores the real answers `resolution` got for settings verdicts kept while their harness loaded
+    /// ([`resolve::Rechecked`]) — so the catalog rows, the problems report, the preset editor and later resolutions read
+    /// the real verdict instead of asking again: for a library item, only its verdict is replaced, by a late merge handed
+    /// to a job (never written under a walk's lock) that checks under the write lock that the item is still the one this
+    /// answer judged ([`Catalog::replace_loading_verdict`]) — the built-in mount's items too, which are catalog items
+    /// (ADR-0515). The answers stay in `resolution` (a view in the same response reads them — `preset.get`'s entry states).
+    /// Call it after the walk, outside every library lock.
+    // ADR-0441
+    pub(crate) fn keep_rechecked(&self, resolution: &Resolution) {
+        if resolution.rechecked.is_empty() {
+            return;
+        }
+        let (noted, writes) = self.gate.with_read(|state| {
+            let writes: Vec<catalog::VerdictWrite> = resolution
+                .rechecked
+                .iter()
+                .filter_map(|kept| {
+                    let AssetRef::Library(path) = &kept.at;
+                    let item = state.catalog.get(&key(path))?;
+                    let ItemContent::Settings { doc, verdict } = &item.content else {
+                        return None;
+                    };
+                    (catalog::answered_while_loading(&item.content) && *doc == kept.doc).then(
+                        || {
+                            catalog::VerdictWrite {
+                                key: key(path),
+                                // The read this item came from — the merge checks it is still there, so a newer read wins.
+                                read_seq: item.read_seq,
+                                doc: doc.clone(),
+                                loading: verdict.clone(),
+                                verdict: kept.verdict.clone(),
+                            }
+                        },
+                    )
+                })
+                .collect();
+            (self.gate.numbers(), writes)
+        });
+        if writes.is_empty() {
+            return;
+        }
+        let slot = Arc::new(Mutex::new(Some(writes)));
+        let write_back = move |gate: &Gate, slot: &Mutex<Option<Vec<catalog::VerdictWrite>>>| {
+            if let Some(writes) = lock(slot).take() {
+                gate.late_merge(noted, |catalog, _| {
+                    writes
+                        .into_iter()
+                        .filter_map(|write| catalog.replace_loading_verdict(write))
+                        .collect()
+                });
+            }
+        };
+        let job = {
+            let (slot, gate) = (Arc::clone(&slot), Arc::clone(&self.gate));
+            Box::new(move || write_back(&gate, &slot))
+        };
+        if let Err(e) = self.io.spawner().spawn(MERGE_JOB, job) {
+            tracing::warn!(
+                "library-merge spawn failed; settings write-back on the calling thread: {e}"
+            );
+            write_back(&self.gate, &slot);
+        }
+    }
+
+    /// Re-reads each settings file whose verdict was given while its harness was still loading
+    /// ([`catalog::answered_while_loading`]) — a one-file refresh per such file, so a mount holding none is not walked; none
+    /// such = no refresh at all. Returns how many files it re-read. The daemon calls it once its plugin modules have
+    /// loaded; a re-read that changes a verdict tells the changed port like any write (ADR-0426).
+    // ADR-0441
+    pub fn recheck_settings_answered_while_loading(&self) -> usize {
+        let paths: Vec<LibPath> = self.gate.with_read(|state| {
+            state
+                .catalog
+                .items()
+                .filter(|item| catalog::answered_while_loading(&item.content))
+                .map(|item| item.path.clone())
+                .collect()
+        });
+        for path in &paths {
+            let report = self.refresh(Some(path));
+            if !report.errors.is_empty() {
+                tracing::warn!(
+                    path = %escape_controls(path.as_str()),
+                    "settings recheck after plugin load failed: {}",
+                    escape_controls(&format!("{:?}", report.errors))
+                );
+            }
+        }
+        paths.len()
     }
 
     /// The first-scan entrance every method that reads the catalog passes first, before any ticket or lock (ADR-0324
@@ -1482,8 +1692,8 @@ impl LibraryService {
         }
     }
 
-    /// Every mount now — the registered ones in list order, then the built-in `engram` — with `library.json`'s state
-    /// and the root generation. The registered mounts' folders are stat'ed in one batch on one read budget outside every
+    /// Every mount now — the registered ones in list order, then the built-in `built-in` — with `library.json`'s state
+    /// and the root generation. Their folders are stat'ed in one batch on one read budget outside every
     /// lock (a mount held as overlapping answers that); they and the root generation are read in one read lock.
     // ADR-0400 decision 7
     pub fn status(&self) -> LibraryStatus {
@@ -1491,25 +1701,44 @@ impl LibraryService {
             let mounts: Vec<Mount> = state.mounts.iter().cloned().collect();
             (mounts, self.gate.numbers().root)
         });
-        let statuses = self.stat_mount_list(&self.io.begin_read(), &mounts);
-        let mut rows: Vec<MountRow> = mounts
+        let io = self.io.begin_read();
+        let statuses = self.stat_mount_list(&io, &mounts);
+        // ADR-0520 decision 3: counted on the copy's disk, by the meaning the restore copies by — once the built-in was
+        //   walked and last seen usable, outside every lock on the status read's budget.
+        let builtin = self.gate.with_read(|state| {
+            state
+                .mounts
+                .iter()
+                .find(|mount| mount.is_builtin())
+                .filter(|mount| state.seen(&mount.name).usable())
+                .map(|mount| mount.folder.clone())
+        });
+        let shipped = lock(&self.shipped).clone();
+        let deleted_defaults = match (builtin, shipped) {
+            (Some(folder), Some(shipped)) => {
+                let store = Arc::clone(&self.store);
+                let count: Box<dyn FnOnce() -> usize + Send> =
+                    Box::new(move || defaults::deleted_defaults(&*store, &folder, &shipped));
+                self.io.run_all(&io, vec![count]).pop().and_then(Result::ok)
+            }
+            _ => None,
+        };
+        let rows: Vec<MountRow> = mounts
             .into_iter()
             .zip(statuses)
-            .map(|(mount, status)| MountRow {
-                name: mount.name.as_str().to_owned(),
-                default: self.is_default_place(&mount.folder),
-                folder: mount.folder,
-                builtin: false,
-                state: MountState::of(&status),
+            .map(|(mount, status)| {
+                let state = MountState::of(&status);
+                MountRow {
+                    name: mount.name.as_str().to_owned(),
+                    default: !mount.is_builtin() && self.is_default_place(&mount.folder),
+                    builtin: mount.is_builtin(),
+                    deleted_defaults: deleted_defaults
+                        .filter(|_| mount.is_builtin() && state == MountState::Ok),
+                    folder: mount.folder,
+                    state,
+                }
             })
             .collect();
-        rows.push(MountRow {
-            name: BUILTIN_MOUNT.to_owned(),
-            folder: self.values.builtin_dir.clone().unwrap_or_default(),
-            default: false,
-            builtin: true,
-            state: self.builtin_mount_state(),
-        });
         let (_, config) = self.config.view();
         LibraryStatus {
             daemon_id: self.values.daemon_id.clone(),
@@ -1526,8 +1755,8 @@ impl LibraryService {
     /// name looked up — the same name already at the same folder is a repeat (ADR-0400 decision 14): nothing changes
     /// but the save —, then on one read budget the overlap judgement against every mount ([`mounts::overlap`]), the
     /// folder created and its stat ([`LibraryService::judge_new_folder`] has the order), then the mount walked and
-    /// published under a `Root` ticket ([`Gate::change_mount`]) and — only after that — `library.json` written with
-    /// every mount.
+    /// published under a `Root` ticket ([`Gate::change_mount`]), every hold recomputed
+    /// ([`LibraryService::recompute_holds`]), and — only after that — `library.json` written with every mount.
     ///
     /// Refusals: a name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`]; a relative path `InvalidArgument`
     /// · `item-path-invalid`; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`] before anything
@@ -1578,7 +1807,10 @@ impl LibraryService {
                     path = %escape_controls(&folder.to_string_lossy()),
                     "library mount added"
                 );
-                self.save_after(&name, &folder, "added")?;
+                let released = self.recompute_holds(&read);
+                let saved = self.save_after(&name, &folder, "added");
+                self.walk_released(&released);
+                saved?;
             }
         }
         Ok(MountAnswer {
@@ -1591,9 +1823,10 @@ impl LibraryService {
     /// touched, ever; references to it read absent from then on. Answers the status after the change, what now points
     /// at the name, and whether it was removed now or only saved — a name not registered while `library.json` is
     /// `unsaved` and its last saved list still names it repeats a removal whose save failed (ADR-0400 decision 14). The
-    /// mount-change mutex is held across the change and the save that follows it.
+    /// mount-change mutex is held across the change and the save that follows it. Every hold is recomputed after the
+    /// change ([`LibraryService::recompute_holds`]) and the mounts it released are walked after the save.
     ///
-    /// Refusals: the built-in `engram` `Conflict` · [`MOUNT_READ_ONLY`]; another name the rules refuse `InvalidArgument`
+    /// Refusals: the built-in `built-in` `Conflict` · [`MOUNT_RESERVED`]; another name the rules refuse `InvalidArgument`
     /// · [`MOUNT_NAME_INVALID`]; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`]; a name not
     /// registered (outside that repeat) `NotFound` · [`MOUNT_NOT_FOUND`]; a save refused or failed after the change
     /// `Unavailable` · [`LIBRARY_CONFIG_WRITE_FAILED`]; the load-time judgement unfinished as for
@@ -1602,7 +1835,8 @@ impl LibraryService {
     // ADR-0400 decisions 11, 14 and 15
     pub fn remove_mount(&self, mount: &str) -> Result<RemoveAnswer, LibraryRefusal> {
         let name = self.named_mount(mount)?;
-        let _serial = self.take_mount_change(&self.io.begin_read())?;
+        let read = self.io.begin_read();
+        let _serial = self.take_mount_change(&read)?;
         self.refuse_read_only_config()?;
         let live = self
             .gate
@@ -1620,10 +1854,13 @@ impl LibraryService {
                     path = %escape_controls(&live.folder.to_string_lossy()),
                     "library mount removed"
                 );
-                self.save_mounts_or_refuse(&format!(
+                let released = self.recompute_holds(&read);
+                let saved = self.save_mounts_or_refuse(&format!(
                     "the library mount {} is removed but not saved",
                     live.name.as_str()
-                ))?;
+                ));
+                self.walk_released(&released);
+                saved?;
                 Removal::Removed
             }
             None if self.config.unsaved_removal(&name) => {
@@ -1648,10 +1885,11 @@ impl LibraryService {
 
     /// Re-points the mount `mount` at the folder `path` under the same name (ADR-0400 decision 13), creating it first
     /// when `create`; references do not change. The order and the refusals are [`LibraryService::add_mount`]'s, except
-    /// that the mount must be registered (`NotFound` · [`MOUNT_NOT_FOUND`]), the built-in `engram` refuses `Conflict` ·
-    /// [`MOUNT_READ_ONLY`], the overlap is judged against every other mount, and the mount
+    /// that the mount must be registered (`NotFound` · [`MOUNT_NOT_FOUND`]), the built-in `built-in` refuses `Conflict` ·
+    /// [`MOUNT_RESERVED`], the overlap is judged against every other mount, and the mount
     /// already at that folder is a repeat (nothing changes but the save) unless it is held as overlapping another one
-    /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range.
+    /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range; a mount held as
+    /// recomputed after ([`LibraryService::recompute_holds`]), the mounts released walked after the save.
     // ADR-0381
     // ADR-0400 decisions 10, 13, 14 and 15
     pub fn relocate_mount(
@@ -1697,15 +1935,22 @@ impl LibraryService {
             path = %escape_controls(&folder.to_string_lossy()),
             "library mount relocated"
         );
-        self.save_after(&live.name, &folder, "relocated")?;
+        let released = self.recompute_holds(&read);
+        let saved = self.save_after(&live.name, &folder, "relocated");
+        self.walk_released(&released);
+        saved?;
         Ok(self.status())
     }
 
-    /// The mount name a remove, relocate or rename names: the built-in `engram` refuses `Conflict` · [`MOUNT_READ_ONLY`]
-    /// (ADR-0400 decision 20), another name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`].
+    /// The mount name a remove, relocate or rename names: the built-in `built-in` refuses `Conflict` · [`MOUNT_RESERVED`]
+    /// (ADR-0520 decision 4), another name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`].
     fn named_mount(&self, text: &str) -> Result<MountName, LibraryRefusal> {
         if is_builtin(text) {
-            return Err(mount_read_only(text));
+            return Err(LibraryRefusal::new(
+                RefusalClass::Conflict,
+                MOUNT_RESERVED,
+                json!({ "mount": escape_controls(text) }),
+            ));
         }
         MountName::parse(text).map_err(|why| mount_name_invalid(text, &why))
     }
@@ -1725,11 +1970,12 @@ impl LibraryService {
 
     /// The checks a folder passes before it is published as a mount, on the command's read budget `read` (the load-time
     /// judgement charged it first; the stat and every ask of the overlap judgement share the rest), and its `create`:
-    /// [`mounts::overlap`] against every mount but `except` (the mount a relocate moves), then the folder created when
+    /// [`LibraryService::overlaps_now`] (every mount but `except` — the mount a relocate moves — and the shipped
+    /// originals), then the folder created when
     /// `create`, then its stat. Without `create` the stat comes first (a missing folder answers its stat's words). With
     /// it the judgement comes first, on the folder as it will be (its nearest ancestor with a canonical path), and the
     /// folder is created only once it passed, so a refused judgement leaves nothing on disk. `Conflict` · [`MOUNT_OVERLAPS`]
-    /// when it overlaps; `Unavailable` · [`LIBRARY_ROOT_UNUSABLE`] when the judgement cannot be made (fail closed —
+    /// when it overlaps (the shipped originals named as the built-in, whose originals they are); `Unavailable` · [`LIBRARY_ROOT_UNUSABLE`] when the judgement cannot be made (fail closed —
     /// never taken as free), it cannot be created, or it does not stat as a folder. Holds no library lock.
     // ADR-0400 decision 10
     fn judge_new_folder(
@@ -1743,18 +1989,9 @@ impl LibraryService {
             self.stat_new_mount(read, folder)
                 .map_err(|why| root_unusable(folder, why))?;
         }
-        let others: Vec<Mount> = self.gate.with_read(|state| {
-            state
-                .mounts
-                .iter()
-                .filter(|mount| except.is_none_or(|except| mount.name.key() != except.key()))
-                .cloned()
-                .collect()
-        });
-        let probe = DiskProbe { io: &self.io, read };
-        match overlap(folder, create, &others, &probe) {
+        match self.overlaps_now(read, folder, except, create) {
             Ok(None) => {}
-            Ok(Some(mount)) => return Err(mount_overlaps(folder, &mount)),
+            Ok(Some(with)) => return Err(mount_overlaps(folder, &with.mount())),
             Err(why) => return Err(root_unusable(folder, why)),
         }
         if create {
@@ -1763,6 +2000,35 @@ impl LibraryService {
                 .map_err(|why| root_unusable(folder, why))?;
         }
         Ok(())
+    }
+
+    /// What `folder` overlaps, by [`mounts::overlap`] on `read` (`create` = it may not exist yet): the shipped originals
+    /// first, then every mount but `except`. `Err(why)` = it could not be judged (fail closed).
+    // ADR-0400 decision 10
+    // ADR-0515: the shipped originals stay outside the library — judged as a mount's folder is.
+    fn overlaps_now(
+        &self,
+        read: &LaunchIo,
+        folder: &Path,
+        except: Option<&MountName>,
+        create: bool,
+    ) -> Result<Option<OverlapWith>, String> {
+        let probe = DiskProbe { io: &self.io, read };
+        if let Some(shipped) = &self.values.shipped_dir {
+            let shipped = [Mount::builtin(shipped.clone())];
+            if overlap(folder, create, &shipped, &probe)?.is_some() {
+                return Ok(Some(OverlapWith::Shipped));
+            }
+        }
+        let others: Vec<Mount> = self.gate.with_read(|state| {
+            state
+                .mounts
+                .iter()
+                .filter(|mount| except.is_none_or(|except| mount.name.key() != except.key()))
+                .cloned()
+                .collect()
+        });
+        Ok(overlap(folder, create, &others, &probe)?.map(OverlapWith::Mount))
     }
 
     /// Saves every mount after a mount change of `name` to `folder` (`did` says which), or refuses `Unavailable` ·
@@ -1841,7 +2107,9 @@ impl LibraryService {
     // ADR-0400
     pub fn first_start(&self) -> FirstStart {
         // ADR-0382 decision 1: not `take_mount_change` — the load-time judgement must not run before the daemon
-        //   answers; the first start publishes into an empty list, where nothing overlaps.
+        //   answers. The first start publishes beside the built-in alone (no `library.json`, so no saved mount); the
+        //   daemon lays out the default place apart from the built-in copy and the shipped originals, and a default
+        //   place overlapping either would be held by the load-time judgement like any saved mount.
         let _serial = self.lock_mount_change();
         if !self.config.first_start_due() {
             return FirstStart::NotDue;
@@ -1906,7 +2174,7 @@ impl LibraryService {
         let settings: Vec<MountSetting> = self.gate.with_read(|state| {
             state
                 .mounts
-                .iter()
+                .registered()
                 .map(|mount| MountSetting {
                     name: mount.name.clone(),
                     place: match self.is_default_place(&mount.folder) {
@@ -2030,46 +2298,113 @@ impl LibraryService {
         judged
     }
 
-    /// The body of [`LibraryService::judge_at_load`], its asks on `read`. No mount is walked before it: nothing to
-    /// record in the gate.
+    /// The body of [`LibraryService::judge_at_load`], its asks on `read`: every mount [`LibraryService::judge_holds`]
+    /// finds is held. No mount is walked before it: nothing to record in the gate.
     fn hold_overlapping(&self, read: &LaunchIo) {
-        let mounts = self.gate.with_read(|state| state.mounts.clone());
-        if mounts.iter().nth(1).is_none() {
-            return;
-        }
-        let found = overlapping(&mounts, &DiskProbe { io: &self.io, read });
+        let found = self.judge_holds(read);
         let mut overlapping = lock(&self.overlapping);
-        for (name, other) in found {
-            let Some(mount) = mounts.get(name.as_str()) else {
-                continue;
-            };
-            let why = format!(
-                "overlaps the library mount {}; relocate or remove it",
-                other.as_str()
-            );
+        for (mount, with) in found {
             tracing::warn!(
-                mount = name.as_str(),
-                with = other.as_str(),
-                "library mount overlaps an earlier one; not walked"
+                mount = mount.name.as_str(),
+                "library mount held; not walked: {}",
+                with.why()
             );
-            overlapping.push((mount.clone(), why));
+            overlapping.push(Held { mount, with });
         }
     }
 
-    /// Why `mount` is held as overlapping another mount at load, if it is (the same name at the same folder).
+    /// The registered mounts that overlap a fixed place or an earlier mount, each with what it overlaps — the load-time
+    /// judgement ([`mounts::overlapping`], on `read`; nothing fails closed). Holds no library lock but a brief read.
+    // ADR-0400 decision 10
+    // ADR-0520 decision 4: the built-in and the shipped originals are fixed places, judged first and never held — a
+    //   saved mount overlapping either is the one held, whatever its place in the list.
+    fn judge_holds(&self, read: &LaunchIo) -> Vec<(Mount, OverlapWith)> {
+        let mounts = self.gate.with_read(|state| state.mounts.clone());
+        let mut fixed: Vec<(PathBuf, OverlapWith)> = mounts
+            .iter()
+            .filter(|mount| mount.is_builtin())
+            .map(|mount| (mount.folder.clone(), OverlapWith::Mount(mount.name.clone())))
+            .collect();
+        if let Some(shipped) = &self.values.shipped_dir {
+            fixed.push((shipped.clone(), OverlapWith::Shipped));
+        }
+        let registered: Vec<Mount> = mounts.registered().cloned().collect();
+        if registered.is_empty() || fixed.len() + registered.len() < 2 {
+            return Vec::new();
+        }
+        let places: Vec<PathBuf> = fixed.iter().map(|(folder, _)| folder.clone()).collect();
+        overlapping(&places, &registered, &DiskProbe { io: &self.io, read })
+            .into_iter()
+            .filter_map(|(name, other)| {
+                let mount = mounts.get(name.as_str())?.clone();
+                let with = match other {
+                    Overlapped::Fixed(at) => fixed[at].1.clone(),
+                    Overlapped::Mount(other) => OverlapWith::Mount(other),
+                };
+                Some((mount, with))
+            })
+            .collect()
+    }
+
+    /// Why `mount` is held as overlapping another place at load, if it is (the same name at the same folder).
     fn held_overlap(&self, mount: &Mount) -> Option<String> {
         lock(&self.overlapping)
             .iter()
-            .find(|(held, _)| {
-                held.name.key() == mount.name.key() && same_path(&held.folder, &mount.folder)
+            .find(|held| {
+                held.mount.name.key() == mount.name.key()
+                    && same_path(&held.mount.folder, &mount.folder)
             })
-            .map(|(_, why)| why.clone())
+            .map(|held| held.with.why())
     }
 
-    /// Ends the hold of the mount `name` — it was removed or relocated. (An add never needs it: a hold is set only on
-    /// a registered mount, before any mount command, and a removal ends it.)
+    /// Ends the hold of the mount `name` — it was removed or relocated, or judged free again. (An add never needs it: a
+    /// hold is set only on a registered mount, before any mount command, and a removal ends it.)
     fn release_overlap(&self, name: &MountName) {
-        lock(&self.overlapping).retain(|(held, _)| held.name.key() != name.key());
+        lock(&self.overlapping).retain(|held| held.mount.name.key() != name.key());
+    }
+
+    /// Recomputes every hold after a mount change (add, remove, relocate, rename), on `read`, with the load-time
+    /// judgement in mount order ([`LibraryService::judge_holds`] — fixed places first): a held mount found overlapping
+    /// nothing now is released; one still found keeps its hold, naming what it overlaps now (a renamed blocker by its
+    /// new name). A mount not held stays so — every mount command refuses a new overlap. Answers the released mounts,
+    /// for the caller to walk once its change is saved ([`LibraryService::walk_released`]). Called under the
+    /// mount-change mutex, after the change.
+    // ADR-0400 decision 10
+    pub(crate) fn recompute_holds(&self, read: &LaunchIo) -> Vec<MountName> {
+        if lock(&self.overlapping).is_empty() {
+            return Vec::new();
+        }
+        let found = self.judge_holds(read);
+        let mut held = lock(&self.overlapping);
+        let mut released = Vec::new();
+        for old in std::mem::take(&mut *held) {
+            match found
+                .iter()
+                .find(|(mount, _)| mount.name.key() == old.mount.name.key())
+            {
+                Some((mount, with)) => held.push(Held {
+                    mount: mount.clone(),
+                    with: with.clone(),
+                }),
+                None => {
+                    tracing::info!(
+                        mount = old.mount.name.as_str(),
+                        "library mount no longer overlaps; released"
+                    );
+                    released.push(old.mount.name);
+                }
+            }
+        }
+        released
+    }
+
+    /// Walks the mounts `released` from their holds ([`LibraryService::recompute_holds`]) — after the mount command's
+    /// save, so a slow folder does not keep the change unsaved: each is stat'ed fresh and walked only when it stats `Ok`
+    /// ([`LibraryService::rewalk_unusable`]); one not walked now is walked by its next reader (ADR-0400 decision 17).
+    pub(crate) fn walk_released(&self, released: &[MountName]) {
+        if !released.is_empty() {
+            self.rewalk_unusable(released);
+        }
     }
 
     /// The mount-change mutex of a mount command, taken after the load-time judgement
@@ -2096,12 +2431,12 @@ impl LibraryService {
         lock(&self.mount_change)
     }
 
-    /// The whole folder tree, by path: each registered mount's top with its last known state (no fresh stat) and the
-    /// built-in mount `engram` (always `Ok`), every folder the catalog holds plus every skill and hook folder of the mounts
-    /// that can be read, and the built-in's virtual folders; a skill folder and a hook folder are marked.
+    /// The whole folder tree, by path: each mount's top with its last known state (no fresh stat), the built-in mount
+    /// `built-in` included, and every folder the catalog holds plus every skill and hook folder of the mounts that can be
+    /// read; a skill folder and a hook folder are marked.
     /// The mounts that cannot be read are named in `unavailable` and their folders left out — the answer is partial,
     /// never a refusal for them (ADR-0400 decision 6). After the first-scan entrance (its failure `Unavailable` ·
-    /// [`LIBRARY_UNAVAILABLE`]), under one read lock; with no mount registered the tree is empty.
+    /// [`LIBRARY_UNAVAILABLE`]), under one read lock; with no mount the tree is empty.
     pub fn folders(&self) -> Result<FoldersAnswer, LibraryRefusal> {
         self.first_scan_join()
             .map_err(LibraryRefusal::unavailable)?;
@@ -2146,35 +2481,20 @@ impl LibraryService {
                         mount_state: None,
                     }),
             );
-            // ADR-0400 decision 20: the built-in mount is always present, with its virtual folders.
-            folders.push(FolderNode {
-                path: BUILTIN_MOUNT.to_owned(),
-                name: BUILTIN_MOUNT.to_owned(),
-                skill: false,
-                hook: false,
-                mount_state: Some(self.builtin_mount_state()),
-            });
-            folders.extend(builtin_folders().into_iter().map(|folder| FolderNode {
-                path: folder.as_str().to_owned(),
-                name: folder.file_name().to_owned(),
-                skill: false,
-                hook: false,
-                mount_state: None,
-            }));
             folders.sort_by(|a, b| a.path.cmp(&b.path));
             FoldersAnswer {
                 folders,
-                unavailable: self.whole_tree_unavailable(state),
+                unavailable: unavailable_mounts(state),
             }
         }))
     }
 
-    /// One item's detail from the catalog (no disk read): its `list` row, its absolute path in its mount's folder, who
-    /// refers to it directly and indirectly, an instruction's excerpt and a settings asset's raw-field names. After the
-    /// first-scan entrance (its failure `Unavailable` · [`LIBRARY_UNAVAILABLE`]); a path the catalog does not hold, or
-    /// whose mount is not registered, `NotFound` · `not-found`. A built-in answers from the built-ins with no entrance
-    /// ([`LibraryService::read_builtin`]).
-    pub fn read(&self, path: &LibPath) -> Result<ReadAnswer, LibraryRefusal> {
+    /// One item's detail from the catalog: its `list` row, its absolute path in its mount's folder, who refers to it
+    /// directly and indirectly, an instruction's excerpt and a settings asset's raw-field names — no disk read unless
+    /// `text` asks for the file's text and open resolution (`detail.rs`), read after the library lock is released. After
+    /// the first-scan entrance (its failure `Unavailable` · [`LIBRARY_UNAVAILABLE`]); a path the catalog does not hold,
+    /// or whose mount is not registered, `NotFound` · `not-found`; the text read's own refusals (`detail.rs`).
+    pub fn read(&self, path: &LibPath, text: bool) -> Result<ReadAnswer, LibraryRefusal> {
         let not_found = || {
             LibraryRefusal::new(
                 RefusalClass::NotFound,
@@ -2186,22 +2506,18 @@ impl LibraryService {
         if path.parent().is_none() {
             return Err(not_found());
         }
-        if in_builtin(path) {
-            return match AssetRef::parse(path.as_str()) {
-                Ok(AssetRef::BuiltIn(id)) => self.read_builtin(id),
-                _ => Err(not_found()),
-            };
-        }
         self.first_scan_join()
             .map_err(LibraryRefusal::unavailable)?;
         // ADR-0400 decision 6: an item of a mount that cannot be read refuses, naming it.
         self.refuse_unusable_mount(path)?;
-        self.gate.with_read(|state| {
+        let (mut answer, target) = self.gate.with_read(|state| {
             let catalog = &state.catalog;
             let item = catalog.get(&key(path)).ok_or_else(not_found)?;
             let absolute = state.mounts.disk_path(&item.path).ok_or_else(not_found)?;
             let registry = &self.values.registry;
-            let (reaching, agents_direct) = referrers_of(catalog, registry, &item.path);
+            let referrers = referrers_of(catalog, registry, &item.path);
+            let references = referrers.count();
+            let (reaching, agents_direct) = (referrers.presets, referrers.agents);
             let lists_it = |preset: &LibPath| match catalog.get(&key(preset)).map(|p| &p.content) {
                 Some(ItemContent::Preset { doc, .. }) => {
                     preset_refs(doc).any(|target| key(target) == key(&item.path))
@@ -2235,17 +2551,35 @@ impl LibraryService {
                 ),
                 _ => (None, Vec::new()),
             };
-            Ok(ReadAnswer {
-                row: row(item, reaching.len() + agents_direct.len()),
+            // ADR-0492 decision 7: only where the file is is taken under the lock; it is read after the release.
+            let target = match text {
+                true => Some(file_target(item, &state.mounts).ok_or_else(not_found)?),
+                false => None,
+            };
+            let mut row = row(item, references);
+            row.default_state =
+                defaults::default_state(lock(&self.shipped).as_ref(), catalog, item);
+            let answer = ReadAnswer {
+                row,
                 absolute,
                 presets_direct: names(direct),
                 presets_indirect: names(indirect),
                 agents_direct,
                 agents_indirect,
+                new_agent_preset: referrers.new_agent_preset,
                 excerpt,
                 settings_fields,
-            })
-        })
+                text: None,
+                open: None,
+            };
+            Ok::<_, LibraryRefusal>((answer, target))
+        })?;
+        if let Some(target) = target {
+            let (text, open) = self.read_target(&target)?;
+            answer.text = Some(text);
+            answer.open = Some(open);
+        }
+        Ok(answer)
     }
 
     /// Walks and reads `under` (`None` = its whole folder) in `mount` outside every lock.
@@ -2256,33 +2590,125 @@ impl LibraryService {
         tags: &Tags,
     ) -> io::Result<ScanResult> {
         let read = |path: &Path| self.store.read(path, LIBRARY_READ_CAP);
-        self.build_scan_reading(mount, under, tags, &read)
+        self.build_scan_reading(mount, under, tags, &read, None)
     }
 
-    /// [`LibraryService::build_scan`] with the file reads going through `read` (the launch overlay keeps the bytes).
+    /// [`LibraryService::build_scan`] with the file reads going through `read` (the launch overlay keeps the bytes) and
+    /// the settings verdicts within `budget` (a launch's; `None` = the call cap per item).
     fn build_scan_reading(
         &self,
         mount: &Mount,
         under: Option<&MountPath>,
         tags: &Tags,
         read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+        budget: Option<&CallCtx>,
     ) -> io::Result<ScanResult> {
-        // The racy rule's reference — taken before the walk (`ScanResult::build`).
-        let now = SystemTime::now();
-        let mut listing = self
-            .store
-            .scan(&mount.folder, under, &|| self.gate.next_seq())?;
-        // ADR-0420: a one-file range of a `hooks.json` lists its folder too.
-        list_marker_folders(&mut listing, &|path| self.store.list(path));
-        Ok(ScanResult::build(
-            listing,
-            &mount.name,
+        scan_reading(
+            &*self.store,
+            &self.gate,
+            &*self.values.backends,
+            mount,
             under,
             tags,
             read,
-            &*self.values.backends,
-            now,
-        ))
+            budget,
+        )
+    }
+
+    /// [`LibraryService::build_scan_reading`] of `under` in `mount` with no tags, on a bounded job against `io`'s
+    /// required allowance — the walk and every read, each read's bytes kept by file — that joins a scan of the same range
+    /// still in flight (`BoundedIo::run_shared`). `Err(why)` = it failed, or gave no answer in time (the job runs on).
+    /// `budget` = the settings verdicts' launch budget (ADR-0441; `None` = the call cap per item).
+    // ADR-0360 decision 4: a read computation's store calls are bounded by its budget too.
+    pub(crate) fn scan_reading_bounded(
+        &self,
+        io: &LaunchIo,
+        mount: &Mount,
+        under: Option<&MountPath>,
+        budget: Option<&CallCtx>,
+    ) -> Result<(ScanResult, HashMap<PathKey, Vec<u8>>), String> {
+        let budget = budget.copied();
+        let (store, gate, backends) = (
+            Arc::clone(&self.store),
+            Arc::clone(&self.gate),
+            Arc::clone(&self.values.backends),
+        );
+        let key = JobKey::Scan {
+            mount: mount.name.as_str().to_owned(),
+            folder: path_key(&mount.folder),
+            under: under
+                .map(|under| under.as_str().to_owned())
+                .unwrap_or_default(),
+        };
+        let (mount, under) = (mount.clone(), under.cloned());
+        let job = Box::new(move || {
+            let bytes = std::cell::RefCell::new(HashMap::new());
+            let read = |file: &Path| {
+                let read = store.read(file, LIBRARY_READ_CAP)?;
+                bytes.borrow_mut().insert(path_key(file), read.clone());
+                Ok(read)
+            };
+            scan_reading(
+                &*store,
+                &gate,
+                &*backends,
+                &mount,
+                under.as_ref(),
+                &Tags::new(),
+                &read,
+                budget.as_ref(),
+            )
+            .map(|result| (result, bytes.into_inner()))
+            .map_err(|e| e.to_string())
+        }) as Box<dyn FnOnce() -> _ + Send>;
+        match self.io.run_shared(io, vec![(key, job)]).pop() {
+            Some(Ok(answer)) => answer,
+            Some(Err(status)) => Err(status.why()),
+            None => Err(TIMEOUT.to_owned()),
+        }
+    }
+
+    /// The store's link probe of each of `asks` (a mount folder and a path in it) — direct, or with `bound` each on a
+    /// bounded job against its required allowance that joins a probe of the same path still in flight
+    /// (`BoundedIo::run_shared`), one that gives no answer in time answering an `Err`.
+    // ADR-0360 decision 4
+    fn first_links(
+        &self,
+        asks: Vec<(PathBuf, MountPath)>,
+        bound: Option<&LaunchIo>,
+    ) -> Vec<io::Result<Option<MountPath>>> {
+        let Some(io) = bound else {
+            return asks
+                .iter()
+                .map(|(folder, rest)| self.store.first_link(folder, rest))
+                .collect();
+        };
+        // An `io::Error` is kept as (kind, text) so one answer can be handed to every joiner.
+        type Probe = Result<Option<MountPath>, (io::ErrorKind, String)>;
+        let jobs = asks
+            .into_iter()
+            .map(|(folder, rest)| {
+                let key = JobKey::Link {
+                    folder: path_key(&folder),
+                    path: rest.as_str().to_owned(),
+                };
+                let store = Arc::clone(&self.store);
+                let job = Box::new(move || {
+                    store
+                        .first_link(&folder, &rest)
+                        .map_err(|e| (e.kind(), e.to_string()))
+                }) as Box<dyn FnOnce() -> Probe + Send>;
+                (key, job)
+            })
+            .collect();
+        self.io
+            .run_shared(io, jobs)
+            .into_iter()
+            .map(|answer| match answer {
+                Ok(probe) => probe.map_err(|(kind, text)| io::Error::new(kind, text)),
+                Err(status) => Err(io::Error::other(status.why())),
+            })
+            .collect()
     }
 
     /// One path read through the same partial scan a refresh of it would run — so it admits exactly what the scan
@@ -2348,20 +2774,17 @@ impl LibraryService {
             }
         };
         // The references are counted only for the rows kept — each count reads the registry.
-        let mut rows: Vec<ListRow> = items
+        let shipped = lock(&self.shipped);
+        let rows: Vec<ListRow> = items
             .into_iter()
             .map(|item| (item, row(item, 0)))
             .filter(|(_, row)| filter.keeps(row, query.as_deref()))
             .map(|(item, mut row)| {
                 row.references = reference_count(&state.catalog, &self.values.registry, &item.path);
+                row.default_state = defaults::default_state(shipped.as_ref(), &state.catalog, item);
                 row
             })
             .collect();
-        // ADR-0400 decision 20: a search of the whole tree searches the built-in mount too.
-        if let (Some(_), None) = (&query, folder) {
-            rows.extend(self.builtin_rows(None, filter));
-            rows.sort_by(|a, b| a.path.cmp(&b.path));
-        }
         let folders = match (&query, folder) {
             (Some(_), _) => Vec::new(),
             (None, None) => {
@@ -2372,12 +2795,6 @@ impl LibraryService {
                         mount_state: Some(seen.shown()),
                     })
                     .collect();
-                // ADR-0400 decision 20: the built-in mount is always present.
-                tops.push(FolderRow {
-                    path: BUILTIN_MOUNT.to_owned(),
-                    name: BUILTIN_MOUNT.to_owned(),
-                    mount_state: Some(self.builtin_mount_state()),
-                });
                 tops.sort_by(|a, b| a.path.cmp(&b.path));
                 tops
             }
@@ -2401,7 +2818,7 @@ impl LibraryService {
             }
         };
         let unavailable = match (&query, folder) {
-            (Some(_), None) => self.whole_tree_unavailable(state),
+            (Some(_), None) => unavailable_mounts(state),
             _ => Vec::new(),
         };
         ListAnswer {
@@ -2411,233 +2828,19 @@ impl LibraryService {
             unavailable,
         }
     }
-
-    /// The built-in mount's state, judged from the built-ins read once at start ([`Builtins::folder_unreadable`]):
-    /// unreadable when the run has no built-in folder or not one built-in file in it could be read — `read` of a
-    /// built-in then refuses — else `Ok`. Its `list` / `folders` row and a whole-tree read's `unavailable` carry it;
-    /// its item rows stay, as stand-ins with their `builtin-unavailable` state.
-    // ADR-0400 decision 20
-    fn builtin_mount_state(&self) -> MountState {
-        match self.builtins.folder_unreadable() {
-            None => MountState::Ok,
-            Some(why) => MountState::Unreadable {
-                why: why.to_owned(),
-            },
-        }
-    }
-
-    /// A whole-tree read's `unavailable`: the library mounts that cannot be read ([`unavailable_mounts`]) and the
-    /// built-in mount when it cannot be ([`LibraryService::builtin_mount_state`]), by name.
-    fn whole_tree_unavailable(&self, state: &State) -> Vec<UnavailableMount> {
-        let mut unavailable = unavailable_mounts(state);
-        if let state @ MountState::Unreadable { .. } = self.builtin_mount_state() {
-            unavailable.push(UnavailableMount {
-                mount: BUILTIN_MOUNT.to_owned(),
-                state,
-            });
-            unavailable.sort_by(|a, b| a.mount.cmp(&b.mount));
-        }
-        unavailable
-    }
-
-    /// The list answer of `folder` in the built-in mount (ADR-0400 decision 20): the built-ins directly in it — with a
-    /// query, every matching one below it — kept by `filter`, and its virtual folders directly in it (none with a
-    /// query). Its mount segment is matched as [`builtin_rest`] matches it, what follows exactly — the rule `read`
-    /// uses. A folder that holds no built-in answers nothing.
-    fn builtin_answer(&self, folder: &LibPath, filter: &ListFilter) -> ListAnswer {
-        let inside = builtin_rest(folder).unwrap_or_default();
-        let folders = match filter.query {
-            Some(_) => Vec::new(),
-            None => builtin_folders()
-                .into_iter()
-                .filter(|sub| builtin_rest(sub).map(parent_of) == Some(inside))
-                .map(|sub| FolderRow {
-                    path: sub.as_str().to_owned(),
-                    name: sub.file_name().to_owned(),
-                    mount_state: None,
-                })
-                .collect(),
-        };
-        ListAnswer {
-            folder: Some(folder.clone()),
-            rows: self.builtin_rows(Some(inside), filter),
-            folders,
-            unavailable: Vec::new(),
-        }
-    }
-
-    /// The rows of the built-ins directly in the built-in mount's folder `inside` (its path inside the mount, `""` =
-    /// its top; `None` = the virtual root: none) — with a query, of every built-in strictly below it that matches, as a
-    /// library folder answers — kept by `filter`, by path. `inside` is matched exactly, as `read` matches an id.
-    fn builtin_rows(&self, inside: Option<&str>, filter: &ListFilter) -> Vec<ListRow> {
-        let query = filter.query.as_deref().map(str::to_lowercase);
-        BuiltinId::ALL
-            .into_iter()
-            .filter(|id| {
-                let id = id.id();
-                match (&query, inside) {
-                    (None, None) => false,
-                    (None, Some(inside)) => parent_of(id) == inside,
-                    (Some(_), None) => true,
-                    (Some(_), Some(inside)) => {
-                        inside.is_empty()
-                            || id
-                                .strip_prefix(inside)
-                                .is_some_and(|tail| tail.starts_with('/'))
-                    }
-                }
-            })
-            .map(|id| self.builtin_row(id))
-            .filter(|row| filter.keeps(row, query.as_deref()))
-            .collect()
-    }
-
-    /// The row of the built-in `id`: named by the last name of its path, its `description` (the priming: its
-    /// excerpt), a stand-in's `builtin-unavailable` reason as its state, and as references the agents whose Default
-    /// slot is on for the built-in preset ([`default_slot_count`]); a library preset that lists a built-in is not
-    /// counted — the catalog indexes library references only.
-    // ADR-0386
-    // ADR-0400 decision 20
-    fn builtin_row(&self, id: BuiltinId) -> ListRow {
-        let view = self.builtins.view(id);
-        let path = id.path();
-        let description = match view.content {
-            ItemContent::Preset { doc, .. } => doc.description.clone().unwrap_or_default(),
-            ItemContent::Settings { doc, .. } => doc.description.clone().unwrap_or_default(),
-            ItemContent::Instruction { excerpt } => excerpt.clone(),
-            _ => String::new(),
-        };
-        let state = view.stand_in.map(|why| Reason {
-            code: BUILTIN_UNAVAILABLE.to_owned(),
-            args: json!({ "path": path.as_str(), "why": why }),
-            line: None,
-        });
-        let references = match id {
-            BuiltinId::DefaultPreset => default_slot_count(&self.values.registry),
-            BuiltinId::Priming | BuiltinId::DefaultSettings => 0,
-        };
-        ListRow {
-            path: path.as_str().to_owned(),
-            kind: view.kind.clone(),
-            name: path.file_name().to_owned(),
-            state,
-            references,
-            description,
-        }
-    }
-
-    /// The built-in folder when the built-in mount can be read ([`LibraryService::builtin_mount_state`]) — what a read
-    /// or a copy of a built-in reads; else `Unavailable` · [`LIBRARY_UNAVAILABLE`] `{mount, message}`.
-    // ADR-0400 decision 20
-    pub(crate) fn builtin_folder(&self) -> Result<&PathBuf, LibraryRefusal> {
-        let state = self.builtin_mount_state();
-        match (&state, &self.values.builtin_dir) {
-            (MountState::Ok, Some(dir)) => Ok(dir),
-            _ => {
-                let why = state.why();
-                Err(LibraryRefusal::new(
-                    RefusalClass::Unavailable,
-                    LIBRARY_UNAVAILABLE,
-                    json!({
-                        "mount": BUILTIN_MOUNT,
-                        "message": format!("the library mount {BUILTIN_MOUNT} cannot be read: {why}"),
-                    }),
-                ))
-            }
-        }
-    }
-
-    /// `library.read` of the built-in `id`: its row, its file in the built-in folder (`<builtin>\presets\default.yaml`
-    /// — where it was read from, or would have been for a stand-in), the agents whose Default slot is on for the
-    /// built-in preset, the priming's excerpt and the settings' raw-field names. A built-in mount that cannot be read
-    /// ([`LibraryService::builtin_mount_state`]) refuses `Unavailable` · [`LIBRARY_UNAVAILABLE`] `{mount, message}`.
-    // ADR-0400 decision 20
-    fn read_builtin(&self, id: BuiltinId) -> Result<ReadAnswer, LibraryRefusal> {
-        let dir = self.builtin_folder()?;
-        let view = self.builtins.view(id);
-        let mut agents_direct: Vec<AgentId> = match id {
-            BuiltinId::DefaultPreset => self
-                .values
-                .registry
-                .attachments()
-                .into_iter()
-                .filter(|(_, attached)| attached.default_preset)
-                .map(|(agent, _)| agent)
-                .collect(),
-            BuiltinId::Priming | BuiltinId::DefaultSettings => Vec::new(),
-        };
-        agents_direct.sort_unstable();
-        let (excerpt, settings_fields) = match view.content {
-            ItemContent::Instruction { excerpt } => (Some(excerpt.clone()), Vec::new()),
-            ItemContent::Settings { doc, .. } => (
-                None,
-                doc.raw.iter().map(|field| field.name.clone()).collect(),
-            ),
-            _ => (None, Vec::new()),
-        };
-        Ok(ReadAnswer {
-            row: self.builtin_row(id),
-            absolute: file_of(id)
-                .split('/')
-                .fold(dir.clone(), |at, name| at.join(name)),
-            presets_direct: Vec::new(),
-            presets_indirect: Vec::new(),
-            agents_direct,
-            agents_indirect: Vec::new(),
-            excerpt,
-            settings_fields,
-        })
-    }
 }
 
-/// The parent of a path inside the built-in mount (`""` = the mount's top).
-fn parent_of(inside: &str) -> &str {
-    inside.rsplit_once('/').map_or("", |(parent, _)| parent)
+/// The mode of an agent launch. A program launch is `Terminal` (a terminal by nature).
+fn output_format(command: &AgentLaunch) -> AgentOutputFormat {
+    command.mode().unwrap_or_default()
 }
 
-/// The built-in mount's virtual folders below its top (`engram/settings`), each once, by path — the folders the
-/// built-ins' paths lie in.
-// ADR-0400 decision 20
-fn builtin_folders() -> Vec<LibPath> {
-    let mut folders: Vec<LibPath> = BuiltinId::ALL
-        .into_iter()
-        .filter_map(|id| id.path().parent())
-        .filter(|folder| folder.parent().is_some())
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
-}
-
-/// The refusal of a write into the built-in mount — `Conflict` · [`MOUNT_READ_ONLY`] (`args` = `{mount, path}`).
-// ADR-0400 decision 20
-pub(crate) fn mount_read_only(path: &str) -> LibraryRefusal {
-    LibraryRefusal::new(
-        RefusalClass::Conflict,
-        MOUNT_READ_ONLY,
-        json!({ "mount": BUILTIN_MOUNT, "path": escape_controls(path) }),
-    )
-}
-
-/// The mode of an agent command (`command_field`). A command without one is `Terminal`, as the profile reads an
-/// absent `output_format`.
-fn output_format(command: &AgentCommand) -> AgentOutputFormat {
-    command_field(command, "output_format").unwrap_or_default()
-}
-
-/// The pass-through arguments of an agent command (`command_field`); none for a command without them.
-fn extra_args(command: &AgentCommand) -> Vec<String> {
-    command_field(command, "extra_args").unwrap_or_default()
-}
-
-/// A field of an agent command, read through the command's serde shape the way `agent::launch::backend_word` reads
-/// the backend word, so no backend variant is named here (TRD S25 step-7 §1-1). `None` = the command has no such
-/// field.
-fn command_field<T: serde::de::DeserializeOwned>(command: &AgentCommand, name: &str) -> Option<T> {
-    serde_json::to_value(command)
-        .ok()
-        .and_then(|value| value.get(name).cloned())
-        .and_then(|field| serde_json::from_value(field).ok())
+/// The pass-through arguments of a harness launch; none for a program launch.
+fn extra_args(command: &AgentLaunch) -> Vec<String> {
+    match command {
+        AgentLaunch::Harness { extra_args, .. } => extra_args.clone(),
+        AgentLaunch::Program { .. } => Vec::new(),
+    }
 }
 
 fn merge_from(gate: &Gate, noted: Numbers, slot: &Mutex<Option<Vec<Item>>>) {
@@ -2662,7 +2865,7 @@ fn mount_rows(state: &State) -> impl Iterator<Item = (LibPath, MountSeen)> + '_ 
 
 /// The registered mounts whose items cannot be read, by name, with the state a reader is told.
 // ADR-0400 decision 6
-fn unavailable_mounts(state: &State) -> Vec<UnavailableMount> {
+pub(crate) fn unavailable_mounts(state: &State) -> Vec<UnavailableMount> {
     let mut unavailable: Vec<UnavailableMount> = state
         .mounts
         .iter()
@@ -2694,13 +2897,11 @@ pub(crate) fn reached_mounts(
     let mut seen = std::collections::HashSet::new();
     let mut reached = Vec::new();
     for (rule, preset) in attached {
-        let AssetRef::Library(path) = preset else {
-            continue;
-        };
+        let AssetRef::Library(path) = preset;
         let refs = closure_by(catalog, path, |doc| rule.refs(doc));
-        let paths = std::iter::once(path).chain(refs.iter().filter_map(|r| match r {
-            AssetRef::Library(path) => Some(path),
-            AssetRef::BuiltIn(_) => None,
+        let paths = std::iter::once(path).chain(refs.iter().map(|r| {
+            let AssetRef::Library(path) = r;
+            path
         }));
         for path in paths {
             if let Some((mount, _)) = mounts.locate(path) {
@@ -2869,46 +3070,105 @@ fn failed(why: String) -> RefreshReport {
     }
 }
 
+/// Walks `under` (`None` = its whole folder) in `mount` through `store` and builds its scan result with the file reads
+/// going through `read` — the body of [`LibraryService::build_scan_reading`], free of the service so a bounded job can
+/// run it.
+fn scan_reading(
+    store: &dyn LibraryStore,
+    gate: &Gate,
+    backends: &dyn Backends,
+    mount: &Mount,
+    under: Option<&MountPath>,
+    tags: &Tags,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+    budget: Option<&CallCtx>,
+) -> io::Result<ScanResult> {
+    // The racy rule's reference — taken before the walk (`ScanResult::build`).
+    let now = SystemTime::now();
+    let mut listing = store.scan(&mount.folder, under, &|| gate.next_seq())?;
+    // ADR-0420: a one-file range of a `hooks.json` lists its folder too.
+    list_marker_folders(&mut listing, &|path| store.list(path));
+    Ok(ScanResult::build(
+        listing,
+        &mount.name,
+        under,
+        tags,
+        read,
+        backends,
+        budget,
+        now,
+    ))
+}
+
 fn row(item: &Item, references: usize) -> ListRow {
     let file_name = || item.path.file_name().to_owned();
-    let (name, description, state) = match &item.content {
-        ItemContent::Instruction { excerpt } => (file_name(), excerpt.clone(), None),
+    let (name, description) = match &item.content {
+        ItemContent::Instruction { excerpt } => (file_name(), excerpt.clone()),
         ItemContent::Skill {
             name, description, ..
-        } => (name.clone(), description.clone(), None),
-        ItemContent::SkillFile => (file_name(), String::new(), None),
-        // ADR-0420: a hook is named by its folder; its row shows the shape check's refusal.
-        ItemContent::Hook {
-            description,
-            definition,
-            ..
-        } => (
-            file_name(),
-            description.clone(),
-            definition.as_ref().err().cloned(),
-        ),
-        ItemContent::HookFile => (file_name(), String::new(), None),
-        ItemContent::Preset { doc, .. } => (
-            file_name(),
-            doc.description.clone().unwrap_or_default(),
-            None,
-        ),
-        // TRD S25 step-7 §3-6: a refusal in any backend's field shows on the asset's own row.
-        ItemContent::Settings { doc, verdict } => (
-            file_name(),
-            doc.description.clone().unwrap_or_default(),
-            verdict.problems.first().map(|(_, refusal)| refusal.clone()),
-        ),
-        ItemContent::Broken { reason } => (file_name(), String::new(), Some(reason.clone())),
+        } => (name.clone(), description.clone()),
+        ItemContent::SkillFile => (file_name(), String::new()),
+        // ADR-0420: a hook is named by its folder.
+        ItemContent::Hook { description, .. } => (file_name(), description.clone()),
+        ItemContent::HookFile => (file_name(), String::new()),
+        ItemContent::Preset { doc, .. } => {
+            (file_name(), doc.description.clone().unwrap_or_default())
+        }
+        ItemContent::Settings { doc, .. } => {
+            (file_name(), doc.description.clone().unwrap_or_default())
+        }
+        ItemContent::Broken { .. } => (file_name(), String::new()),
     };
     ListRow {
         path: item.path.as_str().to_owned(),
         kind: item.kind.clone(),
         name,
-        state,
+        state: state_of(&item.content),
         references,
         description,
+        default_state: None,
     }
+}
+
+/// Why an item made of `content` does not read — the state its row shows: a broken file's reason, a hook's shape
+/// refusal, a settings asset's first refusal; `None` = it reads. A detail read judges a file's fresh bytes by it too
+/// (`detail.rs`).
+pub(crate) fn state_of(content: &ItemContent) -> Option<Reason> {
+    match content {
+        // ADR-0420: a hook's row shows the shape check's refusal.
+        ItemContent::Hook { definition, .. } => definition.as_ref().err().cloned(),
+        // TRD S25 step-7 §3-6: a refusal in any backend's field shows on the asset's own row.
+        ItemContent::Settings { verdict, .. } => {
+            verdict.problems.first().map(|(_, refusal)| refusal.clone())
+        }
+        ItemContent::Broken { reason } => Some(reason.clone()),
+        ItemContent::Instruction { .. }
+        | ItemContent::Skill { .. }
+        | ItemContent::SkillFile
+        | ItemContent::HookFile
+        | ItemContent::Preset { .. } => None,
+    }
+}
+
+/// The file a detail read of `item` reads in its mount — a skill's or hook's folder row: its `SKILL.md` or
+/// `hooks.json`. `None` = its mount is not registered.
+// ADR-0492 decision 5
+fn file_target(item: &Item, mounts: &Mounts) -> Option<FileTarget> {
+    let path = match &item.content {
+        ItemContent::Skill { file_name, .. } | ItemContent::Hook { file_name, .. } => {
+            LibPath::parse(&format!("{}/{file_name}", item.path.as_str()))
+                .expect("a folder item's marker file name is a library name")
+        }
+        _ => item.path.clone(),
+    };
+    let (mount, rel) = mounts.locate(&path)?;
+    Some(FileTarget {
+        mount: mount.name.as_str().to_owned(),
+        root: mount.folder.clone(),
+        rel: rel?,
+        parse: Parse::of(&item.kind, &item.path),
+        path,
+    })
 }
 
 /// What a link probe of a `not-found` library reference makes of it (ADR-0387): `Ok(Some)` — the path lies at or below
@@ -2951,6 +3211,7 @@ fn through_link_row(path: &LibPath) -> ListRow {
         }),
         references: 0,
         description: String::new(),
+        default_state: None,
     }
 }
 
@@ -2976,17 +3237,21 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use engram_dashboard_agent::launch::LaunchKitSource;
-    use engram_dashboard_agent::profile::{AgentProfile, AttachedPreset, ProfileStore, StoreError};
+    use engram_dashboard_agent::launch::{
+        LaunchKitSource, BUILTIN_UNAVAILABLE, CODEX_TERMINAL_OMITTED,
+    };
+    use engram_dashboard_agent::library_commands::LibraryCommandHost;
+    use engram_dashboard_agent::profile::{
+        AgentProfile, AttachedPreset, ProfileStore, StoreError, StoredProfiles,
+    };
     use engram_dashboard_base::sync::wait_timeout;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::excerpt::excerpt;
     use crate::folder::{
         FolderListing, FolderOps, LaunchWaits, SettledSpawn, Spawn, ThreadSpawn, IO_LIMIT, LIST_CAP,
     };
-    use crate::path::BuiltinId;
     use crate::store::mem::{ListFailure, MemStore, OLD};
     use crate::store::{ContentTag, ScanListing, TrashBundle};
 
@@ -3317,13 +3582,16 @@ mod tests {
     // ── folder ops, spawners, the registry ───────────────────────────────────────────────────────────────
 
     /// Folder ops whose stat answers from a table (default `Ok`); a folder's canonical path is its spelling except for
-    /// the folders listed in the second table (an OS error), and no folder has an identity (`Unsupported`); nothing
+    /// the folders listed in the second table (an OS error) and the fourth (a link's target), and no folder has an
+    /// identity (`Unsupported`); nothing
     /// else is modeled. The canonicalize of the folder at the door (the third field) waits until the door opens.
     #[derive(Default)]
     struct StatOps(
         Mutex<HashMap<PathBuf, FolderStatus>>,
         Mutex<Vec<PathBuf>>,
         CanonicalDoor,
+        /// Folders whose canonical path is another folder — a link's target.
+        Mutex<HashMap<PathBuf, PathBuf>>,
     );
 
     /// A folder whose canonicalize waits (at most 60 s) until [`CanonicalDoor::open`]; `parked` = one is waiting.
@@ -3385,6 +3653,9 @@ mod tests {
 
         fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
             self.2.pass(p);
+            if let Some(target) = lock(&self.3).get(p) {
+                return Ok(target.clone());
+            }
             match lock(&self.1).iter().any(|listed| listed == p) {
                 true => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
                 false => Ok(p.to_path_buf()),
@@ -3435,16 +3706,16 @@ mod tests {
     struct Fixed(Vec<AgentProfile>);
 
     impl ProfileStore for Fixed {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -3492,12 +3763,14 @@ mod tests {
         };
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(Registry::builtin_like()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
             builtin_dir: builtin_dir.map(Path::to_path_buf),
+            shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -3570,12 +3843,14 @@ mod tests {
             LibraryConfig::mounted(Path::new("/state"), mounts.iter().map(mount).collect());
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(Registry::builtin_like()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
             builtin_dir: None,
+            shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -3765,19 +4040,12 @@ mod tests {
         assert!(top.rows.is_empty(), "the virtual root holds no item");
         assert_eq!(
             top.folders,
-            [
-                FolderRow {
-                    path: "engram".to_owned(),
-                    name: "engram".to_owned(),
-                    mount_state: Some(no_builtin_folder()),
-                },
-                FolderRow {
-                    path: "library".to_owned(),
-                    name: "library".to_owned(),
-                    mount_state: Some(MountState::Ok),
-                }
-            ],
-            "the mounts are its folders, the built-in among them"
+            [FolderRow {
+                path: "library".to_owned(),
+                name: "library".to_owned(),
+                mount_state: Some(MountState::Ok),
+            }],
+            "the mounts are its folders"
         );
         let root = svc.list(Some(&lp("library"))).unwrap();
         assert!(root.rows.is_empty());
@@ -3890,7 +4158,7 @@ mod tests {
         store.mem("/team").file("rules/a.md", "theirs");
         let top = svc.list(None).unwrap();
         assert!(top.rows.is_empty());
-        assert_eq!(folder_paths(&top), ["engram", "library", "team"]);
+        assert_eq!(folder_paths(&top), ["library", "team"]);
         assert_eq!(
             store.scans(),
             [scan("/lib", None), scan("/team", None)],
@@ -3915,7 +4183,7 @@ mod tests {
             ),
             ("mine".to_owned(), "theirs".to_owned())
         );
-        let read = svc.read(&lp("team/rules/a.md")).unwrap();
+        let read = svc.read(&lp("team/rules/a.md"), false).unwrap();
         assert_eq!(read.absolute, Path::new("/team").join("rules").join("a.md"));
     }
 
@@ -3947,7 +4215,6 @@ mod tests {
         assert_eq!(
             states(&top),
             [
-                ("engram".to_owned(), Some(no_builtin_folder())),
                 ("library".to_owned(), Some(MountState::Ok)),
                 ("team".to_owned(), Some(missing.clone()))
             ]
@@ -3963,17 +4230,10 @@ mod tests {
             ["library/rules/a.md"]
         );
 
-        let builtin = UnavailableMount {
-            mount: BUILTIN_MOUNT.to_owned(),
-            state: no_builtin_folder(),
-        };
-        let unavailable = [
-            builtin.clone(),
-            UnavailableMount {
-                mount: team.as_str().to_owned(),
-                state: missing.clone(),
-            },
-        ];
+        let unavailable = [UnavailableMount {
+            mount: team.as_str().to_owned(),
+            state: missing.clone(),
+        }];
         let query = ListFilter {
             query: Some(".md".to_owned()),
             ..ListFilter::default()
@@ -3991,7 +4251,7 @@ mod tests {
             "{folders:?}"
         );
 
-        let (class, reason) = refused(svc.read(&lp("team/rules/b.md")).unwrap_err());
+        let (class, reason) = refused(svc.read(&lp("team/rules/b.md"), false).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str(), &reason.args["mount"]),
             (
@@ -4019,10 +4279,10 @@ mod tests {
         );
         assert_eq!(store.scans(), [scan("/lib", None), scan("/team", None)]);
         assert_eq!(
-            states(&svc.list(None).unwrap())[2],
+            states(&svc.list(None).unwrap())[1],
             ("team".to_owned(), Some(MountState::Ok))
         );
-        assert_eq!(svc.folders().unwrap().unavailable, [builtin]);
+        assert!(svc.folders().unwrap().unavailable.is_empty());
     }
 
     // ADR-0387 per mount · ADR-0400 decision 17: a read entrance stats the mounts its presets name; one that is not
@@ -4090,14 +4350,18 @@ mod tests {
         store.mem("/team").file("h/hooks.json", r#"{"hooks": {}}"#);
         svc.first_scan_join().unwrap();
         let draft = edit::PresetDraft::default();
-        let up = svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let up = svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         assert!(up.problems.is_empty(), "{:?}", up.problems);
 
         lock(&ops.0).insert(
             PathBuf::from("/team"),
             FolderStatus::Unreadable("down".to_owned()),
         );
-        let down = svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let down = svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         assert_eq!(down.problems, [library_unavailable("team", "down")]);
     }
 
@@ -4225,7 +4489,7 @@ mod tests {
         let slow = on_thread(&svc, |svc| svc.refresh(Some(&lp("library"))));
         store.wait_held();
         // Joined while the walk is held: a read that drew a ticket would wait behind it and hang here.
-        let read = on_thread(&svc, |svc| svc.read(&lp("team/x.md")).map(drop));
+        let read = on_thread(&svc, |svc| svc.read(&lp("team/x.md"), false).map(drop));
         assert_eq!(class_code_mount(join(read).unwrap_err()), team_unreadable());
         store.release();
         assert!(join(slow).errors.is_empty());
@@ -4349,10 +4613,7 @@ mod tests {
     #[test]
     fn a_read_entrance_does_not_stat_a_mount_only_another_backends_entry_reaches() {
         let codex = coded(
-            AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new()),
             &["library/P.yaml"],
         );
         let ops = Arc::new(CountOps::default());
@@ -4366,7 +4627,7 @@ mod tests {
         );
         store.mem("/lib").file(
             "P.yaml",
-            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n  - {path: team/a.md, backend: claude}\n",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n  - {path: team/a.md, harness: claude}\n",
         );
         store.mem("/lib").file("a.md", "a");
         svc.first_scan_join().unwrap();
@@ -4564,7 +4825,10 @@ mod tests {
         svc.first_scan_join().unwrap();
         let draft = edit::PresetDraft::default();
         assert_eq!(
-            class_code_mount(svc.preset_check(&lp("team/P.yaml"), &draft).unwrap_err()),
+            class_code_mount(
+                svc.preset_check(&lp("team/P.yaml"), &draft, None)
+                    .unwrap_err()
+            ),
             team_unreadable()
         );
     }
@@ -4575,7 +4839,7 @@ mod tests {
         let (svc, store) = two_mounts();
         store.mem("/lib").file("a.md", "a");
         for path in ["library", "team", "nope/a.md", "a.md"] {
-            let (class, reason) = refused(svc.read(&lp(path)).unwrap_err());
+            let (class, reason) = refused(svc.read(&lp(path), false).unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
                 (RefusalClass::NotFound, NOT_FOUND),
@@ -4977,207 +5241,172 @@ mod tests {
         assert_eq!(LIBRARY_READ_CAP, 16 * 1024 * 1024);
     }
 
-    // ADR-0400 decision 20: the built-in mount's name is matched ASCII case-insensitively on every OS, and what follows
-    //   it — an id, the folder `settings` — exactly, by `list` (with and without a query) and `read` alike.
-    #[test]
-    fn the_builtin_mount_name_matches_in_any_case_and_what_follows_it_exactly() {
-        let dir = crate::builtin::tests::full();
-        let store = TestStore::new(&["/lib"]);
+    /// A service over `/lib` (the mount `library`) and the built-in mount at `/builtin` holding `files` (path inside
+    /// it, text), stats answered by `ops` and threads for jobs.
+    fn with_builtin(
+        files: &[(&str, &str)],
+        ops: Arc<StatOps>,
+    ) -> (Arc<LibraryService>, Arc<TestStore>) {
+        let store = TestStore::new(&["/lib", "/builtin"]);
+        for (rel, text) in files {
+            store.mem("/builtin").file(rel, text);
+        }
         let io = BoundedIo::new(
             IO_LIMIT,
             LaunchWaits::LAUNCH,
             LIST_CAP,
-            Arc::new(StatOps::default()),
+            ops as Arc<dyn FolderOps>,
             Arc::new(ThreadSpawn),
         );
-        let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
-        let query = |text: &str| ListFilter {
-            query: Some(text.to_owned()),
-            ..ListFilter::default()
-        };
-        for top in ["engram", "Engram", "ENGRAM"] {
-            let listed = svc.list(Some(&lp(top))).unwrap();
-            assert_eq!(
-                paths(&listed),
-                ["engram/default", "engram/priming"],
-                "{top}"
-            );
-            assert_eq!(folder_paths(&listed), ["engram/settings"], "{top}");
-            let settings = svc.list(Some(&lp(&format!("{top}/settings")))).unwrap();
-            assert_eq!(paths(&settings), ["engram/settings/default"], "{top}");
-            let found = svc.list_with(Some(&lp(top)), &query("default")).unwrap();
-            assert_eq!(
-                paths(&found),
-                ["engram/default", "engram/settings/default"],
-                "{top}"
-            );
-            let below = svc
-                .list_with(Some(&lp(&format!("{top}/settings"))), &query("default"))
-                .unwrap();
-            assert_eq!(paths(&below), ["engram/settings/default"], "{top}");
-            let read = svc.read(&lp(&format!("{top}/settings/default"))).unwrap();
-            assert_eq!(read.row.path, "engram/settings/default", "{top}");
-        }
-        // A query answers strictly below the folder asked, as in a library mount: a built-in's own path holds nothing.
-        let own = svc
-            .list_with(Some(&lp("engram/default")), &query("default"))
+        let svc = service_io(
+            Some("/lib"),
+            &store,
+            Vec::new(),
+            Some(Path::new("/builtin")),
+            io,
+        );
+        (svc, store)
+    }
+
+    // ADR-0520 decision 1: the built-in mount is scanned into the catalog and read like any mount — its folders, its
+    //   items (one the user put there too), a search below it, `read`; the short spellings of the old closed set name
+    //   nothing.
+    #[test]
+    fn the_builtin_mount_is_scanned_and_read_like_any_mount() {
+        let mut files = crate::defaults::fixtures::FILES.to_vec();
+        files.push(("mine/notes.md", "mine"));
+        let (svc, _) = with_builtin(&files, Arc::new(StatOps::default()));
+        let top = svc.list(None).unwrap();
+        assert_eq!(folder_paths(&top), ["built-in", "library"]);
+        assert_eq!(top.folders[0].mount_state, Some(MountState::Ok));
+        let listed = svc.list(Some(&lp("built-in"))).unwrap();
+        assert!(listed.rows.is_empty(), "{:?}", listed.rows);
+        assert_eq!(
+            folder_paths(&listed),
+            [
+                "built-in/instructions",
+                "built-in/mine",
+                "built-in/presets",
+                "built-in/settings"
+            ]
+        );
+        let presets = svc.list(Some(&lp("built-in/presets"))).unwrap();
+        assert_eq!(paths(&presets), ["built-in/presets/default.yaml"]);
+        let found = svc
+            .list_with(
+                Some(&lp("built-in")),
+                &ListFilter {
+                    query: Some("default".to_owned()),
+                    ..ListFilter::default()
+                },
+            )
             .unwrap();
-        assert!(own.rows.is_empty(), "{:?}", own.rows);
-        for folder in ["engram/SETTINGS", "Engram/Settings"] {
-            assert!(
-                svc.list(Some(&lp(folder))).unwrap().rows.is_empty(),
-                "{folder}"
-            );
-            let found = svc.list_with(Some(&lp(folder)), &query("default")).unwrap();
-            assert!(found.rows.is_empty(), "{folder}");
-        }
-        for path in [
-            "engram/SETTINGS/default",
-            "engram/Default",
-            "ENGRAM/Priming",
+        assert_eq!(
+            paths(&found),
+            [
+                "built-in/presets/default.yaml",
+                "built-in/settings/default.yaml"
+            ]
+        );
+        let read = svc
+            .read(&lp("built-in/instructions/priming.md"), false)
+            .unwrap();
+        assert_eq!(read.row.path, "built-in/instructions/priming.md");
+        assert_eq!(
+            read.absolute,
+            Path::new("/builtin")
+                .join("instructions")
+                .join("priming.md")
+        );
+        assert_eq!(
+            svc.read(&lp("built-in/mine/notes.md"), false)
+                .unwrap()
+                .row
+                .path,
+            "built-in/mine/notes.md"
+        );
+        for old in [
+            "built-in/default",
+            "built-in/priming",
+            "built-in/settings/default",
         ] {
-            let (class, reason) = refused(svc.read(&lp(path)).unwrap_err());
+            let (class, reason) = refused(svc.read(&lp(old), false).unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
                 (RefusalClass::NotFound, NOT_FOUND),
-                "{path}"
+                "{old}"
             );
         }
+        let tree: Vec<String> = svc
+            .folders()
+            .unwrap()
+            .folders
+            .into_iter()
+            .map(|node| node.path)
+            .collect();
+        assert!(tree.contains(&"built-in/presets".to_owned()), "{tree:?}");
     }
 
-    // ADR-0400 decision 20: the built-in mount's row tells what its `read` does — with no built-in folder, or one none of
-    //   whose files can be read (here missing), its `list` and `folders` row is unreadable, a whole-tree read names it
-    //   in `unavailable` and `read engram/…` refuses naming it, while its items stay listed as stand-ins; with the
-    //   folder it is `Ok` and named nowhere.
+    // ADR-0520 decision 1 · ADR-0361 decision 2: the built-in mount's state is its folder's, as any mount's — with its
+    //   copy folder gone it is `missing`, named in a whole-tree answer, and a read inside it refuses naming it.
     #[test]
-    fn the_builtin_mount_row_is_unreadable_exactly_when_its_read_refuses() {
-        let full = crate::builtin::tests::full();
-        let empty = tempfile::tempdir().unwrap();
-        let missing = empty.path().join("builtin");
-        let unreadable = MountState::Unreadable {
-            why: crate::builtin::FOLDER_UNREADABLE.to_owned(),
-        };
-        for (dir, state) in [
-            (None, no_builtin_folder()),
-            (Some(missing.as_path()), unreadable),
-            (Some(full.path()), MountState::Ok),
-        ] {
-            let store = TestStore::new(&["/lib"]);
-            let io = BoundedIo::new(
-                IO_LIMIT,
-                LaunchWaits::LAUNCH,
-                LIST_CAP,
-                Arc::new(StatOps::default()),
-                Arc::new(ThreadSpawn),
-            );
-            let svc = service_io(Some("/lib"), &store, Vec::new(), dir, io);
-            let readable = state == MountState::Ok;
-            let unavailable = match readable {
-                false => vec![UnavailableMount {
-                    mount: BUILTIN_MOUNT.to_owned(),
-                    state: state.clone(),
-                }],
-                true => Vec::new(),
-            };
-            let top = svc.list(None).unwrap();
-            assert_eq!(top.folders[0].path, BUILTIN_MOUNT);
-            assert_eq!(top.folders[0].mount_state, Some(state.clone()));
-            let folders = svc.folders().unwrap();
-            assert_eq!(folders.folders[0].path, BUILTIN_MOUNT);
-            assert_eq!(folders.folders[0].mount_state, Some(state.clone()));
-            assert_eq!(folders.unavailable, unavailable);
-            let found = svc
-                .list_with(
-                    None,
-                    &ListFilter {
-                        query: Some("default".to_owned()),
-                        ..ListFilter::default()
-                    },
-                )
-                .unwrap();
-            assert_eq!(paths(&found), ["engram/default", "engram/settings/default"]);
-            assert_eq!(found.unavailable, unavailable);
-            let rows = svc.list(Some(&lp("engram"))).unwrap().rows;
-            assert_eq!(rows.len(), 2);
-            assert_eq!(
-                rows.iter().all(|row| row.state.is_some()),
-                !readable,
-                "stand-ins exactly when the built-in folder cannot be read: {rows:?}"
-            );
-            let read = svc.read(&lp("engram/priming"));
-            match readable {
-                false => {
-                    let (class, reason) = refused(read.unwrap_err());
-                    assert_eq!(
-                        (class, reason.code.as_str(), &reason.args["mount"]),
-                        (
-                            RefusalClass::Unavailable,
-                            LIBRARY_UNAVAILABLE,
-                            &json!(BUILTIN_MOUNT)
-                        )
-                    );
-                    assert!(
-                        reason.args["message"]
-                            .as_str()
-                            .unwrap()
-                            .ends_with(&state.why()),
-                        "{reason:?}"
-                    );
-                }
-                true => assert_eq!(read.unwrap().row.path, "engram/priming"),
-            }
-        }
-    }
-
-    // A built-in folder some of whose files read is readable: only the missing built-in stands in.
-    #[test]
-    fn a_builtin_folder_with_one_file_missing_is_readable() {
-        let dir = crate::builtin::tests::full();
-        std::fs::remove_file(dir.path().join(crate::builtin::file_of(BuiltinId::Priming))).unwrap();
-        let store = TestStore::new(&["/lib"]);
-        let io = BoundedIo::new(
-            IO_LIMIT,
-            LaunchWaits::LAUNCH,
-            LIST_CAP,
-            Arc::new(StatOps::default()),
-            Arc::new(ThreadSpawn),
-        );
-        let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
+    fn the_builtin_mount_state_follows_its_folder_like_any_mount() {
+        let ops = Arc::new(StatOps::default());
+        lock(&ops.0).insert(PathBuf::from("/builtin"), FolderStatus::Missing);
+        let (svc, _) = with_builtin(&crate::defaults::fixtures::FILES, ops);
         let top = svc.list(None).unwrap();
-        assert_eq!(top.folders[0].mount_state, Some(MountState::Ok));
-        let read = svc.read(&lp("engram/priming")).unwrap();
-        assert!(read.row.state.is_some(), "the priming stands in");
+        assert_eq!(top.folders[0].path, BUILTIN_MOUNT);
+        assert!(
+            matches!(top.folders[0].mount_state, Some(MountState::Missing { .. })),
+            "{:?}",
+            top.folders[0].mount_state
+        );
+        assert_eq!(
+            svc.folders()
+                .unwrap()
+                .unavailable
+                .iter()
+                .map(|left| left.mount.as_str())
+                .collect::<Vec<_>>(),
+            [BUILTIN_MOUNT]
+        );
+        let (class, reason) = refused(
+            svc.read(&lp("built-in/instructions/priming.md"), false)
+                .unwrap_err(),
+        );
+        assert_eq!(
+            (class, reason.code.as_str(), &reason.args["mount"]),
+            (
+                RefusalClass::Unavailable,
+                LIBRARY_UNAVAILABLE,
+                &json!(BUILTIN_MOUNT)
+            )
+        );
+        let status = svc.status();
+        let row = mount_row(&status, BUILTIN_MOUNT);
+        assert!(row.builtin && !row.default);
+        assert_eq!(row.folder, PathBuf::from("/builtin"));
+        assert!(
+            matches!(row.state, MountState::Missing { .. }),
+            "{:?}",
+            row.state
+        );
     }
 
-    // ADR-0400 decision 20: a built-in file that reads but does not parse is that item's state, not the mount's.
+    // A built-in file that reads but does not parse is that item's state, not the mount's — as in any mount.
     #[test]
     fn a_builtin_file_that_reads_but_does_not_parse_keeps_the_builtin_mount_ok() {
-        let dir = crate::builtin::tests::full();
-        let preset = dir
-            .path()
-            .join(crate::builtin::file_of(BuiltinId::DefaultPreset));
-        std::fs::write(&preset, "kind: preset\nversion: [\n").unwrap();
-        let store = TestStore::new(&["/lib"]);
-        let io = BoundedIo::new(
-            IO_LIMIT,
-            LaunchWaits::LAUNCH,
-            LIST_CAP,
+        let (svc, _) = with_builtin(
+            &[("presets/default.yaml", "kind: preset\nversion: [\n")],
             Arc::new(StatOps::default()),
-            Arc::new(ThreadSpawn),
         );
-        let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
-        let top = svc.list(None).unwrap();
-        let engram = top
-            .folders
-            .iter()
-            .find(|row| row.path == BUILTIN_MOUNT)
-            .expect("the built-in mount row");
-        assert_eq!(engram.mount_state, Some(MountState::Ok));
         assert_eq!(
             mount_row(&svc.status(), BUILTIN_MOUNT).state,
             MountState::Ok
         );
-        let read = svc.read(&lp("engram/default")).unwrap();
+        let read = svc
+            .read(&lp("built-in/presets/default.yaml"), false)
+            .unwrap();
         assert!(
             read.row.state.is_some(),
             "the preset that does not parse shows its state"
@@ -5188,37 +5417,53 @@ mod tests {
         );
     }
 
-    // ADR-0400 decision 20: the built-in mount is never scanned — a refresh of it walks nothing and says so.
+    // ADR-0520 decision 1: `library.refresh` of a built-in folder scans it.
     #[test]
-    fn a_refresh_of_the_builtin_mount_walks_nothing_and_says_it_is_not_scanned() {
-        let (svc, store) = library();
+    fn a_refresh_of_the_builtin_mount_scans_it() {
+        let (svc, store) = with_builtin(
+            &crate::defaults::fixtures::FILES,
+            Arc::new(StatOps::default()),
+        );
         svc.first_scan_join().unwrap();
-        let walked = store.scans().len();
-        for folder in ["engram", "Engram/settings"] {
-            let report = svc.refresh(Some(&lp(folder)));
-            let [(None, why)] = report.errors.as_slice() else {
-                panic!("{report:?}")
-            };
-            assert!(
-                why.contains("built-in mount engram is not scanned"),
-                "{why}"
-            );
-            assert_eq!(report.changed, 0);
-        }
-        assert_eq!(store.scans().len(), walked, "nothing walked");
+        store
+            .mem("/builtin")
+            .file("presets/mine.yaml", "kind: preset\nversion: 1\n");
+        let report = svc.refresh(Some(&lp("built-in/presets")));
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.changed, 1, "{report:?}");
+        assert_eq!(
+            paths(&svc.list(Some(&lp("built-in/presets"))).unwrap()),
+            [
+                "built-in/presets/default.yaml",
+                "built-in/presets/mine.yaml"
+            ]
+        );
     }
 
     // ADR-0400 decision 4: with no mount registered the virtual root still reads — only the built-in mount, never
     //   `library-unavailable`.
     #[test]
     fn without_a_mount_a_refresh_and_a_list_answer_only_the_builtin_mount() {
-        let (svc, store) = service_on(&["/lib"], None);
-        assert_eq!(svc.refresh(None), RefreshReport::default());
+        let store = TestStore::new(&["/lib", "/builtin"]);
+        let io = BoundedIo::new(
+            IO_LIMIT,
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        let svc = service_io(None, &store, Vec::new(), Some(Path::new("/builtin")), io);
+        let report = svc.refresh(None);
+        assert!(report.errors.is_empty(), "{report:?}");
         let top = svc.list(None).unwrap();
         assert!(top.rows.is_empty(), "{top:?}");
-        assert_eq!(folder_paths(&top), ["engram"]);
+        assert_eq!(folder_paths(&top), ["built-in"]);
         assert!(svc.list(Some(&lp("library"))).unwrap().rows.is_empty());
-        assert!(store.scans().is_empty());
+        assert!(
+            store.scans().iter().all(|(root, _)| root == "/builtin"),
+            "{:?}",
+            store.scans()
+        );
     }
 
     // ── late merges and scans landing in either order ────────────────────────────────────────────────────
@@ -5638,17 +5883,14 @@ mod tests {
         }
     }
 
-    fn coded(command: AgentCommand, presets: &[&str]) -> AgentProfile {
+    fn coded(command: AgentLaunch, presets: &[&str]) -> AgentProfile {
         let mut profile = agent(presets);
         profile.command = command;
         profile
     }
 
     fn claude_json(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
+        let command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new());
         coded(command, presets)
     }
 
@@ -5671,13 +5913,6 @@ mod tests {
                 | BlockReason::LibraryUnavailable { reason } => reason.code.as_str(),
             })
             .collect()
-    }
-
-    /// The built-in mount's state in a service with no built-in folder.
-    fn no_builtin_folder() -> MountState {
-        MountState::Unreadable {
-            why: crate::builtin::NO_FOLDER.to_owned(),
-        }
     }
 
     /// The ④ row of `mount`.
@@ -5737,15 +5972,19 @@ mod tests {
         assert_eq!(store.scans(), [scan("/lib", None)], "no second scan");
     }
 
+    // ADR-0520 decision 2: the Default slot's preset, the priming and the default settings come from the catalog's
+    //   built-in mount — an edit there reaches the next resolution once scanned.
     #[test]
-    fn resolve_agent_answers_an_agent_with_a_settings_check_and_reads_the_builtins_once() {
-        let dir = crate::builtin::tests::full();
-        let store = TestStore::new(&["/lib"]);
+    fn resolve_agent_answers_an_agent_with_a_settings_check_and_the_builtins_from_the_catalog() {
+        let store = TestStore::new(&["/lib", "/builtin"]);
         store.mem("/lib").file(
             "P.yaml",
             "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n",
         );
         store.mem("/lib").file("a.md", "a");
+        for (rel, text) in crate::defaults::fixtures::FILES {
+            store.mem("/builtin").file(rel, text);
+        }
         let claude = claude_json(&["library/P.yaml"]);
         let shell = agent(&["library/P.yaml"]);
         let stranger = agent(&[]);
@@ -5760,33 +5999,26 @@ mod tests {
             Some("/lib"),
             &store,
             vec![claude.clone(), shell.clone()],
-            Some(dir.path()),
+            Some(Path::new("/builtin")),
             io,
         );
         let resolution = svc.resolve_agent(claude.id).expect("a claude agent");
-        assert!(
-            resolution.include_priming,
-            "the built-in default is attached"
+        assert_eq!(
+            resolution.priming,
+            Some(
+                Path::new("/builtin")
+                    .join("instructions")
+                    .join("priming.md")
+            ),
+            "the default preset is attached"
         );
         assert_eq!(resolution.instructions[0].0, "library/a.md");
         assert_eq!(
             resolution.raw_settings.len(),
             1,
-            "the built-in settings' claude field"
+            "the default settings' claude field"
         );
         assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
-        // Read once, in `new`: later changes to the files do not reach the service.
-        std::fs::remove_file(dir.path().join(crate::builtin::file_of(BuiltinId::Priming))).unwrap();
-        std::fs::write(
-            dir.path()
-                .join(crate::builtin::file_of(BuiltinId::DefaultSettings)),
-            "kind: settings
-version: 1
-claude: {changed: true}
-",
-        )
-        .unwrap();
-        assert_eq!(svc.resolve_agent(claude.id).as_ref(), Some(&resolution));
         assert_eq!(
             svc.resolve_agent(shell.id),
             None,
@@ -5798,6 +6030,181 @@ claude: {changed: true}
         assert_eq!(ids, [shell.id, claude.id, stranger.id]);
         assert!(all[0].1.is_none() && all[2].1.is_none());
         assert_eq!(all[1].1.as_ref(), Some(&resolution));
+        // An edit of the default settings reaches the next resolution once scanned.
+        store.mem("/builtin").file_version(
+            "settings/default.yaml",
+            "kind: settings\nversion: 1\nclaude: {changed: true}\n",
+            2,
+        );
+        svc.refresh(Some(&lp("built-in/settings")));
+        let edited = svc.resolve_agent(claude.id).expect("a claude agent");
+        assert_eq!(
+            edited.raw_settings[0].value,
+            json!({ "changed": true }),
+            "{:?}",
+            edited.raw_settings
+        );
+    }
+
+    /// An agent without the Default slot — what it gets is only what `presets` name.
+    fn bare(mut profile: AgentProfile) -> AgentProfile {
+        profile.default_preset = false;
+        profile
+    }
+
+    /// TRD 11a (7): `agent.rosterSummary` rates each agent as a launch would resolve it — `blocked` with the launch's
+    /// rows, `warning` for a skipped row or what the backend and mode leave out (a codex terminal agent's instructions),
+    /// `none` otherwise and for an agent whose backend takes no preset — and leaves out an id the registry lacks.
+    #[test]
+    fn the_roster_summary_rates_each_agent_as_a_launch_would() {
+        let store = TestStore::new(&["/lib"]);
+        let mem = store.mem("/lib");
+        mem.file(
+            "P.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n",
+        );
+        mem.file("a.md", "a");
+        mem.file("Bad.yaml", "kind: preset\nversion: 1\ninstructions: [\n");
+        let fine = bare(claude_json(&["library/P.yaml"]));
+        let missing = bare(claude_json(&["library/Gone.yaml"]));
+        let broken = bare(claude_json(&["library/Bad.yaml"]));
+        let terminal = bare(coded(
+            AgentLaunch::Harness {
+                harness: "codex".into(),
+                mode: AgentOutputFormat::Terminal,
+                extra_args: Vec::new(),
+            },
+            &["library/P.yaml"],
+        ));
+        let shell = bare(agent(&["library/P.yaml"]));
+        let agents = [&fine, &missing, &broken, &terminal, &shell].map(|p| (*p).clone());
+        let svc = service(
+            Some("/lib"),
+            &store,
+            agents.to_vec(),
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        svc.first_scan_join().unwrap();
+        let mut ids: Vec<AgentId> = agents.iter().map(|p| p.id).collect();
+        ids.push(AgentId::new_v4());
+
+        let rows = LibraryCommandHost::roster_summary(&*svc, &ids).unwrap();
+
+        let row = |id: AgentId| rows.iter().find(|row| row.agent_id == id).unwrap();
+        assert_eq!(rows.len(), 5, "the unknown id is left out");
+        let summary = |id| {
+            let r = row(id);
+            (
+                r.severity.as_str(),
+                r.reasons.len(),
+                r.skipped.len(),
+                r.omissions.len(),
+                r.takes_presets,
+            )
+        };
+        assert_eq!(summary(fine.id), ("none", 0, 0, 0, true));
+        assert_eq!(summary(missing.id), ("warning", 0, 1, 0, true));
+        assert_eq!(row(missing.id).skipped[0].kind, "missing");
+        assert_eq!(summary(broken.id).0, "blocked");
+        assert_eq!(row(broken.id).reasons[0].kind, "broken");
+        assert_eq!(summary(terminal.id), ("warning", 0, 0, 1, true));
+        assert_eq!(row(terminal.id).omissions[0].code, CODEX_TERMINAL_OMITTED);
+        assert_eq!(summary(shell.id), ("none", 0, 0, 0, false));
+        assert_eq!(row(terminal.id).backend, "codex");
+    }
+
+    /// TRD 11a (7) · §2-4 6 · 17: an agent with only `built-in/presets/default.yaml` whose last launch was refused by an agent-level
+    /// block (its working folder) — the resolution finds nothing, so no block window opens — shows the refusal at its
+    /// row: `blocked`, `reasons` empty, `last_refusal` the launch's rows.
+    #[test]
+    fn the_roster_summary_carries_the_last_launchs_refusal() {
+        let store = TestStore::new(&["/lib"]);
+        let mut refused = claude_json(&[]);
+        assert!(
+            refused.default_preset,
+            "premise: only built-in/presets/default.yaml attached"
+        );
+        let block = BlockReason::Broken {
+            item: "working-folder:/w".into(),
+            via: Vec::new(),
+            reason: Reason {
+                code: "codex-working-folder-unsafe".into(),
+                args: json!({ "cwd": "/w" }),
+                line: None,
+            },
+        };
+        refused.last_refusal = vec![block];
+        let fine = claude_json(&[]);
+        let svc = service(
+            Some("/lib"),
+            &store,
+            vec![refused.clone(), fine.clone()],
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        svc.first_scan_join().unwrap();
+
+        let rows = LibraryCommandHost::roster_summary(&*svc, &[refused.id, fine.id]).unwrap();
+
+        let row = |id: AgentId| rows.iter().find(|row| row.agent_id == id).unwrap();
+        assert_eq!(row(refused.id).severity, "blocked");
+        assert!(
+            row(refused.id).reasons.is_empty(),
+            "the resolution finds nothing"
+        );
+        assert_eq!(row(refused.id).last_refusal.len(), 1);
+        assert_eq!(
+            row(refused.id).last_refusal[0].code,
+            "codex-working-folder-unsafe"
+        );
+        assert!(row(fine.id).last_refusal.is_empty());
+        // No built-in mount here: the default preset is told missing, and that notice is no omission.
+        let notices = svc.resolve_agent(fine.id).unwrap().notices;
+        assert_eq!(notices[0].code, BUILTIN_UNAVAILABLE, "premise");
+        assert!(
+            row(fine.id).omissions.is_empty(),
+            "builtin-unavailable is no omission"
+        );
+        assert_eq!(row(fine.id).severity, "none");
+    }
+
+    /// TRD 11a (7): `agent.launchBlocks` runs the launch check without launching — the working-folder rule
+    /// included, which the roster summary does not run — and refuses an agent the registry lacks.
+    #[test]
+    fn launch_blocks_answer_the_launch_checks_reasons_without_launching() {
+        let store = TestStore::new(&["/lib"]);
+        let mut unsafe_folder = bare(coded(
+            AgentLaunch::Harness {
+                harness: "codex".into(),
+                mode: AgentOutputFormat::Terminal,
+                extra_args: Vec::new(),
+            },
+            &[],
+        ));
+        unsafe_folder.cwd = PathBuf::from("/work/a&b");
+        let fine = bare(claude_json(&[]));
+        let svc = service(
+            Some("/lib"),
+            &store,
+            vec![unsafe_folder.clone(), fine.clone()],
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        svc.first_scan_join().unwrap();
+
+        let reasons = LibraryCommandHost::launch_blocks(&*svc, unsafe_folder.id).unwrap();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert_eq!(reasons[0].code, "codex-working-folder-unsafe");
+        let summary = LibraryCommandHost::roster_summary(&*svc, &[unsafe_folder.id]).unwrap();
+        assert_eq!(
+            summary[0].severity, "none",
+            "the summary runs no agent-level check"
+        );
+        assert!(LibraryCommandHost::launch_blocks(&*svc, fine.id)
+            .unwrap()
+            .is_empty());
+        assert!(LibraryCommandHost::launch_blocks(&*svc, AgentId::new_v4()).is_err());
     }
 
     #[test]
@@ -5960,8 +6367,8 @@ claude: {changed: true}
             "no library preset — not asked"
         );
         let absent = svc.resolve_agent(library.id).unwrap();
-        // ADR-0400 decision 19: block ④ stands for the mount's items only — the built-in default still resolves (its
-        //   stand-in notice here: no built-in folder).
+        // ADR-0400 decision 19: block ④ stands for the mount's items only — the default preset still resolves (here
+        //   told missing: no built-in mount).
         let notices: Vec<&str> = absent.notices.iter().map(|n| n.code.as_str()).collect();
         assert_eq!(notices, [BUILTIN_UNAVAILABLE]);
         assert_eq!(
@@ -6165,8 +6572,9 @@ claude: {changed: true}
         assert!(resolution.blocked().is_some());
     }
 
+    /// The agent's mode decides whether its skills are judged (the codex stand-in checks them in chat only).
     #[test]
-    fn a_codex_agents_mode_decides_whether_its_skills_are_judged() {
+    fn an_agents_mode_decides_whether_its_skills_are_judged() {
         let store = TestStore::new(&["/lib"]);
         store.mem("/lib").file(
             "P.yaml",
@@ -6177,10 +6585,7 @@ claude: {changed: true}
             .file("s/SKILL.md", "---\nname: s\ndescription: \"\"\n---\n");
         let codex = |mode| {
             coded(
-                AgentCommand::Codex {
-                    extra_args: Vec::new(),
-                    output_format: mode,
-                },
+                AgentLaunch::harness("codex", mode, Vec::new()),
                 &["library/P.yaml"],
             )
         };
@@ -6204,7 +6609,7 @@ claude: {changed: true}
                 engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
                 "codex-terminal-omitted"
             ],
-            "the default preset's stand-in (no built-in folder) is told, and the skill is named as left out"
+            "the default preset told missing (no built-in mount), and the skill named as left out"
         );
     }
 
@@ -6220,6 +6625,10 @@ claude: {changed: true}
         default_root: PathBuf,
         /// The services' bounded IO workers are settled ([`SettledSpawn`]); else threads.
         settled: bool,
+        /// The built-in mount's folder the services get (`LibraryValues::builtin_dir`).
+        builtin: Option<PathBuf>,
+        /// The shipped originals the services get (`LibraryValues::shipped_dir`).
+        shipped: Option<PathBuf>,
     }
 
     impl OnDisk {
@@ -6240,6 +6649,8 @@ claude: {changed: true}
                 ops: Arc::new(StatOps::default()),
                 temp,
                 settled: false,
+                builtin: None,
+                shipped: None,
             };
             if let Some(text) = config {
                 std::fs::write(disk.config_path(), text).unwrap();
@@ -6251,6 +6662,18 @@ claude: {changed: true}
         /// between two asks of it.
         fn settled(mut self) -> OnDisk {
             self.settled = true;
+            self
+        }
+
+        /// The same disk whose services mount the folder `name` as the built-in.
+        fn with_builtin(mut self, name: &str) -> OnDisk {
+            self.builtin = Some(self.at(name));
+            self
+        }
+
+        /// The same disk whose services take the folder `name` for the shipped originals.
+        fn with_shipped(mut self, name: &str) -> OnDisk {
+            self.shipped = Some(self.at(name));
             self
         }
 
@@ -6349,12 +6772,14 @@ claude: {changed: true}
             );
             let values = LibraryValues {
                 registry,
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config: config::load(&self.state()),
                 default_root: self.default_root.clone(),
                 daemon_id: "daemon-1".to_owned(),
                 root_generation_base: base,
-                builtin_dir: None,
+                builtin_dir: self.builtin.clone(),
+                shipped_dir: self.shipped.clone(),
+                shipped_digests: Default::default(),
                 launch_root: PathBuf::from("/launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -6406,21 +6831,20 @@ claude: {changed: true}
         status.mounts.iter().map(|row| row.name.as_str()).collect()
     }
 
-    /// The built-in row of a test service (no built-in folder).
-    fn builtin_row() -> MountRow {
-        MountRow {
-            name: BUILTIN_MOUNT.to_owned(),
-            folder: PathBuf::new(),
-            default: false,
-            builtin: true,
-            state: no_builtin_folder(),
-        }
-    }
-
     // ADR-0400 decision 7
     #[test]
     fn a_status_answers_every_mount_in_order_then_the_builtin_with_its_place_and_a_fresh_state() {
-        let disk = OnDisk::new(&["library", "lib"], "library", None).settled();
+        let disk = OnDisk::new(&["library", "lib", "copy"], "library", None)
+            .settled()
+            .with_builtin("copy");
+        let builtin = MountRow {
+            name: BUILTIN_MOUNT.to_owned(),
+            folder: disk.at("copy"),
+            default: false,
+            builtin: true,
+            deleted_defaults: None,
+            state: MountState::Ok,
+        };
         let svc = disk.start();
         let base = svc.numbers().root;
         assert_eq!(base, ROOT_BASE, "the run starts at the base it was given");
@@ -6428,7 +6852,7 @@ claude: {changed: true}
             svc.status(),
             LibraryStatus {
                 daemon_id: "daemon-1".to_owned(),
-                mounts: vec![builtin_row()],
+                mounts: vec![builtin.clone()],
                 config: ConfigHealth::Ok,
                 suggested_new: disk.default_root.clone(),
                 root_generation: base,
@@ -6451,6 +6875,7 @@ claude: {changed: true}
                     folder: disk.at("lib"),
                     default: false,
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Missing {
                         why: "not a folder".to_owned()
                     },
@@ -6460,11 +6885,12 @@ claude: {changed: true}
                     folder: disk.at("library"),
                     default: true,
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Ok,
                 },
-                builtin_row(),
+                builtin,
             ],
-            "list order, the default place told, each folder stat'ed now"
+            "list order, the default place told, each folder stat'ed now, the built-in last"
         );
         lock(&disk.ops.0).insert(
             disk.at("lib"),
@@ -6515,7 +6941,7 @@ claude: {changed: true}
             },
             "the references already naming `team` outside it — `team`'s own preset does not count"
         );
-        assert_eq!(row_names(&added.status), ["library", "team", "engram"]);
+        assert_eq!(row_names(&added.status), ["library", "team"]);
         assert_eq!(mount_row(&added.status, "team").state, MountState::Ok);
         assert_eq!(added.status.root_generation, ROOT_BASE + 1);
         assert_eq!(
@@ -6538,7 +6964,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&disk.start().status()),
-            ["library", "team", "engram"],
+            ["library", "team"],
             "the next start reads it"
         );
     }
@@ -6550,7 +6976,7 @@ claude: {changed: true}
         let doc = disk.mounts_doc(&[("library", "default")]);
         std::fs::write(disk.config_path(), &doc).unwrap();
         let svc = disk.start();
-        for name in ["", "a/b", ".hidden", "engram", "Engram", "CON"] {
+        for name in ["", "a/b", ".hidden", "built-in", "Built-In", "CON"] {
             let (class, reason) =
                 refused(svc.add_mount(name, &disk.at("lib2"), false).unwrap_err());
             assert_eq!(
@@ -6591,7 +7017,8 @@ claude: {changed: true}
         assert_eq!(svc.numbers().root, ROOT_BASE, "no mount change ran");
     }
 
-    // ADR-0400 decision 10 (as amended): only mounts are judged; a refused `create` leaves nothing on disk.
+    // ADR-0400 decision 10 (as amended): only mounts are judged (no shipped originals given here); a refused `create`
+    //   leaves nothing on disk.
     #[test]
     fn add_and_relocate_refuse_a_folder_overlapping_a_mount_only_create_nothing_when_refused_and_relocate_skips_itself(
     ) {
@@ -6683,7 +7110,7 @@ claude: {changed: true}
         );
         let why = reason.args["why"].as_str().unwrap();
         assert!(why.contains("canonical path"), "{why}");
-        assert_eq!(row_names(&svc.status()), ["library", "engram"]);
+        assert_eq!(row_names(&svc.status()), ["library"]);
         assert_eq!(svc.numbers().root, ROOT_BASE);
     }
 
@@ -6733,11 +7160,7 @@ claude: {changed: true}
             doc,
             "nothing written"
         );
-        assert_eq!(
-            row_names(&svc.status()),
-            ["library", "engram"],
-            "nothing published"
-        );
+        assert_eq!(row_names(&svc.status()), ["library"], "nothing published");
         assert_eq!(svc.numbers().root, ROOT_BASE, "no mount change ran");
 
         svc.add_mount("deep", &disk.at("a/b/c"), true).unwrap();
@@ -6783,7 +7206,7 @@ claude: {changed: true}
                 matches!(status.config, ConfigHealth::ReadOnly { .. }),
                 "{status:?}"
             );
-            assert_eq!(status.mounts, [builtin_row()]);
+            assert_eq!(status.mounts, Vec::<MountRow>::new());
             assert_eq!(svc.first_start(), FirstStart::NotDue);
         }
     }
@@ -6818,7 +7241,7 @@ claude: {changed: true}
                 agents: 1
             }
         );
-        assert_eq!(row_names(&removed.status), ["library", "engram"]);
+        assert_eq!(row_names(&removed.status), ["library"]);
         assert_eq!(removed.status.root_generation, ROOT_BASE + 1);
         assert_eq!(svc.numbers().change, changes + 1);
         assert!(!has(&svc, "team/x.md"), "its range left the catalog");
@@ -6848,7 +7271,7 @@ claude: {changed: true}
         assert!(has(&svc, "team/x.md"));
     }
 
-    // ADR-0400 decisions 7 and 20
+    // ADR-0400 decision 7 · ADR-0520 decision 4
     #[test]
     fn remove_and_relocate_refuse_the_builtin_an_invalid_name_and_a_mount_not_registered() {
         let disk = OnDisk::new(&["library", "lib2"], "library", None);
@@ -6859,14 +7282,14 @@ claude: {changed: true}
         .unwrap();
         let svc = disk.start();
         for answer in [
-            svc.remove_mount("Engram").map(drop),
-            svc.relocate_mount("engram", &disk.at("lib2"), false)
+            svc.remove_mount("Built-In").map(drop),
+            svc.relocate_mount("built-in", &disk.at("lib2"), false)
                 .map(drop),
         ] {
             let (class, reason) = refused(answer.unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
-                (RefusalClass::Conflict, MOUNT_READ_ONLY)
+                (RefusalClass::Conflict, MOUNT_RESERVED)
             );
         }
         for answer in [
@@ -6971,7 +7394,7 @@ claude: {changed: true}
         write_failed(svc.add_mount("team", &disk.at("lib2"), false).unwrap_err());
         assert_eq!(
             row_names(&svc.status()),
-            ["library", "team", "engram"],
+            ["library", "team"],
             "the add is live"
         );
         assert!(unsaved(&svc));
@@ -6982,7 +7405,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&disk.start().status()),
-            ["library", "engram"],
+            ["library"],
             "the next start follows the file that is left"
         );
         svc.config.fail_writes(None);
@@ -7016,11 +7439,7 @@ claude: {changed: true}
 
         svc.config.fail_writes(Some("disk full"));
         write_failed(svc.remove_mount("team").unwrap_err());
-        assert_eq!(
-            row_names(&svc.status()),
-            ["library", "engram"],
-            "the removal is live"
-        );
+        assert_eq!(row_names(&svc.status()), ["library"], "the removal is live");
         let (class, reason) = refused(svc.remove_mount("teem").unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
@@ -7064,11 +7483,11 @@ claude: {changed: true}
             matches!(&status.config, ConfigHealth::Unsaved { .. }),
             "the live state wins: {status:?}"
         );
-        assert_eq!(row_names(&status), ["team", "engram"], "the live mounts");
+        assert_eq!(row_names(&status), ["team"], "the live mounts");
         let next = disk.start().status();
         assert_eq!(
             (next.mounts, next.config),
-            (vec![builtin_row()], ConfigHealth::Corrupt)
+            (Vec::new(), ConfigHealth::Corrupt)
         );
     }
 
@@ -7166,11 +7585,7 @@ claude: {changed: true}
             "the overlapping mount is not walked"
         );
         let status = svc.status();
-        assert_eq!(
-            row_names(&status),
-            ["library", "inner", "engram"],
-            "kept registered"
-        );
+        assert_eq!(row_names(&status), ["library", "inner"], "kept registered");
         let held = &mount_row(&status, "inner").state;
         assert!(
             matches!(held, MountState::Unreadable { why } if why.contains("overlaps the library mount library")),
@@ -7190,7 +7605,7 @@ claude: {changed: true}
         assert_eq!(disk.store.scans().len(), 1);
         let scope = svc.begin_launch();
         let blocked = svc
-            .check_in(&scope, &claude_json(&["inner/P.yaml"]))
+            .check_in(&scope, &claude_json(&["inner/P.yaml"]), &CallCtx::capped())
             .expect_err("a launch reaching it is refused");
         assert!(
             blocked.reasons.iter().any(|reason| matches!(
@@ -7227,8 +7642,207 @@ claude: {changed: true}
         disk
     }
 
+    /// A disk whose `library.json` saves `library` at `lib` and `inner` at `link`, a link to `lib/sub` (its canonical
+    /// path) — `inner` overlaps `library` through it — with a preset in `link`.
+    fn linked_disk() -> OnDisk {
+        let disk = OnDisk::new(&["lib", "link"], "library", None);
+        std::fs::write(
+            disk.config_path(),
+            disk.mounts_doc(&[("library", "lib"), ("inner", "link")]),
+        )
+        .unwrap();
+        disk.mem("link")
+            .file("P.yaml", "kind: preset\nversion: 1\n");
+        lock(&disk.ops.3).insert(disk.at("link"), disk.at("lib/sub"));
+        disk
+    }
+
     fn is_held(state: &MountState) -> bool {
         matches!(state, MountState::Unreadable { why } if why.contains("overlaps the library mount library"))
+    }
+
+    /// Whether `state` is a hold whose `why` contains `with`.
+    fn held_by(state: &MountState, with: &str) -> bool {
+        matches!(state, MountState::Unreadable { why } if why.contains(with))
+    }
+
+    // FIX 1 · ADR-0520 decision 4: a saved mount holding the built-in's folder is the one held, though the built-in comes
+    //   last in the list — the built-in stays walked, and the saved mount is not walked, so none of the copy's files is
+    //   reached through it.
+    #[test]
+    fn a_saved_mount_holding_the_builtin_folder_is_held_and_the_builtin_stays_walked() {
+        let disk =
+            OnDisk::new(&["data", "data/built-in"], "library", None).with_builtin("data/built-in");
+        std::fs::write(disk.config_path(), disk.mounts_doc(&[("data", "data")])).unwrap();
+        disk.mem("data/built-in")
+            .file("presets/default.yaml", "kind: preset\nversion: 1\n");
+        let svc = disk.start();
+        svc.first_scan_join().unwrap();
+
+        let status = svc.status();
+        let held = &mount_row(&status, "data").state;
+        assert!(
+            held_by(held, "overlaps the library mount built-in"),
+            "{held:?}"
+        );
+        assert_eq!(mount_row(&status, BUILTIN_MOUNT).state, MountState::Ok);
+        assert!(has(&svc, "built-in/presets/default.yaml"));
+        assert_eq!(
+            disk.store.scans(),
+            [scan(disk.at("data/built-in").to_str().unwrap(), None)],
+            "the saved mount is not walked"
+        );
+    }
+
+    // FIX 1 · ADR-0400 decision 10: removing or relocating the mount a held one overlaps judges the held one again —
+    //   free now, it is released and walked in the same run.
+    #[test]
+    fn a_held_mount_is_judged_again_and_walked_once_the_mount_it_overlaps_is_removed_or_relocated()
+    {
+        for relocate in [false, true] {
+            let disk = overlapping_disk();
+            let svc = disk.start();
+            assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+            if relocate {
+                svc.relocate_mount("library", &disk.at("lib2"), false)
+                    .unwrap();
+            } else {
+                svc.remove_mount("library").unwrap();
+            }
+            assert_eq!(
+                mount_row(&svc.status(), "inner").state,
+                MountState::Ok,
+                "relocate={relocate}"
+            );
+            assert!(has(&svc, "inner/P.yaml"), "relocate={relocate}");
+        }
+    }
+
+    // FIX 5 (round 2) · ADR-0400 decision 10: the holds are recomputed in mount order after a change — two mounts held
+    //   by a common blocker that also overlap each other: once it goes, the earlier is released and walked, the later
+    //   stays held naming the earlier, as a restart would judge them.
+    #[test]
+    fn once_a_common_blocker_goes_the_earlier_of_two_overlapping_held_mounts_is_released() {
+        let disk = OnDisk::new(&["lib", "lib/sub", "lib/sub/x"], "library", None);
+        std::fs::write(
+            disk.config_path(),
+            disk.mounts_doc(&[
+                ("library", "lib"),
+                ("inner", "lib/sub"),
+                ("deep", "lib/sub/x"),
+            ]),
+        )
+        .unwrap();
+        disk.mem("lib/sub")
+            .file("P.yaml", "kind: preset\nversion: 1\n");
+        let svc = disk.start();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        assert!(is_held(&mount_row(&svc.status(), "deep").state), "premise");
+        svc.remove_mount("library").unwrap();
+        let status = svc.status();
+        assert_eq!(mount_row(&status, "inner").state, MountState::Ok);
+        let deep = &mount_row(&status, "deep").state;
+        assert!(
+            held_by(deep, "overlaps the library mount inner"),
+            "{deep:?}"
+        );
+        assert_eq!(
+            disk.store.scans(),
+            [scan(disk.at("lib/sub").to_str().unwrap(), None)],
+            "the released one is walked after the removal; the held one is not"
+        );
+        assert!(has(&svc, "inner/P.yaml"));
+    }
+
+    // FIX 3 (round 2): the removal is saved before the mount it released is walked — a slow walk does not keep the old
+    //   list on disk.
+    #[test]
+    fn a_removal_is_saved_before_the_mount_it_released_is_walked() {
+        let disk = overlapping_disk();
+        let svc = disk.start();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        disk.store
+            .hold_at(At::Start, disk.at("lib/sub").to_str().unwrap());
+        let removal = on_thread(&svc, |svc| svc.remove_mount("library").map(drop));
+        disk.store.wait_held();
+        let names: Vec<String> = stored(&disk).into_iter().map(|(name, _)| name).collect();
+        disk.store.release();
+        join(removal).unwrap();
+        assert_eq!(names, ["inner"], "saved while the walk was held");
+        assert_eq!(mount_row(&svc.status(), "inner").state, MountState::Ok);
+    }
+
+    // FIX 5 (round 2) · ADR-0400 decision 10: a hold names its blocker by the blocker's name now — after a rename, the
+    //   new one.
+    #[test]
+    fn a_hold_names_a_renamed_blocker_by_its_new_name() {
+        let disk = overlapping_disk();
+        let svc = disk.start();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        // The held mount is listed unread in the plan, so the rename is confirmed with its digest.
+        let (_, reason) = refused(
+            svc.rename_mount("library", "main", true, None, None)
+                .unwrap_err(),
+        );
+        let digest = reason.args["plan_digest"].as_str().unwrap().to_owned();
+        let root = reason.args["root_generation"].as_u64();
+        svc.rename_mount("library", "main", true, root, Some(&digest))
+            .unwrap();
+        let status = svc.status();
+        let state = &mount_row(&status, "inner").state;
+        assert!(
+            held_by(state, "overlaps the library mount main"),
+            "{state:?}"
+        );
+    }
+
+    // FIX 2 · ADR-0515: the shipped originals stay outside the library — add and relocate refuse a folder at, inside or
+    //   holding them, naming the built-in whose originals they are; a saved mount there is held.
+    #[test]
+    fn a_mount_at_inside_or_holding_the_shipped_originals_is_refused_and_a_saved_one_is_held() {
+        let disk = OnDisk::new(
+            &[
+                "install",
+                "install/defaults",
+                "install/defaults/presets",
+                "lib",
+            ],
+            "library",
+            None,
+        )
+        .with_shipped("install/defaults");
+        std::fs::write(
+            disk.config_path(),
+            disk.mounts_doc(&[("library", "lib"), ("ship", "install/defaults")]),
+        )
+        .unwrap();
+        let svc = disk.start();
+        let status = svc.status();
+        let held = &mount_row(&status, "ship").state;
+        assert!(held_by(held, "overlaps the shipped originals"), "{held:?}");
+        let overlaps_builtin = |refusal: LibraryRefusal, what: &str| {
+            let (class, reason) = refused(refusal);
+            assert_eq!(
+                (class, reason.code.as_str(), &reason.args["mount"]),
+                (
+                    RefusalClass::Conflict,
+                    MOUNT_OVERLAPS,
+                    &json!(BUILTIN_MOUNT)
+                ),
+                "{what}"
+            );
+        };
+        for folder in ["install/defaults", "install/defaults/presets", "install"] {
+            overlaps_builtin(
+                svc.add_mount("fresh", &disk.at(folder), false).unwrap_err(),
+                folder,
+            );
+        }
+        overlaps_builtin(
+            svc.relocate_mount("library", &disk.at("install/defaults/presets"), false)
+                .unwrap_err(),
+            "relocate",
+        );
     }
 
     // ADR-0400 decision 10: the load-time judgement runs before the first stat of a mount, whoever takes it —
@@ -7242,7 +7856,7 @@ claude: {changed: true}
             let launch = |svc: &LibraryService| {
                 let scope = svc.begin_launch();
                 let blocked = svc
-                    .check_in(&scope, &claude_json(&["inner/P.yaml"]))
+                    .check_in(&scope, &claude_json(&["inner/P.yaml"]), &CallCtx::capped())
                     .expect_err("a launch reaching the held mount is refused");
                 assert!(
                     blocked.reasons.iter().any(|reason| matches!(
@@ -7316,8 +7930,12 @@ claude: {changed: true}
         disk.ops.2.wait_parked();
         let launch = on_thread(&svc, |svc| {
             let scope = svc.begin_launch();
-            svc.check_in(&scope, &claude_json(&["library/P.yaml"]))
-                .is_ok()
+            svc.check_in(
+                &scope,
+                &claude_json(&["library/P.yaml"]),
+                &CallCtx::capped(),
+            )
+            .is_ok()
         });
         let reader = on_thread(&svc, |svc| svc.list(Some(&lp("library"))).is_ok());
         wait_judge_waiters(&svc, 2);
@@ -7351,7 +7969,7 @@ claude: {changed: true}
         let added = join(commands).unwrap();
         join(launch);
         join(reader);
-        assert_eq!(row_names(&added.status), ["inner", "engram"]);
+        assert_eq!(row_names(&added.status), ["inner"]);
         assert_eq!(
             mount_row(&added.status, "inner").state,
             MountState::Ok,
@@ -7432,7 +8050,7 @@ claude: {changed: true}
                 true => {
                     let scope = svc.begin_launch();
                     let blocked = svc
-                        .check_in(&scope, &claude_json(&["team/P.yaml"]))
+                        .check_in(&scope, &claude_json(&["team/P.yaml"]), &CallCtx::capped())
                         .expect_err("the dead mount blocks");
                     let [BlockReason::LibraryUnavailable { reason }] = blocked.reasons.as_slice()
                     else {
@@ -7799,14 +8417,15 @@ claude: {changed: true}
 
     // ADR-0400 decision 10: a held mount relocated to its own folder and judged free is no longer held during its
     //   walk — a scan whose stat falls in that walk is not told the stale hold, so its newer stamp does not record the
-    //   hold over the walk: the mount is usable right after, with no read walking it again.
+    //   hold over the walk: the mount is usable right after, with no read walking it again. (Freed by its link being
+    //   re-pointed — no mount change, so only the relocate judges it again.)
     #[test]
     fn a_scan_during_a_held_mounts_relocation_in_place_does_not_record_the_hold_over_the_walk() {
-        let disk = overlapping_disk();
+        let disk = linked_disk();
         let svc = disk.start();
         assert!(is_held(&mount_row(&svc.status(), "inner").state));
-        svc.remove_mount("library").unwrap();
-        let sub = disk.at("lib/sub");
+        lock(&disk.ops.3).insert(disk.at("link"), disk.at("elsewhere"));
+        let sub = disk.at("link");
         disk.store.hold_at(At::Start, sub.to_str().unwrap());
         let relocate = {
             let sub = sub.clone();
@@ -7847,11 +8466,11 @@ claude: {changed: true}
     //   again (still overlapping: refused) and, once free, walked and published.
     #[test]
     fn a_held_mount_relocated_to_its_own_folder_is_judged_again_and_walked_once_free() {
-        let disk = overlapping_disk();
+        let disk = linked_disk();
         let svc = disk.start();
         assert!(is_held(&mount_row(&svc.status(), "inner").state));
         let (class, reason) = refused(
-            svc.relocate_mount("inner", &disk.at("lib/sub"), false)
+            svc.relocate_mount("inner", &disk.at("link"), false)
                 .unwrap_err(),
         );
         assert_eq!(
@@ -7859,10 +8478,11 @@ claude: {changed: true}
             (RefusalClass::Conflict, MOUNT_OVERLAPS, &json!("library")),
             "judged again, not saved as a repeat"
         );
-        svc.remove_mount("library").unwrap();
+        // The link is re-pointed away from `library` — no mount change, so the hold stays until this relocate.
+        lock(&disk.ops.3).insert(disk.at("link"), disk.at("elsewhere"));
         let root = svc.numbers().root;
         let status = svc
-            .relocate_mount("inner", &disk.at("lib/sub"), false)
+            .relocate_mount("inner", &disk.at("link"), false)
             .unwrap();
         assert_eq!(mount_row(&status, "inner").state, MountState::Ok);
         assert_eq!(status.root_generation, root + 1, "a mount change ran");
@@ -7948,6 +8568,33 @@ claude: {changed: true}
             "{}",
             held.args
         );
+    }
+
+    // ADR-0520 decision 3: the built-in has its own trash — the view lists it after the registered mounts, and emptying
+    //   reaches its rows.
+    #[test]
+    fn the_trash_view_lists_the_builtins_trash_and_emptying_reaches_it() {
+        let disk = OnDisk::new(&["lib", "copy"], "library", None).with_builtin("copy");
+        std::fs::write(disk.config_path(), disk.mounts_doc(&[("library", "lib")])).unwrap();
+        disk.mem("copy")
+            .file(".trash/20261123T081500Z-a1b2c3/a.md", "a");
+        let svc = disk.start();
+
+        let view = svc.trash_view();
+
+        let names: Vec<&str> = view
+            .mounts
+            .iter()
+            .map(|mount| mount.mount.as_str())
+            .collect();
+        assert_eq!(names, ["library", "built-in"]);
+        let bundles = view.mounts[1].view.as_ref().unwrap();
+        assert_eq!(bundles.len(), 1, "{bundles:?}");
+
+        let answer = svc
+            .empty_trash(&[], &[trash_row("built-in", BUNDLE, "a.md")])
+            .unwrap();
+        assert_eq!(emptied(&answer), pairs(&[("a.md", "gone")]));
     }
 
     // ── emptying (ADR-0408 · ADR-0409 decisions 11 and 15) ──────────────────────────────────────────────────
@@ -8650,16 +9297,14 @@ claude: {changed: true}
         assert_eq!(
             (status.mounts, status.config),
             (
-                vec![
-                    MountRow {
-                        name: "default_library".to_owned(),
-                        folder: disk.at("default_library"),
-                        default: true,
-                        builtin: false,
-                        state: MountState::Ok,
-                    },
-                    builtin_row(),
-                ],
+                vec![MountRow {
+                    name: "default_library".to_owned(),
+                    folder: disk.at("default_library"),
+                    default: true,
+                    builtin: false,
+                    deleted_defaults: None,
+                    state: MountState::Ok,
+                },],
                 ConfigHealth::Ok
             )
         );
@@ -8690,7 +9335,7 @@ claude: {changed: true}
         let status = svc.status();
         assert_eq!(
             (status.mounts, status.config),
-            (vec![builtin_row()], ConfigHealth::Ok)
+            (Vec::new(), ConfigHealth::Ok)
         );
         std::fs::remove_file(disk.temp.path().join("blocker")).unwrap();
         let next = disk.start();
@@ -8712,7 +9357,7 @@ claude: {changed: true}
         let svc = disk.start();
         assert!(matches!(svc.first_start(), FirstStart::Failed(why) if why.contains("denied")));
         assert!(disk.config().is_none());
-        assert_eq!(svc.status().mounts, [builtin_row()]);
+        assert_eq!(svc.status().mounts, Vec::<MountRow>::new());
         assert_eq!(svc.numbers().root, ROOT_BASE);
         assert!(disk.store.scans().is_empty(), "nothing walked");
         lock(&disk.ops.0).clear();
@@ -8773,7 +9418,7 @@ claude: {changed: true}
         let next = disk.start();
         assert_eq!(next.first_start(), FirstStart::NotDue);
         let status = next.status();
-        assert_eq!(status.mounts, [builtin_row()]);
+        assert_eq!(status.mounts, Vec::<MountRow>::new());
         assert!(
             matches!(&status.config, ConfigHealth::ReadOnly { .. }),
             "{status:?}"
@@ -8873,18 +9518,12 @@ claude: {changed: true}
         let partial = svc.folders().unwrap();
         assert_eq!(
             partial.unavailable,
-            [
-                UnavailableMount {
-                    mount: MountName::first().as_str().to_owned(),
-                    state: MountState::Unreadable {
-                        why: io::Error::from(io::ErrorKind::PermissionDenied).to_string()
-                    }
-                },
-                UnavailableMount {
-                    mount: BUILTIN_MOUNT.to_owned(),
-                    state: no_builtin_folder(),
-                },
-            ],
+            [UnavailableMount {
+                mount: MountName::first().as_str().to_owned(),
+                state: MountState::Unreadable {
+                    why: io::Error::from(io::ErrorKind::PermissionDenied).to_string()
+                }
+            }],
             "a whole-tree read answers partially"
         );
         lock(&disk.ops.0).insert(root.clone(), FolderStatus::Missing);
@@ -8929,6 +9568,7 @@ claude: {changed: true}
                     folder: disk.at(root),
                     default: root == "library",
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Missing {
                         why: "missing".to_owned()
                     },
@@ -8953,7 +9593,7 @@ claude: {changed: true}
         let status = svc.status();
         assert_eq!(
             (status.mounts, status.config),
-            (vec![builtin_row()], ConfigHealth::Corrupt)
+            (Vec::new(), ConfigHealth::Corrupt)
         );
         let added = svc.add_mount("library", &disk.at("lib2"), false).unwrap();
         assert_eq!(added.status.config, ConfigHealth::Ok);
@@ -9206,8 +9846,6 @@ claude: {changed: true}
         assert_eq!(
             tree,
             [
-                ("engram", "engram", false),
-                ("engram/settings", "settings", false),
                 ("library", "library", false),
                 ("library/deep", "deep", false),
                 ("library/deep/er", "er", false),
@@ -9222,7 +9860,18 @@ claude: {changed: true}
     //   absent.
     #[test]
     fn folders_and_read_with_no_mount_answer_only_the_builtin_mount_and_not_found() {
-        let (svc, _store) = service_on(&["/lib"], None);
+        let store = TestStore::new(&["/lib", "/builtin"]);
+        store
+            .mem("/builtin")
+            .file("settings/default.yaml", "kind: settings\nversion: 1\n");
+        let io = BoundedIo::new(
+            IO_LIMIT,
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        let svc = service_io(None, &store, Vec::new(), Some(Path::new("/builtin")), io);
         let tree: Vec<String> = svc
             .folders()
             .unwrap()
@@ -9230,12 +9879,47 @@ claude: {changed: true}
             .into_iter()
             .map(|node| node.path)
             .collect();
-        assert_eq!(tree, ["engram", "engram/settings"]);
-        let (class, reason) = refused(svc.read(&lp("library/a.md")).unwrap_err());
+        assert_eq!(tree, ["built-in", "built-in/settings"]);
+        let (class, reason) = refused(svc.read(&lp("library/a.md"), false).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
             (RefusalClass::NotFound, NOT_FOUND)
         );
+    }
+
+    /// ADR-0490 decision 6: "Preset attached to new agents" is a referrer `library.read` lists, and its count is the
+    ///   one `library.list` shows for the same preset.
+    #[test]
+    fn read_lists_the_new_agent_preset_and_counts_it_as_the_list_does() {
+        let store = TestStore::new(&["/lib"]);
+        let svc = service(
+            Some("/lib"),
+            &store,
+            Vec::new(),
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        store
+            .mem("/lib")
+            .file("S.yaml", "kind: preset\nversion: 1\n");
+        svc.values
+            .registry
+            .try_set_new_agent_preset(engram_dashboard_agent::profile::NewAgentPreset::Path(
+                "library/S.yaml".into(),
+            ))
+            .unwrap();
+
+        let read = svc.read(&lp("library/S.yaml"), false).unwrap();
+        let listed = svc.list(Some(&lp("library"))).unwrap();
+        let row = listed
+            .rows
+            .iter()
+            .find(|row| row.path == "library/S.yaml")
+            .unwrap();
+
+        assert!(read.new_agent_preset);
+        assert!(read.agents_direct.is_empty() && read.presets_direct.is_empty());
+        assert_eq!((read.row.references, row.references), (1, 1));
     }
 
     #[test]
@@ -9268,7 +9952,7 @@ claude: {changed: true}
             "kind: settings\nversion: 1\nclaude: {}\ncodex: {}\n",
         );
 
-        let a = svc.read(&lp("library/rules/a.md")).unwrap();
+        let a = svc.read(&lp("library/rules/a.md"), false).unwrap();
         assert_eq!(a.row.path, "library/rules/a.md");
         assert_eq!(
             (a.row.kind.clone(), a.row.references),
@@ -9284,7 +9968,7 @@ claude: {changed: true}
         assert_eq!(a.excerpt, Some(excerpt(rules)));
         assert!(a.settings_fields.is_empty());
 
-        let inner = svc.read(&lp("library/inner.yaml")).unwrap();
+        let inner = svc.read(&lp("library/inner.yaml"), false).unwrap();
         assert_eq!(inner.presets_direct, ["library/top.yaml"]);
         assert!(inner.presets_indirect.is_empty());
         assert_eq!(inner.agents_direct, [inner_agent.id]);
@@ -9292,10 +9976,10 @@ claude: {changed: true}
         assert_eq!(inner.row.references, 2);
         assert_eq!(inner.excerpt, None);
 
-        let settings = svc.read(&lp("library/set.yaml")).unwrap();
+        let settings = svc.read(&lp("library/set.yaml"), false).unwrap();
         assert_eq!(settings.settings_fields, ["claude", "codex"]);
 
-        let (class, reason) = refused(svc.read(&lp("library/missing.md")).unwrap_err());
+        let (class, reason) = refused(svc.read(&lp("library/missing.md"), false).unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
             (RefusalClass::NotFound, NOT_FOUND)
@@ -9308,9 +9992,10 @@ claude: {changed: true}
     mod rename_mount {
         use std::sync::{mpsc, Weak};
 
-        use engram_dashboard_agent::profile::{Refusal, StoreStatus};
+        use engram_dashboard_agent::profile::{NewAgentPreset, Refusal, StoreStatus};
         use engram_dashboard_agent::profile_edit::{
-            Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, WorkspaceLock,
+            Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, Rewritten,
+            WorkspaceLock,
         };
 
         use super::*;
@@ -9350,7 +10035,7 @@ claude: {changed: true}
             fn rewrite_preset_paths(
                 &self,
                 renames: &[PresetPathRename],
-            ) -> Result<Vec<AgentId>, ProfileEditError> {
+            ) -> Result<Rewritten, ProfileEditError> {
                 if let Some(entered) = lock(&self.entered).take() {
                     entered.send(()).unwrap();
                 }
@@ -9385,10 +10070,29 @@ claude: {changed: true}
                         changed.push(profile.id);
                     }
                 }
-                Ok(changed)
+                // As the manager does: the setting by the same mapping.
+                let mut new_agent_preset = None;
+                if let NewAgentPreset::Path(path) = self.registry.new_agent_preset() {
+                    if let Some(rename) = renames
+                        .iter()
+                        .find(|rename| same_path(Path::new(&rename.from), Path::new(&path)))
+                    {
+                        let next = NewAgentPreset::Path(rename.to.clone());
+                        self.registry.try_set_new_agent_preset(next.clone())?;
+                        new_agent_preset = Some(next);
+                    }
+                }
+                Ok(Rewritten {
+                    agents: changed,
+                    new_agent_preset,
+                })
             }
 
             fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+                unreachable!("not a rename's call")
+            }
+
+            fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
                 unreachable!("not a rename's call")
             }
 
@@ -9419,11 +10123,11 @@ claude: {changed: true}
         struct NewerAgents(Vec<AgentProfile>);
 
         impl ProfileStore for NewerAgents {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Err(StoreError::Refused(Refusal::Newer { found: 9 }))
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.0.clone()
+            fn load(&self) -> StoredProfiles {
+                self.0.clone().into()
             }
             fn status(&self) -> StoreStatus {
                 StoreStatus::ReadOnly(Refusal::Newer { found: 9 })
@@ -9508,7 +10212,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
 
-            assert_eq!(row_names(&answer.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&answer.status), ["library", "shared"]);
             assert_eq!(answer.status.root_generation, root + 1);
             assert_eq!(svc.change_number(), change + 1);
             assert!(answer.written.is_empty() && answer.stopped.is_none());
@@ -9640,7 +10344,30 @@ claude: {changed: true}
                 "{q}"
             );
             assert!(has(&svc, "shared/Q.yaml") && has(&svc, "shared/a.md"));
-            assert_eq!(row_names(&answer.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&answer.status), ["library", "shared"]);
+        }
+
+        // ADR-0490 decision 6: with no agent and no preset file in the mount's paths, "Preset attached to new agents"
+        //   naming an item of it is re-pointed by the rename, and the answer carries the new value.
+        #[test]
+        fn a_rename_re_points_the_new_agent_preset_when_only_it_names_the_mount() {
+            let disk = two_mounts();
+            disk.mem("lib2").file("Q.yaml", &preset(""));
+            let svc = started(disk.start_with(ROOT_BASE, Vec::new()));
+            let _port = plugged(&svc);
+            svc.values
+                .registry
+                .try_set_new_agent_preset(NewAgentPreset::Path("team/Q.yaml".into()))
+                .unwrap();
+
+            let answer = svc
+                .rename_mount("team", "shared", false, None, None)
+                .unwrap();
+
+            let now = NewAgentPreset::Path("shared/Q.yaml".into());
+            assert_eq!(svc.values.registry.new_agent_preset(), now);
+            assert_eq!(answer.new_agent_preset, Some(now));
+            assert!(answer.stopped.is_none());
         }
 
         // ADR-0426: a rename that rewrites preset files and agents is one hold — one signal; its refusals before the hold
@@ -9769,10 +10496,10 @@ claude: {changed: true}
             let svc = started(disk.start());
             let root = svc.numbers().root;
             let cases = [
-                ("engram", "x", RefusalClass::Conflict, MOUNT_READ_ONLY),
+                ("built-in", "x", RefusalClass::Conflict, MOUNT_RESERVED),
                 (
                     "team",
-                    "engram",
+                    "built-in",
                     RefusalClass::InvalidArgument,
                     MOUNT_NAME_INVALID,
                 ),
@@ -9845,7 +10572,7 @@ claude: {changed: true}
                 )
                 .unwrap();
             assert_eq!(answer.already_pointing, Pointing::default());
-            assert_eq!(row_names(&answer.status), ["library", "Team", "engram"]);
+            assert_eq!(row_names(&answer.status), ["library", "Team"]);
             assert_eq!(
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- Team/a.md\n")
@@ -9884,7 +10611,7 @@ claude: {changed: true}
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- team/a.md\n")
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(svc.numbers().root, root);
         }
 
@@ -9919,7 +10646,7 @@ claude: {changed: true}
                 root + 1,
                 "raised before the agents"
             );
-            assert_eq!(row_names(&stopped.status), ["library", "team", "engram"]);
+            assert_eq!(row_names(&stopped.status), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
 
             // The repeat with the tokens confirmed before the stop: the plan of what is left, nothing applied.
@@ -9939,7 +10666,7 @@ claude: {changed: true}
             assert_eq!(args["plan"]["unread"], json!([]));
             assert_eq!(args["plan"]["agents"].as_array().unwrap().len(), 1);
             assert_eq!(args["root_generation"], json!(root + 1));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
 
             // That plan confirmed with its own tokens finishes the rename.
@@ -9954,7 +10681,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert!(done.written.is_empty());
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert!(has(&svc, "shared/Q.yaml"));
             assert_eq!(stored(&disk)[1].0, "shared", "saved");
@@ -10011,10 +10738,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert_eq!(
                 text(&disk, "lib3", "Z.yaml"),
@@ -10063,7 +10787,7 @@ claude: {changed: true}
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- shared/a.md\n")
             );
-            assert_eq!(row_names(&stopped.status), ["library", "team", "engram"]);
+            assert_eq!(row_names(&stopped.status), ["library", "team"]);
             assert_eq!(stopped.status.root_generation, root, "not raised");
             assert!(
                 lock(&port.rewrites).is_empty(),
@@ -10094,7 +10818,7 @@ claude: {changed: true}
                 preset("instructions:\n- team/a.md\n- library/b.md\n"),
                 "nothing rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
 
             // That plan confirmed with its own tokens: the rename finishes and is saved.
             let done = svc
@@ -10108,7 +10832,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["shared/Q.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert_eq!(done.status.config, ConfigHealth::Ok);
             assert_eq!(stored(&disk)[1].0, "shared", "saved");
@@ -10129,7 +10853,7 @@ claude: {changed: true}
             );
             assert_eq!(code, LIBRARY_CONFIG_WRITE_FAILED);
             let status = svc.status();
-            assert_eq!(row_names(&status), ["library", "shared", "engram"], "live");
+            assert_eq!(row_names(&status), ["library", "shared"], "live");
             assert!(matches!(status.config, ConfigHealth::Unsaved { .. }));
             let (_, code, _) = code_of(
                 svc.rename_mount("teem", "shared", false, None, None)
@@ -10244,7 +10968,7 @@ claude: {changed: true}
             wait_read_blocked(&svc, blocked + 3);
             release.send(()).unwrap();
             let renamed = join(rename).unwrap();
-            assert_eq!(row_names(&renamed.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&renamed.status), ["library", "shared"]);
             for (what, refusal) in [
                 ("attach", join(stale_attach).err()),
                 ("add", join(stale_add).err()),
@@ -10369,11 +11093,11 @@ claude: {changed: true}
         }
 
         impl ProfileStore for ParkedStatus {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                self.agents.clone()
+            fn load(&self) -> StoredProfiles {
+                self.agents.clone().into()
             }
             fn status(&self) -> StoreStatus {
                 let door = lock(&self.door).take();
@@ -10422,7 +11146,7 @@ claude: {changed: true}
             );
             assert_eq!(code, LIBRARY_CONFIG_WRITE_FAILED);
             let status = svc.status();
-            assert_eq!(row_names(&status), ["library", "Team", "engram"], "live");
+            assert_eq!(row_names(&status), ["library", "Team"], "live");
             assert!(matches!(status.config, ConfigHealth::Unsaved { .. }));
             assert_eq!(stored(&disk)[1].0, "team", "not saved");
             svc.config.fail_writes(None);
@@ -10431,7 +11155,7 @@ claude: {changed: true}
 
             assert_eq!(repeated.status.config, ConfigHealth::Ok, "saved");
             assert_eq!(stored(&disk)[1].0, "Team");
-            assert_eq!(row_names(&repeated.status), ["library", "Team", "engram"]);
+            assert_eq!(row_names(&repeated.status), ["library", "Team"]);
             assert_eq!(repeated.already_pointing, Pointing::default());
         }
 
@@ -10466,10 +11190,7 @@ claude: {changed: true}
             let stopped = join(rename).unwrap();
 
             assert_eq!(stopped.written, ["library/P.yaml", "team/Q.yaml"]);
-            assert_eq!(
-                row_names(&stopped.status),
-                ["library", "team", "zed", "engram"]
-            );
+            assert_eq!(row_names(&stopped.status), ["library", "team", "zed"]);
             assert_eq!(stopped.status.root_generation, root, "not raised");
             let stop = stopped.stopped.expect("stopped at the lost mount");
             assert_eq!(stop.path.as_deref(), Some("zed/Z.yaml"));
@@ -10506,10 +11227,7 @@ claude: {changed: true}
                 .map(|mount| json!([mount["mount"], mount["state"], mount["paths"]]))
                 .collect();
             assert_eq!(unread, [json!(["zed", "missing", ["zed/Z.yaml"]])]);
-            assert_eq!(
-                row_names(&svc.status()),
-                ["library", "team", "zed", "engram"]
-            );
+            assert_eq!(row_names(&svc.status()), ["library", "team", "zed"]);
 
             let done = svc
                 .rename_mount(
@@ -10523,10 +11241,7 @@ claude: {changed: true}
 
             assert!(done.stopped.is_none());
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
 
             // Deleted outside Engram, its folder there: skipped as not found, the rename finishes.
             let disk = three_mounts();
@@ -10549,10 +11264,7 @@ claude: {changed: true}
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/P.yaml"]);
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", NOT_FOUND)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
         }
 
         // ADR-0400 decisions 12 and 17: a mount recorded readable whose folder is gone since its last walk (no scan
@@ -10613,10 +11325,7 @@ claude: {changed: true}
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/P.yaml", "shared/Q.yaml"]);
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
         }
 
         // ADR-0335 · ADR-0400 decision 12: the renamed mount itself lost while the hold walks it stops the rename with
@@ -10654,7 +11363,7 @@ claude: {changed: true}
                 (RefusalClass::Unavailable, LIBRARY_UNAVAILABLE)
             );
             assert_eq!(args["mount"], json!("team"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(svc.numbers().root, root, "nothing raised");
             let (class, code, args) = code_of(
                 svc.rename_mount(
@@ -10719,10 +11428,7 @@ claude: {changed: true}
                     "paths": ["zed/Z.yaml"],
                 }])
             );
-            assert_eq!(
-                row_names(&svc.status()),
-                ["library", "team", "zed", "engram"]
-            );
+            assert_eq!(row_names(&svc.status()), ["library", "team", "zed"]);
             let root = args["root_generation"].as_u64().unwrap();
             let answered = args["plan_digest"].as_str().unwrap().to_owned();
             let answer = svc
@@ -10730,10 +11436,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(answer.stopped.is_none() && answer.written.is_empty());
             assert_eq!(skipped_rows(&answer), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&answer.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&answer.status), ["library", "shared", "zed"]);
             assert_eq!(
                 text(&disk, "lib3", "Z.yaml"),
                 preset("instructions:\n- team/a.md\n")
@@ -10864,10 +11567,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", true, Some(root), Some(&answered))
                 .unwrap();
             assert_eq!(skipped_rows(&done), [("zed", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
 
             // Walked, then unreadable, holding no reference to `team`: nothing is left unread.
             let disk = three_mounts();
@@ -10883,10 +11583,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
             assert!(done.skipped.is_empty() && done.written.is_empty());
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "engram"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
         }
 
         // ADR-0400 decision 14: the repeat needs the failed save to have been this rename — the last saved list names
@@ -11000,7 +11697,7 @@ claude: {changed: true}
             assert_eq!(args["root_generation"], json!(root));
             assert_eq!(svc.numbers().root, root, "nothing raised");
             assert!(text(&disk, "lib", "P.yaml").contains("- team/a.md"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
         }
 
@@ -11122,7 +11819,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", true, Some(root), Some(&answered))
                 .unwrap();
             assert_eq!(done.written, ["library/P.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
         }
 
         // ADR-0405 decision 1: a file that comes to refer to the mount between the answered plan and
@@ -11158,7 +11855,7 @@ claude: {changed: true}
             assert_ne!(fresh, answered);
             assert!(text(&disk, "lib", "P.yaml").contains("- team/a.md"));
             assert!(text(&disk, "lib", "R.yaml").contains("- team/a.md"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
 
             let done = svc
                 .rename_mount("team", "shared", true, Some(root), Some(&fresh))
@@ -11213,7 +11910,7 @@ claude: {changed: true}
                 preset("instructions:\n- team/a.md\n"),
                 "nothing rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
         }
 
@@ -11245,11 +11942,11 @@ claude: {changed: true}
             );
             assert_eq!(args["plan"]["files"], json!([]));
             assert_eq!(args["plan"]["unread"], json!([]));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             let done = svc
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
         }
 
         // ADR-0405 decision 1 · ADR-0407 (review round 5): a preset that comes to refer to the mount after a stop — here
@@ -11332,7 +12029,7 @@ claude: {changed: true}
                 text(&disk, "lib2", "Q.yaml").contains("- team/a.md"),
                 "not rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "engram"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
 
             let done = svc
                 .rename_mount(
@@ -11345,7 +12042,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/R.yaml", "shared/Q.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "engram"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
         }
     }
 
@@ -11399,14 +12096,16 @@ claude: {changed: true}
         }
     }
 
-    /// A service over the mounts `library` (`/lib`) and `team` (`/team`), the agents `profiles`, a built-in folder
-    /// holding every built-in, the stat answers of `ops` and threads for jobs.
+    /// A service over the mounts `library` (`/lib`) and `team` (`/team`), the agents `profiles`, the built-in mount
+    /// (`/builtin`) holding the three shipped files, the stat answers of `ops` and threads for jobs.
     fn graph_service(
         profiles: Vec<AgentProfile>,
         ops: Arc<dyn FolderOps>,
     ) -> (Arc<LibraryService>, Arc<TestStore>) {
-        let builtin = crate::builtin::tests::full();
-        let store = TestStore::new(&["/lib", "/team"]);
+        let store = TestStore::new(&["/lib", "/team", "/builtin"]);
+        for (rel, text) in crate::defaults::fixtures::FILES {
+            store.mem("/builtin").file(rel, text);
+        }
         let mount = |name: &str, folder: &str| MountSetting {
             name: MountName::parse(name).unwrap(),
             place: MountPlace::Explicit(PathBuf::from(folder)),
@@ -11414,12 +12113,14 @@ claude: {changed: true}
         let mounts = vec![mount("library", "/lib"), mount("team", "/team")];
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(Registry::builtin_like()),
             config: LibraryConfig::mounted(Path::new("/state"), mounts),
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
-            builtin_dir: Some(builtin.path().to_path_buf()),
+            builtin_dir: Some(PathBuf::from("/builtin")),
+            shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -11535,9 +12236,24 @@ claude: {changed: true}
         assert_eq!(
             items,
             [
-                ("engram/default", NodeKind::Preset, true, true),
-                ("engram/priming", NodeKind::Instruction, true, true),
-                ("engram/settings/default", NodeKind::Settings, true, true),
+                (
+                    "built-in/instructions/priming.md",
+                    NodeKind::Instruction,
+                    true,
+                    true
+                ),
+                (
+                    "built-in/presets/default.yaml",
+                    NodeKind::Preset,
+                    true,
+                    true
+                ),
+                (
+                    "built-in/settings/default.yaml",
+                    NodeKind::Settings,
+                    true,
+                    true
+                ),
                 ("library/broken.yaml", NodeKind::Preset, false, false),
                 ("library/hooks/h", NodeKind::Hook, false, true),
                 ("library/odd.yaml", NodeKind::Unknown, false, false),
@@ -11572,17 +12288,19 @@ claude: {changed: true}
             Some("library")
         );
         assert_eq!(
-            node(&graph, "engram/priming").mount.as_deref(),
-            Some("engram")
+            node(&graph, "built-in/instructions/priming.md")
+                .mount
+                .as_deref(),
+            Some("built-in")
         );
         assert!(node(&graph, "library/top.yaml").rev.is_some());
 
         assert_eq!(
-            edges_of(&graph, &ann_id, "engram/default"),
+            edges_of(&graph, &ann_id, "built-in/presets/default.yaml"),
             [(Via::Default, None, None, None, None)]
         );
         assert!(
-            edges_of(&graph, &bob_id, "engram/default").is_empty(),
+            edges_of(&graph, &bob_id, "built-in/presets/default.yaml").is_empty(),
             "bob's slot is off"
         );
         assert_eq!(
@@ -11601,9 +12319,12 @@ claude: {changed: true}
                 "{from}"
             );
         }
-        for to in ["engram/priming", "engram/settings/default"] {
+        for to in [
+            "built-in/instructions/priming.md",
+            "built-in/settings/default.yaml",
+        ] {
             assert_eq!(
-                edges_of(&graph, "engram/default", to),
+                edges_of(&graph, "built-in/presets/default.yaml", to),
                 [(Via::Item, None, None, None, None)]
             );
         }
@@ -11628,7 +12349,7 @@ claude: {changed: true}
             "P.yaml",
             &preset(
                 "presets:\n  - library/Q.yaml\n  - library/gone.yaml\ninstructions:\n  - library/a.md\n\
-                 \x20 - {path: library/b.md, backend: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
+                 \x20 - {path: library/b.md, harness: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
                  \x20 - library/skills/s/ref.md\nskills:\n  - library/skills/s/SKILL.md\n",
             ),
         );
@@ -12075,7 +12796,7 @@ claude: {changed: true}
         );
         assert_eq!(
             store.scans(),
-            [scan("/lib", None)],
+            [scan("/lib", None), scan("/builtin", None)],
             "the mount that is not there is not walked"
         );
         let calls = ops.calls();
@@ -12086,7 +12807,7 @@ claude: {changed: true}
             .unwrap();
         svc.reference_graph(Some(Focus::Agent(ann.id)), &[ann.id])
             .unwrap();
-        assert_eq!(store.scans(), [scan("/lib", None)]);
+        assert_eq!(store.scans(), [scan("/lib", None), scan("/builtin", None)]);
         assert_eq!(ops.calls(), calls, "no folder op");
         assert_eq!(store.touched_under("/").len(), touched, "no store call");
     }
@@ -12103,7 +12824,7 @@ claude: {changed: true}
             "P.yaml",
             &preset(
                 "presets:\n  - 7\ninstructions:\n  - library/a.md\n  - library//typo.md\n\
-                 settings:\n  - {path: library/q.yaml, backend: codex}\nfolders:\n  - 5\n",
+                 settings:\n  - {path: library/q.yaml, harness: codex}\nfolders:\n  - 5\n",
             ),
         );
         lib.file("a.md", "a");
@@ -12168,8 +12889,8 @@ claude: {changed: true}
             [(
                 Via::Item,
                 None,
-                Some("backend-tag-not-allowed"),
-                Some(&json!({ "list": "settings", "index": 0, "backend": "codex" })),
+                Some("harness-tag-not-allowed"),
+                Some(&json!({ "list": "settings", "index": 0, "harness": "codex" })),
                 Some(9)
             )]
         );
@@ -12200,7 +12921,7 @@ claude: {changed: true}
             "T.yaml",
             &preset(
                 "presets:\n  - library/P.yaml\n  - team/U.yaml\ninstructions:\n  - team/gone.md\n\
-                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, backend: codex}\n",
+                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, harness: codex}\n",
             ),
         );
         team.file("U.yaml", &preset("presets:\n  - team/T.yaml\n"));
@@ -12222,7 +12943,7 @@ claude: {changed: true}
         assert_eq!(code(&walked, t, "library/a.md"), some("wrong-kind"));
         assert_eq!(
             code(&walked, t, "library/q.yaml"),
-            some("backend-tag-not-allowed")
+            some("harness-tag-not-allowed")
         );
 
         lock(&ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
@@ -12265,7 +12986,7 @@ claude: {changed: true}
         lib.file(
             "P.yaml",
             &preset(
-                "presets:\n  - {path: library/Q.yaml, backend: codex}\nsettings:\n  - {path: library/gone.yaml, backend: codex}\n",
+                "presets:\n  - {path: library/Q.yaml, harness: codex}\nsettings:\n  - {path: library/gone.yaml, harness: codex}\n",
             ),
         );
         lib.file("Q.yaml", &preset("presets:\n  - library/P.yaml\n"));
@@ -12277,8 +12998,8 @@ claude: {changed: true}
             [(
                 Via::Nest,
                 None,
-                Some("backend-tag-not-allowed"),
-                Some(&json!({ "list": "presets", "index": 0, "backend": "codex" })),
+                Some("harness-tag-not-allowed"),
+                Some(&json!({ "list": "presets", "index": 0, "harness": "codex" })),
                 Some(4)
             )]
         );
@@ -12366,27 +13087,22 @@ claude: {changed: true}
         );
     }
 
-    /// A library preset listing a built-in in its `presets` gets an edge to the built-in's node carrying
-    /// `builtin-in-library-preset`, as resolution refuses it.
+    /// ADR-0520 decision 2: a library preset listing a built-in preset in its `presets` gets a plain nesting edge to the
+    /// built-in's node — no problem on it.
     #[test]
-    fn a_built_in_in_a_library_presets_list_is_an_edge_carrying_builtin_in_library_preset() {
+    fn a_built_in_in_a_library_presets_list_is_a_plain_nesting_edge() {
         let ann = agent(&["library/P.yaml"]);
         let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
-        store
-            .mem("/lib")
-            .file("P.yaml", &preset("presets:\n  - engram/default\n"));
+        store.mem("/lib").file(
+            "P.yaml",
+            &preset("presets:\n  - built-in/presets/default.yaml\n"),
+        );
 
         let graph = whole_graph(&svc, &[&ann]);
-        assert!(node(&graph, "engram/default").builtin);
+        assert!(node(&graph, "built-in/presets/default.yaml").builtin);
         assert_eq!(
-            edges_of(&graph, "library/P.yaml", "engram/default"),
-            [(
-                Via::Nest,
-                None,
-                Some(resolve::BUILTIN_IN_LIBRARY_PRESET),
-                Some(&json!({ "path": "engram/default" })),
-                Some(4)
-            )]
+            edges_of(&graph, "library/P.yaml", "built-in/presets/default.yaml"),
+            [(Via::Nest, None, None, None, None)]
         );
     }
 

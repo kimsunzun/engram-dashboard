@@ -125,7 +125,7 @@ Decided by the user 2026-12-07 (no longer open): the master switch (old O2), the
 
 ## 6. Risks
 
-- **Integration base** — written on `v0.5.0/feat/multi-daemon` (S37), merged with master `f58937fa` (`868140c3`) but not merged into master. The branch's colliding tracking numbers were renumbered on that merge (T-171..T-187, T-159); the allocation rule that would stop new collisions is still the user's open question (T-159).
+- **Integration base** — written on `v0.5.0/feat/multi-daemon` (S37), merged with master `f58937fa` (`868140c3`) but not merged into master. The branch's colliding tracking numbers were renumbered on that merge (T-171..T-187, T-159); the allocation rule that stops new collisions = `docs/handbook/branch-commit.md`.
 - **Defaults all off** — dev users of this branch lose their links after the upgrade until they turn 「다른 PC와 연결」 and a method on (S37 never shipped, so no released user is affected).
 - **Same relay map** — with lookup off, a PC on n0's map and one on a private relay cannot meet without a direct address; the UI says so (R5e).
 - **Corporate LANs** often block multicast — ④ may stay empty; ID + relay or direct stays the path. Whether the company network (Cato) may carry relay, UDP or mDNS traffic is the security team's call, not decided here.

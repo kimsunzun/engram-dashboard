@@ -1,5 +1,5 @@
-//! Test doubles and builders shared by the daemon client's suites — the frontend-event recorder, the layout command
-//! table on a client, the usage-slot layout helpers.
+//! Test doubles and builders shared by the daemon client's suites and its callers' — the frontend-event recorder, the
+//! layout command table on a client, the usage-slot layout helpers, the daemon on / off recorder.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,7 +11,9 @@ use engram_dashboard_protocol::{
     UsageLimitSnapshot, UsageVendorState,
 };
 
+use super::control::DaemonControl;
 use super::events::DaemonEvents;
+use super::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use super::usage_interest::InterestAction;
 use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageInterest};
 use crate::commands::layout::OwnedSubs;
@@ -34,6 +36,8 @@ pub(crate) struct RecordingEvents {
     seen: std::sync::Mutex<Vec<String>>,
     // Hooks run one per `Connected` notice, front first (none left = nothing runs). They run synchronously on the connection driver's actor at the moment `Connected` is shown — the one handle on that moment without a wall clock. Do not panic inside a hook: the actor dies and the test ends on a timeout instead of an assertion; hand what you observed out and assert in the test body.
     on_connected: std::sync::Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>,
+    // `agent.list` asks handed out so far; off (`None`), the driver sends no ask — the tests measuring other writes see none.
+    roster_asks: std::sync::Mutex<Option<u64>>,
 }
 
 impl RecordingEvents {
@@ -46,6 +50,11 @@ impl RecordingEvents {
 
     pub(crate) fn seen(&self) -> Vec<String> {
         self.seen.lock().expect("recording events poisoned").clone()
+    }
+
+    /// Turns `agent.list` asks on — each ask is numbered from 1 and recorded as `ask:<ask>:<new_link>`, its answer as `roster:<ask>:<id>=<name>,…`.
+    pub(crate) fn take_roster(&self) {
+        *self.roster_asks.lock().expect("recording events poisoned") = Some(0);
     }
 
     pub(crate) fn then_on_connected(&self, hook: impl FnOnce() + Send + 'static) {
@@ -138,6 +147,21 @@ impl DaemonEvents for RecordingEvents {
         self.record("library_changed".to_string());
     }
 
+    fn harnesses_changed(&self, revision: u64) {
+        self.record(format!("harnesses_changed:{revision}"));
+    }
+
+    fn runtime_changed(
+        &self,
+        snapshot: &engram_dashboard_protocol::RuntimeSnapshot,
+        socket_epoch: u64,
+    ) {
+        self.record(format!(
+            "runtime_changed:{}:{socket_epoch}",
+            snapshot.revision
+        ));
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,
@@ -165,6 +189,25 @@ impl super::AgentNamesSink for RecordingEvents {
             .map(|agent| format!("{}={}", agent.id, agent.name))
             .collect();
         self.record(format!("names:{}", names.join(",")));
+    }
+
+    fn ask_roster(&self, new_link: bool) -> Option<u64> {
+        let ask = {
+            let mut asks = self.roster_asks.lock().expect("recording events poisoned");
+            let ask = asks.as_mut()?;
+            *ask += 1;
+            *ask
+        };
+        self.record(format!("ask:{ask}:{new_link}"));
+        Some(ask)
+    }
+
+    fn roster(&self, ask: u64, names: &[(String, String)]) {
+        let rows: Vec<String> = names
+            .iter()
+            .map(|(id, name)| format!("{id}={name}"))
+            .collect();
+        self.record(format!("roster:{ask}:{}", rows.join(",")));
     }
 }
 
@@ -320,7 +363,7 @@ impl AgentSpawner for NoSpawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         _cwd: String,
-        _backend: Option<AgentBackendKind>,
+        _choice: Option<crate::layout::SpawnChoice>,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>>
     {
         Box::pin(async { Err("this test does not spawn".to_string().into()) })
@@ -339,6 +382,30 @@ impl ThemeWindows for NoThemeWindows {
 }
 
 struct NoSettingsEvents;
+
+struct NoViewEvents;
+
+impl crate::layout::library_view::ViewStateEvents for NoViewEvents {
+    fn library_view_updated(
+        &self,
+        _windows: &[String],
+        _notice: &crate::layout::library_view::LibraryViewNotice,
+    ) {
+    }
+    fn library_selection(&self, _selection: &crate::layout::library_view::LibrarySelection) {}
+    fn library_collapse(
+        &self,
+        _windows: &[String],
+        _notice: &crate::layout::library_view::LibraryCollapseNotice,
+    ) {
+    }
+    fn agent_presets_collapse(
+        &self,
+        _windows: &[String],
+        _notice: &crate::layout::library_view::AgentPresetsNotice,
+    ) {
+    }
+}
 
 impl SettingsEvents for NoSettingsEvents {
     fn changed(&self, _change: &SettingsSnapshot) {}
@@ -378,7 +445,64 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
             Arc::default(),
             Arc::new(PopupCounter::default()),
         )),
+        view_events: Arc::new(NoViewEvents),
+        launch_blocks: Arc::new(crate::launch_block::LaunchBlocks::new(
+            Arc::default(),
+            Arc::new(NoBlockPorts),
+            Arc::new(NoBlockPorts),
+        )),
     })
+}
+
+// These suites never ask agentPresets.showBlocked — both ports refuse, so a stray call fails loudly instead of opening anything.
+struct NoBlockPorts;
+
+impl crate::launch_block::BlockedSource for NoBlockPorts {
+    fn launch_blocks<'a>(
+        &'a self,
+        _agent: &'a str,
+    ) -> crate::launch_block::PortFuture<
+        'a,
+        Result<crate::launch_block::DryRun, crate::launch_block::SourceRefusal>,
+    > {
+        Box::pin(async {
+            Err(crate::launch_block::SourceRefusal::Unreachable(
+                "no daemon in this harness".into(),
+            ))
+        })
+    }
+
+    fn attachments<'a>(
+        &'a self,
+        _agent: &'a str,
+    ) -> crate::launch_block::PortFuture<
+        'a,
+        Result<crate::launch_block::Attachments, crate::launch_block::SourceRefusal>,
+    > {
+        Box::pin(async {
+            Err(crate::launch_block::SourceRefusal::Unreachable(
+                "no daemon in this harness".into(),
+            ))
+        })
+    }
+}
+
+impl crate::launch_block::BlockWindowHost for NoBlockPorts {
+    fn require_ui(&self) -> Result<(), String> {
+        Err("no UI in this harness".into())
+    }
+    fn open(&self, _request: &crate::launch_block::OpenBlockWindow) -> Result<(), String> {
+        Err("no windows in this harness".into())
+    }
+    fn raise<'a>(
+        &'a self,
+        _label: &'a str,
+        _focus: bool,
+    ) -> crate::launch_block::PortFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn close(&self, _label: &str) {}
+    fn refresh(&self, _label: &str, _view: &crate::launch_block::BlockView) {}
 }
 
 // One shell command the daemon delivers (the shape in which an LLM's `engram layout.setSlotContent …` reaches the shell).
@@ -426,5 +550,43 @@ impl WindowHost for OpenWindows {
     fn release_spare(&self, _claim: &SpareClaim) {}
     fn require_ui(&self) -> Result<(), String> {
         Ok(())
+    }
+}
+
+/// Records each daemon on / off call in order; every stop answers `outcome`.
+pub(crate) struct FakeControl {
+    pub(crate) calls: Arc<std::sync::Mutex<Vec<String>>>,
+    outcome: StopOutcome,
+}
+
+impl FakeControl {
+    pub(crate) fn new(outcome: StopOutcome) -> Self {
+        Self {
+            calls: Arc::default(),
+            outcome,
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn note(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl DaemonControl for FakeControl {
+    fn stop(&self, plan: StopPlan, origin: StopOrigin) -> StopOutcome {
+        self.note(format!("stop:{plan:?}:{origin:?}"));
+        self.outcome
+    }
+
+    fn attach_in_background(&self) {
+        self.note("attach".into());
+    }
+
+    fn end_unpublished(&self) {
+        self.note("end_unpublished".into());
     }
 }

@@ -6,6 +6,8 @@
 
 // ADR-0310: the driver on the transport crate (TRD S21 trd-3 §6-2 U3) — every client runs on it.
 mod connection;
+// The daemon on / off calls the tray and the app's quit share (ADR-0012 seam).
+pub mod control;
 // ADR-0012: the seam for the connection's emits to the frontend (real AppHandle / recording fake / no-op); the reasons and contract live in that file's header.
 // `pub(crate)` on purpose: its consumers are the connection drivers inside this crate; opening it would leak the `AppHandle` carrier onto the lib surface.
 pub(crate) mod events;
@@ -39,14 +41,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use engram_dashboard_base::sync;
+use engram_dashboard_command::{CommandError, CommandFuture, ErrorCode};
 use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, AgentInfo};
 use engram_dashboard_transport::ws::WsDialer;
 use engram_dashboard_transport::SystemClock;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-pub use connection::{HandshakeError, StartAttempt};
-pub use connection::{LAUNCH_CALLER_WAIT, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS};
+pub use connection::{HandshakeError, PinnedFailure, StartAttempt};
+pub use connection::{
+    LAUNCH_CALLER_WAIT, LAUNCH_CLASS_ENVELOPES, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS,
+};
 use events::{DaemonEvents, TauriEmitter};
 // The assembly that discards notifications is harness-only (`events::NoDaemonEvents` doc) — it does not exist in production builds at all.
 #[cfg(test)]
@@ -138,12 +143,16 @@ impl SharedUsageInterest {
     }
 }
 
-/// Port receiving the name part of the daemon's `AgentListUpdated` — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`lib.rs`) calling `layout::apply::agent_names_updated`; harness = discard (`NoAgentNames`) · recording type.
+/// Port receiving agent names — the name part of the daemon's `AgentListUpdated` (the daemon's session list — live agents plus ended sessions not yet reaped) and the rows of the `agent.list` answers the driver asks for (every agent the daemon knows, live or not) — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`lib.rs`) calling `layout::apply::agent_names_updated` · `agent_roster_answered`; harness = discard (`NoAgentNames`) · recording type.
 /// - Separate from `events::DaemonEvents` (its doc forbids widening): that port only notifies the frontend while this one edits shell state (the ledger inside the layout lock).
 /// - The driver calls it holding no lock: the real one takes the layout lock, inside which the usage interest lock is taken ([`SharedUsageInterest`]) — calling it under that lock is the reverse order.
 /// - Never blocks beyond the layout lock's short critical section and swallows failures: a failed ledger edit is no reason to roll the connection back, and the next list refills it.
 pub trait AgentNamesSink: Send + Sync {
     fn agents(&self, agents: &[AgentInfo]);
+    /// The number of one `agent.list` ask, taken when it is sent — `None` = this port keeps no names from `agent.list` (a harness that does not measure them), so the driver sends no ask. `new_link` = the first ask of a new link (the port forgets the old link's live agents first).
+    fn ask_roster(&self, new_link: bool) -> Option<u64>;
+    /// The (agent id, name) rows of the answer to ask `ask`.
+    fn roster(&self, ask: u64, names: &[(String, String)]);
 }
 
 /// Discards the name-ledger port — harness-only, `#[cfg(test)]` for the same reason as `events::NoDaemonEvents`: in production it would let a client be assembled whose tab names stay at 「agent」 though the daemon list arrives.
@@ -153,6 +162,10 @@ pub(crate) struct NoAgentNames;
 #[cfg(test)]
 impl AgentNamesSink for NoAgentNames {
     fn agents(&self, _agents: &[AgentInfo]) {}
+    fn ask_roster(&self, _new_link: bool) -> Option<u64> {
+        None
+    }
+    fn roster(&self, _ask: u64, _names: &[(String, String)]) {}
 }
 
 #[cfg(test)]
@@ -484,6 +497,25 @@ impl DaemonClient {
             )));
     }
 
+    /// Runs one of the shell table's commands in this process ([`inbound::InboundReceiver::run_here`]) — `INTERNAL` before
+    /// [`Self::install_command_table`], `UNKNOWN_COMMAND` for a name the table lacks.
+    pub fn run_own_command(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<CommandFuture, CommandError> {
+        let receiver = self
+            .inbound
+            .get()
+            .ok_or_else(|| CommandError::internal("the shell command table is not plugged in"))?;
+        receiver.run_here(name, args).ok_or_else(|| {
+            CommandError::of(
+                ErrorCode::UnknownCommand,
+                format!("not a shell command: {name:?}"),
+            )
+        })
+    }
+
     pub fn state(&self) -> ConnectionState {
         self.status_rx.borrow().state
     }
@@ -528,6 +560,20 @@ impl DaemonClient {
             .map_err(|failure| failure.to_string())
     }
 
+    /// [`Self::send_command_on_sent`] with the socket marker of the connection the reply came on — the marker a webview
+    ///   reply carries (ADR-0195, as the usage push's `socket_epoch`). Contract: `LinkClient::send_command_marked`.
+    // ADR-0475
+    pub async fn send_command_marked(
+        &self,
+        cmd: AgentCommand,
+        on_sent: impl FnOnce() + Send,
+    ) -> Result<(AgentEvent, u64), protocol_state::CommandFailure> {
+        self.link
+            .send_command_marked(cmd, on_sent)
+            .await
+            .map(|(reply, generation)| (reply, generation.0))
+    }
+
     /// Same round trip as [`Self::send_command`] but keeps the failure's origin as a type (`CommandFailure::Daemon` = the daemon replied `Error`, `CommandFailure::Local` = ended shell-side) so callers need not read the wording (ADR-0281); text identical to the sibling's. Every failure inside this function (no request_id · not connected · channel closed · reply lost) is `Local`.
     /// Precondition: the caller already stamped a request_id into `cmd` (commands/agent.rs fills `RequestId::new()`), so the reply-matching key is known to the caller too and fits idempotency (same key on retry).
     pub async fn send_command_with_origin(
@@ -535,6 +581,37 @@ impl DaemonClient {
         cmd: AgentCommand,
     ) -> Result<AgentEvent, protocol_state::CommandFailure> {
         self.link.send_command(cmd).await
+    }
+
+    /// [`Self::send_command_with_origin`] bound to the connection of generation `on` (`None` = the one live now); a call whose
+    /// connection is no longer the live one is refused before anything is written. Answers the generation it went out on.
+    /// Contract: `LinkClient::send_command_on`.
+    pub async fn send_command_on(
+        &self,
+        cmd: AgentCommand,
+        on: Option<u64>,
+    ) -> Result<(u64, AgentEvent), PinnedFailure> {
+        self.link.send_command_on(cmd, on).await
+    }
+
+    /// The generation of the opened daemon connection; `None` = none is open. Contract: `LinkClient::opened_generation_now`.
+    pub fn opened_generation(&self) -> Option<u64> {
+        self.link.opened_generation_now()
+    }
+
+    /// Changes whenever the opened connection changes ([`Self::opened_generation`]).
+    pub fn subscribe_opened(&self) -> watch::Receiver<()> {
+        self.link.opened_watch()
+    }
+
+    /// [`Self::send_command_with_origin`], running `on_sent` once as the command is handed to the connection — after any wait
+    /// for the connection to open; not at all when the call fails before that. Contract: `LinkClient::send_command_on_sent`.
+    pub async fn send_command_on_sent(
+        &self,
+        cmd: AgentCommand,
+        on_sent: impl FnOnce() + Send,
+    ) -> Result<AgentEvent, protocol_state::CommandFailure> {
+        self.link.send_command_on_sent(cmd, on_sent).await
     }
 
     // ── T6b: fire-and-forget plane (Subscribe/Unsubscribe/Resize — no reply) ─────────────
@@ -652,4 +729,4 @@ impl Drop for DaemonClient {
 }
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;

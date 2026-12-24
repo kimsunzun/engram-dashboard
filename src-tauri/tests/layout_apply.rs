@@ -5,7 +5,7 @@
 // hangul-ok-end
 //! Run: `cargo test -p engram-dashboard --test layout_apply`, without `-- --test-threads=4`
 // hangul-ok-begin
-//! (no child process; rule = `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI has a dedicated step for this target (`.github/workflows/ci.yml`).
+//! (no child process; rule = `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI runs it with the package's other targets (`rust-shell` in `.github/workflows/ci.yml`).
 // hangul-ok-end
 //! Label issuing uses the real `PopupCounter` (only a probe shell around it) and subscription resync the real `OutputRouter` — fakes would verify the fake, not label monotonicity · routing. The other three ports (notification · OS window · spawn) are recording fakes.
 //!
@@ -22,10 +22,12 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 
-use engram_dashboard_protocol::AgentBackendKind;
+use engram_dashboard_command::ErrorCode;
+use engram_dashboard_lib::layout::SpawnChoice;
 use uuid::Uuid;
 
 use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
+use engram_dashboard_lib::commands::reference_graph::open_refusal;
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
     MoveStep, NewWindow, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync, TabBarSpot,
@@ -182,6 +184,8 @@ struct Host {
     closed: Mutex<Vec<String>>,
     placed: Mutex<Vec<String>>,
     during_open: Mutex<Option<DuringOpen>>,
+    /// Runs once at the next `is_open` — a write slipping into phase B of a move into an existing window.
+    during_is_open: Mutex<Option<DuringOpen>>,
     opened_at: Mutex<Vec<(String, WindowPlace, bool)>>,
     moves: Mutex<Vec<(String, WindowPlace)>>,
     steps: Mutex<Vec<MoveStep>>,
@@ -217,6 +221,7 @@ impl Host {
             closed: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
             during_open: Mutex::new(None),
+            during_is_open: Mutex::new(None),
             opened_at: Mutex::new(Vec::new()),
             moves: Mutex::new(Vec::new()),
             steps: Mutex::new(Vec::new()),
@@ -380,6 +385,9 @@ impl WindowHost for Host {
     // True for main (a static config window this fake never opened but always up in the real app; returning a popup slot to main uses it); otherwise only windows this fake opened and did not close.
     fn is_open(&self, label: &str) -> bool {
         self.probe.assert_outside("WindowHost::is_open");
+        if let Some(hook) = self.during_is_open.lock().unwrap().take() {
+            hook(&self.probe.0);
+        }
         label == MAIN_WINDOW_LABEL
             || (self.opened.lock().unwrap().iter().any(|l| l == label)
                 && !self.closed.lock().unwrap().iter().any(|l| l == label))
@@ -410,7 +418,7 @@ struct Spawner {
     calls: AtomicUsize,
     cwds: Mutex<Vec<String>>,
     /// Did the chosen backend reach the port — the call count alone cannot tell.
-    backends: Mutex<Vec<Option<AgentBackendKind>>>,
+    backends: Mutex<Vec<Option<SpawnChoice>>>,
     during: Mutex<Option<DuringOpen>>,
 }
 
@@ -421,6 +429,9 @@ impl Spawner {
             Ok(SpawnedAgent {
                 id: agent.to_string(),
                 notices: Vec::new(),
+                runtime: None,
+                notice_token: None,
+                notices_changed: false,
             }),
         )
     }
@@ -452,7 +463,7 @@ impl AgentSpawner for Spawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<AgentBackendKind>,
+        backend: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>> {
         Box::pin(async move {
             // An await inside the lock would make the command future lose `Send` and not compile; this probe checks the same wall as the sibling port.
@@ -1673,6 +1684,8 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
         apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
             .unwrap_err();
 
+    assert_eq!(open_refusal(err.clone()).code(), ErrorCode::Internal);
+    let err = err.to_string();
     assert!(err.contains("deadline"), "err={err}");
     assert_eq!(
         tree::find_slot(&w.snapshot(view).layout, slot),
@@ -1681,14 +1694,27 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
     assert_eq!(w.layout_events(), 0);
 }
 
-/// No empty slot in main's active tab: refused with the way out (`layout.setSlotContent` into an occupied area).
+/// No empty slot in main's active tab: a typed refusal (ADR-0503 d7) with the way out (`layout.setSlotContent` into an occupied
+/// area); the Tauri adapter answers it as CONFLICT with the reason the screen words, the text unchanged.
 #[test]
 fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
     let w = World::new();
     let (_view, _slot, _content) = w.view_with_filled_slot();
 
-    let err = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+    let refused = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
 
+    assert!(
+        matches!(refused, apply::OpenGraphError::NoEmptySlot(_)),
+        "{refused:?}"
+    );
+    let err = refused.to_string();
+    let answer = open_refusal(refused);
+    assert_eq!(answer.code(), ErrorCode::Conflict);
+    assert_eq!(answer.message(), err);
+    assert_eq!(
+        answer.args().and_then(|args| args.get("reason")),
+        Some(&serde_json::json!("no-empty-slot"))
+    );
     assert!(err.contains("no empty slot"), "err={err}");
     assert!(
         err.contains("layout.setSlotContent <area> --content ReferenceGraph"),
@@ -2791,7 +2817,8 @@ async fn spawn_into_creates_tab_and_places_agent() {
         "C:/tmp".to_string(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
 
     assert_eq!(id, agent.to_string());
     assert_eq!(spawner.calls(), 1);
@@ -2808,11 +2835,14 @@ async fn spawn_into_creates_tab_and_places_agent() {
     assert_eq!(w.layout_events(), 1);
 }
 
-/// Blocks only unknown words — a typo passing would die in the daemon (new) or silently start another backend (old daemon unaware of the field). The rejection message takes its vocabulary from the wire enum.
+/// ★The shell keeps no id list of its own★ — an unknown id goes to the daemon as typed, which refuses it with the
+/// unknown-harness wording before anything starts (ADR-0441: one authority; a shell list could go stale). Its refusal
+/// comes back as is and nothing is placed.
 #[tokio::test]
-async fn spawn_into_rejects_an_unknown_backend_before_spawning() {
+async fn spawn_into_forwards_an_unknown_backend_to_the_daemon() {
     let w = World::new();
-    let spawner = Spawner::ok(&w.state, Uuid::new_v4());
+    let refusal = "unknown harness 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
+    let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(
         &w.state,
@@ -2828,23 +2858,23 @@ async fn spawn_into_rejects_an_unknown_backend_before_spawning() {
     .await
     .unwrap_err();
 
-    assert!(err.message.contains("Not spawned"), "err={err}");
-    assert!(
-        err.message.contains("claude") && err.message.contains("codex"),
-        "must say what works: {err}"
+    assert_eq!(err.message, refusal, "the daemon's text comes back as is");
+    assert_eq!(
+        &*spawner.backends.lock().unwrap(),
+        &[Some(SpawnChoice {
+            harness: "codx".into(),
+            mode: None
+        })],
+        "the word reached the daemon as typed"
     );
-    assert_eq!(spawner.calls(), 0, "★rejected before the spawn★");
+    assert_eq!(w.resyncs(), 0, "nothing placed");
 }
 
-/// A known word goes to the port as is — green means the blanket rejection of ADR-0058 is really lifted. The shell does not look at policy (the daemon's `SpawnByCwd` handling does, ADR-0279), so every word the wire knows stands here; a word removed from the list is no longer measured anywhere.
+/// A word goes to the port as typed — the daemon folds and checks it (ADR-0441). The shell does not look at policy
+/// either (the daemon's `SpawnByCwd` handling does, ADR-0279).
 #[tokio::test]
 async fn spawn_into_forwards_a_known_backend() {
-    for (word, expected) in [
-        ("claude", AgentBackendKind::Claude),
-        (" claude ", AgentBackendKind::Claude),
-        ("codex", AgentBackendKind::Codex),
-        (" codex ", AgentBackendKind::Codex),
-    ] {
+    for word in ["claude", " claude ", "codex", " Codex "] {
         let w = World::new();
         let agent = Uuid::new_v4();
         let spawner = Spawner::ok(&w.state, agent);
@@ -2861,12 +2891,16 @@ async fn spawn_into_forwards_a_known_backend() {
             "C:/tmp".to_string(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .id;
 
         assert_eq!(id, agent.to_string());
         assert_eq!(
             &*spawner.backends.lock().unwrap(),
-            &[Some(expected)],
+            &[Some(SpawnChoice {
+                harness: word.to_string(),
+                mode: None
+            })],
             "{word}"
         );
     }
@@ -2894,7 +2928,8 @@ async fn spawn_into_accepts_blank_backend_as_unspecified() {
         "C:/tmp".to_string(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
 
     // A blank backend passed as "unspecified" is told from the rejection path only after the layout step too (rejection: zero spawns, zero layouts).
     assert_eq!(spawner.calls(), 1);
@@ -3018,6 +3053,7 @@ async fn spawn_into_takes_the_window_from_the_tab_and_refuses_a_foreign_one_befo
         Some(foreign_tab),
         None,
         None,
+        None,
         "C:/tmp".to_string(),
     )
     .await
@@ -3065,11 +3101,11 @@ async fn spawn_into_propagates_spawn_failure_untouched() {
     assert_eq!(w.resyncs(), 0);
 }
 
-/// A known word's policy rejection makes one trip to the daemon and returns as is with no layout (ADR-0279): the shell passes the word through only the port net, returns the port's `Err` message untouched and leaves the layout. `spawn_into_propagates_spawn_failure_untouched` has no word, so it cannot measure that. The message imitates a daemon policy refusal; the shell does not read it.
+/// A daemon refusal of a known word makes one trip to the daemon and returns as is with no layout (ADR-0279 · ADR-0441): the shell passes the word through only the port net, returns the port's `Err` message untouched and leaves the layout. `spawn_into_propagates_spawn_failure_untouched` has no word, so it cannot measure that. The message imitates the daemon's mode refusal; the shell does not read it.
 #[tokio::test]
 async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     let w = World::new();
-    let refusal = "backend 'codex' is a known word, but this surface does not create it now — test reason. Not spawned.";
+    let refusal = "agent harness 'codex' does not launch in Terminal mode now (it launches in: StreamJson). Not spawned.";
     let spawner = Spawner::new(&w.state, Err(refusal.to_string().into()));
 
     let err = apply::spawn_into(
@@ -3089,11 +3125,14 @@ async fn spawn_into_passes_a_daemon_refusal_through_without_placing() {
     assert_eq!(
         spawner.calls(),
         1,
-        "the shell does not look at the policy and asks the daemon"
+        "the shell does not check the harness and asks the daemon"
     );
     assert_eq!(
         &*spawner.backends.lock().unwrap(),
-        &[Some(AgentBackendKind::Codex)],
+        &[Some(SpawnChoice {
+            harness: "codex".into(),
+            mode: None
+        })],
         "the chosen word reached the port"
     );
     assert_eq!(err.message, refusal, "the daemon text comes back as is");
@@ -3134,6 +3173,7 @@ async fn spawn_into_passes_the_structured_daemon_refusal_through_without_placing
         None,
         None,
         Some("claude".to_string()),
+        None,
         "C:/tmp".to_string(),
     )
     .await
@@ -3160,6 +3200,9 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
     let started = |agent: Uuid| SpawnedAgent {
         id: agent.to_string(),
         notices: notices.clone(),
+        runtime: None,
+        notice_token: None,
+        notices_changed: false,
     };
 
     let w = World::new();
@@ -3170,6 +3213,7 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
         &w.subs,
         &w.ev,
         &spawner,
+        None,
         None,
         None,
         None,
@@ -3194,6 +3238,7 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
         None,
         Some(main),
         Some(taken),
+        None,
         None,
         "C:/tmp".to_string(),
     )
@@ -6665,6 +6710,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
         MAIN_WINDOW_LABEL,
         SpatialToken::TopRight,
         None,
+        None,
         "C:/work".into(),
     )
     .await
@@ -6695,6 +6741,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
             window,
             token,
             None,
+            None,
             "C:/work".into(),
         )
         .await
@@ -6723,6 +6770,7 @@ async fn spawn_into_at_places_the_agent_in_the_slot_the_word_picks() {
         &raced,
         MAIN_WINDOW_LABEL,
         SpatialToken::TopLeft,
+        None,
         None,
         "C:/work".into(),
     );
@@ -7027,6 +7075,7 @@ async fn spawn_into_at_does_not_place_elsewhere_when_the_word_picks_another_slot
         MAIN_WINDOW_LABEL,
         SpatialToken::Left,
         None,
+        None,
         "C:/work".into(),
     )
     .await
@@ -7232,4 +7281,275 @@ fn with_no_ui_a_reuse_dock_is_refused_before_the_window_moves() {
     assert_eq!(w.version(), version);
     assert_eq!(w.owner(view).as_deref(), Some(label.as_str()));
     assert_invariants(&w);
+}
+
+// ── Library{n} uniqueness on the move path (ADR-0428) ──────────────────────────
+
+impl World {
+    /// Main's visible tab split in two; the first area shows Library 1. Returns (tab, library area, other area).
+    fn library_and_spare(&self) -> (Uuid, Uuid, Uuid) {
+        let view = self.main_active();
+        let slot = self.empty_slot(view);
+        let other = apply::split_slot(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            view,
+            slot,
+            SplitDir::LeftRight,
+        )
+        .unwrap();
+        apply::set_slot_content(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            view,
+            slot,
+            SlotContent::Library { number: 1 },
+        )
+        .unwrap();
+        (view, slot, other)
+    }
+
+    /// The live areas showing Library 1 (in a window — the pop-out's temporary view is none).
+    fn library_one_holders(&self) -> Vec<Uuid> {
+        let mgr = self.state.0.lock().unwrap();
+        let wanted = engram_dashboard_lib::layout::find_focus::Wanted {
+            library: Some(1),
+            ..engram_dashboard_lib::layout::find_focus::Wanted::kind(
+                engram_dashboard_lib::layout::find_focus::FocusKind::Library,
+            )
+        };
+        mgr.candidates(&wanted, None)
+            .into_iter()
+            .map(|c| c.slot)
+            .collect()
+    }
+}
+
+#[test]
+fn a_second_library_slot_for_one_number_is_refused_at_the_public_write() {
+    let w = World::new();
+    let (view, slot, other) = w.library_and_spare();
+    let err = apply::set_slot_content(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        view,
+        other,
+        SlotContent::Library { number: 1 },
+    )
+    .unwrap_err();
+    assert!(err.contains("Library 1 is already open"), "{err}");
+    apply::set_slot_content(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        view,
+        slot,
+        SlotContent::Library { number: 1 },
+    )
+    .expect("writing the number again into its own area is no conflict");
+    assert_eq!(w.library_one_holders(), vec![slot]);
+}
+
+#[test]
+fn a_library_pop_out_and_dock_back_keeps_one_holder_throughout() {
+    let w = World::new();
+    let (view, slot, _) = w.library_and_spare();
+    // Phase B (the window is being made, the copy in a view in no window): the source is still the one holder.
+    let during: Arc<Mutex<Option<Vec<Uuid>>>> = Arc::default();
+    let seen = Arc::clone(&during);
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mgr = state.0.lock().unwrap();
+        let wanted = engram_dashboard_lib::layout::find_focus::Wanted {
+            library: Some(1),
+            ..engram_dashboard_lib::layout::find_focus::Wanted::kind(
+                engram_dashboard_lib::layout::find_focus::FocusKind::Library,
+            )
+        };
+        *seen.lock().unwrap() = Some(
+            mgr.candidates(&wanted, None)
+                .into_iter()
+                .map(|c| c.slot)
+                .collect(),
+        );
+    }));
+    let moved = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap();
+    assert_eq!(
+        during.lock().unwrap().clone(),
+        Some(vec![slot]),
+        "during: the source alone"
+    );
+    let holders = w.library_one_holders();
+    assert_eq!(holders.len(), 1, "out: one holder");
+    assert_eq!(
+        w.state.0.lock().unwrap().slot_window(holders[0]).as_deref(),
+        Some(moved.window.as_str())
+    );
+    assert!(!w.slots(view).contains(&slot), "the source area closed");
+    w.state
+        .0
+        .lock()
+        .unwrap()
+        .dock(
+            moved.tab,
+            DockTo::TabBar {
+                window: MAIN_WINDOW_LABEL.to_string(),
+                index: None,
+                after: None,
+            },
+            FocusPolicy::Keep,
+            DockMove::default(),
+        )
+        .unwrap();
+    let back = w.library_one_holders();
+    assert_eq!(back, holders, "back: the same one holder, now in main");
+    assert_eq!(
+        w.state.0.lock().unwrap().slot_window(back[0]).as_deref(),
+        Some(MAIN_WINDOW_LABEL)
+    );
+}
+
+#[test]
+fn a_library_number_opened_elsewhere_while_the_window_is_made_rolls_the_pop_out_back() {
+    let w = World::new();
+    let (view, slot, other) = w.library_and_spare();
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mut mgr = state.0.lock().unwrap();
+        mgr.set_slot_content(view, slot, SlotContent::Empty)
+            .unwrap();
+        mgr.set_slot_content(view, other, SlotContent::Library { number: 1 })
+            .expect("the number is free once the source let it go");
+    }));
+    let views_before = w.view_count();
+
+    let err = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap_err();
+
+    assert!(err.contains("Library 1 changed"), "{err}");
+    assert_eq!(
+        w.library_one_holders(),
+        vec![other],
+        "one holder — the area that took it"
+    );
+    assert_eq!(w.view_count(), views_before, "the temporary view went back");
+    let opened = w.host.opened.lock().unwrap().clone();
+    assert_eq!(
+        &*w.host.closed.lock().unwrap(),
+        &opened,
+        "the window opened for the move was withdrawn"
+    );
+    assert!(w.host.placed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_window_open_keeps_the_library_in_its_source_area() {
+    let w = World::failing_host();
+    let (view, slot, _) = w.library_and_spare();
+    let views_before = w.view_count();
+    let err = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap_err();
+    assert!(err.contains("window creation failed"), "{err}");
+    assert_eq!(w.library_one_holders(), vec![slot]);
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::Library { number: 1 })
+    );
+    assert_eq!(w.view_count(), views_before);
+}
+
+// A library pop-out docked back by a seam into main's tab: one holder, the same slot, and the same content generation — a focus
+// report sent with it still counts.
+#[test]
+fn a_library_popped_out_and_seam_docked_back_keeps_one_holder_and_its_generation() {
+    let w = World::new();
+    let (view, slot, _) = w.library_and_spare();
+    let moved = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap();
+    let holder = w.library_one_holders()[0];
+    let generation = w.state.0.lock().unwrap().content_generation(holder);
+    w.dock(
+        moved.tab,
+        DockDest::Seam {
+            target: view,
+            anchor: DockAnchor::Outer,
+            side: DockSide::Left,
+            share: DOCK_NEW_SHARE,
+        },
+        FocusPolicy::Reveal,
+    )
+    .unwrap();
+    assert_eq!(w.library_one_holders(), vec![holder]);
+    let mut mgr = w.state.0.lock().unwrap();
+    assert_eq!(mgr.slot_window(holder).as_deref(), Some(MAIN_WINDOW_LABEL));
+    assert!(
+        !mgr.list_windows().contains(&moved.window),
+        "the emptied pop-out left"
+    );
+    assert_eq!(mgr.content_generation(holder), generation);
+    assert_eq!(
+        mgr.report_focus(holder, generation, 10, MAIN_WINDOW_LABEL),
+        Ok(())
+    );
+}
+
+// Into an existing window: the number opened elsewhere during phase B rolls the move back — the copy goes, the target window stays.
+#[test]
+fn a_library_number_opened_elsewhere_during_a_move_into_an_existing_window_rolls_back_and_keeps_the_window(
+) {
+    let w = World::new();
+    let (view, slot, other) = w.library_and_spare();
+    let popup = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, other, None,
+    )
+    .unwrap();
+    let popup_slot = w.slots(popup.tab)[0];
+    let target = popup.window.clone();
+    let popup_tab = popup.tab;
+    *w.host.during_is_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mut mgr = state.0.lock().unwrap();
+        mgr.set_slot_content(view, slot, SlotContent::Empty)
+            .unwrap();
+        mgr.set_slot_content(popup_tab, popup_slot, SlotContent::Library { number: 1 })
+            .expect("the number is free once the source let it go");
+    }));
+    let views_before = w.view_count();
+    let closed_before = w.host.closed.lock().unwrap().clone();
+
+    let err = apply::move_slot_to_window(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &w.host,
+        &w.labels,
+        view,
+        slot,
+        Some(target.clone()),
+    )
+    .unwrap_err();
+
+    assert!(err.contains("Library 1 changed"), "{err}");
+    assert_eq!(w.library_one_holders(), vec![popup_slot]);
+    assert_eq!(w.view_count(), views_before, "the temporary view went back");
+    assert_eq!(
+        *w.host.closed.lock().unwrap(),
+        closed_before,
+        "no window withdrawn"
+    );
+    assert!(w.state.0.lock().unwrap().list_windows().contains(&target));
+    assert_eq!(
+        w.slots(popup_tab),
+        vec![popup_slot],
+        "the target tab is untouched"
+    );
 }

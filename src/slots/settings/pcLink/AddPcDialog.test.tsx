@@ -554,6 +554,8 @@ describe('the swapped buttons are held (F1)', () => {
     await connecting()
     const cancel = screen.getByTestId('pc-add-cancel')
     expect(isOff(cancel)).toBe(true)
+    // ui-rules R16
+    expect(cancel.style.cursor).toBe('default')
     await click(cancel)
     expect(sent('peer.remove')).toEqual([])
     await pastHold()

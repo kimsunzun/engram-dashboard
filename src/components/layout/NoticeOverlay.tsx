@@ -8,10 +8,12 @@
 import type { ReactNode } from 'react'
 
 import { ScrollArea } from '../ui/scroll-area'
+import { KeybindingsFileNotice, KeyFailureNotices } from './KeybindingNotices'
 
 /**
- * `children` = the notices to stack, in order from the top. No drawn notice (all `null`) → height 0.
- * ★A notice row must have an opaque background★ — the layer lays its own background to draw the gaps between rows (see `notice-stack` below); a transparent row would be drawn over it.
+ * `children` = the notices to stack, in order from the top; the keymap's bands (key-run failures, the keybindings file) follow them
+ * in every window, so a call site does not list them. No drawn notice (all `null`) → height 0.
+ * ★A notice row must have an opaque background★ — the layer lays none, so the canvas under it would show through.
  * ★The notice's text area must wrap at any position (`wrap-anywhere`)★ — Radix Viewport wraps children in `display: table; min-width: 100%` (`@radix-ui/react-scroll-area` 1.2.11); a long word with no break point (a path) would widen the table beyond the window, clip the horizontal side and push the ✕ off screen (static read — not measured in the GUI).
  */
 export default function NoticeOverlay({ children }: { children: ReactNode }) {
@@ -25,9 +27,11 @@ export default function NoticeOverlay({ children }: { children: ReactNode }) {
       style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 40 }}
     >
       <ScrollArea viewportClassName="max-h-[33vh]">
-        {/* Let the app background show through the 1px gap between rows — in dark, the notice background (`--surface-elevated`) and border (`--border`) are nearly the same, so overlapped row boundaries would be invisible. */}
-        <div data-testid="notice-stack" className="flex flex-col gap-px bg-background">
+        {/* ADR-0542: no gap between rows — the bands' own lines separate them (`NoticeBand`). */}
+        <div data-testid="notice-stack" className="flex flex-col">
           {children}
+          <KeyFailureNotices />
+          <KeybindingsFileNotice />
         </div>
       </ScrollArea>
     </div>

@@ -3,15 +3,14 @@
 //!
 //! ## Rules (invariants)
 //!
-//! - **From memory, one read lock.** After the first-scan entrance it reads the catalog, the built-ins and the profile
-//!   registry under one catalog read lock (library lock, then registry — the writers' order); a mount's state is
+//! - **From memory, one read lock.** After the first-scan entrance it reads the catalog and the profile registry under one catalog read lock (library lock, then registry — the writers' order); a mount's state is
 //!   [`State::seen`] only. It never goes through a read entrance's stat and walk again (`stat_named` →
 //!   `rewalk_unusable`), so a mount that is down costs the caller no wait and no IO.
 //! - **One node per path**, by catalog key. A skill or hook is one node at its folder: its marker file and the
 //!   instructions inside it are folded into that node (its `rev` covers them) unless something refers to one directly —
 //!   then that file is a node of its own, the marker file of kind [`NodeKind::Unknown`] with a `wrong-kind` edge.
-//! - **The launch check's codes, with no agent context.** An edge carries `not-found` · `wrong-kind` · `preset-cycle` ·
-//!   `builtin-in-library-preset` (a folder entry that does not normalize: `folder-path-relative`; an attached path that
+//! - **The launch check's codes, with no agent context.** An edge carries `not-found` · `wrong-kind` · `preset-cycle`
+//!   (a folder entry that does not normalize: `folder-path-relative`; an attached path that
 //!   does not parse: `item-path-invalid`; the reader's line problem of a preset entry — on the entry's edge when the
 //!   launch check and the cycle walk put none there, or, for an entry the reader could not model, on an edge to a node
 //!   of its own); a node carries its file's own error (the `library.list` row's state) or — in a mount that cannot
@@ -43,13 +42,13 @@ use crate::format::read::{FOLDER_PATH_RELATIVE, ITEM_PATH_INVALID, WRONG_KIND};
 use crate::format::{ListName, PresetDoc, Unmodeled};
 use crate::gate::MountState;
 use crate::launch::sha256_hex;
-use crate::mounts::BUILTIN_MOUNT;
-use crate::path::{AssetRef, BuiltinId, FolderRef, LibPath};
-use crate::resolve::{BUILTIN_IN_LIBRARY_PRESET, NOT_REGISTERED, PRESET_CYCLE};
+use crate::mounts::in_builtin;
+use crate::path::{AssetRef, FolderRef, LibPath, WellKnown};
+use crate::resolve::{NOT_REGISTERED, PRESET_CYCLE};
 use crate::store::ContentTag;
 use crate::{
-    mount_unavailable, row, LibraryRefusal, LibraryService, RefusalClass, State, UnavailableMount,
-    LIBRARY_UNAVAILABLE, NOT_FOUND,
+    mount_unavailable, row, unavailable_mounts, LibraryRefusal, LibraryService, RefusalClass,
+    State, UnavailableMount, LIBRARY_UNAVAILABLE, NOT_FOUND,
 };
 
 /// The code of an `item` bare name more than one node has (`args` = `{name, candidates}`).
@@ -65,7 +64,7 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     /// In the order they were found: the agents' attachments, then each preset's lists in path order.
     pub edges: Vec<Edge>,
-    /// The mounts that cannot be read, the built-in included (`library.list`'s whole-tree rule), and each first name of
+    /// The mounts that cannot be read (`library.list`'s whole-tree rule), and each first name of
     /// no registered mount a reference was met in (`missing` · `not registered`).
     pub unavailable: Vec<UnavailableMount>,
     /// The id of the node the graph was narrowed to (`target` / `item` resolved); `None` for the whole graph.
@@ -74,20 +73,21 @@ pub struct Graph {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// A library path as first met (a skill or hook: its folder; a built-in: `engram/…`); [`agent_node_id`] for an
+    /// A library path as first met (a skill or hook: its folder); [`agent_node_id`] for an
     /// agent; a folder entry's normalized path, or `<preset>#folder:<index>:<raw>` for one that does not normalize;
     /// `<agent node>#preset:<index>:<raw>` for an attached path that does not parse; `<preset>#<list>:<index>:<raw>`
     /// (`list` singular: `preset` · `instruction` · `skill` · `hook` · `settings` · `folder`) for a preset entry the
     /// reader could not model, `raw` its path when the reader kept one.
     pub id: String,
     pub kind: NodeKind,
-    /// The last name of a library path (a built-in's too: `engram/settings/default` → `default`); a folder entry's
+    /// The last name of a library path (`built-in/settings/default.yaml` → `default.yaml`); a folder entry's
     /// last name, or its text when it does not normalize; a malformed spelling's text; empty for an agent.
     pub name: String,
     /// The agent of an agent node.
     pub agent: Option<AgentId>,
     /// The mount a library path lies in (the path's first name when no mount is registered by it).
     pub mount: Option<String>,
+    /// A path in the built-in mount.
     pub builtin: bool,
     /// The catalog's change tag of the item's file — of every file folded into a skill or hook folder node.
     pub rev: Option<String>,
@@ -262,17 +262,7 @@ impl<'s> Builder<'s> {
                 if !judge {
                     self.unjudged.insert(index);
                 }
-                self.preset_edges(&from, doc, true, judge);
-            }
-        }
-        // A built-in preset is a node only once something reaches it; it lists built-ins only.
-        for id in BuiltinId::ALL {
-            let reached = self.at.get(&NodeKey::Lib(key(&id.path()))).copied();
-            if let (Some(index), ItemContent::Preset { doc, .. }) =
-                (reached, service.builtins.view(id).content)
-            {
-                let from = self.nodes[index].id.clone();
-                self.preset_edges(&from, doc, false, true);
+                self.preset_edges(&from, doc, judge);
             }
         }
         self.mark_cycles(&attached);
@@ -382,36 +372,7 @@ impl<'s> Builder<'s> {
                 name: item.path.file_name().to_owned(),
                 agent: None,
                 mount: Some(mount),
-                builtin: false,
-                rev: None,
-                problem,
-                used: false,
-            },
-        )
-    }
-
-    fn builtin_node(&mut self, id: BuiltinId) -> usize {
-        let path = id.path();
-        let at = NodeKey::Lib(key(&path));
-        if let Some(&index) = self.at.get(&at) {
-            return index;
-        }
-        let kind = match self.service.builtins.view(id).kind {
-            ItemKind::Preset => NodeKind::Preset,
-            ItemKind::Instruction => NodeKind::Instruction,
-            ItemKind::Settings => NodeKind::Settings,
-            _ => NodeKind::Unknown,
-        };
-        let problem = self.service.builtin_row(id).state;
-        self.push(
-            at,
-            Node {
-                id: path.as_str().to_owned(),
-                kind,
-                name: path.file_name().to_owned(),
-                agent: None,
-                mount: Some(BUILTIN_MOUNT.to_owned()),
-                builtin: true,
+                builtin: in_builtin(&item.path),
                 rev: None,
                 problem,
                 used: false,
@@ -435,14 +396,7 @@ impl<'s> Builder<'s> {
             args: json!({ "path": spelling, "list": list.key() }),
             line,
         };
-        let path = match at {
-            AssetRef::BuiltIn(id) => {
-                let index = self.builtin_node(*id);
-                let fits = list_of(self.service.builtins.view(*id).kind) == Some(list);
-                return (index, (!fits).then(wrong_kind));
-            }
-            AssetRef::Library(path) => path,
-        };
+        let AssetRef::Library(path) = at;
         let item = state.catalog.get(&key(path));
         let (mount, unusable) = self.mount_of(path);
         if let Some(mount_state) = unusable {
@@ -461,7 +415,7 @@ impl<'s> Builder<'s> {
                                 name: path.file_name().to_owned(),
                                 agent: None,
                                 mount: Some(mount),
-                                builtin: false,
+                                builtin: in_builtin(path),
                                 rev: None,
                                 problem: Some(mount_state),
                                 used: false,
@@ -494,7 +448,7 @@ impl<'s> Builder<'s> {
                                 name: path.file_name().to_owned(),
                                 agent: None,
                                 mount: Some(mount),
-                                builtin: false,
+                                builtin: in_builtin(path),
                                 rev: None,
                                 problem: None,
                                 used: false,
@@ -559,7 +513,7 @@ impl<'s> Builder<'s> {
             },
         );
         if attachments.default_preset {
-            let default = AssetRef::BuiltIn(BuiltinId::DefaultPreset);
+            let default = AssetRef::Library(WellKnown::DefaultPreset.path());
             let (to, problem) = self.target(&default, ListName::Presets, None);
             self.edge(
                 &from,
@@ -626,40 +580,19 @@ impl<'s> Builder<'s> {
         )
     }
 
-    /// The edges of preset `from`'s lists — `library` = a library preset (a built-in in its `presets` is
-    /// [`BUILTIN_IN_LIBRARY_PRESET`], as resolution refuses it). Each line problem of the reader is the problem of its
+    /// The edges of preset `from`'s lists. Each line problem of the reader is the problem of its
     /// entry's edge when that edge has none of its own (a launch-check code on the target or `preset-cycle` comes
     /// first), or — an entry the reader could not model — an edge to a node of its own. `judge` = false (a preset of
     /// a mount that cannot be read): its modelled entries are edges with no problem, its line problems nothing.
-    fn preset_edges(&mut self, from: &str, doc: &PresetDoc, library: bool, judge: bool) {
+    fn preset_edges(&mut self, from: &str, doc: &PresetDoc, judge: bool) {
         let judged = |problem: Option<Reason>| problem.filter(|_| judge);
         let mut entry_edges: HashMap<(ListName, u32), usize> = HashMap::new();
         for entry in &doc.presets {
             let line = Some(entry.line);
             let met = (entry.target.spelling(), line);
-            let edge = match &entry.target {
-                AssetRef::BuiltIn(id) if library => {
-                    let to = self.builtin_node(*id);
-                    let problem = Reason {
-                        code: BUILTIN_IN_LIBRARY_PRESET.to_owned(),
-                        args: json!({ "path": entry.target.spelling() }),
-                        line,
-                    };
-                    self.edge(
-                        from,
-                        to,
-                        Via::Nest,
-                        entry.backend.clone(),
-                        judged(Some(problem)),
-                        met,
-                    )
-                }
-                target => {
-                    let (to, problem) = self.target(target, ListName::Presets, line);
-                    let problem = judged(problem);
-                    self.edge(from, to, Via::Nest, entry.backend.clone(), problem, met)
-                }
-            };
+            let (to, problem) = self.target(&entry.target, ListName::Presets, line);
+            let problem = judged(problem);
+            let edge = self.edge(from, to, Via::Nest, entry.backend.clone(), problem, met);
             if let Some(origin) = entry.origin {
                 entry_edges.insert((ListName::Presets, origin.index), edge);
             }
@@ -871,7 +804,7 @@ impl<'s> Builder<'s> {
         self.nodes.sort_by(|a, b| {
             (a.kind != NodeKind::Agent, &a.id).cmp(&(b.kind != NodeKind::Agent, &b.id))
         });
-        let mut unavailable = self.service.whole_tree_unavailable(self.state);
+        let mut unavailable = unavailable_mounts(self.state);
         unavailable.extend(
             self.unregistered
                 .into_values()

@@ -9,6 +9,13 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PathKey(OsString);
 
+impl PathKey {
+    /// The folded spelling — for a stable name derived from the key (a digest); not an openable path.
+    pub fn as_os_str(&self) -> &std::ffi::OsStr {
+        &self.0
+    }
+}
+
 /// A key with only case folded — two paths whose spelling differs only in case get the same key. Other spelling differences are not
 /// folded, so to get the same key for the same file the caller picks the spelling first (separators · relative form · prefix).
 ///
@@ -35,6 +42,14 @@ pub fn path_key(path: &Path) -> PathKey {
 #[cfg(not(windows))]
 pub fn path_key(path: &Path) -> PathKey {
     PathKey(path.as_os_str().to_owned())
+}
+
+/// Whether `path` is `root` or below it — whole components compared after [`path_key`] folding, so the same spelling
+/// rules apply (the caller picks one spelling for both, such as two final paths of [`super::open_final`]).
+// ADR-0439
+pub fn is_within(path: &Path, root: &Path) -> bool {
+    std::path::PathBuf::from(path_key(path).0)
+        .starts_with(std::path::PathBuf::from(path_key(root).0))
 }
 
 /// Whether two paths are spelled the same except for case — exactly `path_key(a) == path_key(b)` (rules · the spelling the caller
@@ -85,6 +100,16 @@ fn upcase_unit(unit: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_within_compares_whole_components_with_case_folded_as_the_os_does() {
+        let root = Path::new("/data/engram");
+        assert!(is_within(Path::new("/data/engram"), root));
+        assert!(is_within(Path::new("/data/engram/plugins/x"), root));
+        assert!(!is_within(Path::new("/data/engram-other/x"), root));
+        assert!(!is_within(Path::new("/data"), root));
+        assert_eq!(is_within(Path::new("/DATA/Engram/x"), root), cfg!(windows));
+    }
 
     // (a, b, does NTFS read them as the same name) — measured 2026-11-01 (the volume set of the mapping comment above). On other
     //   OSes any spelling difference is a different name.

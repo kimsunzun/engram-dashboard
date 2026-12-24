@@ -42,7 +42,7 @@ function profile(
     name,
     display_name: displayName,
     parent_id: parentId,
-    command: { kind: 'Claude', extra_args: [], output_format: 'Terminal' },
+    command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd: 'C:/x',
     env: [],
     backend_session_id: null,
@@ -53,6 +53,7 @@ function profile(
     restart_count: 0,
     failed_reason: null,
     last_failure: lastFailure,
+    last_failure_reason: null,
     created_at: createdAt,
     last_active: 0,
     last_start_at: null,
@@ -332,5 +333,20 @@ describe('mergeTreeNodes — lastFailure', () => {
   it('without a record it is null (existing node shape unchanged)', () => {
     const out = mergeTreeNodes([profile('p1')], [])
     expect(out[0].lastFailure).toBeNull()
+    expect(out[0].lastFailureReason).toBeNull()
+  })
+
+  // ADR-0475: the reason text of a preparing launch's failure rides with the kind.
+  it('the record\'s reason text rides with the kind, on reserved and running nodes alike', () => {
+    const failed = { ...profile('p1', '', 0, null, null, 'RuntimeFailed'), last_failure_reason: 'adapter download failed' }
+    expect(mergeTreeNodes([failed], [])[0]).toMatchObject({ kind: 'reserved', lastFailure: 'RuntimeFailed', lastFailureReason: 'adapter download failed' })
+    expect(mergeTreeNodes([{ ...failed, id: 'a' }], [agent('a')])[0]).toMatchObject({ kind: 'running', lastFailureReason: 'adapter download failed' })
+  })
+
+  // ADR-0475: a preparing agent is listed, so it is a running node (and gets the stop action) — presence asks only "is the id listed".
+  it('a preparing agent is a running node', () => {
+    const preparing = agent('a', '', false, { type: 'Preparing', runtime: { plugin: 'claude', adapter: 'claude-agent-acp' } })
+    expect(agentPresence('a', [preparing], [profile('a')])).toBe('running')
+    expect(mergeTreeNodes([profile('a')], [preparing])[0]).toMatchObject({ kind: 'running', status: 'Preparing' })
   })
 })

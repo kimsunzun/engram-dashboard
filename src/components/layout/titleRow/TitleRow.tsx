@@ -3,6 +3,7 @@
 // Draggable area = this row itself (the top margin of normal state · the number badge position — the badge takes no presses) · the empty part of the tab strip (`TabBar`) · the empty draggable area (`dragRegion.ts`). Dimming = the text tokens under `data-window-active` (`styles/theme.css`).
 // ★Waiting mode (prewarmed window — ADR-0299) also draws this row, leaving out only the number badge and window buttons (`standby` · `number` = `null`)★ — it is outside the shell window model, so there is no number and window commands cannot find it. Removing the row would remount the tab bar on adoption (the tab bar row node changes — the empty frame clause of `WindowLayout`), and the waiting-time canvas size the shell copies into the model on adoption (`src-tauri/src/spare/mod.rs`) would be off from the screen by the top margin. Loading · boot failure screens also draw this row — with no OS frame it is the only place to move and close the window.
 // The minimum window size (§7-7) is computed from what this row drew — ★sent only after the window number is received★ (waiting · loading · boot failure do not send). The shell withdraws the open mark set at window open on that window's next report (head of `src-tauri/src/chrome/book.rs`), but for a prewarmed window the report during waiting and the one after adoption are on the same page and cannot be told apart by sequence number — a waiting-time report would withdraw the adoption-time mark first and the adopted window would not be pulled wider. Widening by the width of a screen without a number (no badge) is the same mismatch.
+// ADR-0540: ★this row stays usable under a modal★ — the empty draggable area and the window buttons carry `MODAL_LIVE` (a popout's ✕ does not), so the modal stack leaves them and this row alone; the tab bar and the badge go inert, and a press on them reaches this row and moves the window. The row publishes its height, which the modal's overlay starts below. ★A new part of this row is blocked under a modal unless it carries `MODAL_LIVE`★.
 
 import {
   useLayoutEffect,
@@ -14,6 +15,7 @@ import {
 } from 'react'
 
 import { MAIN_WINDOW_LABEL } from '../../../store/viewStore'
+import { MODAL_LIVE, TITLE_ROW_HEIGHT_VAR } from '../../ui/modalStack'
 import { windowFrame, type WindowFrameSource } from '../dock/windowFrame'
 import CaptionButtons from './CaptionButtons'
 import { dragProps } from './dragRegion'
@@ -42,6 +44,15 @@ export default function TitleRow({ label, number, standby = false, frame = windo
   const active = facts?.focused ?? true
   const buttons = !standby && (facts?.caption.buttons ?? true)
   const leading = facts?.caption.leading_inset ?? 0
+  const height = titleRowHeight(maximized)
+
+  // ADR-0540: in the commit that changes the row's height, before paint — an open modal's overlay moves with the row.
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${height}px`)
+    return () => {
+      document.documentElement.style.removeProperty(TITLE_ROW_HEIGHT_VAR)
+    }
+  }, [height])
 
   // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin change and when the badge width changes (digits · font · scale — observed); no number → not sent.
   const markerRef = useRef<HTMLSpanElement>(null)
@@ -75,7 +86,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
         display: 'flex',
         alignItems: 'flex-end',
         flexShrink: 0,
-        height: titleRowHeight(maximized),
+        height,
         boxSizing: 'border-box',
         paddingLeft: leading,
         background: 'var(--tab-bar-bg)',
@@ -84,7 +95,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
       }}
     >
       {children}
-      <div data-testid="title-grab-gap" aria-hidden {...dragProps()} style={GRAB_GAP} />
+      <div data-testid="title-grab-gap" aria-hidden {...dragProps()} {...MODAL_LIVE} style={GRAB_GAP} />
       {number !== null && <NumberMarker ref={markerRef} n={number} />}
       {buttons && (
         <CaptionButtons label={label} main={label === MAIN_WINDOW_LABEL} maximized={maximized} snapOverlay={facts?.caption.snap_overlay ?? false} />

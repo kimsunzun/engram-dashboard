@@ -362,8 +362,6 @@ fn open_runtime_window_at(
 }
 
 // `focused = false` = build without taking focus (the `FocusPolicy::Keep` of a docking new window · a spare window). If `true`, focus goes to this window even while hidden (wry puts it into the webview as soon as it is made — see the main-build comment in `state::placement`), the same moment as before showing.
-// Always built hidden — do not give the builder `visible(true)` (head of `crate::first_paint` — first-frame bleed-through).
-// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
 fn build_window(
     app: &AppHandle,
     label: &str,
@@ -374,21 +372,40 @@ fn build_window(
         Some((at, size)) => ((at.x, at.y), (size.width, size.height)),
         None => (cascade_position(label), POPOUT_DEFAULT_SIZE),
     };
+    build_runtime_webview(app, label, window_url(label), |builder| {
+        Ok(builder
+            // The title of an unnumbered window outside the model (including a hidden prewarmed window) — once it enters the model, the tab notification overwrites it (TRD S26-window-chrome §4-4).
+            .title(window_title(None, None))
+            .inner_size(w, h)
+            .position(x, y)
+            .focused(focused))
+    })
+}
+
+/// Builds runtime window `label` on page `url` (an app path): the webview environment's finish first, then `configure`
+/// (title, size, place, focus, frame — it runs after the finish, so it may override the frame the finish chose), always
+/// hidden. `Err` from `configure` builds nothing.
+// Always built hidden — do not give the builder `visible(true)` (head of `crate::first_paint` — first-frame bleed-through).
+// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs, launch-block windows) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
+// ADR-0283
+pub(crate) fn build_runtime_webview<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: String,
+    configure: impl FnOnce(
+        WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+    ) -> Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, String>,
+) -> Result<WebviewWindow, String> {
     // Do not build without the webview environment — a window that skipped the finish diverges in environment from other windows (ADR-0054).
     let env = app.try_state::<Arc<WebviewEnv>>().ok_or_else(|| {
         "runtime window creation failed: webview environment is not registered".to_owned()
     })?;
-    let window = env
-        .finish(
-            WebviewWindowBuilder::new(app, label, WebviewUrl::App(window_url(label).into()))
-                // The title of an unnumbered window outside the model (including a hidden prewarmed window) — once it enters the model, the tab notification overwrites it (TRD S26-window-chrome §4-4).
-                .title(window_title(None, None))
-                .inner_size(w, h)
-                .position(x, y)
-                .visible(false)
-                .focused(focused),
-            Backdrop::for_window(app, label),
-        )
+    let finished = env.finish(
+        WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into())),
+        Backdrop::for_window(app, label),
+    );
+    let window = configure(finished)?
+        .visible(false)
         .build()
         .map_err(|e| format!("runtime window creation failed: {e}"))?;
     keep_if_ui(label, window, crate::ui_host::require_ui(app), |window| {

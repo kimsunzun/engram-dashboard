@@ -7,6 +7,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SHOW_AFTER_MS, type RunResult } from '../../components/ui/daemonWait'
+import { Modal } from '../../components/ui/Modal'
+import { MODAL_LIVE } from '../../components/ui/modalStack'
 import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
@@ -221,9 +223,29 @@ describe('LeavePrompt — [Save]', () => {
     expect(screen.getByTestId('leave-prompt-conflict').textContent).toBe(
       en.pcLink.leaveConflict.replace('{field}', `${en.pcLink.methodRelay} ${en.pcLink.andMore.replace('{count}', '1')}`),
     )
-    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, false, false])
+    // The conflict took the question's place: [Discard] is held too, so the second click of a double click does not reach it.
+    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, true, false])
     expect(document.activeElement).toBe(button('cancel'))
+    await click(button('discard'))
     expect(asked.result()).toBeUndefined()
+    await advance(HOLD_MS)
+    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, false, false])
+  })
+
+  it('a prompt right after another dialog of the window holds [Save] and [Discard]; [Cancel] answers', async () => {
+    const a = panel({ patch: { relay: 'x' } })
+    mount('s1', a.reg)
+    await leave(['s1'])
+    await click(button('cancel'))
+    const asked = await leave(['s1'])
+    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, true, false])
+    await click(button('save'))
+    await click(button('discard'))
+    expect(a.saves).toEqual([])
+    expect(asked.result()).toBeUndefined()
+    await advance(HOLD_MS)
+    await click(button('discard'))
+    expect(asked.result()).toBe(true)
   })
 
   it('the same value for one field in two panels is no conflict', async () => {
@@ -253,6 +275,8 @@ describe('LeavePrompt — [Save]', () => {
 
     const off = panel({ patch: { lan: false } })
     mount('off', off.reg)
+    // Past the hold of a prompt that follows the one before.
+    await advance(HOLD_MS)
     await leave(['off'])
     await click(button('save'))
     expect(off.saves).toEqual([{ lan: false }])
@@ -323,6 +347,24 @@ describe('LeavePrompt — the focus', () => {
     } finally {
       opener.remove()
     }
+  })
+
+  // ADR-0540: a title-row button is not inert under a modal, so it could take the focus out of the modal still open.
+  it('closing beneath another modal does not give the focus to a title-row button that had it', async () => {
+    render(<button type="button" data-testid="caption" {...MODAL_LIVE} />)
+    screen.getByTestId('caption').focus()
+    mount('s1', panel({ patch: { relay: 'https://r' } }).reg)
+    await leave(['s1'])
+    render(
+      <Modal testId="above" labelledBy="above-title">
+        <p id="above-title">above</p>
+      </Modal>,
+    )
+    const above = document.activeElement
+    expect(screen.getByTestId('above').contains(above)).toBe(true)
+    await act(async () => askedLeave()?.settle(false))
+    expect(prompt()).toBeNull()
+    expect(document.activeElement).toBe(above)
   })
 
   it('stays put when that element left the page meanwhile', async () => {

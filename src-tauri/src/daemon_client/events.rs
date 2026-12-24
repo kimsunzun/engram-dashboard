@@ -5,14 +5,15 @@
 // ADR-0012
 
 use engram_dashboard_protocol::{
-    AgentId, AgentInfo, AgentProfile, AgentStatus, PeerState, RestoreReport, UsageLimitSnapshot,
+    AgentId, AgentInfo, AgentProfile, AgentStatus, PeerState, RestoreReport, RuntimeSnapshot,
+    UsageLimitSnapshot,
 };
 use tauri::Emitter;
 
 use super::ConnectionStatus;
 
 /// Notification port from the daemon connection to the frontend. Called only while no lock is held (ADR-0006). The implementation swallows failures: a window that does not exist yet or a closed channel is no reason to roll back the connection; the frontend recovers on the next broadcast or re-query (same contract as `crate::layout::LayoutEvents`).
-/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] is one; so is [`Self::peer_state_updated`], ADR-0394). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
+/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] and [`Self::harnesses_changed`] are; so is [`Self::peer_state_updated`], ADR-0394). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
 pub(crate) trait DaemonEvents: Send + Sync {
     /// The link's connection status changed — `(state, band, cause)`, any part. The payload is the frontend contract: the serialized [`ConnectionStatus`] (`src/api/tauriTransport.ts` parses it; the `daemon_connection_state` pull returns the same value).
     fn connection_status(&self, status: &ConnectionStatus);
@@ -30,6 +31,18 @@ pub(crate) trait DaemonEvents: Send + Sync {
     /// The library changed (the daemon's bare `LibraryChanged`) — no payload; a view showing library data asks again.
     // ADR-0426
     fn library_changed(&self);
+
+    /// An agent harness changed state (the daemon's `HarnessesChanged`) — `revision` only; a view showing harnesses asks
+    /// `harness.list` again.
+    // ADR-0441
+    fn harnesses_changed(&self, revision: u64);
+
+    /// The plugin runtime store's snapshot (the daemon's `RuntimeChanged`) — every window gets it; a view showing a preparing
+    ///   agent's progress reads it (and asks `runtime.status` again on every reconnect). `socket_epoch` = marker of the socket it
+    ///   came from, the same marker as [`Self::usage_limits_updated`]'s (ADR-0195): the store's revision restarts with each daemon
+    ///   run, so the receiver forgets its revision floor only when this grows.
+    // ADR-0475
+    fn runtime_changed(&self, snapshot: &RuntimeSnapshot, socket_epoch: u64);
 
     /// One usage snapshot — once per daemon broadcast. `labels` = the windows that receive it (those with a usage slot — never empty), `socket_epoch` = marker of the socket it came from (ADR-0195 · the receiver forgets the revision only when this grows). Choosing the window is the receiving webview's job — it is sent to all webviews.
     fn usage_limits_updated(
@@ -49,6 +62,15 @@ struct UsageLimitsUpdatedPayload<'a> {
     labels: &'a [String],
     socket_epoch: u64,
     snapshot: &'a UsageLimitSnapshot,
+}
+
+/// Payload of `"runtime-changed"` — the field names are the contract with the webview (`ShellRuntimeChanged` in
+///   `src/api/tauriTransport.ts`), the usage payload's `socket_epoch` beside the snapshot; change the receiving side together.
+// ADR-0475
+#[derive(serde::Serialize, Clone)]
+struct RuntimeChangedPayload<'a> {
+    socket_epoch: u64,
+    snapshot: &'a RuntimeSnapshot,
 }
 
 /// Production adapter — pushes to all webviews through the real `AppHandle`. Every `Err` from `emit` is swallowed (trait contract above). It owns the handle because the connection task is `'static` and lives across reconnects. The field is deliberately not `pub`: the only assembler is the production constructor (`super::DaemonClient::new_real_with_owned_runtime`, same parent module) — opened outward, a path would appear taking the `AppHandle` back out of this type and it would stop being a seam and become an `AppHandle` carrier.
@@ -91,6 +113,20 @@ impl DaemonEvents for TauriEmitter {
         let _ = self.0.emit("library-changed", ());
     }
 
+    fn harnesses_changed(&self, revision: u64) {
+        let _ = self.0.emit("harnesses-changed", revision);
+    }
+
+    fn runtime_changed(&self, snapshot: &RuntimeSnapshot, socket_epoch: u64) {
+        let _ = self.0.emit(
+            "runtime-changed",
+            RuntimeChangedPayload {
+                socket_epoch,
+                snapshot,
+            },
+        );
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,
@@ -126,6 +162,8 @@ impl DaemonEvents for NoDaemonEvents {
     fn restore_result(&self, _report: &RestoreReport) {}
     fn profile_list_updated(&self, _profiles: &[AgentProfile]) {}
     fn library_changed(&self) {}
+    fn harnesses_changed(&self, _revision: u64) {}
+    fn runtime_changed(&self, _snapshot: &RuntimeSnapshot, _socket_epoch: u64) {}
     fn usage_limits_updated(
         &self,
         _snapshot: &UsageLimitSnapshot,
@@ -177,6 +215,39 @@ mod tests {
         assert_eq!(wire["labels"], serde_json::json!(["main"]));
         assert_eq!(wire["socket_epoch"], 7);
         assert_eq!(wire["snapshot"]["revision"], 3);
+    }
+
+    // ADR-0475: the webview reads the runtime push by these two names (`ShellRuntimeChanged` in `src/api/tauriTransport.ts`).
+    #[test]
+    fn runtime_changed_payload_keys_are_the_webview_contract() {
+        let entry = engram_dashboard_protocol::RuntimeEntry {
+            state: engram_dashboard_protocol::RuntimeState::Ready,
+            reason: None,
+            url: None,
+            path: Some("node".into()),
+            bytes: None,
+            total: None,
+        };
+        let snapshot = RuntimeSnapshot {
+            revision: 4,
+            node: entry,
+            adapters: vec![],
+        };
+        let wire = serde_json::to_value(RuntimeChangedPayload {
+            socket_epoch: 7,
+            snapshot: &snapshot,
+        })
+        .unwrap();
+        let mut keys: Vec<&str> = wire
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["snapshot", "socket_epoch"]);
+        assert_eq!(wire["socket_epoch"], 7);
+        assert_eq!(wire["snapshot"]["revision"], 4);
     }
 
     // The `daemon-connection-state` payload and the pull reply, byte for byte — `src/api/tauriTransport.ts` reads these words and keys; `tauriTransport.test.ts` feeds the same shapes as objects.

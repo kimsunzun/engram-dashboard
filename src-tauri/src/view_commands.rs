@@ -54,9 +54,15 @@ pub const VIEW_REPLY_DEADLINE: Duration = Duration::from_secs(4);
 pub const VIEW_HOP_MARGIN: Duration = Duration::from_secs(3);
 
 /// The codes a webview failure may carry to the caller (`referenceGraph.show` passes on the daemon's `CONFLICT` /
-/// `NOT_FOUND` from resolving its target). Every one is advertised ([`ViewCommandHelp::to_catalog_item`]); any other
-/// code, or none, is `INTERNAL` ([`webview_failure`]).
-pub const WEBVIEW_ERROR_CODES: [ErrorCode; 2] = [ErrorCode::Conflict, ErrorCode::NotFound];
+/// `NOT_FOUND` from resolving its target, and the shell's own `CONFLICT` with `args.reason` `no-empty-slot` when it
+/// would open a viewer and main's visible tab has no empty area — ADR-0503 d7; a webview command's own argument check
+/// answers `INVALID_ARGUMENT`). Every one is advertised for every webview command ([`ViewCommandHelp::to_catalog_item`]);
+/// any other code, or none, is `INTERNAL` ([`webview_failure`]).
+pub const WEBVIEW_ERROR_CODES: [ErrorCode; 3] = [
+    ErrorCode::Conflict,
+    ErrorCode::NotFound,
+    ErrorCode::InvalidArgument,
+];
 
 /// The error a webview failure becomes: the named code when it is one of [`WEBVIEW_ERROR_CODES`] (with `args` when
 /// they are a non-empty object), else `INTERNAL` with the message alone — a code the bridge does not advertise must
@@ -122,6 +128,12 @@ pub struct ViewCommandHelp {
     pub args: BTreeMap<String, ViewArgSchema>,
     #[serde(default)]
     pub required: Vec<String>,
+    /// The arguments that name an agent — the webview's `#[agent_ref]`: carried in the registration packet's
+    /// `CommandDecl::agent_args`, so the daemon turns a name there into an id before relaying (ADR-0308). Only declared
+    /// fields are kept ([`ViewCommandHelp::marked_agent_args`]). An in-window call never reaches the daemon and stays id-only.
+    // ADR-0503 d6
+    #[serde(rename = "agentArgs", default)]
+    pub agent_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,8 +204,27 @@ impl ReportOutcome {
     }
 }
 
-/// ADR-0156
-type Shapes = BTreeMap<String, String>;
+/// One advertised name's registration: the catalog item and the marked agent arguments (both go into its `CommandDecl`, so
+/// a change of either is a change of the advertisement).
+// ADR-0156 · ADR-0503 d6
+#[derive(Debug, Clone, PartialEq)]
+struct Shape {
+    help: String,
+    agent_args: Vec<String>,
+}
+
+impl Shape {
+    fn decl(&self, name: &str) -> CommandDecl {
+        CommandDecl {
+            name: name.to_string(),
+            help: self.help.clone(),
+            agent_args: self.agent_args.clone(),
+            deadline: engram_dashboard_command::DeadlineClass::Ordinary,
+        }
+    }
+}
+
+type Shapes = BTreeMap<String, Shape>;
 
 /// Per-window reports, kept as they are — do not merge. The advertised list and the envelope-receiving window must come from the same window: merged, a popout's report swaps the list while delivery keeps going to main, so the daemon advertises B and main runs A (an advertised name goes out as `UNKNOWN_COMMAND`, or a running name is not advertised). Every window uploads the same static `contributions` today, but no contract is laid on that coincidence.
 #[derive(Default)]
@@ -256,6 +287,8 @@ pub struct ViewCommandBridge {
 struct Waiting {
     seat: u64,
     target: String,
+    /// The command's name — for [`ViewCommandBridge::settle`]'s failure log line.
+    name: String,
     /// When this round trip's own deadline passes (monotonic) — what [`ViewCommandBridge::deadline_of`] answers.
     deadline: Instant,
     answer: oneshot::Sender<Result<serde_json::Value, CommandError>>,
@@ -325,8 +358,11 @@ impl ViewCommandBridge {
                 refused.push(decl.name);
                 continue;
             }
-            let help = decl.help.to_catalog_item(&decl.name, effect);
-            next.insert(decl.name, help);
+            let shape = Shape {
+                help: decl.help.to_catalog_item(&decl.name, effect),
+                agent_args: decl.help.marked_agent_args(),
+            };
+            next.insert(decl.name, shape);
         }
 
         self.prune_dead();
@@ -340,13 +376,8 @@ impl ViewCommandBridge {
 
         let added = current
             .iter()
-            .filter(|(name, help)| previous.get(*name) != Some(help))
-            .map(|(name, help)| CommandDecl {
-                name: name.clone(),
-                help: help.clone(),
-                agent_args: Vec::new(),
-                deadline: engram_dashboard_command::DeadlineClass::Ordinary,
-            })
+            .filter(|(name, shape)| previous.get(*name) != Some(shape))
+            .map(|(name, shape)| shape.decl(name))
             .collect();
         let removed = previous
             .keys()
@@ -406,6 +437,15 @@ impl ViewCommandBridge {
         }
         let slot = waiting.remove(&parsed).expect("the seat seen just above");
         drop(waiting);
+        // ADR-0446 rule b: every failed webview outcome passes here, so this is its log line — name and code, never the arguments.
+        if let Err(error) = &outcome {
+            tracing::warn!(
+                window = %from,
+                command = %slot.name,
+                code = error.code().as_str(),
+                "webview command failed"
+            );
+        }
         slot.answer
             .send(outcome)
             .map_err(|_| format!("the party to receive the reply is already gone: {parsed}"))
@@ -439,15 +479,8 @@ impl ViewCommandBridge {
     }
 }
 
-fn decls_of(map: &BTreeMap<String, String>) -> Vec<CommandDecl> {
-    map.iter()
-        .map(|(name, help)| CommandDecl {
-            name: name.clone(),
-            help: help.clone(),
-            agent_args: Vec::new(),
-            deadline: engram_dashboard_command::DeadlineClass::Ordinary,
-        })
-        .collect()
+fn decls_of(map: &Shapes) -> Vec<CommandDecl> {
+    map.iter().map(|(name, shape)| shape.decl(name)).collect()
 }
 
 impl ViewCommandHelp {
@@ -455,7 +488,7 @@ impl ViewCommandHelp {
     /// `effect` is the webview's value as is ([`ViewEffect`]); the other three are decided here:
     /// - `since: 1` — a webview-path name has no generation; counting generations would need a catalog number on that side, so it is pinned to the first generation rather than invented.
     /// - `ok: {}` — "anything": webview `run` returns vary per command (void · id · Promise) with no contract, so unknown is written instead of an invented shape.
-    /// - `errors` — the whole set this bridge can emit ([`ViewCommandBridge`] branches): webview failure (`INTERNAL`, or one of [`WEBVIEW_ERROR_CODES`] the webview named — [`webview_failure`]) · deadline (`TIMEOUT`) · no window to send to (`UNSUPPORTED`) · same number already running (`REQUEST_ID_CONFLICT`). Do not emit an unadvertised code — callers build branching from this list and an unlisted code falls to their default (usually "unknown failure"). An argument mistake still goes out as `INTERNAL` + text.
+    /// - `errors` — the whole set this bridge can emit ([`ViewCommandBridge`] branches): webview failure (`INTERNAL`, or one of [`WEBVIEW_ERROR_CODES`] the webview named — [`webview_failure`]) · deadline (`TIMEOUT`) · no window to send to (`UNSUPPORTED`) · same number already running (`REQUEST_ID_CONFLICT`). Do not emit an unadvertised code — callers build branching from this list and an unlisted code falls to their default (usually "unknown failure").
     /// `effect` is taken as an argument and `self`'s `Option` is not read — reading it here would revive "what if no value", whose every answer is a false advertisement; [`ViewCommandBridge::report`] already peeled the field.
     fn to_catalog_item(&self, name: &str, effect: ViewEffect) -> String {
         let errors: Vec<&str> = [
@@ -479,6 +512,18 @@ impl ViewCommandHelp {
         });
         // Serialization cannot fail (all JSON values); it still folds to an empty string rather than killing the packet — an empty `help` was dropped by the report filter, so reaching here means the contract is broken, and the log carries that signal.
         serde_json::to_string(&item).unwrap_or_default()
+    }
+
+    /// The marked agent arguments that are declared fields, in the order given, each once — a mark on no field would make
+    /// the daemon rewrite an argument the command does not take (as `required` keeps only declared fields).
+    fn marked_agent_args(&self) -> Vec<String> {
+        let mut marked: Vec<String> = Vec::new();
+        for field in &self.agent_args {
+            if self.args.contains_key(field) && !marked.contains(field) {
+                marked.push(field.clone());
+            }
+        }
+        marked
     }
 
     fn args_schema(&self) -> serde_json::Value {
@@ -548,6 +593,7 @@ impl ViewCommandPort for ViewCommandBridge {
             &self.pending,
             request_id,
             &target,
+            &request.name,
             Instant::now() + self.deadline,
             answer,
         ) else {
@@ -611,6 +657,7 @@ impl PendingSlot {
         pending: &Arc<Pending>,
         request_id: RequestId,
         target: &str,
+        name: &str,
         deadline: Instant,
         answer: oneshot::Sender<Result<serde_json::Value, CommandError>>,
     ) -> Option<Self> {
@@ -622,6 +669,7 @@ impl PendingSlot {
                 vacancy.insert(Waiting {
                     seat,
                     target: target.to_string(),
+                    name: name.to_string(),
                     deadline,
                     answer,
                 });

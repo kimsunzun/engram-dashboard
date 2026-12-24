@@ -1,16 +1,19 @@
-// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup and the PC
-//   connection tab's dialogs. A new modal adds no portal, stack, trap or shortcut code of its own.
-// ★It renders in the window's top layer★ through a portal to the document body, never inside a slot (ADR-0429), capped at the window
-//   with its own scroll (ADR-0431).
+// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup, the PC
+//   connection tab's dialogs and the agent monitoring picker (ADR-0531). A new modal adds no portal, stack, trap or shortcut code of its own.
+// ★It renders in the window's top layer★ through a portal to the document body, never inside a slot (ADR-0429), capped at the area
+//   below the title row with its own scroll (ADR-0431).
+// ★The title row stays usable★ (ADR-0540): the overlay starts below it (`TITLE_ROW_HEIGHT_VAR` — the whole window where no row publishes
+//   its height), and a strip of the overlay that takes no pointer dims the row with the rest.
 // ★While one is open the rest of the window is inert★ through this window's modal stack (`modalStack.ts` `useModalLayer`): only the
-//   topmost modal applies inert — to the app and to the overlays of the modals beneath it — and when it closes the next one down applies
-//   it again and is told so (`onTopAgain`).
+//   topmost modal applies inert — to the app, but for the live parts of the title row, and to the overlays of the modals beneath it —
+//   and when it closes the next one down applies it again and is told so (`onTopAgain`).
 // ★The shortcut dispatcher is paused★ with a hold of the modal's own (`pauseKeybindings` — released on unmount), taken right after commit,
 //   before paint, so no key in between reaches a shortcut beneath it. Tab stays inside the dialog box and skips disabled controls.
 // ★A portal's events still bubble up the React tree★ to the slot's `LayoutLeaf` (its click focuses the slot, its right-click opens the
 //   slot menu), so the overlay stops click, context menu, mouse, pointer and key events.
-// ★A press on the backdrop does nothing★ (settings-ui-conventions rule 12): no modal closes or answers on it, so there is no prop for
-//   it. Its mousedown default is prevented — otherwise the browser moves the focus to the body — and its context menu is swallowed.
+// ★A press outside the box — backdrop or title row — never closes or answers a dialog★ (ADR-0518, settings-ui-conventions rule 12); only
+//   a picker that holds no unsaved input may close on it (`lightDismiss`). The modal stack takes that press (`modalStack.ts` head): it
+//   keeps the focus in the dialog and opens no context menu.
 //   ★A press inside the box keeps its native default★ (focus, caret, text selection): on text the box itself takes the focus
 //   (`tabIndex={-1}`), so Esc and Tab still reach its key handler.
 // ★The caller owns the policy★: what Esc does (`onEscape` / `onKeyDown`, default nothing), where the focus starts (`initialFocus`,
@@ -28,7 +31,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { createPortal } from 'react-dom'
 
 import { pauseKeybindings } from '../../commands/keybindings'
-import { useModalLayer } from './modalStack'
+import { TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
 
 /** How long the guard holds after each attention event — Firefox's `security.dialog_enable_delay` (ADR-0484). */
 export const MODAL_GUARD_MS = 1000
@@ -41,6 +44,10 @@ function tabbable(el: HTMLElement): boolean {
   if (el.matches(':disabled') || el.tabIndex < 0 || el.closest('[hidden]') !== null) return false
   return typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : true
 }
+
+const TITLE_ROW_HEIGHT = `var(${TITLE_ROW_HEIGHT_VAR}, 0px)`
+// settings-ui-conventions: dimming behind a dialog — 30%, as the WinUI ContentDialog smoke layer.
+const DIMMING = 'rgba(0, 0, 0, 0.3)'
 
 const GuardContext = createContext(false)
 
@@ -58,6 +65,7 @@ export function Modal({
   fill,
   onKeyDown,
   onEscape,
+  lightDismiss,
   onTopAgain,
   onAttention,
   initialFocus,
@@ -77,6 +85,11 @@ export function Modal({
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
   /** Esc inside the dialog box, unless `onKeyDown` prevented it; absent = Esc does nothing here. */
   onEscape?: () => void
+  /**
+   * ADR-0518 · ADR-0531: for a picker that holds no unsaved input — closes it on a primary press outside the box. ★Never on a dialog★:
+   * a dialog does not close on an outside press.
+   */
+  lightDismiss?: () => void
   /** This modal is on top again (a modal above it closed). */
   onTopAgain?: () => void
   /** With `guard`: called after each attention rearm (mount, window focus, page visible, on top again), for the caller to place the focus; not when `guard` itself turns on. */
@@ -110,9 +123,13 @@ export function Modal({
     latest.current.onAttention?.()
   }
 
-  useModalLayer(overlay, () => {
-    onTopAgain?.()
-    rearm()
+  useModalLayer(overlay, {
+    box: () => dialog.current,
+    onTopAgain: () => {
+      onTopAgain?.()
+      rearm()
+    },
+    onOutsidePress: lightDismiss,
   })
   useLayoutEffect(() => pauseKeybindings(), [])
   // Armed at commit, and again whenever `guard` turns on.
@@ -174,10 +191,7 @@ export function Modal({
     <div
       ref={overlay}
       data-testid={testId}
-      onMouseDown={e => {
-        e.stopPropagation()
-        if (!dialog.current?.contains(e.target as Node)) e.preventDefault()
-      }}
+      onMouseDown={e => e.stopPropagation()}
       onClick={e => e.stopPropagation()}
       onContextMenu={e => {
         e.preventDefault()
@@ -187,18 +201,26 @@ export function Modal({
       onKeyDown={e => e.stopPropagation()}
       style={{
         position: 'fixed',
-        inset: 0,
+        top: TITLE_ROW_HEIGHT,
+        right: 0,
+        bottom: 0,
+        left: 0,
         zIndex: 50,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         padding: 16,
         boxSizing: 'border-box',
-        background: 'rgba(0, 0, 0, 0.3)', // settings-ui-conventions: dimming behind a dialog — 30%, as the WinUI ContentDialog smoke layer
+        background: DIMMING,
         fontFamily: 'var(--font-ui)',
         fontSize: 12,
       }}
     >
+      <div
+        aria-hidden
+        data-modal-row-dimming=""
+        style={{ position: 'absolute', right: 0, bottom: '100%', left: 0, height: TITLE_ROW_HEIGHT, background: DIMMING, pointerEvents: 'none' }}
+      />
       <div
         ref={dialog}
         role={role}

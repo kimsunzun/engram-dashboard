@@ -82,7 +82,7 @@
 //! `-- --list` → each has **at least 1 line ending in `: test`**. ★④ cannot see this axis★ — the four `ws_*` files sit behind the file-level
 //! `#![cfg(all(feature = "ws", feature = "test-support"))]` and `iroh_link` behind `#![cfg(all(feature = "iroh", feature = "test-support"))]`; if that turns false
 //! they compile with 0 tests and succeed. The suite-name list has three copies (this line · `transport gate 4c` in `ci.yml` · the `--list` lines of the qa
-//! binding's backend block, `.claude/skill-bindings/qa-verify.md`) — change all three together. The minimum stays 1, not the actual count, so only a completely
+//! binding's Rust-jobs block, `.claude/skill-bindings/qa-verify.md`) — change all three together. The minimum stays 1, not the actual count, so only a completely
 //! empty suite or a vanished target is caught.
 //!
 //! **Consumer side — `test-support` stays out of release graphs.** Turn the feature on only in `[dev-dependencies]`; `.github/workflows/ci.yml` `shell gate 5`

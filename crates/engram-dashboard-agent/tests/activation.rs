@@ -10,14 +10,15 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use engram_dashboard_agent::backend;
+use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
 use engram_dashboard_agent::commands::{
-    make_table, AgentBackend, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat,
-    LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
-    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
-    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
-    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PresetView, RosterChanged, TrashAddressRow, UsageCommandHost,
-    UsageVendorRow,
+    make_table, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat, LibraryAddMountOk,
+    LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk,
+    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
+    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, NoRuntime,
+    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
+    PresetView, ProblemRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -26,15 +27,16 @@ use engram_dashboard_agent::launch::{
 };
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryCommandHost,
-    LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput,
-    PresetEntries, ReferenceGraphPortView,
+    LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetCandidates,
+    PresetDraftInput, PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
-use engram_dashboard_agent::manager::{Activated, AgentManager, NoticeDelivery};
+use engram_dashboard_agent::manager::{Activated, AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
     SpawnMode,
 };
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, ControlEndpoint, InputOrigin,
@@ -103,7 +105,8 @@ fn make_manager_with_store(
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = AgentManager::new_with_control(sink_dyn, profiles.clone(), tracker, control);
+    let manager = AgentManager::new_with_control(sink_dyn, profiles.clone(), tracker, control)
+        .with_harnesses(Arc::new(StandInHarnesses));
     (manager, sink, profiles, store)
 }
 
@@ -111,7 +114,7 @@ fn make_manager_with_store(
 ///   `cmd.exe /c` on Windows, a file run by `sh` elsewhere.
 /// ★A script file, not an inline compound command★: portable-pty `CommandBuilder` quotes `>`·`&` individually and breaks them through
 ///   ConPTY (measured); the shell parses a file directly, deterministically.
-fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentCommand, PathBuf) {
+fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentLaunch, PathBuf) {
     let (file, body, program, mut args) = if cfg!(windows) {
         (
             format!("{name}.cmd"),
@@ -126,7 +129,7 @@ fn shell_script(name: &str, windows: &str, unix: &str) -> (AgentCommand, PathBuf
     std::fs::write(&path, body).expect("write the script");
     args.push(path.to_string_lossy().into_owned());
     (
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: program.into(),
             args,
         },
@@ -423,8 +426,7 @@ fn spawn_registers_the_incarnation_in_the_turn_table() {
 
 /// ★ADR-0084 regression guard★ — reactivating a corpse in the same slot changes the incarnation marker.
 ///
-/// A shell has both session axes false, so `--resume` assembly is not reached (that is
-///   `backend::claude::tests::build_command_spec_resume_emits_resume_flag_with_sid`); "reactivation = map replacement = new marker" holds
+/// A shell has both session axes false, so `--resume` assembly is not reached (that is the harness's own argv); "reactivation = map replacement = new marker" holds
 ///   for any backend.
 ///   ★Measures only **difference**, not growth★: the marker is random per incarnation (`ProfileRegistry::epoch_for_spawn`); `assert!(new >
 ///   old)` would be red half the time.
@@ -485,8 +487,7 @@ fn reactivate_after_kill_bumps_epoch() {
 /// ★ADR-0083 regression guard★ — a user kill that deleted the profile would break reactivation with "profile not found" (the old reaper
 ///   did exactly that via UserKill → DeleteProfile, taking the backend_session_id).
 ///
-/// Proves only that **the profile lookup path is intact**; the `--resume <sid>` assembly is
-///   `backend::claude::tests::build_command_spec_resume_emits_resume_flag_with_sid`.
+/// Proves only that **the profile lookup path is intact**; the `--resume <sid>` assembly is the harness's own argv.
 #[test]
 fn user_kill_then_reactivate_finds_profile_and_resumes() {
     let (manager, _sink, profiles) = make_manager("kill-reactivate");
@@ -505,7 +506,7 @@ fn user_kill_then_reactivate_finds_profile_and_resumes() {
     //   auto_restore=true observes the kill reaping's downgrade.
     let sid = Uuid::new_v4();
     let mut seeded = profile.clone();
-    seeded.backend_session_id = Some(sid);
+    seeded.backend_session_id = Some(SessionId::from(sid));
     seeded.auto_restore = true;
     profiles.try_upsert(seeded.clone()).expect("store succeeds");
 
@@ -539,7 +540,7 @@ fn user_kill_then_reactivate_finds_profile_and_resumes() {
     );
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(sid),
+        Some(SessionId::from(sid)),
         "backend_session_id was lost by a user kill — reactivation cannot resume (ADR-0083 regression)"
     );
 
@@ -611,7 +612,7 @@ fn an_unspawnable_profile_records_a_spawn_failure() {
 
     let profile = AgentProfile::new(
         "activate-nonexistent".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             // A nonexistent executable — PTY open fails and spawn ends in Err.
             program: format!("engram-not-a-real-program-{}.exe", Uuid::new_v4()),
             args: vec![],
@@ -778,7 +779,7 @@ impl ControlChannel for FailingControl {
 ///   row green. Those guards: `manager`'s `only_a_backend_that_assigns_ids_gets_one_handed_over` (the decision) and
 ///   `the_first_submission_latch_is_wired_through_the_spawn_path` (spawn uses it).
 /// ★No control group for 「we drew it and handed it over」★ — the drawn value is not persisted before the first submission; counterparts:
-///   `fresh_claude_spec_carries_the_minted_session_id` (in argv) and `d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission`.
+///   `d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission` (the drawn id in the argv the fake received).
 /// ★② catches this item idling★ — if spawn dies **before** the clearing, ① stays green but the old value does not enter history.
 ///
 /// ★spawn is driven to fail **without launching a process** yet still passes the clearing point★ (clearing comes **before** link creation).
@@ -795,26 +796,20 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
 
     let codex = AgentProfile::new(
         "codex-app-server".into(),
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
         nowhere.clone(),
         vec![],
         false,
     );
     let mut claude = AgentProfile::new(
-        "claude-terminal".into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
+        "claude-json".into(),
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
         nowhere,
         vec![],
         false,
     );
     let claude_old = Uuid::new_v4();
-    claude.backend_session_id = Some(claude_old);
+    claude.backend_session_id = Some(SessionId::from(claude_old));
 
     for p in [&codex, &claude] {
         if let Ok(outcome) = manager.spawn_agent(p, SpawnMode::Fresh) {
@@ -847,11 +842,12 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
         "a Fresh spawn wrote a session id into the registry — persisting is the first submission's job (ADR-0226)"
     );
     assert!(
-        got.old_session_ids.contains(&claude_old),
+        got.old_session_ids.contains(&SessionId::from(claude_old)),
         "the old handle did not go into history — spawn died before the clearing point and the assertion above idles"
     );
     let on_disk = store
         .load()
+        .profiles
         .into_iter()
         .find(|p| p.id == claude.id)
         .expect("the claude profile is on disk");
@@ -860,47 +856,6 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
         "a session id remained on disk — if a 0-turn session's id is persisted, the next activation fails to resume with that id"
     );
 }
-
-/// ★Measures reaching the issuing point without persistence★ — the drawn value is not in the registry before the first submission, so 「we
-///   drew it and handed it over」 shows only in argv. A pure function; no process.
-// ADR-0226
-#[test]
-fn fresh_claude_spec_carries_the_minted_session_id() {
-    let minted = ProfileRegistry::mint_session_id();
-    for output_format in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-        let command = AgentCommand::Claude {
-            extra_args: vec![],
-            output_format,
-        };
-        let spec = backend::build_command_spec(
-            &command,
-            SpawnMode::Fresh,
-            Some(minted),
-            None,
-            std::env::temp_dir(),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-        );
-        let at = spec
-            .args
-            .iter()
-            .position(|a| a == "--session-id")
-            .unwrap_or_else(|| panic!("{command:?}: no `--session-id`: {:?}", spec.args));
-        assert_eq!(
-            spec.args.get(at + 1),
-            Some(&minted.to_string()),
-            "{command:?}: the drawn value was not put in: {:?}",
-            spec.args
-        );
-        assert!(
-            !spec.args.iter().any(|a| a == "--resume"),
-            "{command:?}: Fresh, yet a resume flag was put in: {:?}",
-            spec.args
-        );
-    }
-}
-
 /// ★The handle is read once inside spawn and that read is authoritative (ADR-0226)★ — empty, a backend that resumes with the stored handle
 ///   refuses **before launching the process**.
 ///
@@ -917,18 +872,9 @@ fn a_resume_whose_handle_is_gone_is_refused_before_any_process() {
         make_manager_with_control("handle-gone", Arc::new(FailingControl));
 
     let commands = [
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        },
-        AgentCommand::Codex {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, vec![]),
+        AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
+        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]),
     ];
     for command in commands {
         let p = AgentProfile::new(
@@ -980,11 +926,11 @@ fn a_resume_whose_handle_is_gone_is_refused_before_any_process() {
 /// Makes a folder holding a fake claude — `claude.cmd` on Windows, an executable `claude` sh script elsewhere. Returns: (that folder,
 ///   argument record file).
 ///
-/// Putting it in front of `PATH` in the profile env makes the backend's `cmd.exe /c claude …` (Windows) or `claude …` find it (the
-///   backend passes only the name, resolved through the child's `PATH`; real claude is not launched).
+/// Putting it in front of `PATH` in the profile env makes the stand-in's `cmd.exe /c claude …` (Windows) or `claude …` find it (the
+///   stand-in passes only the name, resolved through the child's `PATH`; real claude is not launched).
 /// ★Records each received argument line in the record file★ — the fake's stdout goes to the PTY and the test cannot read it.
-/// ★With `--resume` it prints the real claude's refusal phrase and exits 1, otherwise lives reading input★ (phrase · exit code: the phrase
-///   constant's doc in `backend::claude`).
+/// ★With `--resume` it prints the real claude's refusal phrase and exits 1, otherwise lives reading input★ (the phrase the stand-in
+///   reads: `backend::stand_in::NO_CONVERSATION_MARKER`).
 /// ★The agent cwd must **differ** from this folder★ — cmd looks in the current folder before `PATH`, which would hide whether `PATH` took
 ///   effect.
 fn fake_claude_dir(tag: &str) -> (PathBuf, PathBuf) {
@@ -1033,10 +979,7 @@ fn claude_on_fake_path(name: &str, fake_dir: &std::path::Path) -> (AgentProfile,
     .into_owned();
     let profile = AgentProfile::new(
         name.into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
         cwd.clone(),
         vec![("PATH".into(), path)],
         false,
@@ -1078,9 +1021,10 @@ fn uuid_after(line: &str, flag: &str) -> Option<Uuid> {
     words.next().and_then(|w| Uuid::parse_str(w).ok())
 }
 
-fn stored_on_disk(store: &FileProfileStore, id: AgentId) -> Option<Uuid> {
+fn stored_on_disk(store: &FileProfileStore, id: AgentId) -> Option<SessionId> {
     store
         .load()
+        .profiles
         .into_iter()
         .find(|p| p.id == id)
         .and_then(|p| p.backend_session_id)
@@ -1106,7 +1050,7 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
     let (fake_dir, args_log) = fake_claude_dir("d1");
     let (mut profile, cwd) = claude_on_fake_path("d1-claude", &fake_dir);
     let garbage = Uuid::new_v4();
-    profile.backend_session_id = Some(garbage);
+    profile.backend_session_id = Some(SessionId::from(garbage));
     let id = profile.id;
     profiles
         .try_upsert(profile.clone())
@@ -1134,7 +1078,7 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
     );
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(garbage),
+        Some(SessionId::from(garbage)),
         "Phase A's resume failure does not touch the handle"
     );
 
@@ -1166,7 +1110,7 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
         "the drawn id was written into the registry before submission"
     );
     assert!(
-        got.old_session_ids.contains(&garbage),
+        got.old_session_ids.contains(&SessionId::from(garbage)),
         "the garbage id did not go into history"
     );
     assert_eq!(
@@ -1179,28 +1123,19 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
         "the id is on disk before submission"
     );
 
-    // Key input without CR does not open a turn.
+    // The first submission — after this call returns it must have settled in both the registry and the disk. (The stand-in
+    //   runs in a PTY: a write is a turn only with its CR — the session's Raw encoder rule, pinned by the session tests.)
     manager
-        .write_stdin(id, b"hello", InputOrigin::User)
-        .expect("key input");
-    assert_eq!(
-        profiles.get(id).and_then(|p| p.backend_session_id),
-        None,
-        "input without CR was counted as a submission"
-    );
-
-    // The first submission — after this call returns it must have settled in both the registry and the disk.
-    manager
-        .write_stdin(id, b"\r", InputOrigin::User)
+        .write_stdin(id, b"hello\r", InputOrigin::User)
         .expect("submit");
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
-        Some(minted),
+        Some(SessionId::from(minted)),
         "the drawn id is not in the registry even after the first submission — the latch was not put on the session or the offer was missing"
     );
     assert_eq!(
         stored_on_disk(&store, id),
-        Some(minted),
+        Some(SessionId::from(minted)),
         "the drawn id is not on disk even after the first submission"
     );
     // The spawn-time snapshot's Running is always true on a link without a connection axis, so check separately whether the fake is
@@ -1326,7 +1261,12 @@ fn notice(code: &str, args: serde_json::Value, line: Option<u32>) -> Notice {
 
 fn delivered(manager: &AgentManager, profile: &AgentProfile, mode: SpawnMode) -> Activated {
     manager
-        .activate_profile_reporting(profile, mode, NoticeDelivery::Delivered)
+        .activate_profile_reporting(
+            profile,
+            mode,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
         .expect("the activation succeeds")
 }
 
@@ -1417,7 +1357,12 @@ fn a_withheld_or_moot_activation_records_nothing() {
     kits.set(x.clone());
 
     let withheld = manager
-        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Withheld)
+        .activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Other,
+        )
         .expect("starts");
     assert_eq!(withheld.notices, x, "the notices are returned either way");
     assert_eq!(
@@ -1444,6 +1389,110 @@ fn a_withheld_or_moot_activation_records_nothing() {
 
     assert_eq!(delivered(&manager, &profile, SpawnMode::Fresh).notices, x);
     assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
+    kill_and_reap(&manager, id);
+    let _ = std::fs::remove_file(&count);
+    let _ = std::fs::remove_file(&batch);
+}
+
+fn acknowledging(manager: &AgentManager, profile: &AgentProfile) -> Activated {
+    manager
+        .activate_profile_reporting(
+            profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::OnAcknowledgement,
+            LaunchOrigin::Screen,
+        )
+        .expect("the activation succeeds")
+}
+
+/// An acknowledging caller's set is recorded only when its token comes back (`notices_shown`): a wrong token, a
+/// repeat, a token a later launch replaced, and one a reply-recorded launch overtook record nothing; a changed empty
+/// set has nothing to show and is recorded at once, with no token (X → none → X shows X again); an unchanged set has
+/// none.
+// ADR-0491
+// ADR-0503 d2
+#[test]
+fn an_acknowledged_activation_records_only_when_its_latest_token_comes_back() {
+    let (manager, kits, profiles) = noticing_manager("notices-ack");
+    let (profile, batch, count) = long_lived_profile("notices-ack");
+    let id = profile.id;
+    profiles.try_upsert(profile.clone()).expect("save succeeds");
+    let x = vec![notice("omitted", json!({ "names": ["a.md"] }), None)];
+    let y = vec![notice("other", json!({}), None)];
+
+    kits.set(x.clone());
+    let first = acknowledging(&manager, &profile);
+    assert_eq!(first.notices, x);
+    assert!(first.notices_changed);
+    let token = first
+        .notice_token
+        .clone()
+        .expect("a changed set has a token");
+    assert_eq!(
+        recorded(&profiles, id),
+        None,
+        "nothing before the acknowledgement"
+    );
+    assert!(!manager.notices_shown(id, "not-the-token"));
+    assert_eq!(
+        recorded(&profiles, id),
+        None,
+        "a wrong token records nothing"
+    );
+    assert!(manager.notices_shown(id, &token));
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
+    assert!(!manager.notices_shown(id, &token), "a repeat is a no-op");
+    kill_and_reap(&manager, id);
+
+    let same = acknowledging(&manager, &profile);
+    assert!(same.notices.is_empty() && !same.notices_changed);
+    assert_eq!(
+        same.notice_token, None,
+        "an unchanged set has nothing to acknowledge"
+    );
+    kill_and_reap(&manager, id);
+
+    kits.set(Vec::new());
+    let emptied = acknowledging(&manager, &profile);
+    assert!(emptied.notices.is_empty() && emptied.notices_changed);
+    assert_eq!(
+        emptied.notice_token, None,
+        "a changed empty set has nothing to acknowledge"
+    );
+    assert_eq!(
+        recorded(&profiles, id),
+        Some(String::new()),
+        "a changed empty set is recorded at once"
+    );
+    kill_and_reap(&manager, id);
+
+    kits.set(x.clone());
+    let stale = acknowledging(&manager, &profile)
+        .notice_token
+        .expect("X is new again after the empty set");
+    kill_and_reap(&manager, id);
+    let latest = acknowledging(&manager, &profile);
+    assert_eq!(latest.notices, x, "an unacknowledged set shows again");
+    assert!(
+        !manager.notices_shown(id, &stale),
+        "a replaced token is ignored"
+    );
+    assert_eq!(recorded(&profiles, id), Some(String::new()));
+    assert!(manager.notices_shown(id, &latest.notice_token.expect("token")));
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
+    kill_and_reap(&manager, id);
+
+    kits.set(y.clone());
+    let overtaken = acknowledging(&manager, &profile)
+        .notice_token
+        .expect("a changed set has a token");
+    kill_and_reap(&manager, id);
+    assert_eq!(delivered(&manager, &profile, SpawnMode::Fresh).notices, y);
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&y)));
+    assert!(
+        !manager.notices_shown(id, &overtaken),
+        "a token a reply-recorded launch overtook is ignored"
+    );
     kill_and_reap(&manager, id);
     let _ = std::fs::remove_file(&count);
     let _ = std::fs::remove_file(&batch);
@@ -1503,6 +1552,67 @@ fn boot_restore_records_no_notice_fingerprint() {
     let _ = std::fs::remove_file(&batch);
 }
 
+/// TRD 11a (7): a launch a person asked for from the screen keeps its block's launch-only rows (the working folder,
+/// the command line) — not the library rows a resolution finds again —; a bus launch's block does not overwrite them;
+/// a start that opens a process clears them, Fresh and Resume.
+#[test]
+fn a_screen_launch_keeps_its_launch_only_refusal_until_a_start() {
+    let (manager, kits, profiles) = noticing_manager("refusal-kept");
+    let (profile, batch, count) = long_lived_profile("refusal-kept");
+    let id = profile.id;
+    profiles.try_upsert(profile.clone()).expect("save succeeds");
+    let row = |item: &str, code: &str| BlockReason::Broken {
+        item: item.into(),
+        via: Vec::new(),
+        reason: notice(code, json!({}), None),
+    };
+    let library = row("team/a.yaml", "yaml-syntax");
+    let folder = row("working-folder:/w", "codex-working-folder-unsafe");
+    let line = row("command-line:codex", "codex-command-line-too-long");
+    let block = |launch_only: &BlockReason| {
+        Some(LaunchBlocked {
+            reasons: vec![library.clone(), launch_only.clone()],
+            launch_only: vec![launch_only.clone()],
+        })
+    };
+    let launch = |mode, origin| {
+        manager.activate_profile_reporting(&profile, mode, NoticeDelivery::Withheld, origin)
+    };
+    let kept = || profiles.get(id).unwrap().last_refusal;
+
+    *kits.block.lock().unwrap() = block(&folder);
+    launch(SpawnMode::Fresh, LaunchOrigin::Screen).expect_err("blocked");
+    assert_eq!(kept(), [folder.clone()], "only the launch-only rows");
+
+    *kits.block.lock().unwrap() = block(&line);
+    launch(SpawnMode::Fresh, LaunchOrigin::Other).expect_err("blocked");
+    assert_eq!(
+        kept(),
+        [folder.clone()],
+        "a bus launch's block does not overwrite it"
+    );
+    assert_eq!(
+        profiles.get(id).unwrap().last_failure,
+        Some(AgentFailureKind::Other),
+        "premise: the bus block is the last failure"
+    );
+
+    *kits.block.lock().unwrap() = None;
+    launch(SpawnMode::Fresh, LaunchOrigin::Other).expect("starts");
+    assert!(kept().is_empty(), "a Fresh start clears it");
+    kill_and_reap(&manager, id);
+
+    *kits.block.lock().unwrap() = block(&folder);
+    launch(SpawnMode::Resume, LaunchOrigin::Screen).expect_err("blocked");
+    assert_eq!(kept(), [folder], "premise: kept again");
+    *kits.block.lock().unwrap() = None;
+    launch(SpawnMode::Resume, LaunchOrigin::Other).expect("resumes");
+    assert!(kept().is_empty(), "a Resume start clears it");
+    kill_and_reap(&manager, id);
+    let _ = std::fs::remove_file(&count);
+    let _ = std::fs::remove_file(&batch);
+}
+
 /// A launch that fails after its process started (an early exit in the resume window) answers with an error — it
 /// records nothing.
 #[test]
@@ -1515,8 +1625,12 @@ fn a_post_start_failure_records_no_notice_fingerprint() {
     profiles.try_upsert(profile.clone()).expect("save succeeds");
     kits.set(vec![notice("omitted", json!({ "names": ["s"] }), None)]);
 
-    let result =
-        manager.activate_profile_reporting(&profile, SpawnMode::Resume, NoticeDelivery::Delivered);
+    let result = manager.activate_profile_reporting(
+        &profile,
+        SpawnMode::Resume,
+        NoticeDelivery::Delivered,
+        LaunchOrigin::Other,
+    );
     assert!(
         result.is_err(),
         "premise: the resume exits early — got {result:?}"
@@ -1581,10 +1695,10 @@ impl RosterChanged for NoRoster {
 struct NoUsage;
 
 impl UsageCommandHost for NoUsage {
-    fn get(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn get(&self, _backend: &str) -> Option<UsageVendorRow> {
         None
     }
-    fn refresh(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn refresh(&self, _backend: &str) -> Option<UsageVendorRow> {
         None
     }
 }
@@ -1645,7 +1759,21 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryListOk, PortRefusal> {
         Self::refused()
     }
-    fn read(&self, _: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, _: &str, _: bool) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_members(
+        &self,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_member(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
         Self::refused()
     }
     fn reference_graph(
@@ -1673,7 +1801,12 @@ impl LibraryCommandHost for NoLibrary {
     fn preset_get(&self, _: &str) -> Result<PresetView, PortRefusal> {
         Self::refused()
     }
-    fn preset_check(&self, _: &str, _: &PresetDraftInput) -> Result<PresetCheckOk, PortRefusal> {
+    fn preset_check(
+        &self,
+        _: &str,
+        _: &PresetDraftInput,
+        _: Option<&PresetCandidates>,
+    ) -> Result<PresetCheckOk, PortRefusal> {
         Self::refused()
     }
     fn preset_add(
@@ -1704,13 +1837,13 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<PresetView, PortRefusal> {
         Self::refused()
     }
-    fn preset_set_backend(
+    fn preset_set_harness(
         &self,
         _: &str,
         _: &[String],
         _: Option<&str>,
         _: Option<u64>,
-    ) -> Result<PresetSetBackendOk, PortRefusal> {
+    ) -> Result<PresetSetHarnessOk, PortRefusal> {
         Self::refused()
     }
     fn preset_save(
@@ -1731,6 +1864,12 @@ impl LibraryCommandHost for NoLibrary {
         Self::refused()
     }
     fn agent_presets(&self, _: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
+        Self::refused()
+    }
+    fn roster_summary(&self, _: &[AgentId]) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Self::refused()
+    }
+    fn launch_blocks(&self, _: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
         Self::refused()
     }
     fn attach_preset(
@@ -1822,6 +1961,19 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryRestoreOk, PortRefusal> {
         Self::refused()
     }
+    fn restore_default(
+        &self,
+        _: &str,
+        _: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_deleted_defaults(
+        &self,
+        _: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+        Self::refused()
+    }
     fn empty_trash(
         &self,
         _: &[ListedBundleArg],
@@ -1846,6 +1998,8 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
         Arc::new(NoRoster),
         Arc::new(NoUsage),
         Arc::new(NoLibrary),
+        Arc::new(StandInHarnesses),
+        Arc::new(NoRuntime::new("no store in this test")),
     );
     let spawn = || {
         let mut args = json!({ "target": id.to_string() });
@@ -1885,6 +2039,7 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
             via: vec!["team.yaml".into()],
             reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
         }],
+        launch_only: Vec::new(),
     };
     *kits.block.lock().unwrap() = Some(blocked.clone());
     let err = spawn().expect_err("the launch is blocked");
@@ -1914,7 +2069,12 @@ fn a_delivered_create_registers_starts_and_shows_the_notices_once() {
     kits.set(x.clone());
 
     let created = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect("the create starts");
     assert_eq!(created.info.id, id);
     assert_eq!(created.notices, x);
@@ -1927,7 +2087,12 @@ fn a_delivered_create_registers_starts_and_shows_the_notices_once() {
     kill_and_reap(&manager, id);
 
     let woken = manager
-        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
+        .activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
         .expect("the wake starts");
     assert!(
         woken.notices.is_empty(),
@@ -1949,7 +2114,12 @@ fn a_withheld_create_records_nothing_and_the_next_delivered_wake_shows_the_set()
     kits.set(x.clone());
 
     let created = manager
-        .create_and_activate(&profile, NoticeDelivery::Withheld)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect("the create starts");
     assert_eq!(created.notices, x, "returned either way");
     assert_eq!(
@@ -1978,11 +2148,17 @@ fn a_create_blocked_before_the_add_leaves_no_row_and_no_last_failure() {
             via: vec!["team.yaml".into()],
             reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
         }],
+        launch_only: Vec::new(),
     };
     *kits.block.lock().unwrap() = Some(blocked);
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the launch is blocked");
     assert!(!refused.created, "nothing was registered");
     assert!(
@@ -2033,6 +2209,7 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
                 via: vec!["team.yaml".into()],
                 reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
             }],
+            launch_only: Vec::new(),
         },
     });
     let manager = manager.with_launch_ports(LaunchPorts {
@@ -2043,7 +2220,12 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
     let id = profile.id;
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the prelaunch is blocked");
     assert!(refused.created, "the add happened");
     assert!(
@@ -2064,24 +2246,32 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
     let _ = std::fs::remove_file(&batch);
 }
 
-/// A folder that does not exist is a failure after the add: the row stays asleep, marked `SpawnFailed`. The profile is
-/// the bus create's shape — a claude JSON agent (stdio transport, which sets the child's working folder; the PTY
-/// transport was observed to start anyway with a missing folder — where it runs is unverified), with a fake claude first on `PATH` so nothing real could start.
+/// A folder that does not exist is a failure after the add: the row stays asleep, marked `SpawnFailed`. The agent is a chat
+/// launch over ACP ([`PipedChat`] — the piped spawn sets the child's working folder; the PTY transport was observed to start
+/// anyway with a missing folder — where it runs is unverified), and its program is the fake ACP agent, so nothing real could
+/// start.
 #[test]
 fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
     let (manager, _sink, profiles) = make_manager("create-missing-cwd");
-    let (fake_dir, args_log) = fake_claude_dir("create-missing-cwd");
-    let (mut profile, made_cwd) = claude_on_fake_path("create-missing-cwd", &fake_dir);
-    profile.command = AgentCommand::Claude {
-        extra_args: vec![],
-        output_format: AgentOutputFormat::StreamJson,
-    };
+    let manager = manager.with_harnesses(Arc::new(PipedChatPort));
+    let mut profile = AgentProfile::new(
+        "create-missing-cwd".into(),
+        AgentLaunch::harness(PIPED_CHAT, AgentOutputFormat::StreamJson, vec![]),
+        std::env::temp_dir().join(format!("engram-missing-cwd-{}", Uuid::new_v4())),
+        vec![],
+        false,
+    );
     profile.cwd = std::env::temp_dir().join(format!("engram-missing-cwd-{}", Uuid::new_v4()));
     assert!(!profile.cwd.exists(), "premise: the folder is missing");
     let id = profile.id;
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the spawn fails");
     assert!(refused.created, "the add happened: {:?}", refused.error);
     assert_eq!(
@@ -2089,9 +2279,118 @@ fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
         Some(AgentFailureKind::SpawnFailed)
     );
     assert!(manager.list_agents().is_empty(), "asleep — no process");
-    assert!(fake_spawns(&args_log).is_empty(), "the fake never ran");
-    let _ = std::fs::remove_dir_all(&fake_dir);
-    let _ = std::fs::remove_dir_all(&made_cwd);
+}
+
+/// The id of [`PipedChat`].
+const PIPED_CHAT: &str = "piped-chat";
+
+/// A chat harness over ACP whose program is the fake ACP agent with no script — the spawn is what a test looks at.
+struct PipedChat;
+
+impl backend::AgentHarness for PipedChat {
+    fn assigns_session_id(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn can_resume_stored_session(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn supports_control_channel(&self) -> bool {
+        false
+    }
+    fn accepts_mcp_config(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn build_spec(
+        &self,
+        _: &AgentLaunch,
+        _: SpawnMode,
+        _: Option<SessionId>,
+        _: Option<SessionId>,
+        _: PathBuf,
+        _: Vec<(String, String)>,
+        _: Option<ControlEndpoint>,
+        _: &LaunchArtifacts,
+        _: &backend::CallCtx,
+    ) -> Result<engram_dashboard_agent::types::CommandSpec, backend::HarnessCallError> {
+        Err(backend::HarnessCallError::Refused("chat only".into()))
+    }
+    fn capabilities(&self, _: &AgentLaunch) -> engram_dashboard_agent::types::BackendCaps {
+        engram_dashboard_agent::types::BackendCaps {
+            session: engram_dashboard_agent::types::SessionCaps {
+                resume: false,
+                snapshot: false,
+                cwd_env: true,
+            },
+            model: engram_dashboard_agent::types::ModelCaps {
+                select: false,
+                temperature: false,
+                max_tokens: false,
+            },
+        }
+    }
+    fn transport_shape(&self, _: &AgentLaunch) -> backend::TransportShape {
+        backend::TransportShape::Acp
+    }
+    fn chat_launch(
+        &self,
+        _: &AgentLaunch,
+        _: Option<engram_dashboard_agent::runtime::store::AdapterLaunch>,
+        _: Option<&SessionId>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+        _: Option<&ControlEndpoint>,
+        _: &LaunchArtifacts,
+        _: &backend::CallCtx,
+    ) -> Result<engram_dashboard_agent::acp::ChatLaunch, backend::HarnessCallError> {
+        Ok(engram_dashboard_agent::acp::ChatLaunch {
+            spec: engram_dashboard_agent::types::CommandSpec {
+                program: env!("CARGO_BIN_EXE_engram-fake-acp").to_owned(),
+                args: Vec::new(),
+                console_line: None,
+                env,
+                env_remove: Vec::new(),
+                cwd,
+            },
+            session_meta: None,
+            additional_dirs: Vec::new(),
+            additional_dirs_meta: None,
+            config_options: Vec::new(),
+            system_prompt: None,
+            mcp: None,
+            roles: engram_dashboard_agent::acp::LaunchRoles::default(),
+        })
+    }
+}
+
+/// The port that answers only [`PipedChat`].
+struct PipedChatPort;
+
+impl engram_dashboard_agent::harness_lookup::HarnessLookup for PipedChatPort {
+    fn get(
+        &self,
+        id: &str,
+        _: &backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::harness_lookup::HarnessHandle,
+        engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+    > {
+        self.known(id)?;
+        Ok(engram_dashboard_agent::harness_lookup::HarnessHandle::new(
+            PIPED_CHAT,
+            Arc::new(PipedChat),
+        ))
+    }
+    fn known(
+        &self,
+        id: &str,
+    ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+        (id == PIPED_CHAT)
+            .then_some(())
+            .ok_or(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Unknown)
+    }
+    fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+        Vec::new()
+    }
 }
 
 /// An id already in the roster is refused before anything runs — a create never turns into a wake that merges the
@@ -2104,7 +2403,12 @@ fn a_create_of_an_id_already_in_the_roster_is_refused_and_starts_nothing() {
     profiles.try_upsert(profile.clone()).expect("save succeeds");
 
     let refused = manager
-        .create_and_activate(&profile, NoticeDelivery::Delivered)
+        .create_and_activate(
+            &profile,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+            &|_| true,
+        )
         .expect_err("the id is taken");
     assert!(!refused.created, "this call registered nothing");
     assert!(

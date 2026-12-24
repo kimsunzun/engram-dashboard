@@ -6,9 +6,7 @@
 //   error is handed on and the caller keeps the last graph.
 
 import type { LibraryReferenceGraphOk } from '../../api/busTypes'
-
-/** Subscribes `fire` to one re-fetch cause; returns the release function. */
-export type Trigger = (fire: () => void) => () => void
+import type { Trigger } from '../libraryTriggers'
 
 export interface GraphSourceDeps {
   fetch: () => Promise<LibraryReferenceGraphOk>

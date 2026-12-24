@@ -13,11 +13,30 @@ use crate::ids::{AgentId, ProfileId};
 #[serde(tag = "type")]
 #[ts(export)]
 pub enum AgentStatus {
+    /// A launch waiting for its runtime adapter to be installed — no process yet; the row leaves the list when the
+    ///   launch opens, fails or is stopped. Not live: input is refused and mail is parked.
+    // ADR-0475
+    Preparing {
+        runtime: RuntimeRef,
+    },
     Running,
     Exiting,
-    Exited { code: Option<i32> },
-    Failed { message: String },
+    Exited {
+        code: Option<i32>,
+    },
+    Failed {
+        message: String,
+    },
     Killed,
+}
+
+/// The runtime adapter a preparing launch waits for — a plugin id and its key in that plugin's runtime lock, the same pair
+///   as [`RuntimeAdapterEntry`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeRef {
+    pub plugin: String,
+    pub adapter: String,
 }
 
 /// Per-area capability (prevents a bool explosion).
@@ -117,6 +136,8 @@ pub enum RestoreOutcome {
     Failed {
         reason: String,
     },
+    /// The agent waits for its runtime adapter — it opens once the adapter is installed; `auto_restore` is kept.
+    Preparing,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
@@ -166,46 +187,32 @@ pub enum EnvelopeFormat {
     Colon,
 }
 
-/// Wire mirror of agent `profile::AgentCommand`.
+/// Wire mirror of agent `profile::AgentLaunch` — what an agent launches: an agent harness by id, or a plain program. Carried by
+/// the profile wire (`AgentProfile.command`) and by the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`).
+// ADR-0441
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "kind")]
 #[ts(export)]
 pub enum AgentSpawnCommand {
-    /// extra_args are the user's additional arguments excluding session arguments.
-    /// output_format is `#[serde(default)]`, so an old packet without this field is absorbed as Terminal.
-    Claude {
-        extra_args: Vec<String>,
+    /// An agent harness. `harness` = its id (`harness.list`; any case — the daemon folds it and refuses an id it does not
+    /// accept with the unknown-harness wording). `mode`: absent = the door's default (a create packet only — the profile wire
+    /// always carries it). `extra_args` = the user's additional arguments excluding those the harness assembles; absent = none.
+    Harness {
+        harness: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        mode: Option<AgentOutputFormat>,
         #[serde(default)]
-        output_format: AgentOutputFormat,
-    },
-    Shell {
-        program: String,
-        args: Vec<String>,
-    },
-    /// extra_args are the user's additional arguments excluding the interactive arguments (`--cd`·`-s`·`-a`) — that assembly is done by the core's
-    /// codex backend, and this wire carries the list as is.
-    /// output_format has the same contract as sibling `Claude` (`#[serde(default)]` → Terminal if absent), but
-    /// **what it splits is different**: in codex this value splits the interactive TUI and the resident JSON server (`codex app-server`)
-    /// (core `backend::codex::is_app_server`).
-    Codex {
         extra_args: Vec<String>,
-        #[serde(default)]
-        output_format: AgentOutputFormat,
     },
+    /// A plain program — not a harness.
+    Program { program: String, args: Vec<String> },
 }
 
-/// The field with which a spawn packet picks **which backend to launch**. If `AgentSpawnCommand` is 「what, with which arguments」,
-/// this is a narrow vocabulary that picks only 「which program」 — used by an entry point that cannot decide the arguments yet (`SpawnByCwd`).
-///
-/// ★Absence means error (user decision 2026-09-07)★: the daemon refuses a packet that leaves this field empty. With a default,
-/// every new spawn entry point would fail to tell apart **not choosing** and **choosing claude**, and that silent
-/// default would become 「an agent different from the requested one started」.
-/// ★Why the spelling is lowercase★: this value must be the same word as the string coming from the invoke surface (the `backend` argument of `spawn_into`),
-/// and that spot was already written as `"claude"` (the same reason as sibling `EnvelopeFormat`).
-/// ★The accepted spelling is case-insensitive · **the emitted spelling is lowercase only**★: what fills this field
-/// is a word typed by hand by a person·LLM (`backend` of `agent.spawnInto`, the frontend's `SpawnByCwd`), and there
-/// `Claude` is not a typo but the same meaning. Conversely, widening the emitting side would make the profile file and the ts-rs union
-/// diverge, so [`Serialize`](serde::Serialize) stays as the derive.
+/// The usage wire's vendor word (`UsageSubscribe.vendors` · `UsageLimitSnapshot.vendor` · `RefreshUsageLimits`) — kept as a closed
+/// vocabulary until the usage wire is rewritten; the spawn packets carry harness ids ([`AgentSpawnCommand`]).
+/// ★The accepted spelling is case-insensitive and trimmed · **the emitted spelling is lowercase only**★ (every id entry folds,
+/// ADR-0441); widening the emitting side would make the ts-rs union diverge, so [`Serialize`](serde::Serialize) stays as the derive.
 // `Ord` = declaration order — no meaning, used only as the key of an ordered set (the shell's usage interest `BTreeSet`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -216,7 +223,8 @@ pub enum AgentBackendKind {
 }
 
 impl AgentBackendKind {
-    /// All wire words — ★the only place the spelling is written★ (the refusal message in `parse_backend` and `ALL` take them from here). Must equal what
+    /// All wire words — ★the only place the spelling is written★ (`ALL` and the refusal of an unknown word below take them from here). Harness ids
+    /// are not checked here — the daemon validates them. Must equal what
     /// `#[serde(rename_all = "lowercase")]` emits; measured by `tests::backend_kind_serializes_exactly_the_declared_words`.
     const WORDS: &'static [&'static str] = &["claude", "codex"];
 
@@ -232,7 +240,7 @@ impl AgentBackendKind {
 impl<'de> serde::Deserialize<'de> for AgentBackendKind {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = <String as serde::Deserialize>::deserialize(d)?;
-        let folded = raw.to_ascii_lowercase();
+        let folded = raw.trim().to_ascii_lowercase();
         AgentBackendKind::ALL
             .iter()
             .find(|(_, word)| *word == folded)
@@ -335,6 +343,9 @@ declare_failure_kinds! {
     EarlyExitAfterResume,
     /// The producer could not classify it — **and** the spot where the consumer absorbs unknown vocabulary.
     Other,
+    /// The runtime adapter the launch waited for could not be installed, or its launch failed after it was — the profile's
+    ///   `last_failure_reason` says why.
+    RuntimeFailed,
     ; absorbing = Other
 }
 
@@ -383,6 +394,11 @@ pub struct AgentProfile {
     /// canonical for why it is needed).
     #[serde(default)]
     pub last_failure: Option<AgentFailureKind>,
+    /// The reason text of `last_failure` when its producer has one (a preparing launch's failure); `null` otherwise. Same
+    ///   lifetime and incarnation scope as `last_failure` — daemon memory only.
+    #[serde(default)]
+    #[ts(type = "string | null")]
+    pub last_failure_reason: Option<String>,
     pub created_at: i64,
     pub last_active: i64,
     /// Last process start time (for records·debugging, not used for the reset decision).
@@ -532,32 +548,101 @@ impl std::fmt::Debug for UsageStateDetail {
     }
 }
 
+// ── Plugin runtime store (ADR-0469) ──────────────────────────────────────────────────────────────
+
+/// Where one runtime entry (the pinned Node.js or an adapter) stands — the word of [`RuntimeEntry`]. Terminal: `Ready`,
+/// `Override`, `Failed` and `Unavailable`; a receiver showing a non-terminal one asks `runtime.status` again every 5 s.
+// ADR-0469
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub enum RuntimeState {
+    /// Not installed in this run — `reason` says why (no lock in this build, no Node build for this host, prefetch off).
+    Unavailable,
+    Queued,
+    Downloading,
+    Verifying,
+    Unpacking,
+    Installing,
+    /// Installed in the store — `path` is its folder.
+    Ready,
+    /// Found ready in the user's override copy — `path` is its folder.
+    Override,
+    /// `reason` says why, `url` names the origin of a failed download.
+    Failed,
+}
+
+/// One runtime entry — the same shape as a `runtime.status` row, so a receiver reads the answer and the push alike. The
+/// fields its `state` does not name are `null`.
+// ADR-0469
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeEntry {
+    pub state: RuntimeState,
+    /// `Unavailable` · `Failed`: why, redacted — otherwise `null`.
+    pub reason: Option<String>,
+    /// `Failed`: the origin (`scheme://host[:port]`) of the download that failed — never a path; otherwise `null`.
+    pub url: Option<String>,
+    /// `Ready` · `Override`: the folder — otherwise `null`.
+    pub path: Option<String>,
+    /// `Downloading`: the bytes so far — otherwise `null`.
+    #[ts(type = "number | null")]
+    pub bytes: Option<u64>,
+    /// `Downloading`: the announced length, when the server gave one — otherwise `null`.
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
+/// One adapter a plugin demands: the plugin id, its key in that plugin's runtime lock, and where it stands.
+// ADR-0469
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeAdapterEntry {
+    pub plugin: String,
+    pub adapter: String,
+    pub entry: RuntimeEntry,
+}
+
+/// The runtime store's progress ([`AgentEvent::RuntimeChanged`](crate::AgentEvent::RuntimeChanged), the same value as
+/// `runtime.status`). `revision` only grows within one daemon run and starts again at 0 when the daemon restarts: a
+/// receiver keeps the largest it saw on one connection and forgets it when it reconnects.
+// ADR-0469
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeSnapshot {
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub node: RuntimeEntry,
+    pub adapters: Vec<RuntimeAdapterEntry>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An old packet without `output_format` (old daemon). `#[serde(default)]` covers only old daemon → new shell: without it the whole `ProfileList` fails to deserialize
-    /// (failure unit: v4 entry of [`crate::PROTOCOL_VERSION`]); the opposite direction relies on serde's unknown-field tolerance, not measured here.
+    /// A harness launch without `mode` (a create packet leaving the door's default) reads as `None` — never as a pinned mode.
+    // ADR-0441
     #[test]
-    fn codex_spawn_command_without_output_format_defaults_to_terminal() {
-        let legacy = r#"{ "kind": "Codex", "extra_args": ["--foo"] }"#;
-        let cmd: AgentSpawnCommand = serde_json::from_str(legacy).expect("deserialize old packet");
+    fn a_harness_launch_without_mode_reads_as_no_mode() {
+        let packet = r#"{ "kind": "Harness", "harness": "codex", "extra_args": ["--foo"] }"#;
+        let cmd: AgentSpawnCommand = serde_json::from_str(packet).expect("deserialize packet");
         assert_eq!(
             cmd,
-            AgentSpawnCommand::Codex {
+            AgentSpawnCommand::Harness {
+                harness: "codex".to_string(),
+                mode: None,
                 extra_args: vec!["--foo".to_string()],
-                output_format: AgentOutputFormat::Terminal,
             }
         );
     }
 
-    /// Carried values come back as is — with the item above alone, it would be green even if this type **pinned** `Terminal`.
+    /// Carried values come back as is — with the item above alone, it would be green even if this type **pinned** a mode.
     #[test]
     fn codex_spawn_command_roundtrips_both_modes() {
         for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
-            let cmd = AgentSpawnCommand::Codex {
+            let cmd = AgentSpawnCommand::Harness {
+                harness: "codex".to_string(),
+                mode: Some(mode),
                 extra_args: vec![],
-                output_format: mode,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");
             assert_eq!(
@@ -568,16 +653,18 @@ mod tests {
         }
     }
 
-    /// Hand-typed words are case-insensitive (`agent.spawnInto` / `SpawnByCwd` carry strings typed by a person·LLM).
+    /// The usage wire's vendor word folds case and trims like every id entry (ADR-0441).
     #[test]
     fn backend_kind_accepts_any_casing() {
         for (raw, want) in [
             ("claude", AgentBackendKind::Claude),
             ("Claude", AgentBackendKind::Claude),
             ("CLAUDE", AgentBackendKind::Claude),
+            (" claude ", AgentBackendKind::Claude),
             ("codex", AgentBackendKind::Codex),
             ("Codex", AgentBackendKind::Codex),
             ("CODEX", AgentBackendKind::Codex),
+            ("codex\t", AgentBackendKind::Codex),
         ] {
             let got: AgentBackendKind =
                 serde_json::from_value(serde_json::Value::String(raw.to_string()))
@@ -887,5 +974,42 @@ mod tests {
                 r#"{ "kind": "Rejected", retry_in_secs: number, detail: UsageStateDetail | null, }"#,
             )
         );
+    }
+
+    /// The runtime snapshot's TS shape uses `number` for its counts, as the usage sheet does.
+    // ADR-0469
+    #[test]
+    fn runtime_ts_shapes_use_number_for_every_count() {
+        for decl in [
+            RuntimeSnapshot::decl(),
+            RuntimeEntry::decl(),
+            RuntimeAdapterEntry::decl(),
+        ] {
+            assert!(!decl.contains("bigint"), "{decl}");
+        }
+        assert!(RuntimeSnapshot::decl().contains("revision: number,"));
+        let entry = RuntimeEntry::decl();
+        assert!(entry.contains("bytes: number | null"), "{entry}");
+        assert!(entry.contains("total: number | null"), "{entry}");
+    }
+
+    /// The state travels as a bare word and the fields it does not name as `null`.
+    // ADR-0469
+    #[test]
+    fn a_runtime_entry_is_a_word_and_nullable_fields() {
+        let entry = RuntimeEntry {
+            state: RuntimeState::Failed,
+            reason: Some("HTTP status 404".to_owned()),
+            url: Some("https://nodejs.org".to_owned()),
+            path: None,
+            bytes: None,
+            total: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        assert_eq!(
+            json,
+            r#"{"state":"Failed","reason":"HTTP status 404","url":"https://nodejs.org","path":null,"bytes":null,"total":null}"#
+        );
+        assert_eq!(serde_json::from_str::<RuntimeEntry>(&json).unwrap(), entry);
     }
 }

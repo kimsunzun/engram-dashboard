@@ -7,6 +7,11 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { OutputChunk } from '../../api/agentClient'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { installKeybindings, pauseKeybindings } from '../../commands/keybindings'
+import { __resetRegistryForTest, register, type CommandArgs } from '../../commands/registry'
+import { __resetKeyFailuresForTest } from '../../keymap/keyFailures'
+import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 
 // jsdom has no ResizeObserver — the callback is captured so the Fix 3 check (skip fit/resize while hidden) can fire it.
 type ROEntry = { contentRect: { width: number; height: number } }
@@ -93,6 +98,9 @@ const termState = vi.hoisted(() => ({
   // Input handler capture — to observe input blocking when absent (ADR-0148), data must actually be fed in.
   onDataCb: null as ((data: string) => void) | null,
   options: null as unknown,
+  // The custom key handler (ADR-0505 pre-key hook) and what it returned for each key event the helper textarea got, in order.
+  keyHandler: null as ((e: KeyboardEvent) => boolean) | null,
+  keyResults: [] as boolean[],
 }))
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
@@ -100,7 +108,26 @@ vi.mock('@xterm/xterm', () => ({
       termState.options = options
     }
     loadAddon = termState.loadAddon
-    open = vi.fn()
+    // xterm's DOM: `.xterm` holding the helper textarea, whose key listeners (capture phase, as in xterm 6.0.0
+    //   `CoreBrowserTerminal`) call the custom key handler. Unlike xterm, the mock calls it for every keypress (xterm can return
+    //   earlier when it already handled the keydown), so keyup/keypress tests exercise standalone events at the hook boundary.
+    open = (parent: HTMLElement) => {
+      const root = parent.appendChild(document.createElement('div'))
+      root.className = 'xterm'
+      const textarea = root.appendChild(document.createElement('textarea'))
+      for (const type of ['keydown', 'keyup', 'keypress']) {
+        textarea.addEventListener(
+          type,
+          e => {
+            if (termState.keyHandler) termState.keyResults.push(termState.keyHandler(e as KeyboardEvent))
+          },
+          true,
+        )
+      }
+    }
+    attachCustomKeyEventHandler = (handler: (e: KeyboardEvent) => boolean) => {
+      termState.keyHandler = handler
+    }
     reset = termState.reset
     write = termState.write
     refresh = termState.refresh
@@ -200,6 +227,8 @@ beforeEach(() => {
   conn.cbs.clear()
   termState.onDataCb = null
   termState.options = null
+  termState.keyHandler = null
+  termState.keyResults = []
   termState.loadAddon.mockReset()
   termState.refresh.mockClear()
   termState.dispose.mockClear()
@@ -445,5 +474,141 @@ describe('TerminalSlot — cursor default', () => {
       theme: expect.objectContaining({ cursor: '#ffffff' }),
     })
     expect(termState.options).not.toHaveProperty('cursorWidth')
+  })
+})
+
+// ADR-0505: keys aimed at a terminal resolve in its xterm pre-key hook through the window's keymap entry (`handleKeydown`); the
+//   window capture listener is installed too, so a key it also resolved would show as a second run or a hook that never ran.
+describe('TerminalSlot — keymap pre-key hook (ADR-0505)', () => {
+  const BOUND = { key: 'Y', code: 'KeyY', ctrlKey: true, shiftKey: true } // ctrl+shift+y
+  let snapshot: KeybindingsSnapshot | null = null
+  const client: KeybindingsClient = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    write: () => Promise.reject(new Error('not in this test')),
+    pull: () => Promise.reject(new Error('not in this test')),
+    install: () => () => {},
+  }
+  let disposeKeymap: (() => void) | null = null
+  let releasePause: (() => void) | null = null
+  const runs: CommandArgs[] = []
+
+  beforeEach(() => {
+    __resetRegistryForTest()
+    __resetDefaultKeybindingsForTest()
+    __resetKeyFailuresForTest()
+    snapshot = null
+    runs.length = 0
+    // Needs `agentId` like the terminal's real target commands (`agent.interrupt`): it throws without one.
+    register({
+      id: 'test.terminalKey',
+      title: () => 'terminal key',
+      requires: ['agentId'],
+      run: args => {
+        if (typeof args?.agentId !== 'string') throw new Error('agentId missing')
+        runs.push(args)
+      },
+    })
+    registerDefaultKeybindings([{ key: 'ctrl+shift+y', area: 'terminal', command: 'test.terminalKey' }])
+    disposeKeymap = installKeybindings(client)
+  })
+
+  afterEach(() => {
+    disposeKeymap?.()
+    disposeKeymap = null
+    releasePause?.()
+    releasePause = null
+  })
+
+  async function mountTerminal(agentId: string | null = AGENT): Promise<HTMLTextAreaElement> {
+    render(<TerminalSlot viewId="v1" agentId={agentId} />)
+    await flushSubscribe()
+    const textarea = document.querySelector<HTMLTextAreaElement>('.xterm textarea')
+    if (!textarea) throw new Error('xterm helper textarea not found')
+    return textarea
+  }
+
+  function press(target: EventTarget, init: KeyboardEventInit, type = 'keydown'): KeyboardEvent {
+    const e = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(e)
+    return e
+  }
+
+  it('a bound key runs its command once, has its default prevented and is refused to xterm', async () => {
+    const textarea = await mountTerminal()
+    const bubbled = vi.fn()
+    document.addEventListener('keydown', bubbled)
+    const e = press(textarea, BOUND)
+    document.removeEventListener('keydown', bubbled)
+    expect(termState.keyResults).toEqual([false])
+    expect(e.defaultPrevented).toBe(true)
+    expect(bubbled).not.toHaveBeenCalled()
+    expect(runs).toHaveLength(1)
+  })
+
+  it('the root carries data-agent-id, from which a terminal row takes its agentId', async () => {
+    const textarea = await mountTerminal()
+    expect(textarea.closest('[data-agent-id]')?.getAttribute('data-agent-id')).toBe(AGENT)
+    press(textarea, BOUND)
+    expect(runs).toEqual([{ agentId: AGENT }])
+  })
+
+  it('a slot with no agent carries no data-agent-id', async () => {
+    const textarea = await mountTerminal(null)
+    expect(textarea.closest('[data-agent-id]')).toBeNull()
+  })
+
+  it('an unbound key goes to xterm untouched', async () => {
+    const textarea = await mountTerminal()
+    const bubbled = vi.fn()
+    document.addEventListener('keydown', bubbled)
+    const e = press(textarea, { key: 'k', code: 'KeyK', ctrlKey: true })
+    document.removeEventListener('keydown', bubbled)
+    expect(termState.keyResults).toEqual([true])
+    expect(e.defaultPrevented).toBe(false)
+    expect(bubbled).toHaveBeenCalledTimes(1)
+    expect(runs).toHaveLength(0)
+  })
+
+  it('a key on a user unbind row in the terminal goes to xterm, though a global row binds it', async () => {
+    __resetDefaultKeybindingsForTest()
+    registerDefaultKeybindings([{ key: 'ctrl+shift+y', area: 'global', command: 'test.terminalKey' }])
+    const textarea = await mountTerminal()
+    // The global row alone fires in the terminal …
+    press(textarea, BOUND)
+    expect(runs).toHaveLength(1)
+    // … and the terminal unbind row stops it there.
+    snapshot = { rev: 1, file: 'ok', bindings: [{ key: 'ctrl+shift+y', area: 'terminal', command: null }] }
+    const e = press(textarea, BOUND)
+    expect(termState.keyResults).toEqual([false, true])
+    expect(e.defaultPrevented).toBe(false)
+    expect(runs).toHaveLength(1)
+  })
+
+  it('a composing keydown goes to xterm', async () => {
+    const textarea = await mountTerminal()
+    const e = press(textarea, { ...BOUND, isComposing: true })
+    expect(termState.keyResults).toEqual([true])
+    expect(e.defaultPrevented).toBe(false)
+    expect(runs).toHaveLength(0)
+  })
+
+  it('keyup and keypress of a bound key, sent on their own, go to xterm', async () => {
+    const textarea = await mountTerminal()
+    const up = press(textarea, BOUND, 'keyup')
+    const pressed = press(textarea, BOUND, 'keypress')
+    expect(termState.keyResults).toEqual([true, true])
+    expect(up.defaultPrevented).toBe(false)
+    expect(pressed.defaultPrevented).toBe(false)
+    expect(runs).toHaveLength(0)
+  })
+
+  it('while a modal pauses the keymap, a bound key goes to xterm', async () => {
+    const textarea = await mountTerminal()
+    releasePause = pauseKeybindings()
+    const e = press(textarea, BOUND)
+    expect(termState.keyResults).toEqual([true])
+    expect(e.defaultPrevented).toBe(false)
+    expect(runs).toHaveLength(0)
   })
 })

@@ -1,6 +1,6 @@
-// Modal (ADR-0484) — the shared modal: the top layer and the modal stack, the window-size cap, the caller's Esc / focus policy, a
-// backdrop press doing nothing (settings-ui rule 12), the Tab trap skipping disabled controls, the native press inside the box, the
-// shortcut pause, and the input guard (held after mount, window focus, visibility and on top again; button clicks — pointer and
+// Modal (ADR-0484) — the shared modal: the top layer and the modal stack, the cap at the area below the title row, the caller's Esc / focus policy, a
+// backdrop press doing nothing (settings-ui rule 12) unless `lightDismiss` is given, the Tab trap skipping disabled controls, the
+// native press inside the box, the shortcut pause, and the input guard (held after mount, window focus, visibility and on top again; button clicks — pointer and
 // keyboard — and Esc dropped; released at 1000 ms; off by default; onAttention after each rearm; no focus moved by the guard itself).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -115,11 +115,33 @@ describe('the top layer, the stack and the shortcut pause', () => {
     expect(screen.getByTestId('overlay').hasAttribute('inert')).toBe(false)
   })
 
-  it('the box is capped at the window with its own scroll, at the width the caller gives', () => {
+  it('the box is capped at the overlay — the area below the title row — with its own scroll, at the width the caller gives', () => {
     render(<Dialog />)
     expect(box().style.maxWidth).toBe('420px')
     expect(box().style.maxHeight).toBe('100%')
     expect(box().style.overflowY).toBe('auto')
+  })
+
+  // ADR-0540: jsdom lays nothing out — the numbers in the app are the GUI check's.
+  it('the overlay starts below the title row and dims the row with a strip that takes no pointer; without a row it covers the window', () => {
+    render(<Dialog />)
+    const overlay = screen.getByTestId('overlay')
+    expect([overlay.style.position, overlay.style.top, overlay.style.right, overlay.style.bottom, overlay.style.left]).toEqual([
+      'fixed',
+      'var(--title-row-height, 0px)',
+      '0px',
+      '0px',
+      '0px',
+    ])
+    const strip = overlay.querySelector('[data-modal-row-dimming]') as HTMLElement
+    expect(strip.parentElement).toBe(overlay)
+    expect([strip.style.position, strip.style.bottom, strip.style.height, strip.style.pointerEvents]).toEqual([
+      'absolute',
+      '100%',
+      'var(--title-row-height, 0px)',
+      'none',
+    ])
+    expect(strip.style.background).toBe(overlay.style.background)
   })
 
   it('the overlay stops click, context menu, mouse, pointer and key events before the tree around it', () => {
@@ -184,6 +206,21 @@ describe("the caller's policy", () => {
     expect([pressed, escape, keyDown, attention].map(f => f.mock.calls.length)).toEqual([0, 0, 0, 0])
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(document.activeElement).toBe(field)
+  })
+
+  it('with lightDismiss a primary press on the backdrop calls it once; a right press and a press inside the box do not', () => {
+    const dismiss = vi.fn()
+    render(
+      <Modal testId="overlay" labelledBy="title" lightDismiss={dismiss}>
+        <h2 id="title">Title</h2>
+      </Modal>,
+    )
+    const overlay = screen.getByTestId('overlay')
+    expect(fireEvent.mouseDown(overlay, { button: 2 })).toBe(false)
+    fireEvent.mouseDown(screen.getByText('Title'), { button: 0 })
+    expect(dismiss).not.toHaveBeenCalled()
+    expect(fireEvent.mouseDown(overlay, { button: 0 })).toBe(false)
+    expect(dismiss).toHaveBeenCalledTimes(1)
   })
 
   it('a press inside the box keeps its native default — text can be selected, a field takes the caret', () => {

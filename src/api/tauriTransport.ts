@@ -22,6 +22,7 @@ import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/
 import type { Band } from '../../src-tauri/bindings/Band'
 import { OutcomeUnknownError, type ConnectionState, type UsageSnapshotPull } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
+import type { RuntimeSnapshot } from './types'
 import { decodeOutputFrame, decodeReplayMarker } from './wsFrame'
 
 /**
@@ -42,6 +43,19 @@ interface ShellUsageLimitsUpdated {
   labels: string[]
   socket_epoch: number
   snapshot: UsageLimitSnapshot
+}
+// ADR-0475: the runtime push and every bus reply carry the shell's socket marker under the usage push's field name. Canonical = `RuntimeChangedPayload`
+//   (`src-tauri/src/daemon_client/events.rs`) and the `socket_epoch` that `forward_daemon_command` (`src-tauri/src/commands/agent.rs`) puts beside `reply` — matched by hand like the two above.
+interface ShellRuntimeChanged {
+  socket_epoch: number
+  snapshot: RuntimeSnapshot
+}
+
+/** A reply the shell returns, with the socket marker of a `CommandReply` moved to `socketEpoch` (camelCase, as on the pushes); any other reply is passed on as is. */
+function withSocketMarker(reply: Record<string, unknown>): Record<string, unknown> {
+  const c = reply.CommandReply
+  if (!isRecord(c) || typeof c.socket_epoch !== 'number') return reply
+  return { CommandReply: { reply: c.reply, socketEpoch: c.socket_epoch } }
 }
 
 /**
@@ -265,6 +279,19 @@ export class TauriTransport implements Transport {
           this.messageCb?.({ kind: 'control', event: { LibraryChanged: {} } })
         }),
       )
+      // The payload is the daemon's `revision` alone (`daemon_client/events.rs`).
+      registered.push(
+        await listen<number>('harnesses-changed', (e) => {
+          this.messageCb?.({ kind: 'control', event: { HarnessesChanged: { revision: e.payload } } })
+        }),
+      )
+      // ADR-0469 · ADR-0475: the shell relays the daemon's runtime push to every window with its socket marker — `socketEpoch` is camelCase, as on the usage push.
+      registered.push(
+        await listen<ShellRuntimeChanged>('runtime-changed', (e) => {
+          const { socket_epoch, snapshot } = e.payload
+          this.messageCb?.({ kind: 'control', event: { RuntimeChanged: { snapshot, socketEpoch: socket_epoch } } })
+        }),
+      )
       // The shell emits to every webview; the target is picked by the payload's `labels` (windows that have a usage slot) — dropped if its own label is not in it.
       //   The label is given by Tauri (inferred from the hash route, every window other than `#/popup?window=` would read as `main`).
       //   `socketEpoch` is a shell-added field, camelCase so it does not mix with the daemon wire (`subscribed` is used by the shell only for the check, not carried).
@@ -480,7 +507,7 @@ export class TauriTransport implements Transport {
     return invoke<unknown>('forward_daemon_command', { cmd: payload }).then(
       (reply) => {
         if (reply != null && typeof reply === 'object') {
-          this.messageCb?.({ kind: 'control', event: reply as Record<string, unknown> })
+          this.messageCb?.({ kind: 'control', event: withSocketMarker(reply as Record<string, unknown>) })
         }
       },
       (e: unknown) => {

@@ -5,10 +5,10 @@
  */
 export type PresetEntryArg = { 
 /**
- * A library path or a built-in (`engram/…`).
+ * A library path.
  */
 path: string, 
 /**
- * The backend word the entry is for (instructions, skills and hooks only); `null` = every backend.
+ * The harness id the entry is for (instructions, skills and hooks only); `null` = every harness.
  */
-backend?: string | null, };
+harness?: string | null, };

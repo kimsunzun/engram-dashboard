@@ -268,6 +268,8 @@ describe('Btn', () => {
     expect(document.activeElement).toBe(button)
     expect(button.hasAttribute('disabled')).toBe(false)
     expect(button.getAttribute('aria-disabled')).toBe('true')
+    // ui-rules R16
+    expect(button.style.cursor).toBe('default')
     fireEvent.click(button)
     expect(onClick).not.toHaveBeenCalled()
   })

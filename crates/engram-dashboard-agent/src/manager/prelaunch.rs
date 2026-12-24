@@ -16,6 +16,7 @@
 // TRD S25 §1-5 (ga)
 
 use super::{profile_vanished_mid_spawn, AgentManager};
+use crate::backend::CallCtx;
 use crate::launch::{
     notice_fingerprint, reports_launch_skip, LaunchBlocked, LaunchPlan, LaunchScope, Notice,
     PrepareError,
@@ -31,15 +32,17 @@ impl AgentManager {
     /// Checks a profile not in the roster with the caller's copy **before** inserting it — when blocked nothing is inserted. A passing plan is
     /// dropped (after insertion [`Self::prelaunch`] checks again with the roster values).
     ///
-    /// `scope` = this launch's scope — the one the prelaunch and the prepare of the same launch get.
+    /// `scope` = this launch's scope — the one the prelaunch and the prepare of the same launch get. `call` = the
+    /// activation's launch budget (ADR-0441).
     // ADR-0360
     // TRD S25 §1-5 (ga) 1 ②
     pub(super) fn check_before_create(
         &self,
         scope: &LaunchScope,
         profile: &AgentProfile,
+        call: &CallCtx,
     ) -> Result<(), PtyError> {
-        match self.launch.kits.check_in(scope, profile) {
+        match self.launch.kits.check_in(scope, profile, call) {
             Ok(_) => Ok(()),
             Err(blocked) => Err(launch_blocked(profile.id, blocked)),
         }
@@ -54,13 +57,15 @@ impl AgentManager {
     /// unchanged.
     /// With the plan comes its notice comparison against the fingerprint on the same roster read ([`PlanNotices`]) —
     ///   compared here, recorded by nobody here.
-    /// `scope` = this launch's scope — both attempts check inside it.
+    /// `scope` = this launch's scope — both attempts check inside it, within `call`, the activation's launch budget
+    ///   (ADR-0441).
     // ADR-0341
     // ADR-0360
     pub(super) fn prelaunch(
         &self,
         scope: &LaunchScope,
         caller: &AgentProfile,
+        call: &CallCtx,
     ) -> Result<(LaunchPlan, PlanNotices), PtyError> {
         let id = caller.id;
         for attempt in 1..=PRELAUNCH_ATTEMPTS {
@@ -72,7 +77,7 @@ impl AgentManager {
             let seen = LaunchInputs::of(&profile);
             // ★Compare first while holding the answer — even a block is an answer only when the comparison matches★: a block from
             //   attachments that changed during the check is already stale (fixed attachments would be cut off by a stale block).
-            let checked = self.launch.kits.check_in(scope, &profile);
+            let checked = self.launch.kits.check_in(scope, &profile, call);
             match self.profiles.launch_inputs_unchanged(id, &seen) {
                 Some(true) => {
                     return settle(caller, &seen, checked).map(|plan| {
@@ -211,6 +216,7 @@ impl AgentManager {
 
 #[cfg(test)]
 mod tests {
+    use crate::session_id::SessionId;
     use std::collections::{HashMap, VecDeque};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -220,13 +226,16 @@ mod tests {
 
     use engram_dashboard_base::sync;
     use engram_dashboard_platform::shell::console_command;
+
+    use crate::backend::CallCtx;
     use serde::Deserialize;
     use serde_json::json;
     use uuid::Uuid;
 
     use super::super::tests::{put_live_session, put_live_session_leased};
     use super::super::{
-        AgentManager, NoticeDelivery, ReservationHolder, SpawnOutcome, SpawnReservation,
+        AgentManager, LaunchOrigin, NoticeDelivery, ReservationHolder, SpawnOutcome,
+        SpawnReservation,
     };
     use super::PlanNotices;
     use crate::backend;
@@ -239,7 +248,7 @@ mod tests {
     use crate::log_capture::Capture;
     use crate::profile::scripted_store::ScriptedStore;
     use crate::profile::{
-        AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry,
+        AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry,
         RestoreOutcome, SpawnMode,
     };
     use crate::profile_edit::Attachments;
@@ -345,7 +354,8 @@ mod tests {
             .with_launch_ports(LaunchPorts {
                 kits,
                 fs: fs.clone(),
-            });
+            })
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses));
             let (tx, specs) = channel();
             *sync::lock(&manager.spec_probe) = Some(tx);
             Self {
@@ -424,7 +434,7 @@ mod tests {
         locks_free: bool,
         reserved: bool,
         roster_epoch: Option<u32>,
-        roster_sid: Option<Uuid>,
+        roster_sid: Option<SessionId>,
         /// The number of control-channel issue requests so far.
         provisions: usize,
         live_session: bool,
@@ -635,40 +645,29 @@ mod tests {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
-    /// The golden's five commands — the name is the head of the golden case name.
-    fn golden_commands() -> Vec<(&'static str, AgentCommand)> {
+    /// The commands the Noop regression launches — a name heads its case name: a program's cases are the golden's, a harness
+    ///   launch's are the stand-in argv [`expected`] writes out.
+    fn golden_commands() -> Vec<(&'static str, AgentLaunch)> {
         vec![
             (
-                "claude-terminal",
-                AgentCommand::Claude {
-                    extra_args: strings(&["--model", "golden-model"]),
-                    output_format: AgentOutputFormat::Terminal,
-                },
-            ),
-            (
                 "claude-json",
-                AgentCommand::Claude {
-                    extra_args: strings(&["--model", "golden-model"]),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
-            ),
-            (
-                "codex-terminal",
-                AgentCommand::Codex {
-                    extra_args: strings(&["-c", "model=golden-model"]),
-                    output_format: AgentOutputFormat::Terminal,
-                },
+                AgentLaunch::harness(
+                    "claude",
+                    AgentOutputFormat::StreamJson,
+                    strings(&["--model", "golden-model"]),
+                ),
             ),
             (
                 "codex-json",
-                AgentCommand::Codex {
-                    extra_args: strings(&["-c", "model=golden-model"]),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness(
+                    "codex",
+                    AgentOutputFormat::StreamJson,
+                    strings(&["-c", "model=golden-model"]),
+                ),
             ),
             (
                 "shell",
-                AgentCommand::Shell {
+                AgentLaunch::Program {
                     program: "golden-shell".to_string(),
                     args: strings(&["--login", "-i"]),
                 },
@@ -677,28 +676,31 @@ mod tests {
     }
 
     /// The three commands of the on-the-spot creation paths — daemon `SpawnByCwd` (received backend · common default mode · no args) · smoke bin.
-    fn spawn_path_commands() -> Vec<(&'static str, AgentCommand)> {
+    fn spawn_path_commands() -> Vec<(&'static str, AgentLaunch)> {
         vec![
             (
                 "spawn-by-cwd/claude",
-                AgentCommand::Claude {
-                    extra_args: Vec::new(),
-                    output_format: crate::commands::NEW_AGENT_OUTPUT_FORMAT,
-                },
+                AgentLaunch::harness(
+                    "claude",
+                    crate::commands::NEW_AGENT_OUTPUT_FORMAT,
+                    Vec::new(),
+                ),
             ),
             (
                 "spawn-by-cwd/codex",
-                AgentCommand::Codex {
-                    extra_args: Vec::new(),
-                    output_format: crate::commands::NEW_AGENT_OUTPUT_FORMAT,
-                },
+                AgentLaunch::harness(
+                    "codex",
+                    crate::commands::NEW_AGENT_OUTPUT_FORMAT,
+                    Vec::new(),
+                ),
             ),
             (
                 "smoke-bin/claude-json",
-                AgentCommand::Claude {
-                    extra_args: strings(&["--model", "golden-model"]),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness(
+                    "claude",
+                    AgentOutputFormat::StreamJson,
+                    strings(&["--model", "golden-model"]),
+                ),
             ),
         ]
     }
@@ -714,7 +716,7 @@ mod tests {
         ]
     }
 
-    fn profile_of(command: AgentCommand, env: Vec<(String, String)>) -> AgentProfile {
+    fn profile_of(command: AgentLaunch, env: Vec<(String, String)>) -> AgentProfile {
         AgentProfile::new(
             "golden".to_string(),
             command,
@@ -724,7 +726,7 @@ mod tests {
         )
     }
 
-    fn claude_terminal() -> AgentCommand {
+    fn claude_chat() -> AgentLaunch {
         golden_commands().remove(0).1
     }
 
@@ -751,6 +753,7 @@ mod tests {
                     line: Some(1),
                 },
             }],
+            launch_only: Vec::new(),
         }
     }
 
@@ -774,9 +777,9 @@ mod tests {
 
         /// The roster entry to launch with this arm — only resume gets a handle.
         fn profile(self) -> AgentProfile {
-            let mut p = profile_of(claude_terminal(), golden_env());
+            let mut p = profile_of(claude_chat(), golden_env());
             if matches!(self, Way::Resume) {
-                p.backend_session_id = Some(STORED_SID);
+                p.backend_session_id = Some(SessionId::from(STORED_SID));
             }
             p
         }
@@ -844,12 +847,40 @@ mod tests {
         )
     }
 
-    fn assert_golden(case: &str, path: &str, spec: &CommandSpec) {
-        assert_eq!(
-            shape(spec),
-            golden(case),
-            "the argv of the {path} path differs from the golden `{case}` — Noop launch materials must not change a spawn by a single byte"
-        );
+    /// The argv a Noop spawn of `case` must produce: the golden's case for a program; for a harness launch, the stand-in
+    ///   harness's argv written out (its id behind the console wrapping, the session words of its flavour, then the extra
+    ///   args) — the built-in ids' own argv is the built-in plugin's, replayed by plugin-host `tests/builtin.rs`.
+    fn expected(case: &str, command: &AgentLaunch, env: Vec<(String, String)>) -> Shape {
+        if matches!(command, AgentLaunch::Program { .. }) {
+            return golden(case);
+        }
+        let (fresh, stored) = (FRESH_SID.to_string(), STORED_SID.to_string());
+        let (program, args): (&str, Vec<&str>) = match case {
+            "claude-json/fresh/no-endpoint" | "smoke-bin/claude-json/fresh/no-endpoint" => (
+                "claude",
+                vec!["--session-id", &fresh, "--model", "golden-model"],
+            ),
+            "claude-json/resume/no-endpoint" => (
+                "claude",
+                vec!["--resume", &stored, "--model", "golden-model"],
+            ),
+            "codex-json/fresh/no-endpoint" => ("codex", vec!["-c", "model=golden-model"]),
+            "codex-json/resume/no-endpoint" => {
+                ("codex", vec!["resume", &stored, "-c", "model=golden-model"])
+            }
+            "spawn-by-cwd/claude/fresh/no-endpoint" => ("claude", vec!["--session-id", &fresh]),
+            "spawn-by-cwd/codex/fresh/no-endpoint" => ("codex", vec![]),
+            other => panic!("no written-out stand-in argv for `{other}`"),
+        };
+        let (program, args) = console_command(program, strings(&args));
+        shape(&CommandSpec {
+            program,
+            args,
+            env,
+            cwd: PathBuf::from(WORK),
+            console_line: None,
+            env_remove: Vec::new(),
+        })
     }
 
     // ── Noop regression ──
@@ -860,9 +891,13 @@ mod tests {
     // TRD S25 §4 「agent manager」 · §5-2 4
     #[test]
     fn noop_spawn_paths_produce_todays_argv() {
-        fn assert_noop(rig: &Rig, case: &str, path: &str) {
+        fn assert_noop(rig: &Rig, case: &str, path: &str, expected: Shape) {
             let (spec, artifacts) = rig.assembled();
-            assert_golden(case, path, &spec);
+            assert_eq!(
+                shape(&spec),
+                expected,
+                "the argv of the {path} path differs from `{case}` — Noop launch materials must not change a spawn by a single byte"
+            );
             assert_eq!(artifacts, LaunchArtifacts::default(), "{path} · {case}");
             assert_eq!(
                 rig.fs_calls(),
@@ -873,39 +908,48 @@ mod tests {
 
         for (name, command) in golden_commands() {
             let fresh = format!("{name}/fresh/no-endpoint");
+            let resume = format!("{name}/resume/no-endpoint");
 
             let rig = Rig::noop();
             let mut p = profile_of(command.clone(), golden_env());
             p.presets = attachments(true, &["/team/a.md"]).presets;
             rig.manager.profiles.upsert(p.clone());
             let _ = rig.manager.activate_profile(&p, SpawnMode::Fresh);
-            assert_noop(&rig, &fresh, "activation");
+            let want = expected(&fresh, &command, golden_env());
+            assert_noop(&rig, &fresh, "activation", want);
 
             let rig = Rig::noop();
             let mut p = profile_of(command.clone(), golden_env());
             p.presets = attachments(true, &["/team/a.md"]).presets;
-            if backend::can_resume_stored_session(&command) {
-                p.backend_session_id = Some(STORED_SID);
+            if backend::can_resume_stored_session(
+                crate::backend::stand_in::harness_for(&command).expect("a test harness"),
+                &command,
+            ) {
+                p.backend_session_id = Some(SessionId::from(STORED_SID));
             }
             rig.manager.profiles.upsert(p.clone());
             let _ = rig.manager.activate_profile(&p, SpawnMode::Resume);
-            assert_noop(&rig, &format!("{name}/resume/no-endpoint"), "wake-up");
+            let want = expected(&resume, &command, golden_env());
+            assert_noop(&rig, &resume, "wake-up", want);
 
             let rig = Rig::noop();
-            let p = profile_of(command, golden_env());
+            let p = profile_of(command.clone(), golden_env());
             let _ = rig.manager.spawn_agent(&p, SpawnMode::Fresh);
-            assert_noop(&rig, &fresh, "on-the-spot creation");
+            let want = expected(&fresh, &command, golden_env());
+            assert_noop(&rig, &fresh, "on-the-spot creation", want);
         }
 
         for (name, command) in spawn_path_commands() {
             let rig = Rig::noop();
-            let p = profile_of(command, Vec::new());
+            let p = profile_of(command.clone(), Vec::new());
             assert!(
                 p.default_preset,
                 "the constructor attaches 「Default」 — Noop does not read it"
             );
             let _ = rig.manager.spawn_agent(&p, SpawnMode::Fresh);
-            assert_noop(&rig, &format!("{name}/fresh/no-endpoint"), name);
+            let case = format!("{name}/fresh/no-endpoint");
+            let want = expected(&case, &command, Vec::new());
+            assert_noop(&rig, &case, name, want);
         }
     }
 
@@ -915,7 +959,7 @@ mod tests {
     #[test]
     fn the_spawned_cwd_is_the_rosters_not_the_callers_copy() {
         let rig = Rig::noop();
-        let mut stored = profile_of(claude_terminal(), golden_env());
+        let mut stored = profile_of(claude_chat(), golden_env());
         stored.cwd = PathBuf::from("/golden/moved");
         rig.manager.profiles.upsert(stored.clone());
         let mut stale = stored.clone();
@@ -939,8 +983,8 @@ mod tests {
     fn the_check_runs_on_the_roster_after_the_reservation_and_before_the_incarnation() {
         let kits = ScriptedKits::new(Vec::new());
         let rig = kits.rig();
-        let mut caller = profile_of(claude_terminal(), golden_env());
-        caller.backend_session_id = Some(STORED_SID);
+        let mut caller = profile_of(claude_chat(), golden_env());
+        caller.backend_session_id = Some(SessionId::from(STORED_SID));
         rig.manager.profiles.upsert(caller.clone());
         let attached = attachments(false, &["/team/a.md"]);
         assert!(rig
@@ -973,7 +1017,7 @@ mod tests {
         );
         assert_eq!(
             s.profile.backend_session_id,
-            Some(STORED_SID),
+            Some(SessionId::from(STORED_SID)),
             "not before session derivation (the Fresh clear)"
         );
 
@@ -1035,7 +1079,7 @@ mod tests {
     fn a_running_or_starting_agent_is_not_checked() {
         let kits = ScriptedKits::new(Vec::new());
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         {
@@ -1092,6 +1136,8 @@ mod tests {
             );
             assert_eq!(after.backend_session_id, p.backend_session_id, "{way:?}");
             assert_eq!(after.last_failure, Some(AgentFailureKind::Other), "{way:?}");
+            // TRD 11a (7): only a launch a person asked for from the screen keeps its refusal.
+            assert!(after.last_refusal.is_empty(), "{way:?}");
         }
     }
 
@@ -1181,7 +1227,7 @@ mod tests {
             assert!(profiles.try_set_attachments(id, change).unwrap());
         }))]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let _ = rig.manager.activate_profile(&p, SpawnMode::Fresh);
@@ -1243,7 +1289,7 @@ mod tests {
             blocked(),
         )]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let _ = rig.manager.activate_profile(&p, SpawnMode::Fresh);
@@ -1266,7 +1312,7 @@ mod tests {
             Turn::MeanwhileBlock(set_presets(&["/team/c.md"]), blocked()),
         ]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1293,12 +1339,18 @@ mod tests {
             ("env", |c| {
                 c.env.push(("STALE".to_string(), "1".to_string()))
             }),
-            ("command", |c| c.command = golden_commands().remove(4).1),
+            ("command", |c| {
+                c.command = golden_commands()
+                    .into_iter()
+                    .find(|(name, _)| *name == "shell")
+                    .expect("the program command")
+                    .1
+            }),
         ];
         for (what, edit) in edits {
             let kits = ScriptedKits::new(Vec::new());
             let rig = kits.rig();
-            let stored = profile_of(claude_terminal(), golden_env());
+            let stored = profile_of(claude_chat(), golden_env());
             rig.manager.profiles.upsert(stored.clone());
             let mut caller = stored.clone();
             edit(&mut caller);
@@ -1333,7 +1385,7 @@ mod tests {
             profiles.try_remove(id).unwrap();
         }))]);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1468,7 +1520,7 @@ mod tests {
 
         let (_, notices) = rig
             .manager
-            .prelaunch(&LaunchScope::default(), &p)
+            .prelaunch(&LaunchScope::default(), &p, &CallCtx::capped())
             .expect("passes");
         assert!(
             notices.shown.is_empty(),
@@ -1483,7 +1535,7 @@ mod tests {
         stale_copy.notice_fingerprint = Some(shown_before);
         let (_, notices) = rig
             .manager
-            .prelaunch(&LaunchScope::default(), &stale_copy)
+            .prelaunch(&LaunchScope::default(), &stale_copy, &CallCtx::capped())
             .expect("passes");
         assert_eq!(notices.shown, x, "nothing recorded on the roster");
     }
@@ -1527,7 +1579,12 @@ mod tests {
 
                 let err = rig
                     .manager
-                    .activate_profile_reporting(&p, way.mode(), NoticeDelivery::Delivered)
+                    .activate_profile_reporting(
+                        &p,
+                        way.mode(),
+                        NoticeDelivery::Delivered,
+                        LaunchOrigin::Other,
+                    )
                     .expect_err(what);
                 assert!(expected(&err), "{what} ({way:?}): {err}");
                 assert_eq!(
@@ -1550,7 +1607,7 @@ mod tests {
                 line: None,
             }],
             ..NoopLaunchKits
-                .check(&profile_of(claude_terminal(), golden_env()))
+                .check(&profile_of(claude_chat(), golden_env()))
                 .unwrap()
         }
     }
@@ -1581,7 +1638,11 @@ mod tests {
             Some(s.epoch),
             "not prepared with this incarnation's marker"
         );
-        assert_eq!(s.roster_sid, Some(STORED_SID), "after the session-id clear");
+        assert_eq!(
+            s.roster_sid,
+            Some(SessionId::from(STORED_SID)),
+            "after the session-id clear"
+        );
         assert_eq!(s.provisions, 0, "after the control-channel issue");
         let _ = rig.spec();
     }
@@ -1593,7 +1654,7 @@ mod tests {
     // TRD S25 §1-5 (na) 6 · 7
     #[test]
     fn the_assembled_artifacts_come_from_the_prepared_kit() {
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
 
         let kits = ScriptedKits::preparing(Vec::new(), vec![Prep::MarkReal]);
         let rig = kits.rig();
@@ -1627,7 +1688,7 @@ mod tests {
             vec![Prep::Volatile(PathBuf::from("relative").join("launch"))],
         );
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1716,7 +1777,7 @@ mod tests {
     fn a_failure_between_prepare_and_the_session_releases_the_kit_once() {
         let kits = ScriptedKits::preparing(Vec::new(), Vec::new());
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         let err = rig
@@ -1739,7 +1800,7 @@ mod tests {
         let rig = kits.rig();
         *sync::lock(&rig.manager.spec_probe) = None;
         let mut p = profile_of(
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: Vec::new(),
             },
@@ -1847,6 +1908,7 @@ mod tests {
             profiles: manager.profiles.clone(),
             status_sink: manager.status_sink.clone(),
             control: manager.control.clone(),
+            pending: manager.pending_launches.clone(),
         };
         let id = Uuid::from_u128(0x5eed);
         let reap = |epoch: u32| crate::types::ReapMsg {
@@ -1983,6 +2045,7 @@ mod tests {
             &self,
             scope: &LaunchScope,
             profile: &AgentProfile,
+            _: &CallCtx,
         ) -> Result<LaunchPlan, LaunchBlocked> {
             self.record(scope, ScopedCall::Check, "check_in outside a scope");
             let number = self.checks.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2105,7 +2168,7 @@ mod tests {
     fn a_moot_request_opens_no_scope() {
         let kits = ScopedKits::new(None);
         let rig = kits.rig();
-        let p = profile_of(claude_terminal(), golden_env());
+        let p = profile_of(claude_chat(), golden_env());
         rig.manager.profiles.upsert(p.clone());
 
         {
@@ -2131,8 +2194,8 @@ mod tests {
 
     // ── source order ──
 
-    /// Cuts the production section between `start` and `end`, drops comment lines and removes all whitespace (the same shape as the helper of
-    /// that name in the `manager.rs` tests).
+    /// Cuts the production section between `start` and `end`, drops comment lines, removes all whitespace and folds trailing commas
+    /// (`,}` · `,)`) — the same shape as `squashed_production_body` in the `manager.rs` tests, so a rustfmt line split reads the same.
     fn squashed(src: &str, start: &str, end: &str) -> String {
         let production = src.split("mod tests {").next().expect("production section");
         let body = production
@@ -2150,6 +2213,8 @@ mod tests {
             .collect::<String>()
             .split_whitespace()
             .collect::<String>()
+            .replace(",}", "}")
+            .replace(",)", ")")
     }
 
     fn assert_in_order(body: &str, needles: &[&str]) {
@@ -2184,11 +2249,12 @@ mod tests {
         assert_in_order(
             &spawn,
             &[
-                "SpawnReservation::reserve(",
+                "self.reserve_ordinary_launch(profile.id)",
                 "self.get_session(profile.id)",
                 "letscope=self.launch.kits.begin_launch();",
-                "letinserted=self.ensure_registered(&scope,profile,entry)?;",
-                "self.prelaunch(&scope,profile)?;",
+                // ADR-0475: a pending launch's open (`given_epoch` set) never inserts.
+                "None=>self.ensure_registered(&scope,profile,entry,&call)?",
+                "self.prelaunch(&scope,profile,&call)?;",
                 "if!inserted{self.register_for_spawn(profile,entry)?;}",
                 ".epoch_for_spawn(profile.id)",
                 "letreread=self.profiles.get(profile.id)",
@@ -2210,7 +2276,7 @@ mod tests {
             &[
                 "self.profiles.get(id)",
                         // Compare right away while holding the answer (blocks included) — unpacking in between would let a block of changed inputs go out as is.
-                "letchecked=self.launch.kits.check_in(scope,&profile);matchself.profiles.launch_inputs_unchanged(id,&seen)",
+                "letchecked=self.launch.kits.check_in(scope,&profile,call);matchself.profiles.launch_inputs_unchanged(id,&seen)",
                 "Some(true)=>{returnsettle(caller,&seen,checked)",
             ],
         );
@@ -2220,7 +2286,7 @@ mod tests {
             &ensure,
             &[
                 "self.profiles.get(profile.id).is_some()",
-                "self.check_before_create(scope,profile)?;",
+                "self.check_before_create(scope,profile,call)?;",
                 "self.lock_name_allocation()",
                 ".upsert_preserving_hierarchy(&self.profiles,fresh)",
             ],
@@ -2238,6 +2304,26 @@ mod tests {
         assert!(!production.contains(".kits.check("));
         assert!(!production.contains(".kits.check_in("));
         assert_eq!(production.matches(".begin_launch()").count(), 1);
+        // ADR-0475: a pending entry opens its own scope for its pre-create check — one per launch attempt, as the launch body.
+        let preparing = include_str!("preparing.rs")
+            .split("mod tests {")
+            .next()
+            .expect("production section");
+        assert_eq!(preparing.matches(".begin_launch()").count(), 1);
+        assert!(!preparing.contains(".kits.check("));
+        assert!(!preparing.contains(".kits.check_in("));
+        let entry = squashed(
+            include_str!("preparing.rs"),
+            "fn enter_pending(",
+            "fn publish_in_pending_section(",
+        );
+        assert_in_order(
+            &entry,
+            &[
+                "letscope=self.launch.kits.begin_launch();",
+                "if!self.ensure_registered(&scope,profile,entry,call)?{self.register_for_spawn(profile,entry)?;}",
+            ],
+        );
         assert!(
             !spawn.contains("dunce::canonicalize("),
             "the spawn path canonicalizes the cwd itself instead of asking the working folder"
@@ -2270,26 +2356,27 @@ mod tests {
         assert_in_order(
             &spawn,
             &[
-                "let(plan,plan_notices)=self.prelaunch(&scope,profile)?;",
+                "let(plan,plan_notices)=self.prelaunch(&scope,profile,&call)?;",
                 ".epoch_for_spawn(profile.id)",
                 "letmutkit_guard=LaunchKitGuard::arm(self.launch.kits.clone(),profile.id,epoch);",
                 ".kits.prepare_in(&scope,plan,profile.id,epoch)",
                 "letreread=self.profiles.get(profile.id)",
                 "fresh_spawn_release_session_id(",
                 "self.control.provision(",
-                "letartifacts=backend::materialize(&profile.command,&kit,&cwd,&*self.launch.fs)",
+                "letartifacts=backend::materialize(harness,&profile.command,&kit,&cwd,&*self.launch.fs,&call)",
                 "backend::build_command_spec(",
-                "control_endpoint.clone(),&artifacts,);",
+                "control_endpoint.clone(),&artifacts,&call)",
                 "self.probe_spec(&spec,&artifacts)?;",
-                "control_endpoint.as_ref(),&artifacts,)?;",
-                "launch_lease:kit_guard.lease(),",
-                "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)?;",
+                "self.open_acp(",
+                "control_endpoint.as_ref(),&artifacts)",
+                "launch_lease:kit_guard.lease()",
+                "self.spawn_session(profile.id,spec,parts,epoch,incarnation,publication)?;",
                 "kit_guard.disarm();",
             ],
         );
         // TRD S25 §5-2 4 (c2) ①
         let handoff = spawn
-            .split("self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)?;")
+            .split("self.spawn_session(profile.id,spec,parts,epoch,incarnation,publication)?;")
             .nth(1)
             .and_then(|rest| rest.split("kit_guard.disarm();").next())
             .expect("the session registration ~ disarm span");
@@ -2303,8 +2390,8 @@ mod tests {
         );
         assert_eq!(
             spawn.matches("&artifacts").count(),
-            3,
-            "something other than assembly · probe · launch passes the materials"
+            4,
+            "something other than the assembly (chat launch or command) · probe · launch passes the materials"
         );
 
         // The prepare is called from the spawn path only, inside the launch's scope.

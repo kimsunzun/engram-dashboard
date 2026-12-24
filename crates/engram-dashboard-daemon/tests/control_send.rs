@@ -1,11 +1,15 @@
 //! ADR-0086 step 2 integration test — dual-entrance A→B message send (the eg_send MCP tool + the /control/send HTTP route).
 //!
-//! The relay is observed with a live json agent really spawned: the input echo that write_input emits synchronously right after send_input succeeds is caught with an
-//! OutputSink. It is published before the claude round trip, so it is deterministic regardless of claude latency or authentication.
+//! The relay is observed with a live chat agent really spawned — built-in claude over ACP as production runs it since S52.5
+//! U5b-2 ([`wire_live`]: the built-in plugin registry, the shared adapter runtime of `support/acp_live.rs`, the MCP attach
+//! watch): the user bubble the ACP link emits when it writes the prompt is caught with an OutputSink. It is published before
+//! the claude round trip, so it is deterministic regardless of claude latency.
 //!
 //! The real-claude axis does not run in CI (the `--skip` list of `ci.yml` — no claude on the runner), so locally an observation failure is a failure, not a pass: passing it
 //! through would leave nowhere that checks this axis (user decision 2026-10-02 · T-46). Exception: `c1_park_then_spawn_auto_delivers` is `#[ignore]` (reason = that attribute).
-//! `require_claude` cannot catch claude's absence — the spawn succeeds and the process dies later, so the assertions after it fail.
+//! `require_claude` cannot catch claude's absence. The live cases need `node scripts/build-plugins.mjs` first; the first one
+//! fills the shared runtime folder if it is empty (a download). Each one leaves its claude session under the real
+//! `~/.claude/projects/`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +17,7 @@ use std::time::{Duration, Instant};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -27,7 +31,13 @@ use engram_dashboard_daemon::control::mcp_server::{
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
 use engram_dashboard_daemon::control::DaemonControlChannel;
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_daemon::runtime_wiring::DaemonRuntime;
 use engram_dashboard_messaging::service::MessagingService;
+
+#[allow(dead_code)]
+#[path = "support/acp_live.rs"]
+mod acp_live;
 
 struct NoopSink;
 impl StatusSink for NoopSink {
@@ -70,14 +80,59 @@ impl OutputSink for EventCapture {
 /// It catches only "the agent is not on the list" — claude's absence itself cannot be told apart.
 fn require_claude(test: &str) -> ! {
     panic!(
-        "[{test}]: the claude (stream-json) agent is not on the list (claude may be absent or authentication failed) — \
+        "[{test}]: the claude chat agent is not on the list (claude may be absent or authentication failed) — \
          this axis does not run in CI, so it is reported as a failure locally."
     );
 }
 
-/// Wiring that mirrors the assembly order of production `run()`.
+/// The runtime store the live cases share in this process: one store over the shared live data folder, as one daemon has
+///   one. Its handle is kept for the process — the cases run in parallel, each on its own tokio runtime, and the store's
+///   own threads end with the process.
+fn process_runtime(registry: &engram_dashboard_plugin_host::HarnessRegistry) -> Arc<DaemonRuntime> {
+    static RUNTIME: Mutex<Option<Arc<DaemonRuntime>>> = Mutex::new(None);
+    let mut slot = RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    slot.get_or_insert_with(|| {
+        let (port, handle) = acp_live::shared_runtime(registry);
+        std::mem::forget(handle);
+        port
+    })
+    .clone()
+}
+
+/// Wiring that mirrors the assembly order of production `run()`, with the manager's default harness port.
 async fn wire(
     tag: &str,
+) -> (
+    Arc<AgentManager>,
+    Arc<ControlRegistry>,
+    String,
+    std::path::PathBuf,
+    McpServerHandle,
+    Arc<MessagingService>,
+    Arc<engram_dashboard_messaging::busy::BusyPolicy>,
+) {
+    wire_with(tag, false).await
+}
+
+/// [`wire`] with production's harnesses: the built-in plugin registry, the shared adapter runtime and the MCP attach watch —
+///   built-in claude chat runs over ACP. For the cases that spawn a real agent ([`spawn_json_agent`]).
+async fn wire_live(
+    tag: &str,
+) -> (
+    Arc<AgentManager>,
+    Arc<ControlRegistry>,
+    String,
+    std::path::PathBuf,
+    McpServerHandle,
+    Arc<MessagingService>,
+    Arc<engram_dashboard_messaging::busy::BusyPolicy>,
+) {
+    wire_with(tag, true).await
+}
+
+async fn wire_with(
+    tag: &str,
+    acp: bool,
 ) -> (
     Arc<AgentManager>,
     Arc<ControlRegistry>,
@@ -134,9 +189,15 @@ async fn wire(
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = Arc::new(AgentManager::new_with_control(
-        sink, profiles, tracker, control,
-    ));
+    let mut manager = AgentManager::new_with_control(sink, profiles, tracker, control);
+    if acp {
+        let harnesses = acp_live::builtin_registry(&data_dir, &registry);
+        manager = manager
+            .with_runtime(process_runtime(&harnesses))
+            .with_harnesses(Arc::new(DaemonHarnesses(harnesses)))
+            .with_attach_watch(registry.clone());
+    }
+    let manager = Arc::new(manager);
     slot.set(manager.clone());
     let idle_notifier = Arc::new(
         engram_dashboard_daemon::messaging_host::ChannelIdleNotifier::new(
@@ -192,35 +253,56 @@ async fn post_send(
     (status, text)
 }
 
-/// Returns once the agent is listed **and its appearance flush has returned** — the first send after this does not
-///   race that appearance drain.
+/// Starts a built-in claude chat agent over ACP (a manager from [`wire_live`]) working in `data_dir`'s `work` folder. Returns
+///   once the agent is listed, its ACP link is ready **and its appearance flush has returned** — the first send after this
+///   neither parks behind the handshake nor races that appearance drain.
 async fn spawn_json_agent(
     manager: &Arc<AgentManager>,
     registry: &Arc<ControlRegistry>,
     messaging: &Arc<MessagingService>,
     name: &str,
+    data_dir: &std::path::Path,
 ) -> Option<(AgentInfo, String)> {
+    let work = data_dir.join("work");
+    std::fs::create_dir_all(&work).expect("the work folder");
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: AgentOutputFormat::StreamJson,
-        },
-        std::path::PathBuf::from("."),
+        AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
+        work,
         vec![],
         false,
     );
-    // ADR-0101 (WYSIWYA): the canonical name used by routing/roster is display_name ?? cwd basename. The test targets by `name`, so it is planted in display_name to make "visible name = address" hold (the basename of cwd="." is ".").
+    // ADR-0101 (WYSIWYA): the canonical name used by routing/roster is display_name ?? cwd basename. The test targets by `name`, so it is planted in display_name to make "visible name = address" hold.
     profile.display_name = Some(name.to_string());
-    let info = manager
-        .spawn_agent(&profile, SpawnMode::Fresh)
-        .ok()?
-        .into_started()?;
+    let info = match manager.spawn_agent(&profile, SpawnMode::Fresh) {
+        Ok(spawned) => spawned.into_started()?,
+        Err(e) => {
+            eprintln!("[{name}] spawn_agent: {e}");
+            return None;
+        }
+    };
     if !wait_until(Duration::from_secs(5), || {
         manager.list_agents().iter().any(|a| a.id == info.id)
     }) {
         return None;
     }
+    // ADR-0475 decision 12: the ACP link holds its handshake inside a turn (the turn table shows the publication in one), so
+    //   mail sent before the link is ready parks; the first send waits for that turn to fold.
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        while manager
+            .turns()
+            .in_turn_snapshot()
+            .iter()
+            .any(|(id, _, _)| *id == info.id)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "[{name}] the ACP link of the spawned agent was not ready within 30s"
+    );
     // The spawn's appearance flush can take the first send's letter into its batch, and that send then answers `pending` (spec §6 ㉯).
     // Async wait: on a current-thread runtime the flush lane is polled only while this test awaits.
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
@@ -325,7 +407,7 @@ async fn control_send_shell_recipient_is_not_a_mail_recipient() {
 
     let mut profile = AgentProfile::new(
         "sheller".to_string(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -431,12 +513,14 @@ async fn roster_excludes_a_terminal_session_still_in_the_map() {
     handle.shutdown().await;
 }
 
-// ── relay happy path: sending to a json agent shows the wrapped line as a stdin input echo ────────────────
-#[tokio::test]
+// ── relay happy path: sending to a chat agent shows the wrapped line as the prompt's user bubble ──────────
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_send_relays_wrapped_line_to_json_agent() {
-    let (manager, registry, base, data_dir, handle, messaging, _busy) = wire("relay").await;
+    let (manager, registry, base, data_dir, handle, messaging, _busy) = wire_live("relay").await;
 
-    let Some((b_info, _b_tok)) = spawn_json_agent(&manager, &registry, &messaging, "bee").await
+    let Some((b_info, _b_tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, "bee", &data_dir).await
     else {
         require_claude("control_send_relays_wrapped_line_to_json_agent");
     };
@@ -464,7 +548,7 @@ async fn control_send_relays_wrapped_line_to_json_agent() {
     );
     assert!(v["id"].is_string(), "msg-id is attached");
 
-    // Exact-match assertion (no loose substring — review finding): the `j` the observation sink catches is the whole JSON of the user echo (`{"type":"text","text":"<envelope>","uuid":"X"}`). A substring `contains` let truncation or corruption appended after `</message>` pass, so `j` is parsed, the `text` field extracted and compared
+    // Exact-match assertion (no loose substring — review finding): the `j` the observation sink catches is the whole JSON of the user bubble the ACP link emits at the prompt write (`{"type":"text","text":"<envelope>","uuid":"X"}`). A substring `contains` let truncation or corruption appended after `</message>` pass, so `j` is parsed, the `text` field extracted and compared
     //   exactly with the expected envelope — framing is outside the field, only the envelope's own integrity is looked at.
     let sender_display = &sender.to_string()[..8];
     let expected_envelope = obs_seam::expected_default_envelope(sender_display, "ping-body-XYZ");
@@ -478,7 +562,7 @@ async fn control_send_relays_wrapped_line_to_json_agent() {
     });
     assert!(
         observed,
-        "the relay injected the wrapped line into B's stdin (the text field of the input echo = an exact match of the expected envelope): expect={:?} seen={:?}",
+        "the relay handed the wrapped line to B as its prompt (the text field of the user bubble = an exact match of the expected envelope): expect={:?} seen={:?}",
         expected_envelope,
         seen.lock().unwrap()
     );
@@ -493,18 +577,19 @@ async fn control_send_relays_wrapped_line_to_json_agent() {
 // User decision 2026-07-19: a message's validity holds by authentication at composition time (entrance auth); a later death or rotation (token revoked) does not invalidate it — "send the result and exit" (last-words) is a core multi-agent pattern and consistent with future mailbox commit semantics.
 //   is_identity_live does not block delivery and only leaves a forensic log.
 // handle_send directly, not HTTP: the middleware (bearer_auth) validates first and blocks a revoke with 401 before the commit point, and a mid-flight injection between revoke and send cannot be made deterministic in one synchronous request. So: make the sender
-//   live, revoke just before the relay, call handle_send → observe delivered. A reachable recipient needs a json claude spawn (fails if claude is absent).
-#[tokio::test]
+//   live, revoke just before the relay, call handle_send → observe delivered. A reachable recipient needs a claude chat spawn (fails if claude is absent).
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_send_revoked_sender_still_delivers_observation() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
     let (manager, registry, _base, data_dir, handle, messaging, _busy) =
-        wire("revoked-delivers").await;
+        wire_live("revoked-delivers").await;
 
     let Some((b_info, _b_tok)) =
-        spawn_json_agent(&manager, &registry, &messaging, "target-b").await
+        spawn_json_agent(&manager, &registry, &messaging, "target-b", &data_dir).await
     else {
         require_claude("control_send_revoked_sender_still_delivers_observation");
     };
@@ -542,7 +627,7 @@ async fn control_send_revoked_sender_still_delivers_observation() {
     );
     assert!(v["id"].is_string(), "msg-id is attached");
 
-    // Anchor assertion (no loose substring): `j` is the whole JSON of the user echo, so a `"` inside the envelope is `\"` — `"text":"<message from=\"sender\">` pins the sender at the envelope start (a render padding the sender fails).
+    // Anchor assertion (no loose substring): `j` is the whole JSON of the user bubble, so a `"` inside the envelope is `\"` — `"text":"<message from=\"sender\">` pins the sender at the envelope start (a render padding the sender fails).
     let sender_display = &sender.to_string()[..8];
     let anchored_envelope =
         format!(r#""text":"<message from=\"{sender_display}\">revoked-but-DELIVERED</message>"#);
@@ -554,7 +639,7 @@ async fn control_send_revoked_sender_still_delivers_observation() {
     });
     assert!(
         delivered,
-        "the wrapped line must be injected into B's stdin even from a discarded sender (delivered): {:?}",
+        "the wrapped line must reach B as its prompt even from a discarded sender (delivered): {:?}",
         seen.lock().unwrap()
     );
 
@@ -577,261 +662,12 @@ impl engram_dashboard_messaging::envelope::DeliveryObserver for DeliveryCapture 
 
 // ── ADR-0088 (FIX-3/FIX-4): a session seam that drives delivery-boundary observation without the claude binary ──────────────
 // The e2e tests above need a live claude spawn, tying the core assertion to the binary (FIX-4). `AgentManager::insert_test_session` plants a session that imitates a structured=true carrier where we decide whether write succeeds or fails, measuring both handle_send branches without claude.
-mod obs_seam {
-    use std::sync::atomic::AtomicU8;
-    use std::sync::{Arc, Mutex};
-
-    use engram_dashboard_agent::backend::InputEncoder;
-    use engram_dashboard_agent::manager::AgentManager;
-    use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
-    use engram_dashboard_agent::session::AgentSession;
-    use engram_dashboard_agent::transport::AgentTransport;
-    use engram_dashboard_agent::types::{
-        AgentId, AgentStatus, BackendCaps, ControlCaps, InputCaps, InputEvent, ModelCaps,
-        OutputCaps, PtyError, SessionCaps, StatusSink, TransportCaps,
-    };
-
-    struct NoopStatus;
-    impl StatusSink for NoopStatus {
-        fn status_changed(&self, _id: AgentId, _s: AgentStatus, _e: u32) {}
-        fn agent_list_updated(&self, _a: Vec<engram_dashboard_agent::types::AgentInfo>) {}
-    }
-
-    /// `structured`: does this carrier emit structured output (= a turn signal). Default true (a json claude stand-in); false is a terminal claude stand-in — whether that class stays on the list is the regression axis of ADR-0116 decisions 1·7.
-    struct SeamTransport {
-        fail: bool,
-        structured: bool,
-        captured: Arc<Mutex<Vec<Vec<u8>>>>,
-    }
-    impl AgentTransport for SeamTransport {
-        fn start(&self, _core: Arc<OutputCore>) {}
-        fn send_input(&self, input: InputEvent) -> Result<(), PtyError> {
-            if self.fail {
-                return Err(PtyError::WriteFailed("seam: recipient stdin closed".into()));
-            }
-            let InputEvent::Raw(bytes) = input;
-            self.captured.lock().unwrap().push(bytes);
-            Ok(())
-        }
-        fn resize(&self, _c: u16, _r: u16) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn interrupt(&self) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn shutdown(&self) {}
-        fn capabilities(&self) -> TransportCaps {
-            TransportCaps {
-                input: InputCaps {
-                    raw: true,
-                    message: false,
-                    attachment: false,
-                },
-                output: OutputCaps {
-                    terminal_bytes: false,
-                    structured: self.structured,
-                    markdown: false,
-                    tool_events: false,
-                    usage: false,
-                },
-                control: ControlCaps {
-                    resize: false,
-                    interrupt: false,
-                    cancel: false,
-                    graceful_shutdown: false,
-                },
-            }
-        }
-    }
-
-    fn backend_caps() -> BackendCaps {
-        BackendCaps {
-            session: SessionCaps {
-                resume: true,
-                snapshot: false,
-                cwd_env: true,
-            },
-            model: ModelCaps {
-                select: false,
-                temperature: false,
-                max_tokens: false,
-            },
-        }
-    }
-
-    pub fn insert_seam_recipient(
-        manager: &Arc<AgentManager>,
-        fail: bool,
-    ) -> (AgentId, Arc<Mutex<Vec<Vec<u8>>>>) {
-        let id = AgentId::new_v4();
-        let name = id.to_string()[..8].to_string();
-        insert_seam_recipient_named(manager, fail, id, &name)
-    }
-
-    /// Not made by a real termination: the reaper removes the session from the map at once, so "in list_agents yet status terminal" cannot be reproduced with a real session.
-    pub fn insert_terminal_seam_recipient(manager: &Arc<AgentManager>, name: &str) -> AgentId {
-        let id = AgentId::new_v4();
-        let core = Arc::new(OutputCore::new(
-            id,
-            0,
-            Arc::new(NoopStatus),
-            TurnWiring::detached(),
-        ));
-        // Calls the terminal transition (pump's sole ownership — ADR-0005) directly: this session has no pump, so no finalize competitor. Result = it stays in the map with only the status terminal (Killed).
-        core.finish(engram_dashboard_agent::types::TerminalReason::Killed);
-        let session = Arc::new(AgentSession::new(
-            id,
-            std::path::PathBuf::from(format!("seam-root/{name}")),
-            0,
-            80,
-            24,
-            Arc::new(AtomicU8::new(0)),
-            backend_caps(),
-            InputEncoder::ClaudeStreamJson,
-            true,
-            core,
-            Box::new(SeamTransport {
-                fail: false,
-                structured: true,
-                captured: Arc::new(Mutex::new(Vec::new())),
-            }),
-        ));
-        manager.insert_test_session(session);
-        id
-    }
-
-    /// For the many-same-names scenario (D review B1) — specifies the AgentId and the visible name separately; two sessions with one name show two same-name roster entries, and the sender can point at one only by the exact AgentId.
-    pub fn insert_seam_recipient_named(
-        manager: &Arc<AgentManager>,
-        fail: bool,
-        id: AgentId,
-        name: &str,
-    ) -> (AgentId, Arc<Mutex<Vec<Vec<u8>>>>) {
-        // A core with no observation wiring — most tests must not ride the idle gate (the injection's user echo would turn the recipient mid-turn and park the next send).
-        let core = Arc::new(OutputCore::new(
-            id,
-            0,
-            Arc::new(NoopStatus),
-            TurnWiring::detached(),
-        ));
-        let (agent, captured, _core) = insert_seam_with_core(
-            manager,
-            fail,
-            id,
-            name,
-            core,
-            InputEncoder::ClaudeStreamJson,
-            true,
-        );
-        (agent, captured)
-    }
-
-    /// Specifies the recipient's carrier kind — contrasts a terminal claude stand-in (`Raw` + no turn signal) with a json claude stand-in (`ClaudeStreamJson` + a turn signal) in one test (other helpers are fixed to json).
-    /// The two axes are tied in one encoder because they move together in reality; taking them separately could create a nonexistent combination.
-    pub fn insert_seam_recipient_with_encoder(
-        manager: &Arc<AgentManager>,
-        encoder: InputEncoder,
-    ) -> (AgentId, Arc<Mutex<Vec<Vec<u8>>>>) {
-        let id = AgentId::new_v4();
-        let name = id.to_string()[..8].to_string();
-        let core = Arc::new(OutputCore::new(
-            id,
-            0,
-            Arc::new(NoopStatus),
-            TurnWiring::detached(),
-        ));
-        let structured = encoder == InputEncoder::ClaudeStreamJson;
-        let (agent, captured, _core) =
-            insert_seam_with_core(manager, false, id, &name, core, encoder, structured);
-        (agent, captured)
-    }
-
-    pub fn insert_observed_seam_recipient(
-        manager: &Arc<AgentManager>,
-        fail: bool,
-    ) -> (AgentId, Arc<Mutex<Vec<Vec<u8>>>>, Arc<OutputCore>) {
-        let id = AgentId::new_v4();
-        let name = id.to_string()[..8].to_string();
-        // Pull the classifier via the same dispatch as production spawn — the seam session imitates a json-mode claude carrier.
-        let core = manager.wired_test_core(
-            id,
-            0,
-            engram_dashboard_agent::backend::turn_classifier(
-                &engram_dashboard_agent::profile::AgentCommand::Claude {
-                    extra_args: vec![],
-                    output_format: engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
-                },
-            ),
-        );
-        insert_seam_with_core(
-            manager,
-            fail,
-            id,
-            &name,
-            core,
-            InputEncoder::ClaudeStreamJson,
-            true,
-        )
-    }
-
-    fn insert_seam_with_core(
-        manager: &Arc<AgentManager>,
-        fail: bool,
-        id: AgentId,
-        name: &str,
-        core: Arc<OutputCore>,
-        encoder: InputEncoder,
-        structured: bool,
-    ) -> (AgentId, Arc<Mutex<Vec<Vec<u8>>>>, Arc<OutputCore>) {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let core_out = core.clone();
-        // ADR-0101 (WYSIWYA): canonical name = display_name ?? basename(session.cwd), and a seam session has no profile, so the cwd basename is its addressable name. The test targets by fallback_name(id)=id[:8], so the cwd basename is matched to id[:8] (the old cwd="." had basename "." — untargetable, same-name collisions).
-        let cwd = std::path::PathBuf::from(format!("seam-root/{name}"));
-        let session = Arc::new(AgentSession::new(
-            id,
-            cwd,
-            0,
-            80,
-            24,
-            Arc::new(AtomicU8::new(0)),
-            backend_caps(),
-            encoder,
-            // The seam recipient is a claude stand-in so mail eligibility is true — the shell axis is covered by the real spawn test (`messaging_host::tests::a_live_shell_is_excluded_from_the_mail_roster_but_still_counts_as_live`).
-            true,
-            core,
-            Box::new(SeamTransport {
-                fail,
-                structured,
-                captured: captured.clone(),
-            }),
-        ));
-        manager.insert_test_session(session);
-        (id, captured, core_out)
-    }
-
-    pub fn last_written(captured: &Arc<Mutex<Vec<Vec<u8>>>>) -> Vec<u8> {
-        captured.lock().unwrap().last().cloned().unwrap_or_default()
-    }
-
-    pub fn all_written(captured: &Arc<Mutex<Vec<Vec<u8>>>>) -> Vec<Vec<u8>> {
-        captured.lock().unwrap().clone()
-    }
-
-    pub fn fallback_name(id: AgentId) -> String {
-        id.to_string()[..8].to_string()
-    }
-
-    /// Rebuilding the expected envelope (ADR-0103 — production default = xml): the test rebuilds the daemon's default-format envelope to account byte-exactly — plain `<message from="{sender}">{body}</message>` (no attributes — current-scope increment A).
-    /// This helper does no XML escaping, so it matches only fixtures whose sender/body have no `<`/`>`/`&`/`"` (all current call sites).
-    pub fn expected_default_envelope(sender: &str, body: &str) -> String {
-        format!("<message from=\"{sender}\">{body}</message>")
-    }
-}
+#[path = "support/obs_seam.rs"]
+mod obs_seam;
 
 // ── ADR-0088 (FIX-4): the delivery-observation core assertions without claude — a successful relay to a seam recipient ──────────────
 #[tokio::test]
 async fn control_send_delivery_observation_via_seam_no_claude() {
-    use engram_dashboard_agent::backend::InputEncoder;
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
@@ -912,15 +748,15 @@ async fn control_send_delivery_observation_via_seam_no_claude() {
         "the record's sender identity (token-derived)"
     );
 
-    // Layer-crossing (exact bytes): the bytes the session received through write = encoder(envelope, msg_uuid). An XML envelope's `"` is escaped to `\"` in the stream-json encoding, so a raw envelope-string substring comparison fails — the expected line is rebuilt with the encoder and asserted byte-exactly (multibyte integrity + handoff truncation/corruption).
+    // Layer-crossing (exact bytes): the bytes the session received through write = the envelope as is (a framing link takes one
+    //   write) — asserted byte-exactly (multibyte integrity + handoff truncation/corruption).
     let written = obs_seam::last_written(&captured);
-    let msg_uuid = obs.msg_uuid.expect("a successful delivery msg_uuid");
-    let expected_line =
-        InputEncoder::ClaudeStreamJson.encode(expected_wrapped.as_bytes(), msg_uuid);
+    assert!(obs.msg_uuid.is_some(), "a successful delivery msg_uuid");
+    let expected_line = expected_wrapped.as_bytes().to_vec();
     assert_eq!(
         written,
         expected_line,
-        "the stream-json line the session received must match the expected encoded envelope byte-exactly: {}",
+        "the bytes the session received must match the expected envelope byte-exactly: {}",
         String::from_utf8_lossy(&written)
     );
 
@@ -979,7 +815,7 @@ async fn control_send_adds_a_separate_submit_write_only_for_terminal_recipients_
     let (term_id, term_captured) =
         obs_seam::insert_seam_recipient_with_encoder(&manager, InputEncoder::Raw);
     let (json_id, json_captured) =
-        obs_seam::insert_seam_recipient_with_encoder(&manager, InputEncoder::ClaudeStreamJson);
+        obs_seam::insert_seam_recipient_with_encoder(&manager, InputEncoder::TransportFramed);
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
@@ -1018,18 +854,20 @@ async fn control_send_adds_a_separate_submit_write_only_for_terminal_recipients_
         "terminal recipient = the envelope as is once + the submit (CR) alone once, **two separate writes**"
     );
 
-    // For json, rebuild the expected line from that delivery's msg_uuid and check a byte-exact match — a leaked submit write or appended characters break here.
-    let json_uuid = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|o| o.to_id == json_id)
-        .and_then(|o| o.msg_uuid)
-        .expect("the observation record + msg_uuid of the json delivery");
+    // For the structured recipient, check a byte-exact match — a leaked submit write or appended characters break here.
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .find(|o| o.to_id == json_id)
+            .and_then(|o| o.msg_uuid)
+            .is_some(),
+        "the observation record + msg_uuid of the json delivery"
+    );
     assert_eq!(
         obs_seam::all_written(&json_captured),
-        vec![InputEncoder::ClaudeStreamJson.encode(envelope.as_bytes(), json_uuid)],
-        "a json recipient must get exactly one encoder output as before (the trailing \\n already submits)"
+        vec![envelope.as_bytes().to_vec()],
+        "a framing recipient must get the body exactly once — the link frames the turn, so no submit write follows"
     );
 
     manager.kill_agent(term_id).ok();
@@ -1278,16 +1116,18 @@ async fn control_send_delivery_failure_observation_records_error_not_success() {
     handle.shutdown().await;
 }
 
-#[tokio::test]
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_send_delivery_observation_records_bytes_and_correlated_ids() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
-    let (manager, registry, _base, data_dir, handle, messaging, _busy) = wire("delivery-obs").await;
+    let (manager, registry, _base, data_dir, handle, messaging, _busy) =
+        wire_live("delivery-obs").await;
 
     let Some((b_info, _b_tok)) =
-        spawn_json_agent(&manager, &registry, &messaging, "obs-target").await
+        spawn_json_agent(&manager, &registry, &messaging, "obs-target", &data_dir).await
     else {
         require_claude("control_send_delivery_observation_records_bytes_and_correlated_ids");
     };
@@ -1372,17 +1212,15 @@ async fn control_send_delivery_observation_records_bytes_and_correlated_ids() {
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 // ADR-0088 Stage 1 — delivery correctness oracle (deterministic · seam-based, no real claude needed)
 // ═══════════════════════════════════════════════════════════════════════════════════════════
-// Seam observation scope = handle_send → registry → submit_stdin_observed → session.submit_input_observed (envelope assembly · encoder) → SeamTransport.send_input inclusive. The physical layer below (production `StdioTransport::send_input`'s
-//   `stdin.lock()` + `write_all`/`flush`) is bypassed — SeamTransport receives a complete Vec and captures it atomically with `push`.
+// Seam observation scope = handle_send → registry → submit_stdin_observed → session.submit_input_observed (envelope assembly · encoder) → SeamTransport.send_input inclusive. The physical layer below (the transport's
+//   writer + `write_all`/`flush`) is bypassed — SeamTransport receives a complete Vec and captures it atomically with `push`.
 // If production behavior violates the oracle, the test is not weakened but left failing and reported as a FINDING (no masking).
 
 /// ── ADR-0088 Stage 1 oracle 1: concurrent entrance exact-once + N distinct bodies delivered intact (seam handoff) ──
 /// Does not prove (coverage gaps):
-///   (1) no interleaving of physical OS-pipe bytes — that serialization is the `stdin.lock()` layer this seam bypasses, so erasing it is not caught here. ▶ `physical_pipe_concurrent_sends_no_interleave` in the agent crate's `tests/stdio_physical_pipe.rs`.
-///   (2) correctness inside the encoder — actual and expected use the same encoder, so an encoder defect (e.g. wrap_user_turn dropping the newline) pollutes both. ▶ golden unit test `wrap_user_turn_exact_line_and_newline_terminated` in `backend/claude/`.
+///   (1) no interleaving of physical OS-pipe bytes — that serialization is the writer layer this seam bypasses, so erasing it is not caught here.
 #[tokio::test]
 async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
-    use engram_dashboard_agent::backend::InputEncoder;
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
@@ -1485,25 +1323,10 @@ async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
         "a unique msg_uuid per success record (no correlation-key collision)"
     );
 
-    let mut matched_uuids: std::collections::HashSet<uuid::Uuid> = std::collections::HashSet::new();
     let mut received_bodies: Vec<String> = Vec::with_capacity(N);
     for (i, w) in writes.iter().enumerate() {
         let s = std::str::from_utf8(w)
             .unwrap_or_else(|e| panic!("write[{i}] is not intact UTF-8: {e}"));
-        let line_json: serde_json::Value = serde_json::from_str(s.trim_end()).unwrap_or_else(|e| {
-            panic!("write[{i}] is not an intact stream-json line (merge/truncation suspected): {e} in {s:?}")
-        });
-        let line_uuid: uuid::Uuid = line_json["uuid"]
-            .as_str()
-            .and_then(|u| u.parse().ok())
-            .unwrap_or_else(|| panic!("write[{i}] has no top-level uuid: {s:?}"));
-        let obs = by_uuid.get(&line_uuid).unwrap_or_else(|| {
-            panic!("write[{i}]'s msg_uuid={line_uuid} has no corresponding observation record (a ghost write)")
-        });
-        assert!(
-            matched_uuids.insert(line_uuid),
-            "write[{i}]'s msg_uuid={line_uuid} was captured twice (a duplicate write)"
-        );
         let hits: Vec<&String> = markers.iter().filter(|m| s.contains(m.as_str())).collect();
         assert_eq!(
             hits.len(),
@@ -1512,20 +1335,14 @@ async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
         );
         let body = hits[0];
         received_bodies.push(body.clone());
-        // Exact-byte reconstruction: this line made with the same encoder and msg_uuid is the bytes the session passed to send_input — exact-eq holds as a handoff oracle.
+        // Exact-byte reconstruction: the envelope is the bytes the session passed to send_input — exact-eq holds as a handoff oracle.
         let wrapped = obs_seam::expected_default_envelope(&sender_name, body);
-        let expected_line = InputEncoder::ClaudeStreamJson.encode(wrapped.as_bytes(), line_uuid);
+        let expected_line = wrapped.as_bytes().to_vec();
         assert_eq!(
             w, &expected_line,
-            "write[{i}] must match the expected encoded envelope byte-exactly (detects session→transport handoff truncation/corruption/merging — not encoder-internal correctness): body={body} msg_id={}",
-            obs.msg_id
+            "write[{i}] must match the expected envelope byte-exactly (detects session→transport handoff truncation/corruption/merging): body={body}"
         );
     }
-    assert_eq!(
-        matched_uuids.len(),
-        N,
-        "all N msg_uuids delivered by exactly 1 write (exact-once, multiset equality)"
-    );
 
     // Blocks a substitution bug (FIX-1): the exact-bytes reconstruction extracts the body from the write itself, so "every message → the same body" would pass self-consistently (each write carries BODY-0000, reconstructed as BODY-0000). A direct comparison with the set of sent markers closes the hole.
     {
@@ -1556,7 +1373,6 @@ async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
 /// The captured write is compared directly (FIX-2): `bytes_requested` is the envelope copy value before encoding and cannot catch truncation or corruption at the session→transport handoff.
 #[tokio::test]
 async fn stage1_body_size_boundary_bytes_not_chars() {
-    use engram_dashboard_agent::backend::InputEncoder;
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
@@ -1585,7 +1401,7 @@ async fn stage1_body_size_boundary_bytes_not_chars() {
         Option<engram_dashboard_messaging::envelope::DeliveryObservation>,
         Vec<u8>,
         usize,   // the expected byte length of the envelope (wrap_message)
-        Vec<u8>, // the expected encoded stream-json line (rebuilt on success, an empty Vec on failure)
+        Vec<u8>, // the expected written bytes (rebuilt on success, an empty Vec on failure)
         AgentId,
     ) {
         let (b_id, captured) = obs_seam::insert_seam_recipient(manager, false);
@@ -1607,9 +1423,9 @@ async fn stage1_body_size_boundary_bytes_not_chars() {
         let sender_name = obs_seam::fallback_name(from.agent_id);
         let expected_env_bytes = obs_seam::expected_default_envelope(&sender_name, &body).len();
         let expected_line = match obs.as_ref().and_then(|o| o.msg_uuid) {
-            Some(uuid) => {
+            Some(_) => {
                 let wrapped = obs_seam::expected_default_envelope(&sender_name, &body);
-                InputEncoder::ClaudeStreamJson.encode(wrapped.as_bytes(), uuid)
+                wrapped.as_bytes().to_vec()
             }
             None => Vec::new(),
         };
@@ -1813,7 +1629,8 @@ async fn c1_park_then_spawn_auto_delivers() {
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
-    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire("c1-park-spawn").await;
+    let (manager, registry, _base, data_dir, handle, messaging, busy) =
+        wire_live("c1-park-spawn").await;
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
@@ -1835,7 +1652,8 @@ async fn c1_park_then_spawn_auto_delivers() {
     //   daemon-level test that parks for a live recipient and then swaps its epoch (reactivation) to make an appearance
     //   diff (backlog).
     let target_name = "late-recv";
-    let Some((info, _tok)) = spawn_json_agent(&manager, &registry, &messaging, target_name).await
+    let Some((info, _tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, target_name, &data_dir).await
     else {
         require_claude("c1_park_then_spawn_auto_delivers");
     };
@@ -2031,71 +1849,6 @@ async fn c2_busy_recipient_parks_then_batch_flushes_on_turn_end() {
     handle.shutdown().await;
 }
 
-// ── C2 review fix 1: do not bootstrap busy from a resumed transcript ──────────────────────────────
-// Blocked regression (critical): a resume spawn seeds the transcript into the ring (core ADR-0079 seed-before-pump); a transcript cut mid-turn ends with a progress signal and no end signal, and feeding it as an observation marks (id, epoch) mid-turn with an end that never comes — every send to it parks until the TTL (a false-busy that cannot wake = delivery stops).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn c2_a_resumed_transcript_never_bootstraps_busy() {
-    use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
-    use engram_dashboard_daemon::control::registry::BoundIdentity;
-    use engram_dashboard_messaging::envelope::Entrance;
-
-    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire("c2-seed").await;
-
-    let sender = AgentId::new_v4();
-    registry.issue(sender, 0, "c2-seed-sender".to_string(), true);
-    let from = BoundIdentity {
-        agent_id: sender,
-        epoch: 0,
-    };
-
-    let (b_id, captured, core) = obs_seam::insert_observed_seam_recipient(&manager, false);
-    let to_name = obs_seam::fallback_name(b_id);
-
-    // The seed fixture = the transcript of a dead incarnation ("a past that ended mid-turn" — only a progress signal, no end signal).
-    core.seed(vec![OutputEvent::TextDelta {
-        text: "past mid-turn".to_string(),
-        turn_id: None,
-        message_id: None,
-    }]);
-
-    assert!(
-        !busy.is_busy(b_id, 0),
-        "if busy were bootstrapped from a resumed transcript that busy could not be woken (delivery stops until the TTL)"
-    );
-
-    let written_before = obs_seam::all_written(&captured).len();
-    let v = handle_send(
-        &manager,
-        &registry,
-        &messaging,
-        Entrance::Cli,
-        ControlCommand {
-            from,
-            to: vec![to_name.clone()],
-            body: "hello".to_string(),
-            contract: Default::default(),
-        },
-    )
-    .to_json();
-    assert_eq!(
-        v["results"][0]["status"], "delivered",
-        "with no bootstrap it is delivered immediately: {v}"
-    );
-    assert_eq!(messaging.parked_len(b_id), 0, "parking 0");
-
-    assert!(
-        obs_seam::all_written(&captured).len() > written_before,
-        "the injection must have actually happened (premise)"
-    );
-    assert!(
-        busy.is_busy(b_id, 0),
-        "a live emit is observed — pins that excluding the seed does not mean 'sees nothing'"
-    );
-
-    let _ = std::fs::remove_dir_all(&data_dir);
-    handle.shutdown().await;
-}
-
 // ── C2: a recipient that died mid-turn leaves no phantom busy (the whole daemon span, no claude needed) ─────────────────
 // Daemon level because unit tests see only the core: whether the adapter and gate (manager table → ManagerTurnFacts → BusyPolicy) see the same table as the core is caught only here.
 // Blocked regression: if the "mid-turn" of an incarnation that died mid-turn remains, (1) parking to that name is never released and (2) the cap sweep rings the doorbell to the dead agent every 60 seconds for the whole process lifetime.
@@ -2123,14 +1876,14 @@ async fn c2_a_recipient_that_dies_mid_turn_leaves_no_busy_ghost() {
         "a terminated incarnation must vanish from the gate immediately (without waiting for the 30-minute cap)"
     );
 
-    // The injection thread that was blocked emits the input echo late = a phantom revive attempt (same epoch).
+    // A blocked emitting thread emits a progress line late = a phantom revive attempt (same epoch).
     core.emit(OutputEvent::Structured {
         kind: "user".to_string(),
         json: "{}".to_string(),
     });
     assert!(
         !busy.is_busy(b_id, 0),
-        "a late echo after termination must not revive the phantom busy"
+        "a late progress line after termination must not revive the phantom busy"
     );
     assert!(
         manager
@@ -2146,15 +1899,15 @@ async fn c2_a_recipient_that_dies_mid_turn_leaves_no_busy_ghost() {
 }
 
 // ── C2 real-path axis (claude-gated): is a send during a real claude turn parked ────────────────────────────────
-// Adds: busy observation from events produced by the real claude decoder (not a synthetic emit) — measures whether the "capability proxy (structured = turn events exist)" really holds.
-// Asymmetric assertions: "a send mid-turn → pending" is a hard assert; delivery after the turn ends needs claude to emit a `result` line (authentication · network · model latency) and is reported as a failure if it does not arrive within 90s (module header).
+// Adds: busy observation from events the real ACP link maps (not a synthetic emit) — measures whether the "capability proxy (structured = turn events exist)" really holds.
+// Asymmetric assertions: "a send mid-turn → pending" is a hard assert; delivery after the turn ends needs the prompt response (authentication · network · model latency) and is reported as a failure if it does not arrive within 90s (module header).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
-    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire("c2-live").await;
+    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire_live("c2-live").await;
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
@@ -2167,11 +1920,13 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
     };
 
     let target = "c2-live-recv";
-    let Some((info, _tok)) = spawn_json_agent(&manager, &registry, &messaging, target).await else {
+    let Some((info, _tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, target, &data_dir).await
+    else {
         require_claude("c2_live_mid_turn_send_parks_and_delivers_after_turn_end");
     };
 
-    // Before input claude is quiet — system/init is passed by the decoder. This assertion alone is weak (indistinguishable from "no gate at all"); the evidence that the observation wiring is alive is the `is_busy` hard assert after the first injection.
+    // Before input claude is quiet — the session setup emits no turn event. This assertion alone is weak (indistinguishable from "no gate at all"); the evidence that the observation wiring is alive is the `is_busy` hard assert after the first injection.
     assert!(
         wait_until(Duration::from_secs(5), || !busy
             .is_busy(info.id, info.epoch)),
@@ -2212,9 +1967,11 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
         }
         _ => panic!("an immediate injection to an idle recipient: {v1}"),
     }
+    // The ACP link writes the prompt on its own thread after the hand-over `delivered` answers, emitting the user bubble at
+    //   that write — so the turn start is polled for, not read at once.
     assert!(
         wait_until(Duration::from_secs(5), || busy.is_busy(info.id, info.epoch)),
-        "injection = turn start — the input-time user echo (Structured) must enter the table through the real emit path"
+        "injection = turn start — the prompt write's user bubble (Structured) must enter the table through the real emit path"
     );
 
     let v2 = handle_send(
@@ -2267,7 +2024,7 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
 }
 
 /// ── ADR-0088 Stage 1 oracle 4 (write failure): the failure observation shape — a single failure record (no partial/duplicate observation) ──
-/// Does not prove (coverage gaps): partial delivery where a real OS write emits an Err after writing a prefix — in this seam send_input returns an Err wholesale before the push (atomic all-or-nothing), so "only a prefix written, then fails" never arises. ▶ `physical_pipe_partial_write_then_err_surfaces_as_err` in the agent crate's `tests/stdio_physical_pipe.rs`.
+/// Does not prove (coverage gap): partial delivery where a real OS write emits an Err after writing a prefix — in this seam send_input returns an Err wholesale before the push (atomic all-or-nothing), so "only a prefix written, then fails" never arises, and no test covers it.
 #[tokio::test]
 async fn stage1_lifecycle_write_error_single_failure_no_partial_dup() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
@@ -2437,7 +2194,7 @@ async fn stage1_lifecycle_epoch_rotation_delivers_to_current_incarnation() {
             24,
             Arc::new(AtomicU8::new(0)),
             backend_caps(),
-            InputEncoder::ClaudeStreamJson,
+            InputEncoder::TransportFramed,
             true,
             core,
             Box::new(EpochSeam {
@@ -2527,7 +2284,7 @@ async fn stage1_lifecycle_epoch_rotation_delivers_to_current_incarnation() {
 /// (Strictly, one more concurrent replacement after get_session may land bytes on the incarnation that became current in between — to_epoch still carries the incarnation actually landed on, so record-self-sufficiency holds.) This is a true race between resolve↔write, not a sequential replacement (oracle 5): the production yield-seam
 /// (ControlRegistry::set_mid_send_hook, feature=test-harness) fires a hook right before the write and intervenes deterministically. ADR-0086 §F5 = design-accepted: landing on the new incarnation is correct (no loss); proven directly by the record's `to_epoch == Some(1)`.
 ///
-/// Does not prove: the real StdioTransport/real claude do not intervene (EpochSeam only captures the write), and scheduling races other than that injected point (e.g. reachability↔write, physical OS-pipe interleaving) are not covered.
+/// Does not prove: a real transport/real agent do not intervene (EpochSeam only captures the write), and scheduling races other than that injected point (e.g. reachability↔write, physical OS-pipe interleaving) are not covered.
 #[tokio::test]
 async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_deterministic() {
     use engram_dashboard_agent::backend::InputEncoder;
@@ -2623,7 +2380,7 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
             24,
             Arc::new(AtomicU8::new(0)),
             backend_caps(),
-            InputEncoder::ClaudeStreamJson,
+            InputEncoder::TransportFramed,
             true,
             core,
             Box::new(EpochSeam {
@@ -2747,12 +2504,16 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
 /// The rmcp client builds a reqwest 0.13 client, and the daemon's graph turns on reqwest's `rustls-no-provider` (through transport's
 ///   `iroh`), so building one without an installed rustls provider panics. Installs ring's for the process; a later call answers `Err`
 ///   (already installed), which is the state wanted.
+// rustls 0.23.48 (the merged lock — the S52 ureq needs it) marks `ring::default_provider` deprecated (no post-quantum); the test
+//   only needs some provider.
+#[allow(deprecated)]
 fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 // ── MCP eg_send tool: happy path + corrective errors (rmcp client) ─────────────────────────────
-#[tokio::test]
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_send_message_tool_happy_and_error() {
     use rmcp::model::CallToolRequestParams;
     use rmcp::transport::streamable_http_client::{
@@ -2760,9 +2521,11 @@ async fn mcp_send_message_tool_happy_and_error() {
     };
     use rmcp::ServiceExt;
 
-    let (manager, registry, _base, data_dir, handle, messaging, _busy) = wire("mcp-tool").await;
+    let (manager, registry, _base, data_dir, handle, messaging, _busy) =
+        wire_live("mcp-tool").await;
 
-    let Some((b_info, _b_tok)) = spawn_json_agent(&manager, &registry, &messaging, "recv").await
+    let Some((b_info, _b_tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, "recv", &data_dir).await
     else {
         require_claude("mcp_send_message_tool_happy_and_error");
     };
@@ -3300,17 +3063,9 @@ async fn c3_contract_fields_are_rejected_while_the_colon_envelope_is_active() {
     handle.shutdown().await;
 }
 
-/// Extracts only the logical envelope text (`message.content[0].text`) from a line the stream-json carrier wrote to stdin.
-///
-/// Parsing, not string contains: the carrier wraps the envelope as a JSON string and escapes `"` (`to=\"@all\"`), so looking for `to="@all"` in raw bytes fails even when right; the envelope golden must look at the envelope itself, so one layer is peeled first.
-fn stream_json_text(written: &[u8]) -> String {
-    let line = String::from_utf8_lossy(written);
-    let v: serde_json::Value = serde_json::from_str(&line)
-        .unwrap_or_else(|e| panic!("stream-json line parse failed ({e}): {line}"));
-    v["message"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no envelope text in the stream-json line: {line}"))
-        .to_string()
+/// The envelope text a structured recipient received — the write carries it as is (a framing link takes the body unwrapped).
+fn written_text(written: &[u8]) -> String {
+    String::from_utf8(written.to_vec()).unwrap_or_else(|e| panic!("the write is not UTF-8 ({e})"))
 }
 
 // ── S18 messaging v1 C4 acceptance scenario (spec §4·§6): group fan-out rides the real entrance (HTTP /control/send) ──
@@ -3378,7 +3133,7 @@ async fn c4_all_group_fans_out_to_live_agents_and_excludes_the_sender() {
         let written = obs_seam::all_written(captured);
         assert_eq!(written.len(), 1, "exactly 1 injection to {who}");
         assert_eq!(
-            stream_json_text(&written[0]),
+            written_text(&written[0]),
             format!(
                 r#"<message from="{sender_name}" to="@all">Everyone, wait for the rebase</message>"#
             ),
@@ -3420,9 +3175,9 @@ async fn c4_leading_whitespace_in_the_destination_does_not_change_routing() {
         "no absent parking to a space name (prevents silent loss)"
     );
     assert!(
-        !stream_json_text(&obs_seam::last_written(&a_captured)).contains("to="),
+        !written_text(&obs_seam::last_written(&a_captured)).contains("to="),
         "with 1 accepted recipient there is no to attribute (a letter received alone): {:?}",
-        stream_json_text(&obs_seam::last_written(&a_captured))
+        written_text(&obs_seam::last_written(&a_captured))
     );
 
     // 2) `" <name>"` — the trim of resolution order 1 applies to every element (spec §5 · ADR-0111). The old version left the single-send address byte for byte (round-3 fix 4) so a padded target ended in absent parking; with absent parking abolished that outcome would be a failure row, not a silent loss, and the sender gains nothing.

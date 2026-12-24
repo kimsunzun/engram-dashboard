@@ -1,3 +1,5 @@
+// Quitting the app — drafts, exiting flag, the daemon, the exit; `pub` for the real-daemon run (`tests/stop_smoke.rs`).
+pub mod app_exit;
 // Window chrome — the OS window title (TRD S26-window-chrome §4-4).
 mod chrome;
 pub mod commands;
@@ -5,6 +7,10 @@ pub mod daemon_client;
 pub mod discovery;
 mod file_hooks;
 mod first_paint;
+// The user's keybindings file — stored, checked against the disk and broadcast; rows are the frontend's (ADR-0528).
+pub mod keybindings;
+// The launch-block window — the reasons of the last refused screen launch per agent, the show decision and the window ledger.
+pub mod launch_block;
 pub mod layout;
 pub mod output_channel;
 pub mod output_router;
@@ -21,6 +27,8 @@ mod ui_host;
 // The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
 mod ui_language;
 pub mod ui_text;
+// Showing and hiding the app's windows, for every caller, and the record of which are on screen (ADR-0229).
+mod ui_windows;
 // ADR-0155: the shell-side leg of commands owned by the webview (registration proxy + the last hop of the two-stage delivery).
 pub mod view_commands;
 mod webview_env;
@@ -103,7 +111,7 @@ fn launch_daemon_plan(start_on_launch: bool) -> LaunchDaemon {
     }
 }
 
-// Daemon agent list → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
+// Daemon agent list and `agent.list` answers → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
 struct LayoutAgentNames {
     layout: crate::layout::LayoutState,
     app: tauri::AppHandle,
@@ -111,6 +119,17 @@ struct LayoutAgentNames {
 
 impl crate::daemon_client::AgentNamesSink for LayoutAgentNames {
     fn agents(&self, agents: &[engram_dashboard_protocol::AgentInfo]) {
+        // A running agent's last screen launch no longer blocks — whoever started it (`crate::launch_block`).
+        if let Some(reasons) = self
+            .app
+            .try_state::<std::sync::Arc<crate::launch_block::LaunchBlockedReasons>>()
+        {
+            reasons.forget_started(
+                crate::launch_block::running_agents(agents)
+                    .iter()
+                    .map(String::as_str),
+            );
+        }
         let names: Vec<(String, String)> = agents
             .iter()
             .map(|agent| (agent.id.to_string(), agent.name.clone()))
@@ -123,6 +142,27 @@ impl crate::daemon_client::AgentNamesSink for LayoutAgentNames {
             tracing::warn!(
                 "could not update the agent name ledger (tab names follow from the next list): {e}"
             );
+        }
+    }
+
+    fn ask_roster(&self, new_link: bool) -> Option<u64> {
+        match crate::layout::apply::ask_agent_roster(&self.layout, new_link) {
+            Ok(ask) => Some(ask),
+            Err(e) => {
+                tracing::warn!("agent.list ask not numbered — not sent (ask_roster): {e}");
+                None
+            }
+        }
+    }
+
+    fn roster(&self, ask: u64, names: &[(String, String)]) {
+        if let Err(e) = crate::layout::apply::agent_roster_answered(
+            &self.layout,
+            &crate::commands::layout::TauriEvents { app: &self.app },
+            ask,
+            names,
+        ) {
+            tracing::warn!("agent.list answer not applied to the agent name ledger (roster): {e}");
         }
     }
 }
@@ -156,6 +196,10 @@ pub fn run() {
     let settings = std::sync::Arc::new(crate::settings::SettingsService::load_from_dir(
         &crate::discovery::DataLayout::resolve().shell_config_dir(),
     ));
+    // Read-only too, for the same reason; writes open after setup's `enable_writes`.
+    let keybindings = std::sync::Arc::new(crate::keybindings::KeybindingsService::load_from_dir(
+        &crate::discovery::DataLayout::resolve().shell_config_dir(),
+    ));
 
     let mut builder = tauri::Builder::default();
     // The single-instance plugin is registered first (plugin convention), always (ADR-0029).
@@ -163,9 +207,10 @@ pub fn run() {
     // A second run without `--hidden` is a person running the app again — the same show as a tray click (`on_relaunch`). (TRD S26-window-chrome §6-2)
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         on_relaunch(&argv, || {
-            crate::tray::actions::show_main_ui(
+            crate::ui_windows::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
+                crate::ui_windows::AskedBy::Person,
             );
         });
     }));
@@ -180,7 +225,7 @@ pub fn run() {
         },
     ));
     builder = builder.plugin(tauri_plugin_opener::init());
-    // Native folder picker — the frontend's agent creation (the tree slot menu's create-agent item, etc.) calls it via `open({directory:true})`; permission is `dialog:allow-open` in default.json · popup.json.
+    // Native folder picker — the shell's invoke `os_pick_folder` (`commands/local_os.rs`, ADR-0492) calls it through the Rust API; the webview holds no dialog permission.
     // ★Not a plugin only for folder picking★: the command refusal box (`daemon_client/refusal.rs`) uses it through the Rust API, and `dialog()` panics without this registration — do not remove it even if folder picking goes.
     builder = builder.plugin(tauri_plugin_dialog::init());
 
@@ -227,6 +272,8 @@ pub fn run() {
         setup_layout.clone(),
     ));
     builder = builder.manage(settings.clone()).manage(themes.clone());
+    // The keybindings, for the same reason (ADR-0102): every window pulls `keybindings_get` as it loads.
+    builder = builder.manage(keybindings.clone());
     // One `ui.language` hook — the human path's and the LLM path's settings writes queue on the same instance (ADR-0373).
     builder = builder.manage(std::sync::Arc::new(
         crate::ui_language::LanguageHook::default(),
@@ -237,6 +284,11 @@ pub fn run() {
     let webview_env = std::sync::Arc::new(crate::webview_env::WebviewEnv::resolve());
     let setup_webview_env = webview_env.clone();
     builder = builder.manage(webview_env);
+
+    // The block reasons of each agent's last refused screen launch — managed in the builder: the webview's activation carrier
+    //   (`forward_daemon_command`) writes it from a window's first command on.
+    let launch_reasons = std::sync::Arc::new(crate::launch_block::LaunchBlockedReasons::default());
+    builder = builder.manage(launch_reasons.clone());
 
     // ADR-0443 · ADR-0460: whether the UI exists, its build entry and Close windows — managed before any window; setup hands it the build inputs.
     let ui_host = std::sync::Arc::new(crate::ui_host::UiHost::default());
@@ -264,6 +316,7 @@ pub fn run() {
 
             // Past the single-instance gate, so changing the disk is fine. The logger is up, so the logs loading collected (unwritable `settings.json`, folded values) go out here.
             settings.enable_writes();
+            keybindings.enable_writes();
 
             // The window theme handle — the command table, boot push and restore coordinator hold the same one. (TRD S21-storage §5-6)
             let theme_control =
@@ -274,8 +327,8 @@ pub fn run() {
             // ADR-0028: the single owned state of the daemon liveness push; it is managed first so build_tray's initial refresh goes through publish (duplicate blocking, suppression window).
             app.manage(tray::actions::LivenessState::default());
             // ADR-0444: the windows on screen (the tray Start failure's routing) and the 「Start at sign-in」 write lock.
-            app.manage(tray::actions::ShownWindows::default());
-            app.manage(tray::actions::AutostartLock::default());
+            app.manage(crate::ui_windows::ShownWindows::default());
+            app.manage(crate::sign_in::autostart::AutostartLock::default());
             // ADR-0455: reconcile steps 1–2 inline, before the tray and any window — no tray click, render or invoke can race them.
             app.manage(crate::sign_in::start(
                 app.handle(),
@@ -315,6 +368,42 @@ pub fn run() {
             ) {
                 Ok(client) => {
                     let client = std::sync::Arc::new(client);
+                    // The launch-block windows — one instance for the bus table, the webview invokes and the `Destroyed` arm; its reasons
+                    //   store is the one `forward_daemon_command` writes.
+                    let launch_blocks = std::sync::Arc::new(crate::launch_block::LaunchBlocks::new(
+                        launch_reasons.clone(),
+                        std::sync::Arc::new(crate::commands::launch_block::DaemonBlockedSource {
+                            client: client.clone(),
+                        }),
+                        std::sync::Arc::new(crate::commands::launch_block::TauriBlockWindows {
+                            app: app.handle().clone(),
+                        }),
+                    ));
+                    app.manage(launch_blocks.clone());
+                    // ADR-0525: the preset edit drafts — one store for every window's invokes, the app's quit and the `Destroyed` arm;
+                    //   it saves over this client and keeps its files in the shell state folder.
+                    let drafts = std::sync::Arc::new(crate::layout::preset_drafts::PresetDrafts::new(
+                        std::sync::Arc::new(crate::commands::preset_drafts::DaemonDrafts {
+                            client: client.clone(),
+                        }),
+                        std::sync::Arc::new(crate::commands::preset_drafts::TauriDraftEvents {
+                            app: app.handle().clone(),
+                        }),
+                        std::sync::Arc::new(crate::layout::preset_drafts::DirDisk::new(
+                            crate::discovery::DataLayout::resolve()
+                                .shell_state_dir()
+                                .join("drafts"),
+                        )),
+                        std::sync::Arc::new(std::time::Instant::now),
+                    ));
+                    app.manage(drafts.clone());
+                    tauri::async_runtime::spawn(drafts.clone().run_checkpoints());
+                    tauri::async_runtime::spawn(
+                        crate::commands::preset_drafts::follow_daemon_identity(
+                            drafts,
+                            client.clone(),
+                        ),
+                    );
                     // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
                     // ★The order is the contract★: the table's spawn port holds this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
                     // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
@@ -330,6 +419,7 @@ pub fn run() {
                                     settings.clone(),
                                     theme_control.clone(),
                                     setup_restore.clone(),
+                                    launch_blocks,
                                 ),
                             ),
                             crate::layout::commands::CATALOG_VERSION,
@@ -420,9 +510,9 @@ pub fn run() {
                     // ADR-0229: there is one hide path — hiding the window separately here would split which windows each entry hides.
                     if label == crate::layout::MAIN_WINDOW_LABEL {
                         api.prevent_close();
-                        crate::tray::actions::hide_main_ui(
+                        crate::ui_windows::hide_main_ui(
                             window.app_handle(),
-                            crate::layout::window_ctl::HideOrigin::User,
+                            crate::ui_windows::AskedBy::Person,
                         );
                     } else if crate::commands::popout::is_popup_label(label) {
                         // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main branch above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 1 line (the main branch above). (TRD S21-slot-docking 5.8th edition §1-2)
@@ -439,10 +529,10 @@ pub fn run() {
                         }
                     }
                 }
-                // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the spare line run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
+                // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the three lines after it (launch-block, preset-draft view and spare cleanup) run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
-                    crate::tray::actions::note_shown(window.app_handle(), &label, false);
+                    crate::ui_windows::note_shown(window.app_handle(), &label, false);
                     // Outside the popout/state conditions below, so even if those filter the window out its title ledger entry does not remain (TRD S26-window-chrome §4-4).
                     crate::chrome::forget(window.app_handle(), &label);
                     // Main too: a main destroyed by Close windows before its first paint would leave its hold armed.
@@ -472,6 +562,10 @@ pub fn run() {
                             });
                         }
                     }
+                    // A gone block window leaves its agent's ledger entry, so the next show opens a new one (`crate::launch_block`).
+                    crate::commands::launch_block::on_window_destroyed(window.app_handle(), &label);
+                    // A gone window's preset draft views go with it (`crate::layout::preset_drafts`) — main's too, after Close windows.
+                    crate::commands::preset_drafts::on_window_destroyed(window.app_handle(), &label);
                     // Prewarm pool: a pool window is removed and rebuilt, and an adopted window waiting to be shown completes that rebuild (same completion as the handed-over show and the safety deadline — once per label). (TRD S21-slot-docking §3-9)
                     crate::commands::spare::on_spare_window_destroyed(window.app_handle(), &label);
                 }
@@ -505,8 +599,8 @@ pub fn run() {
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
             commands::peer_state_cached,
-            commands::show_main_ui,
-            commands::hide_main_ui,
+            commands::window_ctl::show_main_ui,
+            commands::window_ctl::hide_main_ui,
             commands::set_autostart,
             commands::get_autostart,
             commands::create_tab,
@@ -554,7 +648,11 @@ pub fn run() {
             commands::settings_get,
             commands::settings_set,
             commands::settings_reset,
+            commands::settings_hide_confirm,
             commands::settings_schema,
+            // ADR-0528: the keybindings file — the frontend's keymap client reads and writes through these two.
+            commands::keybindings_get,
+            commands::keybindings_write,
             // Crash copy — the same coordinator as the bus `restore.*`. (TRD S21-storage §6-7)
             commands::restore_status,
             commands::restore_answer,
@@ -568,6 +666,34 @@ pub fn run() {
             commands::reference_graph_last_touched,
             commands::reference_graph_open,
             commands::reference_graph_send,
+            // ADR-0428: find-and-focus reports of Library · Agent Presets slots and the library screens' mount read.
+            commands::slot_focus_report,
+            commands::view_states,
+            // The library screen's view-state writes and its "Library n" open — the shell table's own handlers, not new verbs.
+            commands::library_screen_command,
+            // ADR-0492: local OS requests (webview → shell) — screen only, not bus commands.
+            commands::local_os::os_pick_folder,
+            commands::local_os::os_open_path,
+            commands::local_os::os_reveal,
+            // The launch-block window: the human show request (the same service as the bus `agentPresets.showBlocked`), its page's read and close.
+            commands::launch_block::show_launch_blocked,
+            commands::launch_block::launch_blocked_view,
+            commands::launch_block::close_launch_blocked,
+            // ADR-0525: the preset edit drafts — screen only, not bus commands (the LLM cannot reach a person's draft, G52).
+            commands::preset_drafts::draft_open,
+            commands::preset_drafts::draft_refresh,
+            commands::preset_drafts::draft_write,
+            commands::preset_drafts::draft_close,
+            commands::preset_drafts::draft_save,
+            commands::preset_drafts::draft_revert,
+            commands::preset_drafts::draft_save_all,
+            commands::preset_drafts::draft_discard_all,
+            commands::preset_drafts::draft_apply_map,
+            commands::preset_drafts::draft_forget,
+            commands::preset_drafts::draft_list,
+            // The quit held for unwritten drafts — its read and its [Cancel] (it goes on by itself once answered; no invoke quits).
+            commands::preset_drafts::draft_quit_held,
+            commands::preset_drafts::draft_quit_cancel,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,
@@ -647,10 +773,44 @@ mod tests {
             .expect("the invoke list");
         let list =
             &production[start..start + production[start..].find("])").expect("the list ends")];
-        assert!(list.contains("commands::show_main_ui,"), "{list}");
+        assert!(
+            list.contains("commands::window_ctl::show_main_ui,"),
+            "{list}"
+        );
         for name in ["quit_app", "daemon_shutdown", "daemon_stop", "stop_daemon"] {
             assert!(!list.contains(name), "{name} is registered: {list}");
         }
+    }
+
+    /// A destroyed block window leaves its agent's ledger entry — the `Destroyed` arm hands every label to the launch-block cleanup
+    /// (which ignores other labels), outside the pop-out condition. Read from this file's production part.
+    #[test]
+    fn the_destroyed_arm_hands_every_label_to_the_block_window_cleanup() {
+        // A Windows checkout can have CRLF line ends, and the search below spans a line break.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let production = &source[..source.find("#[cfg(test)]").expect("the test module")];
+        let start = production
+            .find("tauri::WindowEvent::Destroyed =>")
+            .expect("the Destroyed arm");
+        let arm = &production[start
+            ..start
+                + production[start..]
+                    .find("tauri::WindowEvent::Moved")
+                    .expect("the next arm")];
+        let cleanup = arm
+            .find("crate::commands::launch_block::on_window_destroyed(")
+            .expect("the block window cleanup is called");
+        let popup_gate = arm
+            .find("if crate::commands::popout::is_popup_label(")
+            .expect("the pop-out gate");
+        let popup_end = popup_gate
+            + arm[popup_gate..]
+                .find("\n                    }\n")
+                .expect("the gate's end");
+        assert!(
+            cleanup > popup_end,
+            "the cleanup must not sit inside the pop-out condition: {arm}"
+        );
     }
 
     fn relaunch_shows(args: &[&str]) -> bool {

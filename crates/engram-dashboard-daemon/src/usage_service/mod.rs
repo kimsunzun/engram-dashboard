@@ -1,6 +1,6 @@
 //! Usage limit service — vendor-neutral.
 //!
-//! ★Vendor names · key lists · policy (cooldown · deadline) do not belong here★ — all of it comes from the probers handed in (real = `engram_dashboard_agent::backend::usage_probes()`). A vendor match or literal in this module violates 「backend extension」.
+//! ★Vendor names · key lists · policy (cooldown · deadline) do not belong here★ — all of it comes from the probers handed in (real = the harness registry's, `harnesses::usage_probes`). A vendor match or literal in this module violates 「backend extension」.
 //!
 //! [`UsageService`] holds the book ([`book::UsageBook`]) · the subscription registry ([`watch::UsageWatch`]) · the clock · the encoder · the probers · the scheduler wake sender, and drives pickup application · subscription replacement · requests · query launching · emission (TRD §1-4).
 //! ★Lock order = registry → book · the book is a leaf★ — while holding the book, do not touch the registry · outlets · encoder · wake · joiner wake · query thread start.
@@ -80,7 +80,7 @@ impl ProbeThreads for OsProbeThreads {
 /// What [`UsageService::new`] takes — the assembly gives the real ones.
 pub struct UsageParts {
     /// One default account cell per prober (key and policy from the prober · duplicate key: first wins · a key that cannot become a wire vendor has no cell — [`UsageBook::new`]).
-    pub probes: Vec<&'static dyn UsageProbe>,
+    pub probes: Vec<Arc<dyn UsageProbe>>,
     pub spawner: Arc<dyn ProbeSpawner>,
     /// Parent folder in which a temp folder is made per query ([`ProbeEnv::scratch_root`]) — daemon-only.
     pub scratch_root: PathBuf,
@@ -112,7 +112,7 @@ pub struct UsageService {
     /// Book lock — a leaf.
     desk: Mutex<Desk>,
     watch: UsageWatch,
-    probes: Vec<&'static dyn UsageProbe>,
+    probes: Vec<Arc<dyn UsageProbe>>,
     spawner: Arc<dyn ProbeSpawner>,
     scratch_root: PathBuf,
     threads: Arc<dyn ProbeThreads>,
@@ -407,7 +407,7 @@ impl UsageService {
 
     /// Launch one query for which the book already set `in_flight` — after [`Judgment::Start`] · [`TickPlan::start`], with the book lock released. Non-blocking.
     ///
-    /// ★The end comes exactly once★ — the completion guard is made before launching and put in a cell; the job takes it out when it starts running. If the thread cannot be launched it is taken out here (closed as launch failure); if the query panics it is dropped by unwinding (hook-less test build — in production an out-of-mark panic is ended by the hook, ADR-0292). The guard is single, so closing happens once whichever side takes it. The query returns within deadline + `KILL_WAIT` + temp folder deletion retry (about 0.2 seconds) (contract of [`UsageProbe::query`]).
+    /// ★The end comes exactly once★ — the completion guard is made before launching and put in a cell; the job takes it out when it starts running. If the thread cannot be launched it is taken out here (closed as launch failure); if the query panics it is dropped by unwinding (hook-less test build — in production an out-of-mark panic is ended by the hook, ADR-0292). The guard is single, so closing happens once whichever side takes it. The query returns within deadline + `KILL_WAIT` + temp folder deletion retry (about 0.2 seconds), plus one guest call for a plugin harness's prober — whose capped stderr wait stays inside the deadline (contract of [`UsageProbe::query`]).
     fn start_probe(&self, key: UsageKey) {
         let vendor = key.vendor;
         let mut guard = ProbeGuard::new(self.me.clone(), key);
@@ -498,8 +498,8 @@ impl UsageService {
         let _ = self.wake.try_send(());
     }
 
-    fn probe_for(&self, vendor: UsageVendorKey) -> Option<&'static dyn UsageProbe> {
-        self.probes.iter().copied().find(|p| p.key() == vendor)
+    fn probe_for(&self, vendor: UsageVendorKey) -> Option<Arc<dyn UsageProbe>> {
+        self.probes.iter().find(|p| p.key() == vendor).cloned()
     }
 
     fn now(&self) -> Now {
@@ -568,9 +568,9 @@ fn account_key(vendor: UsageVendorKey) -> UsageKey {
 mod tests {
     use super::*;
     use crate::usage_service::clock::ManualUsageClock;
+    use crate::usage_service::fakes::vendors;
     use crate::usage_service::watch::tests::{recording, words, Counting, Log};
     use crate::usage_service::watch::UsageFrame;
-    use engram_dashboard_agent::backend::usage_probes;
     use engram_dashboard_agent::usage::{
         ProbeChild, ProbeCommand, UsagePolicy, UsageSource, WindowObs,
     };
@@ -588,9 +588,9 @@ mod tests {
     /// Cap on every test-side wait — a deadlock or lost wake fails instead of hanging.
     const BOUND: Duration = Duration::from_secs(10);
 
-    // Cells only from prober keys — no vendor literals in tests either.
+    // Cells only from the usage vendor table — no vendor literals in tests either.
     fn vendor(i: usize) -> UsageVendorKey {
-        usage_probes()[i].key()
+        vendors()[i].0
     }
 
     pub(super) fn key(i: usize) -> UsageKey {
@@ -652,6 +652,14 @@ mod tests {
                 "test — does not spawn a child".to_owned(),
             ))
         }
+
+        fn spawn_resolved(
+            &self,
+            cmd: &ProbeCommand,
+            deadline: Instant,
+        ) -> Result<Box<dyn ProbeChild>, ProbeError> {
+            self.spawn(cmd, deadline)
+        }
     }
 
     #[derive(Default)]
@@ -697,15 +705,15 @@ mod tests {
         threads: Arc<TestThreads>,
     }
 
-    /// Cells = the first `count` real probers (fakes borrowing only key and policy).
+    /// Cells = the first `count` usage vendors (fakes with the vendor's key and the registry probers' policy).
     fn rig_full(clock: Arc<dyn UsageClock>, count: usize, reply_wait: Duration) -> Rig {
-        let (probes, scripts): (Vec<&'static FakeProbe>, Vec<_>) = usage_probes()[..count]
+        let (probes, scripts): (Vec<&'static FakeProbe>, Vec<_>) = vendors()[..count]
             .iter()
-            .map(|real| {
+            .map(|&(key, policy)| {
                 let (tx, rx) = mpsc::channel();
                 let fake: &'static FakeProbe = Box::leak(Box::new(FakeProbe {
-                    key: real.key(),
-                    policy: real.policy(),
+                    key,
+                    policy,
                     queries: AtomicUsize::new(0),
                     script: Mutex::new(rx),
                 }));
@@ -718,7 +726,7 @@ mod tests {
             UsageParts {
                 probes: probes
                     .iter()
-                    .map(|&p| p as &'static dyn UsageProbe)
+                    .map(|&p| Arc::new(p) as Arc<dyn UsageProbe>)
                     .collect(),
                 spawner: Arc::new(NoChildren),
                 scratch_root: std::env::temp_dir(),
@@ -744,7 +752,7 @@ mod tests {
 
     pub(super) fn rig() -> (Rig, Arc<ManualUsageClock>) {
         let clock = Arc::new(ManualUsageClock::new(Duration::from_secs(100), T0));
-        (rig_with(clock.clone(), usage_probes().len()), clock)
+        (rig_with(clock.clone(), vendors().len()), clock)
     }
 
     impl Rig {

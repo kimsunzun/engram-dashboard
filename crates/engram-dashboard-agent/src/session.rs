@@ -14,15 +14,14 @@ use engram_dashboard_base::sync;
 
 use crate::backend::InputEncoder;
 use crate::launch::LaunchLease;
-use crate::output_core::{CancelRequest, OutputCore};
+use crate::output_core::OutputCore;
 use crate::queued_input::{overlay_unconfirmed, ListedRow, QueuedInputs, RowPhase};
 use crate::session_id_latch::SessionIdLatch;
 use crate::transport::AgentTransport;
 use crate::types::{
-    AgentId, AgentStatus, BackendCaps, CancelError, CancelOutcome, Capabilities, DeliveryAck,
-    DeliveryAckState, DropCause, Incarnation, InputEvent, InputOrigin, MidTurnPolicy, OutputChunk,
-    OutputEvent, OutputSink, PtyError, QueuedInputEvent, SinkId, SubscribeReply, TerminationIntent,
-    TurnInput, Withdraw, WriteOutcome,
+    AgentId, AgentStatus, BackendCaps, CancelError, CancelOutcome, Capabilities, Incarnation,
+    InputEvent, InputOrigin, MidTurnPolicy, OutputChunk, OutputSink, PtyError, SinkId,
+    SubscribeReply, TerminationIntent, TurnInput, Withdraw, WriteOutcome,
 };
 
 pub struct AgentSession {
@@ -69,13 +68,6 @@ pub struct AgentSession {
     /// Mid-turn input policy — the backend's reported value. Default (`with_mid_turn` not called) = `None` (today's path).
     // ADR-0231
     mid_turn: MidTurnPolicy,
-    delivery_ack: Arc<DeliveryAck>,
-    /// The session input lock — ★takes only `SessionClassified` user input and cancellation★. The output pump does not take it: the lock
-    ///   contains the first-submission
-    ///   latch commit (a disk write), and a waiting pump would put output behind disk I/O.
-    ///   Lock order = `input_order` → replay → registry → waiting-list table (emit does not take this, so no reverse order).
-    // ADR-0231
-    input_order: Mutex<()>,
     core: Arc<OutputCore>,
     transport: Box<dyn AgentTransport>,
 }
@@ -131,8 +123,6 @@ impl AgentSession {
             session_id_latch: None,
             launch_lease: Mutex::new(None),
             mid_turn: MidTurnPolicy::None,
-            delivery_ack: Arc::new(DeliveryAck::new()),
-            input_order: Mutex::new(()),
             core,
             transport,
         }
@@ -173,17 +163,12 @@ impl AgentSession {
         sync::lock(&self.launch_lease).take()
     }
 
-    /// Carries the mid-turn input policy and ack availability — default (not called) = `None` · `Unknown`.
+    /// Carries the mid-turn input policy — default (not called) = `None`.
     ///
     /// ★If omitted at the production assembly point, the list silently disappears★ (all input takes today's path, no error).
     // ADR-0231
-    pub(crate) fn with_mid_turn(
-        mut self,
-        mid_turn: MidTurnPolicy,
-        delivery_ack: Arc<DeliveryAck>,
-    ) -> Self {
+    pub(crate) fn with_mid_turn(mut self, mid_turn: MidTurnPolicy) -> Self {
         self.mid_turn = mid_turn;
-        self.delivery_ack = delivery_ack;
         self
     }
 
@@ -249,16 +234,10 @@ impl AgentSession {
         self.transport.start(self.core.clone());
     }
 
-    /// Passes input bytes → (encoder applied) → transport.
+    /// Passes input bytes to the transport as given.
     ///
-    /// ★Wiring point (ADR-0044)★: applies the encoder to wrap a text turn per the backend convention, then passes it to the transport
-    ///   **always as Raw bytes** (a dumb pipe).
-    ///   - Raw (terminal · shell): `encode` copies the bytes → **byte-identical** to the existing path.
-    ///   - ClaudeStreamJson (json mode): wraps the text into a claude user JSON line (schema in `backend/claude/` alone, ADR-0004).
-    ///
-    /// ★Call contract (FIX 6a) — in json mode `1 write_input call == 1 complete user turn`★: the encoder wraps every call into **one**
-    ///   `{"type":"user",…}\n` line, so one-keystroke calls would make a one-character turn each.
-    ///   json-mode callers (RichSlot · M2) send **the whole completed message at once** (accumulating partial input is the frontend input
+    /// ★Call contract (FIX 6a) — under a link that frames turns (`TransportFramed`) `1 write_input call == 1 complete user turn`★:
+    ///   chat callers (RichSlot · M2) send **the whole completed message at once** (accumulating partial input is the frontend input
     ///   box's job); the terminal path is Raw, so streaming byte calls stay normal.
     /// Origin = `Mail` (as [`AgentSession::write_input_observed`]); human input carries its origin through [`AgentSession::write_input_from`].
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), PtyError> {
@@ -269,77 +248,17 @@ impl AgentSession {
     ///   that `origin` reaches the policy branch.
     ///
     /// ★With policy `None`, `origin` changes nothing★ — today's path (byte-identical · no list events). `TransportOwned` hands body and
-    ///   origin to the link turn verb (the link
-    ///   classifies). `SessionClassified` classifies only `User` ([`Self::write_user_classified`]); `Mail` takes today's path.
+    ///   origin to the link turn verb (the link classifies).
     // ADR-0231
     pub fn write_input_from(
         &self,
         bytes: &[u8],
         origin: InputOrigin,
     ) -> Result<WriteOutcome, PtyError> {
-        match (self.mid_turn, origin) {
-            (MidTurnPolicy::None, _) => self.write_now(bytes, None),
-            (MidTurnPolicy::SessionClassified { .. }, InputOrigin::User) => {
-                self.write_user_classified(bytes)
-            }
-            (MidTurnPolicy::SessionClassified { .. }, InputOrigin::Mail) => {
-                self.write_now(bytes, None)
-            }
-            (MidTurnPolicy::TransportOwned, _) => self.write_now(bytes, Some(origin)),
+        match self.mid_turn {
+            MidTurnPolicy::None => self.write_now(bytes, None),
+            MidTurnPolicy::TransportOwned => self.write_now(bytes, Some(origin)),
         }
-    }
-
-    /// User input under `SessionClassified` — classification → list event → write, as one lump under the input lock.
-    ///
-    /// ★Idle, or ack-unavailable settled (`Unavailable`) → today's path (write + synthetic echo)★. Idle = waiting-list table empty ∧ turn
-    ///   observation not in a turn ([`OutputCore::classified_input_busy`]); the stop
-    ///   after error is not read (text typed during the stop also takes today's path if idle, and that turn clears the stop).
-    /// Otherwise the list branch, with no synthetic echo (the bubble stands at the vendor's acceptance position):
-    ///   - `Available` — emits `Queued` **before** the write (the lifecycle comes within 1 ms of writing; emitting after would drop the
-    ///   acceptance as an unknown id). Write failure = emit `Dropped{Rejected}` and `Err`.
-    ///   - `Unknown` — emits `Queued` **only after** the write succeeds (before, a pump settling ack-unavailable during the write would
-    ///   close the entry as accepted and a failed write's `Dropped{Rejected}` would be
-    ///     swallowed by the terminal tombstone, leaving unsent text as a bubble). Write failure = emit nothing and `Err`.
-    /// ★What the lock guards★: classification and emit order of two inputs do not diverge, and the cancel line for an id goes out only
-    ///   after this write returns ([`Self::cancel_queued_input`]). Emits run under the subscriber
-    ///   fanout — backed by `OutputSink::send` not blocking (an exception to ADR-0006).
-    // ADR-0231
-    fn write_user_classified(&self, bytes: &[u8]) -> Result<WriteOutcome, PtyError> {
-        let _order = sync::lock(&self.input_order);
-        let ack = self.delivery_ack.state();
-        if ack == DeliveryAckState::Unavailable || !self.core.classified_input_busy() {
-            return self.write_now(bytes, None);
-        }
-        // ADR-0226: the same place as today's path — counted before sending.
-        self.count_turn_submission(bytes)?;
-        let msg_uuid = uuid::Uuid::new_v4();
-        let id = msg_uuid.to_string();
-        let encoded = self.encoder.encode(bytes, msg_uuid);
-        let queued = OutputEvent::QueuedInput(QueuedInputEvent::Queued {
-            id: id.clone(),
-            text: String::from_utf8_lossy(bytes).into_owned(),
-        });
-        if ack == DeliveryAckState::Unknown {
-            self.transport.send_input(InputEvent::Raw(encoded))?;
-            self.core.emit(queued);
-        } else {
-            self.core.emit(queued);
-            if let Err(e) = self.transport.send_input(InputEvent::Raw(encoded)) {
-                self.core
-                    .emit(OutputEvent::QueuedInput(QueuedInputEvent::Dropped {
-                        id,
-                        cause: DropCause::Rejected,
-                    }));
-                return Err(e);
-            }
-        }
-        let n = bytes.len();
-        Ok(WriteOutcome {
-            bytes_requested: n,
-            bytes_written: n,
-            msg_uuid,
-            epoch: self.epoch,
-        })
     }
 
     /// The delivery-boundary instrumented `write_input` (ADR-0088 Stage 0) — on success returns `WriteOutcome` (logical message bytes +
@@ -350,8 +269,8 @@ impl AgentSession {
     /// ★Completeness = Ok-vs-Err★: `Ok(())` from `send_input` means the bytes were **fully accepted**; partial acceptance comes back as
     ///   `Err`. The byte fields of `WriteOutcome` are not the completeness lever.
     ///
-    /// ★★「Acceptance」 = the whole input accepted with its order settled — not 「it went to the child」★★: all three links (PTY · stdio ·
-    ///   codex) put input into **a bounded input queue** popped by a dedicated writer thread.
+    /// ★★「Acceptance」 = the whole input accepted with its order settled — not 「it went to the child」★★: every link (PTY · the ACP link)
+    ///   puts input into **a bounded input queue** popped by a dedicated writer thread.
     ///   ★A write that fails after acceptance does not come back here★ — it surfaces as **the next call's `Err`**, in the log, and usually
     ///   the terminal transition. So the range 「send failure」 catches shrank to 「not even
     ///   accepted」 (link closed or cap exceeded). Canonical contract: the module header of [`crate::transport::input_queue`].
@@ -363,10 +282,7 @@ impl AgentSession {
     }
 
     /// The write that sends now — today's path. `turn_origin` `Some` → hands body and origin to the link turn verb (`TransportOwned`);
-    ///   `None` → `send_input(Raw)`. Same bytes either way.
-    /// ★The `Some` branch emits no synthetic echo — even if the encoder declares one★: the link classifies and emits that branch's bubbles
-    ///   and list events; a second copy would draw
-    ///   listed text as a bubble too.
+    ///   `None` → `send_input(Raw)`. Same bytes either way. The link classifies and emits the `Some` branch's bubbles and list events.
     fn write_now(
         &self,
         bytes: &[u8],
@@ -376,33 +292,16 @@ impl AgentSession {
         //   the other side.
         //   The `Some` branch (`TransportOwned`) takes only the user-exit refusal and does not count (that function's doc).
         self.count_turn_submission(bytes)?;
-        // ★The message uuid of this user turn (replay dedup key)★: one per write_input, passed as **the same value to both** (a) the stdin
-        //   user line (encode) and (b) the input-time synthetic echo
-        //   (input_echo_event). In json mode claude echoes it back on replay (measured). The session knows only an opaque Uuid token, not
-        //   the json shape (ADR-0004); the Raw encoder ignores it.
+        // The message uuid of this user turn — the receipt id, and the id the link uses for its list events.
         let msg_uuid = uuid::Uuid::new_v4();
-        let encoded = self.encoder.encode(bytes, msg_uuid);
         match turn_origin {
-            None => self.transport.send_input(InputEvent::Raw(encoded))?,
+            None => self.transport.send_input(InputEvent::Raw(bytes.to_vec()))?,
             // ADR-0231: the id the link uses for list events = this write's `msg_uuid` — the receipt and the list point at the same value.
             Some(origin) => self.transport.send_turn(TurnInput {
                 id: msg_uuid.to_string(),
-                body: encoded,
+                body: bytes.to_vec(),
                 origin,
             })?,
-        }
-
-        // ★ADR-0044/0045 — the input-time user echo★: terminal (Raw) input echoes locally at once, but in json (stream-json) mode the user
-        //   message appears only when claude echoes it back with `--replay-user-messages`. So **after**
-        //   send_input succeeds, a json-mode encoder core.emits the same user event right away; the later replay duplicate is deduped by
-        //   uuid in the frontend accumulator (the decoder passes it through carrying the uuid), and
-        //   non-matching-uuid user text (resumed portions) is kept. ★Lock discipline (ADR-0006)★: reuses core.emit (replay/subscribers
-        //   locks briefly, sends outside the lock).
-        // ADR-0231: the bubble of text handed to the link turn verb is emitted by the link (this function's doc).
-        if turn_origin.is_none() {
-            if let Some(event) = self.encoder.input_echo_event(bytes, msg_uuid) {
-                self.core.emit(event);
-            }
         }
         let n = bytes.len();
         Ok(WriteOutcome {
@@ -414,7 +313,7 @@ impl AgentSession {
     }
 
     /// `write_input_observed` + **submit**: after the body, if the encoder requires submit bytes, emits them **as a separate write**.
-    ///   Return value, user echo and byte accounting are `write_input_observed`'s
+    ///   Return value and byte accounting are `write_input_observed`'s
     /// (submit bytes are not a logical message, so not counted in `WriteOutcome`).
     ///
     /// ★Why two writes · why the encoder cannot merge them★ = the `InputEncoder::submit_sequence` comment (measured).
@@ -493,7 +392,7 @@ impl AgentSession {
     ///
     /// ★`TransportOwned` is not counted — it takes only the user-exit refusal below★: that mode's first input can be withdrawn with ✕, so
     ///   counting at send time would persist an id without a conversation; the link counts it
-    ///   at the other side's first echo through the latch's first-turn port ([`SessionIdLatch::first_turn_sink`]).
+    ///   on its first-turn evidence through the latch's first-turn port ([`SessionIdLatch::first_turn_sink`]).
     ///
     /// ★While the user is exiting, it neither counts nor sends (`Err`)★: counting and sending would persist an id without a conversation;
     ///   sending without counting could hand a turn accepted before the queue closed to a dying
@@ -520,7 +419,7 @@ impl AgentSession {
                 "the user is terminating this agent, so the turn was not sent".into(),
             ));
         }
-        // ADR-0226 · ADR-0231: user decision — the id of this mode is counted by the link when it becomes real (the first echo).
+        // ADR-0226 · ADR-0231: user decision — the id of this mode is counted by the link when it becomes real (its first-turn evidence).
         if matches!(self.mid_turn, MidTurnPolicy::TransportOwned) {
             return Ok(());
         }
@@ -529,7 +428,7 @@ impl AgentSession {
     }
 
     /// Confirms with the link whether accepted input actually went out. ★A link that **says it has no means** of confirming is passed
-    ///   through as is★ (codex app-server and the test-rig seam never knew more; turning that into
+    ///   through as is★ (a link that never knew more; turning that into
     /// `Err` would newly fail unrelated deliveries).
     ///
     /// ★Two things are **different**★: 「checked and it did not go out」 (`WriteFailed`) is a failure; 「no means to check」 (`Unsupported`)
@@ -549,38 +448,13 @@ impl AgentSession {
     /// ★The registry check comes first★: an id not on the list (unknown · already has an outcome) = `NotFound`; already pending cancel =
     ///   no event, `Requested` (idempotent). A session not using the list (`None`) is always
     /// `NotFound` — it does not reach the link.
-    /// Per policy:
-    ///   - `SessionClassified` — inside the input lock: check → `CancelRequested` → cancel line `send_input` → `Requested`. User input is
-    ///   written under the same lock, so the cancel line goes out **only after the
-    ///     text write returns** (an overtaking cancel would reserve nothing mid-turn and the text would be delivered). ★The check and
-    ///   `CancelRequested` are one replay section★ (`OutputCore::emit_cancel_request`): an outcome
-    ///     slipping in after the check answers `NotFound` with no cancel line; one after the record (a late acceptance) stays `Requested`
-    ///   and the registry decides.
-    ///     ★Cancel line write failure = emit `CancelFailed` and `Err(Write)`★ — the entry stays pending cancel as 「could not remove」 (why:
-    ///   `QueuedInputEvent::CancelFailed` doc).
-    ///   - `TransportOwned` — check without the lock → `withdraw`: `Withdrawn` = `Cancelled` · `TooLate` = `Requested` · `NotHeld` =
-    ///   `NotFound` (an outcome happened in between). The link emits list events.
+    /// `TransportOwned` — check → `withdraw`: `Withdrawn` = `Cancelled` · `TooLate` = `Requested` · `NotHeld` = `NotFound` (an outcome
+    ///   happened in between). The link emits list events.
     /// ★Do not emit while holding the registry guard★ — lock order replay → registry.
     // ADR-0231
     pub fn cancel_queued_input(&self, id: &str) -> Result<CancelOutcome, CancelError> {
         match self.mid_turn {
             MidTurnPolicy::None => Err(CancelError::NotFound),
-            MidTurnPolicy::SessionClassified { cancel_line } => {
-                let _order = sync::lock(&self.input_order);
-                match self.core.emit_cancel_request(id) {
-                    CancelRequest::NotListed => return Err(CancelError::NotFound),
-                    CancelRequest::AlreadyCancelling => return Ok(CancelOutcome::Requested),
-                    CancelRequest::Recorded => {}
-                }
-                if let Err(e) = self.transport.send_input(InputEvent::Raw(cancel_line(id))) {
-                    self.core
-                        .emit(OutputEvent::QueuedInput(QueuedInputEvent::CancelFailed {
-                            id: id.to_owned(),
-                        }));
-                    return Err(CancelError::Write(e));
-                }
-                Ok(CancelOutcome::Requested)
-            }
             MidTurnPolicy::TransportOwned => {
                 if let Some(answer) = self.answer_from_the_registry(id) {
                     return answer;
@@ -614,7 +488,7 @@ impl AgentSession {
     /// The session side of the list query — reads registry rows and `as_of_seq` under one lock and, **after** releasing it, asks the link
     ///   about acceptance-unknown and adds it to `Queued`
     /// rows. The marker is the link state at query time, not atomic with the row snapshot (the next query fixes it). ★No link fills that
-    ///   marker today★ (codex = default implementation, empty list;
+    ///   marker today★ (every link takes the default implementation, an empty list;
     /// `AgentTransport::unconfirmed_inputs`). It does not take the input lock — it is a read.
     // ADR-0006
     // ADR-0231
@@ -746,10 +620,11 @@ impl AgentSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{AgentBackend, ClaudeBackend, ShellBackend};
+    use crate::backend::{AgentHarness, ShellBackend};
     use crate::queued_input::{CancelAnswer, ListedState};
-    use crate::transport::stdio::StdioTransport;
-    use crate::types::{ControlCaps, InputCaps, OutputCaps, TransportCaps};
+    use crate::types::{
+        ControlCaps, InputCaps, OutputCaps, OutputEvent, QueuedInputEvent, TransportCaps,
+    };
     use std::sync::Mutex;
 
     /// An isolation harness for asserting the encoding wiring without a real process (ADR-0012). `fail_from`: writes fail from this
@@ -864,7 +739,7 @@ mod tests {
             captured: captured.clone(),
             fail_from,
         });
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -992,28 +867,27 @@ mod tests {
     }
 
     #[test]
-    fn submit_input_json_mode_writes_exactly_the_encoded_line_and_nothing_else() {
-        let (session, captured) = session_with(InputEncoder::ClaudeStreamJson);
+    fn submit_input_through_a_framing_link_writes_exactly_the_body_and_nothing_else() {
+        let (session, captured) = session_with(InputEncoder::TransportFramed);
         let body = b"hello";
 
-        let outcome = session
+        let _ = session
             .submit_input_observed(body)
             .expect("submit_input_observed ok");
 
-        // ★Exact comparison★: rebuilds the expected line with the returned msg_uuid and checks **an exact byte match**, catching any added
-        //   submit write or appended character (unlike weak
-        //   assertions such as "no CR"). It does not compare with `write_input` directly because that draws its own msg_uuid.
-        let expected = InputEncoder::ClaudeStreamJson.encode(body, outcome.msg_uuid);
+        // ★Exact comparison★: checks **an exact byte match**, catching any added submit write or appended character (unlike weak
+        //   assertions such as "no CR").
+        let expected = body.to_vec();
         let got = captured.lock().unwrap();
         assert_eq!(
             got.len(),
             1,
-            "the json path is one write as before — adding a submit write creates one more empty turn holding only a CR: {got:?}"
+            "a framing link takes one write — adding a submit write creates one more empty turn holding only a CR: {got:?}"
         );
         assert_eq!(
             got[0],
             expected,
-            "must match the encoder output byte for byte: {}",
+            "must match the body byte for byte: {}",
             String::from_utf8_lossy(&got[0])
         );
     }
@@ -1023,10 +897,8 @@ mod tests {
     /// The defect was the receiver's read boundary, not the write count — split writes without a gap bundle into one chunk
     ///   (`backend::SUBMIT_PACING` doc). It records sleeper calls instead of measuring time (not flaky, no 0.5 s sleep).
     ///
-    /// ★What it **cannot catch** (hence the pair)★: the oracle is only 「was the wait called」, so **a wait measured from the wrong point
-    ///   passes** (from queueing it eats the gap, making it 0). The physical read boundary is checked by
-    ///   `tests/submit_delivery_boundary.rs` `submit_byte_lands_in_its_own_read_even_when_the_body_takes_many_write_cycles`. ★Keep both★ —
-    ///   this one carries the constant and the call, that one the actual gap.
+    /// ★What it **cannot catch**★: the oracle is only 「was the wait called」, so **a wait measured from the wrong point passes** (from
+    ///   queueing it eats the gap, making it 0). No test measures the physical read boundary.
     #[test]
     fn submit_input_waits_between_the_body_and_the_submit_write() {
         use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -1143,7 +1015,7 @@ mod tests {
             Arc::new(NoopStatusSink),
             crate::output_core::TurnWiring::detached(),
         ));
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1167,43 +1039,9 @@ mod tests {
         );
     }
 
-    // ── ClaudeStreamJson encoder (ADR-0044) ──
     #[test]
-    fn write_input_json_mode_wraps_as_stream_json_line() {
-        let (session, captured) = session_with(InputEncoder::ClaudeStreamJson);
-        session.write_input(b"hello").unwrap();
-        let got = captured.lock().unwrap();
-        assert_eq!(got.len(), 1);
-        let line = &got[0];
-        assert_eq!(*line.last().unwrap(), b'\n', "line terminator \\n");
-        let s = String::from_utf8(line.clone()).unwrap();
-        assert!(s.contains("\"type\":\"user\""), "user turn schema: {s}");
-        assert!(s.contains("\"text\":\"hello\""), "text preserved: {s}");
-    }
-
-    // ── ADR-0044/0045: input-time user echo ──────────
-    #[test]
-    fn write_input_json_mode_emits_input_time_user_echo() {
-        let (session, _captured) = session_with(InputEncoder::ClaudeStreamJson);
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        session.subscribe(Arc::new(EmitCapturingSink {
-            id: uuid::Uuid::new_v4(),
-            seen: seen.clone(),
-        }));
-
-        session.write_input("hello claude".as_bytes()).unwrap();
-
-        let got = seen.lock().unwrap();
-        assert_eq!(
-            *got,
-            vec!["structured:user".to_string()],
-            "json-mode write_input must emit 1 input-time user echo"
-        );
-    }
-
-    #[test]
-    fn write_input_terminal_mode_does_not_emit_user_echo() {
-        // Raw (terminal · shell) already has the PTY local echo, so emitting a synthetic echo would duplicate → emits nothing.
+    fn write_input_on_the_raw_path_emits_nothing() {
+        // Raw (terminal · shell): the PTY's local echo is the only echo — the session emits nothing on a write.
         let (session, _captured) = session_with(InputEncoder::Raw);
         let seen = Arc::new(Mutex::new(Vec::new()));
         session.subscribe(Arc::new(EmitCapturingSink {
@@ -1215,63 +1053,8 @@ mod tests {
 
         assert!(
             seen.lock().unwrap().is_empty(),
-            "the terminal (Raw) path must not emit the input-time user echo (prevents duplicating the PTY echo)"
+            "a raw write emitted an event — the PTY's local echo would be duplicated"
         );
-    }
-
-    // ── json-mode session caps: StdioTransport ⊕ ClaudeBackend composition ──
-    #[cfg(windows)]
-    #[test]
-    fn json_mode_session_caps_are_structured() {
-        let id = uuid::Uuid::new_v4();
-        let core = Arc::new(OutputCore::new(
-            id,
-            0,
-            Arc::new(NoopStatusSink),
-            crate::output_core::TurnWiring::detached(),
-        ));
-        let spec = crate::types::CommandSpec {
-            program: "cmd.exe".into(),
-            args: vec!["/c".into(), "echo probe".into()],
-            env: vec![],
-            cwd: PathBuf::from("."),
-        };
-        // json mode = structured carrier → structured=true injected into StdioTransport (in production the backend building that link
-        //   puts in the same value — ADR-0191).
-        let (transport, _pid) = StdioTransport::open(&spec, true, None).expect("open");
-        let json_cmd = crate::profile::AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: crate::profile::AgentOutputFormat::StreamJson,
-        };
-        let session = AgentSession::new(
-            id,
-            PathBuf::from("."),
-            0,
-            80,
-            24,
-            Arc::new(AtomicU8::new(0)),
-            // In json mode the backend is still ClaudeBackend (resume/model are the program's concern, ADR-0030).
-            ClaudeBackend.capabilities(&json_cmd),
-            InputEncoder::ClaudeStreamJson,
-            true,
-            core,
-            Box::new(transport),
-        );
-        let caps = session.capabilities();
-        assert!(caps.output.structured, "json session → structured output");
-        assert!(!caps.output.terminal_bytes, "not terminal bytes");
-        assert!(!caps.control.resize, "cannot resize");
-        assert!(
-            !caps.control.interrupt,
-            "a link with no interrupt line injected = no interrupt capability (in production, claude JSON gets it injected by the backend — ADR-0238)"
-        );
-        // json mode supports --resume (spike-verified, claude 2.1.170) → resume=true; build_spec emits --resume in SpawnMode::Resume and
-        //   reuses the controlled sid (ADR-0008), so no sid collision.
-        assert!(
-            caps.session.resume,
-            "json-mode session → resume=true (--resume supported, spike-verified)"
-        );
-        session.kill(Duration::from_secs(5));
     }
 
     // ── Session id first-submission latch — where the two input verbs count (ADR-0226) ──
@@ -1343,7 +1126,7 @@ mod tests {
             Arc::new(NoopStatusSink),
             crate::output_core::TurnWiring::detached(),
         ));
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1412,7 +1195,7 @@ mod tests {
 
     #[test]
     fn a_json_turn_is_counted_before_it_is_sent() {
-        let (session, events) = latched(InputEncoder::ClaudeStreamJson);
+        let (session, events) = latched(InputEncoder::TransportFramed);
         session.write_input(b"hello").expect("write");
         let got = events.lock().unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
@@ -1461,7 +1244,7 @@ mod tests {
     /// The JSON encoder has no submit CR — the body is itself the turn, so it counts **before** the body.
     #[test]
     fn json_mail_is_counted_before_the_body() {
-        let (session, events) = latched(InputEncoder::ClaudeStreamJson);
+        let (session, events) = latched(InputEncoder::TransportFramed);
         session.submit_input_observed(b"hello").expect("submit");
         let got = events.lock().unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
@@ -1550,7 +1333,7 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), vec![Ev::Send(b"typing".to_vec())]);
 
         // JSON turn: does not go out, body and all.
-        let (session, events) = latched(InputEncoder::ClaudeStreamJson);
+        let (session, events) = latched(InputEncoder::TransportFramed);
         session.set_intent(TerminationIntent::UserKill);
         assert_user_kill_refusal(session.write_input_observed(b"hello"));
         assert_user_kill_refusal(session.submit_input_observed(b"hello"));
@@ -1586,8 +1369,7 @@ mod tests {
     // ── Submissions in the mode where the link owns the turn (ADR-0226 amendment) ──
     //
     // ★The session of that mode does not count submissions — it takes only the user-exit refusal★. The turn is the other side's first
-    //   echo, which the link counts through the latch's
-    //   first-turn port (echo side = the `backend/codex/transport.rs` tests).
+    //   first-turn evidence, which the link counts through the latch's first-turn port (the `acp/` tests).
 
     /// A `TransportOwned` session carrying a latch — the latch is empty (in production the link's handshake offers).
     fn transport_owned_latched() -> (
@@ -1787,7 +1569,7 @@ mod tests {
             }),
         );
         let captured = Arc::new(Mutex::new(Vec::new()));
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1814,18 +1596,18 @@ mod tests {
     // TRD §7-1 new regression.
     #[test]
     fn a_policy_none_session_never_emits_queued_input_even_while_the_core_says_in_turn() {
-        for encoder in [InputEncoder::Raw, InputEncoder::ClaudeStreamJson] {
+        for encoder in [InputEncoder::Raw, InputEncoder::TransportFramed] {
             let (session, captured, _turns, _pending) = in_turn_policy_none_session(encoder);
             let seen = watch(&session);
             let mut expected = Vec::new();
             for origin in [InputOrigin::User, InputOrigin::Mail] {
                 let body = b"echo hi\r\n";
-                let outcome = session.write_input_from(body, origin).unwrap();
-                expected.push(encoder.encode(body, outcome.msg_uuid));
+                let _ = session.write_input_from(body, origin).unwrap();
+                expected.push((body).to_vec());
             }
             let mail = b"<message from=\"bob\">hi</message>";
-            let outcome = session.submit_input_observed(mail).unwrap();
-            expected.push(encoder.encode(mail, outcome.msg_uuid));
+            let _ = session.submit_input_observed(mail).unwrap();
+            expected.push((mail).to_vec());
             if let Some(submit) = encoder.submit_sequence() {
                 expected.push(submit.to_vec());
             }
@@ -1838,17 +1620,6 @@ mod tests {
             assert!(
                 list_events(&seen).is_empty(),
                 "{encoder:?}: even in a turn, a policy-None session emits not a single list event"
-            );
-            let echoes = seen
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| matches!(e, OutputEvent::Structured { .. }))
-                .count();
-            assert_eq!(
-                echoes,
-                if encoder == InputEncoder::Raw { 0 } else { 3 },
-                "{encoder:?}: the synthetic echo is also the same as today (json one per write · terminal none)"
             );
             assert!(session.queued_inputs().lock().is_empty());
         }
@@ -1900,10 +1671,6 @@ mod tests {
         })
     }
 
-    fn test_cancel_line(id: &str) -> Vec<u8> {
-        format!("cancel:{id}\n").into_bytes()
-    }
-
     /// A link observing the policy branches — records raw write · turn hand-over · withdraw calls, and gives withdraw answers per the script.
     #[derive(Default)]
     struct Probe {
@@ -1911,7 +1678,6 @@ mod tests {
         turns: Mutex<Vec<TurnInput>>,
         withdraws: Mutex<Vec<String>>,
         withdraw_answer: Mutex<Option<Withdraw>>,
-        fail_raw: std::sync::atomic::AtomicBool,
         unconfirmed: Mutex<Vec<String>>,
     }
     struct ProbeTransport(Arc<Probe>);
@@ -1919,9 +1685,6 @@ mod tests {
         fn start(&self, _core: Arc<OutputCore>) {}
         fn send_input(&self, input: InputEvent) -> Result<(), PtyError> {
             let InputEvent::Raw(bytes) = input;
-            if self.0.fail_raw.load(Ordering::SeqCst) {
-                return Err(PtyError::WriteFailed("probe: write refused".into()));
-            }
             self.0.raw.lock().unwrap().push(bytes);
             Ok(())
         }
@@ -1961,7 +1724,7 @@ mod tests {
             crate::output_core::TurnWiring::detached(),
         ));
         let probe = Arc::new(Probe::default());
-        let shell_cmd = crate::profile::AgentCommand::Shell {
+        let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
@@ -1979,118 +1742,49 @@ mod tests {
             Box::new(ProbeTransport(probe.clone())),
         )
         .with_submit_pacing(Duration::ZERO, |_| {})
-        .with_mid_turn(mid_turn, Arc::new(DeliveryAck::new()));
+        .with_mid_turn(mid_turn);
         (session, probe)
-    }
-
-    fn classified() -> MidTurnPolicy {
-        MidTurnPolicy::SessionClassified {
-            cancel_line: test_cancel_line,
-        }
-    }
-
-    fn phase_of(session: &AgentSession, id: &str) -> Option<RowPhase> {
-        session
-            .queued_inputs()
-            .lock()
-            .rows()
-            .iter()
-            .find(|r| r.id == id)
-            .map(|r| r.phase)
-    }
-
-    #[test]
-    fn a_session_classified_cancel_announces_the_request_then_writes_the_cancel_line() {
-        let (session, probe) = probed(InputEncoder::ClaudeStreamJson, classified());
-        session.core.emit(queued("q1"));
-        let seen = watch(&session);
-
-        assert_eq!(
-            session.cancel_queued_input("q1").unwrap(),
-            CancelOutcome::Requested
-        );
-        assert_eq!(
-            list_events(&seen),
-            vec![QueuedInputEvent::CancelRequested { id: "q1".into() }]
-        );
-        assert_eq!(
-            *probe.raw.lock().unwrap(),
-            vec![test_cancel_line("q1")],
-            "the cancel line goes once as the backend fragment as is — it does not pass through the encoder"
-        );
-        assert!(matches!(
-            phase_of(&session, "q1"),
-            Some(RowPhase::Cancelling { .. })
-        ));
     }
 
     #[test]
     fn a_second_cancel_of_a_cancelling_item_is_requested_without_events_or_vendor_calls() {
-        for mid_turn in [classified(), MidTurnPolicy::TransportOwned] {
-            let (session, probe) = probed(InputEncoder::ClaudeStreamJson, mid_turn);
-            session.core.emit(queued("q1"));
-            session.core.emit(OutputEvent::QueuedInput(
-                QueuedInputEvent::CancelRequested { id: "q1".into() },
-            ));
-            let seen = watch(&session);
-
-            assert_eq!(
-                session.cancel_queued_input("q1").unwrap(),
-                CancelOutcome::Requested,
-                "{mid_turn:?}: idempotent if already pending cancel"
-            );
-            assert!(list_events(&seen).is_empty(), "{mid_turn:?}");
-            assert!(probe.raw.lock().unwrap().is_empty(), "{mid_turn:?}");
-            assert!(probe.withdraws.lock().unwrap().is_empty(), "{mid_turn:?}");
-        }
-    }
-
-    #[test]
-    fn a_failed_cancel_line_write_reports_cancel_failed_and_keeps_the_item_cancelling() {
-        let (session, probe) = probed(InputEncoder::ClaudeStreamJson, classified());
+        let (session, probe) = probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
         session.core.emit(queued("q1"));
-        probe.fail_raw.store(true, Ordering::SeqCst);
+        session.core.emit(OutputEvent::QueuedInput(
+            QueuedInputEvent::CancelRequested { id: "q1".into() },
+        ));
         let seen = watch(&session);
 
-        assert!(matches!(
-            session.cancel_queued_input("q1"),
-            Err(CancelError::Write(PtyError::WriteFailed(_)))
-        ));
         assert_eq!(
-            list_events(&seen),
-            vec![
-                QueuedInputEvent::CancelRequested { id: "q1".into() },
-                QueuedInputEvent::CancelFailed { id: "q1".into() },
-            ]
+            session.cancel_queued_input("q1").unwrap(),
+            CancelOutcome::Requested,
+            "idempotent if already pending cancel"
         );
-        assert!(
-            matches!(phase_of(&session, "q1"), Some(RowPhase::Cancelling { .. })),
-            "even if the cancel request fails, it is not returned to the list"
-        );
+        assert!(list_events(&seen).is_empty());
+        assert!(probe.raw.lock().unwrap().is_empty());
+        assert!(probe.withdraws.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn cancel_of_an_unknown_or_settled_id_is_not_found_under_every_listing_policy() {
-        for mid_turn in [classified(), MidTurnPolicy::TransportOwned] {
-            let (session, probe) = probed(InputEncoder::ClaudeStreamJson, mid_turn);
-            session.core.emit(queued("done"));
-            session
-                .core
-                .emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
-                    id: "done".into(),
-                }));
-            let seen = watch(&session);
+    fn cancel_of_an_unknown_or_settled_id_is_not_found_under_the_listing_policy() {
+        let (session, probe) = probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
+        session.core.emit(queued("done"));
+        session
+            .core
+            .emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
+                id: "done".into(),
+            }));
+        let seen = watch(&session);
 
-            for id in ["never-listed", "done"] {
-                assert!(
-                    matches!(session.cancel_queued_input(id), Err(CancelError::NotFound)),
-                    "{mid_turn:?}: {id}"
-                );
-            }
-            assert!(list_events(&seen).is_empty(), "{mid_turn:?}");
-            assert!(probe.raw.lock().unwrap().is_empty(), "{mid_turn:?}");
-            assert!(probe.withdraws.lock().unwrap().is_empty(), "{mid_turn:?}");
+        for id in ["never-listed", "done"] {
+            assert!(
+                matches!(session.cancel_queued_input(id), Err(CancelError::NotFound)),
+                "{id}"
+            );
         }
+        assert!(list_events(&seen).is_empty());
+        assert!(probe.raw.lock().unwrap().is_empty());
+        assert!(probe.withdraws.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -2198,939 +1892,5 @@ mod tests {
             "turns go only through the link turn verb"
         );
         assert!(list_events(&seen).is_empty(), "the link classifies");
-    }
-
-    /// The bubbles of the link turn verb branch are emitted by the link — even if the encoder declares a synthetic echo, the session emits
-    ///   not one copy.
-    /// Policy `None` with the same encoder (control group) emits the echo as today.
-    #[test]
-    fn a_transport_owned_write_makes_no_session_echo_even_with_an_echoing_encoder() {
-        let (session, probe) = probed(
-            InputEncoder::ClaudeStreamJson,
-            MidTurnPolicy::TransportOwned,
-        );
-        let seen = watch(&session);
-        session.write_input_from(b"hi", InputOrigin::User).unwrap();
-        session.write_input_observed(b"letter").unwrap();
-        assert_eq!(probe.turns.lock().unwrap().len(), 2);
-        assert!(
-            seen.lock().unwrap().is_empty(),
-            "the session emitted an event"
-        );
-
-        let (control, _probe) = probed(InputEncoder::ClaudeStreamJson, MidTurnPolicy::None);
-        let seen = watch(&control);
-        control.write_input_from(b"hi", InputOrigin::User).unwrap();
-        assert!(
-            matches!(&seen.lock().unwrap()[..], [OutputEvent::Structured { kind, .. }] if kind == "user"),
-            "the control group did not emit an echo — this test measures nothing"
-        );
-    }
-
-    // ── ADR-0231: session classification (SessionClassified) — user input · cancel (TRD §7-1 claude session row) ──
-
-    use crate::inputs_pending::InputsPendingTable;
-    use crate::turn::{TurnEndKind, TurnObservations, TurnSignal};
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc;
-
-    /// A link observing writes — records per write (the bytes, the ids standing in the registry **at that moment**), and fails or is held
-    ///   per the script.
-    struct Gate {
-        core: Arc<OutputCore>,
-        writes: Mutex<Vec<(Vec<u8>, Vec<String>)>>,
-        fail: AtomicBool,
-        /// If `Some`, as soon as the next write comes in it rings the former and stops until it receives the latter (only once).
-        hold: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-        /// An event record putting write attempts, latch commits and `Queued` emits on one line (for latch order assertions).
-        trace: Arc<Mutex<Vec<String>>>,
-    }
-    struct GateTransport(Arc<Gate>);
-    impl AgentTransport for GateTransport {
-        fn start(&self, _core: Arc<OutputCore>) {}
-        fn send_input(&self, input: InputEvent) -> Result<(), PtyError> {
-            let InputEvent::Raw(bytes) = input;
-            let listed: Vec<String> = self
-                .0
-                .core
-                .queued_inputs()
-                .lock()
-                .rows()
-                .iter()
-                .map(|r| r.id.clone())
-                .collect();
-            self.0.trace.lock().unwrap().push("write".into());
-            let hold = self.0.hold.lock().unwrap().take();
-            if let Some((entered, release)) = hold {
-                entered.send(()).unwrap();
-                release.recv().unwrap();
-            }
-            if self.0.fail.load(Ordering::SeqCst) {
-                return Err(PtyError::WriteFailed("gate: write refused".into()));
-            }
-            self.0.writes.lock().unwrap().push((bytes, listed));
-            Ok(())
-        }
-        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn interrupt(&self) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn shutdown(&self) {}
-        fn capabilities(&self) -> TransportCaps {
-            harness_caps()
-        }
-    }
-
-    /// A sink collecting with the output seq — asserts event order by ring order (seq) (fanout arrival order is not ring order).
-    struct SeqSink {
-        id: SinkId,
-        seen: Arc<Mutex<Vec<(u64, OutputEvent)>>>,
-    }
-    impl OutputSink for SeqSink {
-        fn send(
-            &self,
-            frame: crate::types::OutputFrame<'_>,
-        ) -> Result<(), crate::types::SinkError> {
-            if let crate::types::OutputPayload::Event(e) = frame.payload {
-                self.seen.lock().unwrap().push((frame.seq, e.clone()));
-            }
-            Ok(())
-        }
-        fn sink_id(&self) -> SinkId {
-            self.id
-        }
-    }
-
-    /// A sink writing `Queued` emits into the event record — fanout runs synchronously inside emit.
-    struct TraceSink {
-        id: SinkId,
-        trace: Arc<Mutex<Vec<String>>>,
-    }
-    impl OutputSink for TraceSink {
-        fn send(
-            &self,
-            frame: crate::types::OutputFrame<'_>,
-        ) -> Result<(), crate::types::SinkError> {
-            if let crate::types::OutputPayload::Event(OutputEvent::QueuedInput(
-                QueuedInputEvent::Queued { .. },
-            )) = frame.payload
-            {
-                self.trace.lock().unwrap().push("queued".into());
-            }
-            Ok(())
-        }
-        fn sink_id(&self) -> SinkId {
-            self.id
-        }
-    }
-
-    /// One claude JSON session standing with the same wiring as the manager (shared turn observation table + waiting-list table + classifier).
-    struct Classified {
-        session: Arc<AgentSession>,
-        gate: Arc<Gate>,
-        turns: Arc<TurnObservations>,
-        pending: Arc<InputsPendingTable>,
-        ack: Arc<DeliveryAck>,
-        trace: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl Classified {
-        fn new(classify: crate::backend::TurnClassifier) -> Self {
-            Self::build(classify, false)
-        }
-
-        /// A claude session carrying a session id latch — the latch already holds the id (same as `latched_session_with`), so the first
-        ///   submission
-        /// commits on the spot, and that commit stands in the same event record (`trace`) as the writes and `Queued`.
-        fn with_session_id_latch() -> Self {
-            let fx = Self::build(crate::backend::claude::classify_turn, true);
-            fx.session.subscribe(Arc::new(TraceSink {
-                id: uuid::Uuid::new_v4(),
-                trace: fx.trace.clone(),
-            }));
-            fx.trace.lock().unwrap().clear();
-            fx
-        }
-
-        fn build(classify: crate::backend::TurnClassifier, latched: bool) -> Self {
-            let id = uuid::Uuid::new_v4();
-            let turns = Arc::new(TurnObservations::new());
-            let pending = Arc::new(InputsPendingTable::new());
-            turns.register(id, 0);
-            pending.register(id, 0);
-            let core = Arc::new(
-                OutputCore::new(
-                    id,
-                    0,
-                    Arc::new(NoopStatusSink),
-                    crate::output_core::TurnWiring::new(turns.clone(), classify),
-                )
-                .with_queued(crate::output_core::QueuedWiring {
-                    registry: Arc::new(QueuedInputs::new()),
-                    pending: pending.clone(),
-                }),
-            );
-            let trace = Arc::new(Mutex::new(Vec::new()));
-            let gate = Arc::new(Gate {
-                core: core.clone(),
-                writes: Mutex::new(Vec::new()),
-                fail: AtomicBool::new(false),
-                hold: Mutex::new(None),
-                trace: trace.clone(),
-            });
-            let ack = Arc::new(DeliveryAck::new());
-            let shell_cmd = crate::profile::AgentCommand::Shell {
-                program: "cmd.exe".into(),
-                args: vec![],
-            };
-            let session = AgentSession::new(
-                id,
-                PathBuf::from("."),
-                0,
-                80,
-                24,
-                Arc::new(AtomicU8::new(0)),
-                ShellBackend.capabilities(&shell_cmd),
-                InputEncoder::ClaudeStreamJson,
-                true,
-                core,
-                Box::new(GateTransport(gate.clone())),
-            )
-            .with_submit_pacing(Duration::ZERO, |_| {})
-            .with_mid_turn(classified(), ack.clone());
-            let session = if latched {
-                let port_trace = trace.clone();
-                let latch = SessionIdLatch::new(
-                    id,
-                    0,
-                    Arc::new(move |raw: &str| {
-                        port_trace.lock().unwrap().push(format!("commit:{raw}"))
-                    }),
-                );
-                latch.offer("sid-1");
-                session.with_session_id_latch(latch)
-            } else {
-                session
-            };
-            Self {
-                session: Arc::new(session),
-                gate,
-                turns,
-                pending,
-                ack,
-                trace,
-            }
-        }
-
-        fn trace(&self) -> Vec<String> {
-            self.trace.lock().unwrap().clone()
-        }
-
-        fn claude() -> Self {
-            Self::new(crate::backend::claude::classify_turn)
-        }
-
-        fn id(&self) -> AgentId {
-            self.session.id
-        }
-
-        /// Puts the core in a turn with one vendor output line (the classifier counts it as progress).
-        fn start_turn(&self) {
-            self.session.core.emit(OutputEvent::TextDelta {
-                text: "thinking".into(),
-                turn_id: None,
-                message_id: None,
-            });
-            assert!(self.turns.is_in_turn(self.id(), 0), "premise: in a turn");
-        }
-
-        fn watch(&self) -> Arc<Mutex<Vec<(u64, OutputEvent)>>> {
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            self.session.subscribe(Arc::new(SeqSink {
-                id: uuid::Uuid::new_v4(),
-                seen: seen.clone(),
-            }));
-            seen.lock().unwrap().clear();
-            seen
-        }
-
-        fn written(&self) -> Vec<Vec<u8>> {
-            self.gate
-                .writes
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(bytes, _)| bytes.clone())
-                .collect()
-        }
-
-        fn listed(&self) -> Vec<String> {
-            self.session
-                .queued_inputs()
-                .lock()
-                .rows()
-                .iter()
-                .map(|r| r.id.clone())
-                .collect()
-        }
-
-        fn hold_next_write(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-            let (entered_tx, entered_rx) = mpsc::channel();
-            let (release_tx, release_rx) = mpsc::channel();
-            *self.gate.hold.lock().unwrap() = Some((entered_tx, release_rx));
-            (entered_rx, release_tx)
-        }
-    }
-
-    fn seq_list_events(seen: &Arc<Mutex<Vec<(u64, OutputEvent)>>>) -> Vec<QueuedInputEvent> {
-        let mut got = seen.lock().unwrap().clone();
-        got.sort_by_key(|(seq, _)| *seq);
-        got.into_iter()
-            .filter_map(|(_, e)| match e {
-                OutputEvent::QueuedInput(op) => Some(op),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn echoes(seen: &Arc<Mutex<Vec<(u64, OutputEvent)>>>) -> usize {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, e)| matches!(e, OutputEvent::Structured { .. }))
-            .count()
-    }
-
-    fn queued_op(id: &str, text: &str) -> QueuedInputEvent {
-        QueuedInputEvent::Queued {
-            id: id.into(),
-            text: text.into(),
-        }
-    }
-
-    // TRD §7-1: idle ∧ registry empty → echo, no event.
-    #[test]
-    fn an_idle_user_input_is_written_and_echoed_without_a_list_event() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        let seen = fx.watch();
-
-        let outcome = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(
-            fx.written(),
-            vec![InputEncoder::ClaudeStreamJson.encode(b"typed", outcome.msg_uuid)]
-        );
-        assert_eq!(echoes(&seen), 1, "today's path — one synthetic echo");
-        assert!(seq_list_events(&seen).is_empty());
-    }
-
-    // TRD §7-1: in a turn (`Available`) → `Queued` is in the ring before `send_input` · no synthetic echo.
-    #[test]
-    fn a_user_input_during_a_turn_is_queued_before_its_write_and_not_echoed() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.start_turn();
-        let seen = fx.watch();
-
-        let outcome = fx
-            .session
-            .write_input_from("hello".as_bytes(), InputOrigin::User)
-            .unwrap();
-        let id = outcome.msg_uuid.to_string();
-
-        let writes = fx.gate.writes.lock().unwrap().clone();
-        assert_eq!(writes.len(), 1);
-        assert_eq!(
-            writes[0].0,
-            InputEncoder::ClaudeStreamJson.encode("hello".as_bytes(), outcome.msg_uuid),
-            "the written line is the same as today (a user line with the uuid)"
-        );
-        assert_eq!(
-            writes[0].1,
-            vec![id.clone()],
-            "already standing in the registry at the moment of the write"
-        );
-        assert_eq!(seq_list_events(&seen), vec![queued_op(&id, "hello")]);
-        assert_eq!(echoes(&seen), 0, "the list branch emits no synthetic echo");
-    }
-
-    // TRD §7-1: no turn ∧ registry present → Queued (PRD §3-5).
-    #[test]
-    fn a_user_input_while_items_wait_between_turns_is_queued() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.session.core.emit(queued("q0"));
-        assert!(!fx.turns.is_in_turn(fx.id(), 0));
-        assert_eq!(fx.pending.get(fx.id(), 0), Some(true));
-
-        let outcome = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(
-            fx.listed(),
-            vec!["q0".to_string(), outcome.msg_uuid.to_string()]
-        );
-    }
-
-    // TRD §7-1: after the `Delivered` of a drain `started` is written (core in a turn · before the first output) → Queued.
-    #[test]
-    fn a_user_input_after_a_drain_started_before_any_output_is_queued() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.session.core.emit(queued("q0"));
-        fx.session
-            .core
-            .emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
-                id: "q0".into(),
-            }));
-        assert!(fx.listed().is_empty());
-        assert_eq!(fx.pending.get(fx.id(), 0), Some(false));
-        assert!(fx.turns.is_in_turn(fx.id(), 0), "accepted = progress");
-        let seen = fx.watch();
-
-        let outcome = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(fx.listed(), vec![outcome.msg_uuid.to_string()]);
-        assert_eq!(echoes(&seen), 0);
-    }
-
-    /// A classifier that holds the emit of the drain `Delivered` emptying the list **after** the registry reduction and **before** turn
-    ///   observation — it applies only to the one id
-    /// [`DRAIN_GATE_ID`], so it does not mix with other tests running in parallel.
-    static DRAIN_GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
-    const DRAIN_GATE_ID: &str = "drain-gate";
-    fn drain_gated_classifier(event: &OutputEvent) -> Option<TurnSignal> {
-        if let OutputEvent::QueuedInput(QueuedInputEvent::Delivered { id }) = event {
-            if id == DRAIN_GATE_ID {
-                let gate = DRAIN_GATE.lock().unwrap().take();
-                if let Some((entered, release)) = gate {
-                    entered.send(()).unwrap();
-                    release.recv().unwrap();
-                }
-            }
-        }
-        crate::backend::claude::classify_turn(event)
-    }
-
-    // TRD §7-1: input that came inside the emit of the drain `Delivered` emptying the list (registry empty, progress not yet) → Queued —
-    //   the classification does not read the registry but reads the waiting-list table first.
-    #[test]
-    fn a_user_input_inside_the_draining_delivered_emit_is_queued() {
-        let fx = Classified::new(drain_gated_classifier);
-        fx.ack.set_available();
-        fx.session.core.emit(queued(DRAIN_GATE_ID));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        *DRAIN_GATE.lock().unwrap() = Some((entered_tx, release_rx));
-
-        let core = fx.session.core.clone();
-        let pump = std::thread::spawn(move || {
-            core.emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
-                id: DRAIN_GATE_ID.into(),
-            }))
-        });
-        entered_rx.recv().unwrap();
-        assert!(
-            fx.listed().is_empty(),
-            "premise: the registry is already empty"
-        );
-        assert!(
-            !fx.turns.is_in_turn(fx.id(), 0),
-            "premise: progress not yet"
-        );
-        assert_eq!(
-            fx.pending.get(fx.id(), 0),
-            Some(true),
-            "premise: empty not yet either"
-        );
-
-        let outcome = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-        release_tx.send(()).unwrap();
-        pump.join().unwrap();
-
-        assert_eq!(fx.listed(), vec![outcome.msg_uuid.to_string()]);
-        assert_eq!(
-            fx.pending.get(fx.id(), 0),
-            Some(true),
-            "the empty deferred outside the lock does not overwrite the filled that stood after it"
-        );
-    }
-
-    // TRD §7-1: the classification does not read the registry — it looks only at the waiting-list table (a state where the table and the
-    //   registry diverge is made by hand).
-    #[test]
-    fn the_classification_reads_the_pending_table_not_the_registry() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.session.core.emit(queued("q0"));
-        fx.pending.set(fx.id(), 0, 1_000, false);
-        let seen = fx.watch();
-        fx.session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-        assert!(
-            seq_list_events(&seen).is_empty(),
-            "even if the registry is filled, if the table is empty it is idle"
-        );
-        assert_eq!(echoes(&seen), 1);
-
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.pending.set(fx.id(), 0, 1_000, true);
-        let outcome = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-        assert_eq!(
-            fx.listed(),
-            vec![outcome.msg_uuid.to_string()],
-            "even if the registry is empty, if the table is filled it is the list branch"
-        );
-    }
-
-    // TRD §7-1: the Queued branch writes nothing to the turn table (the input path does not write progress).
-    #[test]
-    fn the_queued_branch_writes_nothing_to_the_turn_table() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.pending.set(fx.id(), 0, 1_000, true);
-        let before = fx.turns.get(fx.id(), 0).unwrap();
-
-        fx.session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        let after = fx.turns.get(fx.id(), 0).unwrap();
-        assert!(!after.in_turn);
-        assert_eq!(after.last_signal, before.last_signal);
-    }
-
-    // TRD §7-1: `Unknown` → Queued (assumed) · `Queued` after the write (not in the ring at the moment of the write).
-    #[test]
-    fn an_unknown_ack_announces_queued_only_after_a_successful_write() {
-        let fx = Classified::claude();
-        fx.start_turn();
-        let seen = fx.watch();
-
-        let outcome = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-        let id = outcome.msg_uuid.to_string();
-
-        let writes = fx.gate.writes.lock().unwrap().clone();
-        assert_eq!(writes.len(), 1);
-        assert!(
-            writes[0].1.is_empty(),
-            "not in the registry at the moment of the write"
-        );
-        assert_eq!(seq_list_events(&seen), vec![queued_op(&id, "typed")]);
-        assert_eq!(echoes(&seen), 0);
-    }
-
-    // TRD §7-1: `Unknown` write failure → 0 events · `Err`.
-    #[test]
-    fn an_unknown_ack_write_failure_emits_nothing() {
-        let fx = Classified::claude();
-        fx.start_turn();
-        fx.gate.fail.store(true, Ordering::SeqCst);
-        let seen = fx.watch();
-
-        assert!(matches!(
-            fx.session.write_input_from(b"typed", InputOrigin::User),
-            Err(PtyError::WriteFailed(_))
-        ));
-        assert!(seen.lock().unwrap().is_empty());
-        assert!(fx.listed().is_empty());
-    }
-
-    // TRD §7-1: if, while the write is held, the pump side sets `AckUnavailable` and the write is made to fail, that text does not become
-    //   a bubble
-    //   (`Delivered`) · the pump-side emit does not take the input lock.
-    #[test]
-    fn a_failed_unknown_ack_write_is_not_turned_into_a_bubble_by_ack_unavailable() {
-        let fx = Classified::claude();
-        fx.start_turn();
-        let seen = fx.watch();
-        let (entered, release) = fx.hold_next_write();
-
-        let session = fx.session.clone();
-        let writer =
-            std::thread::spawn(move || session.write_input_from(b"typed", InputOrigin::User));
-        entered.recv().unwrap();
-        assert!(
-            fx.session.input_order.try_lock().is_err(),
-            "premise: the write holds the lock"
-        );
-
-        let (done_tx, done_rx) = mpsc::channel();
-        let (core, ack) = (fx.session.core.clone(), fx.ack.clone());
-        std::thread::spawn(move || {
-            assert!(ack.try_set_unavailable());
-            core.emit(OutputEvent::QueuedInput(QueuedInputEvent::AckUnavailable {
-                delivered: vec![],
-            }));
-            done_tx.send(()).unwrap();
-        });
-        done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the pump-side emit waited for the input lock");
-
-        fx.gate.fail.store(true, Ordering::SeqCst);
-        release.send(()).unwrap();
-        assert!(writer.join().unwrap().is_err());
-
-        assert_eq!(
-            seq_list_events(&seen),
-            vec![QueuedInputEvent::AckUnavailable { delivered: vec![] }],
-            "text that could not be written goes onto neither the list nor a bubble"
-        );
-        assert!(fx.listed().is_empty());
-        assert_eq!(echoes(&seen), 0);
-    }
-
-    // TRD §7-1: `Unavailable` → today's echo even in a turn (N1 (a)).
-    #[test]
-    fn an_unavailable_ack_takes_todays_path_even_during_a_turn() {
-        let fx = Classified::claude();
-        assert!(fx.ack.try_set_unavailable());
-        fx.start_turn();
-        let seen = fx.watch();
-
-        fx.session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(fx.written().len(), 1);
-        assert_eq!(echoes(&seen), 1);
-        assert!(seq_list_events(&seen).is_empty());
-    }
-
-    // TRD §7-1: `origin=Mail` → no `Queued` even in a turn, today's echo as is (AC22) · mail does not take the input lock.
-    #[test]
-    fn a_mail_input_takes_todays_path_even_during_a_turn() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.start_turn();
-        let seen = fx.watch();
-
-        let _order = fx.session.input_order.lock().unwrap();
-        let (done_tx, done_rx) = mpsc::channel();
-        let session = fx.session.clone();
-        std::thread::spawn(move || {
-            session.write_input_from(b"a", InputOrigin::Mail).unwrap();
-            session.write_input_observed(b"b").unwrap();
-            session.submit_input_observed(b"c").unwrap();
-            done_tx.send(()).unwrap();
-        });
-        done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("mail waited for the input lock");
-
-        assert_eq!(fx.written().len(), 3);
-        assert_eq!(echoes(&seen), 3);
-        assert!(seq_list_events(&seen).is_empty());
-    }
-
-    // TRD §7-1: write failure → `Dropped{Rejected}` + `Err`.
-    #[test]
-    fn a_failed_queued_write_is_dropped_as_rejected_and_errors() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.start_turn();
-        fx.gate.fail.store(true, Ordering::SeqCst);
-        let seen = fx.watch();
-
-        assert!(matches!(
-            fx.session.write_input_from(b"typed", InputOrigin::User),
-            Err(PtyError::WriteFailed(_))
-        ));
-
-        let ops = seq_list_events(&seen);
-        assert_eq!(ops.len(), 2, "{ops:?}");
-        let QueuedInputEvent::Queued { id, .. } = &ops[0] else {
-            panic!("the first event is Queued: {ops:?}")
-        };
-        assert_eq!(
-            ops[1],
-            QueuedInputEvent::Dropped {
-                id: id.clone(),
-                cause: DropCause::Rejected
-            }
-        );
-        assert!(fx.listed().is_empty());
-        assert_eq!(echoes(&seen), 0);
-        assert!(
-            matches!(
-                fx.session.cancel_queued_input(id),
-                Err(CancelError::NotFound)
-            ),
-            "cancelling an entry closed because it could not be written is NOT_FOUND"
-        );
-    }
-
-    // ── ADR-0226 × ADR-0231: even in the session classification branch, the first-submission latch counts once before sending ──
-
-    /// The first user input in a turn (`Available`) — one commit comes before the `Queued` emit and before the write.
-    // ADR-0226
-    #[test]
-    fn a_first_queued_user_input_commits_the_latch_once_before_queued_and_the_write() {
-        let fx = Classified::with_session_id_latch();
-        fx.ack.set_available();
-        fx.start_turn();
-
-        let first = fx
-            .session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-        let second = fx
-            .session
-            .write_input_from(b"again", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(
-            fx.trace(),
-            vec!["commit:sid-1", "queued", "write", "queued", "write"],
-            "persistence before the first list event and the first write · the second submission does not commit again"
-        );
-        assert_ne!(first.msg_uuid, second.msg_uuid);
-    }
-
-    /// The first user input in a turn (`Unknown`) — even in the after-write `Queued` branch, the commit comes before the write.
-    // ADR-0226
-    #[test]
-    fn a_first_unknown_ack_user_input_commits_the_latch_before_the_write() {
-        let fx = Classified::with_session_id_latch();
-        fx.start_turn();
-
-        fx.session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(fx.trace(), vec!["commit:sid-1", "write", "queued"]);
-    }
-
-    /// While the user is exiting, the latch refuses the list branch too — `Err` · 0 list events · 0 writes · 0 commits.
-    // ADR-0226
-    #[test]
-    fn a_user_kill_refuses_a_queued_user_input_without_listing_writing_or_committing() {
-        let fx = Classified::with_session_id_latch();
-        fx.ack.set_available();
-        fx.start_turn();
-        let seen = fx.watch();
-        fx.session.set_intent(TerminationIntent::UserKill);
-
-        assert_user_kill_refusal(fx.session.write_input_from(b"typed", InputOrigin::User));
-
-        assert!(seq_list_events(&seen).is_empty());
-        assert!(fx.listed().is_empty());
-        assert!(fx.written().is_empty());
-        assert!(fx.trace().is_empty(), "{:?}", fx.trace());
-    }
-
-    // TRD §7-1: input lock contention — even if another thread cancels the same id while the text write is held, the order written to the
-    //   link is
-    //   text line → cancel line.
-    #[test]
-    fn a_cancel_line_is_never_written_before_its_input_line() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.start_turn();
-        let (entered, release) = fx.hold_next_write();
-
-        let session = fx.session.clone();
-        let writer =
-            std::thread::spawn(move || session.write_input_from(b"typed", InputOrigin::User));
-        entered.recv().unwrap();
-        let listed = fx.listed();
-        assert_eq!(listed.len(), 1, "Queued stood before the write");
-        let id = listed[0].clone();
-
-        // ★Not an idle spin★: a barrier confirms the cancel thread reached the cancel call and that the text write holds the input lock at
-        //   that moment, so the window below is real contention.
-        //   The window length is a grace period for a lock-skipping regression to show itself, not the grounds of the order.
-        let started = Arc::new(std::sync::Barrier::new(2));
-        let (done_tx, done_rx) = mpsc::channel();
-        let session = fx.session.clone();
-        let cancel_id = id.clone();
-        let canceller_started = started.clone();
-        let canceller = std::thread::spawn(move || {
-            canceller_started.wait();
-            let answer = session.cancel_queued_input(&cancel_id);
-            done_tx.send(()).unwrap();
-            answer
-        });
-        started.wait();
-        assert!(
-            fx.session.input_order.try_lock().is_err(),
-            "premise: when the cancel started, the text write holds the lock"
-        );
-        assert!(
-            done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
-            "the cancel does not finish before the text write releases the lock"
-        );
-        assert!(
-            fx.written().is_empty(),
-            "nothing was written before the held text"
-        );
-        assert!(
-            matches!(phase_of(&fx.session, &id), Some(RowPhase::Queued)),
-            "the cancel request was not recorded while waiting for the lock either"
-        );
-        release.send(()).unwrap();
-
-        let outcome = writer.join().unwrap().unwrap();
-        done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("once the text write finishes, the cancel gets the lock");
-        assert_eq!(canceller.join().unwrap().unwrap(), CancelOutcome::Requested);
-        assert_eq!(
-            fx.written(),
-            vec![
-                InputEncoder::ClaudeStreamJson.encode(b"typed", outcome.msg_uuid),
-                test_cancel_line(&id),
-            ]
-        );
-        assert!(matches!(
-            phase_of(&fx.session, &id),
-            Some(RowPhase::Cancelling { .. })
-        ));
-    }
-
-    // TRD §7-1: the classification and emit order of two concurrent inputs match — of two overlapping while idle, exactly one takes
-    //   today's path (echo),
-    //   and it is the one written first.
-    #[test]
-    fn concurrent_user_inputs_are_classified_in_the_order_they_are_written() {
-        for _ in 0..50 {
-            let fx = Classified::claude();
-            fx.ack.set_available();
-            let seen = fx.watch();
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let writers: Vec<_> = ["one", "two"]
-                .into_iter()
-                .map(|text| {
-                    let (session, barrier) = (fx.session.clone(), barrier.clone());
-                    std::thread::spawn(move || {
-                        barrier.wait();
-                        session
-                            .write_input_from(text.as_bytes(), InputOrigin::User)
-                            .unwrap()
-                            .msg_uuid
-                            .to_string()
-                    })
-                })
-                .collect();
-            let ids: Vec<String> = writers.into_iter().map(|w| w.join().unwrap()).collect();
-
-            let written = fx.written();
-            assert_eq!(written.len(), 2);
-            let first = ids
-                .iter()
-                .find(|id| String::from_utf8_lossy(&written[0]).contains(id.as_str()))
-                .unwrap()
-                .clone();
-            let second = ids.iter().find(|id| **id != first).unwrap().clone();
-            assert_eq!(echoes(&seen), 1, "only one was classified as idle");
-            let echoed = seen
-                .lock()
-                .unwrap()
-                .iter()
-                .find_map(|(_, e)| match e {
-                    OutputEvent::Structured { json, .. } => Some(json.clone()),
-                    _ => None,
-                })
-                .unwrap();
-            assert!(echoed.contains(&first), "the one written first was echoed");
-            assert_eq!(
-                fx.listed(),
-                vec![second],
-                "the one written later stood on the list"
-            );
-        }
-    }
-
-    // Cancel vs the pump's acceptance — the check and `CancelRequested` are one replay section, so if it answered `Requested`,
-    //   `CancelRequested` is before `Delivered` in the ring, and if `NOT_FOUND`, there is neither an event nor a cancel line.
-    #[test]
-    fn a_cancel_racing_the_delivered_answers_consistently_with_the_ring() {
-        for _ in 0..200 {
-            let fx = Classified::claude();
-            fx.ack.set_available();
-            fx.session.core.emit(queued("q1"));
-            let seen = fx.watch();
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-
-            let (core, b) = (fx.session.core.clone(), barrier.clone());
-            let pump = std::thread::spawn(move || {
-                b.wait();
-                core.emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
-                    id: "q1".into(),
-                }));
-            });
-            barrier.wait();
-            let got = fx.session.cancel_queued_input("q1");
-            pump.join().unwrap();
-
-            let ops = seq_list_events(&seen);
-            let requested = ops
-                .iter()
-                .position(|op| *op == QueuedInputEvent::CancelRequested { id: "q1".into() });
-            let delivered = ops
-                .iter()
-                .position(|op| *op == QueuedInputEvent::Delivered { id: "q1".into() })
-                .expect("acceptance always stands in the ring");
-            match got {
-                Ok(CancelOutcome::Requested) => {
-                    assert!(requested.is_some_and(|r| r < delivered), "{ops:?}");
-                    assert_eq!(fx.written(), vec![test_cancel_line("q1")]);
-                }
-                Err(CancelError::NotFound) => {
-                    assert!(requested.is_none(), "{ops:?}");
-                    assert!(fx.written().is_empty());
-                }
-                other => panic!("{other:?}"),
-            }
-            assert!(fx.listed().is_empty(), "the outcome is acceptance");
-        }
-    }
-
-    // TRD §7-1 (the session column of the 「stop after error for mail」 row): stop after error ∧ idle ∧ list empty → Direct (write + echo —
-    //   the session does not read that column).
-    #[test]
-    fn a_halted_idle_session_still_sends_a_user_input_directly() {
-        let fx = Classified::claude();
-        fx.ack.set_available();
-        fx.turns.observe(fx.id(), 0, 1, TurnSignal::Failed);
-        fx.turns
-            .observe(fx.id(), 0, 2, TurnSignal::Ended(TurnEndKind::Clean));
-        let fact = fx.turns.get(fx.id(), 0).unwrap();
-        assert!(
-            fact.last_end_failed && !fact.in_turn,
-            "premise: stop after error"
-        );
-        let seen = fx.watch();
-
-        fx.session
-            .write_input_from(b"typed", InputOrigin::User)
-            .unwrap();
-
-        assert_eq!(fx.written().len(), 1);
-        assert_eq!(echoes(&seen), 1);
-        assert!(seq_list_events(&seen).is_empty());
     }
 }

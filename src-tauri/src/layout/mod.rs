@@ -6,9 +6,15 @@ pub mod bands;
 pub mod commands;
 pub mod dock;
 pub mod drag_size;
+// Find-and-focus: the per-slot recency record and the shared chooser (Reference Graph · Library · Agent Presets · `slot.focusLast`).
+pub mod find_focus;
 pub mod geometry;
+// The library screens' view state (per number · shared toggles · agent preset headers) — in `ViewManager`, saved in `state.json`.
+pub mod library_view;
 pub mod manager;
 pub mod numbering;
+// ADR-0525: the preset edit drafts — one per preset, shared by every library view; the shell saves them and keeps them on disk.
+pub mod preset_drafts;
 // `referenceGraph.show`'s memory: viewer registrations, last touched, pending requests (in `ViewManager`, not saved).
 pub mod reference_graph;
 pub mod rows;
@@ -22,8 +28,8 @@ pub mod window_ctl;
 
 pub use apply::{
     AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
-    MoveStep, NewWindow, SlotMove, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync,
-    WindowHost, WindowPlace, WindowTabsPayload,
+    MoveStep, NewWindow, SlotMove, SpareClaim, SpawnChoice, SpawnRefusal, SpawnedAgent,
+    SubscriptionSync, WindowHost, WindowPlace, WindowTabsPayload,
 };
 pub use manager::{
     CanvasPx, CloseTabOutcome, LayoutError, SlotPx, SpawnSlotError, SplitRatioResult, ViewManager,
@@ -31,8 +37,8 @@ pub use manager::{
 };
 pub use spatial::{compute_spatial, resolve_spatial, Neighbors, SlotSpatial, SpatialToken};
 pub use types::{
-    LayoutNode, SettingsTabId, SlotContent, SplitDir, SplitRatioApplied, SplitRatioOutcome,
-    TabName, UiMetrics, View, ViewMeta, ViewSnapshot,
+    LayoutNode, SettingsTabId, SlotContent, SlotGeneration, SplitDir, SplitRatioApplied,
+    SplitRatioOutcome, TabName, UiMetrics, View, ViewMeta, ViewSnapshot,
 };
 
 use std::sync::{Arc, Mutex};

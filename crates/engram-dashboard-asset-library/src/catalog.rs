@@ -30,7 +30,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use engram_dashboard_agent::launch::Reason;
+use engram_dashboard_agent::backend::CallCtx;
+use engram_dashboard_agent::harness_lookup::HarnessUnavailable;
+use engram_dashboard_agent::launch::{Reason, AGENT_HARNESS_UNAVAILABLE};
 use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use serde::Deserialize;
 
@@ -52,7 +54,7 @@ use crate::validate::{check_settings, SettingsVerdict};
 /// racy rule).
 pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 
-const SKILL_FILE: &str = "SKILL.md";
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
 /// The marker and definition file of a hook folder.
 // ADR-0420
@@ -74,6 +76,10 @@ pub struct Item {
     pub tag: ContentTag,
     /// The sequence number noted before the read this item was made from.
     pub read_seq: u64,
+    /// The lowercase-hex SHA-256 of the bytes it was made from (a skill or a hook: its marker file's) — kept so a built-in
+    /// item can be compared with its shipped original with no read under the lock.
+    // ADR-0515
+    pub digest: String,
     pub content: ItemContent,
 }
 
@@ -144,8 +150,7 @@ pub enum ItemContent {
     HookFile,
     Preset {
         doc: PresetDoc,
-        /// The lowercase-hex SHA-256 of the exact bytes the item was made from, BOM included — the preset's `rev`
-        /// (a built-in stand-in: of no bytes).
+        /// The lowercase-hex SHA-256 of the exact bytes the item was made from, BOM included — the preset's `rev`.
         // ADR-0378
         rev: String,
     },
@@ -194,7 +199,7 @@ impl ScanResult {
     /// Turns a listing of the folder of mount `mount` (of the range `under` inside it; `None` = the whole folder) into
     /// items at virtual paths: a file is re-read only when its tag differs from the one in `tags` (the catalog's items
     /// of the range, read under a brief read lock) or `tags` marks it racy. Settings verdicts come from
-    /// [`check_settings`]. `read` gets the disk path of each file to re-read; a failed read keeps the file's item.
+    /// [`check_settings`], within `budget` ([`yaml_item`]). `read` gets the disk path of each file to re-read; a failed read keeps the file's item.
     ///
     /// `now` is the racy rule's reference and must be a time taken no later than the scan's first read — before the
     /// walk. A later time would judge a file rewritten during the scan as settled.
@@ -205,6 +210,7 @@ impl ScanResult {
         tags: &HashMap<PathKey, (ContentTag, bool)>,
         read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
         backends: &dyn Backends,
+        budget: Option<&CallCtx>,
         now: SystemTime,
     ) -> ScanResult {
         let ScanListing {
@@ -323,11 +329,13 @@ impl ScanResult {
                     continue;
                 }
             };
+            let digest = sha256_hex(&bytes);
             let item = |path: LibPath, kind: ItemKind, content: ItemContent| Item {
                 path,
                 kind,
                 tag: file.tag,
                 read_seq: file.seq,
+                digest: digest.clone(),
                 content,
             };
             // Instruction and skill text has no encoding rule and no reason code for bytes that are not UTF-8 (TRD
@@ -370,7 +378,7 @@ impl ScanResult {
                         ItemContent::HookFile,
                     )));
                 }
-                FileKind::Yaml => match yaml_item(&bytes, backends) {
+                FileKind::Yaml => match yaml_item(&bytes, backends, budget) {
                     None => no_kind.push(path),
                     Some((kind, content)) => {
                         entries.push(ScanItem::Fresh(item(path, kind, content)))
@@ -505,8 +513,13 @@ impl FileKind {
     }
 }
 
-/// The item a `.yaml` / `.yml` makes, or `None` when it declares no `kind` (not ours).
-pub(crate) fn yaml_item(bytes: &[u8], backends: &dyn Backends) -> Option<(ItemKind, ItemContent)> {
+/// The item a `.yaml` / `.yml` makes, or `None` when it declares no `kind` (not ours). `budget` = the caller's deadline
+/// for a settings item's harness questions (a launch check's activation budget); `None` = the call cap per item.
+pub(crate) fn yaml_item(
+    bytes: &[u8],
+    backends: &dyn Backends,
+    budget: Option<&CallCtx>,
+) -> Option<(ItemKind, ItemContent)> {
     let lossy = String::from_utf8_lossy(bytes);
     let claimed = match sniff_kind(&lossy) {
         Sniff::Absent => return None,
@@ -528,7 +541,11 @@ pub(crate) fn yaml_item(bytes: &[u8], backends: &dyn Backends) -> Option<(ItemKi
     match &claimed {
         Sniff::Settings => match parse_settings(text) {
             Ok(doc) => {
-                let verdict = check_settings(&doc, backends);
+                // ADR-0441: a launch's budget when one reaches here; else (a scan) the call cap per settings item.
+                let verdict = match budget {
+                    Some(ctx) => check_settings(&doc, backends, ctx),
+                    None => check_settings(&doc, backends, &CallCtx::capped()),
+                };
                 Some((ItemKind::Settings, ItemContent::Settings { doc, verdict }))
             }
             Err(e) => broken(e.to_reason()),
@@ -940,13 +957,38 @@ impl Catalog {
         }
         // ADR-0420: on every apply path — a one-file scan or read sees no other file of the folder.
         touched.extend(self.drop_replaced_marker(&item, item.read_seq, kept));
-        if read_at.is_none_or(|at| is_racy(&item.tag, at)) {
+        if read_at.is_none_or(|at| is_racy(&item.tag, at)) || answered_while_loading(&item.content)
+        {
             self.racy.insert(k.clone());
         } else {
             self.racy.remove(&k);
         }
         self.replace(&k, Some(Arc::new(item)));
         touched.push(k);
+    }
+
+    /// Puts `write.verdict` in place of the verdict of the settings item at `write.key` — only while that item is still
+    /// the one observed: the same read number (a newer read keeps its own content), the same document and still the
+    /// loading verdict observed. Anything else = nothing. Only the verdict changes — content, tag and read number stay, so
+    /// any later read still wins. Call it in the write lock (a late merge). Returns the touched key.
+    // ADR-0441
+    pub(crate) fn replace_loading_verdict(&mut self, write: VerdictWrite) -> Option<PathKey> {
+        let current = self.items.get(&write.key)?;
+        let ItemContent::Settings { doc, verdict } = &current.content else {
+            return None;
+        };
+        if current.read_seq != write.read_seq || *doc != write.doc || *verdict != write.loading {
+            return None;
+        }
+        let item = Item {
+            content: ItemContent::Settings {
+                doc: write.doc,
+                verdict: write.verdict,
+            },
+            ..Item::clone(current)
+        };
+        self.replace(&write.key, Some(Arc::new(item)));
+        Some(write.key)
     }
 
     /// Puts `new` at `k` (or removes it) and moves `k`'s direct-reference edges in `refs_to` from the old item's
@@ -1000,8 +1042,7 @@ impl Catalog {
     }
 }
 
-/// The library references a preset item lists directly — built-ins and folder entries are not library references
-/// (ADR-0341).
+/// The library references a preset item lists directly — folder entries are not asset references (ADR-0341).
 pub(crate) fn preset_refs(doc: &PresetDoc) -> impl Iterator<Item = &LibPath> {
     [
         &doc.presets,
@@ -1012,9 +1053,9 @@ pub(crate) fn preset_refs(doc: &PresetDoc) -> impl Iterator<Item = &LibPath> {
     ]
     .into_iter()
     .flatten()
-    .filter_map(|item| match &item.target {
-        AssetRef::Library(path) => Some(path),
-        AssetRef::BuiltIn(_) => None,
+    .map(|item| {
+        let AssetRef::Library(path) = &item.target;
+        path
     })
 }
 
@@ -1042,6 +1083,37 @@ pub(crate) fn marker_file_key(item: &Item) -> Option<PathKey> {
 /// Whether `path` is `range` or below it (`None` = the whole library), name by name by the platform path key.
 pub(crate) fn within(path: &LibPath, range: Option<&LibPath>) -> bool {
     range.is_none_or(|range| path.replace_prefix(range, range).is_some())
+}
+
+/// Whether `content` holds a settings verdict given while its harness was still loading: that is not the file's answer,
+/// so the item is marked racy (the next scan of it re-reads it although its tag is equal) and the daemon re-reads it once
+/// the load is over ([`crate::LibraryService::recheck_settings_answered_while_loading`]). A harness that failed or was
+/// busy answered for good — re-reading it on every scan would cost a read per refresh for nothing (ADR-0441).
+// ADR-0441
+pub(crate) fn answered_while_loading(content: &ItemContent) -> bool {
+    matches!(
+        content,
+        ItemContent::Settings { verdict, .. }
+            if verdict.problems.iter().any(|(_, reason)| is_loading_reason(reason))
+    )
+}
+
+/// Whether `reason` is the "agent harness unavailable" row of a harness that was still loading.
+pub(crate) fn is_loading_reason(reason: &Reason) -> bool {
+    reason.code == AGENT_HARNESS_UNAVAILABLE
+        && reason.args["why"].as_str() == Some(HarnessUnavailable::Loading.to_string().as_str())
+}
+
+/// A settings verdict to write back in place of one kept while the harness loaded
+/// ([`Catalog::replace_loading_verdict`]): the item as observed — its key, its read number, the document and the loading
+/// verdict it held — and the real verdict a resolution got for that document.
+// ADR-0441
+pub(crate) struct VerdictWrite {
+    pub(crate) key: PathKey,
+    pub(crate) read_seq: u64,
+    pub(crate) doc: SettingsDoc,
+    pub(crate) loading: SettingsVerdict,
+    pub(crate) verdict: SettingsVerdict,
 }
 
 pub(crate) fn is_racy(tag: &ContentTag, read_at: SystemTime) -> bool {
@@ -1115,7 +1187,7 @@ pub(crate) mod harness {
                 mount: MountName::library(),
                 catalog: Catalog::default(),
                 next: Cell::new(0),
-                backends: Registry::real_and(vec![Scripted::new("gamma")]),
+                backends: Registry::builtin_like_and(vec![Scripted::new("gamma")]),
             }
         }
 
@@ -1142,6 +1214,7 @@ pub(crate) mod harness {
                 &tags,
                 &self.store.reader(),
                 &self.backends,
+                None,
                 now(),
             )
         }
@@ -1155,6 +1228,28 @@ pub(crate) mod harness {
         pub(crate) fn scan(&mut self, under: Option<&str>) -> Vec<PathKey> {
             let result = self.build(under);
             self.apply(result)
+        }
+
+        /// Scans the folder of `mount` — a store of its own holding `files` (path inside it, text) — into the catalog, as a
+        /// second mount beside the library's (the built-in mount, say).
+        pub(crate) fn scan_other(&mut self, mount: &crate::mounts::Mount, files: &[(&str, &str)]) {
+            let store = MemStore::new(&mount.folder);
+            for (rel, text) in files {
+                store.file(rel, text);
+            }
+            let mut listing = store.scan(&mount.folder, None, &|| self.seq()).unwrap();
+            list_marker_folders(&mut listing, &|path| store.list(path));
+            let result = ScanResult::build(
+                listing,
+                &mount.name,
+                None,
+                &HashMap::new(),
+                &store.reader(),
+                &self.backends,
+                None,
+                now(),
+            );
+            self.apply(result);
         }
 
         /// What a launch check's overlay read of `rel` would merge: an instruction read now.
@@ -1171,12 +1266,15 @@ pub(crate) mod harness {
             let disk = mp(rel).to_path(&self.root);
             let read_seq = self.seq();
             let tag = self.store.tag(&disk).unwrap();
-            let text = String::from_utf8(self.store.read(&disk, u64::MAX).unwrap()).unwrap();
+            let bytes = self.store.read(&disk, u64::MAX).unwrap();
+            let digest = sha256_hex(&bytes);
+            let text = String::from_utf8(bytes).unwrap();
             Item {
                 path,
                 kind: ItemKind::Instruction,
                 tag,
                 read_seq,
+                digest,
                 content: ItemContent::Instruction {
                     excerpt: excerpt(&text),
                 },
@@ -1548,6 +1646,7 @@ mod tests {
                 &tags,
                 &reader,
                 &lib.backends,
+                None,
                 now(),
             )
         };
@@ -1601,6 +1700,7 @@ mod tests {
                 &tags,
                 &reader,
                 &lib.backends,
+                None,
                 now(),
             )
         };
@@ -1721,6 +1821,43 @@ mod tests {
         let again = lib.build(None);
         assert_eq!(fresh_paths(&again), ["library/racy.md"]);
         assert_eq!(unchanged_count(&again), 1);
+    }
+
+    /// Only a verdict given while the harness was loading is marked for a re-read: a harness that failed or was busy
+    /// answered for good, so its unchanged settings file is not re-read on every scan (ADR-0441).
+    #[test]
+    fn only_a_settings_verdict_given_while_loading_is_marked_for_a_re_read() {
+        let mut lib = Lib::new();
+        lib.backends = crate::backends::fake::Registry(vec![Arc::new(
+            crate::backends::fake::Failing("gamma"),
+        )]);
+        let settled = now() - Duration::from_secs(3);
+        let text = "kind: settings\nversion: 1\ngamma:\n  unsafe: 1\n";
+        lib.store.file_at("s.yml", text, settled);
+        lib.scan(None);
+        let busy = lib.item("library/s.yml").unwrap().content.clone();
+        assert!(
+            matches!(&busy, ItemContent::Settings { verdict, .. } if verdict.problems.iter().any(|(_, r)| r.code == AGENT_HARNESS_UNAVAILABLE)),
+            "premise: the busy harness left its row: {busy:?}"
+        );
+        assert!(!lib.catalog.tags(None)[&key(&lp("library/s.yml"))].1);
+        assert_eq!(fresh_paths(&lib.build(None)), Vec::<&str>::new());
+
+        let doc = crate::format::parse_settings(text).unwrap();
+        let loading = ItemContent::Settings {
+            doc,
+            verdict: SettingsVerdict {
+                problems: vec![(
+                    "gamma".to_owned(),
+                    crate::backends::harness_unavailable_reason(
+                        "gamma",
+                        &HarnessUnavailable::Loading.to_string(),
+                    ),
+                )],
+            },
+        };
+        assert!(answered_while_loading(&loading));
+        assert!(!answered_while_loading(&busy));
     }
 
     #[test]
@@ -2150,6 +2287,7 @@ mod tests {
             &tags,
             &lib.store.reader(),
             &lib.backends,
+            None,
             now(),
         );
         lib.apply(result);
@@ -2189,6 +2327,7 @@ mod tests {
             &tags,
             &lib.store.reader(),
             &lib.backends,
+            None,
             now(),
         );
         let check = check.into_inner().unwrap();
@@ -2210,7 +2349,7 @@ mod tests {
         lib.store.file("x.md", "x");
         lib.store.file(
             "p.yaml",
-            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n  - engram/priming\n",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n  - built-in/instructions/priming.md\n",
         );
         lib.scan(None);
         let refs = |lib: &Lib, rel: &str| {
@@ -2225,8 +2364,8 @@ mod tests {
         );
         assert_eq!(
             lib.catalog.refs_to.len(),
-            1,
-            "a built-in is not a library reference"
+            2,
+            "a built-in path is a library reference (ADR-0520 decision 2)"
         );
         // An edit that lists another target moves the edge.
         lib.store.file_version(
@@ -2385,7 +2524,7 @@ mod measure {
     use std::time::Instant;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::store::{FsStore, LibraryStore};
 
     #[test]
@@ -2446,7 +2585,8 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends,
+            &Registry::builtin_like(),
+            None,
             scan_time,
         );
         let built = started.elapsed();
@@ -2469,7 +2609,8 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends,
+            &Registry::builtin_like(),
+            None,
             later,
         );
         let fresh = result
@@ -2491,7 +2632,8 @@ mod measure {
             None,
             &catalog.tags(None),
             &read,
-            &AgentBackends,
+            &Registry::builtin_like(),
+            None,
             later,
         );
         let steady_fresh = result

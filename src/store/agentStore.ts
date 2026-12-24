@@ -34,8 +34,9 @@ interface AgentState {
   setProfiles: (profiles: AgentProfile[]) => void
   /**
    * On agent-status-changed, only that agent's status is updated (badge). T-4: Killed/Exited is not removed from the list; removal comes from the agent-list-updated the manager sends after the kill completes.
+   * `epoch` = the incarnation that issued it: a notice whose epoch is not the listed agent's is dropped (ADR-0475 — a late notice of an old incarnation must not repaint the new one; the next list carries the current status).
    */
-  onStatusChanged: (id: string, status: AgentStatus) => void
+  onStatusChanged: (id: string, status: AgentStatus, epoch: number) => void
 }
 
 export const useAgentStore = create<AgentState>(set => ({
@@ -48,8 +49,8 @@ export const useAgentStore = create<AgentState>(set => ({
   setSelectedAgent: id => set({ selectedAgentId: id }),
   setAgents: agents => set({ agents, agentsLoaded: true }),
   setProfiles: profiles => set({ profiles, profilesLoaded: true }),
-  onStatusChanged: (id, status) =>
+  onStatusChanged: (id, status, epoch) =>
     set(state => ({
-      agents: state.agents.map(a => (a.id === id ? { ...a, status } : a)),
+      agents: state.agents.map(a => (a.id === id && a.epoch === epoch ? { ...a, status } : a)),
     })),
 }))

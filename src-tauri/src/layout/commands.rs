@@ -31,15 +31,18 @@ use engram_dashboard_command::{
 };
 
 use super::apply::{
-    self, DockOutcome, OpenSettingsError, SpawnAtError, SpawnRefusal, TabBarSpot, TargetDest,
-    TargetDockError, TargetDockRequest, TargetError, WindowPlace,
+    self, DockOutcome, OpenSettingsError, ShowSlotError, SlotShown, SpawnAtError, SpawnRefusal,
+    TabBarSpot, TargetDest, TargetDockError, TargetDockRequest, TargetError, WindowPlace,
 };
 use super::dock;
+use super::find_focus::Wanted;
+use super::library_view::{self, LayoutChange, LibraryViewState, ViewRefused, ViewStateEvents};
 use super::manager::{DockError, DockMove, FocusPolicy, LayoutError};
 use super::rows::{self, RowFilter};
 use super::spatial::SpatialToken;
 use super::target::{self, LocateError, Place, Target};
 use super::tree;
+use super::types::check_library_number;
 use super::window_arg::{self, WindowArgError};
 use super::window_ctl::{
     self, Activation, Applied, CloseOutcome, HideOrigin, ShowAll, UnloadAll, WindowAction,
@@ -49,6 +52,7 @@ use super::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SettingsTabId, SlotContent, SplitDir,
     SubscriptionSync, WindowHost, MAIN_WINDOW_LABEL,
 };
+use crate::launch_block::{BlockedShown, LaunchBlocks, ShowBlockedRefusal, ShowRefusal};
 use crate::settings::{
     reset_and_notify, set_and_notify, SettingsError, SettingsEvents, SettingsService,
 };
@@ -75,13 +79,30 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 29: the slot kind `Peers` leaves `SlotContentKind` and the row `SlotKind` (ADR-0060 — a saved one is unknown content).
 // Generation 30: the `settings.open` answer gains `pending` (a reused window waiting for its first paint is not raised — ADR-0462).
 // Generation 31: `window.unloadAll` joins (Close windows); `restore.answer` accept is CONFLICT while the UI is still opening (ADR-0460).
+// Generation 32: the slot kinds `Library` · `AgentPresets` join `SlotContentKind` and the row `SlotKind`; `layout.setSlotContent` gains
+//   `number`; the row gains `library` · `presets_of`; `slot.openUnique` · `slot.focusLast` · `libraryView.*` · `agentPresets.open` ·
+//   `agentPresets.setCollapse` join (ADR-0428).
+// Generation 33: the settings tab `agents` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0462); the
+//   settings kind `id-set` joins the `settings.set` · `settings.schema` summaries (ADR-0493).
+// Generation 34: `agentPresets.showBlocked` joins (the launch-block window — `crate::launch_block`).
+// Generation 35: `slot.focusLast` gains `slot_id` (show exactly that area — ADR-0503 d8).
+// Generation 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
+// Generation 37: `libraryView.setLock` joins, the library view row gains `locked`, `slot.focusLast` gains `prefer_unlocked` and the
+//   `libraryView.select` summary names the ⇐ source anew (ADR-0524).
+// Generation 38: `libraryView.reveal` gains `preset` (show a preset in an unlocked editor in one step) and the `libraryView.setLock`
+//   summary names `path` with locked=true as INVALID_ARGUMENT (ADR-0524).
+// Generation 39: `libraryView.reveal` declares CONFLICT `library-locked` for `preset` into a numbered editor locked on another preset
+//   while another open editor is unlocked (ADR-0524).
+// Generation 40: `agent.spawnInto` gains `mode`, and `backend` is renamed `harness` — any harness id the daemon checks
+//   (ADR-0441 · ADR-0448); its answer gains `runtime`, the adapter a preparing agent waits for (ADR-0475) — the same unreleased
+//   generation. (Numbered 24 on the S52 branch; renumbered at the merge with master's 24–39.)
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 31;
+    catalog_version: 40;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -100,8 +121,9 @@ declare_commands! {
         TopBottom,
     }
 
-    /// What the slot holds — only `Agent` also takes `agent_id`, only `Usage` takes `show_claude` · `show_codex`, and only `Settings` takes `settings_tab`. `ReferenceGraph` = the asset library's reference graph (no fields).
-    /// `Settings` = the settings screen.
+    /// What the slot holds — only `Agent` · `AgentPresets` also take an agent, only `Usage` takes `show_claude` · `show_codex`, only `Settings` takes `settings_tab`
+    /// and only `Library` takes `number`. `ReferenceGraph` = the asset library's reference graph (no fields). `Settings` = the settings screen.
+    /// `Library` = library number 1–4 (one area per number). `AgentPresets` = one agent's preset editor.
     enum SlotContentKind {
         Empty,
         Agent,
@@ -109,6 +131,8 @@ declare_commands! {
         Usage,
         ReferenceGraph,
         Settings,
+        Library,
+        AgentPresets,
     }
 
     /// The outcome of a ratio write — `Applied` = changed · `Unchanged` = the clamped value equals the current value (no change) ·
@@ -185,6 +209,8 @@ declare_commands! {
         Usage,
         ReferenceGraph,
         Settings,
+        Library,
+        AgentPresets,
         Unknown,
     }
 
@@ -209,6 +235,8 @@ declare_commands! {
         tab_active: bool,
         content: SlotKind,
         agent: Option<String>,
+        library: Option<u32>,
+        presets_of: Option<String>,
         focused: bool,
         x: f64,
         y: f64,
@@ -218,6 +246,58 @@ declare_commands! {
         tab: Option<String>,
         slot_id: Option<String>,
         agent_id: Option<String>,
+    }
+
+    /// The mode a spawned agent runs in — `Terminal` (a terminal) | `StreamJson` (structured chat).
+    // ADR-0441
+    enum SpawnOutputFormat {
+        Terminal,
+        StreamJson,
+    }
+
+    /// The adapter a preparing agent waits for (`agent.spawnInto`) — the plugin id and its key in that plugin's runtime lock.
+    // ADR-0475
+    struct SpawnIntoRuntimeRow {
+        plugin: String,
+        adapter: String,
+    }
+
+    /// The slot kinds slot.focusLast finds.
+    // ADR-0428
+    enum FocusKind {
+        Library,
+        AgentPresets,
+        ReferenceGraph,
+    }
+
+    /// The agent preset area's two headers.
+    // ADR-0428
+    enum PresetsArea {
+        WorkingFolder,
+        Presets,
+    }
+
+    /// One library number's view state — open = an area shows the number now · folder = the folder the list shows (null = the
+    /// mounts) · selection = selected paths · selection_kinds = their kinds as the screen knows them · expanded = folders open in
+    /// the tree · show_builtin = the built-in mount shows · widths = the screen's pane sizes · sort_column (kind · name · location;
+    /// null = folders first, then name) · sort_descending · filter = kinds checked (empty = all) · locked = the preset the editor keeps
+    /// while the selection changes (null = unlocked — it shows the selection) · can_back · can_forward = back / forward has a place.
+    // ADR-0428 · ADR-0524
+    struct LibraryViewRow {
+        number: u32,
+        open: bool,
+        folder: Option<String>,
+        selection: Vec<String>,
+        selection_kinds: Vec<String>,
+        expanded: Vec<String>,
+        show_builtin: bool,
+        widths: Vec<f64>,
+        sort_column: Option<String>,
+        sort_descending: bool,
+        filter: Vec<String>,
+        locked: Option<String>,
+        can_back: bool,
+        can_forward: bool,
     }
 
     /// A launch notice (`agent.spawnInto`) — something the launch left out, on purpose or because it was not found.
@@ -231,6 +311,16 @@ declare_commands! {
         line: Option<u32>,
         /// The notice as one readable line.
         text: String,
+    }
+
+    /// How agentPresets.showBlocked ended — `Opened` = the agent's block window opened · `Reused` = it was open: its list was replaced
+    /// and it came forward · `NotBlocked` = nothing blocks a launch of the agent, nothing opened · `NoWindow` = blocked, but the agent
+    /// has no library preset attached (only the Default slot — built-in/presets/default.yaml — or nothing), so no window opens.
+    enum BlockedOutcome {
+        Opened,
+        Reused,
+        NotBlocked,
+        NoWindow,
     }
 
     /// Creates one more empty tab in the window and activates it. Without name it is an auto name — it changes following that tab's focused area (for an agent, its name)
@@ -626,10 +716,11 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Settings). Only with content=Agent give one of assign (name or id) | agent_id (id) — if not in the daemon roster,
-    /// NOT_FOUND and nothing changes. Only with content=Usage can show_claude · show_codex (whether to show that company) be given
+    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library · AgentPresets). Only with content=Agent or
+    /// AgentPresets give one of assign (name or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes. Only with content=Library give
+    /// number (1–4) — CONFLICT if another area shows that number (libraryView.open focuses it). Only with content=Usage can show_claude · show_codex (whether to show that company) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
-    /// settings_tab (pc_connection) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
+    /// settings_tab (pc_connection · agents) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
     /// word — in window's visible tab · main if window is omitted). at = top-left · top-right · bottom-left ·
     /// bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area). window is used only with at and is a window_id or
@@ -650,6 +741,7 @@ declare_commands! {
         show_claude: Option<bool>,
         show_codex: Option<bool>,
         settings_tab: Option<String>,
+        number: Option<u32>,
         #[agent_ref]
         slot_of: Option<String>,
         at: Option<String>,
@@ -669,12 +761,13 @@ declare_commands! {
     /// Without view_id it creates a new tab and puts it there — in that case slot_id cannot be given. With at (spatial words top-left · top-right ·
     /// bottom-left · bottom-right · left · right · up · down) it goes into the empty area that word picks in window's visible tab —
     /// cannot be given with view_id · slot_id; NOT_FOUND if it picks nothing · CONFLICT if not empty (both refused before spawn).
-    /// backend is `"claude"` or `"codex"` — both are created through this surface. An unknown word is refused before
-    /// spawn, and if omitted the daemon refuses (there is no default backend).
+    /// harness = a harness id (harness.list; any case) — an id the daemon does not accept is refused before spawn, and if
+    /// omitted the daemon refuses (there is no default). mode = Terminal | StreamJson — omitted = the harness's default.
     /// window = window_id or a label within the same run (numbers are not accepted) — if omitted, the window of that tab when view_id is given, otherwise main.
     /// If view_id is not a tab of window, CONFLICT before spawn.
     /// Answer = agent_id · layout (the area rows of the tab it was placed in — layout.get rows shape · no ids) · notices (the same set comes
-    /// only once per agent · [] if none).
+    /// only once per agent · [] if none) · runtime (the adapter it waits for when it is preparing — it starts once that is installed,
+    /// runtime.status shows the progress; null when it started).
     // ADR-0348
     // ADR-0369
     #[effect(Write)]
@@ -685,12 +778,14 @@ declare_commands! {
         cwd: String,
         view_id: Option<String>,
         slot_id: Option<String>,
-        backend: Option<String>,
+        harness: Option<String>,
+        mode: Option<SpawnOutputFormat>,
         at: Option<String>,
     } -> ok AgentSpawnIntoOk {
         agent_id: String,
         layout: Vec<LayoutRow>,
         notices: Vec<LaunchNoticeRow>,
+        runtime: Option<SpawnIntoRuntimeRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Resolves a spatial/direction word (top-left · right · up …) into a slot id. Without view_id the target is that window's active tab,
@@ -722,12 +817,15 @@ declare_commands! {
 
     /// Writes a value to one shell settings key — it stays on disk and survives restarts. Prefixes are not accepted.
     /// value is one string and the accepted format follows settings.schema's kind: choice = a choice word (case-
-    /// insensitive) · css-length = a number + a unit that key accepts (px, rem, em — each unit has its own range) · css-number = a unitless number.
-    /// The value in the answer is the canonical form (E-INK → e-ink, 15.0PX → 15px).
+    /// insensitive) · css-length = a number + a unit that key accepts (px, rem, em — each unit has its own range) · css-number = a unitless number ·
+    /// id-set = a comma-separated list of that key's ids (settings.schema choices — case-insensitive, order and repeats do not matter, "" = none — the only kind that takes an empty value).
+    /// The value in the answer is the canonical form (E-INK → e-ink, 15.0PX → 15px, mount-remove,detach-default → detach-default,mount-remove).
     /// If it already has that value, changed=false with no rev · notice (if the file has it written differently from that value, only the file
     /// is corrected). Giving a value equal to the default removes the override.
     /// Changing theme.default switches every window without a per-window theme to that theme right away.
-    /// Unknown key = NOT_FOUND · format · range violation = INVALID_ARGUMENT (the expected format in the text) · if the settings file was written by a newer
+    /// Unknown key = NOT_FOUND · format · range violation = INVALID_ARGUMENT (the expected format in the text) · an id-set value with an id the key does
+    /// not list = INVALID_ARGUMENT with args key · unknown (the first 10 of those ids, each cut to 64 characters) · unknown_count (distinct unknown ids, case-insensitive) · known (the key's ids),
+    /// nothing written — an unknown id is reported before an empty item · if the settings file was written by a newer
     /// version than this app, CONFLICT (the file is not overwritten · the value is unchanged — retrying gives the same until that file changes · but
     /// a call that does not change the effective value succeeds with changed=false even then) · if the settings file cannot be read right now, CONFLICT (the value is
     /// unchanged — usually a briefly held lock, so retrying a bit later works) · if it could not be written to disk, INTERNAL (the value is unchanged).
@@ -757,7 +855,7 @@ declare_commands! {
         reset: Vec<String>,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// The shape of shell settings keys — kind (choice · css-length · css-number) · default · choices (choice only) ·
+    /// The shape of shell settings keys — kind (choice · css-length · css-number · id-set) · default · choices (choice = the values · id-set = the ids) ·
     /// min · max (both ends inclusive · for css-length one value per accepted unit joined with ", " — "8px, 0.5rem, 0.5em") ·
     /// description. key is the same as settings.get.
     #[effect(Read)]
@@ -769,7 +867,7 @@ declare_commands! {
     } errors [NOT_FOUND];
 
     // ADR-0462 · ADR-0447
-    /// Opens the settings screen on tab (pc_connection). It reuses the first settings area (main window first) if there is one: sets its
+    /// Opens the settings screen on tab (pc_connection · agents). It reuses the first settings area (main window first) if there is one: sets its
     /// tab, shows its layout tab and brings its window forward — omitting tab keeps the tab it shows. Otherwise it opens a new
     /// window with one tab holding one settings area (omitted tab = pc_connection).
     /// Answer = window · window_id · number (the window it is in — same meaning as window.create) · view_id · slot_id ·
@@ -949,8 +1047,9 @@ declare_commands! {
     /// Reads the layout as one row per area — window number order → tab bar order → area order within the tab. With window (a window_id or a label within the same run ·
     /// numbers are not accepted) only that window, with agent (name or id) only the areas holding that agent (an empty list if in no area).
     /// Row = window · window_number · tab_index (position in that window's tab bar · from 0 — (window, tab_index) is the key grouping rows of the same
-    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Unknown) ·
-    /// agent (display name — omitted if unknown) · focused (the focused area within that tab — not the window · OS focus) · x · y · w ·
+    /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library ·
+    /// AgentPresets · Unknown) · agent (display name — omitted if unknown) · library (a Library area's number) · presets_of (whose presets an AgentPresets
+    /// area edits — name, else id) · focused (the focused area within that tab — not the window · OS focus) · x · y · w ·
     /// h (normalized coordinates within the tab 0~1 — top-left is 0,0).
     /// ids = true also includes window_id · tab (the tab id other commands call view_id) · slot_id · agent_id (omitted by default —
     /// areas are called by agent name · spatial word). NOT_FOUND if no agent has that name · CONFLICT if the name matches two or more (candidates at the end of the
@@ -964,6 +1063,295 @@ declare_commands! {
         ids: Option<bool>,
     } -> ok LayoutGetOk {
         rows: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0428
+    /// Shows the area that already shows that content, in any window — its tab made visible, the focus on it, its window brought forward (never
+    /// stealing the foreground from another app); only if none does, puts the content into the area picked (one of slot_id (+ view_id) | slot_of |
+    /// at (+ window) — the words of layout.setSlotContent) or, with none, into the first empty area of main's visible tab.
+    /// Same content = same kind, and for Library the same number, for Agent · AgentPresets the same agent (agent = name or id). number only with
+    /// content=Library, agent only with Agent · AgentPresets, settings_tab only with Settings. content=Empty is refused.
+    /// Answer = reused (true = an existing area, nothing written) · window · window_id · view_id · slot_id · pending (its window was before its first
+    /// paint — shows soon) · layout (that tab's rows). Errors: INVALID_ARGUMENT for a wrong field mix · CONFLICT if no empty area is left (give an area)
+    /// or no UI is open (nothing changed — window.showAll opens it) · NOT_FOUND / CONFLICT as layout.setSlotContent for the area words and the agent ·
+    /// INTERNAL if shown but its window could not be brought forward.
+    #[effect(Write)]
+    #[since(32)]
+    "slot.openUnique" => args SlotOpenUniqueArgs {
+        content: SlotContentKind,
+        number: Option<u32>,
+        #[agent_ref]
+        agent: Option<String>,
+        settings_tab: Option<String>,
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        #[agent_ref]
+        slot_of: Option<String>,
+        at: Option<String>,
+        window: Option<String>,
+    } -> ok SlotOpenUniqueOk {
+        reused: bool,
+        window: String,
+        window_id: String,
+        view_id: String,
+        slot_id: String,
+        pending: bool,
+        layout: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0493 · ADR-0503 d8
+    /// Find-and-focus: shows the open area of that kind (Library · AgentPresets · ReferenceGraph) focused or touched most recently — else the first
+    /// in window order — and answers it: its tab made visible, the focus on it, its window brought forward. number narrows Library to one number,
+    /// agent (name or id) narrows AgentPresets to one agent, exclude = a slot_id to leave out (the caller's own), slot_id = show exactly that area
+    /// (found false when it is gone, holds another kind, or does not match number / agent / exclude), prefer_unlocked (Library only) = an area
+    /// whose preset editor is not locked first, else that choice.
+    /// Answer = found (false = no such area is open — nothing changed, and the other fields are null / empty) · window · window_id · view_id · slot_id ·
+    /// pending · layout (that tab's rows). Errors: INVALID_ARGUMENT for number / agent with another kind or a malformed exclude / slot_id · NOT_FOUND / CONFLICT
+    /// for an unknown or ambiguous agent name · CONFLICT if no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
+    /// could not be brought forward.
+    #[effect(Write)]
+    #[since(32)]
+    "slot.focusLast" => args SlotFocusLastArgs {
+        kind: FocusKind,
+        number: Option<u32>,
+        #[agent_ref]
+        agent: Option<String>,
+        exclude: Option<String>,
+        slot_id: Option<String>,
+        // ADR-0524
+        prefer_unlocked: Option<bool>,
+    } -> ok SlotFocusLastOk {
+        found: bool,
+        window: Option<String>,
+        window_id: Option<String>,
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        pending: bool,
+        layout: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0428
+    /// Opens library number (1–4) — if an area shows it, that area is shown (as slot.openUnique); else it goes into the area picked (slot_id (+ view_id) |
+    /// slot_of | at (+ window)) or the first empty area of main's visible tab, with that number's last view state.
+    /// Answer = reused · window · window_id · view_id · slot_id · pending · state (that number's view state) · layout. Errors as slot.openUnique.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.open" => args LibraryViewOpenArgs {
+        number: u32,
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        #[agent_ref]
+        slot_of: Option<String>,
+        at: Option<String>,
+        window: Option<String>,
+    } -> ok LibraryViewOpenOk {
+        reused: bool,
+        window: String,
+        window_id: String,
+        view_id: String,
+        slot_id: String,
+        pending: bool,
+        state: LibraryViewRow,
+        layout: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0428
+    /// Shows folder (a path that starts with its folder (mount) name, as the library shows it — omitted = the top, the mounts) in library number's list.
+    /// Back records it when the place changes. Works whether or not the number is open. Answer = state. INVALID_ARGUMENT for a malformed path.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.navigate" => args LibraryViewNavigateArgs {
+        number: u32,
+        folder: Option<String>,
+    } -> ok LibraryViewNavigateOk {
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Goes back one place in library number's list (history is per number and not kept across a restart). Answer = moved (false = nothing to go
+    /// back to — nothing changed) · state.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.back" => args LibraryViewBackArgs {
+        number: u32,
+    } -> ok LibraryViewBackOk {
+        moved: bool,
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Goes forward one place in library number's list. Answer = moved (false = nothing to go forward to) · state.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.forward" => args LibraryViewForwardArgs {
+        number: u32,
+    } -> ok LibraryViewForwardOk {
+        moved: bool,
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Goes to an item's place: opens the folders above path in the tree, shows its folder (back records it) and selects it, then shows that library
+    /// area. number omitted = the library area focused last (any window), else the first number not open, opened in the first empty area of main's
+    /// visible tab. preset (true) = path is a preset to show in its editor: the selection's kinds become [preset], number omitted picks an area whose
+    /// editor is not locked first, and with every other open area's editor locked the chosen one is unlocked — in the same step, so a refused reveal
+    /// keeps the lock; with number whose editor is locked on another preset while another open editor is not, CONFLICT library-locked (args code ·
+    /// number · locked), nothing changed. Answer = number · reused (false = the area was opened now) · window · window_id · view_id · slot_id · pending · state · layout.
+    /// Errors: INVALID_ARGUMENT for a malformed path · CONFLICT if the number is not open and no empty area is left (libraryView.open with an area first),
+    /// if the open tree folders would pass their cap (args field · limit) or the saved view state its size cap (args bytes · limit_bytes), or if no UI is
+    /// open (nothing changed — window.showAll opens it).
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.reveal" => args LibraryViewRevealArgs {
+        number: Option<u32>,
+        path: String,
+        // ADR-0524
+        preset: Option<bool>,
+    } -> ok LibraryViewRevealOk {
+        number: u32,
+        reused: bool,
+        window: String,
+        window_id: String,
+        view_id: String,
+        slot_id: String,
+        pending: bool,
+        state: LibraryViewRow,
+        layout: Vec<LayoutRow>,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Sets library number's selection — paths (as the library shows them) and kinds (folder · instruction · skill · hook · settings · preset · file —
+    /// the kinds present; omitted = none known; at most 512 paths). An editor's ⇐ reads the selection of the library area whose selection changed
+    /// last. Answer = state.
+    /// CONFLICT (args bytes · limit_bytes) if the saved view state would pass its size cap — clear a selection or open folders first.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.select" => args LibraryViewSelectArgs {
+        number: u32,
+        paths: Vec<String>,
+        kinds: Option<Vec<String>>,
+    } -> ok LibraryViewSelectOk {
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0524
+    /// Locks (locked = true) or unlocks library number's preset editor. Locked, it keeps the preset it shows while the selection changes; unlocked,
+    /// it shows the selection. Locking takes the preset it shows (the selection when that is one preset) — INVALID_ARGUMENT nothing-to-lock (args
+    /// code) when it shows none; locking a locked editor keeps its preset. path (an unlock only) = unlock only while the lock still names that
+    /// preset — INVALID_ARGUMENT with locked = true. Answer = state. CONFLICT (args bytes · limit_bytes) if the saved view state would pass its
+    /// size cap.
+    #[effect(Write)]
+    #[since(37)]
+    "libraryView.setLock" => args LibraryViewSetLockArgs {
+        number: u32,
+        locked: bool,
+        path: Option<String>,
+    } -> ok LibraryViewSetLockOk {
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Changes library number's layout — each field omitted keeps its value: widths (the screen's pane sizes) · sort_column (kind · name · location ·
+    /// none = folders first, then name) · sort_descending · filter (kinds checked: instruction · skill · hook · settings · preset; [] = all) · expanded
+    /// (the folders open in the tree — the whole list, at most 512) · show_builtin (whether the built-in mount shows). Answer = state. CONFLICT (args bytes ·
+    /// limit_bytes) if the saved view state would pass its size cap.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.setLayout" => args LibraryViewSetLayoutArgs {
+        number: u32,
+        widths: Option<Vec<f64>>,
+        sort_column: Option<String>,
+        sort_descending: Option<bool>,
+        filter: Option<Vec<String>>,
+        expanded: Option<Vec<String>>,
+        show_builtin: Option<bool>,
+    } -> ok LibraryViewSetLayoutOk {
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Reads library number's view state and where it is open. Answer = state · window_id · slot_id (null when not open) · open_ids ·
+    /// closed_ids (the expandable headers the library areas share, as libraryView.setCollapse answers them).
+    #[effect(Read)]
+    #[since(32)]
+    "libraryView.get" => args LibraryViewGetArgs {
+        number: u32,
+    } -> ok LibraryViewGetOk {
+        state: LibraryViewRow,
+        window_id: Option<String>,
+        slot_id: Option<String>,
+        open_ids: Vec<String>,
+        closed_ids: Vec<String>,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Opens (open = true) or collapses one expandable header the library areas share — one set for Library 1–4: id = library (the tree head) ·
+    /// detail.presets · detail.agents · detail.files (the detail toggles) · or another header id the screen uses (lowercase letters, digits, . _ -).
+    /// Answer = open_ids · closed_ids (every header set so far; one never set shows its default). CONFLICT (args field · limit) past 64 header ids.
+    #[effect(Write)]
+    #[since(32)]
+    "libraryView.setCollapse" => args LibraryViewSetCollapseArgs {
+        id: String,
+        open: bool,
+    } -> ok LibraryViewSetCollapseOk {
+        open_ids: Vec<String>,
+        closed_ids: Vec<String>,
+    } errors [CONFLICT];
+
+    // ADR-0428
+    /// Opens one more preset area for agent (name or id) — one more even if one is open — in the area picked (slot_id (+ view_id) | slot_of | at
+    /// (+ window)) or the first empty area of main's visible tab, and shows it. To show one already open, slot.focusLast kind=AgentPresets agent=….
+    /// Answer = window · window_id · view_id · slot_id · pending · layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name ·
+    /// CONFLICT if no empty area is left (give an area) or no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
+    /// could not be brought forward.
+    #[effect(Write)]
+    #[since(32)]
+    "agentPresets.open" => args AgentPresetsOpenArgs {
+        #[agent_ref]
+        agent: String,
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        #[agent_ref]
+        slot_of: Option<String>,
+        at: Option<String>,
+        window: Option<String>,
+    } -> ok AgentPresetsOpenOk {
+        window: String,
+        window_id: String,
+        view_id: String,
+        slot_id: String,
+        pending: bool,
+        layout: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0428
+    /// Collapses (collapsed = true) or expands one header of the agent preset areas — WorkingFolder or Presets; one set shared by every such area.
+    /// Answer = working_folder · presets (true = collapsed).
+    #[effect(Write)]
+    #[since(32)]
+    "agentPresets.setCollapse" => args AgentPresetsSetCollapseArgs {
+        area: PresetsArea,
+        collapsed: bool,
+    } -> ok AgentPresetsSetCollapseOk {
+        working_folder: bool,
+        presets: bool,
+    } errors [CONFLICT];
+
+    /// Shows the launch-block window of agent (name or id) if a launch of it is blocked — beside main's agent tree, without taking the
+    /// foreground; one window per agent (an open one is reused). The reasons: with its window open, what launching it now would meet
+    /// (agent.launchBlocks — the list is refreshed); else those of the agent's last launch from the screen that was refused, else
+    /// agent.launchBlocks. Answer = shown (Opened · Reused · NotBlocked · NoWindow) · reasons
+    /// (the block rows, as agent.spawn's args.reasons; [] for NotBlocked). Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent ·
+    /// CONFLICT if no UI is open (nothing changed — window.showAll opens it) or the daemon refused the read (args as the daemon sent them) ·
+    /// INTERNAL if the daemon could not be asked or the window did not open.
+    #[effect(Write)]
+    #[since(34)]
+    "agentPresets.showBlocked" => args AgentPresetsShowBlockedArgs {
+        #[agent_ref]
+        agent: String,
+    } -> ok AgentPresetsShowBlockedOk {
+        shown: BlockedOutcome,
+        reasons: Json,
     } errors [NOT_FOUND, CONFLICT];
 }
 
@@ -990,6 +1378,12 @@ pub struct LayoutPorts {
     pub settings_events: Arc<dyn SettingsEvents>,
     /// Crash copy restore — **the same instance** as the human path (Tauri `restore_*` commands).
     pub restore: Arc<RestoreCoordinator>,
+    /// The library view-state notices (`library-view:updated` · `library-views:selection` · `library-views:collapse` · `agent-presets:collapse`)
+    /// — same events as the Tauri focus report path.
+    pub view_events: Arc<dyn ViewStateEvents>,
+    /// The launch-block window's show decision and window ledger — **the same instance** as the human path (`show_launch_blocked`)
+    /// and the `Destroyed` arm.
+    pub launch_blocks: Arc<LaunchBlocks>,
 }
 
 /// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`lib.rs`).
@@ -1240,6 +1634,104 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "layout.get",
         targeted_handler(&ports, verb_layout_get),
+    );
+    // Blocking pool: these bring a window forward through the window state port (as `settings.open`).
+    plug(
+        &mut table,
+        "slot.openUnique",
+        targeted_handler(&ports, verb_slot_open_unique),
+    );
+    plug(
+        &mut table,
+        "slot.focusLast",
+        targeted_handler(&ports, verb_slot_focus_last),
+    );
+    plug(
+        &mut table,
+        "libraryView.open",
+        targeted_handler(&ports, verb_library_open),
+    );
+    plug(
+        &mut table,
+        "libraryView.reveal",
+        targeted_handler(&ports, verb_library_reveal),
+    );
+    plug(
+        &mut table,
+        "agentPresets.open",
+        targeted_handler(&ports, verb_agent_presets_open),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.navigate",
+        blocking_handler(move |args: LibraryViewNavigateArgs| verb_library_navigate(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.back",
+        blocking_handler(move |args: LibraryViewBackArgs| {
+            verb_library_step(&p, args.number, false)
+                .map(|(moved, state)| LibraryViewBackOk { moved, state })
+        }),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.forward",
+        blocking_handler(move |args: LibraryViewForwardArgs| {
+            verb_library_step(&p, args.number, true)
+                .map(|(moved, state)| LibraryViewForwardOk { moved, state })
+        }),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.select",
+        blocking_handler(move |args: LibraryViewSelectArgs| verb_library_select(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.setLock",
+        blocking_handler(move |args: LibraryViewSetLockArgs| verb_library_set_lock(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.setLayout",
+        blocking_handler(move |args: LibraryViewSetLayoutArgs| verb_library_set_layout(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.get",
+        blocking_handler(move |args: LibraryViewGetArgs| verb_library_get(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.setCollapse",
+        blocking_handler(move |args: LibraryViewSetCollapseArgs| {
+            verb_library_set_collapse(&p, args)
+        }),
+    );
+    // A daemon round trip, as `agent.spawnInto`.
+    plug(
+        &mut table,
+        "agentPresets.showBlocked",
+        Arc::new(ShowBlocked {
+            ports: Arc::clone(&ports),
+        }),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "agentPresets.setCollapse",
+        blocking_handler(move |args: AgentPresetsSetCollapseArgs| {
+            verb_agent_presets_set_collapse(&p, args)
+        }),
     );
 
     table
@@ -1629,7 +2121,12 @@ fn verb_settings_set(
     args: SettingsSetArgs,
 ) -> Result<SettingsSetOk, CommandError> {
     let key = text("key", &args.key)?;
-    let value = text("value", &args.value)?;
+    // ADR-0493: "" is an id-set's canonical "none", so only that kind skips the unset-variable guard.
+    let value = if SettingsService::takes_empty_value(key) {
+        args.value.as_str()
+    } else {
+        text("value", &args.value)?
+    };
     let outcome = set_and_notify(&ports.settings, ports.settings_events.as_ref(), key, value)
         .map_err(settings_error)?;
     Ok(SettingsSetOk {
@@ -1810,6 +2307,21 @@ fn settings_error(error: SettingsError) -> CommandError {
     match error {
         SettingsError::NotFound(message) => CommandError::not_found(message),
         SettingsError::InvalidArgument(message) => CommandError::invalid_argument(message),
+        // ADR-0493: the unknown ids travel as `args` (code + args), never only inside the text.
+        SettingsError::UnknownIds {
+            message,
+            key,
+            unknown,
+            unknown_count,
+            known,
+        } => {
+            let mut args = serde_json::Map::new();
+            args.insert("key".to_owned(), key.into());
+            args.insert("unknown".to_owned(), unknown.into());
+            args.insert("unknown_count".to_owned(), unknown_count.into());
+            args.insert("known".to_owned(), known.into());
+            CommandError::invalid_argument(message).with_args(args)
+        }
         // ADR-0291 R2: a file written by a newer version was not overwritten; retrying gives the same until the file changes (`never`). `INTERNAL` would read like a transient failure.
         SettingsError::Conflict(message) => CommandError::of(ErrorCode::Conflict, message),
         // ADR-0291 R17: the file is re-read on every write, so an unreadable one is usually a briefly held lock: `CONFLICT` · `after-condition` (same split as the daemon roster store · agent `store_command_error`). The daemon lowers that directive to `never` when relaying (as in `restore_error`), so "a bit later again" is carried by the text and the help.
@@ -1871,7 +2383,7 @@ async fn verb_spawn_into(
     let at = optional_text("at", args.at.as_deref())?
         .map(|word| Ok::<_, CommandError>((spatial_token("at", word)?, word)))
         .transpose()?;
-    // ★backend is not normalized here★: "an explicit backend is refused before spawn" is the apply service's rule (ADR-0058); folding an empty string into absence would loosen it only at this entrance.
+    // ★harness is passed on as given★: the apply service folds a blank one into "none chosen" ([`apply::SpawnChoice::of`]) and the daemon is the only place that refuses an id — a missing one with the missing-harness text, an unknown one with the unknown wording (ADR-0441 · ADR-0448).
     let placed = match at {
         // The word picks an area, so accepting it together with tab · area ids would leave it unknown which one wins.
         Some(_) if tab.is_some() || slot.is_some() => {
@@ -1886,7 +2398,8 @@ async fn verb_spawn_into(
             ports.spawner.as_ref(),
             window.as_deref().unwrap_or(MAIN_WINDOW_LABEL),
             token,
-            args.backend,
+            args.harness,
+            spawn_mode(args.mode),
             cwd,
         )
         .await
@@ -1905,7 +2418,8 @@ async fn verb_spawn_into(
             window.as_deref(),
             tab,
             slot,
-            args.backend,
+            args.harness,
+            spawn_mode(args.mode),
             cwd,
         )
         .await
@@ -1915,6 +2429,21 @@ async fn verb_spawn_into(
         agent_id: placed.out.id,
         layout: layout_of(placed.rows),
         notices: notice_rows(placed.out.notices),
+        runtime: placed.out.runtime.map(|runtime| SpawnIntoRuntimeRow {
+            plugin: runtime.plugin,
+            adapter: runtime.adapter,
+        }),
+    })
+}
+
+/// The declared mode word → the wire mode the daemon reads.
+// ADR-0441
+fn spawn_mode(
+    given: Option<SpawnOutputFormat>,
+) -> Option<engram_dashboard_protocol::AgentOutputFormat> {
+    given.map(|given| match given {
+        SpawnOutputFormat::Terminal => engram_dashboard_protocol::AgentOutputFormat::Terminal,
+        SpawnOutputFormat::StreamJson => engram_dashboard_protocol::AgentOutputFormat::StreamJson,
     })
 }
 
@@ -1931,6 +2460,58 @@ fn notice_rows(raw: Vec<serde_json::Value>) -> Vec<LaunchNoticeRow> {
             }
         })
         .collect()
+}
+
+/// The handler of `agentPresets.showBlocked` — async (daemon reads), so not [`blocking_handler`]; the body runs inside the
+/// future, as in [`SpawnInto`].
+struct ShowBlocked {
+    ports: Arc<LayoutPorts>,
+}
+
+impl CommandHandler for ShowBlocked {
+    fn call(&self, args: serde_json::Value) -> CommandFuture {
+        let ports = Arc::clone(&self.ports);
+        Box::pin(async move {
+            let args: AgentPresetsShowBlockedArgs = serde_json::from_value(args)
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+            let ok = verb_show_blocked(&ports, args).await?;
+            serde_json::to_value(ok).map_err(|e| CommandError::internal(e.to_string()))
+        })
+    }
+}
+
+// ADR-0302 decision 5: an LLM's show request never takes the foreground (`focus` false); no anchor — the bus has no row rectangle,
+//   so the window opens at its default place.
+async fn verb_show_blocked(
+    ports: &LayoutPorts,
+    args: AgentPresetsShowBlockedArgs,
+) -> Result<AgentPresetsShowBlockedOk, CommandError> {
+    let agent = agent_arg("agent", &args.agent)?;
+    let shown = ports
+        .launch_blocks
+        .show(&agent.to_string(), None, false)
+        .await
+        .map_err(show_blocked_error)?;
+    Ok(AgentPresetsShowBlockedOk {
+        shown: match shown.shown {
+            BlockedShown::Opened => BlockedOutcome::Opened,
+            BlockedShown::Reused => BlockedOutcome::Reused,
+            BlockedShown::NotBlocked => BlockedOutcome::NotBlocked,
+            BlockedShown::NoWindow => BlockedOutcome::NoWindow,
+        },
+        reasons: serde_json::Value::Array(shown.reasons),
+    })
+}
+
+/// A show refusal as a bus error — the code and args of [`ShowBlockedRefusal`]'s mapping (the human invoke answers the same).
+fn show_blocked_error(refusal: ShowRefusal) -> CommandError {
+    let parts = ShowBlockedRefusal::from(refusal);
+    let code = ErrorCode::from_wire(&parts.code).unwrap_or(ErrorCode::Internal);
+    let error = CommandError::of(code, parts.message);
+    match parts.args {
+        Some(args) if !args.is_empty() => error.with_args(args),
+        _ => error,
+    }
 }
 
 /// The refusal of a word-version spawn → a bus error: [`locate_error`]'s code and text, with "nothing was started" appended if the word picked no area (including no window); other pre-spawn refusals (occupied) = CONFLICT; failures after spawn are as in the id version ([`spawn_not_applied`]).
@@ -2315,6 +2896,7 @@ fn verb_set_slot_content(
         args.show_claude,
         args.show_codex,
         args.settings_tab.as_deref(),
+        args.number,
     )?;
     let target = pick.target(ports)?;
     let (state, subs, events) = (&ports.state, ports.subs.as_ref(), ports.events.as_ref());
@@ -2330,6 +2912,521 @@ fn verb_set_slot_content(
     .map_err(|error| target_error(&ports.state, error, &pick.said))?;
     Ok(LayoutSetSlotContentOk {
         layout: layout_of(written.rows),
+    })
+}
+
+// ── Unique slots · find-and-focus · library view state (ADR-0428) ──
+
+/// The area picked by slot_id (+ view_id) | slot_of | at (+ window), or `None` when none of the three is given.
+fn optional_pick(
+    view_id: Option<&str>,
+    slot_id: Option<&str>,
+    slot_of: Option<&str>,
+    at: Option<&str>,
+    window: Option<&str>,
+) -> Result<Option<SlotPick>, CommandError> {
+    if slot_id.is_none() && slot_of.is_none() && at.is_none() {
+        if view_id.is_some() || window.is_some() {
+            return Err(CommandError::invalid_argument(
+                "view_id goes with slot_id and window with at — give the area too, or neither",
+            ));
+        }
+        return Ok(None);
+    }
+    SlotPick::read(view_id, slot_id, slot_of, at, window).map(Some)
+}
+
+fn show_error(state: &LayoutState, error: ShowSlotError, said: Option<&Choice>) -> CommandError {
+    match (error, said) {
+        (ShowSlotError::View(error), _) => view_error(error),
+        (ShowSlotError::Target(error), Some(said)) => target_error(state, error, said),
+        (ShowSlotError::Target(TargetError::Apply(detail)), None) => not_applied(detail),
+        (ShowSlotError::Target(error), None) => not_applied(error.to_string()),
+        // Shown, not raised — the change stands, so not CONFLICT (as `settings.open`).
+        (ShowSlotError::NotRaised(text), _) => CommandError::internal(text),
+    }
+}
+
+fn view_error(error: ViewRefused) -> CommandError {
+    match error {
+        ViewRefused::Invalid(text) => CommandError::invalid_argument(text),
+        ViewRefused::Full { text, args } => {
+            CommandError::of(ErrorCode::Conflict, text).with_args(args)
+        }
+        ViewRefused::Coded { text, code } => {
+            let mut args = serde_json::Map::new();
+            args.insert("code".to_string(), code.into());
+            CommandError::invalid_argument(text).with_args(args)
+        }
+        ViewRefused::Held { text, args } => {
+            CommandError::of(ErrorCode::Conflict, text).with_args(args)
+        }
+    }
+}
+
+/// The shared header toggles set so far, open ones first.
+fn collapse_ids(mgr: &super::ViewManager) -> (Vec<String>, Vec<String>) {
+    let (open, closed): (Vec<_>, Vec<_>) =
+        mgr.library_collapse().iter().partition(|(_, open)| **open);
+    (
+        open.into_iter().map(|(id, _)| id.clone()).collect(),
+        closed.into_iter().map(|(id, _)| id.clone()).collect(),
+    )
+}
+
+fn library_number(raw: u32) -> Result<u8, CommandError> {
+    check_library_number(raw).map_err(CommandError::invalid_argument)
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(engram_dashboard_base::time::now_epoch_ms()).unwrap_or(0)
+}
+
+fn library_row(mgr: &super::ViewManager, number: u8) -> LibraryViewRow {
+    let LibraryViewState {
+        folder,
+        selection,
+        selection_kinds,
+        expanded,
+        show_builtin,
+        widths,
+        sort_column,
+        sort_descending,
+        filter,
+        locked,
+    } = mgr.library_view(number);
+    let history = mgr.library_history(number);
+    LibraryViewRow {
+        number: u32::from(number),
+        open: mgr.library_slot(number).is_some(),
+        folder,
+        selection,
+        selection_kinds,
+        expanded,
+        show_builtin,
+        widths,
+        sort_column,
+        sort_descending,
+        filter,
+        locked,
+        can_back: history.can_back(),
+        can_forward: history.can_forward(),
+    }
+}
+
+/// One library view-state write under the layout lock; its notices go out after the lock is released. Answers that number's row.
+fn library_write(
+    ports: &LayoutPorts,
+    number: u8,
+    write: impl FnOnce(&mut super::ViewManager) -> Result<library_view::ViewNews, ViewRefused>,
+) -> Result<LibraryViewRow, CommandError> {
+    let (row, news) = {
+        let mut mgr = ports
+            .state
+            .0
+            .lock()
+            .map_err(|e| CommandError::internal(e.to_string()))?;
+        let news = write(&mut mgr).map_err(view_error)?;
+        (library_row(&mgr, number), news)
+    };
+    library_view::tell(ports.view_events.as_ref(), &news);
+    Ok(row)
+}
+
+fn verb_slot_open_unique(
+    ports: &LayoutPorts,
+    args: SlotOpenUniqueArgs,
+) -> Result<SlotOpenUniqueOk, CommandError> {
+    let pick = optional_pick(
+        args.view_id.as_deref(),
+        args.slot_id.as_deref(),
+        args.slot_of.as_deref(),
+        args.at.as_deref(),
+        args.window.as_deref(),
+    )?;
+    if matches!(args.content, SlotContentKind::Empty) {
+        return Err(CommandError::invalid_argument(
+            "content=Empty is never unique — use layout.setSlotContent or slot.close",
+        ));
+    }
+    let agent = optional_text("agent", args.agent.as_deref())?
+        .map(|word| agent_arg("agent", word).map(|id| Assignee { arg: "agent", id }))
+        .transpose()?;
+    let write = slot_content(
+        args.content,
+        agent,
+        None,
+        None,
+        args.settings_tab.as_deref(),
+        args.number,
+    )?;
+    let content = match write {
+        SlotContentWrite::Replace(content) => content,
+        // Usage is unique by kind; a new one shows both companies (layout.setSlotContent sets them).
+        SlotContentWrite::Usage { .. } => SlotContent::Usage {
+            show_claude: true,
+            show_codex: true,
+        },
+    };
+    let target = pick.as_ref().map(|p| p.target(ports)).transpose()?;
+    let shown = apply::open_unique(
+        &ports.state,
+        ports.subs.as_ref(),
+        ports.events.as_ref(),
+        ports.view_events.as_ref(),
+        ports.windows.as_ref(),
+        ports.control.as_ref(),
+        content,
+        target.as_ref(),
+        now_ms(),
+    )
+    .map_err(|e| show_error(&ports.state, e, pick.as_ref().map(|p| &p.said)))?;
+    Ok(SlotOpenUniqueOk {
+        reused: shown.reused,
+        window: shown.window.window,
+        window_id: shown.window.window_id,
+        view_id: shown.view.to_string(),
+        slot_id: shown.slot.to_string(),
+        pending: shown.pending,
+        layout: layout_of(shown.rows),
+    })
+}
+
+fn verb_slot_focus_last(
+    ports: &LayoutPorts,
+    args: SlotFocusLastArgs,
+) -> Result<SlotFocusLastOk, CommandError> {
+    let kind = match args.kind {
+        FocusKind::Library => super::find_focus::FocusKind::Library,
+        FocusKind::AgentPresets => super::find_focus::FocusKind::AgentPresets,
+        FocusKind::ReferenceGraph => super::find_focus::FocusKind::ReferenceGraph,
+    };
+    let library = args.number.map(library_number).transpose()?;
+    if library.is_some() && !matches!(args.kind, FocusKind::Library) {
+        return Err(CommandError::invalid_argument(
+            "number only goes with kind=Library",
+        ));
+    }
+    let agent = optional_text("agent", args.agent.as_deref())?
+        .map(|given| agent_arg("agent", given))
+        .transpose()?;
+    if agent.is_some() && !matches!(args.kind, FocusKind::AgentPresets) {
+        return Err(CommandError::invalid_argument(
+            "agent only goes with kind=AgentPresets",
+        ));
+    }
+    let exclude = optional_text("exclude", args.exclude.as_deref())?
+        .map(|raw| uuid_arg_from("exclude", raw, LAYOUT_IDS))
+        .transpose()?;
+    let exact = optional_text("slot_id", args.slot_id.as_deref())?
+        .map(|raw| uuid_arg_from("slot_id", raw, LAYOUT_IDS))
+        .transpose()?;
+    let prefer_unlocked = args.prefer_unlocked.unwrap_or(false);
+    if prefer_unlocked && !matches!(args.kind, FocusKind::Library) {
+        return Err(CommandError::invalid_argument(
+            "prefer_unlocked only goes with kind=Library",
+        ));
+    }
+    let wanted = Wanted {
+        kind,
+        library,
+        agent: agent.map(|id| id.to_string()),
+        prefer_unlocked,
+    };
+    let shown = apply::focus_last(
+        &ports.state,
+        ports.subs.as_ref(),
+        ports.events.as_ref(),
+        ports.view_events.as_ref(),
+        ports.windows.as_ref(),
+        ports.control.as_ref(),
+        &wanted,
+        exclude,
+        exact,
+        now_ms(),
+    )
+    .map_err(|e| show_error(&ports.state, e, None))?;
+    Ok(match shown {
+        None => SlotFocusLastOk {
+            found: false,
+            window: None,
+            window_id: None,
+            view_id: None,
+            slot_id: None,
+            pending: false,
+            layout: Vec::new(),
+        },
+        Some(shown) => SlotFocusLastOk {
+            found: true,
+            window: Some(shown.window.window),
+            window_id: Some(shown.window.window_id),
+            view_id: Some(shown.view.to_string()),
+            slot_id: Some(shown.slot.to_string()),
+            pending: shown.pending,
+            layout: layout_of(shown.rows),
+        },
+    })
+}
+
+fn verb_library_open(
+    ports: &LayoutPorts,
+    args: LibraryViewOpenArgs,
+) -> Result<LibraryViewOpenOk, CommandError> {
+    let number = library_number(args.number)?;
+    let pick = optional_pick(
+        args.view_id.as_deref(),
+        args.slot_id.as_deref(),
+        args.slot_of.as_deref(),
+        args.at.as_deref(),
+        args.window.as_deref(),
+    )?;
+    let target = pick.as_ref().map(|p| p.target(ports)).transpose()?;
+    let shown = apply::open_unique(
+        &ports.state,
+        ports.subs.as_ref(),
+        ports.events.as_ref(),
+        ports.view_events.as_ref(),
+        ports.windows.as_ref(),
+        ports.control.as_ref(),
+        SlotContent::Library { number },
+        target.as_ref(),
+        now_ms(),
+    )
+    .map_err(|e| show_error(&ports.state, e, pick.as_ref().map(|p| &p.said)))?;
+    let state = library_state_row(ports, number)?;
+    let SlotShown {
+        window,
+        view,
+        slot,
+        reused,
+        pending,
+        rows,
+    } = shown;
+    Ok(LibraryViewOpenOk {
+        reused,
+        window: window.window,
+        window_id: window.window_id,
+        view_id: view.to_string(),
+        slot_id: slot.to_string(),
+        pending,
+        state,
+        layout: layout_of(rows),
+    })
+}
+
+fn library_state_row(ports: &LayoutPorts, number: u8) -> Result<LibraryViewRow, CommandError> {
+    let mgr = ports
+        .state
+        .0
+        .lock()
+        .map_err(|e| CommandError::internal(e.to_string()))?;
+    Ok(library_row(&mgr, number))
+}
+
+fn verb_library_reveal(
+    ports: &LayoutPorts,
+    args: LibraryViewRevealArgs,
+) -> Result<LibraryViewRevealOk, CommandError> {
+    let number = args.number.map(library_number).transpose()?;
+    let path = library_view::virtual_path("path", &args.path).map_err(view_error)?;
+    let (number, shown) = apply::reveal_in_library(
+        &ports.state,
+        ports.subs.as_ref(),
+        ports.events.as_ref(),
+        ports.view_events.as_ref(),
+        ports.windows.as_ref(),
+        ports.control.as_ref(),
+        number,
+        &path,
+        args.preset.unwrap_or(false),
+        now_ms(),
+    )
+    .map_err(|e| show_error(&ports.state, e, None))?;
+    let state = library_state_row(ports, number)?;
+    Ok(LibraryViewRevealOk {
+        number: u32::from(number),
+        reused: shown.reused,
+        window: shown.window.window,
+        window_id: shown.window.window_id,
+        view_id: shown.view.to_string(),
+        slot_id: shown.slot.to_string(),
+        pending: shown.pending,
+        state,
+        layout: layout_of(shown.rows),
+    })
+}
+
+fn verb_agent_presets_open(
+    ports: &LayoutPorts,
+    args: AgentPresetsOpenArgs,
+) -> Result<AgentPresetsOpenOk, CommandError> {
+    let agent = agent_arg("agent", text("agent", &args.agent)?)?;
+    let pick = optional_pick(
+        args.view_id.as_deref(),
+        args.slot_id.as_deref(),
+        args.slot_of.as_deref(),
+        args.at.as_deref(),
+        args.window.as_deref(),
+    )?;
+    let target = pick.as_ref().map(|p| p.target(ports)).transpose()?;
+    let shown = apply::open_agent_presets(
+        &ports.state,
+        ports.subs.as_ref(),
+        ports.events.as_ref(),
+        ports.view_events.as_ref(),
+        ports.windows.as_ref(),
+        ports.control.as_ref(),
+        agent.to_string(),
+        target.as_ref(),
+        now_ms(),
+    )
+    .map_err(|e| show_error(&ports.state, e, pick.as_ref().map(|p| &p.said)))?;
+    Ok(AgentPresetsOpenOk {
+        window: shown.window.window,
+        window_id: shown.window.window_id,
+        view_id: shown.view.to_string(),
+        slot_id: shown.slot.to_string(),
+        pending: shown.pending,
+        layout: layout_of(shown.rows),
+    })
+}
+
+fn verb_library_navigate(
+    ports: &LayoutPorts,
+    args: LibraryViewNavigateArgs,
+) -> Result<LibraryViewNavigateOk, CommandError> {
+    let number = library_number(args.number)?;
+    let folder = optional_text("folder", args.folder.as_deref())?;
+    library_write(ports, number, |mgr| mgr.library_navigate(number, folder))
+        .map(|state| LibraryViewNavigateOk { state })
+}
+
+fn verb_library_step(
+    ports: &LayoutPorts,
+    number: u32,
+    forward: bool,
+) -> Result<(bool, LibraryViewRow), CommandError> {
+    let number = library_number(number)?;
+    let mut moved = false;
+    let state = library_write(ports, number, |mgr| {
+        let news = mgr.library_step(number, forward)?;
+        moved = news.is_some();
+        Ok(news.unwrap_or_default())
+    })?;
+    Ok((moved, state))
+}
+
+fn verb_library_select(
+    ports: &LayoutPorts,
+    args: LibraryViewSelectArgs,
+) -> Result<LibraryViewSelectOk, CommandError> {
+    let number = library_number(args.number)?;
+    let kinds = args.kinds.unwrap_or_default();
+    library_write(ports, number, |mgr| {
+        mgr.library_select(number, &args.paths, &kinds)
+    })
+    .map(|state| LibraryViewSelectOk { state })
+}
+
+fn verb_library_set_lock(
+    ports: &LayoutPorts,
+    args: LibraryViewSetLockArgs,
+) -> Result<LibraryViewSetLockOk, CommandError> {
+    let number = library_number(args.number)?;
+    let path = optional_text("path", args.path.as_deref())?;
+    library_write(ports, number, |mgr| {
+        mgr.library_set_lock(number, args.locked, path)
+    })
+    .map(|state| LibraryViewSetLockOk { state })
+}
+
+fn verb_library_set_layout(
+    ports: &LayoutPorts,
+    args: LibraryViewSetLayoutArgs,
+) -> Result<LibraryViewSetLayoutOk, CommandError> {
+    let number = library_number(args.number)?;
+    let sort_column = optional_text("sort_column", args.sort_column.as_deref())?
+        .map(|column| (!column.trim().eq_ignore_ascii_case("none")).then(|| column.to_string()));
+    let change = LayoutChange {
+        widths: args.widths,
+        sort_column,
+        sort_descending: args.sort_descending,
+        filter: args.filter,
+        expanded: args.expanded,
+        show_builtin: args.show_builtin,
+    };
+    library_write(ports, number, |mgr| mgr.library_set_layout(number, change))
+        .map(|state| LibraryViewSetLayoutOk { state })
+}
+
+fn verb_library_get(
+    ports: &LayoutPorts,
+    args: LibraryViewGetArgs,
+) -> Result<LibraryViewGetOk, CommandError> {
+    let number = library_number(args.number)?;
+    let mgr = ports
+        .state
+        .0
+        .lock()
+        .map_err(|e| CommandError::internal(e.to_string()))?;
+    let holder = mgr.library_holder(number, None);
+    let (open_ids, closed_ids) = collapse_ids(&mgr);
+    Ok(LibraryViewGetOk {
+        state: library_row(&mgr, number),
+        window_id: holder
+            .as_ref()
+            .and_then(|c| mgr.windows.get(&c.window))
+            .map(|w| w.window_id.clone()),
+        slot_id: holder.map(|c| c.slot.to_string()),
+        open_ids,
+        closed_ids,
+    })
+}
+
+fn verb_library_set_collapse(
+    ports: &LayoutPorts,
+    args: LibraryViewSetCollapseArgs,
+) -> Result<LibraryViewSetCollapseOk, CommandError> {
+    let ((open_ids, closed_ids), news) = {
+        let mut mgr = ports
+            .state
+            .0
+            .lock()
+            .map_err(|e| CommandError::internal(e.to_string()))?;
+        let news = mgr
+            .library_set_collapse(&args.id, args.open)
+            .map_err(view_error)?;
+        (collapse_ids(&mgr), news)
+    };
+    library_view::tell(ports.view_events.as_ref(), &news);
+    Ok(LibraryViewSetCollapseOk {
+        open_ids,
+        closed_ids,
+    })
+}
+
+fn verb_agent_presets_set_collapse(
+    ports: &LayoutPorts,
+    args: AgentPresetsSetCollapseArgs,
+) -> Result<AgentPresetsSetCollapseOk, CommandError> {
+    let (now, news) = {
+        let mut mgr = ports
+            .state
+            .0
+            .lock()
+            .map_err(|e| CommandError::internal(e.to_string()))?;
+        let news = mgr
+            .set_agent_presets_collapse(
+                matches!(args.area, PresetsArea::WorkingFolder),
+                args.collapsed,
+            )
+            .map_err(view_error)?;
+        (mgr.agent_presets_collapse(), news)
+    };
+    library_view::tell(ports.view_events.as_ref(), &news);
+    Ok(AgentPresetsSetCollapseOk {
+        working_folder: now.working_folder,
+        presets: now.presets,
     })
 }
 
@@ -2951,9 +4048,13 @@ fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
             rows::SlotKind::Usage => SlotKind::Usage,
             rows::SlotKind::ReferenceGraph => SlotKind::ReferenceGraph,
             rows::SlotKind::Settings => SlotKind::Settings,
+            rows::SlotKind::Library => SlotKind::Library,
+            rows::SlotKind::AgentPresets => SlotKind::AgentPresets,
             rows::SlotKind::Unknown => SlotKind::Unknown,
         },
         agent: row.agent,
+        library: row.library,
+        presets_of: row.presets_of,
         focused: row.focused,
         x: row.x,
         y: row.y,
@@ -2974,7 +4075,7 @@ fn not_applied(detail: String) -> CommandError {
 }
 
 /// Failures of `agent.spawnInto`: a failure the daemon answered as `CODE: text` (store refusal = `CONFLICT` · store write failure = `INTERNAL` — `store_error_text` of daemon `connection_core`) uses that code as the outer code and the prefix is stripped; the retry directive is that code's default.
-/// ★Do not wrap `CONFLICT` around it again★: two codes (`CONFLICT: INTERNAL: …`) would make a write failure read as "a bounce where nothing was applied". Codes this command does not advertise or texts without a code prefix (placement failure · policy refusal …) are [`not_applied`].
+/// ★Do not wrap `CONFLICT` around it again★: two codes (`CONFLICT: INTERNAL: …`) would make a write failure read as "a bounce where nothing was applied". Codes this command does not advertise or texts without a code prefix (placement failure · a daemon spawn refusal …) are [`not_applied`].
 ///
 /// `args` = the refusal's structured part (ADR-0348): the daemon's launch-block object verbatim (`reasons`), plus
 /// `agent_id` — the agent the daemon created that did not start (the same shape as bus `agent.spawn`), or the running
@@ -3104,12 +4205,18 @@ fn slot_content(
     show_claude: Option<bool>,
     show_codex: Option<bool>,
     settings_tab: Option<&str>,
+    number: Option<u32>,
 ) -> Result<SlotContentWrite, CommandError> {
     let shows = show_claude.is_some() || show_codex.is_some();
     let settings_tab = optional_text("settings_tab", settings_tab)?;
     if settings_tab.is_some() && !matches!(kind, SlotContentKind::Settings) {
         return Err(CommandError::invalid_argument(
             "settings_tab only applies to content=Settings, so drop this field",
+        ));
+    }
+    if number.is_some() && !matches!(kind, SlotContentKind::Library) {
+        return Err(CommandError::invalid_argument(
+            "number only applies to content=Library, so drop this field",
         ));
     }
     let write = match (kind, agent) {
@@ -3121,11 +4228,31 @@ fn slot_content(
                 "content=Agent needs assign (the agent's name or id) or agent_id — use slot.assignAgent if you only want to attach a running agent",
             ))
         }
+        // ADR-0428
+        (SlotContentKind::AgentPresets, Some(agent)) => {
+            SlotContentWrite::Replace(SlotContent::AgentPresets {
+                agent_id: agent.id.to_string(),
+            })
+        }
+        (SlotContentKind::AgentPresets, None) => {
+            return Err(CommandError::invalid_argument(
+                "content=AgentPresets needs the agent whose presets it edits (its name or id)",
+            ))
+        }
         (_, Some(agent)) => {
             return Err(CommandError::invalid_argument(format!(
-                "{} only applies to content=Agent, so drop this field",
+                "{} only applies to content=Agent or AgentPresets, so drop this field",
                 agent.arg
             )))
+        }
+        // ADR-0428: the number is checked here; another area showing it is the manager's CONFLICT.
+        (SlotContentKind::Library, None) => {
+            let number = number.ok_or_else(|| {
+                CommandError::invalid_argument("content=Library needs number (1–4)")
+            })?;
+            SlotContentWrite::Replace(SlotContent::Library {
+                number: check_library_number(number).map_err(CommandError::invalid_argument)?,
+            })
         }
         (SlotContentKind::Usage, None) => {
             return Ok(SlotContentWrite::Usage {

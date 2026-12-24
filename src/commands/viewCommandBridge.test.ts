@@ -30,6 +30,7 @@ vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'popup-7' }),
 }))
 
+import { LaunchRefusedError } from '../api/agentClient'
 import { __resetRegistryForTest, CommandFailure, register } from './registry'
 import { installViewCommandBridge, offeredCommands } from './viewCommandBridge'
 
@@ -184,6 +185,31 @@ describe('installViewCommandBridge — the envelope goes through the registry an
       error: 'item-ambiguous',
       code: 'CONFLICT',
       args: { candidates: ['a/x.md', 'b/x.md'] },
+    })
+  })
+
+  // ADR-0491 · failure-reporting rule e: a launch through a webview command fails with the bus agent.spawn refusal's code and rows.
+  it('a LaunchRefusedError carries its code and args with the failure, like a CommandFailure', async () => {
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    register({
+      id: 'agent.spawn',
+      title: () => 'spawn',
+      run: async () => {
+        throw new LaunchRefusedError('launch refused', { reasons: [reason] }, null)
+      },
+    })
+    installViewCommandBridge()
+    await flush()
+
+    deliver({ request_id: 'req-4', name: 'agent.spawn', args: {} })
+    await flush()
+
+    expect(outcomeOf()).toEqual({
+      requestId: 'req-4',
+      ok: null,
+      error: 'launch refused',
+      code: 'CONFLICT',
+      args: { reasons: [reason] },
     })
   })
 

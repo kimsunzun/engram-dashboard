@@ -11,11 +11,11 @@
 // the tray's check follows (ADR-0444).
 #[tauri::command]
 pub fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<(), String> {
-    crate::tray::actions::set_autostart(&app, enable)
+    crate::sign_in::autostart::set_autostart(&app, enable)
 }
 
 // Query whether start at sign-in is on (the entry exists and Task Manager has not turned it off).
 #[tauri::command]
 pub fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
-    crate::tray::actions::autostart_enabled(&app)
+    crate::sign_in::autostart::autostart_enabled(&app)
 }
