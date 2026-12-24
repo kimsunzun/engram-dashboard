@@ -3,10 +3,10 @@
 // ★Target = the right-clicked slot (explicit)★: the (viewId, slotId) in the store, independent of focus (focus-steal blocked at the source); opening does not touch focused_slot_id (ADR-0067 focus invariant).
 // ★No optimistic update (ADR-0035)★: assignAgent only invokes assign_agent; the popup closes right after sending and the slot swap is drawn by the backend-authoritative layout:updated emit.
 // ★Single mount per window★: WindowLayout mounts one and it renders nothing when target is null. ★Style = variables only★ (same discipline as AgentList — e-ink contrast, zero color literals).
-// ADR-0531: ★a modal through the shared `Modal`★ — Tab trap, the rest of the window inert, the keymap paused — so its keys (arrows,
-//   Enter, Esc) stay its own and are no keymap rows; it carries no overlay marker. ★Focus return★: after Esc or a backdrop press focus
-//   goes back to the element the store recorded when the picker opened (else into the target slot's frame); after a selection it is
-//   not moved (pending a user decision, ADR-0531 decision 5).
+// ADR-0531: ★a modal through the shared `Modal`★ — Tab trap, the rest of the window blocked, the keymap paused — so its keys (arrows,
+//   Enter, Esc) stay its own and are no keymap rows; it carries no overlay marker. ★Focus return★: after Esc or a press outside the box
+//   (the title row too — ADR-0540) focus goes back to the element the store recorded when the picker opened (else into the target slot's
+//   frame); after a selection it is not moved (pending a user decision, ADR-0531 decision 5).
 
 import { useEffect, useId, useRef, useState } from 'react'
 
@@ -41,7 +41,7 @@ export default function AgentMonitoringPicker() {
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const labelId = useId()
-  // ADR-0531: set by a dismissal (Esc, backdrop) only — a selection leaves focus where it is.
+  // ADR-0531: set by a dismissal (Esc, a press outside the box) only — a selection leaves focus where it is.
   const returnTo = useRef<{ opener: Element | null; target: MonitoringPickerTarget } | null>(null)
 
   const candidates = filterMonitoringCandidates(agents, profiles, query)

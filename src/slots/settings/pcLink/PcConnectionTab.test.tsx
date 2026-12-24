@@ -286,6 +286,8 @@ describe('the switch', () => {
   it('turning the link on is held 1 s after anything moves; turning off never is', async () => {
     await mount(fresh())
     expect(isOff(screen.getByTestId('pc-switch'))).toBe(true)
+    // ui-rules R16
+    expect(screen.getByTestId('pc-switch').style.cursor).toBe('default')
     await click(screen.getByTestId('pc-switch'))
     expect(sent('peer.setNetwork')).toHaveLength(0)
     await pastHold()

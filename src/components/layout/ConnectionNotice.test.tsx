@@ -183,7 +183,7 @@ describe('ConnectionNotice', () => {
     render(<ConnectionNotice />)
     emit('down', PLAIN, 'folder problem')
     const alert = screen.getByRole('alert')
-    expect(alert.className).toMatch(/\bbg-elevated\b/)
+    expect(alert.className).toContain('bg-[var(--band-danger-bg)]')
     expect(alert.firstElementChild?.className).toMatch(/\bwrap-anywhere\b/)
   })
 

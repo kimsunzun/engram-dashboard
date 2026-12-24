@@ -12,6 +12,7 @@ import { useState } from 'react'
 
 import type { StateFileStatus } from '../../api/restoreClient'
 import { t } from '../../i18n'
+import NoticeBand from './NoticeBand'
 
 function messageOf(stateFile: StateFileStatus | undefined, saves: boolean | undefined): string | null {
   switch (stateFile) {
@@ -45,22 +46,15 @@ export default function StateFileNotice({
   if (dismissed || message === null) return null
 
   return (
-    <div
+    <NoticeBand
+      severity="warning"
       role="status"
       data-state-file={stateFile}
       data-saves={saves === undefined ? undefined : String(saves)}
-      className="flex shrink-0 items-start gap-3 border-b border-border bg-elevated px-3 py-1 text-xs leading-5 text-foreground"
-      style={{ borderLeft: '3px solid var(--status-blocked)' }}
+      dismissLabel={t('restore.dismissNotice')}
+      onDismiss={() => setDismissed(true)}
     >
-      <div className="min-w-0 flex-1 wrap-anywhere">{message}</div>
-      <button
-        type="button"
-        aria-label={t('restore.dismissNotice')}
-        className="shrink-0 rounded px-2 opacity-70 hover:opacity-100"
-        onClick={() => setDismissed(true)}
-      >
-        ✕
-      </button>
-    </div>
+      {message}
+    </NoticeBand>
   )
 }

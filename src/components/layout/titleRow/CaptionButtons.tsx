@@ -6,6 +6,7 @@ import { Copy, EyeOff, Minus, Square, X } from 'lucide-react'
 
 import { fireAndForget } from '../../../commands/dispatch'
 import { t } from '../../../i18n'
+import { MODAL_LIVE } from '../../ui/modalStack'
 import { CAPTION_BUTTON_W } from './metrics'
 import { useSnapOverlay, type SnapOverlayIpc } from './snapOverlay'
 
@@ -44,7 +45,7 @@ export default function CaptionButtons({ label, main, maximized, snapOverlay = f
           <EyeOff aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
         </CaptionButton>
       ) : (
-        <CaptionButton testId="caption-close" name={t('window.captionClose')} danger onPress={() => fireAndForget('window.close', target)}>
+        <CaptionButton testId="caption-close" name={t('window.captionClose')} closesWindow onPress={() => fireAndForget('window.close', target)}>
           <X aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
         </CaptionButton>
       )}
@@ -56,7 +57,7 @@ function CaptionButton({
   ref,
   testId,
   name,
-  danger = false,
+  closesWindow = false,
   snapHover,
   onPress,
   children,
@@ -64,7 +65,8 @@ function CaptionButton({
   ref?: Ref<HTMLButtonElement>
   testId: string
   name: string
-  danger?: boolean
+  /** Closes this window: red hover, and blocked while a modal is open — closing would drop what is typed in the dialog. */
+  closesWindow?: boolean
   /** Snap overlay hover (maximize button only) — `undefined` = the attribute is not attached. */
   snapHover?: boolean
   onPress: () => void
@@ -72,6 +74,8 @@ function CaptionButton({
 }) {
   return (
     <button
+      // ADR-0540
+      {...(closesWindow ? {} : MODAL_LIVE)}
       ref={ref}
       type="button"
       data-testid={testId}
@@ -79,7 +83,7 @@ function CaptionButton({
       aria-label={name}
       title={name}
       onClick={onPress}
-      className={danger ? DANGER_CLASS : BUTTON_CLASS}
+      className={closesWindow ? DANGER_CLASS : BUTTON_CLASS}
       style={BUTTON_STYLE}
     >
       {children}

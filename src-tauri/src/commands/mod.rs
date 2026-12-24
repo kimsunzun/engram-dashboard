@@ -29,11 +29,10 @@ pub mod spare;
 pub mod state;
 // Two tab-drop invokes (`tab_drop` · `window_frame`) — the one command after a drag ends · window facts (ADR-0296).
 pub mod tab_drop;
-pub mod tray;
 pub mod usage;
 // ADR-0155: reports of webview-owned commands · outcome retrieval (TRD §6 Step 4).
 pub mod view_bus;
-// The Tauri adapter of the window-state port · invoke `window_control` (TRD S26-window-chrome §6-2 · §6-4).
+// The Tauri adapter of the window-state port · invokes `window_control` · `show_main_ui` · `hide_main_ui` (TRD S26-window-chrome §6-2 · §6-4).
 pub mod window_ctl;
 
 pub use agent::*;
@@ -49,6 +48,5 @@ pub use reference_graph::*;
 pub use settings::*;
 pub use spare::*;
 pub use state::*;
-pub use tray::*;
 pub use usage::*;
 pub use view_bus::*;

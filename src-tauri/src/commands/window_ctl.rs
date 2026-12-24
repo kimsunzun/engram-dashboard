@@ -1,4 +1,4 @@
-//! The Tauri adapter of the window state port (`layout::window_ctl::WindowControl`) and invoke `window_control` — the human path (web buttons · registry) and the bus verbs land on the same service (`layout::window_ctl`) (ADR-0081 · TRD S26-window-chrome §6-2 · §6-4). The web's minimum window size report invoke `report_window_min_width` is placed here too (ledger = `crate::chrome` · §7-7).
+//! The Tauri adapter of the window state port (`layout::window_ctl::WindowControl`) and invoke `window_control` — the human path (web buttons · registry) and the bus verbs land on the same service (`layout::window_ctl`) (ADR-0081 · TRD S26-window-chrome §6-2 · §6-4). The older invokes `show_main_ui` · `hide_main_ui` do two of its actions. The web's minimum window size report invoke `report_window_min_width` is placed here too (ledger = `crate::chrome` · §7-7).
 //! - One action = one main-thread job (§5-2): `apply` · `hide_all` · `unload_all` (and `show_all` once the UI is built) of [`TauriWindowControl`] read · decide · apply inside one `run_on_main_thread` job and wait for its answer; the first-paint show is also on the main thread, so it cannot interleave. The one-window operation inside the job is [`TauriOps`].
 //! - The caller must not hold the layout lock — the job takes the same lock briefly (`layout::window_ctl` head).
 //! - No OS `cfg` here — per-OS differences live in platform `window` (ADR-0266 · TRD §8-3).
@@ -22,6 +22,7 @@ use crate::layout::window_ctl::{
 use crate::layout::{LayoutState, SubscriptionSync, ViewManager, MAIN_WINDOW_LABEL};
 use crate::output_router::OutputRouter;
 use crate::ui_host::{RequestFound, UiPhase};
+use crate::ui_windows::AskedBy;
 
 /// The deadline for one main-thread job's answer. A window-state job is a few window getter · setter calls, so short, but if the main thread is meanwhile building a window (WebView2 build — about 1 s in a debug build, measured in U4d′ of `docs/process/step-log.md`) it is delayed that much; several times that is allowed. Even after the deadline the handed-over job is not cancelled — only the answer is discarded, and the job runs when the main thread is freed.
 const MAIN_THREAD_WAIT: Duration = Duration::from_secs(5);
@@ -58,7 +59,7 @@ impl WindowControl for TauriWindowControl {
             ShowStep::PostShow => {
                 let app = self.app.clone();
                 if let Err(e) = self.app.run_on_main_thread(move || {
-                    crate::tray::actions::show_main_ui(&app, how);
+                    crate::ui_windows::show_main_ui(&app, how, AskedBy::Command);
                 }) {
                     tracing::warn!(
                         module = "window_ctl",
@@ -69,7 +70,7 @@ impl WindowControl for TauriWindowControl {
             }
             ShowStep::RunShow => {
                 show_ran(on_main_thread(&self.app, "show all windows", move |app| {
-                    let found = crate::tray::actions::show_main_ui(app, how);
+                    let found = crate::ui_windows::show_main_ui(app, how, AskedBy::Command);
                     ShowJob {
                         found,
                         focused: found == RequestFound::Phase(UiPhase::Built)
@@ -100,7 +101,7 @@ impl WindowControl for TauriWindowControl {
 
     fn hide_all(&self, origin: HideOrigin) {
         if let Err(e) = on_main_thread(&self.app, "hide all windows", move |app| {
-            crate::tray::actions::hide_main_ui(app, origin)
+            crate::ui_windows::hide_main_ui(app, origin.into())
         }) {
             tracing::warn!(module = "window_ctl", "{}", e.text);
         }
@@ -404,7 +405,7 @@ impl WindowOps for TauriOps<'_> {
 
     fn show(&self, label: &str) -> Result<(), String> {
         self.call(label, "show", |w| w.show())?;
-        crate::tray::actions::note_shown(self.app, label, true);
+        crate::ui_windows::note_shown(self.app, label, true);
         Ok(())
     }
 
@@ -437,7 +438,7 @@ impl WindowOps for TauriOps<'_> {
     }
 
     fn show_all_no_steal(&self) {
-        crate::tray::actions::show_main_ui_no_steal(self.app, self);
+        crate::ui_windows::show_main_ui_no_steal(self.app, self, AskedBy::Command);
     }
 }
 
@@ -616,6 +617,34 @@ fn control(
         }
     }
 }
+
+/// Revive main and all pop-out windows — a show that does not steal focus, the same as bus `window.showAll` (ADR-0229 · TRD
+/// S26-window-chrome §6-2 「which branch is whose」): a window before first paint is skipped, and focus is given only to main when our app is already the foreground.
+/// With no UI (a tray-only launch, or after Close windows) it starts the UI build instead, whose windows show and take the foreground at first paint like a launch (ADR-0443).
+/// Answers as bus `window.showAll` does (`layout::commands::show_all_reply`): `{ focused, ui }` with `ui` = `shown` · `building` (call again); `Err` = that command's error text (the UI cannot open in this session · Engram is quitting · the show job gave no answer).
+/// Stays sync: it no longer waits for a build, and the show it runs is a main-thread job anyway.
+/// ★Do not revert it to the tray left-click (press branch)★ — this is a surface called by the LLM · cdp, and the press branch would become a second way to steal
+/// another app's foreground.
+#[tauri::command]
+pub fn show_main_ui(app: AppHandle) -> Result<ShowMainUiReply, String> {
+    let (focused, ui) =
+        show_all_invoke(TauriWindowControl::new(app).show_all(Activation::NoSteal))?;
+    Ok(ShowMainUiReply { focused, ui })
+}
+
+/// The answer of invoke `show_main_ui` — the fields of bus `window.showAll`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ShowMainUiReply {
+    pub focused: bool,
+    pub ui: String,
+}
+
+/// Hide main and all pop-out windows — the same action as main X (ADR-0229), but a command's: it never shows the first-hide notice (ADR-0456).
+#[tauri::command]
+pub fn hide_main_ui(app: AppHandle) {
+    crate::ui_windows::hide_main_ui(&app, AskedBy::Command);
+}
+// ADR-0451: no quit invoke — Quit stops the daemon, so only the tray 「Quit」 item (a person) runs it; a page (LLM · cdp) cannot.
 
 /// The window webview reports the minimum window size counted from its own title row (integer CSS px = logical px · normal-state based) — `invoke('report_window_min_width', { width, height, seq, epoch })` (TRD S26-window-chrome §7-7).
 /// - No window label argument — the injected [`Window`] is the sole authority (same rule as `report_window_canvas`). Not a bus command: a measurement report, not a value for the LLM to forge (ADR-0227).

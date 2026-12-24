@@ -45,7 +45,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 vi.mock('./PcDialogs', () => ({ PcDialogHost: () => null }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
-import { useModalLayer } from '../../../components/ui/modalStack'
+import { Modal } from '../../../components/ui/Modal'
+import { MODAL_LIVE, useModalLayer } from '../../../components/ui/modalStack'
 import { setLanguage, t } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { usePeerStore } from '../../../store/peerStore'
@@ -717,6 +718,24 @@ describe('the window', () => {
     input.remove()
     push([])
     expect(document.activeElement).not.toBe(input)
+  })
+
+  // ADR-0540: a title-row button is not inert under a modal, so it could take the focus out of the modal still open.
+  it('closing beneath another modal does not give the focus to a title-row button that had it', () => {
+    render(<button type="button" data-testid="caption" {...MODAL_LIVE} />)
+    screen.getByTestId('caption').focus()
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    render(
+      <Modal testId="above" labelledBy="above-title">
+        <p id="above-title">above</p>
+      </Modal>,
+    )
+    const above = document.activeElement
+    expect(screen.getByTestId('above').contains(above)).toBe(true)
+    push([])
+    expect(popup()).toBeNull()
+    expect(document.activeElement).toBe(above)
   })
 
   it('pauses the shortcuts while it shows and releases them when it goes', () => {

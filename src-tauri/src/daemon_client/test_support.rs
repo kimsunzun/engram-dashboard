@@ -1,5 +1,5 @@
-//! Test doubles and builders shared by the daemon client's suites — the frontend-event recorder, the layout command
-//! table on a client, the usage-slot layout helpers.
+//! Test doubles and builders shared by the daemon client's suites and its callers' — the frontend-event recorder, the
+//! layout command table on a client, the usage-slot layout helpers, the daemon on / off recorder.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,7 +11,9 @@ use engram_dashboard_protocol::{
     UsageLimitSnapshot, UsageVendorState,
 };
 
+use super::control::DaemonControl;
 use super::events::DaemonEvents;
+use super::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use super::usage_interest::InterestAction;
 use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageInterest};
 use crate::commands::layout::OwnedSubs;
@@ -548,5 +550,43 @@ impl WindowHost for OpenWindows {
     fn release_spare(&self, _claim: &SpareClaim) {}
     fn require_ui(&self) -> Result<(), String> {
         Ok(())
+    }
+}
+
+/// Records each daemon on / off call in order; every stop answers `outcome`.
+pub(crate) struct FakeControl {
+    pub(crate) calls: Arc<std::sync::Mutex<Vec<String>>>,
+    outcome: StopOutcome,
+}
+
+impl FakeControl {
+    pub(crate) fn new(outcome: StopOutcome) -> Self {
+        Self {
+            calls: Arc::default(),
+            outcome,
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn note(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl DaemonControl for FakeControl {
+    fn stop(&self, plan: StopPlan, origin: StopOrigin) -> StopOutcome {
+        self.note(format!("stop:{plan:?}:{origin:?}"));
+        self.outcome
+    }
+
+    fn attach_in_background(&self) {
+        self.note("attach".into());
+    }
+
+    fn end_unpublished(&self) {
+        self.note("end_unpublished".into());
     }
 }

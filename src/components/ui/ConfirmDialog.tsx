@@ -277,7 +277,7 @@ function DialogButton({
         padding: '1px 8px',
         fontFamily: 'var(--font-ui)',
         fontSize: 12,
-        cursor: off ? 'not-allowed' : 'pointer',
+        cursor: off ? 'default' : 'pointer',
         opacity: off ? 0.45 : undefined,
       }}
     >

@@ -49,7 +49,7 @@ use crate::layout::commands::CATALOG_VERSION;
 use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;
 use crate::output_router::DropCause;
-use crate::tray::actions::{for_each_ui_window, LayoutUsageVisibility, UsageVisibility};
+use crate::ui_windows::{for_each_ui_window, LayoutUsageVisibility, UsageVisibility};
 use engram_dashboard_platform::process::{Presence, ProcessIdentity};
 use engram_dashboard_protocol::DaemonInfo;
 
@@ -4044,8 +4044,8 @@ async fn one_layout_write_recomputes_the_usage_interest_once() {
     assert_eq!(nudges(&mut rx), 1);
 }
 
-// ── Tray hide → interest shrunk after the deadline · show → grown at once ──
-// Drives what the two tray functions do per window (`for_each_ui_window` + `LayoutUsageVisibility`) as is — only the OS window list fetch and OS window calls are missing.
+// ── Hide of all windows → interest shrunk after the deadline · show → grown at once ──
+// Drives what a show or hide of all windows does per window (`for_each_ui_window` + `LayoutUsageVisibility`) as is — only the OS window list fetch and OS window calls are missing.
 #[tokio::test(start_paused = true)]
 async fn tray_hide_shrinks_after_the_delay_and_show_grows_at_once() {
     let Idle {
@@ -4057,7 +4057,7 @@ async fn tray_hide_shrinks_after_the_delay_and_show_grows_at_once() {
     let socket = IDLE_SOCKET;
     let state = LayoutState::new();
     subscribed_to_claude(&state, &client, &mut rx, socket);
-    let tray = LayoutUsageVisibility {
+    let usage = LayoutUsageVisibility {
         state: &state,
         client: &client,
     };
@@ -4065,7 +4065,7 @@ async fn tray_hide_shrinks_after_the_delay_and_show_grows_at_once() {
     for_each_ui_window(
         [MAIN_WINDOW_LABEL],
         false,
-        &tray,
+        &usage,
         |_| false,
         |_| {},
         |_| true,
@@ -4087,7 +4087,7 @@ async fn tray_hide_shrinks_after_the_delay_and_show_grows_at_once() {
     for_each_ui_window(
         [MAIN_WINDOW_LABEL],
         true,
-        &tray,
+        &usage,
         |_| false,
         |_| {},
         |_| true,
@@ -4111,15 +4111,15 @@ async fn showing_again_within_the_delay_cancels_the_shrink() {
     let socket = IDLE_SOCKET;
     let state = LayoutState::new();
     subscribed_to_claude(&state, &client, &mut rx, socket);
-    let tray = LayoutUsageVisibility {
+    let usage = LayoutUsageVisibility {
         state: &state,
         client: &client,
     };
 
-    tray.set_visible(MAIN_WINDOW_LABEL, false);
+    usage.set_visible(MAIN_WINDOW_LABEL, false);
     tokio::time::advance(USAGE_INTEREST_SHRINK_DELAY / 2).await;
     settle().await;
-    tray.set_visible(MAIN_WINDOW_LABEL, true);
+    usage.set_visible(MAIN_WINDOW_LABEL, true);
     assert_eq!(nudges(&mut rx), 0, "came back to `sent` — nothing to send");
 
     tokio::time::advance(USAGE_INTEREST_SHRINK_DELAY * 2).await;
@@ -4357,7 +4357,7 @@ async fn a_failed_tray_hide_keeps_the_window_in_the_interest() {
     let socket = IDLE_SOCKET;
     let state = LayoutState::new();
     subscribed_to_claude(&state, &client, &mut rx, socket);
-    let tray = LayoutUsageVisibility {
+    let usage = LayoutUsageVisibility {
         state: &state,
         client: &client,
     };
@@ -4365,7 +4365,7 @@ async fn a_failed_tray_hide_keeps_the_window_in_the_interest() {
     for_each_ui_window(
         [MAIN_WINDOW_LABEL],
         false,
-        &tray,
+        &usage,
         |_| false,
         |_| {},
         |_| false,

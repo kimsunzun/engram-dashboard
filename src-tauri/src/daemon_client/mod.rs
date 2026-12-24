@@ -6,6 +6,8 @@
 
 // ADR-0310: the driver on the transport crate (TRD S21 trd-3 §6-2 U3) — every client runs on it.
 mod connection;
+// The daemon on / off calls the tray and the app's quit share (ADR-0012 seam).
+pub mod control;
 // ADR-0012: the seam for the connection's emits to the frontend (real AppHandle / recording fake / no-op); the reasons and contract live in that file's header.
 // `pub(crate)` on purpose: its consumers are the connection drivers inside this crate; opening it would leak the `AppHandle` carrier onto the lib surface.
 pub(crate) mod events;

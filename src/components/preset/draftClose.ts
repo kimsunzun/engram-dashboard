@@ -5,10 +5,10 @@
 //   does not go through, the question says why (failure-reporting rule a) and the person answers again. [Cancel] stops the
 //   close. Not asked: switching presets, a programmatic close — the bus and LLM callers of the same registry commands (`run`; only
 //   `runAsHuman` asks) —, the OS close and quitting (the draft stays, ● at the next look — T-239 (5)).
-// ★The question stays up from the answer until the close command has settled★, so nothing else in the window can be pressed meanwhile;
-//   then it goes, whether the command succeeded or not (its rejection is the caller's to report). [Close] during that wait gives it up
-//   and frees the window: a save or a close already sent goes on, a discard not sent yet is not (`PresetDraftBinding.revert`), and the
-//   close is not sent after it.
+// ★The question stays up from the answer until the close command has settled★, so nothing else in the window can be pressed meanwhile but
+//   the live parts of the title row (move, minimize, maximize, main's hide — ADR-0540); then it goes, whether the command succeeded or
+//   not (its rejection is the caller's to report). [Close] during that wait gives it up and frees the window: a save or a close already
+//   sent goes on, a discard not sent yet is not (`PresetDraftBinding.revert`), and the close is not sent after it.
 // ★One close is asked about at a time in this window★: from its first question to its end, another close of a person — and every in-page
 //   leave (`blockLeaves`) — does nothing. A close that asks nothing runs at once and holds nothing: with no dialog there would be no way
 //   out of a command that never answers, and quick closes of several tabs would be dropped.

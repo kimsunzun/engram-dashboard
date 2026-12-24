@@ -1,5 +1,5 @@
 //! Start at sign-in (ADR-0455): one `Run` value per install, named by an id kept in the data folder (`install.json`). The tray
-//! check and invoke `set_autostart` / `get_autostart` read and write it through [`SignIn`] (behind `tray::actions`'s
+//! check and invoke `set_autostart` / `get_autostart` read and write it through [`SignIn`] (behind [`autostart`]'s
 //! `AutostartEntry`). The policy is here and in [`reconcile`]; registry, mutex and drive calls are `platform`'s. Where
 //! `platform` has no startup registry (it answers `Unsupported` — other systems) the app keeps `tauri-plugin-autostart`'s entry;
 //! on Windows the plugin is never called.
@@ -8,6 +8,7 @@
 //!   race them; [`spawn_cleanup`] runs step 3 once on a worker after the tray is built.
 //! - Only this module names or deletes sign-in values (ADR-0455 invariant).
 
+pub(crate) mod autostart;
 #[cfg(test)]
 mod fake;
 mod reconcile;

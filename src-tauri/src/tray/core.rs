@@ -4,14 +4,13 @@
 // hangul-ok-end
 //! Seams of the Launcher/DaemonProbe kind are deliberately absent — in the integrated app the tray handler calls the daemon client directly (ADR-0026). There is no QuitTray in the menu because tray = app integration makes it meaningless (ADR-0026).
 //! The menu (ADR-0444 · ADR-0460): one window item — 「Hide main window」 while main is shown, else 「Open main window」 (the same show as
-//!   the left click) — and 「Close windows」 (unload the UI), one daemon item whose label and enabled state follow [`daemon_item`], two
-//!   check items, 「Quit」 — every item's text, enabled state and mark come from [`item_views`].
+//!   the icon's left click where that opens the window — ADR-0541) — and 「Close windows」 (unload the UI), one daemon item whose
+//!   label and enabled state follow [`daemon_item`], two check items, 「Quit」 — every item's text, enabled state and mark come from [`item_views`].
 // hangul-ok-begin
 //! LLM/cdp control (CLAUDE.md 「LLM-우선 제어」) reaches the same actions through commands, not through the menu.
 // hangul-ok-end
 
 use crate::daemon_client::op::DaemonOp;
-use crate::layout::MAIN_WINDOW_LABEL;
 use crate::ui_host::UiPhase;
 use crate::ui_text::{tray_label, Lang};
 
@@ -165,7 +164,7 @@ impl UiView {
     }
 }
 
-/// The UI view for the `UiHost` phase — `main_shown` = main is in the record of completed shows (`actions::ShownWindows`), never an
+/// The UI view for the `UiHost` phase — `main_shown` = main is in the record of completed shows (`ui_windows::ShownWindows`), never an
 ///   OS read.
 // ADR-0450 decision 4 · ADR-0460 decision 6
 pub fn ui_view(phase: UiPhase, main_shown: bool) -> UiView {
@@ -268,40 +267,6 @@ pub fn icon_state_for(alive: bool) -> IconState {
     } else {
         IconState::Inactive
     }
-}
-
-// ── Target windows for show·hide (pure) ──────────────────────────────────────────────────────
-
-// The windows tray show·hide handle = all popouts (ascending number) then main; other windows are left out so the tray does not bring up windows not made to be shown to a person.
-// Main last is the contract: the caller shows · unminimizes · focuses in the order received, and all three activate the window (tao 0.35 Windows = `SW_SHOW` · `SW_RESTORE` · `SetForegroundWindow`) — a popout handled after main takes the focus; for the same reason the largest-number popout sits right below main.
-// Do not keep popouts in received order: the `webview_windows()` the caller passes is a new HashMap with a random hasher on every call (tauri 2.11.3 `src/lib.rs:588-601`), so that order would shuffle the popout stacking on every show.
-// The popout decision is an argument so non-test code does not lean on the Tauri-bound `commands` module, and tests pass the canonical decision (`commands::popout::is_popup_label`) as is to pin the contract.
-// ADR-0229
-pub fn ui_windows<'a>(
-    labels: impl IntoIterator<Item = &'a str>,
-    is_popout: impl Fn(&str) -> bool,
-) -> Vec<&'a str> {
-    let mut main = None;
-    let mut windows = Vec::new();
-    for label in labels {
-        if label == MAIN_WINDOW_LABEL {
-            main = Some(label);
-        } else if is_popout(label) {
-            windows.push(label);
-        }
-    }
-    // Numbered first (by number), unnumbered after by label. The same number ("7"·"007") is also split by label for a total order — a comparator mixing numeric·text comparison is not a total order and the sort may panic.
-    windows.sort_by_key(|&label| {
-        let n = popout_number(label);
-        (n.is_none(), n, label)
-    });
-    windows.extend(main);
-    windows
-}
-
-// Number = the tail after the last `-`; for an issued label (`slot-popup-<run marker>-<n>` — TRD S26-window-chrome §4-5) it is the issue sequence number n — the prefix constant lives in the Tauri-bound `commands::popout` and is not used here. An empty tail · non-digits · over u64 → `None`.
-fn popout_number(label: &str) -> Option<u64> {
-    label.rsplit_once('-')?.1.parse().ok()
 }
 
 // ── Icon pixel conversion (pure) ──────────────────────────────────────────────────────────
@@ -645,116 +610,6 @@ mod tests {
             dedup.dedup();
             assert_eq!(labels.len(), dedup.len(), "duplicate label: {labels:?}");
         }
-    }
-
-    // ── Target windows for show·hide ──
-    // Pass the same canonical popout decision as production — a separate decision for tests would stay green even if the canonical one changes.
-    use crate::commands::popout::is_popup_label;
-
-    #[test]
-    fn ui_windows_puts_popouts_first_and_main_last() {
-        let labels = ["main", "slot-popup-1", "slot-popup-2"];
-        assert_eq!(
-            ui_windows(labels, is_popup_label),
-            ["slot-popup-1", "slot-popup-2", "main"],
-        );
-    }
-
-    #[test]
-    fn ui_windows_keeps_main_last_wherever_it_arrives() {
-        let labels = ["slot-popup-1", "main", "slot-popup-2"];
-        assert_eq!(
-            ui_windows(labels, is_popup_label).last(),
-            Some(&"main"),
-            "if main is not last, a pop-out spread after it takes the focus",
-        );
-    }
-
-    #[test]
-    fn ui_windows_excludes_unknown_windows() {
-        let labels = ["main", "slot-popup-7", "devtools", "Main"];
-        assert_eq!(ui_windows(labels, is_popup_label), ["slot-popup-7", "main"]);
-    }
-
-    #[test]
-    fn ui_windows_without_main_returns_popouts_only() {
-        let labels = ["devtools", "slot-popup-3"];
-        assert_eq!(ui_windows(labels, is_popup_label), ["slot-popup-3"]);
-    }
-
-    #[test]
-    fn ui_windows_orders_popouts_by_number_not_by_arrival() {
-        let labels = ["slot-popup-10", "main", "slot-popup-2", "slot-popup-1"];
-        assert_eq!(
-            ui_windows(labels, is_popup_label),
-            ["slot-popup-1", "slot-popup-2", "slot-popup-10", "main"],
-        );
-    }
-
-    // An issued label carries a run marker — the order is decided by the sequence number after it (even if the marker is only digits).
-    #[test]
-    fn ui_windows_orders_issued_popouts_by_their_trailing_number() {
-        use crate::commands::popout::popup_label;
-        let (ten, two) = (popup_label(10), popup_label(2));
-        let labels = [ten.as_str(), "main", two.as_str()];
-        assert_eq!(
-            ui_windows(labels, is_popup_label),
-            [two.as_str(), ten.as_str(), "main"],
-        );
-        let digits = ["slot-popup-12345678-10", "slot-popup-12345678-9"];
-        assert_eq!(
-            ui_windows(digits, is_popup_label),
-            ["slot-popup-12345678-9", "slot-popup-12345678-10"],
-        );
-    }
-
-    #[test]
-    fn ui_windows_order_does_not_depend_on_arrival_order() {
-        let a = ["slot-popup-3", "slot-popup-1", "slot-popup-2", "main"];
-        let b = ["main", "slot-popup-2", "slot-popup-3", "slot-popup-1"];
-        assert_eq!(ui_windows(a, is_popup_label), ui_windows(b, is_popup_label));
-    }
-
-    #[test]
-    fn ui_windows_puts_unnumbered_popouts_after_numbered_in_lexical_order() {
-        // An empty tail · a non-numeric tail · a tail over u64 is treated as having no number.
-        let labels = [
-            "slot-popup-x",
-            "slot-popup-99999999999999999999999",
-            "slot-popup-",
-            "slot-popup-9",
-        ];
-        assert_eq!(
-            ui_windows(labels, is_popup_label),
-            [
-                "slot-popup-9",
-                "slot-popup-",
-                "slot-popup-99999999999999999999999",
-                "slot-popup-x",
-            ],
-        );
-    }
-
-    #[test]
-    fn ui_windows_breaks_equal_numbers_by_label() {
-        // "007" and "7" are the same number — split by label so the order does not lean on arrival order.
-        let a = ["slot-popup-7", "slot-popup-007"];
-        let b = ["slot-popup-007", "slot-popup-7"];
-        assert_eq!(
-            ui_windows(a, is_popup_label),
-            ["slot-popup-007", "slot-popup-7"]
-        );
-        assert_eq!(
-            ui_windows(b, is_popup_label),
-            ["slot-popup-007", "slot-popup-7"]
-        );
-    }
-
-    #[test]
-    fn ui_windows_main_only_and_empty() {
-        assert_eq!(ui_windows(["main"], is_popup_label), ["main"]);
-        assert!(ui_windows([], is_popup_label).is_empty());
-        assert!(ui_windows(["devtools"], is_popup_label).is_empty());
     }
 
     #[test]

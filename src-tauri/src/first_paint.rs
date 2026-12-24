@@ -10,7 +10,7 @@
 //! - Two-stage holds: a runtime-restore pop-out ([`hold_window_unarmed`] then [`reveal_held`]) and an entrusted prewarmed window ([`SparePaintGate`] then [`reveal_if_held`]) first only keep the notification. The deadline starts when decided to show, so a window that may still be reverted is not revealed early.
 //! - The entrusted window accepts only a notification carrying its claim's adoption number (I26): an unnumbered or different number comes from the pre-adoption frame (waiting page, `bootFailed`) and would show it at once. Other paths accept notifications with or without a number. When an entrusted window is shown, the pool's rebuild completion is called (`SpareState::on_shown`).
 //! - The registry lock is a leaf: no logging, window call or other lock under it. Lock order: layout → pool → first-paint gate (`crate::spare::SpareState`).
-//! - Hiding withdraws the hold ([`cancel_hold`]): tray hide (`tray::actions::hide_main_ui`, ADR-0229), restore keep-hidden, tray show and `Destroyed` all call it. Otherwise a later notification or deadline re-shows the window (a hide during the UI build would show a pop-out while main stays hidden).
+//! - Hiding withdraws the hold ([`cancel_hold`]): the hide of all windows (`ui_windows::hide_main_ui`, ADR-0229), restore keep-hidden, tray show and `Destroyed` all call it. Otherwise a later notification or deadline re-shows the window (a hide during the UI build would show a pop-out while main stays hidden).
 //! - [unverified — GUI] Whether WebView2 stops drawing a page while its parent window is hidden; if so the background color shows briefly after the show.
 // ADR-0299 (TRD S26-window-chrome §5-2; TRD S21-slot-docking §3-9)
 
@@ -629,7 +629,7 @@ fn show_path(reveal: Reveal) -> ShowPath {
 
 // Called on the main thread (module head).
 fn show_as(window: &WebviewWindow, reveal: Reveal) {
-    crate::tray::actions::with_usage_visibility(window.app_handle(), |usage| {
+    crate::ui_windows::with_usage_visibility(window.app_handle(), |usage| {
         mark_then_show(usage, window.label(), || match show_path(reveal) {
             ShowPath::Placed => crate::state::placement::show_placed(&window.as_ref().window()),
             ShowPath::Raised { activate } => raise_and_show(window, activate),
@@ -638,10 +638,10 @@ fn show_as(window: &WebviewWindow, reveal: Reveal) {
     });
 }
 
-/// Every reveal marks its window visible in usage interest — interest first, OS after, like the tray show (`tray::actions::for_each_ui_window`).
+/// Every reveal marks its window visible in usage interest — interest first, OS after, like the show of all windows (`ui_windows::for_each_ui_window`).
 // ADR-0443: the reveal is the truth — a hide that reached a window during the UI build before its hold was armed marked it hidden, and this show overtakes that hide.
 fn mark_then_show(
-    usage: &dyn crate::tray::actions::UsageVisibility,
+    usage: &dyn crate::ui_windows::UsageVisibility,
     label: &str,
     show: impl FnOnce(),
 ) {
@@ -670,7 +670,7 @@ fn raise_and_show(window: &WebviewWindow, activate: bool) {
         tracing::warn!(module = "first_paint", label, error = %e, "could not show the hidden window");
         return;
     }
-    crate::tray::actions::note_shown(window.app_handle(), label, true);
+    crate::ui_windows::note_shown(window.app_handle(), label, true);
     // TRD S26-window-chrome §5-2
     crate::state::placement::apply_deferred_maximize(&os);
     if activate {
@@ -731,7 +731,7 @@ mod tests {
     /// Records usage marks and the show into one log.
     struct OrderLog(std::cell::RefCell<Vec<String>>);
 
-    impl crate::tray::actions::UsageVisibility for OrderLog {
+    impl crate::ui_windows::UsageVisibility for OrderLog {
         fn set_visible(&self, label: &str, visible: bool) {
             self.0.borrow_mut().push(format!("usage:{label}:{visible}"));
         }

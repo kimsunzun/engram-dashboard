@@ -1,5 +1,5 @@
 // ADR-0531: the agent monitoring picker renders through the shared `Modal` — its own keys, the keymap paused, no overlay marker — and
-//   returns focus to the element focused when it opened after Esc or a backdrop press, never after a selection.
+//   returns focus to the element focused when it opened after Esc or a press outside its box (backdrop, title row), never after a selection.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,6 +23,7 @@ import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { t } from '../../i18n'
 import { Modal } from '../ui/Modal'
+import { MODAL_LIVE } from '../ui/modalStack'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
 const running = (id: string, cwd: string) =>
@@ -162,8 +163,8 @@ describe('AgentMonitoringPicker — keymap paused while open', () => {
   })
 })
 
-// ADR-0531 decision 4–5: focus goes back after Esc or a backdrop press — to the element focused when the picker opened, else into the
-//   target slot's frame — and is not moved after a selection.
+// ADR-0531 decision 4–5: focus goes back after Esc or a press outside the box (backdrop, title row) — to the element focused when the
+//   picker opened, else into the target slot's frame — and is not moved after a selection.
 describe('AgentMonitoringPicker — focus return', () => {
   /** Tab `v1` with slot `s1`: a frame holding a rich-slot-like root (`tabIndex` -1) and the opener button. */
   function slotFixture({ richRoot = true }: { richRoot?: boolean } = {}) {
@@ -201,6 +202,37 @@ describe('AgentMonitoringPicker — focus return', () => {
     open()
     fireEvent.mouseDown(overlay()!)
     expect(document.activeElement).toBe(opener)
+  })
+
+  // ADR-0540: the title row is not under the overlay, so the press lands on it.
+  it('a press on the title row closes it and returns focus the same way; a right press does not close it', () => {
+    const { opener } = slotFixture()
+    render(<div data-testid="row" data-tauri-drag-region="" {...MODAL_LIVE} />)
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    expect(fireEvent.mouseDown(screen.getByTestId('row'), { button: 2 })).toBe(false)
+    expect(overlay()).not.toBeNull()
+    expect(fireEvent.mouseDown(screen.getByTestId('row'), { button: 0 })).toBe(false)
+    expect(overlay()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('closing beneath another modal does not give the focus to a title-row button that had it (ADR-0540)', () => {
+    render(<button type="button" data-testid="caption" {...MODAL_LIVE} />)
+    render(<Host />)
+    act(() => screen.getByTestId('caption').focus())
+    open()
+    render(
+      <Modal testId="above" labelledBy="above-title">
+        <p id="above-title">above</p>
+      </Modal>,
+    )
+    const above = document.activeElement
+    expect(screen.getByTestId('above').contains(above)).toBe(true)
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(overlay()).toBeNull()
+    expect(document.activeElement).toBe(above)
   })
 
   it('opened from the slot menu: Esc returns focus to the element focused before the menu opened', () => {

@@ -45,7 +45,7 @@ export function PlainButton({
         borderRadius: 4,
         padding: '1px 8px',
         fontSize: 12,
-        cursor: off ? 'not-allowed' : 'pointer',
+        cursor: off ? 'default' : 'pointer',
         opacity: off ? 0.45 : undefined,
       }}
     >

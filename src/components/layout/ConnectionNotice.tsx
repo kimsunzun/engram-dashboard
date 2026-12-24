@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
 import { agentClient, getDaemonControl } from '../../api/clientFactory'
 import { bandView, causeText } from '../../api/connectionBand'
 import { t } from '../../i18n'
+import NoticeBand from './NoticeBand'
 
 function readStatus() {
   return { band: agentClient.connectionBand, error: agentClient.connectionError }
@@ -49,41 +50,25 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
   }
 
   return (
-    <div
+    <NoticeBand
+      severity="danger"
       role="alert"
       data-band={view.kind}
-      className="flex shrink-0 items-start gap-3 border-b border-border bg-elevated px-3 py-1 text-xs leading-5 text-foreground"
-      style={{ borderLeft: '3px solid var(--status-danger)' }}
+      action={
+        actions
+          ? { label: busy ? t('connection.reconnecting') : t('connection.reconnect'), busy, onClick: reconnect }
+          : undefined
+      }
+      dismissLabel={t('connection.dismiss')}
+      onDismiss={() => setDismissed(key)}
     >
-      {/* `wrap-anywhere` = a requirement of the covering layer (the `NoticeOverlay` doc) — the cause can carry a long path. */}
-      <div className="min-w-0 flex-1 wrap-anywhere">
-        <span className="font-medium">{t('connection.head')}</span>
-        {view.cause !== null && (
-          <>
-            {' '}
-            <span className="opacity-90">{causeText(view.cause)}</span>
-          </>
-        )}
-      </div>
-      {actions && (
-        <button
-          type="button"
-          className="shrink-0 rounded border border-border bg-surface px-2 leading-5 hover:bg-background disabled:cursor-default disabled:opacity-50"
-          disabled={busy}
-          aria-busy={busy}
-          onClick={reconnect}
-        >
-          {busy ? t('connection.reconnecting') : t('connection.reconnect')}
-        </button>
+      <span className="font-medium">{t('connection.head')}</span>
+      {view.cause !== null && (
+        <>
+          {' '}
+          <span className="opacity-90">{causeText(view.cause)}</span>
+        </>
       )}
-      <button
-        type="button"
-        aria-label={t('connection.dismiss')}
-        className="shrink-0 rounded px-2 opacity-70 hover:opacity-100"
-        onClick={() => setDismissed(key)}
-      >
-        ✕
-      </button>
-    </div>
+    </NoticeBand>
   )
 }

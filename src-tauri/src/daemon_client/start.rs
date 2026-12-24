@@ -243,7 +243,7 @@ impl Drop for InFlight<'_> {
 }
 
 impl LaunchAdmission {
-    pub(crate) fn new(rt: Handle, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(rt: Handle, clock: Arc<dyn Clock>) -> Self {
         Self {
             state: Mutex::new(Admission::default()),
             ended: Condvar::new(),
@@ -282,8 +282,9 @@ impl LaunchAdmission {
     /// Quit's half before its `Exit` stop (ADR-0445 decision 4 steps 1–2): closes the admission, waits for the launch calls in
     ///   flight (no cutoff — one log line first), then reads `daemon.json` once and ends every spawned, not-published daemon still
     ///   up that the record does not name — identity-checked, so a pid now owned by another process is left alone. A record that
-    ///   names it leaves it to the stop; an unreadable record (a real I/O error) kills nothing.
-    pub(crate) fn end_unpublished(&self, reader: &dyn RecordReader, process: &dyn TargetProcess) {
+    ///   names it leaves it to the stop; an unreadable record (a real I/O error) kills nothing. A real-daemon test drives this
+    ///   directly (`tests/stop_smoke.rs`).
+    pub fn end_unpublished(&self, reader: &dyn RecordReader, process: &dyn TargetProcess) {
         let in_flight = self.close();
         if in_flight > 0 {
             tracing::info!(in_flight, "quit: waiting for daemon launch calls in flight");

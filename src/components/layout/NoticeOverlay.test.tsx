@@ -65,7 +65,7 @@ describe('NoticeOverlay', () => {
     expect(viewport?.contains(stack())).toBe(true)
   })
 
-  it('with several it stacks in the given order and separates rows with a 1px gap of the app background', () => {
+  it('with several it stacks in the given order with no gap of its own', () => {
     render(
       <NoticeOverlay>
         <div role="alert">first</div>
@@ -75,7 +75,6 @@ describe('NoticeOverlay', () => {
     )
     expect([...stack().children]).toEqual([screen.getByRole('alert'), screen.getByRole('status')])
     expect(stack().className).toMatch(/\bflex-col\b/)
-    expect(stack().className).toMatch(/\bgap-px\b/)
-    expect(stack().className).toMatch(/\bbg-background\b/)
+    expect(stack().className).not.toMatch(/\bgap-/)
   })
 })

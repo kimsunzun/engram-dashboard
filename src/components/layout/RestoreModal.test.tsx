@@ -1,7 +1,8 @@
 // RestoreModal — it covers main and blocks input · shortcuts stop · it closes only by state (TRD S21-storage §6-7 · §8 「frontend modal」).
 //
 // Run the whole wiring (AppLayout + restoreClient + the shortcut dispatcher) over a fake IPC — the modal alone cannot measure 「blocks main」
-// (the lock is one set: AppLayout's `inert` plus the modal's focus · stop).
+// (the lock is one set: the modal stack's `inert` plus the modal's focus · stop). The title row that stays usable (ADR-0540) is in
+// `titleRowUnderModal.test.tsx`; the stand-in WindowLayout here has none, so everything is blocked.
 
 import { StrictMode, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -42,8 +43,8 @@ function mount(initial: RestoreStatusView, opts: { strict?: boolean } = {}) {
   const client = createRestoreClient(f.ipc)
   const ui = <AppLayout restore={client} />
   const r = render(opts.strict ? <StrictMode>{ui}</StrictMode> : ui)
-  // The first child of the fragment = the layout layer that gets locked.
-  const layer = () => r.container.firstElementChild as HTMLElement
+  // The body child the modal stack locks.
+  const layer = () => r.container
   return { f, client, layer, ...r }
 }
 
@@ -92,6 +93,25 @@ describe('RestoreModal — covers and blocks', () => {
     expect(layer().contains(screen.getByTestId('under-input'))).toBe(true)
     // The modal is outside the locked layer — if inside, it locks itself too.
     expect(layer().contains(dialog())).toBe(false)
+  })
+
+  // ADR-0540: only the modal stack blocks — so it must hold from the commit that draws the question, before anything can paint or be pressed.
+  it('from the commit that draws the question the window is locked, the focus is in it and the shortcuts are stopped', async () => {
+    const { f, layer } = mount(view('none'))
+    await settle()
+    // A MutationObserver callback is the first code to run after that commit.
+    const atCommit: unknown[] = []
+    const observer = new MutationObserver(() => {
+      if (overlay() === null || atCommit.length > 0) return
+      fireCtrlTab(document.body)
+      atCommit.push(layer().hasAttribute('inert'), document.activeElement === acceptBtn(), shortcut.mock.calls.length)
+    })
+    observer.observe(document.body, { childList: true })
+    f.server.view = view('awaiting')
+    f.push('awaiting')
+    await settle()
+    observer.disconnect()
+    expect(atCommit).toEqual([true, true, 0])
   })
 
   it('the notice layer is also inside the locked layer, and the modal is outside it · above it (z-50 > 40)', async () => {

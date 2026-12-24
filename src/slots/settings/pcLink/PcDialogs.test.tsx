@@ -24,7 +24,8 @@ vi.mock('../../../commands/keybindings', async importOriginal => ({
 }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
-import { useModalLayer } from '../../../components/ui/modalStack'
+import { Modal } from '../../../components/ui/Modal'
+import { MODAL_LIVE, useModalLayer } from '../../../components/ui/modalStack'
 import { CONNECT_WAIT_MS } from './AddPcDialog'
 import { ask, click, daemon, isOff, open, pastHold, PC_ID, pc, push, seam, state } from './testing/dialogFixtures'
 
@@ -88,6 +89,24 @@ describe('the top layer and the modal stack', () => {
     await act(async () => {})
     expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
     expect(document.activeElement).toBe(screen.getByTestId('opener'))
+  })
+
+  // ADR-0540: a title-row button is not inert under a modal, so it could take the focus out of the modal still open.
+  it('closing beneath another modal does not give the focus to a title-row button that had it', async () => {
+    render(<button type="button" data-testid="caption" {...MODAL_LIVE} />)
+    await open(null, state(), inSlot)
+    screen.getByTestId('caption').focus()
+    await ask({ kind: 'add' })
+    render(
+      <Modal testId="above" labelledBy="above-title">
+        <p id="above-title">above</p>
+      </Modal>,
+    )
+    const above = document.activeElement
+    expect(screen.getByTestId('above').contains(above)).toBe(true)
+    await ask(null)
+    expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
+    expect(document.activeElement).toBe(above)
   })
 })
 

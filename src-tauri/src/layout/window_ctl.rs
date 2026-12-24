@@ -198,7 +198,7 @@ pub trait WindowOps {
     fn apply_deferred(&self, label: &str);
     fn foreground_is_ours(&self) -> bool;
     fn set_focus(&self, label: &str);
-    /// Shows all windows without stealing focus — the body of [`Activation::NoSteal`] (the window order of `tray::actions`, prewarmed window skipped, [`show_one_no_steal`] per window, only main gets `focus`). Bringing a hidden window to the front calls it inside the same job.
+    /// Shows all windows without stealing focus — the body of [`Activation::NoSteal`] (the window order of `ui_windows`, prewarmed window skipped, [`show_one_no_steal`] per window, only main gets `focus`). Bringing a hidden window to the front calls it inside the same job.
     fn show_all_no_steal(&self);
 }
 

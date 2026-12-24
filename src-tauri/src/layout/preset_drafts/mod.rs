@@ -386,8 +386,8 @@ pub trait DraftDaemon: Send + Sync {
     ) -> BoxFuture<'_, Result<String, DaemonFailure>>;
 }
 
-/// Where the store's notices go, and the held quit's release — ADR-0012 seam (production = Tauri events and the tray quit, tests
-/// = a recorder).
+/// Where the store's notices go, and the held quit's release — ADR-0012 seam (production = Tauri events and the app's quit
+/// `app_exit::quit_app`, tests = a recorder).
 pub trait DraftEvents: Send + Sync {
     fn updated(&self, windows: &[String], notice: &DraftNotice);
     fn changed(&self, change: &DraftsChanged);

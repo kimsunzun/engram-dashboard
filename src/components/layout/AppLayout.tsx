@@ -25,26 +25,23 @@ export default function AppLayout({ restore = restoreClient }: Props) {
 
   return (
     <>
-      {/* The notice is also inside the layer that gets locked — while asking, the notice's ✕ is also blocked. The title bar (window buttons · draggable area) is also inside this layer so it is blocked together —
-            keeping the title bar alive while asking is not a small change, so we did not do it (TRD S26-window-chrome §12-2 「modal · title row」). */}
-      <div inert={awaiting} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-        {/* The wrapping area = `WindowLayout`'s place. The notice layer attaches not to this area but to the area below the title bar inside `WindowLayout` (the same place on every screen). */}
-        <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-          <WindowLayout
-            label={MAIN_WINDOW_LABEL}
-            notices={
-              <NoticeOverlay
-              // ADR-0276: the state file notice covers the layout without pushing it (the rejected alternative = a pushing flow block).
-              // ADR-0277: the connection band is also covered in this layer (ADR-0180 amendment).
-              // It covers below the title bar; the title bar itself is not covered (T-66).
-              >
-                {/* The connection band is at the very top — if it cannot attach to the daemon nothing else works, so it must be read first (session judgment). */}
-                <ConnectionNotice actions />
-                <StateFileNotice stateFile={status?.state_file} saves={status?.saves} />
-              </NoticeOverlay>
-            }
-          />
-        </div>
+      {/* ADR-0540: no `inert` here while the restore question asks — it would block the title row too; the modal stack blocks the rest. */}
+      {/* The wrapping area = `WindowLayout`'s place. The notice layer attaches not to this area but to the area below the title bar inside `WindowLayout` (the same place on every screen). */}
+      <div style={{ height: '100%', position: 'relative' }}>
+        <WindowLayout
+          label={MAIN_WINDOW_LABEL}
+          notices={
+            <NoticeOverlay
+            // ADR-0276: the state file notice covers the layout without pushing it (the rejected alternative = a pushing flow block).
+            // ADR-0277: the connection band is also covered in this layer (ADR-0180 amendment).
+            // It covers below the title bar; the title bar itself is not covered (T-66).
+            >
+              {/* The connection band is at the very top — if it cannot attach to the daemon nothing else works, so it must be read first (session judgment). */}
+              <ConnectionNotice actions />
+              <StateFileNotice stateFile={status?.state_file} saves={status?.saves} />
+            </NoticeOverlay>
+          }
+        />
       </div>
       {/* Draw the covering layer only while asking — if always laid down, even transparent it eats clicks beneath it. */}
       {awaiting && <RestoreModal status={status} onAnswer={restore.answer} />}

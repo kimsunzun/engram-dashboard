@@ -619,7 +619,7 @@ function Toggle({
         borderRadius: 8,
         border: '1px solid var(--border)',
         background: checked ? 'var(--accent)' : 'var(--bg-secondary)',
-        cursor: unavailable ? 'not-allowed' : 'pointer',
+        cursor: unavailable ? 'default' : 'pointer',
         opacity: unavailable ? 0.45 : undefined,
       }}
     >

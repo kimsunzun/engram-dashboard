@@ -132,6 +132,20 @@ describe('TitleRow — layout · drag spot', () => {
     expect([row().style.height, row().dataset.maximized, row().style.paddingLeft]).toEqual(['28px', 'true', '70px'])
   })
 
+  // ADR-0540: an open modal's overlay starts at this value.
+  it('publishes its current height on the document element — follows maximize · restore · gone with the row', () => {
+    const published = () => document.documentElement.style.getPropertyValue('--title-row-height')
+    const f = fakeFrame()
+    const view = renderRow({ frame: f.source })
+    expect(published()).toBe('34px')
+    f.set({ ...FRAME, maximized: true })
+    expect([published(), row().style.height]).toEqual(['28px', '28px'])
+    f.set({ ...FRAME, maximized: false })
+    expect([published(), row().style.height]).toEqual(['34px', '34px'])
+    view.unmount()
+    expect(published()).toBe('')
+  })
+
   it('before receiving the window fact = normal height · front window · draws buttons', () => {
     renderRow({ frame: fakeFrame(null).source })
     expect([row().style.height, row().dataset.windowActive]).toEqual(['34px', 'true'])
