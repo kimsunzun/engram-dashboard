@@ -1,0 +1,77 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PC 연결 구조 (iroh)</title><style>
+:root{color-scheme:dark;--bg:#14171c;--pn:#1b1f26;--fg:#e4e7ec;--mu:#a3acb9;--ln:#343b47;--app:#6ea8fe;--dae:#e5b567;--agt:#7fcf9a}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 "Segoe UI","Malgun Gothic",sans-serif}
+main{max-width:1040px;margin:0 auto;padding:40px 20px 80px}h1{font-size:28px;margin:0 0 8px}h2{font-size:20px;margin:52px 0 8px}p{max-width:74ch;margin:8px 0}
+figure{margin:18px 0;background:var(--pn);border:1px solid var(--ln);border-radius:12px;padding:16px;overflow-x:auto}figcaption{color:var(--mu);font-size:14px;margin-top:10px}svg{display:block;width:100%;min-width:760px;height:auto}
+svg text{fill:var(--fg);font-family:inherit}.t{font-size:15px;font-weight:600;text-anchor:middle}.s{font-size:12.5px;fill:var(--mu)!important;text-anchor:middle}.h{font-size:14px;font-weight:600}.x{font-size:20px;font-weight:700;fill:#f08080!important;text-anchor:middle}
+.b{fill:#232933;stroke:#4a5362}.g{fill:none;stroke:var(--ln)}.app{stroke:var(--app)}.dae{stroke:var(--dae)}.agt{stroke:var(--agt)}.app-t{fill:var(--app)!important}.dae-t{fill:var(--dae)!important}
+.l{fill:none;stroke:#8791a1;stroke-width:1.6}.dash{stroke-dasharray:6 5}.no{stroke:#f08080;stroke-dasharray:5 5}.lane{stroke:var(--ln);stroke-dasharray:3 5}.dot{fill:#8791a1}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--ln);vertical-align:top}th{color:var(--mu);font-weight:600}.tw{overflow-x:auto}code{font:13.5px Consolas,monospace;background:#262c36;padding:1px 5px;border-radius:4px}
+details{margin-top:28px;border:1px solid var(--ln);border-radius:10px;padding:12px 16px}summary{cursor:pointer;font-weight:600}td:first-child{white-space:nowrap}</style></head><body>
+<svg width="0" height="0" style="position:absolute;min-width:0;width:0"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8791a1"/></marker></defs></svg><main>
+<h1>PC 연결 구조 (iroh)</h1>
+<p><strong>두 PC의 데몬끼리 직접 연결하고, 그 위로 에이전트의 메일과 목록만 오간다.</strong> 다른 PC의 터미널 화면을 보거나 에이전트를 직접 조작하는 기능은 아니다.</p>
+<p>iroh는 이 통로를 만드는 라이브러리다. 상대의 IP를 몰라도 ID로 찾고, 공유기 뒤에 있는 PC끼리도 암호화된 연결을 열어 준다.</p>
+<figure><svg viewBox="0 0 1000 470" role="img" aria-label="두 PC의 데몬이 직접 연결되고, 앱과 에이전트는 각자의 데몬에만 붙는다">
+<rect x="20" y="120" width="330" height="335" rx="12" class="g app"/><text x="40" y="146" class="h app-t" style="text-anchor:start">PC A (예: 집)</text>
+<rect x="650" y="120" width="330" height="335" rx="12" class="g app"/><text x="670" y="146" class="h app-t" style="text-anchor:start">PC B (예: 노트북)</text>
+<rect x="45" y="160" width="280" height="54" rx="8" class="b app" /><text x="185" y="183" class="t">앱</text><text x="185" y="202" class="s">화면만 그림</text><rect x="45" y="250" width="280" height="80" rx="8" class="b dae" /><text x="185" y="286" class="t">데몬</text><text x="185" y="305" class="s">연결을 맺고, 믿는 PC 목록을 지킴</text><rect x="45" y="372" width="280" height="60" rx="8" class="b agt" /><text x="185" y="398" class="t">에이전트</text><text x="185" y="417" class="s">claude · codex</text>
+<rect x="675" y="160" width="280" height="54" rx="8" class="b app" /><text x="815" y="183" class="t">앱</text><text x="815" y="202" class="s">화면만 그림</text><rect x="675" y="250" width="280" height="80" rx="8" class="b dae" /><text x="815" y="286" class="t">데몬</text><text x="815" y="305" class="s">연결을 맺고, 믿는 PC 목록을 지킴</text><rect x="675" y="372" width="280" height="60" rx="8" class="b agt" /><text x="815" y="398" class="t">에이전트</text><text x="815" y="417" class="s">claude · codex</text>
+<path d="M185 217V246" class="l " marker-end="url(#a)" marker-start="url(#a)"/><path d="M185 333V368" class="l " marker-end="url(#a)" marker-start="url(#a)"/><path d="M815 217V246" class="l " marker-end="url(#a)" marker-start="url(#a)"/><path d="M815 333V368" class="l " marker-end="url(#a)" marker-start="url(#a)"/>
+<rect x="400" y="20" width="200" height="60" rx="8" class="b dim" stroke-dasharray="6 5"/><text x="500" y="46" class="t">주소 조회 서버</text><text x="500" y="65" class="s">ID로 지금 주소를 알려 줌</text><rect x="400" y="140" width="200" height="60" rx="8" class="b dim" stroke-dasharray="6 5"/><text x="500" y="166" class="t">릴레이 서버</text><text x="500" y="185" class="s">직접 안 될 때 대신 전달</text>
+<path d="M327 252L397 62" class="l dash" marker-end="url(#a)"/><path d="M673 252L603 62" class="l dash" marker-end="url(#a)"/><path d="M327 266L397 188" class="l dash" marker-end="url(#a)" marker-start="url(#a)"/><path d="M673 266L603 188" class="l dash" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M330 300H670" class="l" style="stroke:#e5b567;stroke-width:2.2" marker-end="url(#a)" marker-start="url(#a)"/><text x="500" y="286" class="t" style="text-anchor:middle">직접 연결 (암호화된 UDP)</text><text x="500" y="325" class="s" style="text-anchor:middle">오가는 것: 메일, 에이전트 목록</text>
+</svg><figcaption>앱과 에이전트는 자기 PC의 데몬에만 붙는다. 점선은 해당 연결 방법을 켰을 때만 쓰는 외부 서버이고, 서버는 메일 내용을 볼 수 없다.</figcaption></figure>
+<h2>연결되는 순서</h2>
+<figure><svg viewBox="0 0 1000 470" role="img" aria-label="주소 찾기, 암호화 연결, 신뢰 목록 확인 순서">
+<rect x="100" y="8" width="140" height="36" rx="8" class="b dae" /><text x="170" y="31" class="t">PC A 데몬</text><rect x="410" y="8" width="180" height="36" rx="8" class="b dim" /><text x="500" y="31" class="t">주소를 아는 곳</text><rect x="760" y="8" width="140" height="36" rx="8" class="b dae" /><text x="830" y="31" class="t">PC B 데몬</text>
+<path d="M170 44V455" class="lane"/><path d="M500 44V165" class="lane"/><path d="M830 44V455" class="lane"/>
+<text x="8" y="92" class="h" style="text-anchor:start">1</text><path d="M176 95H492" class="l " marker-end="url(#a)"/><text x="335" y="84" class="s" style="text-anchor:middle">「이 ID의 PC는 지금 어디 있나?」</text><path d="M494 135H178" class="l " marker-end="url(#a)"/><text x="335" y="124" class="s" style="text-anchor:middle">IP 주소</text>
+<text x="8" y="202" class="h" style="text-anchor:start">2</text><path d="M176 205H822" class="l " marker-end="url(#a)" marker-start="url(#a)"/><text x="500" y="193" class="s" style="text-anchor:middle">암호화 연결을 열고, 상대가 정말 그 ID의 주인인지 서로 확인</text>
+<text x="8" y="262" class="h" style="text-anchor:start">3</text><rect x="725" y="235" width="210" height="54" rx="8" class="b dae" /><text x="830" y="258" class="t">목록에 A가 있나?</text><text x="830" y="277" class="s">B가 믿는 PC 목록</text>
+<path d="M822 330H178" class="l " marker-end="url(#a)"/><text x="500" y="318" class="s" style="text-anchor:middle">있음 → 버전이 같은지 확인하고 「연결됨」</text>
+<path d="M822 395H178" class="l no" marker-end="url(#a)"/><text x="500" y="383" class="s" style="text-anchor:middle">없음 → 바로 거절</text>
+<rect x="715" y="412" width="230" height="42" rx="8" class="b dim" /><text x="830" y="438" class="t">「연결을 시도한 PC」에 A 표시</text>
+</svg><figcaption>A가 B를 추가해도 B의 목록에 A가 없으면 거절된다. 그래서 두 PC에서 서로 추가해야 「연결됨」이 된다.</figcaption></figure>
+<p>ID는 PC마다 만들어지는 공개키다. 남에게 알려 줘도 되고, 짝이 되는 비밀키가 그 PC 안에만 있어서 다른 PC가 흉내 낼 수 없다. 거절된 뒤에도 A는 최대 60초 간격으로 다시 시도하므로, B에서 A를 추가하면 곧 연결된다.</p>
+<h2>1번에서 상대를 찾는 방법</h2>
+<div class="tw"><table><tr><th>설정 이름</th><th>어떻게 닿나</th><th>언제 쓰나</th><th>밖에 알려지는 것</th></tr>
+<tr><td>같은 네트워크</td><td>공유기 안에서 서로 알림을 보내 찾는다</td><td>같은 공유기</td><td>같은 망의 기기에 이름, ID, 내부 주소</td></tr>
+<tr><td>릴레이 서버</td><td>양쪽이 릴레이에 접속해 두고 만난다. 가능하면 직접 연결로 바뀐다</td><td>서로 다른 네트워크</td><td>릴레이 운영자에게 ID와 IP</td></tr>
+<tr><td>외부 직접 연결</td><td>IP:포트를 직접 입력한다</td><td>받는 쪽 공유기 포트를 열 수 있을 때</td><td>없음</td></tr>
+<tr><td>주소 조회 서버</td><td>ID와 지금 주소를 등록해 두고 찾는다</td><td>두 PC가 다른 릴레이를 쓸 때</td><td>조회 서버에 ID와 IP</td></tr></table></div>
+<p>「다른 PC와 연결」 스위치가 꺼져 있거나 켠 방법이 하나도 없으면, 데몬은 PC 연결용 통신을 아예 열지 않는다.</p>
+<h2>데몬 안에서 지나가는 길</h2>
+<figure><svg viewBox="0 0 1000 400" role="img" aria-label="데몬 안에서 PC 추가와 메일이 지나가는 부분">
+<rect x="15" y="60" width="150" height="64" rx="8" class="b app" /><text x="90" y="88" class="t">앱</text><text x="90" y="107" class="s">사람이 누름</text><rect x="15" y="225" width="150" height="64" rx="8" class="b agt" /><text x="90" y="253" class="t">에이전트</text><text x="90" y="272" class="s">engram 명령</text>
+<rect x="205" y="20" width="625" height="365" rx="12" class="g dae"/><text x="225" y="46" class="h dae-t" style="text-anchor:start">데몬 안</text>
+<rect x="230" y="65" width="150" height="64" rx="8" class="b dae" /><text x="305" y="93" class="t">PC 연결 명령</text><text x="305" y="112" class="s">peer.*</text><rect x="430" y="150" width="170" height="64" rx="8" class="b dae" /><text x="515" y="178" class="t">승인</text><text x="515" y="197" class="s">사람에게 허용할지 물음</text><rect x="640" y="65" width="170" height="64" rx="8" class="b dae" /><text x="725" y="93" class="t">믿는 PC 목록</text><text x="725" y="112" class="s">이 PC의 키 · 상대 ID</text>
+<rect x="430" y="295" width="170" height="64" rx="8" class="b dae" /><text x="515" y="323" class="t">메일 · 에이전트 목록</text><text x="515" y="342" class="s">보내고 받기</text><rect x="640" y="240" width="170" height="64" rx="8" class="b dae" /><text x="725" y="268" class="t">연결 실행</text><text x="725" y="287" class="s">찾기 · 받기 · 재연결</text><rect x="865" y="240" width="125" height="64" rx="8" class="b dim" /><text x="927.5" y="268" class="t">iroh</text><text x="927.5" y="287" class="s">실제 통로</text>
+<path d="M165 92H226" class="l " marker-end="url(#a)"/><path d="M165 245H200Q215 245 215 230V125Q215 110 226 110" class="l " marker-end="url(#a)"/><path d="M380 85H636" class="l " marker-end="url(#a)"/><text x="508" y="75" class="s" style="text-anchor:middle">사람: 바로 반영</text>
+<path d="M305 129V182H426" class="l " marker-end="url(#a)"/><text x="320" y="172" class="s" style="text-anchor:start">에이전트</text><path d="M600 182H690V133" class="l " marker-end="url(#a)"/><text x="700" y="170" class="s" style="text-anchor:start">허용하면</text>
+<path d="M775 129V236" class="l " marker-end="url(#a)"/><text x="767" y="215" class="s" style="text-anchor:end">목록대로</text><path d="M810 272H861" class="l " marker-end="url(#a)" marker-start="url(#a)"/><path d="M165 275H190V327H426" class="l " marker-end="url(#a)"/><text x="300" y="317" class="s" style="text-anchor:middle">메일 보내기</text><path d="M600 327H725V308" class="l " marker-end="url(#a)" marker-start="url(#a)"/>
+</svg><figcaption>사람이 앱에서 추가하면 바로 반영되고, 에이전트가 추가하려 하면 사람의 승인을 거친다. 승인 창이 뜨는 이유가 이것이다.</figcaption></figure>
+<h2>메일을 보냈을 때 나오는 결과</h2>
+<div class="tw"><table><tr><th>상황</th><th>보낸 쪽이 받는 답</th></tr>
+<tr><td>상대 PC와 에이전트가 모두 켜져 있음</td><td>전달됨</td></tr>
+<tr><td>상대 PC는 켜져 있고 에이전트만 꺼져 있음</td><td>보관됨. 그 에이전트를 켜면 전달된다</td></tr>
+<tr><td>상대 PC가 꺼져 있거나 연결이 끊김</td><td>전달 안 됨. 나중에 다시 보내 주지 않는다</td></tr>
+<tr><td>보낸 직후, 답이 오기 전에 끊김</td><td>확인 안 됨. 받았는지 알 수 없다</td></tr></table></div>
+<h2>테스트에서 확인하는 곳</h2>
+<div class="tw"><table><tr><th>테스트</th><th>확인하는 것</th></tr>
+<tr><td>연결을 끈 채 설정 화면</td><td>앱 화면과 믿는 PC 목록</td></tr>
+<tr><td>집, PC 1대</td><td>켠 방법만 실제로 열리는지, 끄면 아무것도 안 여는지</td></tr>
+<tr><td>집, 같은 공유기 2대</td><td>찾기, 서로 추가, 거절, 메일 네 가지 결과, 재연결</td></tr>
+<tr><td>집, 다른 네트워크 2대</td><td>릴레이와 주소 조회, 네트워크가 바뀐 뒤 재연결</td></tr></table></div>
+<details><summary>코드 위치와 저장 파일</summary><div class="tw"><table><tr><th>부분</th><th>위치</th></tr>
+<tr><td>연결 전체</td><td><code>crates/engram-dashboard-daemon/src/link/peer/</code></td></tr>
+<tr><td>연결 실행</td><td><code>runtime.rs</code> (<code>PeerLink</code>), PC별 연결 선택은 <code>book.rs</code></td></tr>
+<tr><td>목록에 없는 PC 거절</td><td><code>gate.rs</code></td></tr>
+<tr><td>믿는 PC 목록, 키</td><td><code>store.rs</code>, <code>trusted.rs</code>, <code>identity.rs</code></td></tr>
+<tr><td>승인</td><td><code>approvals.rs</code>, 창을 고르는 곳은 <code>src/ask_user.rs</code></td></tr>
+<tr><td>메일, 에이전트 목록</td><td><code>mail.rs</code>, <code>directory.rs</code></td></tr>
+<tr><td>iroh를 감싼 곳</td><td><code>crates/engram-dashboard-transport/src/iroh.rs</code>. iroh 타입은 이 밖으로 나오지 않는다</td></tr>
+<tr><td>설정 화면</td><td><code>src/slots/settings/pcLink/</code></td></tr>
+<tr><td>비밀키 파일</td><td><code>peer-key.*</code>. Windows 계정으로 암호화해 저장</td></tr>
+<tr><td>믿는 PC 목록 파일</td><td><code>peers.*.json</code>. 서명이 있어 밖에서 고치면 다시 확인을 묻는다</td></tr></table></div></details>
+</main></body></html>

@@ -2,7 +2,7 @@
 
 ## Know first
 - **The user will only type `/engram-handoff load` at home and wants to be guided.** Do the building and starting yourself; give the user one small step at a time (what to press → what should show), Korean, short, no labels such as T-numbers without saying what they are. The user lost much of 2026-12-24 to a wrong scope (main offered the whole 142-row checklist and an app-wide structure page while the user meant the PC link only). **Scope = the PC link only.**
-- First thing after the load report: show how the PC link is built as a small Korean HTML figure (app ↔ daemon ↔ iroh ↔ the other PC's daemon; relay, address lookup, same network, direct). The user asked for the structure first (「일단 음.. 우리 구조부터 html로 보자」, meant for iroh). None was made for the current code.
+- First thing after the load report: show how the PC link is built as a small Korean HTML figure (app ↔ daemon ↔ iroh ↔ the other PC's daemon; relay, address lookup, same network, direct). The user asked for the structure first (「일단 음.. 우리 구조부터 html로 보자」, meant for iroh). It is made: `docs/process/S37-multi-daemon/structure.html` (2026-12-25) — open it for the user, do not make another.
 - At home the network is the user's own: "Connect with other PCs" may be turned on there (never at work). Ask once whether this really is the home network and whether the second PC is ready.
 - Load runs (CPU load on purpose) need the user's approval. A master merge needs the user's approval each time; push does not.
 
