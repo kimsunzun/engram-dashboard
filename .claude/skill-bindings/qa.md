@@ -1,7 +1,7 @@
 # qa binding — engram-dashboard
 
 - This file is the canonical source for this project's qa rules and commands. The canonical source for the gate list is `.github/workflows/ci.yml`.
-- The full-regression procedure · GUI measurement recipes · window control are in `.claude/skill-bindings/qa-verify.md` — open it only when doing that work.
+- The local run of the CI jobs · GUI measurement recipes · window control are in `.claude/skill-bindings/qa-verify.md` — open it only when doing that work.
 - ★This file is CI test input★ — `src/util/launcherWiring.test.ts` reads the lines inside code fences. Keep the `build-client-shell.mjs` call inside the fence, and do not put in a line that builds the shell package directly with `cargo build -p`.
 
 ## Run table
@@ -12,16 +12,17 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 |---|---|---|
 | Docs only — `docs/**` · root `*.md` · `.claude/**` (except `qa.md`) | none | off |
 | Source with comment-only changes (see "Comment-only verdict" below) | none | off |
-| `.claude/skill-bindings/qa.md` | full regression | off |
-| Test files only — `*.test.ts(x)` · `crates/*/tests/**` · `src-tauri/tests/**` | full regression | off |
-| Rust source · `Cargo.toml` · `Cargo.lock` | full regression | off |
-| Frontend — `src/**` · `public/**` · `index.html` · `package*.json` · `vite.config.*` · `src-tauri/tauri.conf.json` | full regression | on · GUI |
-| Shell change that alters a Tauri command · IPC response format | full regression | on · GUI |
-| Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | full regression | on · GUI |
-| claude · codex lane paths ("Local lanes") | full regression + that lane | per row |
-| `src-tauri/src/discovery/**` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` | full regression + shell real-daemon lane | per row |
-| `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | full regression + real host runtime lane | off |
-| Anything else · cannot decide | full regression | off |
+| `.claude/skill-bindings/qa.md` | affected set | off |
+| Test files only — `*.test.ts(x)` · `crates/*/tests/**` · `src-tauri/tests/**` | affected set | off |
+| Rust source · `Cargo.toml` · `Cargo.lock` | affected set | off |
+| Frontend — `src/**` · `public/**` · `index.html` · `package*.json` · `vite.config.*` · `src-tauri/tauri.conf.json` | affected set | on · GUI |
+| Shell change that alters a Tauri command · IPC response format | affected set | on · GUI |
+| Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | affected set | on · GUI |
+| claude · codex lane paths ("Local lanes") | affected set + that lane | per row |
+| `src-tauri/src/discovery/**` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` | affected set + shell real-daemon lane | per row |
+| `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | affected set + real host runtime lane | off |
+| Anything else | affected set | off |
+| Cannot decide what a change reaches | affected set + full CI run | per row |
 
 - If a doc · binding diff changed a command, run only the changed command once, literally.
 - Comment-only verdict — it is comment-only if both lines below output 0 lines and there is no new untracked `.rs` · `.ts` · `.tsx`:
@@ -32,12 +33,12 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - In `.rs`, a line starting with `*` is not a comment — it is a dereference assignment (`*x.lock().unwrap() = …`).
 - If a changed file contains `ts(export`, it is the "Rust source" row even when comment-only — that doc comment flows into the generated files (`bindings/*.ts`) and breaks the sync gate.
 - Scope definitions:
-  - **Full regression** = running the three CI jobs (`backend` · `gates` · `frontend`) locally. Procedure = qa-verify "Full regression — the three CI jobs run locally".
-  - **Affected module** = that module's line in "Per-module commands" below. Use it for reproduction commands · small-fix checks.
-- Local order = full regression → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
+  - **Affected set** = what `node scripts/affected-tests.mjs` prints for the current change (ADR-0544): the tests of the changed crates and of those that read a changed file, a compile check of the crates that depend on them, the frontend checks. Run every printed line by split run, and put the script's output in the report. It takes the whole branch since master; `--base <commit>` narrows it to what changed after a commit that already passed.
+  - **Full CI run** = the six jobs of `ci.yml` with the verdict job `full suite`, started by hand (`docs/handbook/branch-commit.md` "Integration"). Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" replaces it.
+- Local order = affected set → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
 - If an unlabeled failure remains after triage, stop there — do not run the token lanes (claude · codex).
 
-## Full regression = local
+## Affected set = local, everything = CI
 
 - qa measures the working tree — it does not wait for commit · push. Main commits after qa.
 - At start, qa writes the tree it measured as a fingerprint and puts it in the report — the tree id made by adding only the payload's changed-file list onto a copy of the index, plus HEAD (the real index is not touched). Only the list is added, so untracked folders unrelated to the change do not mix in. Paths that exist in neither the working tree nor the index (the old path of a staged rename) are filtered out by `ls-files`:
@@ -47,7 +48,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
   ```
 - If no `HEAD=` line is printed, the fingerprint failed — put the printed error in the report. Do not discard the error output.
 - After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
-- The CI verdict does not enter the qa verdict — CI is the integration check after push (`CLAUDE.md` "Branches and commits" · how to read it is in `docs/handbook/branch-commit.md`).
+- The CI verdict does not enter the qa verdict. A test that breaks in a crate that was only compiled locally shows in the full CI run.
 - What CI cannot run = GUI measurement · real claude tests (CI `--skip` list) · `#[ignore]` tests → "Local lanes" · "GUI measurement".
 - The differences between local and CI command lines are intended — do not align them: `--locked` only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.
 
@@ -95,19 +96,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 ### Per-module commands
 
+★`scripts/affected-tests.mjs` reads this table★ — a row = names split by ` · `, then its commands in order; in the second column only commands stand in backticks, and `<name>` is the row name.
+
 | Module | Command |
 |---|---|
-| base · command · protocol · messaging · asset-library · tray-launch | `cargo test -p engram-dashboard-<name>` |
-| platform · agent · daemon | `cargo test -p engram-dashboard-<name> -- --test-threads=4` — for daemon, first `node scripts/build-plugins.mjs` (the `harness.list` tests of `control_agent` use the test plugin) |
+| base · command · protocol · messaging · asset-library · tray-launch · agent-harness-api | `cargo test -p engram-dashboard-<name>` |
+| platform · agent | `cargo test -p engram-dashboard-<name> -- --test-threads=4` |
+| daemon | `node scripts/build-plugins.mjs` · `cargo test -p engram-dashboard-daemon -- --test-threads=4` |
 | cli | `cargo test -p engram-dashboard-cli --bins --test engram_cli -- --test-threads=4` |
-| plugin-host | `node scripts/build-plugins.mjs`, then `cargo test -p engram-dashboard-plugin-host` — without the test plugins (`tests/plugins/*/plugin.wasm`) the tests fail |
-| transport | `cargo test -p engram-dashboard-transport` · the same line with `--all-features` · `cargo check -p engram-dashboard-transport --features ws` · `cargo check -p engram-dashboard-transport --features iroh` — all four |
-| shell (`src-tauri`) | `cargo test -p engram-dashboard --test <target>` — target = `layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit` |
+| plugin-host | `node scripts/build-plugins.mjs` · `cargo test -p engram-dashboard-plugin-host` |
+| built-in plugin | `node scripts/build-plugins.mjs` · `cargo test --locked --manifest-path plugins/builtin-agent-harnesses/Cargo.toml --target-dir target/wasm` |
+| transport | `cargo test -p engram-dashboard-transport` · `cargo test -p engram-dashboard-transport --all-features` · `cargo check -p engram-dashboard-transport --features ws` · `cargo check -p engram-dashboard-transport --features iroh` |
+| shell | `cargo test -p engram-dashboard` |
 | frontend | `npm test` · `npx tsc --noEmit` |
-| whole (local) | `cargo test --workspace -- --test-threads=4` |
-| small-fix check | `cargo build` · `npx tsc --noEmit` |
 
-- Add `-- --test-threads=4` only to crates with tests that launch real child processes (platform · agent · daemon · cli) and to the whole workspace.
+- `build-plugins` writes the wasm modules the daemon and plugin-host tests load — without them those tests fail.
+- One shell target alone = `cargo test -p engram-dashboard --test <target>` (`layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit`). Never `--lib` or `--all-targets` (ADR-0174).
+- Small-fix check = `cargo build` · `npx tsc --noEmit`.
+- Add `-- --test-threads=4` only to crates with tests that launch real child processes (platform · agent · daemon · cli).
 - `npx tsc --noEmit` prints nothing when it passes — decide only by `__EXIT=0`.
 - If `cargo build` · `cargo test` dies with `os error 5`, a running app · daemon holds the exe in `target` — do not kill that process. Rerun with `--target-dir "$QA_TMP/target"` added. That build's exe appears in `$QA_TMP/target/<debug|release>/`.
 - The only place that reuses a warm build is this worktree's `target/` (default — no `--target-dir`). Do not pass another worktree's `target/` as `--target-dir` — it overwrites that tree's `target/debug/*.exe`.
@@ -409,4 +415,4 @@ git worktree prune
 - robocopy exit codes 0–7 are success. At 8 or above, `$QA_TMP` remains — read `robocopy.log` and report.
 - robocopy output goes to a log — even with `/NFL` it prints one line per deleted file.
 
-Former section names (cited elsewhere): qa binding — engram-dashboard = 「qa 바인딩 — engram-dashboard」, Run table = 「돌릴 것 표」, Full regression = local = 「전체 회귀 = 로컬」, Local commands = 「로컬 명령」, Temp folder = 「임시 폴더」, Split runs = 「분리 실행」, Rust test verdict = 「Rust 테스트 판정」, Per-module commands = 「모듈별 명령」, Local lanes — tests CI cannot run = 「로컬 레인 — CI 가 못 도는 시험」, claude · codex lanes (costly — tokens · usage limits) = 「claude · codex 레인 (비용 있음 — 토큰 · 사용 한도)」, Free `#[ignore]` lanes = 「비용 없는 `#[ignore]` 레인」, Known failures = 「알려진 실패 목록」, Where tracking records go = 「추적 기록 위치」, User checklist — checks not run = 「사용자 체크리스트 — 못 돈 확인」, Baseline copy (costly) = 「기준점 사본 (비용 있음)」, Mutation check = 「변이 확인」, Which tree breaks = 「어느 트리에서 깨나」, Isolated copy = 「격리 사본」, GUI measurement = 「GUI 실측」, Pre-launch check = 「띄우기 전 점검」, Build — include this change = 「빌드 — 이번 변경을 담는다」, Launch — daemon first, isolated data folder = 「띄우기 — 데몬 먼저, 격리 데이터 폴더」, GUI cleanup = 「GUI 뒷정리」, Costly checks (announce and proceed) = 「비용 있는 검사 (알리고 진행)」, Cleanup = 「뒷정리」.
+Former section names (cited elsewhere): qa binding — engram-dashboard = 「qa 바인딩 — engram-dashboard」, Run table = 「돌릴 것 표」, Affected set = local, everything = CI = 「전체 회귀 = 로컬」 (Full regression = local), Local commands = 「로컬 명령」, Temp folder = 「임시 폴더」, Split runs = 「분리 실행」, Rust test verdict = 「Rust 테스트 판정」, Per-module commands = 「모듈별 명령」, Local lanes — tests CI cannot run = 「로컬 레인 — CI 가 못 도는 시험」, claude · codex lanes (costly — tokens · usage limits) = 「claude · codex 레인 (비용 있음 — 토큰 · 사용 한도)」, Free `#[ignore]` lanes = 「비용 없는 `#[ignore]` 레인」, Known failures = 「알려진 실패 목록」, Where tracking records go = 「추적 기록 위치」, User checklist — checks not run = 「사용자 체크리스트 — 못 돈 확인」, Baseline copy (costly) = 「기준점 사본 (비용 있음)」, Mutation check = 「변이 확인」, Which tree breaks = 「어느 트리에서 깨나」, Isolated copy = 「격리 사본」, GUI measurement = 「GUI 실측」, Pre-launch check = 「띄우기 전 점검」, Build — include this change = 「빌드 — 이번 변경을 담는다」, Launch — daemon first, isolated data folder = 「띄우기 — 데몬 먼저, 격리 데이터 폴더」, GUI cleanup = 「GUI 뒷정리」, Costly checks (announce and proceed) = 「비용 있는 검사 (알리고 진행)」, Cleanup = 「뒷정리」.

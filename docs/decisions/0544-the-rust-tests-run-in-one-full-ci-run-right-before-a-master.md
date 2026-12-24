@@ -11,7 +11,7 @@ Every push to any branch ran all CI jobs. When the agent harness plugins landed 
 2. **The full suite runs once right before a merge into master**, started by hand on the branch (`gh workflow run ci.yml --ref <branch>`), and only a pass is merged. The job `full suite` is its verdict: it fails unless every job of the full run succeeded. [User; the job is Claude's]
 3. **What is merged is what was tested**: the branch contains master when the full run starts; if master moved since, merge it and run again, unless it moved only in paths CI ignores (ADR-0232). [Claude]
 4. **A push to master, a `v*` tag and a pull request also run the full suite.** Nobody waits for the master run; it is the only one that saves the Rust caches, because a branch can restore only its own and master's. [Claude]
-5. **Before a push, the Rust tests of the changed crates and of the crates that depend on them run locally**; the same rule replaces the local full regression in qa. [User: the changed part, chosen by rule; the script is Claude's]
+5. **Before a push, the Rust tests of the changed crates run locally, and the crates that depend on them are compiled with their tests (`cargo check --tests`)**; a script picks both from the changed files. The same rule replaces the local full regression in qa. [User: the changed part, chosen by rule; the script and the compile check are Claude's]
 6. **The Rust tests are split over four jobs, and each crate is tested once, alone, with its own features.** The `cargo test --workspace` run goes: its tests are the same ones. A script compares the crates and test targets the jobs name with `cargo metadata` and fails on one that no job runs. [Claude, on measurement]
 7. **Build settings.** The wasm compiler and hash / compression crates are optimized in the dev profile (`Cargo.toml`); the Rust jobs build with line tables only. [Claude, on measurement]
 
@@ -29,7 +29,7 @@ Every push to any branch ran all CI jobs. When the agent harness plugins landed 
 
 ## Consequences / invariants
 - **A green push run is not a merge ticket.** Skipped jobs leave a run's conclusion at `success`; read the `full suite` job of the exact SHA.
-- A break in a crate that the local rule did not select shows only in the full run.
+- A test that breaks in a crate that was only compiled locally shows in the full run, not before.
 - A job added to the full run goes into `needs` of `full suite` and of `release-build`.
 - A new crate or test target must be named by a job; the script fails until it is.
 - The first clean local build takes longer (about 140 s in the measurement) for the optimized crates.

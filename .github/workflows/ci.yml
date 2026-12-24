@@ -3,18 +3,17 @@ name: CI
 
 on:
   push:
-    # ★All branches★ — narrowing this leaves those branches with no gate at all, and CI green is the
-    # integration check before every merge (`docs/handbook/branch-commit.md`; qa's full regression runs
-    # locally — `.claude/skill-bindings/qa.md` 「전체 회귀 = 로컬」). Public repo, so runner cost is 0. # hangul-ok
+    # ★All branches★ — narrowing this leaves those branches with no gate at all. Which jobs a run holds depends on the event:
+    #   an ordinary branch push runs `gates` and `frontend` only, the others also run the Rust jobs (ADR-0544 — the condition is
+    #   explained at `rust-shell`). Public repo, so runner cost is 0.
     # ★This is about the branch axis only★ — on the path axis, `paths` below drops doc paths only. On any
-    # branch, a push that changes even one non-doc file runs everything.
+    # branch, a push that changes even one non-doc file starts a run.
     branches:
       - '**'
-    # A version tag push = the release trigger (release-build → release-publish, two stages, at the very bottom). On a tag push
-    # the 3 verification jobs run too, and that is not wasteful duplication but a gate — release-build
-    # hangs on their result via `needs: [backend, gates, frontend]`.
+    # A version tag push = the release trigger (release-build → release-publish, two stages, at the very bottom). The
+    # verification jobs run on a tag too, as a gate: release-build hangs on their results via `needs`.
     # A tag can be put on any commit (including a commit that never went through master or one where CI is red),
-    # so "this commit was already green on master" cannot be assumed. Putting an `if` on the 3 jobs to skip them on tags
+    # so "this commit was already green on master" cannot be assumed. Skipping them on tags
     # would make CI trust that assumption without checking, and artifacts could ship from a commit that was never verified.
     tags:
       - 'v*'
@@ -70,18 +69,19 @@ on:
 # state, and a retry dies with 'release already exists' (no automatic recovery).
 # Job-level concurrency cannot prevent this — a workflow-level cancel kills **the whole run**, and the jobs in it
 # die with it whatever their group is. So whether to cancel at all is split here by ref kind.
-# The branch and PR behavior of the 3 verification jobs is the same as before (true) — that they run on tags at all is new with this change, so
-# no existing behavior changes through this exception.
+# A full run started by hand on a branch (workflow_dispatch) shares the group of that branch's pushes: a later push cancels it, and
+# its verdict would be of an old commit anyway. The push run of the same commit must exist before the dispatch, or it arrives late and
+# cancels the full run — `docs/handbook/branch-commit.md` "Integration" waits for it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # The workflow default is read-only. Job-level permissions **replace** the top level rather than inherit it, so
 # the value declared per job is all that job has. Current declarations:
-#   backend · gates · frontend  — no declaration → the top level as is, contents: read
+#   rust-* · gates · frontend · full-suite — no declaration → the top level as is, contents: read
 #   release-build               — **explicitly** declares contents: read (so it is visibly read-only)
 #   release-publish             — contents: write ★the only job in the whole workflow that holds a write token★
-# Widening this default to write gives the 3 verification jobs and release-build a write token too — do not widen it.
+# Widening this default to write gives the verification jobs and release-build a write token too — do not widen it.
 # Each job's checkout uses persist-credentials: false so the token is not left in the working copy
 # — because the code under verification runs on the same runner.
 permissions:
@@ -98,290 +98,64 @@ env:
   PIN_CARGO_ABOUT_SHA256: '1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748'
 
 jobs:
-  # ── Backend regression ──────────────────────────────────────────────────────────────
-  # Why windows-latest alone: the Job Object code is `#[cfg(windows)]` and the PTY fixtures are cmd.exe/
-  # powershell.exe, so Linux has never been verified in this workspace.
-  backend:
-    name: backend (cargo test + build)
+  # ── The Rust jobs — the full run only (ADR-0544) ──────────────────────────────────
+  # Four jobs, split by crate so that they take about as long as each other. Each crate is tested once, by itself (`-p`), with its own
+  #   features — the claim that it stands alone (ADR-0012), and the way the release builds the daemon, the CLI and the tray launcher.
+  #   A run over the whole workspace would merge every crate's features and hide a missing one.
+  #   `scripts/ci-test-targets.mjs` (gates job) fails on a crate or test target that no job here runs, and on one run twice.
+  # ★When they run★ (the `if` of these four jobs and of `full-suite`): on every event except an ordinary branch push — a dispatch by
+  #   hand (the run before a master merge), a pull request, a push to master, a `v*` tag. A skipped job does not make a run red, so a green
+  #   push run says nothing about the Rust tests; the verdict is the job `full-suite`.
+  # ★Caches★: one per job, saved only on master — a branch can restore only its own and master's, and one set for each branch would
+  #   overflow the repository's 10 GB.
+  # ★Debug info★: line tables only. The build output is less than half the size and a cold build about a quarter faster; panics and
+  #   backtraces keep names and lines (with none at all they name wrong functions).
+  # Why windows-latest alone: the Job Object code is `#[cfg(windows)]` and the PTY fixtures are cmd.exe/powershell.exe (ADR-0131).
+  # `--locked` is on every cargo call: when the committed Cargo.lock is stale, it fails instead of quietly re-resolving.
+  # No `-- --test-threads=4` here: that flag is for local runs only (the qa binding).
+  rust-shell:
+    name: rust (shell)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag'
     runs-on: windows-latest
-    # The steps took 58–60 min once the plugin-host and runtime tests joined (2026-12-22): two runs were cut at the old 60 min limit with no test failed.
-    timeout-minutes: 90
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # Why it is asserted = the same step of the gates job.
       - name: Resolve and assert pinned toolchain
         shell: bash
         run: |
-          rustc --version
-          cargo --version
-          cargo fmt --version
-          # The expected value is read from rust-toolchain.toml rather than written into the YAML — writing it in two places lets them diverge.
-          # Without the assertion, if that file is deleted or RUSTUP_TOOLCHAIN cuts in, it would quietly
-          # settle on the runner's default stable and stay green.
           expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
-          if [ -z "$expected" ]; then echo "FAIL — could not read channel from rust-toolchain.toml"; exit 1; fi
           actual=$(rustc --version | awk '{print $2}')
-          if [ "$actual" != "$expected" ]; then
-            echo "FAIL — pinned '$expected' but active rustc is '$actual'"
-            exit 1
-          fi
-          echo "PASS — toolchain $actual matches rust-toolchain.toml"
+          echo "pinned '$expected' · active '$actual'"
+          [ -n "$expected" ] && [ "$actual" = "$expected" ]
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: backend
+          key: shell
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      # The runtime store tests drive the real npm (runtime_npm.rs): pin Node 24 like the gates and frontend jobs — the runner's
-      #   own Node 22 / npm 10 let a git-spec install succeed that the test expects to fail (it passes on npm 11; mechanism unconfirmed).
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24'
-
-      # ADR-0439: the plugin-host integration tests load the test plugins' wasm modules, which are build output (gitignored)
-      #   — without this step they fail with "run: node scripts/build-plugins.mjs". Both test steps that run them (the
-      #   workspace regression and `plugin-host gate 1`) come after it. The script also reads every module's
-      #   `engram:api-version` section and fails unless each copy equals the API crate's `API_VERSION` — the check that a
-      #   real guest built through `export_harness_plugin!` carries it (ADR-0438). Node = the setup-node step above (24); the
-      #   wasm32-wasip2 target comes from rust-toolchain.toml. It also builds the built-in
-      #   plugin's module (`plugins/builtin-agent-harnesses/harnesses.wasm`, ADR-0436).
-      - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
+      # One call with cargo's default target selection — the four integration targets and the unit suite `lib_unit`. (`stop_smoke` is
+      #   compiled; its real-daemon tests are `#[ignore]`.) ★Never `--lib` or `--all-targets`★: they pick the lib's built-in test target,
+      #   which gets no manifest and dies with 0xC0000139 (ADR-0174). What holds that suite up, and what fails without it:
+      #     `[lib] test = false` and `[[test]] lib_unit` in `src-tauri/Cargo.toml` — `scripts/ci-test-targets.mjs` (the default selection
+      #     itself is silent about a target that is gone) · the link argument of `src-tauri/build.rs` — this step (no exe starts).
+      # Keep it one call: the first cargo call after a fresh build compiles the shell crate again.
+      # `lib_unit` also writes `src-tauri/bindings/*.ts` again, so this comes before the bindings gate below.
+      - name: cargo test -p engram-dashboard
         shell: bash
-        run: node scripts/build-plugins.mjs --locked
+        run: cargo test --locked -p engram-dashboard
 
-      # `--locked` goes on everything below: when the committed Cargo.lock is stale, it fails instead of quietly re-resolving.
-      #
-      # ★2026-08-24: `--exclude engram-dashboard` was removed — the shell package is in this regression too★
-      # Both reasons that held up the exclusion are dead. Old ① (its lib test target died instantly with 0xc0000139/ENTRYPOINT_NOT_FOUND)
-      #   was resolved by ADR-0174's three legs (`[lib] test = false` + `[[test]] lib_unit` + build.rs's
-      #   `rustc-link-arg-tests`), and old ② (the 32 known failures of that unit suite — daemon_client's
-      #   app:None short-circuit) were all fixed. Leaving an exclusion whose reason is dead makes this line **quietly skip a member
-      #   in the name of a workspace regression** — even if a new test target appears in `src-tauri/`, it runs nowhere until someone adds a
-      #   step below by hand (that really happened to `daemon_client_pending`·`daemon_client_replay`). That silence is the
-      #   kind that hid this package's 217 tests for months.
-      #
-      # ★The test set overlaps with the five steps below — a duplication kept on purpose★ The axes they catch differ:
-      #   this line  : uses cargo's **default target selection**. So if leg ① (`[lib] test = false`) is deleted,
-      #            the dying built-in lib test target comes back into the default selection and dies **here** with 0xC0000139.
-      #            `--test lib_unit` below never selects that target, so it stays green even when ① is gone.
-      #   lines below: with `--test <name>`, **cargo fails if the target is absent**. So if leg ②
-      #            (`[[test]] lib_unit`) is deleted, the step below dies with "no test target named `lib_unit`".
-      #            This line cannot catch that — a vanished target is not a failure but **silence** (green with the whole suite
-      #            evaporated). Leg ③ (the link argument) is caught by both.
-      #   ★Failure name★: the lines below point, by step name, at which suite it is. But this line runs **first**, so
-      #            when the shell package breaks it turns red here first and the steps below do not run — then which target it is
-      #            is read not from the step name but from the test binary name in cargo's output. The benefit of the step name pointing
-      #            at it shrank by that much, and it still remains as is for all the other members.
-      #   Duplication cost: the shell package tests run twice in this job. They are all in-memory harnesses and sockets (zero child
-      #            processes), so seconds, and the compile artifacts share the same job's target/.
-      #   ★Because of the default selection, one thing gets newly linked — the unit test harness of `[[bin]]`★
-      #            (`src/main.rs`, with 0 `#[cfg(test)]`, so 0 tests run). None of the five steps below
-      #            builds this, so this line builds it first. **Being kind=bin, it is taken to receive embed-resource's
-      #            `rustc-link-arg-bins` and get the manifest attached — i.e. outside the 0xC0000139 axis.**
-      #            ★But this is an inference from cargo's rules for applying link arguments, not a measurement of this combination★
-      #            (what was measured is the opposite fact that the lib built-in target does not receive `-tests` — ADR-0174).
-      #            If 0xC0000139 shows up here, that inference was wrong, so turn it off with `[[bin]] test = false`.
-      #
-      # ★The 6 --skip below = exclusions limited to the CI lane (the axis that depends on the real claude binary)★
-      # These 6 launch **the real claude** as the recipient and observe turn signals and relaying. The runner has no claude.
-      # There is a spawn-failure guard (`spawn_json_agent` → `require_claude`), but it cannot stop this on the runner:
-      # that guard only checks ① the spawn call succeeded ② it appears in the list within 5 seconds, and even when claude is absent the process
-      # starts at first, is briefly caught in the list and soon dies → after passing the guard, the assertion breaks in the "asleep" state.
-      # Which one blows up depends on runner timing (run 31168638281 = c2_live,
-      # 31169137744 = mcp_send_message — different failures on the same code). So they are excluded per axis, not individually.
-      # ★The CI coverage of this axis is 0, and that was accepted★ — it is verified only locally (where claude exists). So
-      # locally an observation failure is a failure, not a pass (user decision 2026-10-02 · T-46) — except c1, which is `#[ignore]`.
-      # The guard above does not catch claude's absence (the spawn succeeds); the later assertion fails.
-      - name: cargo test --workspace
-        shell: bash
-        run: |
-          cargo test --locked --workspace -- \
-            --skip c1_park_then_spawn_auto_delivers \
-            --skip c2_live_mid_turn_send_parks_and_delivers_after_turn_end \
-            --skip control_send_delivery_observation_records_bytes_and_correlated_ids \
-            --skip control_send_relays_wrapped_line_to_json_agent \
-            --skip control_send_revoked_sender_still_delivers_observation \
-            --skip mcp_send_message_tool_happy_and_error
-
-      # The five steps below = pick the shell package's (`engram-dashboard`) test targets **one by one** —
-      #   4 integration targets (`src-tauri/tests/`) + 1 unit suite (`lib_unit` = `[[test]] path = "src/lib.rs"`).
-      #   ★No step for `src-tauri/tests/stop_smoke.rs`★ — its tests are all `#[ignore]`, so there is nothing to
-      #   run here, and the workspace regression above covers compiling it (running it is the local real-daemon lane — qa binding 「로컬 레인」). # hangul-ok
-      # ★2026-08-24: these are no longer the only run path of these suites★ — the workspace regression above runs this package
-      #   too (exclusion lifted · the canonical reason for keeping the overlap = that step's comment). These five lines still earn their place
-      #   in two ways: ① the step name points at **which suite** a failure came from (「gate names in failure reports」).
-      #   ② `--test lib_unit` makes **an absent target a failure** — an axis the line above structurally cannot catch.
-      # The integration targets (`src-tauri/tests/`) consume engram_dashboard_lib as an rlib and start up normally
-      #   (measured 2026-08-17 — the Wry chain drops out of the link. ADR-0174 「Rationale」).
-      # ★`cargo build --locked` at the very bottom does not replace this★ — build does not compile test targets
-      #   (compile coverage itself now also comes from the workspace regression above — still, the ①② these lines
-      #   carry are not there).
-      # ★Do not change `--test <name>` to `--lib` or `--all-targets`★ — those two **still die instantly**.
-      #   `[lib] test = false` removes it only from the **default selection**, so naming it explicitly selects the built-in lib
-      #   test target that cannot receive the manifest, and it dies with 0xC0000139 (ADR-0174 「Impact/Invariants」 · measured 2026-08-24).
-      # ★Do not widen to `-p` alone or `--tests` either★ — these do not die instantly (both follow the default selection and do not pick
-      #   that built-in target). The one reason not to widen is ① above: if the five targets are lumped into one step, which target
-      #   broke gets mixed up in the decision. (The old reason "it drags in `lib_unit`'s known failures wholesale" died when those failures
-      #   were all fixed — only the conclusion was kept and the reason swapped.)
-      # No `-- --test-threads=4` — CI never uses that flag (the local/CI command-line split is intentional:
-      #   qa binding 「전체 회귀 = 로컬」), and this suite only uses in-memory fake ports, so it spawns no # hangul-ok
-      #   child process anyway.
-      # It sits in the verification lane (ADR-0131 decision 2) — not a release job. release-build runs only on tags and
-      #   hangs on this job via `needs: [backend, …]`, so placing it here also makes it stand as a gate before shipping.
-      - name: cargo test -p engram-dashboard --test layout_apply
-        shell: bash
-        run: cargo test --locked -p engram-dashboard --test layout_apply
-
-      # Another **integration** target of the same package (`src-tauri/tests/layout_commands.rs`) — the canonical reason for a separate
-      # step is the layout_apply block above (the step name points at the failed suite · target selection is per
-      # target). layout_apply measures the apply service itself; this one measures the window · tab · slot
-      # command declarations (`layout::commands`) + the inbound receiver (the layer that routes daemon commands to the apply service).
-      # No `-- --test-threads=4` — again only in-memory fake ports, so no child processes.
-      - name: cargo test -p engram-dashboard --test layout_commands
-        shell: bash
-        run: cargo test --locked -p engram-dashboard --test layout_commands
-
-      # The third **integration** target of the same package (`src-tauri/tests/daemon_client_pending.rs`) — the canonical reason for a separate
-      # step is the layout_apply block above (the step name points at the failed suite).
-      # What it measures is the daemon client's pending-slot succession: even when a request_id chosen by an outside
-      # caller collides, the connection task does not die and the old waiter wakes with an error
-      # (the old `debug_assert!(false)` regression = a permanent shell↔daemon disconnect).
-      # No `-- --test-threads=4` — there is not a single socket or child process.
-      - name: cargo test -p engram-dashboard --test daemon_client_pending
-        shell: bash
-        run: cargo test --locked -p engram-dashboard --test daemon_client_pending
-
-      # The fourth **integration** target of the same package (`src-tauri/tests/daemon_client_replay.rs`) — the canonical reason for a separate
-      # step is the layout_apply block above (the step name points at the failed suite).
-      # What it measures is the refusal wiring of replay single-flight:
-      # when the daemon refuses a Subscribe, the slot is released and the merged next generation's Subscribe is actually made
-      # (if it is not released, that agent's output is cut off permanently in every window — measured 2026-08-19).
-      # No `-- --test-threads=4` — there is not a single socket or child process.
-      - name: cargo test -p engram-dashboard --test daemon_client_replay
-        shell: bash
-        run: cargo test --locked -p engram-dashboard --test daemon_client_replay
-
-      # The fifth target of the same package — unlike the four above, not integration but a **unit** suite
-      # (`[[test]] name = "lib_unit"`, `path = "src/lib.rs"` → all `#[cfg(test)]` in `src/**`).
-      # ★2026-08-24: the name filter (`-- export_bindings_`) was removed — the whole suite runs★
-      #   The reason for the filter (32 known failures in the rest — a pre-existing harness rot, daemon_client's app:None short-circuit.
-      #   Not a product defect) died when those 32 were all fixed. **Decision = PASS only with 0 failures.**
-      #   ★Do not hard-code an expected count here★ — it goes stale every time a test is added (the "217 tests" · "8 tests" that sat here
-      #   really went stale that way). All the decision needs is 0 failures.
-      #
-      # ★What this step guards is not just running tests — of the three legs that make that suite stand, ②
-      #   is caught only here in the whole workflow★
-      #   This package's built-in lib unit test target could not receive the manifest resource and died instantly at the loader stage with 0xC0000139
-      #   (ENTRYPOINT_NOT_FOUND). The reason it runs now is that three stand together:
-      #     ① `[lib] test = false` in `src-tauri/Cargo.toml`
-      #     ② `[[test]] name = "lib_unit"` in `src-tauri/Cargo.toml` (only kind=test gets `-tests`)
-      #     ③ `cargo:rustc-link-arg-tests=<the resource .lib in OUT_DIR>` in `src-tauri/build.rs`
-      #   If even one is missing it collapses **quietly**. Who catches what differs:
-      #     ② absent → this step fails with "no test target named `lib_unit`". ★The workspace regression above
-      #        cannot catch this★ — there the whole suite evaporates and it stays green (silence ≠ failure).
-      #     ① absent → the dying built-in target comes back into the **default selection** and the workspace regression above dies with
-      #        0xC0000139. Conversely this step never selects that target, so it stays green.
-      #     ③ absent → the test exe dies before it even starts (both turn red).
-      #   The 4 integration targets above cannot see this axis — they were receiving the `-tests` argument from the start, so
-      #   they stay green even when ②③ disappear.
-      #
-      # This suite re-bakes `src-tauri/bindings/*.ts` (the `export_bindings_*` that the ts-rs derive makes for each `#[ts(export)]` type
-      #   live in it) — so this step must come **before** 'Gate: ts-rs bindings …'
-      #   below. Binding **comparison** is not done here: that one gate gathers the three
-      #   directories and checks them (the same shape as agent — a separate regeneration step, one diff gate).
-      # No `-- --test-threads=4` — this suite is only in-memory harnesses and sockets, so no child processes.
-      - name: cargo test -p engram-dashboard --test lib_unit
-        shell: bash
-        run: cargo test --locked -p engram-dashboard --test lib_unit
-
-      # The crate-alone steps below overlap with the workspace regression in their test set, but what they verify differs —
-      # they guard the isolated-harness claim (ADR-0012) that "this crate stands with its own feature set too".
-      # The feature union is per single cargo invocation, so `--workspace` cannot see this axis.
-
-      # ADR-0175 decision 1: the bottom crate (`base` — generic helpers · logging, ADR-0269). Zero workspace crate dependencies is its reason
-      # for being, so this crate is also checked on the same stand-alone axis as above.
-      # No `-- --test-threads=4` — this crate has no test that spawns a child process (the PID helper test that spawned a real `cmd.exe`
-      #   moved out to `platform` below along with the helper — ADR-0266). The local command does not add it either.
-      - name: cargo test -p engram-dashboard-base
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-base
-
-      # ADR-0266: the OS layer crate (`platform`). Zero workspace crate dependencies (not even base) is its invariant, so this crate is also
-      #   checked on the same stand-alone axis as above — the canonical invariants · gates are that crate's lib.rs header.
-      # No `-- --test-threads=4` — the `process` tests (`child_pids_finds_spawned_child` etc.) do spawn a real
-      #   `cmd.exe`, but CI never uses that flag (qa binding 「전체 회귀 = 로컬」 — the condition the flag # hangul-ok
-      #   targets does not exist on the runner). The local command does add it.
-      - name: cargo test -p engram-dashboard-platform
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-platform
-
-      - name: cargo test -p engram-dashboard-agent
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-agent
-
-      # ADR-0439 (gate 1 of 3): the wasm plugin host crate stands on its own feature set too — the same stand-alone axis
-      #   as the crates above. Its integration tests need the modules the build-plugins step at the top of this job wrote.
-      - name: 'plugin-host gate 1: cargo test -p engram-dashboard-plugin-host'
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-plugin-host
-
-      # ADR-0311 decision 6 (gate 1 of 4): the asset-library crate stands up on its own — its dependency rule (exactly agent ·
-      #   platform · command · base, no test feature) is its reason to be a separate crate. Invariants and gates = that
-      #   crate's lib.rs header.
-      # No `-- --test-threads=4` — no test of this crate spawns a child process (TRD S25 step-7 §8-2).
-      - name: 'asset-library gate 1: cargo test -p engram-dashboard-asset-library'
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-asset-library
-
-      # The control-plane CLI (`engram-dashboard-cli` — a bin-only package that produces engram.exe). This step guards two things:
-      #   ① does it stand when built separately with `-p`, with no feature union with the daemon — it is a separate package so it does not drag in the daemon graph (ADR-0273).
-      #   ② if the `engram_cli` target holding the shipped file name guard (`the_built_binary_file_name_matches_the_shared_constant` · ADR-0094)
-      #      vanishes, `--test engram_cli` dies with 「no test target」. In the workspace regression above a vanished
-      #      target is not a failure but silence (the same value as the shell's `--test lib_unit` step).
-      # No `-- --test-threads=4` — CI never uses that flag (qa binding 「전체 회귀 = 로컬」). The local # hangul-ok
-      #   command does add it (`engram_cli` spawns the real engram.exe).
-      # ADR-0285
-      - name: cargo test -p engram-dashboard-cli --bins --test engram_cli
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-cli --bins --test engram_cli
-
-      # ADR-0134: the command bus tool crate (new) — zero workspace crate dependencies is its reason for being, so this crate is also
-      # checked on the same stand-alone axis as above (TRD S20 §6 Step 1).
-      - name: cargo test -p engram-dashboard-command
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-command
-
-      - name: cargo test -p engram-dashboard-protocol
-        shell: bash
-        run: cargo test --locked -p engram-dashboard-protocol
-
-      # The step above only **regenerates** the bindings — ts_export.rs has not a single assertion, so by itself
-      # a divergence between the wire contract and the committed .ts passes green. The real consumer is the frontend job's tsc, and
-      # that looks at the **committed** .ts on another runner. If the regenerated result differs from the committed one, it is caught here.
-      # ★It does not blow up on line-ending noise★: the index blob is LF and git normalizes the working copy the same way before comparing,
-      #   so a CRLF difference alone produces no diff (measured on Windows with autocrlf=true: regenerate, then
-      #   `git diff --exit-code` → 0). The noise shows in `git status`, not in `git diff`.
-      # agent/bindings/ is in the same gate too (ADR-0134): the `cargo test -p engram-dashboard-agent` above
-      #   regenerates the .ts and commands.schema.json from the `agent.*` declarations, so changing a declaration without pushing the generated files
-      #   gets caught here. **The generation points are scattered per crate, so this path list grows along with them.**
-      # ★`git diff` does not look at untracked files★: a .ts generated for the first time has never been committed, so there is
-      #   nothing to compare against, and it then passes green with no match (the `SlotContent.ts` incident —
-      #   `docs/process/S20-command-bus/trd.md` §5). Registering the two binding
-      #   directories in the index **without content** with `git add -N` (intent-to-add) makes the next `git diff` see new files as "a diff
-      #   adding the whole file" and catch them. It only registers empty blobs and is not real staging, so it does not affect
-      #   later commit contents.
-      # The third generated directory `src-tauri/bindings/` is also in this gate since 2026-08-24 —
-      #   it is the item that "the generation points are scattered per crate, so this path list grows along with them" above pointed at.
-      #   The `export_bindings_*` that bake it live in the shell package's **unit** suite target (`lib_unit`), and
-      #   are baked **twice** in this job — the workspace regression (that package's exclusion was lifted) and the `--test lib_unit`
-      #   step. ★This gate does not regenerate, it only compares★ — so there is just one requirement: the baking steps
-      #   come **before** this gate (both do now).
-      # ★Do not drop this directory from the list★ — until it was added it drifted here with no comparison, and the change that added it
-      #   actually regenerated a drift.
-      # ★Do not drop `-f`★: `git add` quietly skips ignored paths, so if a broad line like `*.ts` or `bindings/` appears in some crate's
-      #   `.gitignore`, that generated output does not get into the index, the diff comes out clean, and
-      #   **the gate is silently disabled** (right now none of the three directories is ignored — measured 2026-08-24).
+      # The step above only writes the bindings again; a difference from the committed ones is caught here. The frontend job's tsc reads the
+      #   committed files, on another runner. The same gate stands in `rust-crates` for the protocol and agent bindings; both compare all three
+      #   folders. It does not regenerate, so it must come after the tests that do.
+      # `git add -N -f` puts new files in the index, because `git diff` does not look at untracked ones. ★Do not drop `-f`★: a broad ignore
+      #   line would keep a new file out of the index and the gate would pass.
+      # Line ends make no difference here: git normalizes the working copy before it compares.
       - name: 'Gate: ts-rs bindings are in sync with the wire contract'
         shell: bash
         run: |
@@ -392,19 +166,121 @@ jobs:
           fi
           echo "PASS — bindings in sync"
 
-      - name: cargo test -p engram-dashboard-messaging
+      # TRD S26-window-chrome §8-4 (user decision Q1 2026-10-24): the snap layout overlay is behind the feature `snap-overlay`, off by default.
+      #   No production build turns it on, so the feature-on shell is compiled here; its window tests run in `rust-crates`.
+      - name: 'snap-overlay gate 1: the feature-on shell compiles'
         shell: bash
-        run: cargo test --locked -p engram-dashboard-messaging
+        run: cargo check --locked -p engram-dashboard --features snap-overlay
 
-      # ADR-0177: the reusable transport lib (`transport` — new). Zero workspace crate dependencies is its reason for being, so
-      #   it is checked on the same stand-alone axis as the crates above — the canonical expected values are gate ④ of that crate's lib.rs header
-      #   「Isolation gates」, and the four steps below (4a·4b·4d·4e) only call it. 4c calls gate ⑤ of the same header
-      #   (is the real-socket suite non-empty).
-      # ★Do not replace `--all-features` with a hand-written feature list★ — `--all-features` also compiles the `ws` and `iroh`
-      #   adapters' optional third parties and the real-socket tests. That is the intent.
-      # No `-- --test-threads=4` — CI never uses that flag (qa binding 「전체 회귀 = 로컬」 — the # hangul-ok
-      #   security-software condition it targets does not exist on the runner, and lowering it only slows
-      #   CI). The local command does not add it for this crate either — it spawns no child process.
+      # Every package without the test features: production code that calls a `test-support` item compiles in every test build and fails here.
+      #   It also links the real executables.
+      - name: cargo build
+        shell: bash
+        run: cargo build --locked
+
+  rust-daemon:
+    name: rust (daemon)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Why it is asserted = the same step of the gates job.
+      - name: Resolve and assert pinned toolchain
+        shell: bash
+        run: |
+          expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
+          actual=$(rustc --version | awk '{print $2}')
+          echo "pinned '$expected' · active '$actual'"
+          [ -n "$expected" ] && [ "$actual" = "$expected" ]
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: daemon
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      # ADR-0439: the tests load wasm modules that are build output (gitignored); without this step they fail with "run: node
+      #   scripts/build-plugins.mjs". It builds the test plugins and the built-in plugin (`plugins/builtin-agent-harnesses/harnesses.wasm`,
+      #   ADR-0436), and fails unless every module carries the API crate's `API_VERSION` (ADR-0438). The modules link the API crate with its
+      #   `guest` feature for wasm32-wasip2, so a broken WIT world or guest module fails here too.
+      - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
+        shell: bash
+        run: node scripts/build-plugins.mjs --locked
+
+      # ★The 6 --skip = the tests that need the real claude binary★ (ADR-0131 decision 3), which no runner has. Their own guard
+      #   (`require_claude`) does not help: the spawn succeeds and the process dies a moment later, so a later assertion fails — which one depends
+      #   on timing. They are skipped by name and run locally only (qa binding, claude lane), where a failure is a failure.
+      - name: cargo test -p engram-dashboard-daemon
+        shell: bash
+        run: |
+          cargo test --locked -p engram-dashboard-daemon -- \
+            --skip c1_park_then_spawn_auto_delivers \
+            --skip c2_live_mid_turn_send_parks_and_delivers_after_turn_end \
+            --skip control_send_delivery_observation_records_bytes_and_correlated_ids \
+            --skip control_send_relays_wrapped_line_to_json_agent \
+            --skip control_send_revoked_sender_still_delivers_observation \
+            --skip mcp_send_message_tool_happy_and_error
+
+  rust-plugin-host:
+    name: rust (plugin host + transport)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Why it is asserted = the same step of the gates job.
+      - name: Resolve and assert pinned toolchain
+        shell: bash
+        run: |
+          expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
+          actual=$(rustc --version | awk '{print $2}')
+          echo "pinned '$expected' · active '$actual'"
+          [ -n "$expected" ] && [ "$actual" = "$expected" ]
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: plugin-host
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      # The same step as in `rust-daemon`; the plugin host tests load the modules too.
+      - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
+        shell: bash
+        run: node scripts/build-plugins.mjs --locked
+
+      # ADR-0439 (gate 1 of 3): the wasm plugin host crate stands on its own.
+      - name: 'plugin-host gate 1: cargo test -p engram-dashboard-plugin-host'
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-plugin-host
+
+      # ADR-0436: the built-in plugin's policy code on the host target — its unit tests and the replay of the native goldens
+      #   (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`). It is its own workspace with its own Cargo.lock, so no `-p` reaches it.
+      #   `target/wasm` = the folder build-plugins uses (a short path, LNK1104 — `scripts/build-plugins.mjs`).
+      - name: 'built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)'
+        shell: bash
+        run: cargo test --locked --manifest-path plugins/builtin-agent-harnesses/Cargo.toml --target-dir target/wasm
+
+      # ADR-0177: the reusable transport lib. The canonical expected values are gates ④ (4a · 4b · 4d · 4e) and ⑤ (4c) of that crate's lib.rs
+      #   header 「Isolation gates」.
+      # ★Do not replace `--all-features` in 4b with a hand-written list★ — it also compiles the adapters' optional third parties and the
+      #   real-socket tests.
       - name: 'transport gate 4a: cargo test -p engram-dashboard-transport (features off)'
         shell: bash
         run: cargo test --locked -p engram-dashboard-transport
@@ -455,26 +331,61 @@ jobs:
           done
           echo "PASS — the five real-socket suites each listed 1 or more tests"
 
-      # The canonical expected values and rationale = the third line of gate ④ in 「Isolation gates」 of that crate's lib.rs header.
+      # 4d and 4e compile each adapter without the test harness and without the other adapter.
       - name: 'transport gate 4d: cargo check -p engram-dashboard-transport --features ws (consumer combo)'
         shell: bash
         run: cargo check --locked -p engram-dashboard-transport --features ws
 
-      # The canonical expected values and rationale = the fourth line of gate ④ in 「Isolation gates」 of that crate's lib.rs header.
       - name: 'transport gate 4e: cargo check -p engram-dashboard-transport --features iroh (iroh adapter alone)'
         shell: bash
         run: cargo check --locked -p engram-dashboard-transport --features iroh
 
-      # TRD S26-window-chrome §8-4 (user decision Q1 2026-10-24): the snap layout overlay is code kept behind the cargo feature `snap-overlay`,
-      #   off by default (the shell feature turns on platform's feature of the same name). No production build turns it on, so without this step nobody
-      #   compiles it and it rots — the feature-on build is compiled here. Shell = `cargo check` (lib · bin — the invoke adapter · registration · window facts field).
-      #   platform = besides compiling, runs the overlay's real-window tests (`window::snap` — an off-screen hidden window · behind the feature, so the platform step above does not run them).
-      #   If the name filter matches 0 (the tests drop out because a module or feature name changed), the exit code is 0, so 「1 or more ok」 is counted directly
-      #   (the same reason as transport gate 4c). The feature-on build's on-screen behavior (scaling · per window · focus) is measured on the day it is turned on (TRD §14 W8).
-      - name: 'snap-overlay gate 1: the feature-on build compiles (shell) and its overlay tests pass (platform)'
+  rust-crates:
+    name: rust (other crates)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Why it is asserted = the same step of the gates job.
+      - name: Resolve and assert pinned toolchain
         shell: bash
         run: |
-          cargo check --locked -p engram-dashboard --features snap-overlay
+          expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
+          actual=$(rustc --version | awk '{print $2}')
+          echo "pinned '$expected' · active '$actual'"
+          [ -n "$expected" ] && [ "$actual" = "$expected" ]
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: crates
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      # The runtime store tests drive the real npm (runtime_npm.rs): the runner's own Node 22 / npm 10 let a git-spec install succeed that
+      #   the test expects to fail (it passes on npm 11; mechanism unconfirmed).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      # ADR-0175 decision 1 · ADR-0266 · ADR-0134: leaf crates with no workspace dependency.
+      - name: cargo test -p engram-dashboard-base
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-base
+
+      - name: cargo test -p engram-dashboard-platform
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-platform
+
+      # The overlay's real-window tests (`window::snap`, an off-screen hidden window) are behind the feature, so the step above does not run them.
+      #   A name filter that matches nothing exits 0, so "1 or more ok" is counted.
+      - name: 'snap-overlay gate 1: the overlay tests pass (platform)'
+        shell: bash
+        run: |
           set +e
           out=$(cargo test --locked -p engram-dashboard-platform --features snap-overlay -- window::snap 2>&1)
           rc=$?
@@ -488,30 +399,55 @@ jobs:
           if [ "$n" -lt 1 ]; then echo "FAIL — not a single window::snap test ran (did a module or feature name change?)"; exit 1; fi
           echo "PASS"
 
-      # Full workspace build (src-tauri, which the regression command excluded, is compiled here too).
-      - name: cargo build
+      - name: cargo test -p engram-dashboard-command
         shell: bash
-        run: cargo build --locked
+        run: cargo test --locked -p engram-dashboard-command
 
-      # The guest side of the agent harness plugin API (ADR-0436 · ADR-0438) only compiles for the plugin target — the host
-      #   build above never enables the `guest` feature, so without this step a broken WIT world or guest module goes unseen.
-      #   The target comes from `targets` in rust-toolchain.toml (rustup installs it with the pinned toolchain).
-      - name: 'agent-harness-api: cargo build --target wasm32-wasip2 --features guest'
+      - name: cargo test -p engram-dashboard-protocol
         shell: bash
-        run: cargo build --locked -p engram-dashboard-agent-harness-api --target wasm32-wasip2 --features guest
+        run: cargo test --locked -p engram-dashboard-protocol
 
-      # ADR-0436: the built-in plugin's policy code on the host target — its unit tests and the replay of the native
-      #   goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`). The crate is outside the repo workspace
-      #   with its own Cargo.lock, so the regression above never runs it. Its wasm build is the build-plugins step at the
-      #   top of this job (which also checks its `engram:api-version` section). `target/wasm` = the target dir that step
-      #   uses (short path, LNK1104 — `scripts/build-plugins.mjs`).
-      - name: 'built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)'
+      - name: cargo test -p engram-dashboard-messaging
         shell: bash
-        working-directory: plugins/builtin-agent-harnesses
-        run: cargo test --locked --target-dir ../../target/wasm
+        run: cargo test --locked -p engram-dashboard-messaging
+
+      # The host side; the guest side is compiled by build-plugins (`rust-daemon`).
+      - name: cargo test -p engram-dashboard-agent-harness-api
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-agent-harness-api
+
+      - name: cargo test -p engram-dashboard-agent
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-agent
+
+      # ADR-0311 decision 6 (gate 1 of 4): invariants and gates = that crate's lib.rs header.
+      - name: 'asset-library gate 1: cargo test -p engram-dashboard-asset-library'
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-asset-library
+
+      # The control-plane CLI, a bin-only package (ADR-0273). `--test engram_cli` by name: that target holds the guard of the shipped file name
+      #   (`the_built_binary_file_name_matches_the_shared_constant`, ADR-0094), and cargo fails when a named target is gone.
+      - name: cargo test -p engram-dashboard-cli --bins --test engram_cli
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-cli --bins --test engram_cli
+
+      - name: cargo test -p engram-dashboard-tray-launch
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-tray-launch
+
+      # The protocol and agent tests above wrote their bindings again; the reasons are at the same step of `rust-shell`.
+      - name: 'Gate: ts-rs bindings are in sync with the wire contract'
+        shell: bash
+        run: |
+          git add -N -f -- crates/engram-dashboard-protocol/bindings/ crates/engram-dashboard-agent/bindings/ src-tauri/bindings/
+          if ! git diff --exit-code -- crates/engram-dashboard-protocol/bindings/ crates/engram-dashboard-agent/bindings/ src-tauri/bindings/; then
+            echo "FAIL — the regenerated bindings differ from the committed ones (declaration ↔ generated drift, including new uncommitted files). Commit the diff above."
+            exit 1
+          fi
+          echo "PASS — bindings in sync"
 
   # ── Format + isolation gates ───────────────────────────────────────────────────────
-  # Runs in parallel with the backend job. The cargo tree gates only resolve dependencies; the one compile is the runtime-bundle
+  # Runs on every event, like `frontend`. The cargo tree gates only resolve dependencies; the one compile is the runtime-bundle
   #   builder near the end (ADR-0516), which the third-party notice gate after it reads.
   gates:
     name: fmt + isolation gates
@@ -528,6 +464,9 @@ jobs:
           rustc --version
           cargo --version
           cargo fmt --version
+          # The expected value is read from rust-toolchain.toml rather than written into the YAML — writing it in two places lets them diverge.
+          # Without the assertion, if that file is deleted or RUSTUP_TOOLCHAIN cuts in, it would quietly
+          # settle on the runner's default stable and stay green.
           expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
           if [ -z "$expected" ]; then echo "FAIL — could not read channel from rust-toolchain.toml"; exit 1; fi
           actual=$(rustc --version | awk '{print $2}')
@@ -600,6 +539,12 @@ jobs:
       - name: 'harness-word gate: no harness id outside the excepted places'
         shell: bash
         run: node scripts/harness-word-gate.mjs
+
+      # ADR-0544: compares the crates and test targets that the `cargo test` lines of this file run with `cargo metadata` — the rules are in the
+      #   script's header. It stands here because this job runs on every push.
+      - name: 'test-target gate: the CI jobs run every crate and test target once'
+        shell: bash
+        run: node scripts/ci-test-targets.mjs
 
       # ★The common trap of all grep gates below — the exit code is inverted★
       # rg ends with "0 if it finds a match, 1 if not, 2 or more on error". But the passing condition of these gates
@@ -1750,7 +1695,7 @@ jobs:
       #   are the 「Isolation gates」 section of the `crates/engram-dashboard-transport/src/lib.rs` header, and this only
       #   calls them — the expected values are not explained again in this workflow, which would make a second canonical source.
       #   That header's gate ④ (the three feature combinations each compile) and ⑤ (is the real-socket suite non-empty)
-      #   need compiling, so they are in the backend job (`transport gate 4a`/`4b`/`4c`/`4d`).
+      #   need compiling, so they are in the job `rust-plugin-host` (`transport gate 4a`–`4e`).
       # ★The three are different axes, so do not merge them into one★ — ① counts only workspace members, so it lets the third-party `tauri`
       #   straight through (that axis is ②), and ③ is a layer boundary **inside** the crate, which ①② do not look at at all.
       # The exit code inversion · `set +e` traps are exactly as in the common comment near the top of this job.
@@ -2019,6 +1964,25 @@ jobs:
         shell: bash
         run: npx tsc --noEmit
 
+  # ── The verdict of a full run (ADR-0544) ────────────────────────────────────────
+  # This job is what a master merge looks at (`docs/handbook/branch-commit.md` "Integration"): green only when every job of the full run
+  #   succeeded. `always()` makes it run after a failed, cancelled or skipped job too — without it the job would be skipped, and a skipped
+  #   job does not turn a run red. A job added to the full run goes into `needs` here and in `release-build`.
+  full-suite:
+    name: full suite
+    if: always() && (github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag')
+    needs: [rust-shell, rust-daemon, rust-plugin-host, rust-crates, gates, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job of the full run succeeded
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS"
+
   # ── Release (version tags only) — the build job and the publish job are split ──────────────────────
   # ★Why it is split into two jobs (supply chain)★
   # Packaging runs the code of hundreds of transitive dependencies on the runner through `npm ci` and the tauri build. If one of them
@@ -2042,7 +2006,7 @@ jobs:
   release-build:
     name: release build (package + zip)
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '/')
-    needs: [backend, gates, frontend]
+    needs: [rust-shell, rust-daemon, rust-plugin-host, rust-crates, gates, frontend]
     runs-on: windows-latest
     # The optimized build takes much longer than the debug test jobs. It uses no compile cache (below), so it runs cold every time.
     timeout-minutes: 90
@@ -2145,8 +2109,8 @@ jobs:
       #     that is the intended result.
       #   - PROTOCOL_VERSION (protocol crate, currently 3): a wire contract version, so it moves when the contract changes, not
       #     on a release. Tying it to the release version loses its meaning.
-      #   - Cargo.lock: not needed here. If only the version is raised and the lock is not updated, the backend job's `--locked`
-      #     dies first, and release-build needs that job, so it never even starts.
+      #   - Cargo.lock: not needed here. If only the version is raised and the lock is not updated, `--locked` in the Rust jobs
+      #     dies first, and release-build needs those jobs, so it never even starts.
       - name: 'Gate: product versions match the tag'
         shell: bash
         run: |

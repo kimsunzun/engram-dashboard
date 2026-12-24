@@ -24,23 +24,36 @@ The rules are in `../../CLAUDE.md` 「브랜치·커밋」. This document is the
   for r in $(git for-each-ref --format='%(refname)' refs/heads refs/remotes); do for f in docs/tracking.md docs/tracking-archive.md; do MSYS_NO_PATHCONV=1 git show "$r:$f" 2>/dev/null; done; done | grep -oE 'T-[0-9]+' | tr -d T- | sort -n | tail -1
   ```
 
-## Integration — push → CI green → `--no-ff` merge
+## Integration — push → full CI run → `--no-ff` merge
 
-- Read CI for the exact SHA you merge: `gh run list -w ci.yml -c <SHA> --json databaseId,event,status,conclusion`. Green means a `push` or `workflow_dispatch` run (the manual run described below) with `status` `completed` and `conclusion` `success`.
-- `cancelled`, `skipped` or no run at all is not green.
-- `gh run watch <id>` exits 0 on a failed run unless you pass `--exit-status`. Judge by the run's `conclusion`, not by the exit code of `watch`.
+An ordinary push runs only the gates and the frontend checks. The full suite runs once, right before the merge, and only its pass is merged (ADR-0544).
+
+1. The branch contains master (merge it in if it does not). Push.
+2. Start the full run once the push's own run is listed — a push run that arrives later cancels it. If the push changed only excluded paths, no run appears and the loop ends after a minute.
+   ```bash
+   B='<branch>'; SHA="$(git rev-parse "$B")"
+   for i in $(seq 12); do [ "$(gh run list -w ci.yml -c "$SHA" -e push --json databaseId --jq length)" -gt 0 ] && break; sleep 5; done
+   gh workflow run ci.yml --ref "$B"
+   ```
+3. Read the `full suite` job of a `workflow_dispatch` run of that exact SHA. One line `completed success` = pass; anything else, or no line, is not a pass:
+   ```bash
+   for id in $(gh run list -w ci.yml -c "$SHA" -e workflow_dispatch --json databaseId --jq '.[].databaseId'); do gh run view "$id" --json jobs --jq '.jobs[] | select(.name == "full suite") | "\(.status) \(.conclusion)"'; done
+   ```
+4. Merge. If master moved since step 1, merge it into the branch and start again — unless `git diff --name-only "$(git merge-base <branch> master)" master` is entirely inside the excluded paths (below).
+
+- Do not judge by a run's own `conclusion` or by a green push run: skipped jobs leave it at `success`. `gh run watch <id>` exits 0 on a failed run unless you pass `--exit-status`.
+- A pass counts for its SHA only. A later push to the branch cancels a running full run; start a new one.
 - Do not fast-forward — the merge commit leaves the chunk boundary in the graph.
 - List as items what went into the merge commit body — it is this body, not the branch name, that records 「그 덩어리가 무슨 작업이었나」 (what work that chunk was).
 - Do not delete merged branches.
 
-### Exception: merging without CI green — a change touching only paths the path filter excludes
+### Exception: merging without a new full run — a change touching only paths the path filter excludes
 
 The excluded paths = `on.push.paths` in `.github/workflows/ci.yml` (ADR-0232). Do not decide 「문서만 고쳤다」 ("I only changed docs") from memory; measure it as below.
 
-- A branch with no CI run at all: `git diff --name-only master...<브랜치>` must be entirely inside the excluded paths.
-- A branch with runs: the changes after the head SHA of the last green run (`gh run list --branch <브랜치> --workflow ci.yml --json headSha,conclusion`) (`git diff --name-only <headSha> <브랜치>`) must be entirely inside the excluded paths.
-- If the last run is red or cancelled and only docs came after it, pushing does not create a run — start one with `gh workflow run ci.yml --ref <브랜치>` (`workflow_dispatch` has no path filter). `gh run rerun` only reruns the old SHA.
-- If the decision is ambiguous, start CI with the same command.
+- A branch with no full run at all: `git diff --name-only master...<브랜치>` must be entirely inside the excluded paths.
+- Otherwise: the changes after the last SHA whose `full suite` passed (`git diff --name-only <SHA> <브랜치>`) must be entirely inside the excluded paths.
+- If the decision is ambiguous, start the full run.
 
 ### Merging without a checkout
 

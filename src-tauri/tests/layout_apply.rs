@@ -5,7 +5,7 @@
 // hangul-ok-end
 //! Run: `cargo test -p engram-dashboard --test layout_apply`, without `-- --test-threads=4`
 // hangul-ok-begin
-//! (no child process; rule = `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI has a dedicated step for this target (`.github/workflows/ci.yml`).
+//! (no child process; rule = `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI runs it with the package's other targets (`rust-shell` in `.github/workflows/ci.yml`).
 // hangul-ok-end
 //! Label issuing uses the real `PopupCounter` (only a probe shell around it) and subscription resync the real `OutputRouter` — fakes would verify the fake, not label monotonicity · routing. The other three ports (notification · OS window · spawn) are recording fakes.
 //!

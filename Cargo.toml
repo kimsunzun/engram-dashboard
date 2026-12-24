@@ -57,3 +57,46 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# ADR-0544: these dependencies are optimized in debug and test builds too. Unoptimized, one compile of the built-in plugin module
+#   takes about 22 s instead of 2–4 s, and every test that loads it without a cache pays it; the second group does the same for the
+#   runtime store's hashing and unpacking. A name that is no longer in the dependency graph only gives a cargo warning.
+# The wasm compiler and what it runs on.
+[profile.dev.package]
+cranelift-codegen.opt-level = 2
+cranelift-frontend.opt-level = 2
+cranelift-entity.opt-level = 2
+cranelift-bforest.opt-level = 2
+cranelift-bitset.opt-level = 2
+cranelift-control.opt-level = 2
+cranelift-assembler-x64.opt-level = 2
+cranelift-native.opt-level = 2
+regalloc2.opt-level = 2
+wasmparser.opt-level = 2
+wasmtime.opt-level = 2
+wasmtime-environ.opt-level = 2
+wasmtime-internal-cranelift.opt-level = 2
+wasmtime-internal-core.opt-level = 2
+gimli.opt-level = 2
+object.opt-level = 2
+hashbrown.opt-level = 2
+smallvec.opt-level = 2
+bumpalo.opt-level = 2
+rustc-hash.opt-level = 2
+rayon.opt-level = 2
+rayon-core.opt-level = 2
+# Hashes and archives.
+flate2.opt-level = 3
+miniz_oxide.opt-level = 3
+adler2.opt-level = 3
+sha2.opt-level = 3
+digest.opt-level = 3
+block-buffer.opt-level = 3
+generic-array.opt-level = 3
+crc32fast.opt-level = 3
+tar.opt-level = 3
+zip.opt-level = 3
+zlib-rs.opt-level = 3
+simd-adler32.opt-level = 3
+typenum.opt-level = 3
+cpufeatures.opt-level = 3

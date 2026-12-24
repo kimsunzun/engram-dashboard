@@ -5,6 +5,7 @@ Every push to any branch ran the whole CI, and the Rust job grew from about 30 t
 ## Status
 
 - 2026-12-24 — topic claimed; measuring where the Rust job's time goes and surveying conventions.
+- 2026-12-24 — measured, decided (ADR-0544) and implemented: `ci.yml` split, `scripts/ci-test-targets.mjs`, `scripts/affected-tests.mjs`, dev-profile settings, qa and integration rules. Open: the first full runs confirm the job times.
 
 ## Measured before the change
 
@@ -15,6 +16,11 @@ Every push to any branch ran the whole CI, and the Rust job grew from about 30 t
 
 - `crates/engram-dashboard-plugin-host/tests/builtin.rs` — 17 tests, about 275 s, run twice.
 
+## Files
+
+- `measurements.md` — method and numbers behind the decisions, and what was not measured.
+
 ## Canonical ADRs
 
+- ADR-0544 (the full run before a merge, four Rust jobs, build settings)
 - ADR-0131 (CI), ADR-0232 (docs-only pushes), ADR-0340 (local / CI split)
