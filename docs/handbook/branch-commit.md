@@ -29,7 +29,7 @@ The rules are in `../../CLAUDE.md` 「브랜치·커밋」. This document is the
 An ordinary push runs only the gates and the frontend checks. The full suite runs once, right before the merge, and only its pass is merged (ADR-0544). `scripts/integrate.mjs` does both ends; a refusal is one sentence that says what to do.
 
 1. Merge origin/master into the branch if it is not in there. Push.
-2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id. It can wait up to two minutes for the push run first.
+2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id. It can wait a little over two minutes for the push run first.
 3. `node scripts/integrate.mjs status <run id>` — exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell (an API error is never a verdict).
 4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves. If it was interrupted or cannot tell, run the same command again.
 

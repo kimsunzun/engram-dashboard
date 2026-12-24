@@ -5,7 +5,17 @@ Every push to any branch ran the whole CI, and the Rust job grew from about 30 t
 ## Status
 
 - 2026-12-24 — topic claimed; measuring where the Rust job's time goes and surveying conventions.
-- 2026-12-24 — measured, decided (ADR-0544) and implemented: `ci.yml` split, `scripts/ci-test-targets.mjs`, `scripts/affected-tests.mjs`, dev-profile settings, qa and integration rules. Open: the first full runs confirm the job times.
+- 2026-12-24 — measured, decided (ADR-0544) and implemented: `ci.yml` split, `scripts/ci-test-targets.mjs`, `scripts/affected-tests.mjs`, dev-profile settings, qa and integration rules. Merge review closed (full, 3 rounds: Claude lead PASS; Codex's remaining points for reference). Leftovers: `docs/tracking.md` T-295.
+
+## Measured after the change
+
+Full runs of this branch, all green, without a cache for the Rust jobs (only master saves them):
+
+| Run | Whole run | Longest job |
+|---|---|---|
+| 51485759718 (`b3254304`) | 15 min 37 s | daemon, 15 min 20 s |
+| 51493983990 (`856b901e`) | about 17 min | shell, 16 min 48 s |
+| 51497362714 (`ee553ec4`) | about 15 min | daemon, 14 min 48 s |
 
 ## Measured before the change
 
