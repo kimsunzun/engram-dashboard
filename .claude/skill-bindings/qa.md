@@ -95,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
   grep -oE 'test result: [a-zA-Z]+\. [0-9]+ passed' "$QA_TMP/<name>.log" | awk '{s+=$4} END {print "passed=" s+0; exit !(s>0)}'
   ```
 - For a line that picks names with `--exact`, the pass count must equal the number of picked names to be PASS.
-- cargo stops at the first test executable that fails, so a failed `cargo test` line has not run the rest. Run that line once more with `--no-fail-fast` before `--` and triage from that log — it is for the tests that did not run, not for a pass.
+- cargo stops at the first test executable that fails, so a failed `cargo test` line has not run the rest. Run that line once more with `--no-fail-fast` before `--` and its own `-LogFile`, and triage the failures of both logs — the rerun is for the tests that did not run, not for a pass.
 - On failure, copy the name list under `failures:` in the log as is.
 - Do not rerun a timing · flaky failure until it passes — report it as FAIL and attach ADR-0038 (`docs/reference/debugging-conventions.md`).
 
