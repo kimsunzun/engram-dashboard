@@ -1,71 +1,66 @@
-# S68 keyboard shortcuts — all nine units done, CI green; not merged to master (master moved again, merge order to be asked)
+# Shortcuts and the CI split are both in master — the user now tests the app and brings improvements
 
 ## What to know first
-- The user asked for this handoff ("16프로 남았네"). They had not answered the last question: merge `v0.5.0/feat/keybindings` into master and push? **Do not merge without an answer.** Since that question master gained S25 (library screens, merge a529c98e, 2026-12-22 15:19): my statement "no conflicts now" is no longer true.
-- Merge order: in another session (wt1) the same day the user said 「이거 끝나고 단축키는 아직 완료안되서 그렇고 wt3 쪽 풀면 되는거지?」 — wt3 (`v0.5.0/feat/agent-harness-plugins`, S52) goes next because the shortcuts were not finished. They are finished now. Ask the order again: S68 first, or wait for wt3. Each lands with big conflicts for the other.
-- Correct an old report if it comes up: I once told the user "CI passed up to U6"; that run had failed (daemon test, fixed on master by 940cb885). Corrected to the user already.
+- The user: 「코드는 다 들어갔고 이제 내가 테스트 해서 개선하면 되는거 아냐.」 The next work comes from what they find while using the app. Nothing of this session is waiting to be built.
+- In chat, never name work by its number (S…, T-…, ADR-…, U…): say what it is. The user has corrected this three times (2026-11-20 twice, 2026-12-24). "`slot` 영역" and "빈 슬롯의 우클릭 메뉴" without a picture of the screen also drew 「뭔소리야?」 — start from what they do and see.
+- Integration changed (ADR-0544). A green push run means only gates + frontend. Before a master merge: `node scripts/integrate.mjs start` → `status <run id>` → `merge <branch> --run <run id> --message <file>` (`--docs-only` for docs). Local tests of a change: `node scripts/affected-tests.mjs`. Procedure: `docs/handbook/branch-commit.md`, `.claude/skill-bindings/qa.md`.
+- The user let me merge both branches into master myself this session (「마스터 머지는 알아서 하고」). The standing rule still asks for approval per merge: ask again for new work.
 
 ## One-line status · next first action
-- Status: S68 U1–U9 implemented, reviewed, QA'd, committed and pushed; TRD marked Implemented; an earlier master (f729877a, S37) is already merged in; CI success on 5d727e72, only docs commits after it.
-- Next first action (proposal): ask the user the merge order (above). If S68 goes first: merge origin/master into this branch — 28 conflicts, 20 of them code — with a coder (worker-senior) for src/ and src-tauri/, main for docs/, then review (full), QA (full regression + GUI smoke), push, CI green, then the `--no-ff` merge by `docs/handbook/branch-commit.md` with the user's go.
+- Status: `v0.5.0/feat/keybindings` (user-rebindable shortcuts, joined with the library screens and the agent plugins) merged as 96ec1871; `v0.5.0/chore/ci-speed` merged as aeb7758a and 43bb92da (docs). Full CI on master green, 7 min 4 s with caches (before: 58–86 min).
+- Next first action (proposal): take the user's test findings. Cut a fresh branch from master for them (small ones in one `v0.5.0/chore/misc` branch; the S number = max over all refs + 1, handbook). To run the app from this worktree: `scripts/rebuild-run-debug.bat`.
 
-### The S25 merge: what to expect
-- Conflicts (measured with `git merge-tree --write-tree --name-only HEAD origin/master` at a529c98e): prompts/engram-help.md; src-tauri/src/lib.rs, view_commands.rs; src/commands/{agentCommands,dispatch,keybindings,referenceGraphCommands,registry,tabCommands}.ts and tests of agentCommands, busCommands, dispatch, keybindings; AgentList.tsx(+test), TabBar.tsx, RichSlot.test.tsx, SlotContextMenu.tsx(+test), UsageSlot.test.tsx, ReferenceGraphSlot.tsx(+test); docs: tracking, tracking-archive, unverified-tests, decisions/README (regenerate with adr.mjs `index --write`), architecture.md, .claude/handoff/latest.md (take ours).
-- S25 edited `src/commands/keybindings.ts` and `dispatch.ts`, which S68 rewrote: read what S25 needed there and express it in the keymap.
-- S25 brings new key handlers in its screens (many onKeyDown, two window keydown listeners, one root listener — seen by grep, not read). Check each against the keymap: the window capture listener runs first, but by default it consumes only the listed rows (Ctrl+Tab global; Esc only while a popup is registered; chat, rename and graph rows). Moving S25's own shortcuts into the keymap is a separate topic (ADR-0505 says every shortcut handler moves) — raise it, do not do it in the merge.
-- Tracking numbers: this branch uses T-250 – T-263; master has none in that range as of a529c98e. ADR numbers do not collide (0534 is S25's).
-
-## Repo state (measured 2026-12-22 16:36, before this handoff commit)
-- Branch v0.5.0/feat/keybindings · HEAD 3767c051 · 1 ahead of origin (docs only: IME recorder page) · tree clean. Against origin/master a529c98e: 58 ahead, 214 behind.
-- Engram repo (I:/Engram, master): my two feedback commits 6986861, ec527b8 (not pushed; that repo was already ahead); settings.json and two hooks files there are another session's uncommitted changes.
-- Review scratch, git-excluded: .review/S68-v6/ (TRD slices, briefs, codex verdicts, snapshots).
-- A stray worktree `C:/Users/kimsunzun/AppData/Local/Temp/engram-qa-20261222-130915/main` belongs to another session.
+## Repo state (measured 2026-12-24 13:28, before this handoff commit)
+- wt4 on `v0.5.0/chore/ci-speed`, HEAD e642c883, equal to its origin, tree clean, 2 merge commits behind origin/master and 0 ahead. master = origin/master = 43bb92da. This handoff is committed on that branch only.
+- Other worktrees' branches still have the old ci.yml until they merge master: their pushes run the whole old CI (about an hour).
+- Engram repo (I:/Engram): my commit 52babbd (feedback row) is in it; settings.json and two hooks files there are another session's uncommitted changes.
+- Review scratch, git-excluded: `.review/S68-merge/`, `.review/S71/`.
 
 ## Verification state
-- Run on 5d727e72 (S68 + S37): full regression PASS (Rust 8248, gates 34/34, vitest 4083, tsc), claude lane PASS (CLI 2.1.354), mutation 3/3, GUI smoke a–e PASS; CI run 50970541841 success. Final acceptance on bb20c56b: AC1, AC3–AC7 PASS; AC8, AC9 in the unit runs. Re-run: `.claude/skill-bindings/qa.md`, `qa-verify.md`.
-- Caveat: the lock check read "locked" during the last GUI smoke (13:09–13:15); the scenes passed with CDP input, OS foreground focus was not measured. The U8 / U9 GUI run earlier that day was unlocked.
-- Not run: AC2 Korean IME, physical keys, Shift+F10 / native menus (user rows in docs/unverified-tests.md); anything with S25 merged in.
+- Shortcuts after the merge with master (cba9c24a): Rust workspace 8697, frontend 5318, gates 45/45, mutation 3/3, GUI scenes a–i through CDP on a locked desktop; branch CI green (51376367351). Re-run: `node scripts/affected-tests.mjs`, GUI = `.claude/skill-bindings/qa-verify.md`.
+- CI split: full suite green on ee553ec4 (51497362714), on master (51499979836) and with caches (51501897732). Review: Claude lead PASS; Codex's last points answered as "for reference" except a wording fix, done.
+- One failure recorded, not fixed: agent `fake_acp.rs` crash test timed out once (T-287, likely Windows Error Reporting — not proven).
+- Not run: Korean IME, physical keys, native menus (`docs/unverified-tests.md`, the nine rows marked S68, incl. the new "Physical keys in the library and the preset editor"); a real deadline kill of `git push` in integrate.mjs.
 - Labels: no 「미커밋」, no 「게이트 미통과」.
 
 ## Failed approaches (do-not)
-- Do not patch label target-spelling cases one by one (window_id vs label, uppercase UUID, null): new ones appeared every review round; held as T-258.
-- Do not patch slot-menu placement in very small windows inside another unit: same pattern, T-259.
-- Do not turn off React Flow's keys to fix swallowed Shift+Space: it removes hold-Space panning; inputs keep a bare stopPropagation, source fix = T-260.
-- Do not take a tracking number from this branch alone: take the max across all refs (T-159 — third collision).
-- Do not report CI from "in progress": read the conclusion of the exact SHA.
-- In the REPL, a loop left running after the script returns is stopped; wait for CI inside one awaited shell command. `rm` is blocked by a hook (use ~/.claude/references/recycle.sh, or a new file name).
+- Do not judge CI by a run's own conclusion or by a push run: skipped jobs leave it green. Read the `full suite` job, or use integrate.mjs.
+- Do not hand-type the merge commands (merge-tree, commit-tree, update-ref): refs move in between; the script pins them.
+- Do not chase integrate.mjs's message wording or edge timing further: three review rounds, both reviewers agree nothing untested can reach master.
+- In the REPL, `git show <ref>:<path>` needs `MSYS_NO_PATHCONV=1` when the path starts with a dot folder.
 
 ## Resume command
-`cd I:/Engram/apps/engram-dashboard-wt4 && git fetch origin && git status -sb | head -3 && git rev-list --left-right --count HEAD...origin/master && git merge-tree --write-tree --name-only HEAD origin/master | grep -c ^CONFLICT`
+`cd I:/Engram/apps/engram-dashboard-wt4 && git fetch origin && git status -sb | head -3 && git log --oneline --first-parent -4 origin/master && gh run list -w ci.yml --limit 3`
 
 ## Decisions
 ### User decided (this session)
-- (묻지 않음) 구조도 HTML 브리핑 · 상황: U3 재작업 직전, 기존 spec-brief.html 있음 · 선택지 없음 · 고른 것 「일단 진행은 쭉하고, 구조도 html 브리핑 만들어서 펼쳐봐.」 · 추천과 —
-- (묻지 않음) 끊긴 세션 잇기 · 상황: 세션 재시작으로 U6 QA가 중간에 멈춤 · 선택지 없음 · 고른 것 「끊겼는데 이어서 작업하면 될듯.」 · 추천과 —
-- (묻지 않음) 남은 일 진행 방식 · 상황: U8·U9 로컬 커밋, U5는 IME 측정 대기, 결정 대기 여러 개 · 선택지 없음 · 고른 것 「할거 쭉쭉 진행하면 됨.」 · 추천과 —
-- PC 잠그지 않기 · 상황: 앱 확인이 잠금 때문에 두 번 막힘 · 선택지 잠그지 않음 ★ / 안 함 · 고른 것 「ㅇㅇ pc 잠그지 않을게 쭉쭉 진행해.」 · 추천과 같음 · 근거(Claude): 잠기면 GUI 확인이 막힘
-- (묻지 않음) 핸드오프 시점 · 상황: 컨텍스트 16% 남음, master 머지 답 대기 · 선택지 없음 · 고른 것 「야 너 완전 핸드오프 해야겠네 16프로 남았네」 · 추천과 —
+- 머지 순서(단축키 브랜치와 wt3) · 상황: 단축키 브랜치는 검증까지 끝났고 wt3는 master를 합치는 중, 어느 쪽이 먼저든 뒤쪽이 큰 충돌을 품 · 선택지 단축키 먼저 ★ / wt3 먼저 · 고른 것 「음? 일단 wt3 하고있는데 이거 끝나고 얘기하면 되는거지?」 · 추천과 갈림
+- (묻지 않음) 단축키 브랜치에 master 합치기와 그다음 순서 · 상황: wt3가 master에 들어갔고 충돌 29개 파일 · 선택지 없음 · 고른 것 「음? 합쳐 그 다음에 내가 리뷰 및 테스트해서 리팩토링 하거나 수정하면 될듯.」 · 추천과 —
+- CI Rust 작업 제한 60분 → 90분과 master CI를 기다리지 않는 push · 상황: master CI가 60분 제한에 두 번 취소됨, 실패한 테스트 없음 · 선택지 올리고 push ★ / 안 함 · 고른 것 「이렇다는데 푸쉬 다 하면 되는건가?」(붙인 지시문 = 90으로 올려 별도 커밋, push, CI 확인) · 추천과 같음 · 근거(Claude): 이 브랜치도 같은 단계를 돌려 똑같이 끊김
+- (묻지 않음) master 머지 승인 · 상황: 머지마다 승인받는 규칙이 있음, 단축키 브랜치와 CI 브랜치 둘 다 해당 · 선택지 없음 · 고른 것 「음? 마스터 머지는 알아서 하고」, 「ㅇㅇ 그렇게 해봐. 마스터 머지도 알아서 하고.」 · 추천과 —
+- 전체 테스트를 언제 돌릴까 · 상황: 모든 브랜치 push가 전체 CI를 돌려 58~86분, 2026-11-02에는 전체 회귀를 커밋 전 로컬로 정했음 · 선택지 master 머지 직전 한 번 ★ / 새벽 자동 · 고른 것 「그럼 머지 끝나고 CI 설정 그렇게 바꿔줘.」, 「ㅇㅇ 그렇게 해봐.」 · 추천과 같음 · 근거: 「내말은 뭐 할때마다 매번 저렇게 30분을 걸려야된다는거야? 작은 코드 하나하나 올릴때마다?」
+- (묻지 않음) CI를 여러 대로 나누는 최적화 · 상황: Rust 테스트가 서버 한 대에서 차례로 돌았음 · 선택지 최적화 / 안 함 · 고른 것 「일단 git 에서 나누는 기능은 있는거잖아. 최적화 해보고」 · 추천과 같음 · 근거(Claude): 컴파일과 중복 실행이 시간의 대부분
+- (지적) 「S52 라고 하지말고 뭔소린지 항상 되묻게되잖아.」 → 채팅에서 작업 번호 대신 무슨 작업인지로 씀, global-feedback에 재발로 적음
+- (묻지 않음) 다음 일과 핸드오프 · 상황: 단축키와 CI 개선이 master에 들어감 · 선택지 없음 · 고른 것 「코드는 다 들어갔고 이제 내가 테스트 해서 개선하면 되는거 아냐.」 · 추천과 —
 ### Claude decided (this session)
-- U5 without the IME measurement: a 229 non-character key passes as text, the chat's behaviour before S68 (T-254, decision pending). Dropped: waiting for the user.
-- Chat and tab-rename inputs keep a bare stopPropagation (U7 regression fixed in U5); dropped: disabling React Flow's keys.
-- Menus register as open popups (ADR-0533, amends 0530); key labels show only a key that would act on that place (ADR-0535); default rows list exact combinations (ADR-0536); Modal's lightDismiss for the picker only (ADR-0537, amends 0518 / 0531).
-- humanOnly commands stay out of close-id suggestions (llm-command-conventions.md:58). planSet's JS number equality stays (listed only).
-- Four keybindings.* English strings reworded after a convention check; "unusable" kept to match the app's state.json notice.
-### Open (user) — asked together in the closing report, unanswered
-- Master merge and its order (above) · B13 dropped key combinations and graph Space+wheel zoom (ADR-0536) · tab-bar area name `tabbar` / `tab` (T-253) · focus after choosing in the picker (T-252) · label target spellings (T-258) · T-number allocation rule (T-159) · T-250, T-251, T-255.
-- TRD §12 "Ask at the closing report" B1–B15 were not walked through one by one; only B13 was named to the user.
+- The library screen's and preset editor's nine keys became default keymap rows in two new areas, `libraryScreen` and `presetEditor` (ADR-0538). Dropped: a second key table beside the keymap; rows in `slot` / `global`.
+- Menus and search popovers close when their tab is hidden; a preset detail card stays and returns (ADR-0539). A press on another tab's head still closes the card — the user's earlier rule "a press outside closes it" (S25 PRD E1).
+- CI: four Rust jobs, each crate tested once and alone; the workspace run with all features merged is gone (not a shipped shape); line tables only; wasm compiler and hash crates optimized in the dev profile; caches saved on master only (ADR-0544). Dropped: rust-lld (about 3 %), no debug info (wrong backtraces).
+- A local run never authorizes a master merge; if CI cannot be used, ask the user.
+### Open (user) — none blocks anything; ask one at a time, in on-screen terms, when the user brings up shortcuts
+- An empty pane's right-click menu can show a shortcut that does nothing there (only for a key the user bound to the `slot` area): make the key work there, or hide it (T-288). Asked twice, not answered.
+- Names of the two new key areas (T-285), tab-bar area name (T-274), focus after choosing in the monitoring picker (T-273), key labels for differently spelled targets (T-279), idle Korean IME keys (T-275), ISO `<` key (T-276), file key order (T-272), copied test helper (T-271), T-number allocation (T-159), the quiet refusal nothing sends any more (T-286 (4)).
 ### Tracked, not fixed
-- T-254, T-256, T-257 (WindowLayout flake, passed over provisionally once — tell the user if it returns), T-259 – T-263.
+- T-286 (library popovers and own key handlers outside the keymap, fixed key names in the editor's buttons), T-280 – T-284, T-287, T-295 (slow tests; the gates job is what every push waits for, 6 min 47 s).
 
 ## Worker conversations to resume
-- None needed: every review is closed. A merge of S25 is a new target — use fresh reviewers. (Agent ids did survive a session restart on this machine, but start fresh coders for the merge.)
+- None. Every review is closed; a new change is a new target.
 
 ## Stop conditions
-- Before merging into master or pushing master: the user's answer.
-- If the S25 merge needs a behaviour decision about its own shortcuts (new areas, moving its handlers into the keymap): ask.
+- A master merge of new work: the user's go.
+- Moving the library's own key handlers into the keymap, or renaming a key area: ask first.
 
 ## Reference paths
-- docs/process/S68-keybindings/{README,trd,prd}.md · spec-brief.html (Korean, current; its "남은 일" box says only the merge and the user's items remain) · ime-keylog.html
-- docs/decisions/0505, 0526–0531, 0533, 0535–0537
-- src/keymap/** · src/commands/{keybindings,keybindingsCommands,dispatch,registry,chatCommands,agentCommands}.ts · src-tauri/src/keybindings/**
-- docs/handbook/branch-commit.md (integration) · docs/tracking.md T-159, T-250 – T-263
+- `docs/process/S68-keybindings/README.md` · `docs/process/S71-ci-speed/{README,measurements}.md`
+- `docs/decisions/0538, 0539, 0544` · `docs/unverified-tests.md` · `docs/tracking.md`
+- `scripts/integrate.mjs` · `scripts/affected-tests.mjs` · `docs/handbook/branch-commit.md`
