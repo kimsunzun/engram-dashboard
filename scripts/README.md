@@ -18,6 +18,17 @@ Do not launch the app directly from the command shell — if it is launched from
 
 Builds and tests are run the same way, outside the process tree through [`run-detached.ps1`](run-detached.ps1), and their output is received only as files — so that you read only the lines you need instead of the whole build log. Usage is in that script's header, and which command runs at which intensity is set by the qa binding ([`.claude/skill-bindings/qa.md`](../.claude/skill-bindings/qa.md)).
 
+### Which tests
+
+| Script | What it does |
+|---|---|
+| `node scripts/affected-tests.mjs [--base <ref>]` | Prints the local checks the current change needs before a push. It runs nothing; the commands come from the qa binding |
+| `node scripts/ci-test-targets.mjs` | Fails when the CI jobs do not name every crate and test target once, or in a call that might not count (a step of the `gates` job, ADR-0544) |
+
+### Merging into master
+
+`node scripts/integrate.mjs start` · `status` · `merge` — starts the full CI run of a branch and merges the commit it passed for, without a checkout. When to use which: [`docs/handbook/branch-commit.md`](../docs/handbook/branch-commit.md) "Integration".
+
 ## Cleaning of `target/debug`
 
 Cargo never removes output that no build uses any more. So the scripts run `cargo build`, `test` and `check` through [`build-output/cargo.mjs`](build-output/cargo.mjs) — same lines, same exit code, only the order between stdout and stderr lines can differ — which notes the folders each build used. Once a day per worktree, after such a command, a hidden background process deletes the other build folders of that worktree's own `target/debug` (ADR-0543).

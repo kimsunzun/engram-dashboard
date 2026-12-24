@@ -2,8 +2,8 @@
 // scripts/build-plugins.mjs — builds the wasm plugin modules the plugin host loads and checks each one's API version section.
 //
 // Usage: `node scripts/build-plugins.mjs [--locked]` (cwd-independent). CI passes `--locked`, as on every cargo call there.
-// Callers: CI before the workspace tests (the plugin-host integration tests fail with "run: node scripts/build-plugins.mjs"
-//   when a module is missing) · the dev launcher `scripts/rebuild-run-debug.bat` before the backend build.
+// Callers: the CI jobs `rust-daemon` and `rust-plugin-host` before their tests, and the same crates' lines in the qa binding (the tests that
+//   load a module fail with "run: node scripts/build-plugins.mjs" when it is missing) · the dev launcher `scripts/rebuild-run-debug.bat` before the backend build.
 // ADR-0436
 // ADR-0438
 // ADR-0439

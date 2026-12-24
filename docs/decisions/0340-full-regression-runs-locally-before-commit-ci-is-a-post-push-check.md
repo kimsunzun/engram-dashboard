@@ -1,7 +1,7 @@
 # ADR-0340: Full regression runs locally before commit, CI is a post-push check
 
-- Status: Accepted (2026-11-03, basis: user decision 2026-11-02 + doc review full 3 rounds on the qa binding batch)
-- Related: Amends ADR-0131 (the full regression in the impact item on the local/CI split goes to CI) · `.claude/skill-bindings/qa.md` 「전체 회귀 = 로컬」(canonical) · `.claude/skill-bindings/qa-verify.md` 「전체 회귀 — CI 세 잡 로컬 실행」 · CLAUDE.md 「브랜치·커밋」
+- Status: Accepted (2026-11-03, basis: user decision 2026-11-02 + doc review full 3 rounds on the qa binding batch) · partly replaced by ADR-0544 (the full regression runs locally before a commit)
+- Related: Amends ADR-0131 (the full regression in the impact item on the local/CI split goes to CI) · `.claude/skill-bindings/qa.md` 「전체 회귀 = 로컬」(canonical) · `.claude/skill-bindings/qa-verify.md` 「전체 회귀 — CI 세 잡 로컬 실행」 · CLAUDE.md 「브랜치·커밋」 · Amended by ADR-0544 (the full regression runs locally before a commit)
 
 ## Context
 
