@@ -9,6 +9,7 @@
 // Strategy: stub agentClient (clientFactory) and agentStore like slotTagGate.test.tsx; capture the subscribeOutput callback (onChunk) to inject tag1 chunks, and swap writeStdin between reject/resolve.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { ReactFlow } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
@@ -16,7 +17,13 @@ import { INPUT_LOCKED_REFUSAL, type OutputChunk, type ReplayLiveInfo, type ViewP
 import { t } from '../../i18n'
 import '../../commands/chatCommands' // side-effect register — measures whether the tool-bundle command reaches the mounted slot.
 import '../../commands/agentCommands' // side-effect register — carries the interrupt command all the way to the path that sets 「interrupting」 (ADR-0244).
-import { run, type CommandArgs } from '../../commands/registry'
+import { installKeybindings } from '../../commands/keybindings'
+import { run } from '../../commands/registry'
+import '../../keymap/coreBindings' // side-effect register — the `textInput` unbind rows and `popup.close`, as in the app.
+import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
+import { registerOpenPopup } from '../../keymap/openPopups'
+import { KeyFailureNotices } from '../layout/KeybindingNotices'
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 import { pendingInterrupt, useInterruptStore } from '../../store/interruptStore'
 import { getFollow } from './scrollFollow/followRegistry'
@@ -73,11 +80,27 @@ vi.mock('../../api/clientFactory', () => ({
   getAgentClient: vi.fn(),
 }))
 
-// ── Human-path command calls (ADR-0237 Esc interrupt) — checks only what was called, not execution. ──
-const dispatchMock = vi.hoisted(() => ({ fireAndForget: vi.fn() }))
-vi.mock('../../commands/dispatch', () => ({
+// ── Human-path command calls — a click (`fireAndForget`) is only recorded; a key run (`runFromKey`) is recorded and runs, except the
+//   interrupt, which is only recorded unless a table below lets it run (ADR-0237). ──
+const dispatchMock = vi.hoisted(() => ({ fireAndForget: vi.fn(), runFromKey: vi.fn() }))
+vi.mock('../../commands/dispatch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../commands/dispatch')>()),
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
+  runFromKey: (...args: unknown[]) => dispatchMock.runFromKey(...args),
 }))
+const actualDispatch = await vi.importActual<typeof import('../../commands/dispatch')>('../../commands/dispatch')
+type KeyRun = Parameters<typeof actualDispatch.runFromKey>
+
+// ── ADR-0505: Enter and Esc are keymap rows — the window listener is installed as in the app; a test sets user rows with `keymap.set`. ──
+let keymap = fakeKeybindingsClient()
+let disposeKeymap: (() => void) | null = null
+/** The interrupts a key ran: [command id, arguments]. */
+const keyInterrupts = (): unknown[][] =>
+  dispatchMock.runFromKey.mock.calls.filter(([id]) => id === 'agent.interrupt').map(([id, args]) => [id, args])
+
+// The interrupt command module imports the folder dialog — these tests do not call that door.
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
+
 // ── agentStore stub — the slot queries agents and agentsLoaded for the absent decision. ──
 // agentsLoaded=false by default = "authoritative registry not received" → an empty list is not mistaken for absent (ADR-0148 guard).
 const agentStoreState = vi.hoisted(() => ({
@@ -144,12 +167,21 @@ beforeEach(() => {
   agentStoreState.agents = []
   agentStoreState.agentsLoaded = false
   dispatchMock.fireAndForget.mockReset()
+  dispatchMock.runFromKey.mockReset()
+  dispatchMock.runFromKey.mockImplementation((...args: KeyRun) => {
+    if (args[0] !== 'agent.interrupt') actualDispatch.runFromKey(...args)
+  })
+  __resetKeyFailuresForTest()
+  keymap = fakeKeybindingsClient()
+  disposeKeymap = installKeybindings(keymap.client)
   // The expansion store is module-global — every test uses the same slot · agent (v1 · AGENT), so a prior test's chosen expansion carries over.
   useToolGroupStore.setState({ bySlot: {} })
 })
 
 afterEach(() => {
   cleanup()
+  disposeKeymap?.()
+  disposeKeymap = null
   vi.restoreAllMocks()
 })
 
@@ -657,6 +689,7 @@ describe('RichSlot(live) — ADR-0145 empty-state suppression follows the fact o
     expect(emptyState()).toBeNull()
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     expect(warn).toHaveBeenCalled()
+    expect(keyFailures()).toHaveLength(1) // The unconfirmed write is still reported.
   })
 
   it('even in the same instance a late failure of an earlier send does not erase the latest send\'s waiting indicator', async () => {
@@ -691,6 +724,7 @@ describe('RichSlot(live) — ADR-0145 empty-state suppression follows the fact o
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     expect(emptyState()).toBeNull()
     expect(warn).toHaveBeenCalled()
+    expect(keyFailures()).toHaveLength(1) // The unconfirmed write is still reported.
   })
 
   it('if the first send fails it returns to the empty state — nothing actually went out', async () => {
@@ -1486,9 +1520,7 @@ describe('RichSlot(live) — scroll follow (ADR-0242)', () => {
     expect(document.activeElement).toBe(viewport())
 
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(dispatchMock.fireAndForget.mock.calls.filter(([id]) => id === 'agent.interrupt')).toEqual([
-      ['agent.interrupt', { agentId: AGENT }],
-    ])
+    expect(keyInterrupts()).toEqual([['agent.interrupt', { agentId: AGENT }]])
   })
 
   it('it goes into the handle map with that slot (viewId) — the LLM path (slot.scrollToBottom) calls this', async () => {
@@ -1501,15 +1533,14 @@ describe('RichSlot(live) — scroll follow (ADR-0242)', () => {
   })
 })
 
-// ★This table deliberately imitates the command (`fireAndForget` mock)★ — the real window command ignores a turn's second Esc (ADR-0244 · the 「interrupting」 table below), so focus tests pressing twice in one turn lean on the mock.
+// ★This table deliberately imitates the command (the `runFromKey` mock only records it)★ — the real window command ignores a turn's second Esc (ADR-0244 · the 「interrupting」 table below), so focus tests pressing twice in one turn lean on the mock.
 describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => {
   // 'absent' = there is no capability field at all (passing undefined makes the default go in instead).
   function running(interrupt: boolean | 'absent' = true): unknown[] {
     const capabilities = interrupt === 'absent' ? undefined : { control: { interrupt } }
     return [{ id: AGENT, cwd: 'C:/x', status: { type: 'Running' }, capabilities }]
   }
-  const interrupts = (): unknown[][] =>
-    dispatchMock.fireAndForget.mock.calls.filter(([id]) => id === 'agent.interrupt')
+  const interrupts = keyInterrupts
   const root = (): HTMLElement => document.querySelector('[data-rich-live="1"]') as HTMLElement
   const input = (): HTMLTextAreaElement => screen.getByPlaceholderText(/Enter to send/) as HTMLTextAreaElement
 
@@ -1542,7 +1573,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
     ['meta', { metaKey: true }],
     ['held repeat', { repeat: true }],
     ['during IME composition (isComposing)', { isComposing: true }],
-    ['during IME composition (keyCode 229)', { keyCode: 229 }],
+    ['idle 229 (the IME handles the key, no composition open)', { key: 'Process', code: 'Escape', keyCode: 229 }],
   ])('does not call when a key condition is off — %s', async (_label, init) => {
     await mountStreaming()
     const notPrevented = fireEvent.keyDown(input(), { key: 'Escape', ...init })
@@ -1553,20 +1584,6 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
   it('it does not call for other keys', async () => {
     await mountStreaming()
     fireEvent.keyDown(input(), { key: 'a' })
-    expect(interrupts()).toEqual([])
-  })
-
-  it('an Esc first consumed at the document capture (a Radix layer) does not call', async () => {
-    await mountStreaming()
-    const eat = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') e.preventDefault()
-    }
-    document.addEventListener('keydown', eat, true)
-    try {
-      fireEvent.keyDown(input(), { key: 'Escape' })
-    } finally {
-      document.removeEventListener('keydown', eat, true)
-    }
     expect(interrupts()).toEqual([])
   })
 
@@ -1583,6 +1600,43 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
     }
     fireEvent.keyDown(input(), { key: 'Escape' })
     expect(interrupts()).toHaveLength(1)
+  })
+
+  it('while a popup is registered open, an Esc in the chat closes it (the global row) and does not interrupt', async () => {
+    await mountStreaming()
+    const overlay = document.body.appendChild(document.createElement('div'))
+    overlay.setAttribute('data-engram-overlay', '1')
+    const close = vi.fn()
+    const unregister = registerOpenPopup(overlay, close)
+    try {
+      expect(fireEvent.keyDown(input(), { key: 'Escape' })).toBe(false)
+    } finally {
+      unregister()
+      overlay.remove()
+    }
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(interrupts()).toEqual([])
+  })
+
+  it.each<[string, () => HTMLElement]>([
+    ['the input box', input],
+    ['the conversation body', root],
+  ])('a held Esc (repeat) from %s neither calls nor is consumed', async (_label, place) => {
+    await mountStreaming()
+    expect(fireEvent.keyDown(place(), { key: 'Escape', repeat: true })).toBe(true)
+    expect(interrupts()).toEqual([])
+  })
+
+  it('a user row naming another agent dispatches agent.interrupt with that id from this idle chat; the default Esc there still does not', async () => {
+    await mountStreaming()
+    act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'MessageDone' }))))
+    act(() =>
+      keymap.set(keybindingsSnapshot(1, [{ key: 'ctrl+i', command: 'agent.interrupt', area: 'chat', args: { agentId: 'other-agent' } }])),
+    )
+    expect(fireEvent.keyDown(input(), { key: 'Escape' })).toBe(true)
+    expect(interrupts()).toEqual([])
+    expect(fireEvent.keyDown(input(), { key: 'i', code: 'KeyI', ctrlKey: true })).toBe(false)
+    expect(interrupts()).toEqual([['agent.interrupt', { agentId: 'other-agent' }]])
   })
 
   it('if no turn is running it does not call (after the turn end)', async () => {
@@ -1669,10 +1723,7 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
   const delta = (seq: number, text: string): OutputChunk => tag1(seq, JSON.stringify({ type: 'TextDelta', text }))
 
   beforeEach(async () => {
-    const actual = await vi.importActual<typeof import('../../commands/dispatch')>('../../commands/dispatch')
-    dispatchMock.fireAndForget.mockImplementation((...args: unknown[]) =>
-      actual.fireAndForget(...(args as [string, CommandArgs | undefined])),
-    )
+    dispatchMock.runFromKey.mockImplementation(actualDispatch.runFromKey)
     agentStoreState.agents = [
       { id: AGENT, cwd: 'C:/x', status: { type: 'Running' }, capabilities: { control: { interrupt: true } } },
     ]
@@ -1988,6 +2039,179 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
     await flush()
     expect(interrupting()).toBe(false)
     expect(useInterruptStore.getState().views).toEqual({ [OTHER]: 1 })
+  })
+})
+
+// ADR-0505: Enter in the input box is the keymap's `chat > textInput` rows → `chat.send`, whose handler the box provides.
+describe('RichSlot(live) — Enter through the keymap', () => {
+  const input = (): HTMLTextAreaElement => document.querySelector('[data-rich-live="1"] textarea') as HTMLTextAreaElement
+  /** The texts that went out. */
+  const sent = (): string[] =>
+    (clientMock.writeStdin as ReturnType<typeof vi.fn>).mock.calls.map(([, bytes]) => new TextDecoder().decode(bytes as Uint8Array))
+
+  async function mountWithDraft(text = 'hello'): Promise<void> {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireEvent.change(input(), { target: { value: text } })
+  }
+
+  it.each([
+    ['enter', {}],
+    ['ctrl+enter', { ctrlKey: true }],
+    ['alt+enter', { altKey: true }],
+    ['meta+enter', { metaKey: true }],
+  ])('%s sends the typed text once and is consumed', async (_key, mods) => {
+    await mountWithDraft()
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', ...mods })).toBe(false)
+    expect(sent()).toEqual(['hello'])
+    expect(input().value).toBe('')
+  })
+
+  it.each([
+    ['shift+enter (the native newline)', { shiftKey: true }],
+    ['ctrl+shift+enter', { ctrlKey: true, shiftKey: true }],
+    ['ctrl+alt+enter', { ctrlKey: true, altKey: true }],
+  ])('%s does not send and is left to the input box', async (_key, mods) => {
+    await mountWithDraft()
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', ...mods })).toBe(true)
+    expect(sent()).toEqual([])
+    expect(input().value).toBe('hello')
+  })
+
+  it.each([
+    ['a composing Enter (isComposing)', { key: 'Enter', code: 'Enter', isComposing: true }],
+    ['an idle 229 Enter (the IME handles the key, no composition open)', { key: 'Process', code: 'Enter', keyCode: 229 }],
+  ])('%s neither sends nor is consumed', async (_label, init) => {
+    await mountWithDraft()
+    expect(fireEvent.keyDown(input(), init)).toBe(true)
+    expect(sent()).toEqual([])
+    expect(input().value).toBe('hello')
+  })
+
+  it('while a composition is open in the box an Enter neither sends nor is consumed; after it ends Enter sends', async () => {
+    await mountWithDraft()
+    fireEvent.compositionStart(input())
+    expect(fireEvent.keyDown(input(), { key: 'Process', code: 'Enter', keyCode: 229 })).toBe(true)
+    // A 229 chord would match by its code — only the open composition keeps it text.
+    expect(fireEvent.keyDown(input(), { key: 'Process', code: 'Enter', keyCode: 229, ctrlKey: true })).toBe(true)
+    expect(sent()).toEqual([])
+    fireEvent.compositionEnd(input())
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', keyCode: 13 })).toBe(false)
+    expect(sent()).toEqual(['hello'])
+  })
+
+  it('an Enter on an empty box is consumed and sends nothing (no stray newline)', async () => {
+    await mountWithDraft('  ')
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })).toBe(false)
+    expect(sent()).toEqual([])
+  })
+
+  it.each<[string, () => unknown, string]>([
+    ['the input lease refusal (a bare string)', () => INPUT_LOCKED_REFUSAL, INPUT_LOCKED_REFUSAL],
+    ['a connection dropped during the write', () => new Error('connection lost'), 'connection lost'],
+  ])('a failed send — %s — shows one failure band naming the key and the command, and the waiting state reverts', async (_label, error, text) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.writeStdin = vi.fn(async () => {
+      throw error()
+    })
+    render(<KeyFailureNotices />)
+    await mountWithDraft()
+    act(() => captured.onState!('live'))
+    fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
+    expect(document.querySelector('[data-rich-empty="1"]')).toBeNull()
+    await flush()
+
+    const bands = screen.getAllByRole('alert')
+    expect(bands).toHaveLength(1)
+    expect(bands[0].textContent).toContain(t('keybindings.keyRunFailed', { key: 'Enter', command: t('chat.sendCommand'), error: text }))
+    expect(warn).toHaveBeenCalledTimes(1) // One log line, the key run's.
+    // Nothing went out, so the first-run screen is back and nothing is awaited.
+    expect(document.querySelector('[data-rich-empty="1"]')).not.toBeNull()
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  it('a send that goes out shows no failure band', async () => {
+    render(<KeyFailureNotices />)
+    await mountWithDraft()
+    fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
+    await flush()
+    expect(sent()).toEqual(['hello'])
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('user rows rebind it: enter unbound is left to the box, ctrl+enter still sends, and a new key sends', async () => {
+    await mountWithDraft()
+    act(() =>
+      keymap.set(
+        keybindingsSnapshot(1, [
+          { key: 'enter', command: null, area: 'chat > textInput' },
+          { key: 'ctrl+s', command: 'chat.send', area: 'chat > textInput' },
+        ]),
+      ),
+    )
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })).toBe(true)
+    expect(sent()).toEqual([])
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', ctrlKey: true })).toBe(false)
+    expect(sent()).toEqual(['hello'])
+    fireEvent.change(input(), { target: { value: 'again' } })
+    expect(fireEvent.keyDown(input(), { key: 's', code: 'KeyS', ctrlKey: true })).toBe(false)
+    expect(sent()).toEqual(['hello', 'again'])
+  })
+
+  it('with two chats mounted Enter sends the text of the box it was pressed in', async () => {
+    const first = render(<RichSlot viewId="v1" agentId={AGENT} />)
+    const second = render(<RichSlot viewId="v2" agentId="other-agent" />)
+    await flush()
+    const box = (c: HTMLElement): HTMLTextAreaElement => c.querySelector('textarea') as HTMLTextAreaElement
+    fireEvent.change(box(first.container), { target: { value: 'one' } })
+    fireEvent.change(box(second.container), { target: { value: 'two' } })
+    fireEvent.keyDown(box(second.container), { key: 'Enter' })
+    expect(clientMock.writeStdin).toHaveBeenCalledTimes(1)
+    expect((clientMock.writeStdin as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe('other-agent')
+    expect(sent()).toEqual(['two'])
+    expect(box(first.container).value).toBe('one')
+  })
+
+  it('keys typed in the box stop there — a document or window keydown listener does not receive them, while the keymap rows still fire', async () => {
+    await mountWithDraft()
+    const outside = vi.fn()
+    document.addEventListener('keydown', outside)
+    window.addEventListener('keydown', outside)
+    try {
+      fireEvent.keyDown(input(), { key: 'a' })
+      fireEvent.keyDown(input(), { key: ' ', code: 'Space', shiftKey: true })
+      expect(outside).not.toHaveBeenCalled()
+      expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })).toBe(false)
+    } finally {
+      document.removeEventListener('keydown', outside)
+      window.removeEventListener('keydown', outside)
+    }
+    expect(sent()).toEqual(['hello'])
+  })
+
+  // React Flow's own window listener (`useKeyPress`): with Shift still held after the first Space is released, it takes the next Space for its pan key.
+  it('beside a mounted React Flow, Shift held + Space twice in the box is not default-prevented', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    )
+    try {
+      render(<ReactFlow nodes={[]} edges={[]} />)
+      await mountWithDraft()
+      const shiftSpace = { key: ' ', code: 'Space', shiftKey: true }
+      fireEvent.keyDown(input(), { key: 'Shift', code: 'ShiftLeft', shiftKey: true })
+      for (const nth of ['first', 'second']) {
+        expect(fireEvent.keyDown(input(), shiftSpace), nth).toBe(true)
+        fireEvent.keyUp(input(), shiftSpace)
+      }
+      cleanup()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

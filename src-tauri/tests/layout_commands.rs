@@ -60,6 +60,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
+use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SplitRatioOutcome, SubscriptionSync,
@@ -337,7 +338,7 @@ impl WindowControl for Control {
 
 type SpawnRequest = (
     String,
-    Option<engram_dashboard_protocol::AgentBackendKind>,
+    Option<SpawnChoice>,
     oneshot::Sender<Result<SpawnedAgent, SpawnRefusal>>,
 );
 
@@ -350,7 +351,7 @@ impl AgentSpawner for DaemonSpawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<engram_dashboard_protocol::AgentBackendKind>,
+        backend: Option<SpawnChoice>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>,
     > {
@@ -1062,7 +1063,9 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 37: `libraryView.setLock` · the library view row's `locked` · `slot.focusLast`'s `prefer_unlocked` (ADR-0524).
     // 38: `libraryView.reveal`'s `preset` · the `libraryView.setLock` summary names `path` with locked=true (ADR-0524).
     // 39: `libraryView.reveal` declares CONFLICT `library-locked` (ADR-0524).
-    assert_eq!(CATALOG_VERSION, 39);
+    // 40: `agent.spawnInto` gained `mode` and its `backend` became `harness` (ADR-0441 · ADR-0448); its answer gained
+    //   `runtime` (ADR-0475).
+    assert_eq!(CATALOG_VERSION, 40);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -4971,9 +4974,9 @@ async fn spawn_into_keeps_the_code_the_daemon_answered_with() {
             "the agent was not created or started: writing agent-profiles.json failed: disk full",
         ),
         (
-            "the backend field is empty",
+            "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.",
             ErrorCode::Conflict,
-            "the backend field is empty",
+            "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.",
         ),
     ] {
         let (mut world, ports) = World::build();
@@ -4986,7 +4989,7 @@ async fn spawn_into_keeps_the_code_the_daemon_answered_with() {
         receiver.on_command(
             envelope(
                 "agent.spawnInto",
-                json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "claude" }),
+                json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "claude" }),
                 request_id,
             ),
             world.mail.sink(request_id),
@@ -5018,13 +5021,14 @@ fn started(agent: &str) -> SpawnedAgent {
         notices: Vec::new(),
         notice_token: None,
         notices_changed: false,
+        runtime: None,
     }
 }
 
 /// Puts one `agent.spawnInto` (a new tab in main) through the real-runtime table and answers its spawn with `answer`.
 async fn spawn_answered(answer: Result<SpawnedAgent, SpawnRefusal>) -> (World, CommandReply) {
     spawn_answered_with(
-        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "claude" }),
+        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "claude" }),
         answer,
     )
     .await
@@ -5076,6 +5080,7 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
     let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
         id: "agent-1".to_string(),
         notices: vec![row.clone(), json!({ "code": 7 }), no_line],
+        runtime: None,
         notice_token: None,
         notices_changed: false,
     }))
@@ -5096,6 +5101,33 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
                 .values()
                 .all(|v| !v.is_null())),
         "layout rows still drop their null id fields: {ok}"
+    );
+}
+
+/// A preparing agent's answer names the adapter it waits for; a started agent's answers `runtime: null`.
+// ADR-0475
+#[tokio::test]
+async fn spawn_into_answers_a_preparing_agent_with_its_adapter() {
+    let (_world, reply) = spawn_answered(Ok(started("agent-1"))).await;
+    let ok = reply.outcome.expect("placement succeeds");
+    assert_eq!(ok["runtime"], serde_json::Value::Null, "{ok}");
+
+    let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
+        id: "agent-1".to_string(),
+        notices: Vec::new(),
+        runtime: Some(engram_dashboard_protocol::RuntimeRef {
+            plugin: "builtin-agent-harnesses".into(),
+            adapter: "claude-acp".into(),
+        }),
+        notice_token: None,
+        notices_changed: false,
+    }))
+    .await;
+    let ok = reply.outcome.expect("placement succeeds");
+    assert_eq!(ok["agent_id"], "agent-1");
+    assert_eq!(
+        ok["runtime"],
+        json!({ "plugin": "builtin-agent-harnesses", "adapter": "claude-acp" })
     );
 }
 
@@ -5130,8 +5162,8 @@ async fn spawn_into_answers_a_daemon_refusal_with_its_reasons_and_created_agent(
     let mut reasons_and_id = reasons.clone();
     reasons_and_id["agent_id"] = json!(asleep.to_string());
     let new_tab =
-        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "claude" });
-    let at = json!({ "window": MAIN_WINDOW_LABEL, "at": "top-left", "cwd": "C:/work/engram", "backend": "claude" });
+        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "claude" });
+    let at = json!({ "window": MAIN_WINDOW_LABEL, "at": "top-left", "cwd": "C:/work/engram", "harness": "claude" });
     for (call, answered, code, message, args) in [
         (
             &new_tab,
@@ -5212,7 +5244,7 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
     receiver.on_command(
         envelope(
             "agent.spawnInto",
-            json!({ "cwd": "C:/work", "backend": "claude", "view_id": view.to_string(), "slot_id": slot.to_string() }),
+            json!({ "cwd": "C:/work", "harness": "claude", "view_id": view.to_string(), "slot_id": slot.to_string() }),
             request_id,
         ),
         world.mail.sink(request_id),
@@ -5240,6 +5272,7 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
         .send(Ok(SpawnedAgent {
             id: "agent-1".to_string(),
             notices,
+            runtime: None,
             notice_token: None,
             notices_changed: false,
         }))
@@ -5263,23 +5296,17 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
     );
 }
 
-/// The shell settles the spelling before it sends (the daemon's creation body settles it again — `new_profile`), so it
-/// is measured here at the shell's side: the backend word by the wire enum's deserialization (`AgentBackendKind`), the
-/// cwd by base `normalize_spelling`.
+/// The shell settles the cwd spelling before it sends (the daemon's creation body settles it again — `new_profile`), so
+/// it is measured here at the shell's side by base `normalize_spelling`; the backend word and its mode go as typed — the
+/// daemon folds and checks the id (ADR-0441).
 #[tokio::test]
 async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
-    for (word, want) in [
-        ("codex", engram_dashboard_protocol::AgentBackendKind::Codex),
-        ("Codex", engram_dashboard_protocol::AgentBackendKind::Codex),
-        ("CODEX", engram_dashboard_protocol::AgentBackendKind::Codex),
-        (
-            "Claude",
-            engram_dashboard_protocol::AgentBackendKind::Claude,
-        ),
-        (
-            "CLAUDE",
-            engram_dashboard_protocol::AgentBackendKind::Claude,
-        ),
+    for (word, mode) in [
+        ("codex", None),
+        ("Codex", Some("Terminal")),
+        ("CODEX", Some("StreamJson")),
+        ("Claude", None),
+        ("CLAUDE", None),
     ] {
         let (mut world, ports) = World::build();
         let receiver = InboundReceiver::new(
@@ -5295,7 +5322,8 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
                 json!({
                     "window": MAIN_WINDOW_LABEL,
                     "cwd": r#""C:\work\engram""#,
-                    "backend": word,
+                    "harness": word,
+                    "mode": mode,
                 }),
                 request_id,
             ),
@@ -5311,7 +5339,11 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
             cwd, "C:/work/engram",
             "{word}: the cwd spelling was not carried over"
         );
-        assert_eq!(backend, Some(want), "{word}: read as a different backend");
+        let want = SpawnChoice {
+            harness: word.to_string(),
+            mode: mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
+        };
+        assert_eq!(backend, Some(want), "{word}: not forwarded as typed");
         answer
             .send(Ok(started("agent-1")))
             .expect("puts in the spawn answer");
@@ -5321,8 +5353,10 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
     }
 }
 
+/// ★The shell keeps no id list★ — an unknown word goes to the daemon, whose refusal (the unknown-harness wording, plain
+/// text) comes back as the command's `CONFLICT` with nothing placed (ADR-0441: the daemon is the one authority).
 #[tokio::test]
-async fn spawn_into_still_refuses_a_backend_word_it_does_not_know() {
+async fn spawn_into_forwards_a_backend_word_it_does_not_know_to_the_daemon() {
     let (mut world, ports) = World::build();
     let receiver = InboundReceiver::new(
         make_table(ports),
@@ -5334,18 +5368,32 @@ async fn spawn_into_still_refuses_a_backend_word_it_does_not_know() {
     receiver.on_command(
         envelope(
             "agent.spawnInto",
-            json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "codx" }),
+            json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "codx" }),
             request_id,
         ),
         world.mail.sink(request_id),
     );
 
-    world.mail.settle(1).await;
-    error_of(world.mail.only());
-    assert!(
-        world.spawn_requests.try_recv().is_err(),
-        "a spawn went out with a rejected word"
+    let (_, backend, answer) =
+        tokio::time::timeout(Duration::from_secs(5), world.spawn_requests.recv())
+            .await
+            .expect("did not get as far as the spawn")
+            .expect("the spawn request comes");
+    assert_eq!(
+        backend,
+        Some(SpawnChoice {
+            harness: "codx".into(),
+            mode: None
+        })
     );
+    let refusal = "unknown harness 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
+    answer
+        .send(Err(refusal.to_string().into()))
+        .expect("puts in the spawn answer");
+    world.mail.settle(1).await;
+    let error = error_of(world.mail.only());
+    assert_eq!(error.code(), ErrorCode::Conflict, "{error:?}");
+    assert!(error.message().contains(refusal), "{error:?}");
 }
 
 // ── (B) Does not die by blowing up ───────────────────────────────────────────────────
@@ -6248,15 +6296,21 @@ async fn a_duplicate_request_id_is_refused_instead_of_displacing_the_live_waiter
     assert_eq!(mail.only().outcome, Ok(json!({ "first": true })));
 }
 
-/// A webview failure that names `CONFLICT` or `NOT_FOUND` reaches the caller with that code and its args
-/// (`referenceGraph.show` passing on the daemon's answer); a plain failure, or one naming any other code, is still
-/// `INTERNAL` with its message.
+/// A webview failure that names `CONFLICT`, `NOT_FOUND` or `INVALID_ARGUMENT` reaches the caller with that code and its
+/// args (`referenceGraph.show` passing on the daemon's answer, a webview command's own argument check); a plain failure, or
+/// one naming any other code, is still `INTERNAL` with its message.
 #[tokio::test]
 async fn a_webview_failure_carries_only_an_advertised_code_to_the_caller() {
     let candidates = json!({ "name": "x.md", "candidates": ["a/x.md", "b/x.md"] });
     let cases = [
         (None, None, ErrorCode::Internal, None),
-        (Some("INVALID_ARGUMENT"), None, ErrorCode::Internal, None),
+        (
+            Some("INVALID_ARGUMENT"),
+            None,
+            ErrorCode::InvalidArgument,
+            None,
+        ),
+        (Some("TIMEOUT"), None, ErrorCode::Internal, None),
         (
             Some("not a code"),
             Some(candidates.clone()),
@@ -6298,6 +6352,113 @@ async fn a_webview_failure_carries_only_an_advertised_code_to_the_caller() {
             "{code:?}"
         );
     }
+}
+
+/// A failed webview outcome is logged once at warn with the window, the command name and the code — not its arguments or
+/// message (failure-reporting rule b: every webview failure passes the bridge, the webview has no path to the log); a
+/// successful outcome logs nothing.
+#[tokio::test]
+async fn a_failed_webview_outcome_is_logged_with_its_name_and_code_only() {
+    for failed in [true, false] {
+        let (bridge, mut seen) = recording_bridge(Duration::from_secs(60));
+        bridge.report(MAIN_WINDOW_LABEL, vec![view_decl("tab.next")]);
+        let (_world, receiver) = with_view(Arc::clone(&bridge));
+        let mail = Mailbox::default();
+        receiver.accept(
+            envelope(
+                "tab.next",
+                json!({ "window": "arg-text" }),
+                RequestId::new(),
+            ),
+            mail.deliver(),
+        );
+        let (_target, request) = seen.recv().await.expect("the envelope goes down");
+        let outcome = if failed {
+            Err(webview_failure(
+                Some("INVALID_ARGUMENT"),
+                "message-text".to_string(),
+                None,
+            ))
+        } else {
+            Ok(json!({}))
+        };
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        capture_logs(lines.clone(), || {
+            bridge
+                .settle(MAIN_WINDOW_LABEL, &request.request_id, outcome)
+                .expect("the seat is waiting")
+        });
+        mail.settle(1).await;
+        let lines = lines.lock().unwrap().clone();
+        let logged: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("webview command failed"))
+            .collect();
+        if !failed {
+            assert!(logged.is_empty(), "{lines:?}");
+            continue;
+        }
+        assert_eq!(logged.len(), 1, "{lines:?}");
+        let line = logged[0];
+        assert!(line.starts_with("level=WARN "), "{line}");
+        assert!(
+            line.contains(&format!("window={MAIN_WINDOW_LABEL} ")),
+            "{line}"
+        );
+        assert!(line.contains("command=tab.next "), "{line}");
+        assert!(line.contains("code=\"INVALID_ARGUMENT\" "), "{line}");
+        assert!(
+            !line.contains("arg-text") && !line.contains("message-text"),
+            "{line}"
+        );
+    }
+}
+
+/// Runs `f` with a subscriber that records this thread's events as `level=<LEVEL> name=value …` lines. Callsite interest is
+/// a process-wide cache: without a second dispatcher pinned for the whole process and a rebuild, a callsite another test
+/// thread hits first is cached as "never" and this thread's event is lost (same reason as the lib's
+/// `daemon_client::link::test_log`, which a test target cannot reach).
+fn capture_logs<R>(lines: Arc<Mutex<Vec<String>>>, f: impl FnOnce() -> R) -> R {
+    static PIN: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    tracing::subscriber::with_default(LogLines(lines), || {
+        tracing::callsite::rebuild_interest_cache();
+        f()
+    })
+}
+
+struct LogLines(Arc<Mutex<Vec<String>>>);
+
+struct LogFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for LogFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!("{}={value:?} ", field.name()));
+    }
+}
+
+impl tracing::Subscriber for LogLines {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = format!("level={} ", event.metadata().level());
+        event.record(&mut LogFields(&mut line));
+        self.0.lock().unwrap().push(line);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 /// The deadline a round trip carries is readable by (window, request id) while it waits — only for the window it went
@@ -6689,7 +6850,7 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
     }
     // The advertised errors must equal exactly the set this bridge can emit — a subset check would allow advertising a code that never comes (the caller writes a branch that never runs); a missing one drops the caller to the default branch. The four sources:
     // - `INTERNAL`: a failure the webview threw without an advertised code · delivery failure · early close of the reply channel.
-    // - `CONFLICT` · `NOT_FOUND`: a failure the webview threw naming that code (`a_webview_failure_carries_only_an_advertised_code_to_the_caller`).
+    // - `CONFLICT` · `NOT_FOUND` · `INVALID_ARGUMENT`: a failure the webview threw naming that code (`a_webview_failure_carries_only_an_advertised_code_to_the_caller`).
     // - `TIMEOUT`: deadline exceeded (`a_webview_that_never_answers_ends_as_a_timeout_not_a_hang`).
     // - `REQUEST_ID_CONFLICT`: the same number is already running (`a_duplicate_request_id_is_refused_instead_of_displacing_the_live_waiter`).
     // - `UNSUPPORTED`: no window reported — normally unreachable, since the lookup first answers "unknown name" and delivery ends as `UNKNOWN_COMMAND` (`a_webview_name_is_unknown_until_a_window_reports_it`); it opens only when the host died between lookup and delivery, which no test interleaves (uncovered).
@@ -6706,6 +6867,7 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
         ErrorCode::RequestIdConflict,
         ErrorCode::Conflict,
         ErrorCode::NotFound,
+        ErrorCode::InvalidArgument,
     ]
     .iter()
     .map(|code| code.as_str())
@@ -8696,7 +8858,7 @@ async fn spawn_into_at_places_the_new_agent_in_the_slot_the_word_picks() {
     let right = apply::split_slot(&world.state, &Subs, &Events, a, left, SplitDir::LeftRight)
         .expect("split");
     apply::focus_slot(&world.state, &Events, a, left).expect("focus");
-    let base = json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work", "backend": "claude" });
+    let base = json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work", "harness": "claude" });
 
     for (extra, code, says) in [
         (
@@ -8784,7 +8946,7 @@ async fn spawn_into_at_places_the_new_agent_in_the_slot_the_word_picks() {
     let ok = spawn_reply(
         &mut world,
         &receiver,
-        json!({ "cwd": "C:/work", "backend": "claude" }),
+        json!({ "cwd": "C:/work", "harness": "claude" }),
         Some(uuid::Uuid::new_v4().to_string()),
     )
     .await
@@ -8872,7 +9034,7 @@ async fn spawn_into_a_tab_takes_its_window_and_refuses_another_before_spawning()
         spawn_reply(
             &mut world,
             &receiver,
-            json!({ "window": MAIN_WINDOW_LABEL, "view_id": p0.to_string(), "cwd": "C:/work", "backend": "claude" }),
+            json!({ "window": MAIN_WINDOW_LABEL, "view_id": p0.to_string(), "cwd": "C:/work", "harness": "claude" }),
             None,
         )
         .await,
@@ -8889,7 +9051,7 @@ async fn spawn_into_a_tab_takes_its_window_and_refuses_another_before_spawning()
     let ok = spawn_reply(
         &mut world,
         &receiver,
-        json!({ "view_id": p0.to_string(), "cwd": "C:/work", "backend": "claude" }),
+        json!({ "view_id": p0.to_string(), "cwd": "C:/work", "harness": "claude" }),
         Some(agent.to_string()),
     )
     .await

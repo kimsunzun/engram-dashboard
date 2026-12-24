@@ -80,9 +80,9 @@ export const en = {
     spawn: 'Create agent (spawn)',
     create: 'Create agent', // ADR-0078: create-submenu container label; the value is reused
     createTerminal: 'Claude Code terminal', // Always created in Terminal render mode (xterm PTY) (ADR-0078).
-    createJson: 'Claude Code JSON', // Always created in StreamJson render mode (headless NDJSON → RichSlot) (ADR-0078).
+    createJson: 'Claude Code JSON', // Always created in StreamJson render mode (chat over ACP → RichSlot) (ADR-0078).
     createCodex: 'Codex terminal', // Always created in Terminal output mode (interactive TUI).
-    createCodexJson: 'Codex JSON', // Always created in StreamJson output mode (resident `codex app-server` JSON server).
+    createCodexJson: 'Codex JSON', // Always created in StreamJson output mode (chat over ACP).
     spawnInto: 'Spawn + place',
     kill: 'Stop agent',
     monitor: 'Monitor agent',
@@ -122,8 +122,12 @@ export const en = {
     failureEarlyExitAction: 'Try again',
     failureOther: 'Activation failed',
     failureOtherAction: 'Try again',
+    failureRuntime: 'Could not prepare the agent runtime', // ADR-0475 — a preparing launch failed; the record carries a reason text.
+    failureRuntimeAction: 'Start it again',
     // One-line form (text + suggested action) shared by the tree hover and the slot's exit screen.
     failureLine: '{reason}. {action}.',
+    // The line when the record carries a reason text (`last_failure_reason`) — no action is added: the daemon's reason already ends with what to do.
+    failureLineDetail: '{reason}: {detail}',
     // Inline messages for AgentList action failures — one distinct key per action; do not collapse them.
     activateFailed: 'Activation failed: {err}',
     openFailed: 'Open failed: {err}',
@@ -179,6 +183,8 @@ export const en = {
     tipUnused: 'Unused',
     tipMore: '+{count} more', // Tooltip problem lines past the cap.
     showCommand: 'Show in reference graph', // Title of the command referenceGraph.show (LLM path; command list).
+    activateNodeCommand: 'Select graph node', // Title of referenceGraph.activateNode — a key on a focused node, as a click.
+    focusNodeCommand: 'Focus graph node', // Title of referenceGraph.focusNode — a key on a focused node, as a double-click.
   },
   /**
    * Usage-limit slot. The daemon and the wire carry only status codes and numbers; the text is
@@ -270,6 +276,7 @@ export const en = {
     queuedRemove: 'Remove from list',
     queuedMore: '+{count} more',
     queuedListLabel: 'Inputs waiting to be sent', // Off-screen name (aria-label) — the list has no header line.
+    sendCommand: 'Send message', // Title of chat.send — a key in the chat input.
     toolGroupSetExpanded: 'Expand or collapse tool group',
     toolGroupSearch: 'Search {count}',
     toolGroupRead: 'Read {count}',
@@ -300,6 +307,25 @@ export const en = {
     wait: 'Wait', // ADR-0372: stays English in `ko.ts`. The wait indicator above the input.
     // The chat view shows this for the dropped-output placeholder (`PLACEHOLDER_ERROR_MESSAGE` in `src/api/wsFrame.ts`).
     droppedOutput: 'This output could not be delivered.',
+  },
+  // A chat slot whose agent waits for its runtime adapter (ADR-0475) — `src/components/slot/RuntimePanels.tsx`.
+  runtime: {
+    preparing: 'Preparing the agent runtime',
+    // The runtime store's state words (`RuntimeState`); `stateUnknown` = no reading of this adapter yet.
+    stateUnknown: 'Checking…',
+    stateUnavailable: 'Unavailable',
+    stateQueued: 'Waiting to download',
+    stateDownloading: 'Downloading',
+    stateVerifying: 'Verifying',
+    stateUnpacking: 'Unpacking',
+    stateInstalling: 'Installing',
+    stateReady: 'Installed — starting the agent',
+    stateOverride: 'Local copy found — starting the agent',
+    stateFailed: 'Failed',
+    progress: '{done} of {total} MB',
+    progressNoTotal: '{done} MB',
+    start: 'Start again', // The failure panel's button — the same activation as double-clicking the reserved node.
+    startFailed: 'Start failed: {err}',
   },
   /**
    * The "Restore?" modal after an abnormal exit and the state-file notices. What the sentences claim
@@ -363,6 +389,30 @@ export const en = {
     dismiss: 'Dismiss notice',
     statusCmd: 'Connection status',
     reconnectCmd: 'Reconnect',
+  },
+  // The keymap (ADR-0505): the key-run failure band, the keybindings-file band and the window-only keymap command titles. What the
+  //   file sentences claim rests on the shell's contract (`src-tauri/bindings/KeybindingsFile.ts` · `KeybindingsSnapshot.ts`).
+  // Wording: VS Code (keybindings editor; settings sync "reduce the size") · Microsoft Style Guide ("keyboard shortcut").
+  keybindings: {
+    popupClose: 'Close popup',
+    renameCommit: 'Confirm rename',
+    renameCancel: 'Cancel rename',
+    listCommand: 'List keyboard shortcuts',
+    setCommand: 'Set keyboard shortcut',
+    resetCommand: 'Reset keyboard shortcuts',
+    keyRunFailed: 'Shortcut {key} ({command}) failed: {error}',
+    dismissKeyRunFailed: 'Dismiss shortcut notice',
+    rowsSkipped:
+      'Some entries in keybindings.json were not applied ({count}). Ask an agent to check them with keybindings.list.',
+    fileNewer:
+      'keybindings.json was saved by a newer version of this app, so your shortcut changes are not applied. The file is left as is.',
+    // The file state `unusable` is not only damage — do not name one cause.
+    fileUnusable:
+      'keybindings.json is unusable (damaged, unknown format or similar), so your shortcut changes are not applied. The next shortcut change made in the app saves a backup copy of the file.',
+    fileOversized:
+      'keybindings.json is over the size limit, so your shortcut changes are not applied. Reduce the file size or delete the file.',
+    fileUnreadable: 'Could not read keybindings.json. Shortcut changes read from it earlier in this session stay applied.',
+    dismissFileNotice: 'Dismiss keyboard shortcuts notice',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {
@@ -541,6 +591,9 @@ export const en = {
     mountNotAFolder: 'not a folder',
     instructionsList: 'instructions {names}',
     skillsList: 'skills {names}',
+    acpNoSystemPrompt: 'This agent takes no instructions in chat; the instructions were not sent.',
+    acpInstructionsDeferred: "Changed instructions take effect at the agent's next compaction, not in this reopened session.",
+    acpResumedWithoutHistory: 'The agent reopened the conversation without its history; earlier messages are not shown.',
     codexTerminalOmitted: 'Codex terminal mode does not support preset instructions and skills.',
     codexTerminalOmittedNotApplied: 'Codex terminal mode does not support preset instructions and skills. Not applied: {items}',
     codexTerminalFolderOmitted: 'Codex terminal mode does not support folder entries. Folder not applied: {folder}',
@@ -570,7 +623,7 @@ export const en = {
     blockLine: '{subject}: {reason}',
     subjectFolder: 'folder {path}',
     subjectWorkingFolder: 'working folder {path}',
-    subjectCommandLine: '{backend} command line',
+    subjectCommandLine: '{harness} command line',
     subjectLibrary: 'the library',
     subjectMount: 'library mount {mount}',
     subjectLine: '{subject} (line {line})',
@@ -588,14 +641,20 @@ export const en = {
     itemPathInvalid: 'not a library path',
     presetMultiDocument: 'the preset file holds more than one YAML document',
     presetCycle: 'the preset includes itself',
-    backendTagUnknown: 'unknown backend tag {backend}',
-    backendTagUnknownBare: 'unknown backend tag',
-    backendTagNotAllowed: 'the backend tag {backend} is not allowed here',
-    backendTagNotAllowedBare: 'a backend tag is not allowed here',
+    harnessTagUnknown: 'unknown harness tag {harness}',
+    harnessTagUnknownBare: 'unknown harness tag',
+    harnessTagNotAllowed: 'the harness tag {harness} is not allowed here',
+    harnessTagNotAllowedBare: 'a harness tag is not allowed here',
+    tagKeyRenamed: 'the entry carries its harness tag under the old key {key}',
+    tagKeyRenamedBare: 'the entry carries its harness tag under an old key',
+    tagKeyFixRename: 'rename the key to harness',
+    tagKeyFixRemove: 'remove the key — this list takes no tag',
+    agentHarnessUnavailable: 'the agent harness {harness} is unavailable',
+    agentHarnessUnavailableBare: 'the agent harness is unavailable',
     folderPathRelative: 'the folder path is not absolute',
     folderPathCliUnsafe: "the agent's command line cannot carry this folder path",
-    skillNameInvalid: 'the backend refuses the skill name {name}',
-    skillNameInvalidBare: 'the backend refuses the skill name',
+    skillNameInvalid: 'the harness refuses the skill name {name}',
+    skillNameInvalidBare: 'the harness refuses the skill name',
     skillNameConflict: 'several skills are named {name}',
     skillNameConflictBare: 'several skills have the same name',
     libraryUnavailable: 'cannot be read',
@@ -1041,8 +1100,8 @@ export const en = {
   presetEditorD: {
     reorderHandle: 'Drag to reorder (Alt+↑ / Alt+↓)',
     tagCommon: 'Common',
-    tagLabel: 'Backend tag of {name}: {tag}',
-    tagsFailed: 'The backend tags could not be read: {why}',
+    tagLabel: 'Harness tag of {name}: {tag}',
+    tagsFailed: 'The harness tags could not be read: {why}',
   },
   graphLinks: {
     graph: 'Graph', // The Graph button's label at the right end of the library detail pane header (icon + label).

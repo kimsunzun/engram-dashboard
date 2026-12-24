@@ -890,6 +890,7 @@ fn for_driver(event: &AgentEvent) -> bool {
             | AgentEvent::CommandRequest { .. }
             | AgentEvent::CommandReply { .. }
             | AgentEvent::UsageLimitsUpdated { .. }
+            | AgentEvent::RuntimeChanged { .. }
     )
 }
 
@@ -944,6 +945,10 @@ pub(crate) fn emit_broadcast(
         // ADR-0426
         AgentEvent::LibraryChanged {} => {
             events.library_changed();
+        }
+        // ADR-0441
+        AgentEvent::HarnessesChanged { revision } => {
+            events.harnesses_changed(*revision);
         }
         // ADR-0394 · ADR-0468: the peer state — a 1:1 relay; the pages keep the last one (copies of one connection come in order).
         AgentEvent::PeerStateUpdated { state } => {
@@ -2321,6 +2326,16 @@ mod tests {
         fn library_changed(&self) {
             self.push("library".into());
         }
+        fn harnesses_changed(&self, revision: u64) {
+            self.push(format!("harnesses:{revision}"));
+        }
+        fn runtime_changed(
+            &self,
+            snapshot: &engram_dashboard_protocol::RuntimeSnapshot,
+            socket_epoch: u64,
+        ) {
+            self.push(format!("runtime:{}:{socket_epoch}", snapshot.revision));
+        }
         fn usage_limits_updated(
             &self,
             _snapshot: &UsageLimitSnapshot,
@@ -2360,7 +2375,34 @@ mod tests {
             &rec,
             &AgentEvent::ProfileListUpdated { profiles: vec![] },
         );
-        assert_eq!(rec.lines(), ["library", "profiles"]);
+        // ADR-0441: the harness broadcast rides the same path, with its revision.
+        emit_broadcast(&rec, &rec, &AgentEvent::HarnessesChanged { revision: 3 });
+        assert_eq!(rec.lines(), ["library", "profiles", "harnesses:3"]);
+    }
+
+    // ADR-0475: the runtime push goes to the driver, which relays it to every window with the socket marker it came on
+    //   (`a_runtime_push_reaches_the_windows_with_its_socket_marker`) — the broadcast path knows no socket.
+    #[test]
+    fn the_runtime_push_is_the_drivers_not_a_plain_broadcast() {
+        let rec = Recorder::default();
+        let entry = engram_dashboard_protocol::RuntimeEntry {
+            state: engram_dashboard_protocol::RuntimeState::Ready,
+            reason: None,
+            url: None,
+            path: Some("node".into()),
+            bytes: None,
+            total: None,
+        };
+        let push = AgentEvent::RuntimeChanged {
+            snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+                revision: 2,
+                node: entry,
+                adapters: vec![],
+            },
+        };
+        assert!(for_driver(&push));
+        emit_broadcast(&rec, &rec, &push);
+        assert!(rec.lines().is_empty(), "{:?}", rec.lines());
     }
 
     #[test]

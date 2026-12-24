@@ -105,7 +105,7 @@ function useOmissionKeys(view: AgentPresetsOk | undefined, top: readonly string[
               return read?.data ? listsOf(read.data) : read?.error ? NO_ROWS : undefined
             },
             omissionOf(notices),
-            view.backend,
+            view.harness,
           ),
     [active, view, notices, top, reads],
   )
@@ -169,7 +169,7 @@ export default function AgentTargetEditor({
     [view],
   )
   const omitted = useOmissionKeys(view, top)
-  const backend = view?.backend ?? null
+  const backend = view?.harness ?? null
   const rowNote = useCallback(
     (_section: DraftSection, entry: DraftEntry, key: string): RowNote => ({
       dimmed: backend === null ? null : exclusionReason(entry, backend),
@@ -336,6 +336,7 @@ export default function AgentTargetEditor({
   return (
     <div
       ref={rootRef}
+      // ADR-0526: the keymap's `presetEditor` area marker (`src/keymap/areas.ts`), and the slot menu's key-label place (`SlotContextMenu.tsx`).
       {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
       role="region"
       aria-label={t('agentPresets.editorLabel', { name })}
@@ -348,7 +349,7 @@ export default function AgentTargetEditor({
         <h2 className="truncate font-semibold">{name}</h2>
         {view ? (
           <span className="shrink-0 truncate text-muted" style={{ fontSize: '11px' }}>
-            {view.backend} · {t(MODE_WORDS[view.mode])}
+            {view.harness} · {t(MODE_WORDS[view.mode])}
           </span>
         ) : null}
         <button type="button" className={`ml-auto ${HEAD_BUTTON}`} title={t('graphLinks.showInGraph')} onClick={showGraph}>

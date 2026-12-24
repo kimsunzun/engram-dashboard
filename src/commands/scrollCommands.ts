@@ -14,6 +14,7 @@ register({
   id: 'slot.scrollToBottom',
   title: () => t('slot.scrollToBottom'),
   category: 'slot',
+  requires: ['slotId'],
   // Return value = `{ pinned: true }`. For a hidden tab, only set the pinned state and do the scroll write when that tab is shown.
   run: args => {
     const cmd = 'slot.scrollToBottom'

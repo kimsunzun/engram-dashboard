@@ -23,12 +23,11 @@ const member = (item: StructuredItem) => <div data-member={item.itemId}>member</
 
 function renderRow(
   row: ToolGroupDisplayRow,
-  extra: { slotId?: string; isLast?: boolean; onGroupToggle?: (isLast: boolean) => void; vendorErrorIds?: Set<string> } = {},
+  extra: { slotId?: string; isLast?: boolean; onGroupToggle?: (isLast: boolean) => void } = {},
 ) {
   return render(
     <ToolGroupRow
       row={row}
-      vendorErrorIds={extra.vendorErrorIds ?? new Set()}
       runPos="single"
       isLast={extra.isLast ?? true}
       renderMember={member}
@@ -66,17 +65,6 @@ describe('ToolGroupRow — summary head', () => {
     expect(root(container).getAttribute('data-tool-group-count')).toBe('4')
   })
 
-  it('errors counted by vendor error id also stand in the head (claude) · the rejection marker wins over the vendor error', () => {
-    const calls = [tool('a'), tool('b'), tool('c', { resultMark: 'declined' })]
-    renderRow(group(calls), { vendorErrorIds: new Set(['b', 'c']) })
-    expect(header().textContent).toBe(
-      [
-        t('chat.toolGroupRead', { count: '3' }),
-        t('chat.toolGroupErrors', { count: '1' }),
-        t('chat.toolGroupDeclined', { count: '1' }),
-      ].join(' · '),
-    )
-  })
 
   // ADR-0263 (amendment of ADR-0239 decision 4): progressive while running · when done that indicator drops and only the per-kind count remains (past tense).
   it('if live a progressive indicator is attached after the summary and drops when finished — the count grows in place meanwhile', () => {
@@ -86,11 +74,11 @@ describe('ToolGroupRow — summary head', () => {
     expect(header().textContent).toBe(t('chat.toolGroupRead', { count: '2' }) + t('chat.toolGroupRunning'))
     const node = root(container)
 
-    rerender(<ToolGroupRow row={group([a, b, c], true)} vendorErrorIds={new Set()} runPos="single" isLast renderMember={member} />)
+    rerender(<ToolGroupRow row={group([a, b, c], true)} runPos="single" isLast renderMember={member} />)
     expect(root(container)).toBe(node)
     expect(header().textContent).toBe(t('chat.toolGroupRead', { count: '3' }) + t('chat.toolGroupRunning'))
 
-    rerender(<ToolGroupRow row={group([a, b, c], false)} vendorErrorIds={new Set()} runPos="single" isLast renderMember={member} />)
+    rerender(<ToolGroupRow row={group([a, b, c], false)} runPos="single" isLast renderMember={member} />)
     expect(root(container).getAttribute('data-tool-group-live')).toBe('0')
     expect(header().textContent).toBe(t('chat.toolGroupRead', { count: '3' }))
     expect(screen.queryByText(t('chat.toolGroupRunning'))).toBeNull()
@@ -111,12 +99,12 @@ describe('ToolGroupRow — expansion', () => {
     expect(head.getAttribute('aria-expanded')).toBe('false')
     expect(shownIds(container)).toEqual([String(b.itemId)])
 
-    rerender(<ToolGroupRow row={group([a, b, c], true)} vendorErrorIds={new Set()} runPos="single" isLast renderMember={member} />)
+    rerender(<ToolGroupRow row={group([a, b, c], true)} runPos="single" isLast renderMember={member} />)
     expect(root(container)).toBe(node)
     expect(header()).toBe(head)
     expect(shownIds(container)).toEqual([String(c.itemId)])
 
-    rerender(<ToolGroupRow row={group([a, b, c], false)} vendorErrorIds={new Set()} runPos="single" isLast renderMember={member} />)
+    rerender(<ToolGroupRow row={group([a, b, c], false)} runPos="single" isLast renderMember={member} />)
     expect(root(container)).toBe(node)
     expect(header()).toBe(head)
     expect(shownIds(container)).toEqual([])
@@ -159,7 +147,7 @@ describe('ToolGroupRow — expansion', () => {
 
     // A bundle a human expanded stays expanded even when the turn ends — if collapsed, the collapsed value is recorded.
     rerender(
-      <ToolGroupRow row={group(calls, false)} vendorErrorIds={new Set()} runPos="single" isLast renderMember={member} slotId="s1" />,
+      <ToolGroupRow row={group(calls, false)} runPos="single" isLast renderMember={member} slotId="s1" />,
     )
     expect(root(container).getAttribute('data-tool-group-open')).toBe('1')
     expect(memberCount(container)).toBe(2)

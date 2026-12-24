@@ -12,7 +12,7 @@ import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
 import { useAgentStore } from '../../store/agentStore'
 import { ScrollArea } from '../ui/scroll-area'
-import { SlotUnavailableVeil } from './SlotUnavailableVeil'
+import { SlotAbsenceCover } from './RuntimePanels'
 import { useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
 
@@ -73,7 +73,8 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
   const [connected, setConnected] = useState(() => agentClient.connectionState === 'connected')
   useEffect(() => agentClient.onConnectionStateChange(s => setConnected(s === 'connected')), [])
   const subscriptionDown = phase === 'detached' || phase === 'error'
-  const agentUnavailable = agentGone || !connected || subscriptionDown
+  // ADR-0475: a preparing agent has no session — absent from the first frame, before the subscription announces 'detached'.
+  const agentUnavailable = agentGone || !connected || subscriptionDown || agent?.status.type === 'Preparing'
 
   useEffect(() => {
     setText('') // C2: StrictMode duplicate prevention
@@ -168,7 +169,7 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
         </pre>
         <JumpToBottom follow={follow} />
       </ScrollArea>
-      {agentUnavailable && <SlotUnavailableVeil phase={phase} />}
+      {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>
   )
 }

@@ -553,7 +553,7 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        AgentLaunch, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
         StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::{
@@ -565,7 +565,7 @@ mod tests {
 
     use super::*;
     use crate::agent_edit::PROFILE_EDIT_UNAVAILABLE;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace};
     use crate::edit::LIBRARY_WRITE_FAILED;
     use crate::folder::{BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP};
@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -800,7 +800,7 @@ mod tests {
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles))));
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
@@ -1176,13 +1176,13 @@ mod tests {
         w.put(
             "P.yaml",
             &preset(&format!(
-                "instructions:\n- path: library/old/a.md\n  backend: codex\n  note: kept\n- library/new/a.md\nfolders:\n- '{folder}'\n"
+                "instructions:\n- path: library/old/a.md\n  harness: codex\n  note: kept\n- library/new/a.md\nfolders:\n- '{folder}'\n"
             )),
         );
         w.put(
             "Q.yaml",
             &preset(
-                "instructions:\n- library/new/a.md\n- path: library/old/a.md\n  backend: codex\n",
+                "instructions:\n- library/new/a.md\n- path: library/old/a.md\n  harness: codex\n",
             ),
         );
 
@@ -1586,7 +1586,7 @@ mod tests {
         w.put("new/h/hooks.json", r#"{"hooks": {}}"#);
         w.put(
             "P.yaml",
-            &preset("hooks:\n- library/old/h\n- {path: library/old/g, backend: codex}\n"),
+            &preset("hooks:\n- library/old/h\n- {path: library/old/g, harness: codex}\n"),
         );
         w.scan();
 

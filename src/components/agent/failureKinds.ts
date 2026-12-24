@@ -42,6 +42,12 @@ function specs(): Record<AgentFailureKind, FailureKindSpec> {
       reason: t('agent.failureOther'),
       action: t('agent.failureOtherAction'),
     },
+    // ADR-0475: the runtime adapter could not be prepared; the record carries the store's reason (`last_failure_reason`).
+    RuntimeFailed: {
+      retryable: true,
+      reason: t('agent.failureRuntime'),
+      action: t('agent.failureRuntimeAction'),
+    },
   }
 }
 
@@ -51,9 +57,21 @@ export function failureSpec(kind: AgentFailureKind): FailureKindSpec {
   return table[kind] ?? table.Other
 }
 
-/** The single line shared by the tree hover · the slot exit screen. If `null` there is nothing to show. */
-export function failureLine(kind: AgentFailureKind | null | undefined): string | null {
+/**
+ * The single line shared by the tree hover · the slot exit screen. If `null` there is nothing to show.
+ * `detail` = the record's reason text (`AgentProfile.last_failure_reason`): when present it takes the action's place — the daemon writes it ending with what to do
+ *   ("— start the agent again to retry", "— restart the daemon"), so adding the kind's action would say it twice.
+ */
+export function failureLine(kind: AgentFailureKind | null | undefined, detail?: string | null): string | null {
   if (!kind) return null
   const spec = failureSpec(kind)
-  return t('agent.failureLine', { reason: spec.reason, action: spec.action })
+  const shown = detail == null ? '' : oneLine(detail)
+  return shown === ''
+    ? t('agent.failureLine', { reason: spec.reason, action: spec.action })
+    : t('agent.failureLineDetail', { reason: spec.reason, detail: shown })
+}
+
+/** The daemon's reason text (adapter and download errors) folded to one line — newlines and control characters become spaces. */
+function oneLine(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/ {2,}/g, ' ').trim()
 }

@@ -1,8 +1,14 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { useState } from 'react'
+import { StrictMode, useState, type MouseEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
+import { installKeybindings } from '../../commands/keybindings'
+// ADR-0530: registers `popup.close` and its `popup` / `global` Esc rows.
+import '../../keymap/coreBindings'
+import { topmostOpenPopup } from '../../keymap/openPopups'
 import ContextMenu, { SUBMENU_CLOSE_DELAY_MS, type ContextMenuItem } from './ContextMenu'
+import { TabShownContext } from './tabShown'
 
 afterEach(cleanup)
 
@@ -189,7 +195,7 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
   })
 })
 
-/** The menu takes the focus one frame after it opens — the layer places (and shows) it first. */
+/** The menu takes the focus as soon as the layer has placed (and shown) it; a frame later everything it did has settled. */
 async function nextFrame() {
   await act(async () => {
     await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
@@ -276,6 +282,109 @@ describe('ContextMenu — keyboard', () => {
       expect(onWindow, key).not.toHaveBeenCalled()
       cleanup()
     }
+  })
+
+  it('without a keymap (the launch-block window) Esc closes the flyout first, then the menu', async () => {
+    opener()
+    render(<Opened items={[{ id: 'new', label: 'New', children: [{ id: 'folder', label: 'Folder' }] }]} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('folder'))
+    press('Escape')
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(menu()).not.toBeNull()
+    press('Escape')
+    expect(menu()).toBeNull()
+  })
+
+  it('asks to close once: the focus going back to the opener is no second close', async () => {
+    const back = opener()
+    const onClose = vi.fn()
+    function Once() {
+      const [open, setOpen] = useState(true)
+      const close = () => {
+        onClose()
+        setOpen(false)
+      }
+      return open ? <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={close} /> : null
+    }
+    render(<Once />)
+    await nextFrame()
+    press('Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(back)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  // Moving the focus closes the open menu, and the same handler opens one: both updates land in one render, so the instance stays.
+  it.each(['a press outside', 'Escape', 'Tab', 'a row'])('opened again in the same update as its close, it is a new opening: %s closes it', async how => {
+    const onClose = vi.fn()
+    function Owner() {
+      const [at, setAt] = useState<{ x: number; y: number } | null>(null)
+      // The same point each time: the layer reports no new place, so the menu itself has to take the focus again.
+      const open = (e: MouseEvent<HTMLElement>) => {
+        e.currentTarget.focus()
+        setAt({ x: 10, y: 0 })
+      }
+      const close = () => {
+        onClose()
+        setAt(null)
+      }
+      return (
+        <>
+          <div data-testid="first" tabIndex={0} onContextMenu={open} />
+          <div data-testid="second" tabIndex={0} onContextMenu={open} />
+          {at !== null ? <ContextMenu {...at} items={[{ id: 'a', label: 'A' }]} onClose={close} /> : null}
+        </>
+      )
+    }
+    const view = render(<Owner />)
+    fireEvent.contextMenu(view.getByTestId('first'))
+    await nextFrame()
+    const kept = menu()
+    press('ArrowDown')
+    fireEvent.contextMenu(view.getByTestId('second'))
+    await nextFrame()
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(menu()).toBe(kept)
+    expect(document.activeElement).toBe(kept)
+    expect(topmostOpenPopup()?.element).toBe(kept)
+
+    if (how === 'a press outside') fireEvent.mouseDown(document.body)
+    else if (how === 'a row') fireEvent.click(row('a'))
+    else press(how)
+    expect(menu()).toBeNull()
+    expect(onClose).toHaveBeenCalledTimes(2)
+    expect(topmostOpenPopup()).toBeUndefined()
+    // Back at the opener of the second opening, not of the first.
+    expect(document.activeElement).toBe(view.getByTestId('second'))
+  })
+
+  it('a close asked for while its tab is being hidden is no new opening: it stays out of the open popups', async () => {
+    opener()
+    const onClose = vi.fn()
+    const inTab = (shown: boolean) => (
+      <TabShownContext value={shown}>
+        <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={onClose} />
+      </TabShownContext>
+    )
+    const view = render(inTab(true))
+    await nextFrame()
+    expect(topmostOpenPopup()?.element).toBe(menu())
+    view.rerender(inTab(false))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('a menu its owner takes away gives the focus back and asks nothing', async () => {
+    const back = opener()
+    const onClose = vi.fn()
+    const view = render(<ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={onClose} />)
+    await nextFrame()
+    view.unmount()
+    expect(document.activeElement).toBe(back)
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('→ opens a submenu with the focus on its first row; ← closes it onto its row; Esc in it closes only the submenu', async () => {
@@ -415,7 +524,10 @@ describe('ContextMenu — submenu close delay on pointer leave', () => {
     fireEvent.mouseEnter(container('new'))
     fireEvent.mouseEnter(container('library'))
     expect(flyout('library')).not.toBeNull()
+    dropFocusTimers()
   }
+  /** The menu takes the focus as it opens, and a focus move leaves a timer of jsdom's own — the counts below are the component's. */
+  const dropFocusTimers = () => vi.clearAllTimers()
   const advance = (ms: number) =>
     act(() => {
       vi.advanceTimersByTime(ms)
@@ -483,6 +595,7 @@ describe('ContextMenu — submenu close delay on pointer leave', () => {
 
   it('a keyboard open cancels a pending pointer-leave close', () => {
     render(<ContextMenu x={0} y={0} items={items} onClose={() => {}} />)
+    dropFocusTimers()
     fireEvent.mouseEnter(container('new'))
     fireEvent.mouseLeave(container('new'))
     expect(vi.getTimerCount()).toBe(1)
@@ -491,5 +604,136 @@ describe('ContextMenu — submenu close delay on pointer leave', () => {
     fireEvent.keyDown(parentRow, { key: 'ArrowRight' })
     advance(SUBMENU_CLOSE_DELAY_MS)
     expect(flyout('new')).not.toBeNull()
+  })
+})
+
+// ADR-0533: every menu registers as an open popup, and the keymap's Esc rows reach it and its submenus. The cases above run without the
+//   keymap — as in the launch-block window, where the menu's own Esc branch answers.
+describe('ContextMenu — with the keymap installed', () => {
+  let dispose: (() => void) | null = null
+  beforeEach(() => {
+    dispose = installKeybindings(fakeKeybindingsClient().client)
+  })
+  afterEach(() => {
+    dispose?.()
+    dispose = null
+  })
+  const items: ContextMenuItem[] = [
+    { id: 'new', label: 'New', children: [{ id: 'library', label: 'Library', children: [{ id: 'lib1', label: 'Library 1' }] }] },
+    { id: 'other', label: 'Other' },
+  ]
+  const container = (id: string) => document.querySelector(`[data-context-menu-container="${id}"]`) as HTMLElement
+  const flyout = (id: string) => document.querySelector(`[data-context-menu-flyout="${id}"]`)
+
+  it('Esc closes the innermost submenu holding the focus first, then the outer one, then the menu, and the focus goes back to the opener', () => {
+    const back = opener()
+    render(<Opened items={items} />)
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('lib1'))
+    expect(press('Escape')).toBe(false)
+    expect(flyout('library')).toBeNull()
+    expect(flyout('new')).not.toBeNull()
+    press('Escape')
+    expect(flyout('new')).toBeNull()
+    expect(menu()).not.toBeNull()
+    press('Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(back)
+    back.remove()
+  })
+
+  // ADR-0527 decision 3: an unbind row leaves the key to the element — and the menu does nothing with it.
+  it('Esc unbound in the popup area closes neither the submenu nor the menu', () => {
+    dispose?.()
+    dispose = installKeybindings(
+      fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'escape', command: null, area: 'popup' }] }).client,
+    )
+    const back = opener()
+    render(<Opened items={items} />)
+    press('ArrowDown')
+    press('ArrowRight')
+    const inner = document.activeElement
+    press('Escape')
+    expect(flyout('new')).not.toBeNull()
+    expect(document.activeElement).toBe(inner)
+    press('ArrowLeft')
+    press('Escape')
+    expect(menu()).not.toBeNull()
+    back.remove()
+  })
+
+  it('Esc in the second-level flyout cancels a pending pointer-leave close of the first level too', () => {
+    render(<ContextMenu x={0} y={0} items={items} onClose={() => {}} />)
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowRight')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.mouseEnter(container('library'))
+      const before = vi.getTimerCount()
+      fireEvent.mouseLeave(container('library'))
+      expect(vi.getTimerCount()).toBe(before + 2)
+      press('Escape')
+      act(() => {
+        vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY_MS)
+      })
+      expect(flyout('library')).toBeNull()
+      expect(flyout('new')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a menu in the top layer is the topmost registered popup while open; Esc on the body closes it', () => {
+    render(<Opened items={items} />)
+    expect(topmostOpenPopup()?.element).toBe(menu())
+    act(() => (document.activeElement as HTMLElement).blur())
+    expect(document.activeElement).toBe(document.body)
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false)
+    expect(menu()).toBeNull()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('the focus moving outside closes it; a row whose action opens nothing leaves it on the opener', () => {
+    const back = opener()
+    const other = document.body.appendChild(document.createElement('button'))
+    const onClose = vi.fn()
+    const view = render(<ContextMenu x={0} y={0} items={items} onClose={onClose} />)
+    act(() => other.focus())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    view.unmount()
+    act(() => back.focus())
+    const seen: (Element | null)[] = []
+    render(<Opened items={[{ id: 'a', label: 'A', onSelect: () => seen.push(document.activeElement) }]} />)
+    fireEvent.click(row('a'))
+    expect(seen).toEqual([back])
+    expect(document.activeElement).toBe(back)
+    back.remove()
+    other.remove()
+  })
+
+  it('under StrictMode (the dev double effect) the open menu still holds the focus and is registered', () => {
+    const back = opener()
+    render(
+      <StrictMode>
+        <Opened items={items} />
+      </StrictMode>,
+    )
+    expect(document.activeElement).toBe(menu())
+    expect(topmostOpenPopup()?.element).toBe(menu())
+    press('Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(back)
+    back.remove()
+  })
+
+  it('a row shows the key it is given, right-aligned after the label; without one it shows none', () => {
+    render(<ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A', keyLabel: 'Ctrl+K' }, { id: 'b', label: 'B' }]} onClose={() => {}} />)
+    const key = row('a').querySelector<HTMLElement>('[data-context-menu-key]')
+    expect(key?.textContent).toBe('Ctrl+K')
+    expect(row('a').lastElementChild).toBe(key)
+    expect(row('b').textContent).toBe('B')
   })
 })

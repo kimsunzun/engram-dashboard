@@ -8,15 +8,16 @@
 
 use std::time::Duration;
 
-use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile, SpawnMode};
 use engram_dashboard_agent::types::InputOrigin;
 use engram_dashboard_daemon::{
-    start_test_server, start_test_server_with_keepalive, KeepaliveConfig, TestServerHandle,
+    start_test_server, start_test_server_with_harnesses, start_test_server_with_keepalive,
+    KeepaliveConfig, TestServerHandle,
 };
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{
-    decode_frame, AgentBackendKind as WireBackendKind, AgentCommand as WireCommand, AgentEvent,
-    AgentOutputFormat as WireOutputFormat, RequestId, Secret, SubscribeAction, PROTOCOL_VERSION,
+    decode_frame, AgentCommand as WireCommand, AgentEvent, AgentOutputFormat as WireOutputFormat,
+    RequestId, Secret, SubscribeAction, PROTOCOL_VERSION,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -24,6 +25,9 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
+
+#[path = "../../engram-dashboard-agent/tests/support/fake_acp.rs"]
+mod fake_acp;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -514,12 +518,12 @@ async fn wait_for_size(handle: &TestServerHandle, id: Uuid, cols: u16, rows: u16
 /// Directly launches an interactive `cmd.exe` for deterministic output (without /c — a live shell).
 fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     #[cfg(windows)]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "cmd.exe".into(),
         args: vec![],
     };
     #[cfg(not(windows))]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "sh".into(),
         args: vec!["-i".into()],
     };
@@ -540,117 +544,55 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
     id
 }
 
-/// A fake codex app-server that holds an activation at a gate. It reads the first request (`initialize`), drops `started` in its folder, and
-/// stays silent until `release` appears there (on unix also until the folder is gone, so a failed case does not leave it running).
-/// Released, it answers `initialize` and `thread/start` — the two requests a fresh app-server handshake waits on here (no extra
-/// roots, no hook check: the test server has no launch kits) — and refuses any other request; then the activation stands and the
-/// spawn is answered with `Spawned` (ADR-0491). ★`started` is written only after `initialize` was read★, so the release always lands on a pending
-/// `initialize` rather than racing its write.
-/// It goes first on the profile's `PATH` (the backend passes the bare name; on Windows `cmd.exe /c codex` finds `codex.cmd`, which runs the
-/// powershell script beside it), so nothing real starts. The profile cwd is another folder: cmd looks in the current folder before `PATH`.
-struct HeldCodex {
+/// A chat agent over ACP whose adapter holds its activation at a gate: the daemon's copy of the fake ACP agent, scripted to
+/// take `initialize`, drop `started` in its folder, and stay silent until `release` appears there. Released, it answers
+/// `initialize` and `session/new` — the handshake the link waits on before it reports ready — and the spawn is answered
+/// with `Spawned` (ADR-0491). ★`started` is written only after `initialize` was read★, so the release always lands on a pending
+/// `initialize` rather than racing its write. The harness is this test's own ([`HeldChat`]), slotted into the test server.
+struct HeldChatAgent {
     dir: std::path::PathBuf,
 }
 
-/// The Windows body of [`HeldCodex`] (`fake.ps1`, run by `codex.cmd`).
-#[cfg(windows)]
-const HELD_CODEX_PS1: &str = r#"
-$ErrorActionPreference = 'Stop'
-$dir = $PSScriptRoot
-$so = [Console]::OpenStandardOutput()
-function Send([string]$s) {
-  $b = [Text.Encoding]::ASCII.GetBytes($s + "`n")
-  $so.Write($b, 0, $b.Length)
-  $so.Flush()
-}
-function Answer([string]$line) {
-  if ($line -notmatch '^\{"id":(\d+)') { return }
-  $rid = $Matches[1]
-  if ($line -match '"method":"initialize"') {
-    Send ('{"id":' + $rid + ',"result":{"codexHome":"h","platformFamily":"windows","platformOs":"windows","userAgent":"engram-fake/0"}}')
-  } elseif ($line -match '"method":"thread/start"') {
-    Send ('{"id":' + $rid + ',"result":{"thread":{"id":"held-thread","cliVersion":"0.0.0-fake"}}}')
-  } else {
-    Send ('{"id":' + $rid + ',"error":{"code":-32601,"message":"not in the fake"}}')
-  }
-}
-$first = [Console]::In.ReadLine()
-if ($null -eq $first) { exit 0 }
-[IO.File]::WriteAllText([IO.Path]::Combine($dir, 'started'), '')
-while ((Test-Path -LiteralPath $dir) -and -not (Test-Path -LiteralPath ([IO.Path]::Combine($dir, 'release')))) { Start-Sleep -Milliseconds 100 }
-Answer $first
-while ($null -ne ($line = [Console]::In.ReadLine())) { Answer $line }
-"#;
+/// The id of [`HeldChat`].
+const HELD_CHAT: &str = "held-chat";
 
-/// The unix body of [`HeldCodex`] — the same steps in POSIX sh. Requests start with `{"id":` (`protocol::request_line`), notifications
-/// carry no id and are skipped.
-#[cfg(not(windows))]
-const HELD_CODEX_SH: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
-answer() {
-  id=$(printf '%s\n' "$1" | sed -n 's/^{"id":\([0-9][0-9]*\).*/\1/p')
-  [ -n "$id" ] || return 0
-  case "$1" in
-    *'"method":"initialize"'*) printf '{"id":%s,"result":{"codexHome":"h","platformFamily":"unix","platformOs":"unix","userAgent":"engram-fake/0"}}\n' "$id" ;;
-    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"held-thread","cliVersion":"0.0.0-fake"}}}\n' "$id" ;;
-    *) printf '{"id":%s,"error":{"code":-32601,"message":"not in the fake"}}\n' "$id" ;;
-  esac
-}
-IFS= read -r first || exit 0
-: > "$dir/started"
-while [ -d "$dir" ] && [ ! -e "$dir/release" ]; do sleep 0.1; done
-answer "$first"
-while IFS= read -r line; do answer "$line"; done
-"#;
-
-impl HeldCodex {
+impl HeldChatAgent {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("engram-e2e-held-codex-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("engram-e2e-held-chat-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("fake folder");
-        #[cfg(windows)]
-        {
-            std::fs::write(dir.join("fake.ps1"), HELD_CODEX_PS1)
-                .expect("write the fake codex script");
-            std::fs::write(
-                dir.join("codex.cmd"),
-                "@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0fake.ps1\"\r\n",
+        fake_acp::Script::new()
+            .on(
+                "initialize",
+                vec![
+                    fake_acp::claim(&dir.join("started"), vec![], vec![]),
+                    fake_acp::wait_file(&dir.join("release")),
+                    fake_acp::respond(fake_acp::initialize_result(fake_acp::capabilities(
+                        false, false, false, false, false,
+                    ))),
+                ],
             )
-            .expect("write the fake codex.cmd");
-        }
-        #[cfg(not(windows))]
-        {
-            let fake = dir.join("codex");
-            std::fs::write(&fake, HELD_CODEX_SH).expect("write the fake codex");
-            // `chmod` instead of `std::os::unix` permissions — so this file stays off CI platform gate 6's list of test files
-            //   allowed to use `std::os`.
-            let status = std::process::Command::new("chmod")
-                .arg("755")
-                .arg(&fake)
-                .status()
-                .expect("run chmod");
-            assert!(
-                status.success(),
-                "make the fake codex executable: chmod {status}"
-            );
-        }
+            .on(
+                "session/new",
+                vec![fake_acp::respond(fake_acp::new_session_result("held"))],
+            )
+            .write_to(&dir.join("script.json"));
         Self { dir }
     }
 
-    /// A codex app-server profile with this fake first on `PATH`.
+    /// The harness port that serves this agent.
+    fn port(&self) -> std::sync::Arc<HeldChat> {
+        std::sync::Arc::new(HeldChat {
+            script: self.dir.join("script.json"),
+        })
+    }
+
+    /// A chat profile of [`HeldChat`].
     fn profile(&self, name: &str) -> AgentProfile {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(
-            std::iter::once(self.dir.clone()).chain(std::env::split_paths(&inherited)),
-        )
-        .expect("PATH join");
         AgentProfile::new(
             name.into(),
-            AgentCommand::Codex {
-                extra_args: vec![],
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness(HELD_CHAT, AgentOutputFormat::StreamJson, vec![]),
             std::env::temp_dir(),
-            vec![("PATH".into(), path.to_string_lossy().into_owned())],
+            vec![],
             false,
         )
     }
@@ -663,7 +605,7 @@ impl HeldCodex {
         while !self.started() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the fake codex never started: {}",
+                "the fake ACP agent never started: {}",
                 self.dir.display()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -671,14 +613,135 @@ impl HeldCodex {
     }
 
     fn release(&self) {
-        std::fs::write(self.dir.join("release"), "").expect("release the fake codex");
+        std::fs::write(self.dir.join("release"), "").expect("release the fake ACP agent");
     }
 }
 
-impl Drop for HeldCodex {
+impl Drop for HeldChatAgent {
     fn drop(&mut self) {
         let _ = std::fs::write(self.dir.join("release"), "");
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A chat harness over ACP whose adapter is the fake ACP agent on `script` — and the harness port that answers only it.
+struct HeldChat {
+    script: std::path::PathBuf,
+}
+
+impl engram_dashboard_agent::backend::AgentHarness for HeldChat {
+    fn assigns_session_id(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn can_resume_stored_session(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn supports_control_channel(&self) -> bool {
+        false
+    }
+    fn accepts_mcp_config(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn build_spec(
+        &self,
+        _: &AgentLaunch,
+        _: SpawnMode,
+        _: Option<engram_dashboard_agent::session_id::SessionId>,
+        _: Option<engram_dashboard_agent::session_id::SessionId>,
+        _: std::path::PathBuf,
+        _: Vec<(String, String)>,
+        _: Option<engram_dashboard_agent::types::ControlEndpoint>,
+        _: &engram_dashboard_agent::launch::LaunchArtifacts,
+        _: &engram_dashboard_agent::backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::types::CommandSpec,
+        engram_dashboard_agent::backend::HarnessCallError,
+    > {
+        Err(engram_dashboard_agent::backend::HarnessCallError::Refused(
+            "chat only".into(),
+        ))
+    }
+    fn capabilities(&self, _: &AgentLaunch) -> engram_dashboard_agent::types::BackendCaps {
+        engram_dashboard_agent::types::BackendCaps {
+            session: engram_dashboard_agent::types::SessionCaps {
+                resume: false,
+                snapshot: false,
+                cwd_env: true,
+            },
+            model: engram_dashboard_agent::types::ModelCaps {
+                select: false,
+                temperature: false,
+                max_tokens: false,
+            },
+        }
+    }
+    fn transport_shape(&self, _: &AgentLaunch) -> engram_dashboard_agent::backend::TransportShape {
+        engram_dashboard_agent::backend::TransportShape::Acp
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn chat_launch(
+        &self,
+        _: &AgentLaunch,
+        _: Option<engram_dashboard_agent::runtime::store::AdapterLaunch>,
+        _: Option<&engram_dashboard_agent::session_id::SessionId>,
+        cwd: std::path::PathBuf,
+        env: Vec<(String, String)>,
+        _: Option<&engram_dashboard_agent::types::ControlEndpoint>,
+        _: &engram_dashboard_agent::launch::LaunchArtifacts,
+        _: &engram_dashboard_agent::backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::acp::ChatLaunch,
+        engram_dashboard_agent::backend::HarnessCallError,
+    > {
+        Ok(engram_dashboard_agent::acp::ChatLaunch {
+            spec: engram_dashboard_agent::types::CommandSpec {
+                program: env!("CARGO_BIN_EXE_engram-daemon-fake-acp").to_owned(),
+                args: vec![self.script.to_string_lossy().into_owned()],
+                console_line: None,
+                env,
+                env_remove: Vec::new(),
+                cwd,
+            },
+            session_meta: None,
+            additional_dirs: Vec::new(),
+            additional_dirs_meta: None,
+            config_options: Vec::new(),
+            system_prompt: None,
+            mcp: None,
+            roles: engram_dashboard_agent::acp::LaunchRoles::default(),
+        })
+    }
+}
+
+/// The port of the held-chat server: [`HeldChat`] under [`HELD_CHAT`], nothing else.
+struct HeldChatPort(std::sync::Arc<HeldChat>);
+
+impl engram_dashboard_agent::harness_lookup::HarnessLookup for HeldChatPort {
+    fn get(
+        &self,
+        id: &str,
+        _: &engram_dashboard_agent::backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::harness_lookup::HarnessHandle,
+        engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+    > {
+        self.known(id)?;
+        Ok(engram_dashboard_agent::harness_lookup::HarnessHandle::new(
+            HELD_CHAT,
+            self.0.clone(),
+        ))
+    }
+    fn known(
+        &self,
+        id: &str,
+    ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+        (id == HELD_CHAT)
+            .then_some(())
+            .ok_or(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Unknown)
+    }
+    fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+        Vec::new()
     }
 }
 
@@ -686,12 +749,12 @@ impl Drop for HeldCodex {
 /// Zero production regression: registration uses only the manager's public API (`try_create_agent` — the single roster entrance, ADR-0119), not the start_test_server/run() wiring. Production `CreateProfile` uses the same verb, so it rides the name-uniqueness enforcement (ADR-0120) too.
 fn register_shell_profile(handle: &TestServerHandle) -> Uuid {
     #[cfg(windows)]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "cmd.exe".into(),
         args: vec![],
     };
     #[cfg(not(windows))]
-    let command = AgentCommand::Shell {
+    let command = AgentLaunch::Program {
         program: "sh".into(),
         args: vec!["-i".into()],
     };
@@ -2142,11 +2205,13 @@ async fn case35_ws_create_profile() {
     c.send(&WireCommand::CreateProfile {
         name: "p35".into(),
         cwd: sent_cwd.clone(),
-        extra_args: vec!["--foo".into()],
         env: vec![],
         auto_restore: true,
-        output_format: WireOutputFormat::Terminal,
-        backend: Some(WireBackendKind::Claude),
+        launch: Some(engram_dashboard_protocol::AgentSpawnCommand::Harness {
+            harness: "claude".into(),
+            mode: None,
+            extra_args: vec!["--foo".into()],
+        }),
         request_id: req,
     })
     .await;
@@ -2158,9 +2223,9 @@ async fn case35_ws_create_profile() {
     );
     assert_eq!(created.cwd, sent_cwd, "the cwd attached to Created matches");
     assert!(
-        matches!(&created.command, engram_dashboard_protocol::AgentSpawnCommand::Claude { extra_args, output_format, .. }
-            if extra_args == &vec!["--foo".to_string()] && *output_format == WireOutputFormat::Terminal),
-        "a claude profile keeps extra_args + default output_format=Terminal"
+        matches!(&created.command, engram_dashboard_protocol::AgentSpawnCommand::Harness { harness, extra_args, mode }
+            if harness == "claude" && extra_args == &vec!["--foo".to_string()] && *mode == Some(WireOutputFormat::Terminal)),
+        "a claude profile keeps extra_args + default mode=Terminal"
     );
     assert!(created.auto_restore, "auto_restore is reflected");
     assert!(
@@ -2173,18 +2238,20 @@ async fn case35_ws_create_profile() {
     c.send(&WireCommand::CreateProfile {
         name: "p35-json".into(),
         cwd: sent_cwd.clone(),
-        extra_args: vec![],
         env: vec![],
         auto_restore: false,
-        output_format: WireOutputFormat::StreamJson,
-        backend: Some(WireBackendKind::Claude),
+        launch: Some(engram_dashboard_protocol::AgentSpawnCommand::Harness {
+            harness: "claude".into(),
+            mode: Some(WireOutputFormat::StreamJson),
+            extra_args: vec![],
+        }),
         request_id: req_json,
     })
     .await;
     let created_json = c.await_created(req_json).await;
     assert!(
-        matches!(&created_json.command, engram_dashboard_protocol::AgentSpawnCommand::Claude { output_format, .. }
-            if *output_format == WireOutputFormat::StreamJson),
+        matches!(&created_json.command, engram_dashboard_protocol::AgentSpawnCommand::Harness { mode, .. }
+            if *mode == Some(WireOutputFormat::StreamJson)),
         "a profile made as StreamJson must come back over the wire in json mode"
     );
     assert!(
@@ -2194,12 +2261,12 @@ async fn case35_ws_create_profile() {
                 .agent_snapshot(created_json.id)
                 .expect("the json profile is registered")
                 .command,
-            AgentCommand::Claude {
-                output_format: AgentOutputFormat::StreamJson,
+            AgentLaunch::Harness {
+                mode: AgentOutputFormat::StreamJson,
                 ..
             }
         ),
-        "the core registry profile must be in json mode (wire output_format→core mapping)"
+        "the core registry profile must be in json mode (wire mode→core mapping)"
     );
 
     server.shutdown().await;
@@ -2421,7 +2488,7 @@ async fn case44_ws_get_snapshot_unknown_error() {
 //
 // The old shape: the read loop awaited `on_text` to completion, so until one activation (real process creation + link wait — typically 2 s, backstop 15 s) finished, the same client's other commands were not even taken off the socket and the two answers came in sent order.
 // What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane.
-// ★The activation is held, not merely slow★ — a codex app-server activation waits for its link, and the fake codex ([`HeldCodex`]) holds that link silent until the
+// ★The activation is held, not merely slow★ — a chat activation over ACP waits for its link, and the fake ACP agent ([`HeldChatAgent`]) holds that link silent until the
 //   test releases it after the list answer, so the order does not depend on how fast the OS creates a process (on Linux a shell starts in milliseconds and its
 //   answer overtook the list). Released, the fake answers the handshake and the spawn is answered `Spawned` (ADR-0491).
 //   A lane regression keeps the list behind the activation until the link's handshake budget runs out: the spawn's `Error` then comes first, and the
@@ -2429,9 +2496,11 @@ async fn case44_ws_get_snapshot_unknown_error() {
 // An e2e because the flip occurs only when socket → read row → inbound queue → handling row → dispatch all connect; the two unit tests (the pair in `agent_conn`) measure only each piece.
 #[tokio::test]
 async fn case45_ws_activation_does_not_block_the_next_command() {
-    let server = start_test_server().await.unwrap();
-    let held = HeldCodex::new();
-    let profile = held.profile("e2e-held-codex");
+    let held = HeldChatAgent::new();
+    let server = start_test_server_with_harnesses(std::sync::Arc::new(HeldChatPort(held.port())))
+        .await
+        .unwrap();
+    let profile = held.profile("e2e-held-chat");
     let profile_id = profile.id;
     server
         .manager
@@ -2647,6 +2716,9 @@ mod real_process {
         Command::new(DAEMON_EXE)
             .env("ENGRAM_DATA_DIR", data_dir)
             .env("RUST_LOG", "info")
+            // ADR-0469: this exe is the `runtime-fixtures` build (`tests/runtime_status.rs` checks its marker), so it reads
+            //   this: the runtime store installs nothing and no request leaves the machine.
+            .env(engram_dashboard_daemon::runtime_wiring::PREFETCH_ENV, "off")
             .stdin(std::process::Stdio::null())
             // stdout capture (diagnostics): the agent's tracing fmt::layer() writes to stdout by default; stdout is piped to quote it when the daemon fails to write daemon.json (lock refused? data_dir? panic?). The daemon never logs sensitive values like the token — only port/pid.
             .stdout(std::process::Stdio::piped())
@@ -2697,7 +2769,7 @@ mod real_process {
         // schema_version == 1 (`PROFILES` in persistence/mod.rs); shape pinned (regression detection).
         let profile = AgentProfile::new(
             "step7-restore-shell".into(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },

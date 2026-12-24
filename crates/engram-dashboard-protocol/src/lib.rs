@@ -43,9 +43,9 @@ pub use discovery::{token_file_name, DaemonInfo};
 pub use domain::{
     AgentBackendKind, AgentFailureKind, AgentInfo, AgentOutputFormat, AgentProfile,
     AgentSpawnCommand, AgentStatus, Capabilities, ControlCaps, EnvelopeFormat, InputCaps,
-    ModelCaps, OutputCaps, RestartPolicy, RestoreOutcome, RestoreReport, SessionCaps,
-    SnapshotChunk, UsageLimitSnapshot, UsageScopedWindow, UsageStateDetail, UsageVendorState,
-    UsageWindow,
+    ModelCaps, OutputCaps, RestartPolicy, RestoreOutcome, RestoreReport, RuntimeAdapterEntry,
+    RuntimeEntry, RuntimeRef, RuntimeSnapshot, RuntimeState, SessionCaps, SnapshotChunk,
+    UsageLimitSnapshot, UsageScopedWindow, UsageStateDetail, UsageVendorState, UsageWindow,
 };
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
@@ -133,8 +133,21 @@ pub use secret::Secret;
 ///   before a save. Silent with a v13 daemon: it needs all four item lists, so a save that sends all four drops such an entry there with
 ///   nothing loud, the confirm that used to warn being gone. (A save that omits a list is refused loudly by a v13 daemon.)
 ///
+/// - v15: the agent harness plugin branch (S52) bumped to v10–v13 apart from the lines above, so its four changes land here as one
+///   bump (no reader of its v10–v13 is kept — none shipped, ADR-0398).
+///   (a) Harness ids (ADR-0441) — [`AgentSpawnCommand`] became `Harness { harness, mode, extra_args }` | `Program`, carried as
+///   `launch` by `SpawnByCwd` · `CreateProfile` and as the profile wire's `command`; `AgentEvent::HarnessesChanged` was added.
+///   Old peers cannot decode the new launch shape (the whole profile list) nor send the old one.
+///   (b) `AgentEvent::RuntimeChanged` (ADR-0469) — a new broadcast carrying the plugin runtime store's snapshot. Same axis as
+///   v9: old daemon + new shell never hears it, and a view waiting for the runtime stays stale with nothing loud.
+///   (c) [`StructuredEvent::ToolOutput`] (ADR-0475 decision 10) — a tool call's output for the ACP chat bridge. Old shell + new
+///   daemon: the accumulator draws an unknown-event marker and the tool OUT body never shows.
+///   (d) The preparing launch (ADR-0475) — [`AgentStatus::Preparing`] on the agent list, [`RestoreOutcome::Preparing`],
+///   [`AgentFailureKind::RuntimeFailed`] and the profile's `last_failure_reason`. Old shell + new daemon: a list carrying
+///   a preparing row fails to decode as a whole, so every agent vanishes from the tree.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;

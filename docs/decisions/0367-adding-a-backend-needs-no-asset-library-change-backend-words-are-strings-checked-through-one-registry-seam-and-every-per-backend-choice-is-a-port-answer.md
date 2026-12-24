@@ -1,7 +1,7 @@
 # ADR-0367: Adding a backend needs no asset-library change: backend words are strings checked through one registry seam, and every per-backend choice is a port answer
 
-- Status: Accepted (2026-11-13, basis: user decision 2026-11-11 (S25 step-7 TRD §1-1) · child TRD review findings B20 · must 9 · must 10 · landed P1 (`42cede81` — `Backends`) through P9)
-- Related: Amends ADR-0334 (decision 3 and Consequences, the port members and what a new backend adds) · ADR-0004 (backend knowledge isolation) · ADR-0311 (the asset-library crate) · ADR-0359 (decision 4 — a new backend gets no schema check) · ADR-0329 (backend tags on preset items) · ADR-0364 (notice codes) · child TRD `docs/process/S25-preset-library/trd-asset-library.md` §1-1 · §3-3a · §8-3 · §10-2 B20
+- Status: Accepted (2026-11-13, basis: user decision 2026-11-11 (S25 step-7 TRD §1-1) · child TRD review findings B20 · must 9 · must 10 · landed P1 (`42cede81` — `Backends`) through P9) · partly replaced by ADR-0441 (decisions 1 and 3 settings seam)
+- Related: Amends ADR-0334 (decision 3 and Consequences, the port members and what a new backend adds) · ADR-0004 (backend knowledge isolation) · ADR-0311 (the asset-library crate) · ADR-0359 (decision 4 — a new backend gets no schema check) · ADR-0329 (backend tags on preset items) · ADR-0364 (notice codes) · child TRD `docs/process/S25-preset-library/trd-asset-library.md` §1-1 · §3-3a · §8-3 · §10-2 B20 · Amended by ADR-0441 (decisions 1 and 3 settings seam)
 
 ## Context
 ADR-0334 puts per-backend settings knowledge in the agent backend's settings-check port and says a new backend adds `materialize` and a port implementation. It does not say how asset-library learns which backends exist, how it compares a backend tag or a raw settings field name, or which per-backend choices it may make itself. The user set the rule for step 7: 「나중에 백엔드 계속 추가될텐데 최대한 공용화로 하고(예를들어 ENUM 추가하면 모두 자동으로 되게 한다던가.)」 (2026-11-11).

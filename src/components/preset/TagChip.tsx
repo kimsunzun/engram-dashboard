@@ -1,14 +1,13 @@
-// A row's backend tag chip (PRD R54: none = common · claude · codex). Hold 13 default: the single backend word until S52 brings the
-//   harness list. A press opens the words `preset.backendTags` reads (the daemon's selectable list, not hard-coded) in the shared
-//   ContextMenu; a pick is the caller's `setTag` draft edit, saved by [Save]. The LLM changes a preset file's tag with the bus
-//   `preset.setBackend`.
+// A row's harness tag chip (PRD R54: none = common, else one harness id). A press opens the ids `preset.harnessTags` reads (the
+//   daemon's selectable list, not hard-coded) in the shared ContextMenu; a pick is the caller's `setTag` draft edit, saved by [Save].
+//   The LLM changes a preset file's tag with the bus `preset.setHarness`.
 
 import { useState, type MouseEvent } from 'react'
 
 import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
-import { usePresetBackendTags, type LibraryQuery } from '../../slots/library/libraryQueries'
-import type { PresetBackendTagsOk } from '../../api/busTypes'
+import { usePresetHarnessTags, type LibraryQuery } from '../../slots/library/libraryQueries'
+import type { PresetHarnessTagsOk } from '../../api/busTypes'
 import ContextMenu, { type ContextMenuItem } from '../ui/ContextMenu'
 import type { Rect } from '../ui/floatingPlacement'
 import { failureText } from './presetWords'
@@ -30,7 +29,7 @@ const CHIP_STYLE = { border: '1px solid var(--border)' }
 /** The menu rows: common, then each selectable word — the row's own word too when the daemon no longer offers it. */
 export function tagMenuItems(
   backend: string | null,
-  read: Pick<LibraryQuery<PresetBackendTagsOk>, 'data' | 'error'>,
+  read: Pick<LibraryQuery<PresetHarnessTagsOk>, 'data' | 'error'>,
   pick: (backend: string | null) => void,
 ): ContextMenuItem[] {
   if (read.error) return [{ id: 'failed', label: t('presetEditorD.tagsFailed', { why: failureText(read.error) }), disabled: true }]
@@ -48,7 +47,7 @@ export function tagMenuItems(
 }
 
 function TagMenu({ rect, backend, pick, onClose }: { rect: Rect; backend: string | null; pick: (b: string | null) => void; onClose: () => void }) {
-  const read = usePresetBackendTags()
+  const read = usePresetHarnessTags()
   return <ContextMenu rect={rect} items={tagMenuItems(backend, read, pick)} onClose={onClose} markerPrefix="tag-menu" />
 }
 

@@ -15,7 +15,7 @@
 //!     "headers": { "Authorization": "Bearer <token>" }
 //! } } }
 //! ```
-//!   This is the common mcp-config format, not knowledge of claude CLI flags — the flag (`--mcp-config`) belongs to backend/claude/ alone (ADR-0004). The token and endpoint are owned by the daemon, so generating the content lives here; the backend only points `--mcp-config` at the file path.
+//!   This is the common mcp-config format, not knowledge of claude CLI flags — the flag (`--mcp-config`) belongs to the claude harness alone (ADR-0004). The token and endpoint are owned by the daemon, so generating the content lives here; the backend only points `--mcp-config` at the file path.
 //!
 //! ★Security (ADR-0086 §Secrets)★:
 //!   - The file holds the token in plaintext → put it under `run` in the data folder and **always delete it on revoke**.

@@ -30,6 +30,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
+use tracing_subscriber::filter::{self, FilterFn};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::{layer::SubscriberExt, reload, util::SubscriberInitExt, EnvFilter};
 
@@ -470,6 +471,7 @@ fn init_subscriber(with_file: bool) -> bool {
     // try_init: ignored if another subscriber is already set (tests etc.)
     let result = tracing_subscriber::registry()
         .with(filter_layer)
+        .with(http_client_cap())
         .with(tracing_subscriber::fmt::layer())
         .with(file_layer)
         .try_init();
@@ -478,6 +480,18 @@ fn init_subscriber(with_file: bool) -> bool {
         let _ = RELOAD_HANDLE.set(handle);
     }
     result.is_ok()
+}
+
+/// ADR-0469: the cap on the runtime store's HTTP client — an event below `warn` from a target starting with `ureq`
+/// (`ureq`, `ureq::…`, `ureq_proto`, `ureq_proto::…`) is dropped whatever the level filter asks: `RUST_LOG`,
+/// [`set_log_level`], or a longer directive such as `ureq_proto::util=trace`. ureq logs raw request paths and `Location`
+/// headers below `warn` — a mirror's path can hold a token; the store's own lines name only the origin and the file. A
+/// layer of its own beside the reloadable filter, so no directive reaches it. It only lowers: a stricter level asked for
+/// these targets still applies (`error` keeps only their errors).
+fn http_client_cap() -> FilterFn<fn(&tracing::Metadata<'_>) -> bool> {
+    filter::filter_fn(|metadata| {
+        !metadata.target().starts_with("ureq") || *metadata.level() <= tracing::Level::WARN
+    })
 }
 
 /// Runtime log level change. Valid values: "trace"|"debug"|"info"|"warn"|"error"|"off".
@@ -508,6 +522,111 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    // ADR-0469: no level asked lets a ureq event below `warn` through — not `trace` everywhere (as `RUST_LOG=trace`), not a
+    //   longer directive for one of its modules, not a level set at runtime; a stricter level still applies.
+    #[test]
+    fn no_asked_level_lets_an_http_client_event_below_warn_through() {
+        use tracing::Level;
+        use tracing_subscriber::layer::Context;
+        use tracing_subscriber::Layer;
+
+        #[derive(Clone, Default)]
+        struct Seen(std::sync::Arc<Mutex<Vec<(String, Level)>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Seen {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                let metadata = event.metadata();
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((metadata.target().to_owned(), *metadata.level()));
+            }
+        }
+        fn emit() {
+            tracing::trace!(target: "ureq_proto::util", "t");
+            tracing::debug!(target: "ureq_proto", "d");
+            tracing::trace!(target: "ureq::unversioned::transport", "t");
+            tracing::info!(target: "ureq", "i");
+            tracing::warn!(target: "ureq::run", "w");
+            tracing::error!(target: "ureq_proto::client", "e");
+            tracing::debug!(target: "engram::runtime", "d");
+        }
+        let below_warn = |seen: &[(String, Level)]| {
+            seen.iter()
+                .filter(|(target, level)| target.starts_with("ureq") && *level > Level::WARN)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let has = |seen: &[(String, Level)], target: &str| seen.iter().any(|(t, _)| t == target);
+
+        // (asked, whether it shows `engram::runtime` at debug)
+        for (asked, other_debug) in [
+            ("trace", true),
+            ("warn,ureq_proto::util=trace", false),
+            (
+                "warn,ureq=trace,ureq_proto=trace,ureq_proto::util=trace",
+                false,
+            ),
+            ("debug,ureq::unversioned::transport=trace", true),
+        ] {
+            // Asked at start (`RUST_LOG`), and asked at runtime over `warn` as `set_log_level` asks it.
+            for at_runtime in [false, true] {
+                let seen = Seen::default();
+                let start = if at_runtime { "warn" } else { asked };
+                let (filter, handle) = reload::Layer::new(EnvFilter::try_new(start).unwrap());
+                let subscriber = tracing_subscriber::registry()
+                    .with(filter)
+                    .with(http_client_cap())
+                    .with(seen.clone());
+                tracing::subscriber::with_default(subscriber, || {
+                    if at_runtime {
+                        handle.reload(EnvFilter::try_new(asked).unwrap()).unwrap();
+                    }
+                    emit();
+                });
+                let seen = seen.0.lock().unwrap();
+                let what = format!("{asked} (at runtime: {at_runtime})");
+                assert_eq!(below_warn(&seen), vec![], "{what}");
+                assert!(
+                    has(&seen, "ureq::run"),
+                    "{what}: a ureq warning passes: {seen:?}"
+                );
+                assert!(
+                    has(&seen, "ureq_proto::client"),
+                    "{what}: a ureq error passes: {seen:?}"
+                );
+                assert_eq!(
+                    has(&seen, "engram::runtime"),
+                    other_debug,
+                    "{what}: other targets keep the asked level: {seen:?}"
+                );
+            }
+        }
+
+        // The installed subscriber carries the cap — only the source shows it (it is installed once per process).
+        // A CRLF checkout (core.autocrlf) ends the lines with \r\n.
+        let source = include_str!("mod.rs").replace("\r\n", "\n");
+        let init = &source[source.find("fn init_subscriber(").expect("init_subscriber")..];
+        let init = &init[..init.find("\n}\n").expect("its end")];
+        assert!(
+            init.contains(".with(http_client_cap())"),
+            "init_subscriber installs the cap"
+        );
+
+        // A stricter level for these targets still applies: the cap never lifts.
+        let seen = Seen::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(EnvFilter::try_new("error").unwrap())
+            .with(http_client_cap())
+            .with(seen.clone());
+        tracing::subscriber::with_default(subscriber, emit);
+        let seen = seen.0.lock().unwrap();
+        assert_eq!(
+            *seen,
+            vec![("ureq_proto::client".to_owned(), Level::ERROR)],
+            "only the error passes under error"
+        );
     }
 
     // ── Timestamps ──

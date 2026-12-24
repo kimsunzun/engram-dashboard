@@ -1,4 +1,4 @@
-/* Rotation of the tree-row status glyph — only for 「waiting for an answer」 (the `pending` shape of statusGlyph.ts).
+/* Rotation of the tree-row status glyph — only for the waiting figures (the `pending` and `preparing` shapes of statusGlyph.ts, `glyphSpins`).
    ★Why the keyframes must be in a stylesheet★: @keyframes cannot be declared in a JSX inline style
    (inline is just one declaration list and cannot hold an at-rule), and if a component emitted a <style>
    a rule would pile up in the document on every render. So it is placed in this one spot and only the class is attached.

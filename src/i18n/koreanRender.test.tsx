@@ -108,8 +108,8 @@ import RestoreModal from '../components/layout/RestoreModal'
 import StateFileNotice from '../components/layout/StateFileNotice'
 import TitleRow from '../components/layout/titleRow/TitleRow'
 import ViewLayoutRenderer from '../components/layout/ViewLayoutRenderer'
-import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
+import { POPUP_SELECTOR } from '../keymap/areas'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
 import PcConnectionTab from '../slots/settings/pcLink/PcConnectionTab'
 import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
@@ -209,9 +209,9 @@ function agent(id: string): AgentInfo {
 function profile(id: string, displayName: string | null): AgentProfile {
   return {
     id, name: '', display_name: displayName, parent_id: null,
-    command: { kind: 'Claude', extra_args: [], output_format: 'Terminal' },
+    command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd: 'C:/work/beta', env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
-    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null,
+    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null, last_failure_reason: null,
     created_at: 0, last_active: 0, last_start_at: null,
   }
 }
@@ -361,7 +361,7 @@ describe('Korean render shows no English table text', () => {
     useAgentStore.setState({ agents: [agent('a-1')], agentsLoaded: true, profiles: [profile('p-1', 'alpha')], profilesLoaded: true })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement)
-    expect(document.querySelector(OVERLAY_SELECTOR)).not.toBeNull()
+    expect(document.querySelector(POPUP_SELECTOR)).not.toBeNull()
     expectNoEnglish()
   })
 

@@ -9,7 +9,8 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
 use engram_dashboard_protocol::{
-    AgentBackendKind, AgentCommand, AgentEvent, RequestId, SpawnDelivery,
+    AgentCommand, AgentEvent, AgentOutputFormat, AgentSpawnCommand, AgentStatus, RequestId,
+    SpawnDelivery,
 };
 
 use crate::commands::popout::{PopupCounter, TauriWindowHost};
@@ -21,8 +22,8 @@ use crate::layout::apply;
 use crate::layout::window_arg;
 use crate::layout::{
     AgentSpawner, LayoutEvents, LayoutState, MoveFailed, NewWindow, SlotContent, SpareClaim,
-    SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync, UiMetrics,
-    ViewManager, ViewSnapshot, WindowHost, WindowPlace, WindowTabsPayload,
+    SpawnChoice, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync,
+    UiMetrics, ViewManager, ViewSnapshot, WindowHost, WindowPlace, WindowTabsPayload,
 };
 use crate::output_router::{OutputRouter, SubscriptionDelta};
 use crate::settings::SettingsService;
@@ -91,7 +92,8 @@ impl SubscriptionSync for RouterSubs<'_> {
 
 // Interpreting the spawn response (which frame is success) is a transport contract, so it is the adapter's job.
 //
-// backend puts the chosen word on the wire as is — if empty, the daemon rejects it (there is no default on either side).
+// The chosen harness id and mode go on the wire as is — the daemon checks them; with none chosen it refuses (there is no
+//   default on either side).
 // `delivery` = who records the reply's notices as shown (`SpawnByCwd.delivery`): the bus spawner's reply (`OwnedSpawner`), or the
 //   webview's popup acknowledgement for the Tauri `spawn_into`.
 // ADR-0348 (M13)
@@ -105,14 +107,20 @@ impl AgentSpawner for DaemonSpawner<'_> {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<AgentBackendKind>,
+        choice: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>> {
         Box::pin(async move {
             let reply = self
                 .client
                 .send_command_with_origin(AgentCommand::SpawnByCwd {
                     cwd,
-                    backend,
+                    launch: choice.map(|SpawnChoice { harness, mode }| {
+                        AgentSpawnCommand::Harness {
+                            harness,
+                            mode,
+                            extra_args: Vec::new(),
+                        }
+                    }),
                     request_id: RequestId::new(),
                     delivery: self.delivery,
                 })
@@ -127,6 +135,11 @@ impl AgentSpawner for DaemonSpawner<'_> {
                 }) => Ok(SpawnedAgent {
                     id: agent.id.to_string(),
                     notices: notices.unwrap_or_default(),
+                    // ADR-0475
+                    runtime: match agent.status {
+                        AgentStatus::Preparing { runtime } => Some(runtime),
+                        _ => None,
+                    },
                     notice_token,
                     notices_changed,
                 }),
@@ -258,7 +271,7 @@ impl AgentSpawner for OwnedSpawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<AgentBackendKind>,
+        choice: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>> {
         Box::pin(async move {
             // ADR-0348 (M13)
@@ -266,7 +279,7 @@ impl AgentSpawner for OwnedSpawner {
                 client: &self.client,
                 delivery: SpawnDelivery::ReplyRecorded,
             }
-            .spawn_by_cwd(cwd, backend)
+            .spawn_by_cwd(cwd, choice)
             .await
         })
     }
@@ -710,11 +723,12 @@ pub async fn spawn_into(
     window: String,
     tab: Option<Uuid>,
     slot: Option<Uuid>,
-    backend: Option<String>,
+    harness: Option<String>,
+    mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<SpawnIntoAnswer, SpawnIntoRefusal> {
     let window = resolve_window(&state, &window).map_err(SpawnRefusal::from)?;
-    apply::spawn_into(
+    apply::spawn_into_placed(
         &state,
         &RouterSubs {
             router: &router,
@@ -726,14 +740,15 @@ pub async fn spawn_into(
             client: &client,
             delivery: SpawnDelivery::PopupAcknowledged,
         },
-        &window,
+        Some(&window),
         tab,
         slot,
-        backend,
+        harness,
+        mode,
         cwd,
     )
     .await
-    .map(SpawnIntoAnswer::from)
+    .map(|placed| SpawnIntoAnswer::from(placed.out))
     .map_err(SpawnIntoRefusal::from)
 }
 
@@ -852,6 +867,7 @@ mod tests {
             notices: vec![row.clone()],
             notice_token: Some("t-1".into()),
             notices_changed: true,
+            runtime: None,
         });
         assert_eq!(
             serde_json::to_value(&answer).unwrap(),

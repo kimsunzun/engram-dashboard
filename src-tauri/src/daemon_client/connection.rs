@@ -674,8 +674,21 @@ impl LinkClient {
         cmd: AgentCommand,
         on_sent: impl FnOnce() + Send,
     ) -> Result<AgentEvent, CommandFailure> {
+        self.send_command_marked(cmd, on_sent)
+            .await
+            .map(|(event, _)| event)
+    }
+
+    /// [`Self::send_command_on_sent`] with the generation of the connection the reply came on — the socket marker a webview
+    ///   reply carries (ADR-0195, as the usage push's).
+    // ADR-0475
+    pub(crate) async fn send_command_marked(
+        &self,
+        cmd: AgentCommand,
+        on_sent: impl FnOnce() + Send,
+    ) -> Result<(AgentEvent, Generation), CommandFailure> {
         match self.round_trip(cmd, on_sent, None).await {
-            Ok((_, event)) => Ok(event),
+            Ok((generation, event)) => Ok((event, generation)),
             Err(PinnedFailure::Failed(failure)) => Err(failure),
             // Only a bound call is refused this way.
             Err(PinnedFailure::LinkChanged) => {
@@ -1467,7 +1480,7 @@ impl Driver {
         }
     }
 
-    /// An event of connection `generation` the driver handles itself: a replay event (`SubscribeAck` · `ReplayComplete` · `SubscribeFailed`; the follow-up `Subscribe` goes out on that connection), a daemon command request, a command reply too broken to match a request, a usage snapshot.
+    /// An event of connection `generation` the driver handles itself: a replay event (`SubscribeAck` · `ReplayComplete` · `SubscribeFailed`; the follow-up `Subscribe` goes out on that connection), a daemon command request, a command reply too broken to match a request, a usage snapshot, a runtime store push.
     fn on_driver_event(&mut self, generation: Generation, event: AgentEvent) {
         let windows = &self.windows;
         let mut deliver =
@@ -1531,6 +1544,10 @@ impl Driver {
                     snapshot,
                     subscribed,
                 } => self.relay_usage_snapshot(generation, &snapshot, &subscribed),
+                // ADR-0475: to every window, stamped with the socket it came on — the store's revision restarts per daemon run.
+                AgentEvent::RuntimeChanged { snapshot } => {
+                    self.events.runtime_changed(&snapshot, generation.0)
+                }
                 other => tracing::debug!(
                     peer = %self.key.peer_id(),
                     event = event_kind(&other),

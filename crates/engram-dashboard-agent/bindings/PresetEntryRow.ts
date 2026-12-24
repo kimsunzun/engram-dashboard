@@ -6,9 +6,9 @@ import type { ReasonRow } from "./ReasonRow";
  */
 export type PresetEntryRow = { path: string, 
 /**
- * `null` = every backend.
+ * `null` = every harness.
  */
-backend?: string | null, 
+harness?: string | null, 
 /**
  * Its line in the file.
  */

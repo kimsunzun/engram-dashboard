@@ -1,0 +1,51 @@
+// The key-run failure bands of this window (failure-reporting rule a): one band per key and command — a later failure of the same
+//   pair, a repeat included, replaces its text instead of adding a band. Read by `components/layout/KeybindingNotices.tsx`.
+
+export interface KeyFailure {
+  /** Stable per key and command. */
+  id: string
+  /** Key label (`Ctrl+Tab`) — not translated. */
+  key: string
+  /** The band resolves the command's title when it draws, in the current UI language. */
+  commandId: string
+  message: string
+}
+
+let failures: readonly KeyFailure[] = []
+const listeners = new Set<() => void>()
+
+function emit(): void {
+  for (const listener of [...listeners]) listener()
+}
+
+/** Shows (or updates) the band for this key and command. */
+export function reportKeyFailure(f: Omit<KeyFailure, 'id'>): void {
+  const id = `${f.key}\n${f.commandId}`
+  const entry: KeyFailure = { id, ...f }
+  const i = failures.findIndex(x => x.id === id)
+  failures = i < 0 ? [...failures, entry] : failures.map((x, j) => (j === i ? entry : x))
+  emit()
+}
+
+export function dismissKeyFailure(id: string): void {
+  failures = failures.filter(x => x.id !== id)
+  emit()
+}
+
+/** `useSyncExternalStore` pair — the array identity changes only on a change. */
+export function keyFailures(): readonly KeyFailure[] {
+  return failures
+}
+
+export function subscribeKeyFailures(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** Test only. */
+export function __resetKeyFailuresForTest(): void {
+  failures = []
+  emit()
+}

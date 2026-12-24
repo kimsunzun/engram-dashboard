@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use uuid::Uuid;
+use crate::session_id::SessionId;
 
 use crate::types::AgentId;
 
@@ -51,7 +51,7 @@ pub enum SessionIdPoll {
     /// Not read yet, or read and unchanged — ask again next period.
     Unchanged,
     /// A new sid was observed. The runner raises it via `on_change`.
-    Changed(Uuid),
+    Changed(SessionId),
     /// Cannot observe any more — the runner skips this entry **permanently** (degrade without damage: restore works with the first
     ///   designated sid). To revive it, `unwatch` then `watch` again.
     Degraded,
@@ -88,14 +88,17 @@ pub struct SessionTracker {
     enabled: bool,
     poll_interval: Duration,
     watched: Arc<Mutex<HashMap<AgentId, WatchEntry>>>,
-    on_change: Arc<dyn Fn(AgentId, Uuid) + Send + Sync>,
+    on_change: Arc<dyn Fn(AgentId, SessionId) + Send + Sync>,
     stop: Arc<AtomicBool>,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SessionTracker {
     /// The thread is not started here — it starts when `start()` is called.
-    pub fn new(config: TrackerConfig, on_change: Arc<dyn Fn(AgentId, Uuid) + Send + Sync>) -> Self {
+    pub fn new(
+        config: TrackerConfig,
+        on_change: Arc<dyn Fn(AgentId, SessionId) + Send + Sync>,
+    ) -> Self {
         Self {
             enabled: config.enabled,
             poll_interval: config.poll_interval,
@@ -151,7 +154,7 @@ impl SessionTracker {
                 while !stop.load(Ordering::Relaxed) {
                     // Collect changes inside the lock, and call the callback after releasing the lock
                     // (so there is no deadlock even if the callback touches the tracker again).
-                    let changes: Vec<(AgentId, Uuid)> = {
+                    let changes: Vec<(AgentId, SessionId)> = {
                         let mut guard = watched.lock().expect("watched poisoned");
                         let mut out = Vec::new();
                         for (id, entry) in guard.iter_mut() {
@@ -199,6 +202,7 @@ impl Drop for SessionTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     /// An observer that answers by script — it measures only the runner's registry · degrade · callback and does no real observation.
     struct ScriptedSource {
@@ -219,7 +223,7 @@ mod tests {
 
     fn tracker(
         enabled: bool,
-        on_change: Arc<dyn Fn(AgentId, Uuid) + Send + Sync>,
+        on_change: Arc<dyn Fn(AgentId, SessionId) + Send + Sync>,
     ) -> SessionTracker {
         SessionTracker::new(
             TrackerConfig {
@@ -253,11 +257,14 @@ mod tests {
         );
 
         let agent = Uuid::new_v4();
-        let new_sid = Uuid::new_v4();
+        let new_sid = SessionId::from(Uuid::new_v4());
         tracker.watch(
             agent,
             Box::new(ScriptedSource {
-                replies: vec![SessionIdPoll::Unchanged, SessionIdPoll::Changed(new_sid)],
+                replies: vec![
+                    SessionIdPoll::Unchanged,
+                    SessionIdPoll::Changed(new_sid.clone()),
+                ],
                 polls: Arc::new(Mutex::new(0)),
             }),
         );

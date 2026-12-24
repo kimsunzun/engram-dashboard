@@ -2,6 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LibraryReferenceGraphOk } from '../../api/busTypes'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { installKeybindings } from '../../commands/keybindings'
+// ADR-0505: registers `referenceGraph.activateNode` / `referenceGraph.focusNode` and their default rows.
+import '../../commands/referenceGraphCommands'
+// ADR-0530: registers `popup.close` and its Esc rows, which close the node menu where a keymap is installed.
+import '../../keymap/coreBindings'
 import { setLanguage, t } from '../../i18n'
 import { node, sampleReply } from './testing/graphFixtures'
 
@@ -108,7 +114,24 @@ beforeEach(() => {
   screenCmd.focusLast.mockResolvedValue(false)
 })
 
+// ADR-0505: keys on a node are keymap rows — the window listener is installed as in the app; `userRows` = the file's rows.
+let userRows: KeybindingsSnapshot | null = null
+const keymapClient: KeybindingsClient = {
+  snapshot: () => userRows,
+  subscribe: () => () => {},
+  write: () => Promise.reject(new Error('not in this test')),
+  pull: () => Promise.reject(new Error('not in this test')),
+  install: () => () => {},
+}
+let disposeKeymap: (() => void) | null = null
+beforeEach(() => {
+  userRows = null
+  disposeKeymap = installKeybindings(keymapClient)
+})
+
 afterEach(() => {
+  disposeKeymap?.()
+  disposeKeymap = null
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -405,6 +428,107 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
   })
 })
 
+// ADR-0505: a key on a focused node resolves through the keymap's `referenceGraph` rows.
+describe('ReferenceGraphSlot — node keys through the keymap', () => {
+  const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
+  const focusChip = () => document.querySelector('[data-focus-chip]')
+
+  async function renderGraph() {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+  }
+
+  it.each([
+    ['enter', { key: 'Enter' }],
+    ['ctrl+enter', { key: 'Enter', ctrlKey: true }],
+  ])('%s selects the node, as a click, and is consumed', async (_key, init) => {
+    await renderGraph()
+    expect(fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), init)).toBe(false)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('true'))
+    expect(nodeEl('lib/hooks/h1')!.dataset.dimmed).toBe('true')
+    expect(focusChip()).toBeNull()
+  })
+
+  it.each([
+    ['shift+enter', { key: 'Enter', shiftKey: true }],
+    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
+    ['space', { key: ' ' }],
+    ['shift+space', { key: ' ', shiftKey: true }],
+    ['ctrl+space', { key: ' ', ctrlKey: true }],
+  ])('%s enters focus mode on the node, as a double-click, and is consumed', async (_key, init) => {
+    await renderGraph()
+    expect(fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), init)).toBe(false)
+    await waitFor(() => expect(focusChip()?.textContent).toContain('nested'))
+  })
+
+  it.each([
+    ['alt+enter', { key: 'Enter', altKey: true }],
+    ['meta+enter', { key: 'Enter', metaKey: true }],
+    ['alt+space', { key: ' ', altKey: true }],
+    ['ctrl+alt+space', { key: ' ', ctrlKey: true, altKey: true }],
+  ])('%s, a combination outside the default rows, neither selects nor focuses', async (_key, init) => {
+    await renderGraph()
+    expect(fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), init)).toBe(true)
+    await act(async () => {})
+    expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('false')
+    expect(focusChip()).toBeNull()
+  })
+
+  it('a composing Enter or Space (IME) is not taken; a plain Enter then selects', async () => {
+    await renderGraph()
+    expect(fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), { key: 'Enter', isComposing: true })).toBe(true)
+    expect(fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), { key: ' ', isComposing: true })).toBe(true)
+    await act(async () => {})
+    expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('false')
+    expect(focusChip()).toBeNull()
+    expect(fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), { key: 'Enter' })).toBe(false)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('true'))
+  })
+
+  it('a key off a node (the focus chip) finds no node handler: Enter is not taken and the focus stays', async () => {
+    await renderGraph()
+    fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), { key: ' ' })
+    await waitFor(() => expect(focusChip()).not.toBeNull())
+    for (const init of [{ key: 'Enter' }, { key: ' ' }, { key: 'Enter', shiftKey: true }]) {
+      expect(fireEvent.keyDown(focusChip()!, init), init.key).toBe(true)
+    }
+    await act(async () => {})
+    expect(focusChip()?.textContent).toContain('nested')
+  })
+
+  it('Enter or Space on a node the latest graph dropped, while React Flow still shows it, neither selects nor focuses', async () => {
+    await renderGraph()
+    const reloaded = sampleReply()
+    reloaded.nodes = reloaded.nodes.filter(n => n.id !== 'lib/old.md')
+    graphOnce(reloaded)
+    await act(async () => fake.emitLibraryChanged())
+    await waitFor(() => expect(nodeEl('lib/old.md')).toBeNull())
+    fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), { key: ' ' })
+    await waitFor(() => expect(focusChip()?.textContent).toContain('nested'))
+    // jsdom cannot hold React Flow's unmount back, so the old wrapper is stood in by hand, where React Flow keeps its nodes.
+    const stale = document.createElement('div')
+    stale.className = 'react-flow__node'
+    stale.dataset.id = 'lib/old.md'
+    stale.tabIndex = 0
+    document.querySelector('.react-flow__nodes')!.appendChild(stale)
+    fireEvent.keyDown(stale, { key: 'Enter' })
+    await act(async () => {})
+    expect(nodeEl('lib/nested.preset.yaml')!.dataset.selected).toBe('true')
+    fireEvent.keyDown(stale, { key: ' ' })
+    await act(async () => {})
+    expect(focusChip()?.textContent).toContain('nested')
+    stale.remove()
+  })
+
+  it('a user row rebinds: f on a node runs referenceGraph.focusNode', async () => {
+    userRows = { rev: 1, file: 'ok', bindings: [{ key: 'f', area: 'referenceGraph', command: 'referenceGraph.focusNode' }] }
+    await renderGraph()
+    expect(fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), { key: 'f', code: 'KeyF' })).toBe(false)
+    await waitFor(() => expect(focusChip()?.textContent).toContain('nested'))
+  })
+})
+
 describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => {
   const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
   const menuItems = () =>
@@ -440,6 +564,21 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     expect(menuItems()).toEqual([])
     // The menu's cleanup put the focus back on the node it came from — not <body>.
     expect(document.activeElement).toBe(wrapper('lib/skills/s1'))
+  })
+
+  // A right-click that sends no press first (a pen, a script): the node taking the focus closes the open menu in the same handler.
+  it("a second node's menu opened over the first one closes on Esc, with the focus back on the second node", async () => {
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('lib/CLAUDE.md'))
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    fireEvent.contextMenu(wrapper('lib/settings.json'))
+    expect(menuItems()).toEqual(['go-to-location'])
+    expect(document.activeElement?.getAttribute('role')).toBe('menu')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(menuItems()).toEqual([])
+    expect(document.activeElement).toBe(wrapper('lib/settings.json'))
   })
 
   it('a graph update that removed the node while its menu was open: closing hands the focus to the canvas, not <body>', async () => {

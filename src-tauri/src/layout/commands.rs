@@ -93,13 +93,16 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   summary names `path` with locked=true as INVALID_ARGUMENT (ADR-0524).
 // Generation 39: `libraryView.reveal` declares CONFLICT `library-locked` for `preset` into a numbered editor locked on another preset
 //   while another open editor is unlocked (ADR-0524).
+// Generation 40: `agent.spawnInto` gains `mode`, and `backend` is renamed `harness` — any harness id the daemon checks
+//   (ADR-0441 · ADR-0448); its answer gains `runtime`, the adapter a preparing agent waits for (ADR-0475) — the same unreleased
+//   generation. (Numbered 24 on the S52 branch; renumbered at the merge with master's 24–39.)
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 39;
+    catalog_version: 40;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -243,6 +246,20 @@ declare_commands! {
         tab: Option<String>,
         slot_id: Option<String>,
         agent_id: Option<String>,
+    }
+
+    /// The mode a spawned agent runs in — `Terminal` (a terminal) | `StreamJson` (structured chat).
+    // ADR-0441
+    enum SpawnOutputFormat {
+        Terminal,
+        StreamJson,
+    }
+
+    /// The adapter a preparing agent waits for (`agent.spawnInto`) — the plugin id and its key in that plugin's runtime lock.
+    // ADR-0475
+    struct SpawnIntoRuntimeRow {
+        plugin: String,
+        adapter: String,
     }
 
     /// The slot kinds slot.focusLast finds.
@@ -744,12 +761,13 @@ declare_commands! {
     /// Without view_id it creates a new tab and puts it there — in that case slot_id cannot be given. With at (spatial words top-left · top-right ·
     /// bottom-left · bottom-right · left · right · up · down) it goes into the empty area that word picks in window's visible tab —
     /// cannot be given with view_id · slot_id; NOT_FOUND if it picks nothing · CONFLICT if not empty (both refused before spawn).
-    /// backend is `"claude"` or `"codex"` — both are created through this surface. An unknown word is refused before
-    /// spawn, and if omitted the daemon refuses (there is no default backend).
+    /// harness = a harness id (harness.list; any case) — an id the daemon does not accept is refused before spawn, and if
+    /// omitted the daemon refuses (there is no default). mode = Terminal | StreamJson — omitted = the harness's default.
     /// window = window_id or a label within the same run (numbers are not accepted) — if omitted, the window of that tab when view_id is given, otherwise main.
     /// If view_id is not a tab of window, CONFLICT before spawn.
     /// Answer = agent_id · layout (the area rows of the tab it was placed in — layout.get rows shape · no ids) · notices (the same set comes
-    /// only once per agent · [] if none).
+    /// only once per agent · [] if none) · runtime (the adapter it waits for when it is preparing — it starts once that is installed,
+    /// runtime.status shows the progress; null when it started).
     // ADR-0348
     // ADR-0369
     #[effect(Write)]
@@ -760,12 +778,14 @@ declare_commands! {
         cwd: String,
         view_id: Option<String>,
         slot_id: Option<String>,
-        backend: Option<String>,
+        harness: Option<String>,
+        mode: Option<SpawnOutputFormat>,
         at: Option<String>,
     } -> ok AgentSpawnIntoOk {
         agent_id: String,
         layout: Vec<LayoutRow>,
         notices: Vec<LaunchNoticeRow>,
+        runtime: Option<SpawnIntoRuntimeRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Resolves a spatial/direction word (top-left · right · up …) into a slot id. Without view_id the target is that window's active tab,
@@ -2363,7 +2383,7 @@ async fn verb_spawn_into(
     let at = optional_text("at", args.at.as_deref())?
         .map(|word| Ok::<_, CommandError>((spatial_token("at", word)?, word)))
         .transpose()?;
-    // ★backend is not normalized here★: "an explicit backend is refused before spawn" is the apply service's rule (ADR-0058); folding an empty string into absence would loosen it only at this entrance.
+    // ★harness is passed on as given★: the apply service folds a blank one into "none chosen" ([`apply::SpawnChoice::of`]) and the daemon is the only place that refuses an id — a missing one with the missing-harness text, an unknown one with the unknown wording (ADR-0441 · ADR-0448).
     let placed = match at {
         // The word picks an area, so accepting it together with tab · area ids would leave it unknown which one wins.
         Some(_) if tab.is_some() || slot.is_some() => {
@@ -2378,7 +2398,8 @@ async fn verb_spawn_into(
             ports.spawner.as_ref(),
             window.as_deref().unwrap_or(MAIN_WINDOW_LABEL),
             token,
-            args.backend,
+            args.harness,
+            spawn_mode(args.mode),
             cwd,
         )
         .await
@@ -2397,7 +2418,8 @@ async fn verb_spawn_into(
             window.as_deref(),
             tab,
             slot,
-            args.backend,
+            args.harness,
+            spawn_mode(args.mode),
             cwd,
         )
         .await
@@ -2407,6 +2429,21 @@ async fn verb_spawn_into(
         agent_id: placed.out.id,
         layout: layout_of(placed.rows),
         notices: notice_rows(placed.out.notices),
+        runtime: placed.out.runtime.map(|runtime| SpawnIntoRuntimeRow {
+            plugin: runtime.plugin,
+            adapter: runtime.adapter,
+        }),
+    })
+}
+
+/// The declared mode word → the wire mode the daemon reads.
+// ADR-0441
+fn spawn_mode(
+    given: Option<SpawnOutputFormat>,
+) -> Option<engram_dashboard_protocol::AgentOutputFormat> {
+    given.map(|given| match given {
+        SpawnOutputFormat::Terminal => engram_dashboard_protocol::AgentOutputFormat::Terminal,
+        SpawnOutputFormat::StreamJson => engram_dashboard_protocol::AgentOutputFormat::StreamJson,
     })
 }
 
@@ -4038,7 +4075,7 @@ fn not_applied(detail: String) -> CommandError {
 }
 
 /// Failures of `agent.spawnInto`: a failure the daemon answered as `CODE: text` (store refusal = `CONFLICT` · store write failure = `INTERNAL` — `store_error_text` of daemon `connection_core`) uses that code as the outer code and the prefix is stripped; the retry directive is that code's default.
-/// ★Do not wrap `CONFLICT` around it again★: two codes (`CONFLICT: INTERNAL: …`) would make a write failure read as "a bounce where nothing was applied". Codes this command does not advertise or texts without a code prefix (placement failure · policy refusal …) are [`not_applied`].
+/// ★Do not wrap `CONFLICT` around it again★: two codes (`CONFLICT: INTERNAL: …`) would make a write failure read as "a bounce where nothing was applied". Codes this command does not advertise or texts without a code prefix (placement failure · a daemon spawn refusal …) are [`not_applied`].
 ///
 /// `args` = the refusal's structured part (ADR-0348): the daemon's launch-block object verbatim (`reasons`), plus
 /// `agent_id` — the agent the daemon created that did not start (the same shape as bus `agent.spawn`), or the running

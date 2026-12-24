@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import FloatingLayer from './FloatingLayer'
 import { ANCHOR_GAP, FLOATING_MARGIN } from './floatingPlacement'
+import { TabShownContext } from './tabShown'
 
 let size = { width: 100, height: 50 }
 const origRect = HTMLElement.prototype.getBoundingClientRect
@@ -42,6 +43,36 @@ afterEach(() => {
 
 const box = () => screen.getByRole('menu')
 const px = (v: string) => parseInt(v, 10)
+
+describe('FloatingLayer — goes with its tab', () => {
+  const inTab = (shown: boolean, onTabHidden?: () => void) => (
+    <TabShownContext value={shown}>
+      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" onTabHidden={onTabHidden}>
+        item
+      </FloatingLayer>
+    </TabShownContext>
+  )
+  const drawn = () => document.querySelector<HTMLElement>('[role="menu"]')!.style.display !== 'none'
+
+  it('calls onTabHidden once when its tab stops being shown, not while it is shown', () => {
+    const onTabHidden = vi.fn()
+    const { rerender } = render(inTab(true, onTabHidden))
+    rerender(inTab(true, onTabHidden))
+    expect(onTabHidden).not.toHaveBeenCalled()
+    rerender(inTab(false, onTabHidden))
+    rerender(inTab(false, onTabHidden))
+    expect(onTabHidden).toHaveBeenCalledTimes(1)
+  })
+
+  it('a box that does not close is not drawn while its tab is hidden, and is drawn again with it', () => {
+    const { rerender } = render(inTab(true))
+    expect(drawn()).toBe(true)
+    rerender(inTab(false))
+    expect(drawn()).toBe(false)
+    rerender(inTab(true))
+    expect(drawn()).toBe(true)
+  })
+})
 
 describe('FloatingLayer — where it renders', () => {
   it('renders in the document body, outside the caller\'s DOM, by default', () => {

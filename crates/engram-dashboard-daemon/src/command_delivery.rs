@@ -2250,12 +2250,12 @@ struct RelaySlot(Arc<AtomicUsize>);
 
 impl RelaySlot {
     /// Within the cap it raises the count and issues a marker. `None` = hit the cap (nothing is run).
-    /// ★Why `fetch_update`★: splitting "read → compare → raise" lets two requests read the same value and both pass. Counting **exactly** fits the reason this value lives better than leaking one over the cap.
+    /// ★Why `try_update`★: splitting "read → compare → raise" lets two requests read the same value and both pass. Counting **exactly** fits the reason this value lives better than leaking one over the cap.
     /// ★The refusal is logged★ — hitting the global cap is an operational event and without it the only witness is the refused caller (logging convention "no silent swallow"). Unlike the sibling there is no time suppression because
     /// this door's arrival rate is **a connection per request** and much lower — if it gets noisy bring the sibling's suppression then.
     fn admit(counter: &Arc<AtomicUsize>, name: &str, request_id: RequestId) -> Option<Self> {
         counter
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 (held < MAX_RELAYED_IN_FLIGHT).then_some(held + 1)
             })
             .map(|_| Self(Arc::clone(counter)))
@@ -2278,7 +2278,7 @@ impl Drop for RelaySlot {
         // The reason for saturating is the same as the sibling — a count wrapping negative and leaving the cap open forever is worse.
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 Some(held.saturating_sub(1))
             });
     }
@@ -4196,6 +4196,7 @@ pub(crate) mod tests {
                     cwd: format!("C:/work/{name}"),
                     parent: None,
                     live: None,
+                    failed: None,
                 })
                 .collect()
         }
@@ -6275,11 +6276,10 @@ pub(crate) mod tests {
     /// A `usage.*` answer built with the real row type — if the field name (`upstream`) changes compilation stops here.
     fn usage_payload() -> serde_json::Value {
         use engram_dashboard_agent::commands::{
-            AgentBackend, UsageServedWord, UsageStateWord, UsageVendorRow, UsageWindowRow,
-            UsageWindowWord,
+            UsageServedWord, UsageStateWord, UsageVendorRow, UsageWindowRow, UsageWindowWord,
         };
         serde_json::to_value(UsageVendorRow {
-            backend: AgentBackend::Codex,
+            harness: "codex".to_owned(),
             account_key: "default".to_owned(),
             plan: None,
             windows: vec![UsageWindowRow {

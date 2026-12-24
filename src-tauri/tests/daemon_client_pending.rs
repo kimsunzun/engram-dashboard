@@ -1,9 +1,9 @@
 //! Round trips that share one request id on the shell's daemon link — the transport's M1 rule (transport TRD §4-1) seen through the shell's wire (`link::wire::ShellWire`) and its caller texts (`link::errors`). No daemon, no Tauri: the daemon's side is a memory link.
 //! Run: `cargo test -p engram-dashboard --test daemon_client_pending` (no child process, so no `-- --test-threads=4` —
 // hangul-ok-begin
-//! rule: `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI runs this target in its own step
+//! rule: `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI runs it with the package's other targets
 // hangul-ok-end
-//! (`.github/workflows/ci.yml`).
+//! (`rust-shell` in `.github/workflows/ci.yml`).
 //! What it guards — an overlapping request id fails both and kills nothing: the request id of `AgentCommand::Command { envelope }` is the outside caller's (the webview forwards it through `forward_daemon_command`), so two round trips can share one. A reply cannot tell them apart, so the transport fails both — the older waiter reads [`PENDING_SUPERSEDED`], the newer a send failure — and retires the id. The link stays up; a crash here once cut every command until a restart (debug GUI measurement 2026-08-18).
 
 use std::sync::Arc;

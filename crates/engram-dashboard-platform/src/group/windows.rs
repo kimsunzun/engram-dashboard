@@ -10,7 +10,7 @@
 //! ★A Job is inherited only by processes created **after** they are inside it★ — children an already-running process launched before
 //!   [`JobObjectHandle::assign`] stay outside the Job and escape a tree kill. The tree root (agent usage
 //! query) is launched suspended (`CREATE_SUSPENDED`) via `spawn::prepare_tree_root` and `spawn::TreeRoot` puts it in then wakes it,
-//!   closing the gap. ★The agent paths (`transport::pty`, `transport::stdio`, the codex path) put the
+//!   closing the gap. ★The agent paths (`transport::pty`, the ACP link's piped spawn) put the
 //! process in after launching, so they still carry that gap★.
 //!
 //! The call order and flags match what the Phase 0 spike verified on Windows (agent `examples/spike.rs`). ★Only the `windows` crate and
@@ -47,7 +47,9 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
-use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
+use windows::Win32::System::IO::{
+    CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus, OVERLAPPED,
+};
 
 /// Number of slots for the first list query in production. It grows if too small.
 const MEMBER_LIST_INITIAL: usize = 64;
@@ -59,6 +61,8 @@ const MEMBER_LIST_ATTEMPTS: usize = 4;
 const JOB_OBJECT_MSG_NEW_PROCESS: u32 = 6;
 /// The key given when attaching the Job to the port — only packets that come with this key are read as Job notifications.
 const BIRTH_PORT_KEY: usize = 1;
+/// The key of a wake packet ([`BirthPort::wake`]) — not [`BIRTH_PORT_KEY`], so it is read as `Other`.
+const WAKE_KEY: usize = 0;
 /// Executable path buffer (UTF-16 slots) — the maximum length of a Win32 path.
 const IMAGE_PATH_CHARS: usize = 32_768;
 /// Command-line buffer — fits the longest command line (32,767 chars) after the `UNICODE_STRING` header; if too small the command line is
@@ -456,6 +460,12 @@ impl BirthPort {
             Err(e) if e.code() == HRESULT::from_win32(WAIT_TIMEOUT.0) => Ok(PortOutcome::Timeout),
             Err(e) => Err(win_err(e)),
         }
+    }
+
+    /// Posts one packet under [`WAKE_KEY`], so a [`Self::next`] in progress (or the next one) returns `Other` at once.
+    pub(crate) fn wake(&self) -> io::Result<()> {
+        // SAFETY: a valid port handle; the packet carries no OVERLAPPED, and nothing reads one under this key.
+        unsafe { PostQueuedCompletionStatus(self.handle, 0, WAKE_KEY, None) }.map_err(win_err)
     }
 }
 

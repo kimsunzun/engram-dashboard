@@ -5,7 +5,7 @@
 // hangul-ok-end
 //! `cargo test -p engram-dashboard --test daemon_client_replay` (no child process, so
 // hangul-ok-begin
-//! no `-- --test-threads=4` — rule = `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI has a dedicated step for this target (`.github/workflows/ci.yml`).
+//! no `-- --test-threads=4` — rule = `.claude/skill-bindings/qa.md` 「모듈별 명령」). CI runs it with the package's other targets (`rust-shell` in `.github/workflows/ci.yml`).
 // hangul-ok-end
 //!
 //! ## What it guards — a refused subscription can go out again

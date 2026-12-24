@@ -35,10 +35,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use engram_dashboard_agent::backend::hooks::path_rule;
-use engram_dashboard_agent::backend::settings_check::{InstructionLoad, ModeLoads, SkillFormat};
-use engram_dashboard_agent::backend::SettingsCheck;
+use engram_dashboard_agent::backend::settings_check::{
+    InstructionLoad, ModeLoads, NoticeCodes, SkillFormat,
+};
+use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
 use engram_dashboard_agent::launch::{
     escape_controls, BlockReason, LaunchBlocked, Notice, Reason, BUILTIN_UNAVAILABLE,
     FOLDER_ITEM_PREFIX,
@@ -47,15 +50,16 @@ use engram_dashboard_agent::profile::AgentOutputFormat;
 use engram_dashboard_platform::fs::{path_key, PathKey};
 use serde_json::{json, Map, Value};
 
-use crate::backends::Backends;
+use crate::backends::{harness_unavailable_reason, known_id, Backends, SettingsAnswer};
+use crate::catalog::answered_while_loading;
 use crate::catalog::{key, Catalog, ItemContent, ItemKind};
 use crate::folder::FolderStatus;
 use crate::format::read::{ITEM_PATH_INVALID, WRONG_KIND};
-use crate::format::{conflict_key, ListName, PresetDoc};
+use crate::format::{conflict_key, ListName, PresetDoc, SettingsDoc};
 use crate::gate::NOT_FOUND;
 use crate::mounts::{MountName, Mounts};
 use crate::path::{AssetRef, FolderRef, LibPath, PathError, PresetItem, WellKnown};
-use crate::validate::check_skill;
+use crate::validate::{check_settings, check_skill, harness_unanswered, SettingsVerdict};
 use crate::LIBRARY_UNAVAILABLE;
 
 /// The code of a preset reached again while it is being expanded (`args` = `{path}`).
@@ -254,6 +258,21 @@ pub struct Resolution {
     // ADR-0387
     // ADR-0400 decision 19
     pub absent_mounts: Vec<(String, String)>,
+    /// The settings whose stored verdict was kept while their harness loaded, that this resolution asked again and got
+    /// a real answer for — the service stores them ([`crate::LibraryService::keep_rechecked`]), so the catalog and later
+    /// resolutions read that answer. Not part of what a resolution shows.
+    // ADR-0441
+    pub(crate) rechecked: Vec<Rechecked>,
+}
+
+/// A real settings answer a resolution got for a verdict kept while the harness loaded ([`Resolution::rechecked`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Rechecked {
+    /// The settings asset — a library item or `engram/settings/default`.
+    pub(crate) at: AssetRef,
+    /// The document the verdict judges (the stored one).
+    pub(crate) doc: SettingsDoc,
+    pub(crate) verdict: SettingsVerdict,
 }
 
 /// One hook loaded.
@@ -392,19 +411,92 @@ impl Resolution {
 // ADR-0361
 // ADR-0387
 // ADR-0400 decision 19
-pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) -> Resolution {
-    let agent = match (&target.backend, target.mode) {
-        (Some(word), Some(mode)) => backends.for_word(word).map(|check| Agent {
-            check,
-            mode,
-            loads: check.loads(mode),
-        }),
+pub fn resolve(
+    target: &Target,
+    lookup: &dyn Lookup,
+    backends: &dyn Backends,
+    ctx: &CallCtx,
+) -> Resolution {
+    let asked = ask(target.backend.as_deref(), target.mode, backends, ctx);
+    resolve_asked(target, &asked, lookup, backends, ctx)
+}
+
+/// What a resolution for `backend` in `mode` asks the harness registry before it reads any item ([`ask`]).
+pub(crate) struct Asked {
+    agent: Option<Agent>,
+    /// The harness that could not say what its mode loads, and why.
+    unanswered: Option<(String, HarnessCallError)>,
+    /// Every harness the registry accepts now — asked only for a resolution without an agent (its skill conflicts).
+    everyone: Vec<String>,
+}
+
+/// The registry questions of a resolution that need no item: the agent's settings view (which may wait for a loading
+/// harness), what its mode loads and its notice codes — or, for one preset on its own, every harness the registry accepts.
+/// A caller holding the library lock for the resolution asks them first, outside the lock, so a loading wait or these
+/// guest calls never hold it (ADR-0441); [`resolve_asked`] answers exactly what [`resolve`] answers from them.
+// ADR-0441
+pub(crate) fn ask(
+    backend: Option<&str>,
+    mode: Option<AgentOutputFormat>,
+    backends: &dyn Backends,
+    ctx: &CallCtx,
+) -> Asked {
+    // ADR-0441: a harness that cannot say what its mode loads fails the resolution closed (one ② row).
+    let mut unanswered = None;
+    let agent = match (backend, mode) {
+        (Some(word), Some(mode)) => match backends.for_word(word, ctx) {
+            SettingsAnswer::Ready(check) => match check.loads(mode, ctx) {
+                Ok(loads) => {
+                    let codes = check.notice_codes(mode, ctx);
+                    Some(Agent {
+                        check,
+                        mode,
+                        loads,
+                        codes,
+                    })
+                }
+                Err(why) => {
+                    unanswered = Some((check.backend().to_owned(), why));
+                    None
+                }
+            },
+            // ADR-0441: fail closed with the reason — a harness that cannot answer is never read as one without settings.
+            SettingsAnswer::Unavailable(why) => {
+                unanswered = Some((word.to_owned(), HarnessCallError::Unavailable(why)));
+                None
+            }
+            SettingsAnswer::Unknown => None,
+        },
         _ => None,
     };
+    let everyone = match agent {
+        Some(_) => Vec::new(),
+        None => backends.all(ctx).into_iter().map(|(id, _)| id).collect(),
+    };
+    Asked {
+        agent,
+        unanswered,
+        everyone,
+    }
+}
+
+/// [`resolve`] over the registry answers `asked` holds — asked for `target`'s backend and mode ([`ask`]). The item
+/// questions (skill format and name, folder entry) still go to the harness within `ctx`.
+// ADR-0441
+pub(crate) fn resolve_asked(
+    target: &Target,
+    asked: &Asked,
+    lookup: &dyn Lookup,
+    backends: &dyn Backends,
+    ctx: &CallCtx,
+) -> Resolution {
+    let unanswered = asked.unanswered.clone();
     let mut walk = Walk {
         lookup,
         backends,
-        agent,
+        ctx,
+        agent: asked.agent.clone(),
+        everyone: &asked.everyone,
         states: &target.mounts,
         unusable: HashSet::new(),
         seen: HashSet::new(),
@@ -415,8 +507,12 @@ pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) ->
         omitted_skills: Vec::new(),
         omitted_skill_paths: Vec::new(),
         omitted_hooks: Vec::new(),
+        harness_failed: false,
         out: Resolution::default(),
     };
+    if let Some((harness, why)) = unanswered {
+        walk.answered::<()>(&harness, Err(why));
+    }
     let default = AssetRef::Library(WellKnown::DefaultPreset.path());
     let roots = target
         .default_preset
@@ -433,6 +529,127 @@ pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) ->
     walk.conflicts();
     walk.omitted_notice();
     walk.finish()
+}
+
+/// What a resolution of `target` can read through a lookup, taken while that lookup's lock is held, so the walk — with its
+/// harness calls — runs after the lock is released, on the same answers (ADR-0441). Take it with [`Prepared::take`] (one
+/// target) or [`Snapshot::take`] (several targets over one lookup).
+pub(crate) struct Snapshot {
+    items: HashMap<RefKey, Taken>,
+}
+
+/// One lookup answer as a [`Snapshot`] keeps it.
+enum Taken {
+    Present {
+        kind: ItemKind,
+        content: ItemContent,
+        file: Option<PathBuf>,
+    },
+    Missing,
+    Unreadable(Reason),
+}
+
+impl Snapshot {
+    /// Every item `targets` can reach through `lookup`: their attached presets (and `built-in/presets/default.yaml` for a target
+    /// that takes it), then every entry of each preset reached — whatever its tag or its mount's state — so it holds every
+    /// item a walk of any of them looks up, and a resolution over it answers what one over `lookup` answers.
+    pub(crate) fn take<'t>(
+        targets: impl IntoIterator<Item = &'t Target>,
+        lookup: &dyn Lookup,
+    ) -> Self {
+        let default = AssetRef::Library(WellKnown::DefaultPreset.path());
+        let mut todo: Vec<AssetRef> = Vec::new();
+        for target in targets {
+            if target.default_preset {
+                todo.push(default.clone());
+            }
+            todo.extend(target.presets.iter().cloned());
+        }
+        let mut items = HashMap::new();
+        while let Some(at) = todo.pop() {
+            let at_key = ref_key(&at);
+            if items.contains_key(&at_key) {
+                continue;
+            }
+            let taken = match lookup.item(&at) {
+                Looked::Present(view) => {
+                    if let ItemContent::Preset { doc, .. } = view.content {
+                        todo.extend(
+                            doc.presets
+                                .iter()
+                                .chain(&doc.instructions)
+                                .chain(&doc.skills)
+                                .chain(&doc.hooks)
+                                .chain(&doc.settings)
+                                .map(|entry| entry.target.clone()),
+                        );
+                    }
+                    Taken::Present {
+                        kind: view.kind.clone(),
+                        content: view.content.clone(),
+                        file: view.file,
+                    }
+                }
+                Looked::Missing => Taken::Missing,
+                Looked::Unreadable(reason) => Taken::Unreadable(reason),
+            };
+            items.insert(at_key, taken);
+        }
+        Snapshot { items }
+    }
+}
+
+impl Lookup for Snapshot {
+    fn item(&self, r: &AssetRef) -> Looked<'_> {
+        match self.items.get(&ref_key(r)) {
+            Some(Taken::Present {
+                kind,
+                content,
+                file,
+            }) => Looked::Present(ItemView {
+                kind,
+                content,
+                file: file.clone(),
+            }),
+            Some(Taken::Unreadable(reason)) => Looked::Unreadable(reason.clone()),
+            Some(Taken::Missing) => Looked::Missing,
+            None => {
+                // `Snapshot::take` follows every entry a walk can follow, so a miss is a bug, not an absent item — logged,
+                //   never a panic in a command handler (ADR-0292); the item reads as missing.
+                tracing::warn!(
+                    item = %escape_controls(&r.spelling()),
+                    "resolution snapshot miss; item read as missing"
+                );
+                Looked::Missing
+            }
+        }
+    }
+}
+
+/// A resolution taken apart at the lock: its target and the lookup answers it reads ([`Snapshot`]), resolved later outside
+/// every lock ([`Prepared::resolve`]) with the same answer as [`resolve`] over the lookup at the time of the take.
+pub(crate) struct Prepared {
+    pub(crate) target: Target,
+    snapshot: Snapshot,
+}
+
+impl Prepared {
+    /// Takes what resolving `target` reads from `lookup` — call it inside the lock that guards `lookup`.
+    pub(crate) fn take(target: Target, lookup: &dyn Lookup) -> Self {
+        let snapshot = Snapshot::take([&target], lookup);
+        Prepared { target, snapshot }
+    }
+
+    /// The resolution — every registry question and harness call here, none under the lock the take held.
+    pub(crate) fn resolve(&self, backends: &dyn Backends, ctx: &CallCtx) -> Resolution {
+        let asked = ask(
+            self.target.backend.as_deref(),
+            self.target.mode,
+            backends,
+            ctx,
+        );
+        resolve_asked(&self.target, &asked, &self.snapshot, backends, ctx)
+    }
 }
 
 /// The catalog as a [`Lookup`] — an item is present when the catalog holds it and its mount is in the mounts.
@@ -463,11 +680,11 @@ impl Lookup for CatalogLookup<'_> {
 /// Which backend tags a resolution takes — one rule for the resolution and for what is read or stat'ed ahead of it
 /// (a launch's overlay, a read entrance's mount stats), so neither follows an entry the resolution leaves out: one
 /// preset on its own takes every tag; an agent only its backend's.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct TagRule<'l> {
     backends: &'l dyn Backends,
     /// The agent's backend; `None` = one preset on its own.
-    backend: Option<&'static str>,
+    backend: Option<String>,
 }
 
 impl<'l> TagRule<'l> {
@@ -479,7 +696,7 @@ impl<'l> TagRule<'l> {
         mode: Option<AgentOutputFormat>,
     ) -> Self {
         let backend = match (backend, mode) {
-            (Some(word), Some(_)) => backends.for_word(word).map(|check| check.backend()),
+            (Some(word), Some(_)) => known_id(backends, word),
             _ => None,
         };
         TagRule { backends, backend }
@@ -487,12 +704,9 @@ impl<'l> TagRule<'l> {
 
     /// Whether a tag or raw field named `word` belongs to this resolution.
     pub(crate) fn takes(&self, word: &str) -> bool {
-        match self.backend {
+        match &self.backend {
             None => true,
-            Some(backend) => self
-                .backends
-                .for_word(word)
-                .is_some_and(|check| check.backend() == backend),
+            Some(backend) => known_id(self.backends, word).is_some_and(|id| id == *backend),
         }
     }
 
@@ -515,12 +729,14 @@ impl<'l> TagRule<'l> {
     }
 }
 
-/// The agent a resolution is for: its backend's check, its mode and what that mode loads.
-#[derive(Clone, Copy)]
-struct Agent<'l> {
-    check: &'l dyn SettingsCheck,
+/// The agent a resolution is for: its backend's check, its mode, what that mode loads and its notice codes (asked once,
+/// read where the walk needs them).
+#[derive(Clone)]
+struct Agent {
+    check: Arc<dyn SettingsView>,
     mode: AgentOutputFormat,
     loads: ModeLoads,
+    codes: Result<NoticeCodes, HarnessCallError>,
 }
 
 /// The identity an expansion dedups by: the item's catalog key.
@@ -560,13 +776,17 @@ struct LoadedSkill {
     file: PathBuf,
     via: Vec<String>,
     /// The backend word of each tag it is listed under; `None` = listed as common.
-    tags: BTreeSet<Option<&'static str>>,
+    tags: BTreeSet<Option<String>>,
 }
 
 struct Walk<'l> {
     lookup: &'l dyn Lookup,
     backends: &'l dyn Backends,
-    agent: Option<Agent<'l>>,
+    /// The one call context of this resolution (ADR-0441).
+    ctx: &'l CallCtx,
+    agent: Option<Agent>,
+    /// Every harness the registry accepts ([`Asked::everyone`]).
+    everyone: &'l [String],
     states: &'l MountStates,
     /// The mounts whose ④ row is recorded, by name key.
     unusable: HashSet<PathKey>,
@@ -585,6 +805,8 @@ struct Walk<'l> {
     omitted_skill_paths: Vec<String>,
     /// Hooks this mode does not load, as spelled.
     omitted_hooks: Vec<String>,
+    /// The agent's harness failed a settings call — its one ② row is recorded.
+    harness_failed: bool,
     out: Resolution,
 }
 
@@ -810,7 +1032,10 @@ impl<'l> Walk<'l> {
     fn takes_backend(&self, word: &str) -> bool {
         TagRule {
             backends: self.backends,
-            backend: self.agent.map(|agent| agent.check.backend()),
+            backend: self
+                .agent
+                .as_ref()
+                .map(|agent| agent.check.backend().to_owned()),
         }
         .takes(word)
     }
@@ -832,7 +1057,7 @@ impl<'l> Walk<'l> {
             self.out.priming = Some(file);
             return;
         }
-        match self.agent.map(|agent| agent.loads.instructions) {
+        match self.agent.as_ref().map(|agent| agent.loads.instructions) {
             Some(InstructionLoad::BuiltinPrimingOnly) => self.omitted_instructions.push(spelling),
             Some(InstructionLoad::All) | None => self.out.instructions.push((spelling, file)),
         }
@@ -845,6 +1070,23 @@ impl<'l> Walk<'l> {
         };
         let ItemContent::Settings { doc, verdict } = view.content else {
             return self.wrong_kind(spelling, via, ListName::Settings, line);
+        };
+        // ADR-0441: a verdict kept while its harness was still loading is not the file's answer — asked again here (the
+        //   walk holds no library lock), so it cannot outlive the load however late it was stored; a harness that still
+        //   cannot answer refuses with its reason this time (fail closed) and is asked again next time.
+        let rechecked;
+        let verdict = if answered_while_loading(view.content) {
+            rechecked = check_settings(doc, self.backends, self.ctx);
+            if !harness_unanswered(&rechecked) {
+                self.out.rechecked.push(Rechecked {
+                    at: entry.target.clone(),
+                    doc: doc.clone(),
+                    verdict: rechecked.clone(),
+                });
+            }
+            &rechecked
+        } else {
+            verdict
         };
         // One preset on its own shows every field; an agent loads only its backend's, and only a refusal in that
         //   field blocks it (a refusal in another backend's field shows on the asset's own row).
@@ -889,8 +1131,7 @@ impl<'l> Walk<'l> {
         let tag = entry
             .backend
             .as_deref()
-            .and_then(|word| self.backends.for_word(word))
-            .map(|check| check.backend());
+            .and_then(|word| known_id(self.backends, word));
         let at = ref_key(&entry.target);
         // A skill listed again keeps its first place and joins the backends it is listed for there (U5).
         if let Some(loaded) = self.loaded.iter_mut().find(|skill| skill.at == at) {
@@ -913,17 +1154,26 @@ impl<'l> Walk<'l> {
         let Some(file) = view.file else {
             return;
         };
-        if let Some(agent) = self.agent {
+        if let Some(agent) = self.agent.clone() {
             if !agent.loads.skills {
                 self.omitted_skills.push(name.clone());
                 self.omitted_skill_paths.push(spelling);
                 return;
             }
-            let refusal = match check_skill(agent.check, agent.mode, file_name, folder, text) {
+            let harness = agent.check.backend();
+            let format = check_skill(&*agent.check, agent.mode, file_name, folder, text, self.ctx);
+            let Some(format) = self.answered(harness, format) else {
+                return;
+            };
+            let refusal = match format {
                 SkillFormat::Invalid(refusal) => Some(refusal),
                 SkillFormat::Valid { .. } | SkillFormat::NotChecked => {
-                    (!agent.check.accepts_skill_name(name, agent.mode))
-                        .then(|| reason(SKILL_NAME_INVALID, json!({ "name": name }), None))
+                    let accepted = agent.check.accepts_skill_name(name, agent.mode, self.ctx);
+                    match self.answered(harness, accepted) {
+                        Some(accepted) => (!accepted)
+                            .then(|| reason(SKILL_NAME_INVALID, json!({ "name": name }), None)),
+                        None => return,
+                    }
                 }
             };
             if let Some(refusal) = refusal {
@@ -962,8 +1212,11 @@ impl<'l> Walk<'l> {
         let Some(dir) = view.file else {
             return;
         };
-        if let Some(agent) = self.agent.filter(|agent| !agent.loads.hooks) {
-            match agent.check.notice_codes(agent.mode).hooks_omitted {
+        if let Some(agent) = self.agent.clone().filter(|agent| !agent.loads.hooks) {
+            let Some(codes) = self.answered(agent.check.backend(), agent.codes) else {
+                return;
+            };
+            match codes.hooks_omitted {
                 Some(_) => self.omitted_hooks.push(spelling),
                 None => {
                     let args = json!({ "path": spelling });
@@ -994,8 +1247,9 @@ impl<'l> Walk<'l> {
         if !self.seen_folders.insert(folder_key.clone()) {
             return;
         }
-        if let Some(agent) = self.agent {
-            if agent.check.folder_entry_blocks(path) {
+        if let Some(agent) = self.agent.clone() {
+            let blocks = agent.check.folder_entry_blocks(path, self.ctx);
+            if self.answered(agent.check.backend(), blocks) == Some(true) {
                 let args = json!({ "path": path.to_string_lossy() });
                 let refused = reason(FOLDER_PATH_CLI_UNSAFE, args, Some(folder.line));
                 self.broken(folder_item(path), via, refused);
@@ -1020,16 +1274,15 @@ impl<'l> Walk<'l> {
         let everyone: Vec<Vec<usize>> = match self.agent {
             Some(_) => vec![(0..loaded.len()).collect()],
             None => self
-                .backends
-                .all()
+                .everyone
                 .iter()
-                .map(|check| {
+                .map(|id| {
                     (0..loaded.len())
                         .filter(|&i| {
                             loaded[i]
                                 .tags
                                 .iter()
-                                .any(|tag| tag.is_none_or(|tag| tag == check.backend()))
+                                .any(|tag| tag.as_deref().is_none_or(|tag| tag == id))
                         })
                         .collect()
                 })
@@ -1071,10 +1324,12 @@ impl<'l> Walk<'l> {
     /// `hooks_omitted` notice for the hooks its mode leaves out (`args` = `{hooks: [paths]}` — ADR-0420).
     // ADR-0503 d4
     fn omitted_notice(&mut self) {
-        let Some(agent) = self.agent else {
+        let Some(agent) = self.agent.clone() else {
             return;
         };
-        let codes = agent.check.notice_codes(agent.mode);
+        let Some(codes) = self.answered(agent.check.backend(), agent.codes) else {
+            return;
+        };
         let left_out = !self.omitted_instructions.is_empty() || !self.omitted_skills.is_empty();
         if let (Some(code), true) = (codes.omitted, left_out) {
             let args = json!({
@@ -1098,6 +1353,24 @@ impl<'l> Walk<'l> {
             .map(|skill| (skill.name, skill.file, skill.via))
             .collect();
         out
+    }
+
+    /// The answer of a settings call of this walk's agent; a harness that could not answer is one ② row
+    /// ([`harness_unavailable_reason`]) for the walk and `None` — the resolution fails closed, never reads the miss as an
+    /// answer.
+    // ADR-0441
+    fn answered<T>(&mut self, harness: &str, answer: Result<T, HarnessCallError>) -> Option<T> {
+        match answer {
+            Ok(value) => Some(value),
+            Err(why) => {
+                if !self.harness_failed {
+                    self.harness_failed = true;
+                    let row = harness_unavailable_reason(harness, why.reason());
+                    self.broken(harness.to_owned(), &[], row);
+                }
+                None
+            }
+        }
     }
 
     fn broken(&mut self, item: String, via: &[String], why: Reason) {
@@ -1272,7 +1545,124 @@ mod tests {
             catalog: &lib.catalog,
             mounts: &mounts,
         };
-        resolve(target, &lookup, &lib.backends)
+        resolve(target, &lookup, &lib.backends, &CallCtx::capped())
+    }
+
+    /// A harness that cannot answer the resolution's settings question fails it closed with its reason: the resolution's
+    ///   own acquisition of the view keeps `Unavailable` — never a resolution without the harness's rules (ADR-0441).
+    // ADR-0441
+    #[test]
+    fn an_unavailable_harness_fails_the_resolution_closed_with_its_reason() {
+        struct Busy;
+        impl Backends for Busy {
+            fn knows(&self, word: &str) -> bool {
+                word == "gemini"
+            }
+            fn for_word(&self, _: &str, _: &CallCtx) -> SettingsAnswer {
+                SettingsAnswer::Unavailable("gemini busy".to_owned())
+            }
+            fn all(&self, _: &CallCtx) -> Vec<(String, SettingsAnswer)> {
+                Vec::new()
+            }
+        }
+        let lib = library(&[]);
+        let mounts = Mounts::new(vec![Mount {
+            name: lib.mount.clone(),
+            folder: lib.root.clone(),
+        }])
+        .unwrap();
+        let lookup = CatalogLookup {
+            catalog: &lib.catalog,
+            mounts: &mounts,
+        };
+        let resolution = resolve(
+            &agent("gemini", AgentOutputFormat::Terminal, &[]),
+            &lookup,
+            &Busy,
+            &CallCtx::capped(),
+        );
+        assert_eq!(
+            problems(&resolution.problems),
+            [row(
+                "gemini",
+                engram_dashboard_agent::launch::AGENT_HARNESS_UNAVAILABLE
+            )]
+        );
+        assert!(resolution.blocked().is_some(), "{:?}", resolution.problems);
+    }
+
+    /// The registry answers a resolution needs before any item — asked first ([`ask`]) — give exactly what [`resolve`]
+    /// gives, and [`resolve_asked`] asks the registry no lookup of its own; a resolution over a [`Snapshot`] taken from
+    /// the lookup ([`Prepared`] — what the library lock holds while the harness calls run after it) gives it too: an agent
+    /// whose mode leaves skills out (its notice codes), one that loads them (its skill conflicts) and takes
+    /// `engram/default`, a nested preset, and one preset on its own (every harness, for its skill conflicts) (ADR-0441).
+    // ADR-0441
+    #[test]
+    fn a_resolution_over_answers_asked_first_is_the_same_and_looks_nothing_up() {
+        struct KnowsOnly<'a>(&'a dyn Backends);
+        impl Backends for KnowsOnly<'_> {
+            fn knows(&self, word: &str) -> bool {
+                self.0.knows(word)
+            }
+            fn for_word(&self, word: &str, _: &CallCtx) -> SettingsAnswer {
+                panic!("for_word({word}) asked during the resolution")
+            }
+            fn all(&self, _: &CallCtx) -> Vec<(String, SettingsAnswer)> {
+                panic!("all() asked during the resolution")
+            }
+        }
+        let lib = library(&[
+            (
+                "P.yaml",
+                &preset(
+                    "presets:\n  - library/N.yaml\ninstructions:\n  - library/r.md\nskills:\n  - library/one\n  - {path: library/two, harness: gamma}\n",
+                ),
+            ),
+            (
+                "N.yaml",
+                &preset("instructions:\n  - library/gone.md\nskills:\n  - {path: library/three, harness: claude}\n"),
+            ),
+            ("three/SKILL.md", &skill("other", "3")),
+            ("r.md", "rule\n"),
+            ("one/SKILL.md", &skill("same", "1")),
+            ("two/SKILL.md", &skill("same", "2")),
+        ]);
+        let mounts = Mounts::new(vec![Mount {
+            name: lib.mount.clone(),
+            folder: lib.root.clone(),
+        }])
+        .unwrap();
+        let lookup = CatalogLookup {
+            catalog: &lib.catalog,
+            mounts: &mounts,
+        };
+        for target in [
+            agent("gamma", AgentOutputFormat::Terminal, &["library/P.yaml"]),
+            Target {
+                default_preset: true,
+                ..agent("gamma", AgentOutputFormat::StreamJson, &["library/P.yaml"])
+            },
+            alone("library/P.yaml"),
+        ] {
+            let ctx = CallCtx::capped();
+            let asked = ask(target.backend.as_deref(), target.mode, &lib.backends, &ctx);
+            let over_asked =
+                resolve_asked(&target, &asked, &lookup, &KnowsOnly(&lib.backends), &ctx);
+            let asking = resolve(&target, &lookup, &lib.backends, &ctx);
+            assert!(
+                !asking.problems.is_empty() || !asking.notices.is_empty(),
+                "premise: the codes or the conflicts show: {asking:?}"
+            );
+            assert_eq!(over_asked, asking, "{:?} {:?}", target.backend, target.mode);
+            let prepared = Prepared::take(target.clone(), &lookup);
+            assert_eq!(
+                prepared.resolve(&lib.backends, &ctx),
+                asking,
+                "over the snapshot: {:?} {:?}",
+                target.backend,
+                target.mode
+            );
+        }
     }
 
     fn instructions(resolution: &Resolution) -> Vec<&str> {
@@ -1371,15 +1761,15 @@ mod tests {
         let lib = library(&[
             (
                 "A.yaml",
-                &preset("presets:\n  - library/C.yaml\ninstructions:\n  - library/a1.md\n  - {path: library/a2.md, backend: codex}\n"),
+                &preset("presets:\n  - library/C.yaml\ninstructions:\n  - library/a1.md\n  - {path: library/a2.md, harness: codex}\n"),
             ),
             (
                 "B.yaml",
-                &preset("instructions:\n  - {path: library/b2.md, backend: codex}\n  - library/b1.md\n"),
+                &preset("instructions:\n  - {path: library/b2.md, harness: codex}\n  - library/b1.md\n"),
             ),
             (
                 "C.yaml",
-                &preset("instructions:\n  - {path: library/c2.md, backend: Codex}\n  - library/c1.md\n"),
+                &preset("instructions:\n  - {path: library/c2.md, harness: Codex}\n  - library/c1.md\n"),
             ),
             ("a1.md", "1"),
             ("a2.md", "2"),
@@ -1443,12 +1833,35 @@ mod tests {
         );
     }
 
+    /// A leftover `backend` key on an entry (ADR-0448) refuses the launch as a broken row — the entry does not load as a
+    /// common item into every harness.
+    #[test]
+    fn a_leftover_backend_key_refuses_the_launch() {
+        let lib = library(&[
+            (
+                "P.yaml",
+                &preset("instructions:\n  - {path: library/a.md, backend: codex}\n"),
+            ),
+            ("a.md", "a"),
+        ]);
+        let resolution = run(&lib, &agent("claude", J, &["library/P.yaml"]));
+        assert_eq!(
+            problems(&resolution.problems),
+            [row("library/P.yaml", "tag-key-renamed")]
+        );
+        assert!(
+            matches!(&resolution.problems[0], BlockReason::Broken { .. }),
+            "{:?}",
+            resolution.problems
+        );
+    }
+
     #[test]
     fn missing_broken_wrong_kind_and_line_problems_are_rows_with_their_chain() {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("presets:\n  - library/N.yaml\n  - {path: library/Q.yaml, backend: codex}\n  - library/bad.yaml\n"),
+                &preset("presets:\n  - library/N.yaml\n  - {path: library/Q.yaml, harness: codex}\n  - library/bad.yaml\n"),
             ),
             (
                 "N.yaml",
@@ -1465,7 +1878,7 @@ mod tests {
         assert_eq!(
             problems(&resolution.problems),
             [
-                row("library/P.yaml", "backend-tag-not-allowed"),
+                row("library/P.yaml", "harness-tag-not-allowed"),
                 row("library/gone.md", NOT_FOUND),
                 row("library/a.md", WRONG_KIND),
                 row("library/bad.yaml", "yaml-syntax"),
@@ -1786,7 +2199,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("presets:\n  - library/N.yaml\nskills:\n  - library/s1\n  - {path: library/s3, backend: codex}\n  - {path: library/s4, backend: claude}\n"),
+                &preset("presets:\n  - library/N.yaml\nskills:\n  - library/s1\n  - {path: library/s3, harness: codex}\n  - {path: library/s4, harness: claude}\n"),
             ),
             ("N.yaml", &preset("skills:\n  - library/s2\n")),
             ("s1/SKILL.md", &skill("dup", "one")),
@@ -1835,7 +2248,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("skills:\n  - library/empty\n  - library/Upper\n  - {path: library/odd, backend: gamma}\n"),
+                &preset("skills:\n  - library/empty\n  - library/Upper\n  - {path: library/odd, harness: gamma}\n"),
             ),
             (
                 "empty/SKILL.md",
@@ -1873,7 +2286,7 @@ mod tests {
     fn alone_a_same_name_pair_collides_only_when_some_backend_loads_both() {
         let item = |path: &str, tag: Option<&str>| match tag {
             None => format!("  - library/{path}\n"),
-            Some(tag) => format!("  - {{path: library/{path}, backend: {tag}}}\n"),
+            Some(tag) => format!("  - {{path: library/{path}, harness: {tag}}}\n"),
         };
         for (first, second, collides) in [
             (None, None, true),
@@ -1961,7 +2374,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("instructions:\n  - {path: library/k.md, backend: codex}\nskills:\n  - {path: library/s, backend: codex}\nsettings:\n  - library/c.yaml\n"),
+                &preset("instructions:\n  - {path: library/k.md, harness: codex}\nskills:\n  - {path: library/s, harness: codex}\nsettings:\n  - library/c.yaml\n"),
             ),
             ("k.md", "k"),
             ("s/SKILL.md", &skill("s", "d")),
@@ -1978,7 +2391,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("presets:\n  - library/N.yaml\ninstructions:\n  - library/a.md\n  - {path: library/k.md, backend: codex}\n  - {path: library/l.md, backend: claude}\nskills:\n  - library/s\n"),
+                &preset("presets:\n  - library/N.yaml\ninstructions:\n  - library/a.md\n  - {path: library/k.md, harness: codex}\n  - {path: library/l.md, harness: claude}\nskills:\n  - library/s\n"),
             ),
             (
                 "N.yaml",
@@ -2042,7 +2455,7 @@ mod tests {
         let lib = library(&[
             (
                 "P.yaml",
-                &preset("instructions:\n  - library/c.md\n  - {path: library/g.md, backend: GAMMA}\n  - {path: library/k.md, backend: claude}\nsettings:\n  - library/s.yaml\n"),
+                &preset("instructions:\n  - library/c.md\n  - {path: library/g.md, harness: GAMMA}\n  - {path: library/k.md, harness: claude}\nsettings:\n  - library/s.yaml\n"),
             ),
             ("c.md", "c"),
             ("g.md", "g"),
@@ -2500,11 +2913,11 @@ mod tests {
             ),
             (
                 "A.yaml",
-                &preset("skills:\n  - {path: library/s1, backend: claude}\n"),
+                &preset("skills:\n  - {path: library/s1, harness: claude}\n"),
             ),
             (
                 "B.yaml",
-                &preset("skills:\n  - library/s1\n  - {path: library/s2, backend: codex}\n"),
+                &preset("skills:\n  - library/s1\n  - {path: library/s2, harness: codex}\n"),
             ),
             ("s1/SKILL.md", &skill("dup", "1")),
             ("s2/SKILL.md", &skill("dup", "2")),
@@ -2573,7 +2986,7 @@ mod tests {
             (
                 "P.yaml",
                 &preset(&format!(
-                    "instructions:\n  - library/a.md\nskills:\n  - library/bad-one\n  - {{path: library/s, backend: gamma}}\nfolders:\n  - '{blocked}'\n"
+                    "instructions:\n  - library/a.md\nskills:\n  - library/bad-one\n  - {{path: library/s, harness: gamma}}\nfolders:\n  - '{blocked}'\n"
                 )),
             ),
             ("a.md", "a"),
@@ -2632,7 +3045,7 @@ mod tests {
             (
                 "P.yaml",
                 &preset(
-                    "presets:\n  - library/N.yaml\nhooks:\n  - {path: library/h2, backend: gamma}\n  - library/h1\n  - library/h4\n  - {path: library/h3, backend: codex}\n  - library/bad\n  - library/gone\n  - library/a.md\n",
+                    "presets:\n  - library/N.yaml\nhooks:\n  - {path: library/h2, harness: gamma}\n  - library/h1\n  - library/h4\n  - {path: library/h3, harness: codex}\n  - library/bad\n  - library/gone\n  - library/a.md\n",
                 ),
             ),
             ("N.yaml", &preset("hooks:\n  - library/h4\n")),
@@ -2673,10 +3086,10 @@ mod tests {
         );
     }
 
-    /// codex loads hooks in both modes, so it carries them with no notice; a mode that loads no hooks (the fake's
-    /// terminal mode) carries none and names each in its backend's `hooks_omitted` notice.
+    /// A harness that loads hooks in both modes (the codex stand-in) carries them with no notice; a mode that loads no
+    /// hooks (the fake's terminal mode) carries none and names each in its backend's `hooks_omitted` notice.
     #[test]
-    fn codex_carries_hooks_in_both_modes_and_a_mode_without_hooks_names_them_in_its_notice() {
+    fn hooks_in_a_mode_that_loads_them_are_carried_and_a_mode_without_hooks_names_them() {
         let lib = library(&[
             (
                 "P.yaml",
@@ -2768,7 +3181,7 @@ mod tests {
         ]);
         let mut gamma = Scripted::new("gamma");
         gamma.hooks_omitted = None;
-        lib.backends = Registry::real_and(vec![gamma]);
+        lib.backends = Registry::builtin_like_and(vec![gamma]);
         let resolution = run(&lib, &agent("gamma", T, &["library/P.yaml"]));
         assert!(resolution.hooks.is_empty());
         assert_eq!(

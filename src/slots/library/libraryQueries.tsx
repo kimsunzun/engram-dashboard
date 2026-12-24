@@ -22,7 +22,7 @@ import type {
   LibrarySkillMemberOk,
   LibrarySkillMembersOk,
   LibraryStatusOk,
-  PresetBackendTagsOk,
+  PresetHarnessTagsOk,
   PresetCheckArgs,
   PresetCheckOk,
   PresetGetOk,
@@ -234,9 +234,9 @@ export function usePresetCandidates(args: PresetCheckArgs | null, source: string
   return { answer: holds && !q.isError ? (q.data ?? null) : null, failed: holds && q.isError ? q.error : null }
 }
 
-/** `preset.backendTags` — the backend words a preset row's tag may take (the daemon's selectable list). */
-export function usePresetBackendTags(): LibraryQuery<PresetBackendTagsOk> {
-  return useBus(['presetBackendTags'], 'preset.backendTags', {})
+/** `preset.harnessTags` — the harness ids a preset row's tag may take (the daemon's selectable list). */
+export function usePresetHarnessTags(): LibraryQuery<PresetHarnessTagsOk> {
+  return useBus(['presetHarnessTags'], 'preset.harnessTags', {})
 }
 
 /**

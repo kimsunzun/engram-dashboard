@@ -121,7 +121,7 @@ pub fn running_agents(agents: &[engram_dashboard_protocol::AgentInfo]) -> Vec<St
 }
 
 /// When a screen launch was sent, in the store's count of running clears — taken by [`LaunchBlockedReasons::mark`] as the
-/// launch is handed to the connection (`DaemonClient::send_command_on_sent` — not before a wait for the connection to open)
+/// launch is handed to the connection (`DaemonClient::send_command_marked` — not before a wait for the connection to open)
 /// and handed back with the reply to [`LaunchBlockedReasons::observe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchMark(u64);
@@ -836,7 +836,7 @@ mod tests {
         );
         let by_cwd = AgentCommand::SpawnByCwd {
             cwd: "C:/p".into(),
-            backend: None,
+            launch: None,
             request_id: RequestId::new(),
             delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
         };

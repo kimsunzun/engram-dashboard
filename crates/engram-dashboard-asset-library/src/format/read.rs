@@ -10,6 +10,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use engram_dashboard_agent::launch::Reason;
+use engram_dashboard_agent::library_commands::{tag_key_fix, TAG_KEY_RENAMED};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::json;
 use serde_saphyr::Spanned;
@@ -82,7 +83,7 @@ fn unquote(value: &str) -> String {
 pub struct PresetDoc {
     pub version: u32,
     pub description: Option<String>,
-    /// `backend` always `None`: a tag here is a line problem (`backend-tag-not-allowed`); the entry stays modeled and a
+    /// `backend` always `None`: a tag here is a line problem (`harness-tag-not-allowed`); the entry stays modeled and a
     /// rewrite keeps its tag.
     pub presets: Vec<PresetItem>,
     pub instructions: Vec<PresetItem>,
@@ -153,7 +154,7 @@ impl ListName {
 }
 
 /// A settings file: `raw` = every top-level key other than `kind` · `version` · `description`, in file order. Which
-/// field belongs to a backend is decided later by `Backends::for_word(name)`; a name no backend knows is kept.
+/// field belongs to a backend is decided later by `Backends::for_word(name, ctx)`; a name no backend knows is kept.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDoc {
     pub version: u32,
@@ -183,8 +184,8 @@ const ITEM_SHAPE_INVALID: &str = "item-shape-invalid";
 /// unparsed attached path (resolve), a mount command's folder that is not absolute and a command path argument that does not
 /// parse (`host.rs`, and the daemon's `NoLibrary` refresh) answer `args {path (controls escaped), why}`.
 pub const ITEM_PATH_INVALID: &str = "item-path-invalid";
-pub(crate) const BACKEND_TAG_UNKNOWN: &str = "backend-tag-unknown";
-pub(crate) const BACKEND_TAG_NOT_ALLOWED: &str = "backend-tag-not-allowed";
+pub(crate) const HARNESS_TAG_UNKNOWN: &str = "harness-tag-unknown";
+pub(crate) const HARNESS_TAG_NOT_ALLOWED: &str = "harness-tag-not-allowed";
 pub(crate) const FOLDER_PATH_RELATIVE: &str = "folder-path-relative";
 
 /// Reads a preset file. `Err` = the file cannot be read as a preset: YAML refused (`yaml-syntax`), more than one
@@ -461,8 +462,9 @@ fn entry_problem(
 }
 
 /// One entry of `presets` · `instructions` · `skills` · `settings`: the item, or `None` = unmodeled. A string or a map
-/// with a string `path` (and, when present, a string `backend`) is an item; other keys of a map are ignored here and
-/// kept by the writer.
+/// with a string `path` (and, when present, a string `harness`) is an item; other keys of a map are ignored here and
+/// kept by the writer — except a leftover `backend` key (the tag's old name, read by no reader — ADR-0398 · ADR-0448),
+/// which is the entry's line problem (`tag-key-renamed`), so the entry never reads as untagged.
 fn read_item(
     list: ListName,
     index: u32,
@@ -473,7 +475,7 @@ fn read_item(
     let problem = |code: &str, extra| Some(entry_problem(list, index, line, code, extra));
     let shape = match &entry.value {
         Node::Str(path) => Some((path.as_str(), None)),
-        map @ Node::Map(_) => match (map.get("path"), map.get("backend")) {
+        map @ Node::Map(_) => match (map.get("path"), map.get("harness")) {
             (Some(Node::Str(path)), None) => Some((path.as_str(), None)),
             (Some(Node::Str(path)), Some(Node::Str(word))) => Some((path.as_str(), Some(word))),
             _ => None,
@@ -494,15 +496,28 @@ fn read_item(
         None => (None, None),
         Some(word) if !list.takes_tags() => (
             None,
-            problem(BACKEND_TAG_NOT_ALLOWED, json!({ "backend": word })),
+            problem(HARNESS_TAG_NOT_ALLOWED, json!({ "harness": word })),
         ),
-        Some(word) if backends.for_word(word).is_some() => (Some(word.clone()), None),
+        Some(word) if backends.knows(word) => (Some(word.clone()), None),
         Some(word) => {
             return (
                 None,
-                problem(BACKEND_TAG_UNKNOWN, json!({ "backend": word })),
+                problem(HARNESS_TAG_UNKNOWN, json!({ "harness": word })),
             )
         }
+    };
+    // ADR-0448: the entry stays modeled (a rewrite keeps it), and the line problem refuses a launch until it is fixed.
+    let problem = match &entry.value {
+        Node::Map(_) if problem.is_none() && entry.value.get("backend").is_some() => {
+            Some(entry_problem(
+                list,
+                index,
+                line,
+                TAG_KEY_RENAMED,
+                json!({ "key": "backend", "fix": tag_key_fix(list.takes_tags()) }),
+            ))
+        }
+        _ => problem,
     };
     let item = PresetItem {
         target,
@@ -692,8 +707,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::backends::fake::WordBackends;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::{Registry, WordBackends};
     use crate::path::LibPath;
 
     /// An absolute folder path: the Windows spelling where it is absolute, else a Unix one (no OS `cfg` in this crate).
@@ -708,6 +722,21 @@ mod tests {
 
     fn two() -> WordBackends {
         WordBackends::new(&["claude", "codex"])
+    }
+
+    /// The bus layer's table of the `preset.save` / `preset.check` entry lists and which take a tag (it refuses an old
+    /// tag key with the fix that table picks) matches the lists the reader models and tags.
+    #[test]
+    fn the_bus_entry_lists_match_the_reader_lists_that_take_a_tag() {
+        let reader: Vec<(&str, bool)> = ListName::ALL
+            .into_iter()
+            .filter(|list| *list != ListName::Folders)
+            .map(|list| (list.key(), list.takes_tags()))
+            .collect();
+        assert_eq!(
+            reader,
+            engram_dashboard_agent::library_commands::ENTRY_LISTS
+        );
     }
 
     fn item(text: &str, backend: Option<&str>, line: u32, index: u32) -> PresetItem {
@@ -764,8 +793,8 @@ mod tests {
         let folder = abs_folder();
         let text = format!(
             "kind: preset\nversion: 3\ndescription: team rules\npresets:\n- base.yaml\n- built-in/presets/default.yaml\n\
-             instructions:\n- rules/a.md\n- path: rules/b.md\n  backend: codex\n  note: kept\nskills:\n- {{path: \
-             skills/x, backend: Claude}}\nsettings:\n- settings/s.yaml\nfolders:\n- '{folder}'\nother: 1\n"
+             instructions:\n- rules/a.md\n- path: rules/b.md\n  harness: codex\n  note: kept\nskills:\n- {{path: \
+             skills/x, harness: Claude}}\nsettings:\n- settings/s.yaml\nfolders:\n- '{folder}'\nother: 1\n"
         );
         let doc = parse_preset(&text, &two()).unwrap();
         assert_eq!(doc.version, 3);
@@ -889,7 +918,7 @@ mod tests {
     fn both_item_shapes_read_and_a_map_may_hold_other_keys() {
         let doc = parse_preset(
             &preset(
-                "instructions:\n- a.md\n- path: b.md\n- {path: c.md, backend: codex, x: [1]}\n",
+                "instructions:\n- a.md\n- path: b.md\n- {path: c.md, harness: codex, x: [1]}\n",
             ),
             &two(),
         )
@@ -909,7 +938,7 @@ mod tests {
     fn a_tag_in_presets_or_settings_is_a_line_problem_and_the_entry_stays_modeled() {
         let doc = parse_preset(
             &preset(
-                "presets:\n- {path: p.yaml, backend: codex}\nsettings:\n- path: s.yaml\n  backend: claude\n",
+                "presets:\n- {path: p.yaml, harness: codex}\nsettings:\n- path: s.yaml\n  harness: claude\n",
             ),
             &two(),
         )
@@ -919,20 +948,52 @@ mod tests {
         assert_eq!(
             codes(&doc),
             vec![
-                ("backend-tag-not-allowed", Some(4)),
-                ("backend-tag-not-allowed", Some(6))
+                ("harness-tag-not-allowed", Some(4)),
+                ("harness-tag-not-allowed", Some(6))
             ]
         );
         assert_eq!(
             doc.line_problems[0].args,
-            json!({ "list": "presets", "index": 0, "backend": "codex" })
+            json!({ "list": "presets", "index": 0, "harness": "codex" })
         );
         assert!(doc.unmodeled.is_empty());
     }
 
+    /// A leftover `backend` key (the tag's old name, ADR-0448) is the entry's line problem: no reader takes it as the tag,
+    /// and the entry is never read as untagged without a word — with or without a `harness` beside it. A map entry with no
+    /// `backend` key (tagged or not) gets no such problem.
+    #[test]
+    fn a_leftover_backend_key_is_a_line_problem_not_a_silent_untagged_entry() {
+        let doc = parse_preset(
+            &preset(
+                "instructions:\n- {path: a.md, backend: codex}\n- {path: b.md, harness: claude, backend: codex}\n- c.md\n- {path: d.md, harness: claude}\n- {path: e.md}\n",
+            ),
+            &two(),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.instructions,
+            vec![
+                item("a.md", None, 4, 0),
+                item("b.md", Some("claude"), 5, 1),
+                item("c.md", None, 6, 2),
+                item("d.md", Some("claude"), 7, 3),
+                item("e.md", None, 8, 4)
+            ]
+        );
+        assert_eq!(
+            codes(&doc),
+            vec![("tag-key-renamed", Some(4)), ("tag-key-renamed", Some(5))]
+        );
+        assert_eq!(
+            doc.line_problems[0].args,
+            json!({ "list": "instructions", "index": 0, "key": "backend", "fix": "rename the key to harness" })
+        );
+    }
+
     #[test]
     fn an_unknown_tag_word_is_a_line_problem_and_an_unmodeled_entry() {
-        let text = preset("skills:\n- a\n- {path: b, backend: fakebe}\n- c\n");
+        let text = preset("skills:\n- a\n- {path: b, harness: fakebe}\n- c\n");
         let doc = parse_preset(&text, &two()).unwrap();
         assert_eq!(
             doc.skills,
@@ -946,10 +1007,10 @@ mod tests {
                 line: 5
             }]
         );
-        assert_eq!(codes(&doc), vec![("backend-tag-unknown", Some(5))]);
+        assert_eq!(codes(&doc), vec![("harness-tag-unknown", Some(5))]);
         assert_eq!(
             doc.line_problems[0].args,
-            json!({ "list": "skills", "index": 1, "backend": "fakebe" })
+            json!({ "list": "skills", "index": 1, "harness": "fakebe" })
         );
 
         // A backend the registry learns later is accepted with no change here (TRD §1-1).
@@ -963,7 +1024,7 @@ mod tests {
     #[test]
     fn a_hooks_list_reads_after_skills_and_takes_backend_tags() {
         let text = preset(
-            "hooks:\n- team/hooks/a\n- {path: team/hooks/b, backend: codex}\n- {path: c, backend: fakebe}\nskills:\n- s\n",
+            "hooks:\n- team/hooks/a\n- {path: team/hooks/b, harness: codex}\n- {path: c, harness: fakebe}\nskills:\n- s\n",
         );
         let doc = parse_preset(&text, &two()).unwrap();
         assert_eq!(
@@ -974,10 +1035,10 @@ mod tests {
             ]
         );
         assert_eq!(doc.skills, vec![item("s", None, 8, 0)]);
-        assert_eq!(codes(&doc), vec![("backend-tag-unknown", Some(6))]);
+        assert_eq!(codes(&doc), vec![("harness-tag-unknown", Some(6))]);
         assert_eq!(
             doc.line_problems[0].args,
-            json!({ "list": "hooks", "index": 2, "backend": "fakebe" })
+            json!({ "list": "hooks", "index": 2, "harness": "fakebe" })
         );
         assert_eq!(
             doc.unmodeled,
@@ -993,20 +1054,20 @@ mod tests {
     fn the_production_registry_knows_today_s_words_only() {
         let doc = parse_preset(
             &preset(
-                "skills:\n- {path: a, backend: CODEX}\n- {path: b, backend: claude}\n- {path: c, backend: fakebe}\n",
+                "skills:\n- {path: a, harness: CODEX}\n- {path: b, harness: claude}\n- {path: c, harness: fakebe}\n",
             ),
-            &AgentBackends,
+            &Registry::builtin_like(),
         )
         .unwrap();
         assert_eq!(doc.skills.len(), 2);
-        assert_eq!(codes(&doc), vec![("backend-tag-unknown", Some(6))]);
+        assert_eq!(codes(&doc), vec![("harness-tag-unknown", Some(6))]);
     }
 
     #[test]
     fn entries_the_reader_cannot_model_are_line_problems_and_unmodeled() {
         let text = preset(
-            "instructions:\n- 7\n- true\n- ~\n- [a.md]\n- {backend: codex}\n- {path: 3}\n- {path: a.md, backend: 1}\n\
-             - {path: a.md, backend: null}\n- /abs.md\n- a\\b.md\n- engram:/default\n- ok.md\n",
+            "instructions:\n- 7\n- true\n- ~\n- [a.md]\n- {backend: codex}\n- {path: 3}\n- {path: a.md, harness: 1}\n\
+             - {path: a.md, harness: null}\n- /abs.md\n- a\\b.md\n- engram:/default\n- ok.md\n",
         );
         let doc = parse_preset(&text, &two()).unwrap();
         assert_eq!(doc.instructions, vec![item("ok.md", None, 15, 11)]);

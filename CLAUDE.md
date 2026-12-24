@@ -32,7 +32,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 - One branch = one topic, branched from master. Collect minor changes in a single `v<next release>/chore/misc` branch.
 - Branch name = `v<version>/<type>/<slug>` — the version is the next release this work ships in. Commit title = `S<n>: <type>(<scope>): <summary>` — get a fresh `S<n>` for each topic. Do not prefix merge commits.
-- Do not commit directly to master. Integration = push → CI green → `--no-ff` merge, and never check out master.
+- Do not commit directly to master. Integration = push → full CI run started by hand, its `full suite` job green → `--no-ff` merge, and never check out master.
 - Open `docs/handbook/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
 - Tags are for versions only. Pushing a `v*` tag publishes a release — it cannot be undone.
 
@@ -65,7 +65,7 @@ Three processes — app (shell + frontend) · daemon · agent. The daemon owns t
 - **Frontend** (`src/`, React) — Renders only. Agent · daemon communication goes through the shell via the single `agentClient` (Tauri invoke · event · Channel). For state the shell owns (layout · windows · settings), the frontend calls shell commands directly. Control surface = the `window.__engramCmd` registry.
 - **Shell** (`src-tauri`) — The daemon's resident client. Windows · tray · layout authority · screen-state persistence · finding/launching/stopping the daemon. Talks to the daemon over one WS connection and relays output per window. Does not own agents and does not depend on the agent crate. One window (main); pop-outs are created at runtime.
 - **daemon** — Owns `AgentManager`. Accepts the shell over WS and runs command-bus delivery · mail host · control plane (one HTTP server with MCP `/mcp` + CLI `/control/*`, identity = Bearer token). Connects to daemons on other PCs through a peer link (`link/peer/`, transport `iroh`).
-- **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · stdio) · backend (claude · codex · gemini · shell).
+- **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · piped spawn for ACP adapters) · backend (the native Program (shell) + plugin harnesses (claude · codex) that run over ACP).
 - **cli** — `engram.exe`. A spawned agent attaches to the daemon's control routes over HTTP (auth + delivery only).
 - **protocol** — Shell ↔ daemon wire contract + codec + ts-rs bindings (zero workspace dependencies).
 - **command** — Command-bus tooling (zero commands — commands are declared next to their producer).

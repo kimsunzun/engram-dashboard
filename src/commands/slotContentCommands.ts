@@ -5,6 +5,7 @@
 
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
+import { DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
@@ -12,6 +13,9 @@ import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
 import { register } from './registry'
 import { registerSlotMenu } from './slotMenu'
+
+/** The argument names [`requireCoords`] throws without — declared as `requires` by its window-only users. */
+const SLOT_COORDS = ['viewId', 'slotId'] as const
 
 /** Backend-authoritative coordinates — every fill-op does setSlotContent/assign with these coordinates. */
 function requireCoords(
@@ -31,6 +35,9 @@ register({
   id: 'slot.fill.agentList',
   title: () => t('slot.fillAgentList'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // ADR-0063: setSlotContent → invoke(set_slot_content) → reflected by emit.
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.agentList')
@@ -42,6 +49,9 @@ register({
   id: 'slot.fill.usage',
   title: () => t('slot.fillUsage'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // Placed with both vendors on — turning one off is done by the popup's 「Show in slot」 row through `usageSlot.toggle*` (ADR-0258).
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.usage')
@@ -55,6 +65,9 @@ register({
   id: 'slot.fill.referenceGraph',
   title: () => t('slot.fillReferenceGraph'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.referenceGraph')
     return useViewStore.getState().setSlotContent(viewId, slotId, { type: 'reference_graph' })
@@ -70,6 +83,9 @@ for (const number of LIBRARY_NUMBERS) {
     id,
     title: () => t('slot.libraryTitle', { number: String(number) }),
     category: 'slot',
+    requires: SLOT_COORDS,
+    // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+    placesContent: true,
     run: async args => {
       const { viewId, slotId } = requireCoords(args, id)
       await runLibraryScreenCommand('libraryView.open', { number, view_id: viewId, slot_id: slotId })
@@ -81,6 +97,9 @@ register({
   id: 'slot.createAgentHere',
   title: () => t('agent.create'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // ★spawn + assign to this slot★ (ADR-0011 + ADR-0035): spawnAgent is daemon authority, assignAgent is layout authority
   //   invoke — the two authorities are separate. async — passes the Promise on so the caller (cdp/menu) can await it.
   run: async args => {
@@ -88,13 +107,13 @@ register({
     // ADR-0492: the shell's native folder picker (outside the webview) — null = cancelled.
     const cwd = await pickFolder(t('dialog.pickAgentCwd'))
     if (!cwd) return // cancelled — no-op
-    // ★claude is named explicitly★ — the backend field of the spawn packet has no default (the daemon refuses its absence),
-    //   so the caller must say what it picked. That this command cannot pick codex is not a blank but a placement matter —
-    //   the door where a human picks the backend is on the tree side (`agentlist.create*`), and this command is out of the menu
-    //   (ADR-0067 — comment below).
+    // ★The harness is named explicitly★ — the spawn packet has no default harness (ADR-0448 — the daemon refuses its absence),
+    //   so the caller says what it picked: this window's default (`harness-display/`). That this command picks no other harness is not a
+    //   blank but a placement matter — the door where a human picks the harness is on the tree side (`agentlist.create*`), and this command
+    //   is out of the menu (ADR-0067 — comment below). The mode is the harness's default.
     // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}`
     //   once the agent is placed — the rows a person sees (failure-reporting rule e).
-    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, 'claude'))
+    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, DEFAULT_HARNESS))
     // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
     await useViewStore.getState().assignAgent(viewId, slotId, agent.id)
     return { agent, notices }
@@ -105,6 +124,9 @@ register({
   id: 'slot.assignRunningAgent',
   title: () => t('agent.monitor'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // ★Placement target = the right-clicked slot (explicit)★ (ADR-0067): ctx.viewId/slotId are the coordinates of the right-clicked slot (focus-independent
   //   — focus-steal blocked at the source). Here it only opens the popup at those coordinates; the actual placement (assign_agent) is passed by the popup's
   //   on-select to viewStore.assignAgent (§5 single control surface — no separate placement state). Opening the popup itself
@@ -162,6 +184,7 @@ register({
   id: 'agent.kill',
   title: () => t('agent.kill'),
   category: 'agent',
+  requires: ['agentId'],
   // ADR-0011: the slot stays as is (layout unchanged) and only the agent is killed.
   //   agentId comes from the execution context (ctx) — the menu passes the slot's assigned agentId.
   run: args => {

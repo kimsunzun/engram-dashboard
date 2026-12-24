@@ -13,7 +13,6 @@ import {
   summarizeGroup,
   summaryParts,
   toolCallVerdict,
-  vendorErrorIdsOf,
   type DisplayRow,
   type ToolGroupSummary,
 } from './toolRuns'
@@ -21,8 +20,8 @@ import {
 // ── Fixtures ──
 
 /**
- * A decision standing in for `StructuredTextView`'s `rowKindOf` — all the bundling function receives is its result. The same three as the real one are treated as
- * `'skip'`: usage · the vendor result carrier row (`tool_result`) · empty thoughts.
+ * A decision standing in for `StructuredTextView`'s `rowKindOf` — all the bundling function receives is its result. The same two as the real one are treated as
+ * `'skip'`: usage · empty thoughts.
  */
 function rowKind(item: StructuredItem): ChatRowKind {
   switch (item.kind) {
@@ -32,7 +31,6 @@ function rowKind(item: StructuredItem): ChatRowKind {
       return 'boundary'
     case 'structured': {
       const parsed = JSON.parse(item.json) as { type?: unknown; thinking?: unknown }
-      if (parsed.type === 'tool_result') return 'skip'
       if (item.label === 'user') return 'boundary'
       if (item.label === 'thinking' && String(parsed.thinking ?? '').trim() === '') return 'skip'
       return 'assistant'
@@ -51,12 +49,6 @@ const thought = (s: string): StructuredItem => ({
   kind: 'structured',
   label: 'thinking',
   json: JSON.stringify({ thinking: s }),
-  itemId: nextItemId++,
-})
-const carrier = (toolUseId: string, isError = false): StructuredItem => ({
-  kind: 'structured',
-  label: 'user',
-  json: JSON.stringify({ type: 'tool_result', tool_use_id: toolUseId, content: 'out', is_error: isError }),
   itemId: nextItemId++,
 })
 const bubble = (s: string): StructuredItem => ({
@@ -102,11 +94,11 @@ describe('groupToolRuns — building groups', () => {
     ])
   })
 
-  it('even with non-drawn rows in between (vendor result carrier · usage · empty thought) it continues, and they appear in neither members nor lines', () => {
+  it('even with non-drawn rows in between (usage · empty thought) it continues, and they appear in neither members nor lines', () => {
     const a = tool('a')
     const b = tool('b')
     const c = tool('c')
-    const items = [a, carrier('a'), usage(), b, thought('   '), carrier('b'), c]
+    const items = [a, usage(), b, thought('   '), c]
     expect(shape(groupToolRuns(items, false, rowKind))).toEqual([
       { key: 'tool:a', members: [a.itemId, b.itemId, c.itemId], calls: [a.itemId, b.itemId, c.itemId], live: false },
     ])
@@ -159,12 +151,12 @@ describe('groupToolRuns — building groups', () => {
   })
 
   it('removing the non-drawn rows inside a group, every item comes out once in the original order', () => {
-    const items = [text('hi'), tool('a'), carrier('a'), tool('b'), thought('t'), text('done'), separator(), tool('c')]
+    const items = [text('hi'), tool('a'), usage(), tool('b'), thought('t'), text('done'), separator(), tool('c')]
     const seen = groupToolRuns(items, false, rowKind).flatMap(r =>
       r.kind === 'item' ? [r.item.itemId] : r.members.map(m => m.itemId),
     )
-    const carrierId = items[2].itemId
-    expect(seen).toEqual(items.map(i => i.itemId).filter(id => id !== carrierId))
+    const usageId = items[2].itemId
+    expect(seen).toEqual(items.map(i => i.itemId).filter(id => id !== usageId))
   })
 })
 
@@ -270,7 +262,7 @@ describe('summarizeGroup — count per kind', () => {
     const calls = (['Other', 'Command', 'Search', 'Read', 'Search', 'Mcp'] as const).map(category =>
       tool(null, { category }),
     )
-    expect(summarizeGroup(calls, new Set()).counts).toEqual([
+    expect(summarizeGroup(calls).counts).toEqual([
       ['Search', 2],
       ['Read', 1],
       ['Command', 1],
@@ -285,40 +277,24 @@ describe('summarizeGroup — count per kind', () => {
       tool(null, { category: 'Teleport' as never }),
       tool(null, { category: 'toString' as never }),
     ]
-    expect(summarizeGroup(calls, new Set()).counts).toEqual([['Other', 3]])
+    expect(summarizeGroup(calls).counts).toEqual([['Other', 3]])
   })
 })
 
 describe('summarizeGroup — error · rejection count', () => {
-  it('codex failure = marker failed', () => {
-    const s = summarizeGroup([tool('a', { resultMark: 'failed' }), tool('b')], new Set())
-    expect([s.errors, s.declined]).toEqual([1, 0])
-  })
-
-  it('claude parse error = a call whose buildToolResultMap isError (vendorErrorIdsOf)', () => {
-    const results = new Map([
-      ['a', { content: 'no such file', isError: true }],
-      ['b', { content: 'ok', isError: false }],
-    ])
-    const ids = vendorErrorIdsOf(results)
-    expect([...ids]).toEqual(['a'])
-    const s = summarizeGroup([tool('a'), tool('b'), tool(null)], ids)
+  it('failure = marker failed', () => {
+    const s = summarizeGroup([tool('a', { resultMark: 'failed' }), tool('b')])
     expect([s.errors, s.declined]).toEqual([1, 0])
   })
 
   it('rejection count = refused + declined — not counted toward the error count', () => {
-    const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' }), tool('c')], new Set())
+    const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' }), tool('c')])
     expect([s.errors, s.declined]).toEqual([0, 2])
   })
 
   it('no marker · no field is not counted — it is unknown, not success', () => {
-    const s = summarizeGroup([tool('a', { resultMark: undefined }), tool('b', { resultMark: null })], new Set())
+    const s = summarizeGroup([tool('a', { resultMark: undefined }), tool('b', { resultMark: null })])
     expect([s.errors, s.declined]).toEqual([0, 0])
-  })
-
-  it('one call goes in one cell only — the rejection marker comes before the vendor error', () => {
-    const s = summarizeGroup([tool('a', { resultMark: 'refused' })], new Set(['a']))
-    expect([s.errors, s.declined]).toEqual([0, 1])
   })
 
   it('a later result is counted as the value overwriting the earlier marker (via the accumulator)', () => {
@@ -336,7 +312,7 @@ describe('summarizeGroup — error · rejection count', () => {
     result('failed-now', 'Refused')
     result('failed-now', 'Failed')
     const calls = acc.snapshot().filter((i): i is ToolItem => i.kind === 'tool')
-    const s = summarizeGroup(calls, new Set())
+    const s = summarizeGroup(calls)
     expect([s.errors, s.declined]).toEqual([1, 1])
   })
 })
@@ -349,34 +325,32 @@ describe('DECLINED_MARK — two values', () => {
   })
 
   it("'own' — rejection separately: error 1 · rejected 2 · reason key per source", () => {
-    const s = summarizeGroup(calls, new Set(), 'own')
+    const s = summarizeGroup(calls, 'own')
     expect([s.errors, s.declined]).toEqual([1, 2])
-    expect(toolCallVerdict('refused', false, 'own')).toBe('declined')
+    expect(toolCallVerdict('refused', 'own')).toBe('declined')
     expect(declinedReasonKey('refused', 'own')).toBe('chat.toolRefusedReason')
     expect(declinedReasonKey('declined', 'own')).toBe('chat.toolDeclinedReason')
   })
 
   it("'error' — both rejections as errors: error 3 · rejected 0 · no reason line", () => {
-    const s = summarizeGroup(calls, new Set(), 'error')
+    const s = summarizeGroup(calls, 'error')
     expect([s.errors, s.declined]).toEqual([3, 0])
-    expect(toolCallVerdict('refused', false, 'error')).toBe('error')
-    expect(toolCallVerdict('declined', false, 'error')).toBe('error')
+    expect(toolCallVerdict('refused', 'error')).toBe('error')
+    expect(toolCallVerdict('declined', 'error')).toBe('error')
     expect(declinedReasonKey('refused', 'error')).toBeNull()
     expect(declinedReasonKey('declined', 'error')).toBeNull()
   })
 
   it('the default argument follows DECLINED_MARK', () => {
-    expect(summarizeGroup(calls, new Set())).toEqual(summarizeGroup(calls, new Set(), DECLINED_MARK))
+    expect(summarizeGroup(calls)).toEqual(summarizeGroup(calls, DECLINED_MARK))
   })
 })
 
 describe('toolCallVerdict · declinedReasonKey', () => {
-  it('failure · vendor error = error · no marker = null', () => {
-    expect(toolCallVerdict('failed', false)).toBe('error')
-    expect(toolCallVerdict(null, true)).toBe('error')
-    expect(toolCallVerdict(undefined, true)).toBe('error')
-    expect(toolCallVerdict(null, false)).toBeNull()
-    expect(toolCallVerdict(undefined, false)).toBeNull()
+  it('failure = error · no marker = null', () => {
+    expect(toolCallVerdict('failed')).toBe('error')
+    expect(toolCallVerdict(null)).toBeNull()
+    expect(toolCallVerdict(undefined)).toBeNull()
   })
 
   it('if not a rejection there is no reason key', () => {
@@ -395,18 +369,18 @@ describe('summaryParts — summary line', () => {
       tool('b', { category: 'Read', resultMark: 'failed' }),
       tool('c', { category: 'Search' }),
     ]
-    const s = summarizeGroup(calls, new Set())
+    const s = summarizeGroup(calls)
     expect(line(s)).toBe('Search 2 · Read 1 · Errors 1 · Declined 1')
     expect(summaryParts(s).map(p => p.tone)).toEqual(['default', 'default', 'error', 'declined'])
   })
 
   it('with only rejections there is no 「error」 cell', () => {
-    const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' })], new Set())
+    const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' })])
     expect(line(s)).toBe('Read 2 · Declined 2')
   })
 
   it("if DECLINED_MARK='error' rejections go to the error cell — 「error 2」 · no rejection cell", () => {
-    const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' })], new Set(), 'error')
+    const s = summarizeGroup([tool('a', { resultMark: 'refused' }), tool('b', { resultMark: 'declined' })], 'error')
     expect(line(s)).toBe('Read 2 · Errors 2')
   })
 
@@ -414,7 +388,7 @@ describe('summaryParts — summary line', () => {
     const all = (['Search', 'Read', 'List', 'Edit', 'Command', 'Web', 'Agent', 'Mcp', 'Other'] as const).map(category =>
       tool(null, { category }),
     )
-    const texts = summaryParts(summarizeGroup(all, new Set())).map(p => t(p.key, { count: String(p.count) }))
+    const texts = summaryParts(summarizeGroup(all)).map(p => t(p.key, { count: String(p.count) }))
     expect(texts).toEqual(['Search 1', 'Read 1', 'List 1', 'Edit 1', 'Command 1', 'Web 1', 'Agent 1', 'MCP 1', 'Other 1'])
   })
 })

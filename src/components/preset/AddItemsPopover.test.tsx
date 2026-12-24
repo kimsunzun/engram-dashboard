@@ -56,6 +56,7 @@ import { RelinkButton, RESULT_CLEAR_MS, usePresetAdding } from './AddItemsPopove
 import EditorSection from './EditorSection'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, type SelectedRow } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
+import { TabShownContext } from '../ui/tabShown'
 import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
 
@@ -329,7 +330,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     ])
     await mount({ start: lists({ skills: [entry('team/b')] }) })
     expect(candidateCalls()).toEqual([
-      expect.objectContaining({ path: ROOT, skills: [{ path: 'team/b', backend: null }], candidates: { section: null, paths: ['team/a'] } }),
+      expect.objectContaining({ path: ROOT, skills: [{ path: 'team/b', harness: null }], candidates: { section: null, paths: ['team/a'] } }),
     ])
     expect(addSelected('skills').disabled).toBe(true)
     expect(addSelected('skills').title).toBe('Add selected skill')
@@ -599,6 +600,26 @@ describe('"+" — the add popover', () => {
     expect(document.activeElement).toBe(plus)
   })
 
+  it.each(['Add to skills', 'Relink team/gone'])('"%s": it closes when its tab stops being shown, and moves no focus into that tab', async name => {
+    const inTab = (tabShown: boolean) => (
+      <TabShownContext value={tabShown}>
+        <LibraryQueryProvider>
+          <Harness start={lists({ skills: [entry('team/gone')] })} />
+        </LibraryQueryProvider>
+      </TabShownContext>
+    )
+    const view = render(inTab(true))
+    await advance()
+    fireEvent.click(screen.getByRole('button', { name }))
+    await advance()
+    expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+    view.rerender(inTab(false))
+    await advance()
+    // `hidden`: closed, not merely undrawn with its tab.
+    expect(screen.queryByRole('dialog', { hidden: true })).toBeNull()
+    expect(view.container.contains(document.activeElement)).toBe(false)
+  })
+
   it('a right-click inside the popover does not reach the slot menu', async () => {
     await mount({ start: lists() })
     fireEvent.click(screen.getByRole('button', { name: 'Add to skills' }))
@@ -832,7 +853,7 @@ describe('wired into PresetEditor', () => {
     answers.set('preset.get', view())
     answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
     listRows = [searchRow('team/x', 'Skill')]
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       render(
         <LibraryQueryProvider>

@@ -2,9 +2,8 @@
 //! of its definition ([`rewrite`]) and the path rule that guards it ([`path_rule`]), which the launch check calls
 //! too, so a hook the rewrite would refuse is refused on its entry before any launch.
 //!
-//! claude calls [`rewrite`] for one layer of its merged settings per hook component; the codex hook assembly
-//! (`backend/codex/hook_assembly.rs`) calls it before it writes or hashes a component. Both backends answer
-//! [`crate::backend::settings_check::ModeLoads::hooks`] `true` in both modes.
+//! A harness translation calls [`rewrite`] for each hook component it carries (the built-in harnesses' translations are
+//! the built-in plugin's).
 // ADR-0420
 
 use std::ops::Range;

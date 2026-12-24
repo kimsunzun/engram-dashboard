@@ -11,7 +11,7 @@
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
 
-import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { Tree, type NodeRendererProps, type RowRendererProps, type TreeApi } from 'react-arborist'
 
@@ -33,11 +33,12 @@ import { refreshProfiles } from '../../store/eventBus'
 import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
-import { BEFORE_LAUNCH_STATUS, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
+import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { t } from '../../i18n'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
 import './agentGlyph.css'
 
@@ -194,7 +195,7 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
   const shownStatus = launching ? BEFORE_LAUNCH_STATUS : data.status
   const shownReserved = isReserved || launching
   // ADR-0173 · Q7: the roster mark (⛔ / ⚠) with its hover lines — wording only from the kind table and the launch text (not hard-coded here).
-  const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure)
+  const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure, data.lastFailureReason)
   const markKind = mark?.kind ?? null
   const glyph = rowGlyphIcon(phase, data.status, data.lastFailure, markKind)
   const hint = shownReserved ? t('agent.doubleClickToActivate') : displayOsPath(data.cwd)
@@ -213,6 +214,19 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
           : (markTitle ?? hint)
   // The launch cue's quiet span shows nothing new — not even the wait cursor or the dimming.
   const showsWait = phase === 'pending' || phase === 'starting'
+  const editing = editingId === data.id
+  // ADR-0505: Enter/Esc in the name field are the keymap's `agentlist > textInput` rows (`rename.commit` / `rename.cancel`,
+  //   `keymap/coreBindings.ts`); the open field provides their handlers — from the row, so a row remounted by virtualization provides them again.
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!editing || input === null) return
+    const releaseCommit = provideWidgetHandler(input, 'rename.commit', () => commitEdit(data))
+    const releaseCancel = provideWidgetHandler(input, 'rename.cancel', cancelEdit)
+    return () => {
+      releaseCommit()
+      releaseCancel()
+    }
+  }, [editing, inputRef, commitEdit, cancelEdit, data])
   return (
     <div
       ref={dragHandle}
@@ -247,20 +261,21 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       onDoubleClick={() => {
         if (data.kind === 'reserved') activateReserved(data.id)
       }}
-      // ★Inline-edit keys (Enter commit / Escape cancel) are handled on this row div, not the input★: inside react-window virtualization a conditionally mounted <input>'s onKeyDown does not fire synthetic events — React 19 event delegation fails to attach a keydown
-      //   listener to the re-mounted root from the 2nd time on (a react-window+jsdom interaction; click/blur/change are fine). This always-rendered row div registers keydown from the initial mount; input keys bubble here. Only while editing does stopPropagation
-      //   stop react-arborist key navigation and global keybindings from leaking (same as the TabBar bubble block).
+      // ★While editing, a key stops at this row div★: react-arborist's tree container (`default-container.tsx`) acts on Space, arrows, Home/End, PageUp/Down and type-ahead with `preventDefault` and
+      //   `tree.focus`, moves focus on Tab/Shift+Tab, and opens siblings on `*`, eating typed keys and blurring the input — its `tree.isEditing` guard does not see our own `editingId`. On the row div, not the input: inside react-window virtualization a conditionally
+      //   mounted <input>'s onKeyDown gets no synthetic keydown (React 19 delegation on the re-mounted root; seen in jsdom). The keymap's window capture listener runs before it, so Enter/Esc rows are unaffected.
       onKeyDown={e => {
         if (editingId !== data.id) return
         e.stopPropagation()
-        if (e.key === 'Enter') commitEdit(data)
-        else if (e.key === 'Escape') cancelEdit()
       }}
       // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason on mouse-over)★: same verdict as the glyph (`rowMark`) so they cannot disagree. The order is at `rowTitle`.
       title={rowTitle}
       onContextMenu={e => {
-        e.preventDefault()
         e.stopPropagation() // ★the row menu wins (ADR-0064)★: stop here so the parent unified slot menu does not appear.
+        // ADR-0530: a menu takes the focus on open, and the rename field's blur commits the draft — so a context menu in the field opens
+        //   no row menu (the field keeps its native one).
+        if (inputRef.current?.contains(e.target as Node)) return
+        e.preventDefault()
         openRowMenu(data, { x: e.clientX, y: e.clientY })
       }}
     >
@@ -292,8 +307,9 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       <span
         data-agent-glyph="1"
         data-agent-glyph-shape={glyph.shape}
-        // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting.
-        className={showsWait ? 'engram-glyph-spin' : undefined}
+        // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting (this screen's wait, or a Preparing
+        //   agent's runtime download — ADR-0475).
+        className={showsWait || glyphSpins(glyph) ? 'engram-glyph-spin' : undefined}
         role="img"
         // ★The heard name stays the state vocabulary as is★: the mark's reasons are carried by the row `title` (hover), whose wording comes from `rowMark`; repeating them here could diverge across two surfaces.
         //   Machine reading (tests, CDP, LLM) is carried by `data-agent-glyph-shape` above as `blocked`. ★Exception while waiting★: `status` is then an optimistic value (`Running` right after the double-click), and reading it as is would revive by sound a lie already removed from the screen.
@@ -330,14 +346,14 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
         </span>
       )}
       {/* cwd is not shown (title only). */}
-      {editingId === data.id ? (
+      {editing ? (
         <input
           data-agent-rename-input={data.id}
           value={draft}
           autoFocus
           ref={inputRef}
           onChange={e => setDraft(e.target.value)}
-          // ★Enter/Escape routing is owned by the row div onKeyDown★ (comment above — avoids react-window+React19 keydown delegation); keys bubble up there. Only blur commit is owned by the input.
+          // Enter/Esc are keymap rows (handlers provided by this row, above); only the blur commit is the input's own.
           onBlur={() => commitEdit(data)}
           onClick={e => e.stopPropagation()}
           onDoubleClick={e => e.stopPropagation()}
@@ -849,6 +865,8 @@ export default function AgentList() {
     // ★Structure = label (fixed) outside + only the tree in the area below★ (same as AgentMonitoringPicker, ADR-0053): the label is a flex sibling outside the scroll so it stays fixed. react-arborist (react-window) owns its virtualized scroll,
     //   so it is not wrapped in ScrollArea (scroll-ownership conflict). ★Pane-background marker = this outer flex container (data-agent-list)★: a pane-background right-click bubbles to the parent unified slot menu (ADR-0064); only a row right-click is stopPropagation'd by the row handler.
     <div
+      // ADR-0526: also the keymap's `agentlist` area marker (`src/keymap/areas.ts`), and the slot menu's key-label place
+      //   (`SlotContextMenu.tsx`).
       data-agent-list="1"
       data-testid="agent-list"
       style={{
@@ -904,7 +922,7 @@ export default function AgentList() {
               if (!focused || !isMenuKey(e.key, e.shiftKey)) return
               // Attached to the focused row's rectangle (under it, or above it clear of it); at the tree's top when that row is scrolled
               //   out of the drawn window. The Menu key's contextmenu should land in the menu, which swallows it (`ContextMenu.tsx`) —
-              //   read from Chromium's code (sent on keyup) and the menu taking the focus in a requestAnimationFrame; unverified in
+              //   read from Chromium's code (sent on keyup) and the menu taking the focus as soon as it is shown; unverified in
               //   WebView2 (QA, live).
               const rowEl = rowElementOf(focused.id)
               if (rowEl) {

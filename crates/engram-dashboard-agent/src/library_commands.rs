@@ -33,7 +33,6 @@ use engram_dashboard_command::{
 };
 use serde_json::{Map, Value};
 
-use crate::backend::settings_checks;
 use crate::commands::{new_agent_preset_row, NewAgentPresetRow, RosterChanged};
 use crate::commands::{
     reject_blanks, resolve, resolve_in, store_command_error, store_error, store_error_reason,
@@ -57,21 +56,21 @@ use crate::commands::{
     OpenTargetRow, PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs,
     PresetCheckCandidates, PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk,
     PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
-    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
-    PresetSetBackendOk, PresetView, ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow,
+    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
+    PresetSetHarnessOk, PresetView, ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow,
     SkippedRow, TrashAddressRow, UnavailableMountRow,
 };
 use crate::commands::{
     AgentLaunchBlocksArgs, AgentLaunchBlocksOk, AgentNewAgentPresetArgs, AgentNewAgentPresetOk,
     AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
-    AgentSetNewAgentPresetOk, PresetBackendTagsArgs, PresetBackendTagsOk, RosterSummaryRow,
+    AgentSetNewAgentPresetOk, PresetHarnessTagsArgs, PresetHarnessTagsOk, RosterSummaryRow,
 };
+use crate::harness_lookup::{door_ids, HarnessLookup};
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
 use crate::persistence::PROFILES_FILE;
 use crate::profile::{
-    is_default_preset_path, AgentCommand as CoreAgentCommand,
-    AgentOutputFormat as CoreAgentOutputFormat, AgentProfile, NewAgentPreset, StoreError,
-    DEFAULT_PRESET_PATH,
+    is_default_preset_path, AgentLaunch as CoreAgentLaunch, AgentProfile, NewAgentPreset,
+    StoreError, DEFAULT_PRESET_PATH,
 };
 use crate::profile_edit::Attachments;
 use crate::types::AgentId;
@@ -180,7 +179,7 @@ pub struct AgentPresetsPortView {
     pub presets: Vec<String>,
     pub cwd: String,
     pub workspace_lock: Option<String>,
-    pub backend: String,
+    pub harness: String,
     pub mode: AgentOutputFormat,
     pub base_rev: String,
     pub takes_presets: bool,
@@ -461,12 +460,12 @@ pub trait LibraryCommandHost: Send + Sync {
         draft: &PresetDraftInput,
         candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal>;
-    /// `backend` is for every item — the handler never passes one with folders.
+    /// `harness` is for every item — the handler never passes one with folders.
     fn preset_add(
         &self,
         path: &str,
         entries: &PresetEntries,
-        backend: Option<&str>,
+        harness: Option<&str>,
         after: Option<&str>,
         root_generation: Option<u64>,
     ) -> Result<PresetAddOk, PortRefusal>;
@@ -484,14 +483,14 @@ pub trait LibraryCommandHost: Send + Sync {
         base_rev: &str,
         root_generation: Option<u64>,
     ) -> Result<PresetView, PortRefusal>;
-    /// `backend` `None` = every backend.
-    fn preset_set_backend(
+    /// `harness` `None` = every harness.
+    fn preset_set_harness(
         &self,
         path: &str,
         items: &[String],
-        backend: Option<&str>,
+        harness: Option<&str>,
         root_generation: Option<u64>,
-    ) -> Result<PresetSetBackendOk, PortRefusal>;
+    ) -> Result<PresetSetHarnessOk, PortRefusal>;
     fn preset_save(
         &self,
         path: &str,
@@ -499,11 +498,11 @@ pub trait LibraryCommandHost: Send + Sync {
         base_rev: Option<&str>,
         root_generation: Option<u64>,
     ) -> Result<PresetView, PortRefusal>;
-    /// `backend` `None` = every registered backend; `mode` `None` = both modes.
+    /// `harness` `None` = every registered harness; `mode` `None` = both modes.
     fn preview_folder(
         &self,
         folder: &str,
-        backend: Option<&str>,
+        harness: Option<&str>,
         mode: Option<AgentOutputFormat>,
     ) -> Result<PresetPreviewFolderOk, PortRefusal>;
     fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal>;
@@ -791,7 +790,7 @@ macro_rules! from_agent_presets_view {
                     presets,
                     cwd,
                     workspace_lock,
-                    backend,
+                    harness,
                     mode,
                     base_rev,
                     takes_presets,
@@ -807,7 +806,7 @@ macro_rules! from_agent_presets_view {
                     presets,
                     cwd,
                     workspace_lock,
-                    backend,
+                    harness,
                     mode,
                     base_rev,
                     takes_presets,
@@ -863,7 +862,7 @@ fn named(view: AgentPresetsPortView, name: String) -> AgentPresetsView {
         presets,
         cwd,
         workspace_lock,
-        backend,
+        harness,
         mode,
         base_rev,
         takes_presets,
@@ -879,7 +878,7 @@ fn named(view: AgentPresetsPortView, name: String) -> AgentPresetsView {
         presets,
         cwd,
         workspace_lock,
-        backend,
+        harness,
         mode,
         base_rev,
         takes_presets,
@@ -930,8 +929,10 @@ pub(crate) fn insert(
     host: &Arc<dyn AgentCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
     notify: &Arc<dyn RosterChanged>,
+    harnesses: &Arc<dyn HarnessLookup>,
 ) {
     // The insert rejects are build-decided values (`make_table` doc), so they blow up at assembly.
+    let tag_ids = Arc::clone(harnesses);
     let status = Arc::clone(&library);
     table
         .insert(
@@ -1068,7 +1069,9 @@ pub(crate) fn insert(
     table
         .insert(
             "preset.check",
-            blocking_handler(move |args: PresetCheckArgs| verb_preset_check(check.as_ref(), args)),
+            blocking_handler(move |args: EntryArgs<PresetCheckArgs>| {
+                verb_preset_check(check.as_ref(), refuse_old_tag_key("preset.check", args)?)
+            }),
         )
         .expect("could not plug preset.check into the table");
     let add = Arc::clone(&library);
@@ -1096,20 +1099,22 @@ pub(crate) fn insert(
             }),
         )
         .expect("could not plug preset.reorder into the table");
-    let set_backend = Arc::clone(&library);
+    let set_harness = Arc::clone(&library);
     table
         .insert(
-            "preset.setBackend",
-            blocking_handler(move |args: PresetSetBackendArgs| {
-                verb_preset_set_backend(set_backend.as_ref(), args)
+            "preset.setHarness",
+            blocking_handler(move |args: PresetSetHarnessArgs| {
+                verb_preset_set_harness(set_harness.as_ref(), args)
             }),
         )
-        .expect("could not plug preset.setBackend into the table");
+        .expect("could not plug preset.setHarness into the table");
     let save = Arc::clone(&library);
     table
         .insert(
             "preset.save",
-            blocking_handler(move |args: PresetSaveArgs| verb_preset_save(save.as_ref(), args)),
+            blocking_handler(move |args: EntryArgs<PresetSaveArgs>| {
+                verb_preset_save(save.as_ref(), refuse_old_tag_key("preset.save", args)?)
+            }),
         )
         .expect("could not plug preset.save into the table");
     let preview = Arc::clone(&library);
@@ -1173,17 +1178,15 @@ pub(crate) fn insert(
         .expect("could not plug agent.setNewAgentPreset into the table");
     table
         .insert(
-            "preset.backendTags",
-            blocking_handler(move |_: PresetBackendTagsArgs| {
-                Ok(PresetBackendTagsOk {
-                    tags: settings_checks()
-                        .iter()
-                        .map(|check| check.backend().to_owned())
-                        .collect(),
+            "preset.harnessTags",
+            // ADR-0441: the tag words are the harness ids the doors accept now (built-in first) — no closed list here.
+            blocking_handler(move |_: PresetHarnessTagsArgs| {
+                Ok(PresetHarnessTagsOk {
+                    tags: door_ids(tag_ids.as_ref()),
                 })
             }),
         )
-        .expect("could not plug preset.backendTags into the table");
+        .expect("could not plug preset.harnessTags into the table");
     let attach = (Arc::clone(host), Arc::clone(&library));
     table
         .insert(
@@ -1655,16 +1658,16 @@ fn verb_preset_add(
     library: &dyn LibraryCommandHost,
     args: PresetAddArgs,
 ) -> Result<PresetAddOk, CommandError> {
-    let (backend, after) = (args.backend.as_deref(), args.after.as_deref());
+    let (harness, after) = (args.harness.as_deref(), args.after.as_deref());
     reject_blanks(&[
         ("path", Some(args.path.as_str()), Blank::NeedsValue),
-        ("backend", backend, Blank::OrOmit),
+        ("harness", harness, Blank::OrOmit),
         ("after", after, Blank::OrOmit),
     ])?;
     let entries = items_or_folders("preset.add", args.items, args.folders)?;
-    if matches!(entries, PresetEntries::Folders(_)) && backend.is_some() {
+    if matches!(entries, PresetEntries::Folders(_)) && harness.is_some() {
         return Err(CommandError::invalid_argument(
-            "preset.add: `backend` goes with `items` only — a folder entry has no backend; omit it",
+            "preset.add: `harness` goes with `items` only — a folder entry has no harness; omit it",
         ));
     }
     // ADR-0386: the anchor of a folder add is a folder spelling too — quoted, it would match no listed folder and the
@@ -1674,7 +1677,7 @@ fn verb_preset_add(
         PresetEntries::Items(_) => after,
     };
     library
-        .preset_add(&args.path, &entries, backend, after, args.root_generation)
+        .preset_add(&args.path, &entries, harness, after, args.root_generation)
         .map_err(|refusal| refusal_error("preset.add", refusal))
 }
 
@@ -1723,18 +1726,18 @@ fn verb_preset_reorder(
         .map_err(|refusal| refusal_error("preset.reorder", refusal))
 }
 
-fn verb_preset_set_backend(
+fn verb_preset_set_harness(
     library: &dyn LibraryCommandHost,
-    args: PresetSetBackendArgs,
-) -> Result<PresetSetBackendOk, CommandError> {
-    let backend = args.backend.as_deref();
+    args: PresetSetHarnessArgs,
+) -> Result<PresetSetHarnessOk, CommandError> {
+    let harness = args.harness.as_deref();
     reject_blanks(&[
         ("path", Some(args.path.as_str()), Blank::NeedsValue),
-        ("backend", backend, Blank::OrOmit),
+        ("harness", harness, Blank::OrOmit),
     ])?;
     library
-        .preset_set_backend(&args.path, &args.items, backend, args.root_generation)
-        .map_err(|refusal| refusal_error("preset.setBackend", refusal))
+        .preset_set_harness(&args.path, &args.items, harness, args.root_generation)
+        .map_err(|refusal| refusal_error("preset.setHarness", refusal))
 }
 
 fn verb_preset_save(
@@ -1764,13 +1767,13 @@ fn verb_preview_folder(
     library: &dyn LibraryCommandHost,
     args: PresetPreviewFolderArgs,
 ) -> Result<PresetPreviewFolderOk, CommandError> {
-    let backend = args.backend.as_deref();
+    let harness = args.harness.as_deref();
     reject_blanks(&[
         ("folder", Some(args.folder.as_str()), Blank::NeedsValue),
-        ("backend", backend, Blank::OrOmit),
+        ("harness", harness, Blank::OrOmit),
     ])?;
     library
-        .preview_folder(unquote(&args.folder), backend, args.mode)
+        .preview_folder(unquote(&args.folder), harness, args.mode)
         .map_err(|refusal| refusal_error("preset.previewFolder", refusal))
 }
 
@@ -1820,7 +1823,7 @@ fn verb_roster_summary(
             Some(RosterSummaryRow {
                 agent_id: agent_id.to_string(),
                 name,
-                backend,
+                harness: backend,
                 mode,
                 takes_presets,
                 severity,
@@ -1958,14 +1961,11 @@ fn verb_set_new_agent_preset(
     }
 }
 
-/// The agent a setting's preset is judged over — any backend, nothing attached.
+/// The agent a setting's preset is judged over — no harness (a program launch, whose word no tag names), nothing attached.
 fn nothing_attached() -> AgentProfile {
     let mut profile = AgentProfile::new(
         String::new(),
-        CoreAgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: CoreAgentOutputFormat::StreamJson,
-        },
+        CoreAgentLaunch::program(String::new(), Vec::new()),
         std::path::PathBuf::new(),
         Vec::new(),
         false,
@@ -2283,6 +2283,71 @@ pub(crate) fn refusal_error(command: &'static str, refusal: PortRefusal) -> Comm
                 ),
             ),
         ),
+    }
+}
+
+/// A preset entry that carries the tag under its old key `backend` (ADR-0448) — `args {list, index, key, fix}`: the
+/// preset file's line problem, and the refusal of a `preset.save` / `preset.check` entry ([`EntryArgs`]).
+pub const TAG_KEY_RENAMED: &str = "tag-key-renamed";
+
+/// The `fix` of a [`TAG_KEY_RENAMED`] — rename the key in a list that takes a tag, else remove it.
+pub fn tag_key_fix(takes_tags: bool) -> &'static str {
+    match takes_tags {
+        true => "rename the key to harness",
+        false => "remove the key — this list takes no tag",
+    }
+}
+
+/// The entry lists of `preset.save` / `preset.check` and whether each takes a tag. Twin of the asset library's
+/// `ListName::takes_tags` (that crate depends on this one) — a test there checks the two agree.
+pub const ENTRY_LISTS: [(&str, bool); 5] = [
+    ("presets", false),
+    ("instructions", true),
+    ("skills", true),
+    ("hooks", true),
+    ("settings", false),
+];
+
+/// A `preset.save` / `preset.check` call's arguments plus the first entry that carries the tag under its old key
+/// `backend`, read from the raw arguments. The bus ignores fields it does not declare, so without this such an entry
+/// would be saved untagged and load into every harness (ADR-0448).
+struct EntryArgs<A> {
+    args: A,
+    old_tag_key: Option<Reason>,
+}
+
+impl<'de, A: serde::de::DeserializeOwned> serde::Deserialize<'de> for EntryArgs<A> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(de)?;
+        let old_tag_key = ENTRY_LISTS.iter().find_map(|&(list, takes_tags)| {
+            let index = raw
+                .get(list)?
+                .as_array()?
+                .iter()
+                .position(|entry| entry.get("backend").is_some())?;
+            Some(Reason {
+                code: TAG_KEY_RENAMED.to_owned(),
+                args: serde_json::json!({
+                    "list": list, "index": index, "key": "backend", "fix": tag_key_fix(takes_tags),
+                }),
+                line: None,
+            })
+        });
+        let args = serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
+        Ok(Self { args, old_tag_key })
+    }
+}
+
+/// The refusal of an [`EntryArgs`] entry carrying the old tag key — nothing is judged or saved.
+fn refuse_old_tag_key<A>(command: &str, entry_args: EntryArgs<A>) -> Result<A, CommandError> {
+    match entry_args.old_tag_key {
+        Some(reason) => Err(coded_error(
+            command,
+            PortClass::InvalidArgument,
+            &reason,
+            false,
+        )),
+        None => Ok(entry_args.args),
     }
 }
 
@@ -2637,14 +2702,14 @@ pub(crate) mod fake {
             &self,
             path: &str,
             entries: &PresetEntries,
-            backend: Option<&str>,
+            harness: Option<&str>,
             after: Option<&str>,
             root_generation: Option<u64>,
         ) -> Result<PresetAddOk, PortRefusal> {
             self.answer(
                 "preset_add",
                 serde_json::json!({
-                    "path": path, "entries": entries_json(entries), "backend": backend,
+                    "path": path, "entries": entries_json(entries), "harness": harness,
                     "after": after, "root_generation": root_generation,
                 }),
             )
@@ -2678,17 +2743,17 @@ pub(crate) mod fake {
                 }),
             )
         }
-        fn preset_set_backend(
+        fn preset_set_harness(
             &self,
             path: &str,
             items: &[String],
-            backend: Option<&str>,
+            harness: Option<&str>,
             root_generation: Option<u64>,
-        ) -> Result<PresetSetBackendOk, PortRefusal> {
+        ) -> Result<PresetSetHarnessOk, PortRefusal> {
             self.answer(
-                "preset_set_backend",
+                "preset_set_harness",
                 serde_json::json!({
-                    "path": path, "items": items, "backend": backend,
+                    "path": path, "items": items, "harness": harness,
                     "root_generation": root_generation,
                 }),
             )
@@ -2711,12 +2776,12 @@ pub(crate) mod fake {
         fn preview_folder(
             &self,
             folder: &str,
-            backend: Option<&str>,
+            harness: Option<&str>,
             mode: Option<AgentOutputFormat>,
         ) -> Result<PresetPreviewFolderOk, PortRefusal> {
             self.answer(
                 "preview_folder",
-                serde_json::json!({ "folder": folder, "backend": backend, "mode": mode }),
+                serde_json::json!({ "folder": folder, "harness": harness, "mode": mode }),
             )
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
@@ -2967,6 +3032,7 @@ mod tests {
                     cwd: "C:/work".to_owned(),
                     parent: None,
                     live: None,
+                    failed: None,
                 })
                 .collect()
         }
@@ -3003,7 +3069,15 @@ mod tests {
             &self,
             _: &AgentProfile,
             _: SpawnMode,
+            _: &crate::backend::CallCtx,
         ) -> Result<StartedAgent, PtyError> {
+            unreachable!("not a library call")
+        }
+        fn activation_mode(
+            &self,
+            _: &AgentProfile,
+            _: &crate::backend::CallCtx,
+        ) -> Result<SpawnMode, PtyError> {
             unreachable!("not a library call")
         }
         fn create_and_activate(
@@ -3056,7 +3130,9 @@ mod tests {
         let mut table = CommandTable::new(COMMAND_SPECS);
         let host: Arc<dyn AgentCommandHost> = Arc::new(Roster(roster));
         let notify: Arc<dyn RosterChanged> = Arc::new(NoNotify);
-        insert(&mut table, &host, library, &notify);
+        let harnesses: Arc<dyn HarnessLookup> =
+            Arc::new(crate::backend::stand_in::StandInHarnesses);
+        insert(&mut table, &host, library, &notify, &harnesses);
         table
     }
 
@@ -3706,11 +3782,11 @@ mod tests {
                   "builtin": null, "rev": null, "problem": null, "used": true },
             ],
             "edges": [
-                { "from": agent_node_id(agent), "to": "library/p.yaml", "via": "attach", "backend": null,
+                { "from": agent_node_id(agent), "to": "library/p.yaml", "via": "attach", "harness": null,
                   "problem": null },
-                { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "backend": "codex",
+                { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "harness": "codex",
                   "problem": null },
-                { "from": "library/p.yaml", "to": "library/gone.md", "via": "item", "backend": null,
+                { "from": "library/p.yaml", "to": "library/gone.md", "via": "item", "harness": null,
                   "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
             ],
             "unavailable": unavailable,
@@ -3779,7 +3855,7 @@ mod tests {
                 ],
                 "edges": [
                     { "from": agent_node_id(bob), "to": "library/p.yaml", "via": "attach" },
-                    { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "backend": "codex" },
+                    { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "harness": "codex" },
                     { "from": "library/p.yaml", "to": "library/gone.md", "via": "item",
                       "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
                 ],
@@ -4039,20 +4115,20 @@ mod tests {
 
     /// Every field distinct, so a field carried into another's place fails the comparison.
     fn preset_view() -> Value {
-        let entry = |path: &str, line: u32| json!({ "path": path, "backend": null, "line": line, "state": null, "fields": null });
+        let entry = |path: &str, line: u32| json!({ "path": path, "harness": null, "line": line, "state": null, "fields": null });
         json!({
             "path": "team/p.yaml",
             "rev": "r1",
             "description": "d",
             "presets": [entry("q.yaml", 3)],
             "instructions": [{
-                "path": "a.md", "backend": "claude", "line": 5,
+                "path": "a.md", "harness": "claude", "line": 5,
                 "state": { "code": "not-found", "args": { "path": "a.md" }, "line": 5 },
                 "fields": null,
             }],
             "skills": [entry("s1", 7)],
             "hooks": [entry("team/hooks/h", 8)],
-            "settings": [{ "path": "s.yaml", "backend": null, "line": 9, "state": null, "fields": ["claude"] }],
+            "settings": [{ "path": "s.yaml", "harness": null, "line": 9, "state": null, "fields": ["claude"] }],
             "folders": [{ "path": "C:\\f", "line": 11, "status": "unreadable", "status_why": "timed out" }],
             "conflicts": [{
                 "kind": "conflict", "item": null, "via": null,
@@ -4085,12 +4161,12 @@ mod tests {
     /// as the one the caller gave, omitted options as `None`, enum words in the declared spelling.
     #[test]
     fn each_preset_verb_hands_the_port_the_values_the_caller_typed() {
-        let entry = json!({ "path": "a.md", "backend": "codex" });
+        let entry = json!({ "path": "a.md", "harness": "codex" });
         let draft = json!({
             "presets": [], "instructions": [entry.clone()], "skills": [], "hooks": null, "settings": [],
             "folders": null,
         });
-        let hook = json!({ "path": "team/hooks/h", "backend": "claude" });
+        let hook = json!({ "path": "team/hooks/h", "harness": "claude" });
         let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
         let preview = json!({
             "path": null, "refused": null, "loads": [], "truncated": false, "skipped": [], "unlisted": null,
@@ -4148,11 +4224,11 @@ mod tests {
             ),
             (
                 "preset.add",
-                json!({ "path": "p.yaml", "items": ["a.md", "s1"], "backend": "claude", "after": "x.md" }),
+                json!({ "path": "p.yaml", "items": ["a.md", "s1"], "harness": "claude", "after": "x.md" }),
                 partial_answer(),
                 "preset_add",
                 json!({
-                    "path": "p.yaml", "entries": { "items": ["a.md", "s1"] }, "backend": "claude",
+                    "path": "p.yaml", "entries": { "items": ["a.md", "s1"] }, "harness": "claude",
                     "after": "x.md", "root_generation": null,
                 }),
             ),
@@ -4162,7 +4238,7 @@ mod tests {
                 partial_answer(),
                 "preset_add",
                 json!({
-                    "path": "p.yaml", "entries": { "folders": ["C:/f"] }, "backend": null,
+                    "path": "p.yaml", "entries": { "folders": ["C:/f"] }, "harness": null,
                     "after": null, "root_generation": 4,
                 }),
             ),
@@ -4201,18 +4277,18 @@ mod tests {
                 }),
             ),
             (
-                "preset.setBackend",
+                "preset.setHarness",
                 json!({ "path": "p.yaml", "items": ["a.md"] }),
                 partial_answer(),
-                "preset_set_backend",
-                json!({ "path": "p.yaml", "items": ["a.md"], "backend": null, "root_generation": null }),
+                "preset_set_harness",
+                json!({ "path": "p.yaml", "items": ["a.md"], "harness": null, "root_generation": null }),
             ),
             (
-                "preset.setBackend",
-                json!({ "path": "p.yaml", "items": ["a.md"], "backend": "codex", "root_generation": 4 }),
+                "preset.setHarness",
+                json!({ "path": "p.yaml", "items": ["a.md"], "harness": "codex", "root_generation": 4 }),
                 partial_answer(),
-                "preset_set_backend",
-                json!({ "path": "p.yaml", "items": ["a.md"], "backend": "codex", "root_generation": 4 }),
+                "preset_set_harness",
+                json!({ "path": "p.yaml", "items": ["a.md"], "harness": "codex", "root_generation": 4 }),
             ),
             (
                 "preset.save",
@@ -4225,7 +4301,7 @@ mod tests {
                 json!({
                     "path": "p.yaml",
                     "draft": {
-                        "presets": [], "instructions": [{ "path": "a.md", "backend": "codex" }],
+                        "presets": [], "instructions": [{ "path": "a.md", "harness": "codex" }],
                         "skills": [], "hooks": null, "settings": [], "folders": null,
                     },
                     "base_rev": "r1", "root_generation": 4,
@@ -4239,7 +4315,7 @@ mod tests {
                 json!({
                     "path": "p.yaml",
                     "draft": {
-                        "presets": null, "instructions": null, "skills": [{ "path": "s1", "backend": null }],
+                        "presets": null, "instructions": null, "skills": [{ "path": "s1", "harness": null }],
                         "hooks": null, "settings": null, "folders": null,
                     },
                     "base_rev": null, "root_generation": null,
@@ -4250,14 +4326,14 @@ mod tests {
                 json!({ "folder": "C:/f" }),
                 preview.clone(),
                 "preview_folder",
-                json!({ "folder": "C:/f", "backend": null, "mode": null }),
+                json!({ "folder": "C:/f", "harness": null, "mode": null }),
             ),
             (
                 "preset.previewFolder",
-                json!({ "folder": "C:/f", "backend": "codex", "mode": "terminal" }),
+                json!({ "folder": "C:/f", "harness": "codex", "mode": "terminal" }),
                 preview,
                 "preview_folder",
-                json!({ "folder": "C:/f", "backend": "codex", "mode": "Terminal" }),
+                json!({ "folder": "C:/f", "harness": "codex", "mode": "Terminal" }),
             ),
         ];
         for (name, args, answer, method, given) in cases {
@@ -4265,6 +4341,47 @@ mod tests {
             let table = table(Vec::new(), Arc::clone(&library));
             call(&table, name, args).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(library.calls(), vec![(method, given)], "{name}");
+        }
+    }
+
+    /// An entry carrying the tag under its old key `backend` refuses `preset.save` and `preset.check` with
+    /// `tag-key-renamed` before the port is asked — the bus ignores the field, so it would otherwise save untagged and
+    /// load into every harness (ADR-0448). The `fix` says rename in a tag list and remove elsewhere.
+    #[test]
+    fn an_entry_with_the_old_tag_key_refuses_save_and_check_before_the_port() {
+        let lists = |instructions: Value, settings: Value| {
+            json!({
+                "path": "p.yaml", "presets": [], "instructions": instructions, "skills": [],
+                "settings": settings, "base_rev": "r1",
+            })
+        };
+        let cases = [
+            (
+                lists(
+                    json!([{ "path": "a.md" }, { "path": "b.md", "backend": "codex" }]),
+                    json!([]),
+                ),
+                json!({ "list": "instructions", "index": 1, "key": "backend", "fix": "rename the key to harness" }),
+            ),
+            (
+                lists(json!([]), json!([{ "path": "s.yaml", "backend": "codex" }])),
+                json!({ "list": "settings", "index": 0, "key": "backend", "fix": "remove the key — this list takes no tag" }),
+            ),
+        ];
+        for name in ["preset.save", "preset.check"] {
+            for (args, want) in &cases {
+                let library = FakeLibrary::answering(Ok(preset_view()));
+                let table = table(Vec::new(), Arc::clone(&library));
+                let err = call(&table, name, args.clone()).expect_err("refused");
+                assert_eq!(err.code(), ErrorCode::InvalidArgument, "{name}");
+                assert_eq!(
+                    err.args().and_then(|a| a.get("code")),
+                    Some(&json!(TAG_KEY_RENAMED)),
+                    "{name}"
+                );
+                assert_eq!(err.args().and_then(|a| a.get("args")), Some(want), "{name}");
+                assert!(library.calls().is_empty(), "{name}: the port was asked");
+            }
         }
     }
 
@@ -4276,14 +4393,14 @@ mod tests {
         let quoted = "\"C:\\docs\"";
         let lists = |folders: Value| {
             json!({
-                "path": "p.yaml", "presets": [], "instructions": [{ "path": "\"a.md\"", "backend": null }],
-                "skills": [], "hooks": [{ "path": "\"h\"", "backend": null }], "settings": [],
+                "path": "p.yaml", "presets": [], "instructions": [{ "path": "\"a.md\"", "harness": null }],
+                "skills": [], "hooks": [{ "path": "\"h\"", "harness": null }], "settings": [],
                 "folders": folders,
             })
         };
         let draft = json!({
-            "presets": [], "instructions": [{ "path": "\"a.md\"", "backend": null }], "skills": [],
-            "hooks": [{ "path": "\"h\"", "backend": null }], "settings": [],
+            "presets": [], "instructions": [{ "path": "\"a.md\"", "harness": null }], "skills": [],
+            "hooks": [{ "path": "\"h\"", "harness": null }], "settings": [],
             "folders": ["C:\\docs", "'D:\\x y'"],
         });
         let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
@@ -4312,7 +4429,7 @@ mod tests {
                 "preset_add",
                 json!({
                     "path": "p.yaml", "entries": { "folders": ["C:\\docs", "\\\\?\\D:\\lib"] },
-                    "backend": null, "after": null, "root_generation": null,
+                    "harness": null, "after": null, "root_generation": null,
                 }),
             ),
             (
@@ -4354,7 +4471,7 @@ mod tests {
                 json!({ "folder": quoted }),
                 preview,
                 "preview_folder",
-                json!({ "folder": "C:\\docs", "backend": null, "mode": null }),
+                json!({ "folder": "C:\\docs", "harness": null, "mode": null }),
             ),
         ];
         for (name, args, answer, method, given) in cases {
@@ -4397,7 +4514,7 @@ mod tests {
                 json!({ "path": "team/p.yaml", "items": ["a.md", "b.md"] }),
             ),
             (
-                "preset.setBackend",
+                "preset.setHarness",
                 json!({ "path": "team/p.yaml", "items": ["a.md", "b.md"] }),
             ),
         ];
@@ -4433,7 +4550,7 @@ mod tests {
             "path": "C:\\f",
             "refused": { "path": "C:/f", "code": "folder-path-cli-unsafe", "why": null },
             "loads": [{
-                "backend": "codex", "mode": "StreamJson", "predicted": true,
+                "harness": "codex", "mode": "StreamJson", "predicted": true,
                 "set": {
                     "loads": [{ "path": "AGENTS.md", "kind": "Instructions" }],
                     "omitted": [{ "path": ".codex/skills", "kind": "SkillRoot" }],
@@ -4460,10 +4577,10 @@ mod tests {
         assert_eq!(out, preview);
     }
 
-    /// `preset.add` and `preset.remove` take exactly one of `items` and `folders`; `preset.add`'s `backend` goes with
+    /// `preset.add` and `preset.remove` take exactly one of `items` and `folders`; `preset.add`'s `harness` goes with
     /// `items` only. Each mistake is the handler's own argument error — no args, the port never called.
     #[test]
-    fn preset_items_and_folders_are_one_of_and_backend_goes_with_items() {
+    fn preset_items_and_folders_are_one_of_and_harness_goes_with_items() {
         let cases = [
             (
                 "preset.add",
@@ -4472,7 +4589,7 @@ mod tests {
             ("preset.add", json!({ "path": "p.yaml" })),
             (
                 "preset.add",
-                json!({ "path": "p.yaml", "folders": ["C:/f"], "backend": "claude" }),
+                json!({ "path": "p.yaml", "folders": ["C:/f"], "harness": "claude" }),
             ),
             (
                 "preset.remove",
@@ -4548,7 +4665,7 @@ mod tests {
             ("preset.add", json!({ "path": "", "items": ["a.md"] })),
             (
                 "preset.add",
-                json!({ "path": "p.yaml", "items": ["a.md"], "backend": " " }),
+                json!({ "path": "p.yaml", "items": ["a.md"], "harness": " " }),
             ),
             (
                 "preset.add",
@@ -4560,8 +4677,8 @@ mod tests {
                 json!({ "path": "p.yaml", "section": "skills", "order": [], "base_rev": " " }),
             ),
             (
-                "preset.setBackend",
-                json!({ "path": "p.yaml", "items": ["a.md"], "backend": "" }),
+                "preset.setHarness",
+                json!({ "path": "p.yaml", "items": ["a.md"], "harness": "" }),
             ),
             (
                 "preset.save",
@@ -4570,7 +4687,7 @@ mod tests {
             ("preset.previewFolder", json!({ "folder": " " })),
             (
                 "preset.previewFolder",
-                json!({ "folder": "C:/f", "backend": "" }),
+                json!({ "folder": "C:/f", "harness": "" }),
             ),
         ];
         for (name, args) in cases {
@@ -4625,11 +4742,11 @@ mod tests {
             ),
             (
                 "preset.previewFolder",
-                json!({ "folder": "C:/f", "backend": "zzz" }),
+                json!({ "folder": "C:/f", "harness": "zzz" }),
                 refused(
                     PortClass::InvalidArgument,
-                    "backend-tag-unknown",
-                    json!({ "backend": "zzz" }),
+                    "harness-tag-unknown",
+                    json!({ "harness": "zzz" }),
                     None,
                 ),
                 ErrorCode::InvalidArgument,
@@ -4713,14 +4830,14 @@ mod tests {
             (
                 json!({ "path": "p.yaml", "folders": ["D:\\new"], "after": "\"C:\\docs\"" }),
                 json!({
-                    "path": "p.yaml", "entries": { "folders": ["D:\\new"] }, "backend": null,
+                    "path": "p.yaml", "entries": { "folders": ["D:\\new"] }, "harness": null,
                     "after": "C:\\docs", "root_generation": null,
                 }),
             ),
             (
                 json!({ "path": "p.yaml", "items": ["a.md"], "after": "\"b.md\"" }),
                 json!({
-                    "path": "p.yaml", "entries": { "items": ["a.md"] }, "backend": null,
+                    "path": "p.yaml", "entries": { "items": ["a.md"] }, "harness": null,
                     "after": "\"b.md\"", "root_generation": null,
                 }),
             ),
@@ -4747,7 +4864,7 @@ mod tests {
             "presets": ["P.yaml", "Q.yaml"],
             "cwd": "C:/work/bob",
             "workspace_lock": "conversed",
-            "backend": "claude",
+            "harness": "claude",
             "mode": "StreamJson",
             "base_rev": "b1",
             "takes_presets": true,
@@ -4954,19 +5071,16 @@ mod tests {
         );
     }
 
-    /// `preset.backendTags` answers the backend registry's words, in registry order.
+    /// `preset.harnessTags` answers the harness ids the doors accept, in registry order (ADR-0441).
     #[test]
-    fn backend_tags_answer_the_registry_words() {
+    fn harness_tags_answer_the_registry_words() {
         let out = call(
             &table(Vec::new(), FakeLibrary::answering(Ok(json!({})))),
-            "preset.backendTags",
+            "preset.harnessTags",
             json!({}),
         )
         .expect("reads");
-        let words: Vec<&str> = settings_checks()
-            .iter()
-            .map(|check| check.backend())
-            .collect();
+        let words = door_ids(&crate::backend::stand_in::StandInHarnesses);
         assert_eq!(out, json!({ "tags": words }));
         assert!(!words.is_empty());
     }

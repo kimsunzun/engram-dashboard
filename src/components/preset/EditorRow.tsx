@@ -32,7 +32,7 @@ export interface EditorRowProps {
   depth: number
   /** The ⋮⋮ reorder handle — piece D supplies it; absent = none drawn. */
   handle?: ReactNode
-  /** The backend tag — piece D supplies the chip that changes it; absent = none drawn. */
+  /** The harness tag — piece D supplies the chip that changes it; absent = none drawn. */
   tag?: ReactNode
   /** Drawn right after "Not found" on a missing row — piece C's [Relink]; absent or a row that is not missing = none. */
   afterMissing?: ReactNode

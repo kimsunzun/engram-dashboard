@@ -45,7 +45,7 @@ const ROOT_VIEW = preset(ROOT, {
   presets: [{ path: 'team/inner.yaml', line: 2 }],
   instructions: [{ path: 'team/rules.md', line: 3 }],
   skills: [
-    { path: 'team/zeta', backend: 'codex', line: 4 },
+    { path: 'team/zeta', harness: 'codex', line: 4 },
     { path: 'team/alpha', line: 5 },
   ],
   hooks: [{ path: 'team/hooky', line: 6 }],
@@ -292,7 +292,7 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
       [
         'preset.save',
         // ADR-0523: only the list that changed; ADR-0525 decision 2: no root generation.
-        { path: ROOT, skills: [{ path: 'team/zeta', backend: 'codex' }] },
+        { path: ROOT, skills: [{ path: 'team/zeta', harness: 'codex' }] },
       ],
     ])
     expect(unsaved()).toBeNull()
@@ -311,7 +311,7 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     expect(screen.getByRole('status').textContent).toBe('Saving…')
     await advance()
     fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
-    await act(async () => reply(preset(ROOT, { skills: [{ path: 'team/zeta', backend: 'codex', line: 4 }] })))
+    await act(async () => reply(preset(ROOT, { skills: [{ path: 'team/zeta', harness: 'codex', line: 4 }] })))
     await advance()
     expect(unsaved()).not.toBeNull()
     expect(screen.queryByRole('listitem', { name: 'rules.md' })).toBeNull()
@@ -334,7 +334,7 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
   })
 
   it('Ctrl+Z, Ctrl+Y and Ctrl+S reach the editor holding the focus through the key table', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
@@ -584,7 +584,7 @@ describe('PresetEditor — review round 1', () => {
   })
 
   it('× on the last row of a section keeps the focus in the editor, so Ctrl+Z works without pressing anything first', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       const remove = screen.getByRole('button', { name: 'Remove hooky' })
@@ -690,12 +690,12 @@ describe('PresetEditor — a save of a preset with lines this editor cannot show
     await advance()
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(sentLists()).toEqual([['skills']])
-    expect(calls('preset.save')[0][1]).toMatchObject({ path: ROOT, skills: [{ path: 'team/zeta', backend: 'codex' }] })
+    expect(calls('preset.save')[0][1]).toMatchObject({ path: ROOT, skills: [{ path: 'team/zeta', harness: 'codex' }] })
   })
 
   it('Ctrl+S saves without asking too, sending each changed list', async () => {
     answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('hooks', 1, 9)] })
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       fireEvent.click(screen.getByRole('button', { name: 'Remove hooky' }))
@@ -731,7 +731,7 @@ describe('PresetEditor — the missing row', () => {
 
 describe('PresetEditor — review round 2: one save at a time', () => {
   it('Save is off and Ctrl+S sends nothing while a save is out; once it answers, the next save goes', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       let reply: (v: unknown) => void = () => {}
       answer('preset.save', (args: Parameters<typeof savedAs>[0]) => new Promise(resolve => (reply = () => resolve(savedAs(args)))))
@@ -777,7 +777,7 @@ describe('PresetEditor — review round 2: one save at a time', () => {
     await act(async () => reply(undefined))
     await advance()
     expect((calls('preset.save')[0][1] as { hooks?: unknown }).hooks).toEqual([])
-    expect((calls('preset.save')[1][1] as { hooks?: unknown }).hooks).toEqual([{ path: 'team/hooky', backend: null }])
+    expect((calls('preset.save')[1][1] as { hooks?: unknown }).hooks).toEqual([{ path: 'team/hooky', harness: null }])
   })
 
   it('a failure arriving after more edits still shows, and stays until dismissed', async () => {
@@ -967,7 +967,7 @@ describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)'
     })
     fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
     await advance()
-    expect(writes()[writes().length - 1].instructions).toEqual([{ path: 'team/sub/rules.md', backend: null }])
+    expect(writes()[writes().length - 1].instructions).toEqual([{ path: 'team/sub/rules.md', harness: null }])
   })
 
   it('a draft the shell no longer holds is opened and read again, and the change it refused goes in', async () => {
@@ -1033,7 +1033,7 @@ describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)'
     await advance()
     expect(unsaved()).toBeNull()
     // The saved file, and an outside change to it: a clean draft takes it.
-    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, rev: 'r3', skills: [{ path: 'team/zeta', backend: 'codex', line: 4 }], hooks: [] })
+    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, rev: 'r3', skills: [{ path: 'team/zeta', harness: 'codex', line: 4 }], hooks: [] })
     await act(async () => {
       void invalidateLibrary()
     })

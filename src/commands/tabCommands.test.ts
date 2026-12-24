@@ -562,7 +562,7 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
     shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: null, notices_changed: false }))
-    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({
+    await expect(run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' })).resolves.toEqual({
       agent_id: 'a1',
       notices: [{ ...row, line: null }],
     })
@@ -578,13 +578,13 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
     shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: 'tok-1', notices_changed: true }))
-    await run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })
+    await run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' })
     expect(useLaunchNoticeQueue.getState().entries.map((e) => [e.agentId, e.token])).toEqual([['a1', 'tok-1']])
     expect(busCommand).not.toHaveBeenCalled()
     const waiting = { agentId: 'a2', notices: [{ ...row, line: null }], token: 'old', revision: 1 }
     useLaunchNoticeQueue.setState({ pending: [waiting] })
     shellSpawn(() => ({ agent_id: 'a2', notices: [], notice_token: null, notices_changed: true }))
-    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({ agent_id: 'a2', notices: [] })
+    await expect(run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' })).resolves.toEqual({ agent_id: 'a2', notices: [] })
     expect(busCommand).not.toHaveBeenCalled()
     expect(useLaunchNoticeQueue.getState().pending).toEqual([])
     expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a1'])
@@ -603,7 +603,7 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
         notices: [],
       }
     })
-    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' }) as Promise<unknown>).then(
       () => null,
       (e: unknown) => e,
     )
@@ -632,7 +632,7 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
         notices: [],
       }
     })
-    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' }) as Promise<unknown>).then(
       () => null,
       (e: unknown) => e,
     )
@@ -648,7 +648,7 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     shellSpawn(() => {
       throw { message: 'no such window', launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
     })
-    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' }) as Promise<unknown>).then(
       () => null,
       (e: unknown) => e,
     )
@@ -670,7 +670,7 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
         notices: [row],
       }
     })
-    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' }) as Promise<unknown>).then(
       () => null,
       (e: unknown) => e,
     )
@@ -784,5 +784,44 @@ describe('the in-page leave seam (person)', () => {
     askedLeave()!.settle(true)
     await result
     expect(setSlotContent).toHaveBeenLastCalledWith('v1', 's1', { type: 'settings', tab: 'other' })
+  })
+})
+
+// ADR-0448: the webview `agent.spawnInto` speaks the bus words — `harness` · `mode` reach the shell's `spawn_into` under those names.
+describe('agent.spawnInto → spawn_into', () => {
+  // The shell answers `spawn_into` with the agent and its notices (ADR-0491).
+  beforeEach(() => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'spawn_into' ? { agent_id: 'a1', notices: [], notice_token: null, notices_changed: false } : undefined,
+    )
+  })
+
+  it('passes harness as given and mode in its declared spelling, under the shell argument names harness · mode', async () => {
+    await run('agent.spawnInto', { cwd: 'C:/work', harness: 'codex', mode: 'streamjson' })
+    expect(invoke).toHaveBeenCalledWith('spawn_into', {
+      window: 'main',
+      tab: null,
+      slot: null,
+      harness: 'codex',
+      mode: 'StreamJson',
+      cwd: 'C:/work',
+    })
+  })
+
+  it('no mode goes as null — the harness default', async () => {
+    await run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude' })
+    expect(invoke).toHaveBeenCalledWith('spawn_into', expect.objectContaining({ harness: 'claude', mode: null }))
+  })
+
+  it('a missing or blank harness throws before the spawn, as in agent.spawn', () => {
+    for (const harness of [undefined, null, ' ', 3]) {
+      expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness })).toThrow(/^\[agent\.spawnInto\] harness is required/)
+    }
+    expect(invoke).not.toHaveBeenCalledWith('spawn_into', expect.anything())
+  })
+
+  it('an invalid mode throws before the spawn', () => {
+    expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude', mode: 'chat' })).toThrow(/^\[agent\.spawnInto\] invalid mode: chat/)
+    expect(invoke).not.toHaveBeenCalledWith('spawn_into', expect.anything())
   })
 })

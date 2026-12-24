@@ -237,11 +237,15 @@ pub(crate) async fn forward_to_daemon(
         })
         .map(|store| (store, agent_cmd.clone()));
     let mut sent = None;
-    let reply = client
-        .send_command_on_sent(agent_cmd, || {
+    let marked = client
+        .send_command_marked(agent_cmd, || {
             sent = screen_launch.as_ref().map(|(store, _)| store.mark());
         })
         .await;
+    let (reply, socket_epoch) = match marked {
+        Ok((event, socket_epoch)) => (Ok(event), Some(socket_epoch)),
+        Err(failure) => (Err(failure), None),
+    };
     if let (Some((store, activation)), Some(sent)) = (screen_launch, sent) {
         if let Some(seen) = launch_seen(&activation, &reply) {
             store.observe(seen, sent);
@@ -261,8 +265,19 @@ pub(crate) async fn forward_to_daemon(
         },
         Err(failure) => return Err(failure.to_string()),
     };
-    let value =
+    let mut value =
         serde_json::to_value(&event).map_err(|e| format!("failed to serialize reply: {e}"))?;
+    // ADR-0475: a bus reply carries the marker of the socket it came on, next to `reply` (`withSocketMarker` in
+    //   `src/api/tauriTransport.ts`) — a `runtime.status` answer and the `runtime-changed` push share one revision floor per
+    //   socket, as the usage pull and push do (ADR-0195).
+    if let (Some(reply), Some(socket_epoch)) = (
+        value
+            .get_mut("CommandReply")
+            .and_then(serde_json::Value::as_object_mut),
+        socket_epoch,
+    ) {
+        reply.insert("socket_epoch".to_owned(), socket_epoch.into());
+    }
     Ok(Some(value))
 }
 

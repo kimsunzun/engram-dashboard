@@ -13,6 +13,14 @@ export type { ReasonRow } from '../../crates/engram-dashboard-agent/bindings/Rea
 // ADR-0426: `library.refresh` — the reference graph's Refresh button.
 export type { LibraryRefreshArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryRefreshArgs'
 export type { LibraryRefreshOk } from '../../crates/engram-dashboard-agent/bindings/LibraryRefreshOk'
+// ADR-0441: `harness.list` — the agent harnesses and whether a create may pick each now.
+export type { HarnessListArgs } from '../../crates/engram-dashboard-agent/bindings/HarnessListArgs'
+export type { HarnessListOk } from '../../crates/engram-dashboard-agent/bindings/HarnessListOk'
+export type { HarnessRow } from '../../crates/engram-dashboard-agent/bindings/HarnessRow'
+// ADR-0469: `runtime.status` — the runtime store's progress.
+export type { RuntimeStatusArgs } from '../../crates/engram-dashboard-agent/bindings/RuntimeStatusArgs'
+export type { RuntimeStatusOk } from '../../crates/engram-dashboard-agent/bindings/RuntimeStatusOk'
+export type { RuntimeEntryRow } from '../../crates/engram-dashboard-agent/bindings/RuntimeEntryRow'
 // ADR-0419 · ADR-0492: the library commands — `library.emptyTrash` is sent only from the person's confirmed gesture, never
 //   from a registered command (ADR-0160 — a test in `src/commands` holds it).
 export type { LibraryAddMountArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryAddMountArgs'
@@ -65,8 +73,8 @@ export type { LibraryStatusOk } from '../../crates/engram-dashboard-agent/bindin
 // The preset commands.
 export type { PresetAddArgs } from '../../crates/engram-dashboard-agent/bindings/PresetAddArgs'
 export type { PresetAddOk } from '../../crates/engram-dashboard-agent/bindings/PresetAddOk'
-export type { PresetBackendTagsArgs } from '../../crates/engram-dashboard-agent/bindings/PresetBackendTagsArgs'
-export type { PresetBackendTagsOk } from '../../crates/engram-dashboard-agent/bindings/PresetBackendTagsOk'
+export type { PresetHarnessTagsArgs } from '../../crates/engram-dashboard-agent/bindings/PresetHarnessTagsArgs'
+export type { PresetHarnessTagsOk } from '../../crates/engram-dashboard-agent/bindings/PresetHarnessTagsOk'
 export type { PresetCheckArgs } from '../../crates/engram-dashboard-agent/bindings/PresetCheckArgs'
 export type { PresetCheckOk } from '../../crates/engram-dashboard-agent/bindings/PresetCheckOk'
 export type { PresetGetArgs } from '../../crates/engram-dashboard-agent/bindings/PresetGetArgs'
@@ -79,8 +87,8 @@ export type { PresetReorderArgs } from '../../crates/engram-dashboard-agent/bind
 export type { PresetReorderOk } from '../../crates/engram-dashboard-agent/bindings/PresetReorderOk'
 export type { PresetSaveArgs } from '../../crates/engram-dashboard-agent/bindings/PresetSaveArgs'
 export type { PresetSaveOk } from '../../crates/engram-dashboard-agent/bindings/PresetSaveOk'
-export type { PresetSetBackendArgs } from '../../crates/engram-dashboard-agent/bindings/PresetSetBackendArgs'
-export type { PresetSetBackendOk } from '../../crates/engram-dashboard-agent/bindings/PresetSetBackendOk'
+export type { PresetSetHarnessArgs } from '../../crates/engram-dashboard-agent/bindings/PresetSetHarnessArgs'
+export type { PresetSetHarnessOk } from '../../crates/engram-dashboard-agent/bindings/PresetSetHarnessOk'
 // ADR-0348 · ADR-0490: the agent preset commands.
 export type { AgentAttachPresetArgs } from '../../crates/engram-dashboard-agent/bindings/AgentAttachPresetArgs'
 export type { AgentAttachPresetOk } from '../../crates/engram-dashboard-agent/bindings/AgentAttachPresetOk'

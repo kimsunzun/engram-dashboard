@@ -68,9 +68,9 @@ export const ko = {
     spawn: '에이전트 생성(spawn)',
     create: '에이전트 생성', // Reuses the value of the ADR-0078 create submenu container label.
     createTerminal: '클로드코드 터미널', // Always created in render mode Terminal (xterm PTY) (ADR-0078).
-    createJson: '클로드코드 JSON', // Always created in render mode StreamJson (headless NDJSON→RichSlot) (ADR-0078).
+    createJson: '클로드코드 JSON', // Always created in render mode StreamJson (chat over ACP → RichSlot) (ADR-0078).
     createCodex: '코덱스 터미널', // Always created in output mode Terminal (interactive TUI).
-    createCodexJson: '코덱스 JSON', // Always created in output mode StreamJson (`codex app-server` resident JSON server).
+    createCodexJson: '코덱스 JSON', // Always created in output mode StreamJson (chat over ACP).
     spawnInto: '스폰 + 배치',
     kill: '에이전트 종료',
     monitor: '에이전트 모니터링',
@@ -106,8 +106,11 @@ export const ko = {
     failureEarlyExitAction: '다시 시도해 보세요',
     failureOther: '활성화에 실패했습니다',
     failureOtherAction: '다시 시도해 보세요',
+    failureRuntime: '에이전트 런타임을 준비하지 못했습니다',
+    failureRuntimeAction: '다시 시작해 보세요',
     // One-line form (text + recommended action) shared by the tree hover and the slot exit screen.
     failureLine: '{reason} — {action}',
+    failureLineDetail: '{reason}: {detail}',
     // AgentList action failure inline messages — a distinct key per action. Do not collapse.
     activateFailed: '활성화 실패: {err}',
     openFailed: '열기 실패: {err}',
@@ -162,6 +165,8 @@ export const ko = {
     tipUnused: '미사용',
     tipMore: '외 {count}개',
     showCommand: '참조 그래프에서 보기',
+    activateNodeCommand: '그래프 노드 선택',
+    focusNodeCommand: '그래프 노드 포커스',
   },
   /**
    * Usage limit slot (TRD S21 usage-limit-slot §1-8). The daemon and wire carry only status codes and numbers; the text is made here (PRD R28·R31).
@@ -241,6 +246,7 @@ export const ko = {
     queuedRemove: '목록에서 빼기',
     queuedMore: '외 {count}개',
     queuedListLabel: '보내기 대기 중인 입력', // Off-screen name (aria-label) — the list has no header line.
+    sendCommand: '메시지 보내기',
     toolGroupSetExpanded: '도구 묶음 펼치기·접기',
     toolGroupSearch: '검색 {count}',
     toolGroupRead: '읽기 {count}',
@@ -267,6 +273,23 @@ export const ko = {
     toolNoArgs: '인수',
     wait: 'Wait',
     droppedOutput: '이 출력 사건을 싣지 못했습니다',
+  },
+  runtime: {
+    preparing: '에이전트 런타임 준비 중',
+    stateUnknown: '확인 중…',
+    stateUnavailable: '사용할 수 없음',
+    stateQueued: '내려받기 대기 중',
+    stateDownloading: '내려받는 중',
+    stateVerifying: '검증 중',
+    stateUnpacking: '압축 푸는 중',
+    stateInstalling: '설치 중',
+    stateReady: '설치됨 — 에이전트를 띄우는 중',
+    stateOverride: '로컬 사본 사용 — 에이전트를 띄우는 중',
+    stateFailed: '실패',
+    progress: '{done} / {total} MB',
+    progressNoTotal: '{done} MB',
+    start: '다시 시작',
+    startFailed: '시작 실패: {err}',
   },
   /**
    * "Restore?" modal after an abnormal exit and the state file notices (TRD S21-storage §6-7). The sentences rest on the shell's contract (docs of `src-tauri/bindings/CrashCopyStatus.ts` · `RestoreStatusView.ts` · `StateFileStatus.ts`) — change both together.
@@ -323,6 +346,23 @@ export const ko = {
     dismiss: '알림 닫기',
     statusCmd: '연결 상태',
     reconnectCmd: '다시 연결',
+  },
+  keybindings: {
+    popupClose: '팝업 닫기',
+    renameCommit: '이름 변경 확정',
+    renameCancel: '이름 변경 취소',
+    listCommand: '단축키 목록',
+    setCommand: '단축키 지정',
+    resetCommand: '단축키 초기화',
+    keyRunFailed: '단축키 {key}({command}) 실행 실패: {error}',
+    dismissKeyRunFailed: '단축키 알림 닫기',
+    rowsSkipped: 'keybindings.json의 일부 항목이 적용되지 않았습니다({count}개). 에이전트에게 keybindings.list로 확인해 달라고 하세요.',
+    fileNewer: 'keybindings.json이 이 앱의 더 새 버전으로 저장되어 단축키 변경이 적용되지 않았습니다. 파일은 그대로 둡니다.',
+    fileUnusable:
+      'keybindings.json을 쓸 수 없어(손상, 알 수 없는 형식 등) 단축키 변경이 적용되지 않았습니다. 다음에 앱에서 단축키를 바꾸면 이 파일의 사본을 따로 보관합니다.',
+    fileOversized: 'keybindings.json이 크기 제한을 넘어 단축키 변경이 적용되지 않았습니다. 파일을 직접 줄이거나 지우세요.',
+    fileUnreadable: 'keybindings.json을 읽지 못했습니다. 이번 실행에서 앞서 읽은 단축키 변경은 그대로 적용됩니다.',
+    dismissFileNotice: '단축키 파일 알림 닫기',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {
@@ -485,6 +525,9 @@ export const ko = {
     mountNotAFolder: '폴더가 아님',
     instructionsList: '지침 {names}',
     skillsList: '스킬 {names}',
+    acpNoSystemPrompt: '이 에이전트는 채팅에서 지침을 받지 않아 지침을 보내지 않았습니다.',
+    acpInstructionsDeferred: '바뀐 지침은 다시 연 이 세션이 아니라 에이전트의 다음 압축 때 적용됩니다.',
+    acpResumedWithoutHistory: '에이전트가 기록 없이 대화를 다시 열어 이전 메시지가 표시되지 않습니다.',
     codexTerminalOmitted: 'Codex 터미널 모드는 프리셋 지침과 스킬을 지원하지 않습니다.',
     codexTerminalOmittedNotApplied: 'Codex 터미널 모드는 프리셋 지침과 스킬을 지원하지 않습니다. 적용되지 않음: {items}',
     codexTerminalFolderOmitted: 'Codex 터미널 모드는 폴더 항목을 지원하지 않습니다. 적용되지 않은 폴더: {folder}',
@@ -514,7 +557,7 @@ export const ko = {
     blockLine: '{subject}: {reason}',
     subjectFolder: '폴더 {path}',
     subjectWorkingFolder: '작업 폴더 {path}',
-    subjectCommandLine: '{backend} 명령줄',
+    subjectCommandLine: '{harness} 명령줄',
     subjectLibrary: '라이브러리',
     subjectMount: '라이브러리 마운트 {mount}',
     subjectLine: '{subject} ({line}번째 줄)',
@@ -532,14 +575,20 @@ export const ko = {
     itemPathInvalid: '라이브러리 경로가 아님',
     presetMultiDocument: '프리셋 파일에 YAML 문서가 둘 이상 있음',
     presetCycle: '프리셋이 자기 자신을 포함함',
-    backendTagUnknown: '알 수 없는 백엔드 태그 {backend}',
-    backendTagUnknownBare: '알 수 없는 백엔드 태그',
-    backendTagNotAllowed: '여기에는 백엔드 태그 {backend}을(를) 쓸 수 없음',
-    backendTagNotAllowedBare: '여기에는 백엔드 태그를 쓸 수 없음',
+    harnessTagUnknown: '알 수 없는 하네스 태그 {harness}',
+    harnessTagUnknownBare: '알 수 없는 하네스 태그',
+    harnessTagNotAllowed: '여기에는 하네스 태그 {harness}을(를) 쓸 수 없음',
+    harnessTagNotAllowedBare: '여기에는 하네스 태그를 쓸 수 없음',
+    tagKeyRenamed: '항목의 하네스 태그가 옛 키 {key}에 있음',
+    tagKeyRenamedBare: '항목의 하네스 태그가 옛 키에 있음',
+    tagKeyFixRename: '키 이름을 harness로 바꾸세요',
+    tagKeyFixRemove: '키를 지우세요 — 이 목록은 태그를 받지 않음',
+    agentHarnessUnavailable: '에이전트 하네스 {harness}을(를) 쓸 수 없음',
+    agentHarnessUnavailableBare: '에이전트 하네스를 쓸 수 없음',
     folderPathRelative: '폴더 경로가 절대 경로가 아님',
     folderPathCliUnsafe: '에이전트 명령줄에 이 폴더 경로를 넣을 수 없음',
-    skillNameInvalid: '백엔드가 스킬 이름 {name}을(를) 거부함',
-    skillNameInvalidBare: '백엔드가 스킬 이름을 거부함',
+    skillNameInvalid: '하네스가 스킬 이름 {name}을(를) 거부함',
+    skillNameInvalidBare: '하네스가 스킬 이름을 거부함',
     skillNameConflict: '이름이 {name}인 스킬이 여럿임',
     skillNameConflictBare: '같은 이름의 스킬이 여럿임',
     libraryUnavailable: '읽을 수 없음',
@@ -975,8 +1024,8 @@ export const ko = {
   presetEditorD: {
     reorderHandle: '끌어서 순서 바꾸기 (Alt+↑ / Alt+↓)',
     tagCommon: '공통',
-    tagLabel: '{name}의 백엔드 표시: {tag}',
-    tagsFailed: '백엔드 표시 목록을 읽지 못했습니다: {why}',
+    tagLabel: '{name}의 하네스 태그: {tag}',
+    tagsFailed: '하네스 태그 목록을 읽지 못했습니다: {why}',
   },
   graphLinks: {
     graph: '그래프',

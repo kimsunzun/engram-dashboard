@@ -15,7 +15,10 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import type { SlotContent } from '../../api/layoutTypes'
 import type { AgentBackendKind } from '../../api/types'
 import { fireAndForget } from '../../commands/dispatch'
+import type { KeyContext } from '../../commands/registry'
 import { t } from '../../i18n'
+import { registerOpenPopup } from '../../keymap/openPopups'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import {
   blocksRefresh,
   useUsagePending,
@@ -903,16 +906,16 @@ function UsagePopup({
   }, [positioned])
 
   useEffect(() => {
+    const popup = ref.current
+    if (!popup) return
     const inPopup = (node: Node | null) => node !== null && (ref.current?.contains(node) ?? false)
     const inOwner = (node: Node | null) => node !== null && (ownerRef.current?.contains(node) ?? false)
-    // Esc only when focus is in the popup · summary row — Esc elsewhere is not intercepted. ★Also closes when focus is nowhere (body·null)★: if the focused element inside the popup goes away focus drops to body, and blocking then leaves the mouse as the only way to close.
-    //   When focus went to another element, focusin below has already closed the popup. Focus on the summary row (⟳ etc.) is left in place.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      const active = document.activeElement
-      if (active === null || active === document.body || inPopup(active)) onClose(true)
-      else if (inOwner(active)) onClose(false)
-    }
+    // ADR-0530: Esc is a keymap row — the `popup` row while focus is inside the popup, the `global` row (this registration) while it is
+    //   on the summary row or the body (the focused element inside the popup went away; otherwise only the mouse could close it). When
+    //   focus went anywhere else, focusin below has already closed the popup. Focus on the summary row (⟳ etc.) is left in place.
+    const close = (ctx: KeyContext) => onClose(!inOwner(ctx.target))
+    const unregister = registerOpenPopup(popup, close)
+    const release = provideWidgetHandler(popup, 'popup.close', close)
     // A press on the summary row does not close — the summary button closes by its own click (closing here too would make that click reopen it at once), and ⟳ refreshes with the popup left open.
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node
@@ -923,12 +926,12 @@ function UsagePopup({
       const target = e.target as Node
       if (!inPopup(target) && !inOwner(target)) onClose(false)
     }
-    document.addEventListener('keydown', onKey)
     // Capture phase — a press on a window-drag spot does not reach the bubble phase (`layout/titleRow/dragRegion.ts`) and does not move focus either, so focusin below does not come.
     document.addEventListener('mousedown', onDown, true)
     document.addEventListener('focusin', onFocusIn)
     return () => {
-      document.removeEventListener('keydown', onKey)
+      unregister()
+      release()
       document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('focusin', onFocusIn)
     }
@@ -941,6 +944,8 @@ function UsagePopup({
       role="dialog"
       aria-label={t('usage.popupLabel')}
       data-usage-popup=""
+      // ADR-0530: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc inside the popup runs its `popup.close` row.
+      data-engram-overlay="1"
       tabIndex={-1}
       style={{
         position: 'fixed',

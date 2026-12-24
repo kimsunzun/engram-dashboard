@@ -32,7 +32,7 @@ const VIEW: AgentPresetsOk = {
   presets: ['team/a.yaml', 'team/b.yaml'],
   cwd: 'D:/work',
   workspace_lock: null,
-  backend: 'claude',
+  harness: 'claude',
   mode: 'Terminal',
   base_rev: 'r',
   takes_presets: true,

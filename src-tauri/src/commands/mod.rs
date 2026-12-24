@@ -2,6 +2,8 @@ pub mod agent;
 pub mod autostart;
 pub mod discovery;
 pub mod first_paint;
+// ADR-0528: `keybindings_get` · `keybindings_write` and the `keybindings:changed` notification.
+pub mod keybindings;
 pub mod layout;
 // The launch-block window's Tauri side — daemon reads, the window, and its invokes (`crate::launch_block`).
 pub mod launch_block;
@@ -38,6 +40,7 @@ pub use agent::*;
 pub use autostart::*;
 pub use discovery::*;
 pub use first_paint::*;
+pub use keybindings::*;
 pub use layout::*;
 pub use library_view::*;
 pub use peer_state::*;

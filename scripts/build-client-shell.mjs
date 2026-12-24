@@ -89,7 +89,8 @@ const exePath = join(
 // Environment variables go to the child only — exporting them to this process or the calling shell would taint even the release build that runs afterwards
 // (`scripts/tauri-cli.mjs` rejects that case, but not leaking in the first place comes first).
 // cargo writes progress and errors to stderr, so it does not break the stdout contract (one path line).
-const build = spawnSync('cargo', ['build', '-p', 'engram-dashboard'], {
+// ADR-0543: through the runner that records the build folders used; it keeps cargo's stdout free of its JSON.
+const build = spawnSync(process.execPath, [join(ROOT, 'scripts', 'build-output', 'cargo.mjs'), 'build', '-p', 'engram-dashboard'], {
   cwd: ROOT,
   env: { ...process.env, TAURI_CONFIG: config.json },
   stdio: 'inherit',

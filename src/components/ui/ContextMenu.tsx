@@ -1,23 +1,34 @@
 // The app's one context menu — rows, separators, disabled and checked rows, up to two submenu levels — placed through `FloatingLayer`
 //   (PRD R59: no per-feature copy). Its role is drawing and closing: a row's action is the caller's `onSelect`, so the slot menu routes
 //   it to the command registry (`SlotContextMenu`) and a screen to its own handler. It closes on a press outside it (capture phase —
-//   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`) and after a row runs.
+//   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`), after a row runs and when its tab
+//   stops being shown (`FloatingLayer`'s `onTabHidden`).
 // Keyboard (WAI-ARIA menu pattern): the focus moves into the menu when it opens; ↑ / ↓ (wrapping), Home / End move between enabled
 //   rows; → / Enter / Space open a submenu and ← / Esc close it; Enter / Space run a row; Esc and Tab close the menu. Handled keys go no
-//   further (neither to the React tree around the opener nor to the window's key table). No type-ahead.
-// When it closes with the focus inside it, the focus goes back to where it was when the menu opened — unless a row's action moved it;
-//   an opener that cannot take it (gone, or hidden since — a browser does not focus what it does not render) hands it to `focusFallback`.
+//   further (to the React tree around the opener). No type-ahead.
+// ADR-0530, ADR-0533: Esc is the keymap's `popup` row (`popup.close`), whose handlers the menu and each open submenu provide, and the menu
+//   is a registered open popup while open (`useMenuFocus`). The menu's own Esc branches act only where no keymap runs
+//   (`isKeymapInstalled` — the launch-block window, `pages/LaunchBlockedPage.tsx`): with one, an unbound Esc leaves the menu open.
+// When it closes with the focus inside it or on the body, the focus goes back to where it was when the menu opened — unless a row's action
+//   moved it, or its tab is no longer shown; an opener that cannot take it (gone, or hidden since — a browser does not focus what it
+//   does not render) hands it to `focusFallback`, else to the slot's root (`returnFocus`).
 // A contextmenu inside it goes no further: React bubbles it through the portal to the opener's ancestors, where a slot opens its own menu
 //   (`LayoutLeaf.tsx`) — and the Menu key's contextmenu should land here: read from Chromium's code (sent on keyup) and this menu
-//   taking the focus in a requestAnimationFrame; unverified in WebView2 (QA, live).
+//   taking the focus as soon as it is shown; unverified in WebView2 (QA, live).
 // ADR-0493
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, SyntheticEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
+import { isKeymapInstalled } from '../../commands/keybindings'
 import { useLanguage } from '../../i18n/react'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { registerOpenPopup } from '../../keymap/openPopups'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import FloatingLayer from './FloatingLayer'
 import { FLOATING_MARGIN, placeFloating, viewportRect, type FloatingAnchor, type Rect } from './floatingPlacement'
+import { returnFocus } from './returnFocus'
+import { useTabShown } from './tabShown'
 
 /** One row — an action (`onSelect`) or a submenu (`children`, two levels at most: a third level's `children` are ignored, ADR-0514). A disabled submenu row does not open. */
 export interface ContextMenuItem {
@@ -30,6 +41,8 @@ export interface ContextMenuItem {
   checked?: boolean
   /** Drawn dimmed; pressing it neither runs nor closes, and a submenu row does not open. */
   disabled?: boolean
+  /** The key that runs the row's action here, drawn right-aligned (ADR-0535 — the caller works it out); absent = none. */
+  keyLabel?: string
   onSelect?: () => void
   children?: ContextMenuItem[]
 }
@@ -43,16 +56,19 @@ export type ContextMenuPlace = { x: number; y: number; rect?: never } | { rect: 
 
 export type ContextMenuProps = ContextMenuPlace & {
   items: ContextMenuItem[]
+  /** Called at most once per opening. */
   onClose: () => void
   /**
    * The marker attribute prefix: rows carry `data-<prefix>-item`, submenu rows `data-<prefix>-container`, submenus
-   * `data-<prefix>-flyout`, disabled rows `data-<prefix>-disabled`. Default `context-menu`.
+   * `data-<prefix>-flyout`, disabled rows `data-<prefix>-disabled`, key labels `data-<prefix>-key`. Default `context-menu`.
    */
   markerPrefix?: string
   /** false only for `SlotContextMenu` — see `FloatingLayer`'s `portal`. */
   portal?: boolean
-  /** Where the focus goes when the menu closes holding it and its opener cannot take it; absent = nowhere (`<body>`). */
+  /** Where the focus goes when the menu closes holding it and its opener cannot take it; absent = the slot's root, if any (`returnFocus`). */
   focusFallback?: () => HTMLElement | null
+  /** Set to the menu's element while it is mounted. */
+  menuRef?: RefObject<HTMLDivElement | null>
 }
 
 // Windows' default menu show delay (`MenuShowDelay`) is 400 ms; the submenu waits a little less before closing on pointer leave, so a
@@ -69,10 +85,15 @@ export function flyoutPosition(
   vw: number,
   vh: number,
 ): { top: number; left: number } {
-  const overflowRight = anchorRight + fw > vw
+  const fitsRight = anchorRight + fw <= vw
   const fitsLeft = anchorLeft - fw >= FLOATING_MARGIN
-  const left = overflowRight && fitsLeft ? anchorLeft - fw : anchorRight
-  // Extreme-case defense for when it still overflows after flipping.
+  // Neither side fits: the wider one, so that pulled into the window below it covers as little of its row as it can.
+  const left = fitsRight
+    ? anchorRight
+    : fitsLeft || anchorLeft > vw - anchorRight
+      ? anchorLeft - fw
+      : anchorRight
+  // Pulled into the window when it still overflows.
   const clampedLeft = Math.max(FLOATING_MARGIN, Math.min(left, Math.max(FLOATING_MARGIN, vw - fw - FLOATING_MARGIN)))
   const top =
     anchorTop + fh > vh ? Math.max(FLOATING_MARGIN, Math.min(anchorTop, vh - fh - FLOATING_MARGIN)) : anchorTop
@@ -84,8 +105,13 @@ const MENU_STYLE: CSSProperties = {
   border: '1px solid var(--border)',
   borderRadius: '4px',
   minWidth: '150px',
+  // Its natural width wherever it sits: a fixed box with no width shrinks to the room left of the window edge, so one measured near the
+  //   right edge would never flip.
+  width: 'max-content',
   boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
 }
+/** A submenu is never wider than the window (its labels wrap), so placement can keep it inside; the menu itself is capped by `FloatingLayer`. */
+const FLYOUT_MAX_WIDTH = `calc(100vw - ${2 * FLOATING_MARGIN}px)`
 const ROW_STYLE: CSSProperties = { padding: '6px 12px', cursor: 'pointer', color: 'var(--text)' }
 const DISABLED_ROW_STYLE: CSSProperties = { ...ROW_STYLE, cursor: 'default', opacity: 0.4 }
 
@@ -122,31 +148,141 @@ function moveFocus(e: KeyboardEvent<HTMLElement>, top: HTMLElement): boolean {
   return true
 }
 
-export default function ContextMenu(props: ContextMenuProps) {
-  const { items, onClose, markerPrefix = 'context-menu', portal = true } = props
-  const focusFallback = useRef(props.focusFallback)
-  focusFallback.current = props.focusFallback
-  const anchor: FloatingAnchor = props.rect ? { kind: 'side', rect: props.rect, side: 'bottom' } : { kind: 'point', x: props.x, y: props.y }
-  const ref = useRef<HTMLDivElement>(null)
-  // ADR-0373: a language switch changes the labels and so the menu size — re-render so the layer measures again.
-  useLanguage()
-  const [opener] = useState(() => document.activeElement as HTMLElement | null)
+interface MenuFocus {
+  /** Call when the menu is shown: it takes the focus once per opening, and registers. */
+  shown(): void
+  /** Closes the menu without running a row. */
+  dismiss(): void
+  /** Runs a row's action with the focus back at the opener, then closes the menu. */
+  act(action: (() => void) | undefined): void
+}
+
+/**
+ * ADR-0530, ADR-0533: the menu's focus and its place in the open-popup registry. Once shown, it focuses the menu itself, not its first
+ * row; a `focusin` or a press outside it closes it; its `popup` area row runs `popup.close`, which this provides. Once the focus has
+ * landed in it, it is also a registered open popup (its own owner, no terminal or text input in it), so the `global` Esc row still closes
+ * it when its focused element went away and the focus fell to the body without a `focusin` (a removed row); every close here leaves the
+ * registry at once, before the parent's close commits. On unmount the focus goes back only while it is still inside the menu or on the
+ * body, so an action that moved it (a rename field it mounted) keeps it — and not at all into a tab that is no longer shown.
+ * An owner that opens a menu again in the same update as this one's close keeps the instance: that is a new opening — it takes the
+ * focus, registers and asks to close again.
+ */
+function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, focusFallback?: () => HTMLElement | null): MenuFocus {
+  // Read in render, before the menu takes the focus.
+  const [firstOpener] = useState(() => document.activeElement)
+  const opener = useRef(firstOpener)
+  const frame = useRef<Element | null>(null)
+  const tabShown = useTabShown()
+  const latest = useRef({ onClose, focusFallback, tabShown })
+  latest.current = { onClose, focusFallback, tabShown }
+  const taken = useRef(false)
+  const unregister = useRef<(() => void) | null>(null)
+  // While a row acts, the focus goes back to the opener outside the menu — that is no reason to close before the action ran.
+  const acting = useRef(false)
+  // The parent was asked to close, or took the menu away: giving the focus back is then a `focusin` outside that must not ask again.
+  const closed = useRef(false)
+  // Rendered although it asked to close before this render: the owner opened a menu again. (A close asked for after the render, as when
+  //   its tab is hidden, is still on its way to the owner.)
+  const openedAgain = closed.current
+
+  const giveBack = useCallback(() => {
+    if (latest.current.tabShown) returnFocus(opener.current, frame.current, () => latest.current.focusFallback?.() ?? null)
+  }, [])
+  const leaveRegistry = useCallback(() => {
+    unregister.current?.()
+    unregister.current = null
+  }, [])
+  const dismiss = useCallback(() => {
+    leaveRegistry()
+    if (closed.current) return
+    closed.current = true
+    latest.current.onClose()
+  }, [leaveRegistry])
+  const shown = useCallback(() => {
+    const menu = ref.current
+    if (taken.current || menu === null) return
+    taken.current = true
+    // A menu in the window's top layer is outside its slot — its opener is not.
+    frame.current = (menu.closest(SLOT_FRAME_SELECTOR) ?? opener.current?.closest(SLOT_FRAME_SELECTOR)) ?? null
+    menu.focus()
+    // Only a menu the focus landed in meets the registration conditions (ADR-0530 decision 1).
+    if (menu.contains(document.activeElement)) unregister.current = registerOpenPopup(menu, dismiss)
+  }, [ref, dismiss])
+  const act = useCallback(
+    (action: (() => void) | undefined) => {
+      acting.current = true
+      leaveRegistry()
+      try {
+        // ADR-0531: before the action, so one that records the focused element (the agent monitoring picker's store) records the
+        //   opener, not this menu.
+        giveBack()
+        action?.()
+      } finally {
+        acting.current = false
+        dismiss()
+      }
+    },
+    [giveBack, leaveRegistry, dismiss],
+  )
 
   useEffect(() => {
-    // The layer keeps the box hidden, and so unfocusable, until a render after this one has placed it.
-    const id = requestAnimationFrame(() => ref.current?.focus())
-    return () => cancelAnimationFrame(id)
-  }, [])
+    const menu = ref.current
+    if (!menu) return
+    const outside = (e: Event) => {
+      if (!acting.current && !menu.contains(e.target as Node)) dismiss()
+    }
+    document.addEventListener('focusin', outside)
+    // Capture phase — pressing the window-drag area never reaches the bubble phase (`layout/titleRow/dragRegion.ts`).
+    document.addEventListener('mousedown', outside, true)
+    const release = provideWidgetHandler(menu, 'popup.close', dismiss)
+    return () => {
+      document.removeEventListener('focusin', outside)
+      document.removeEventListener('mousedown', outside, true)
+      release()
+      leaveRegistry()
+      // The focus was on the body already, or its element left with this commit.
+      const active = document.activeElement
+      if (active === null || active === document.body) giveBack()
+    }
+  }, [ref, dismiss, giveBack, leaveRegistry])
 
-  // A layout cleanup runs while the menu is still in the document, so the focus can still be seen inside it.
+  // A layout cleanup runs while the menu is still in the document, so the focus can still be seen inside it — and is back before a
+  //   dialog opened in the same commit records it.
   useLayoutEffect(() => {
     const menu = ref.current
+    closed.current = false
     return () => {
-      if (!menu?.contains(document.activeElement)) return
-      if (opener?.isConnected) opener.focus()
-      if (document.activeElement !== opener) focusFallback.current?.()?.focus()
+      closed.current = true
+      if (menu?.contains(document.activeElement)) giveBack()
     }
-  }, [opener])
+  }, [ref, giveBack])
+
+  useLayoutEffect(() => {
+    if (!openedAgain) return
+    closed.current = false
+    taken.current = false
+    // The focus still in the menu came from no new opener.
+    if (!ref.current?.contains(document.activeElement)) opener.current = document.activeElement
+    shown()
+  })
+
+  return { shown, dismiss, act }
+}
+
+export default function ContextMenu(props: ContextMenuProps) {
+  const { items, onClose, markerPrefix = 'context-menu', portal = true } = props
+  const anchor: FloatingAnchor = props.rect ? { kind: 'side', rect: props.rect, side: 'bottom' } : { kind: 'point', x: props.x, y: props.y }
+  const own = useRef<HTMLDivElement>(null)
+  const ref = props.menuRef ?? own
+  // ADR-0373: a language switch changes the labels and so the menu size — re-render so the layer measures again.
+  useLanguage()
+  const { shown, dismiss, act } = useMenuFocus(ref, onClose, props.focusFallback)
+  // The layer moves its box without rendering its rows — an open submenu follows its row only when it is rendered (and measured) again.
+  const [, onMoved] = useReducer((n: number) => n + 1, 0)
+  const onPlaced = () => {
+    shown()
+    onMoved()
+  }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (moveFocus(e, ref.current!)) {
@@ -157,8 +293,8 @@ export default function ContextMenu(props: ContextMenuProps) {
     if (e.key === 'Enter' || e.key === ' ') {
       const active = document.activeElement as HTMLElement | null
       if (active && active !== ref.current && ref.current!.contains(active)) active.click()
-    } else if (e.key === 'Escape' || e.key === 'Tab') {
-      onClose()
+    } else if ((e.key === 'Escape' && !isKeymapInstalled()) || e.key === 'Tab') {
+      dismiss()
     } else {
       return
     }
@@ -166,19 +302,13 @@ export default function ContextMenu(props: ContextMenuProps) {
     e.stopPropagation()
   }
 
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
-    }
-    document.addEventListener('mousedown', handler, true)
-    return () => document.removeEventListener('mousedown', handler, true)
-  }, [onClose])
-
   return (
     <FloatingLayer
       ref={ref}
       anchor={anchor}
       portal={portal}
+      onPlaced={onPlaced}
+      onTabHidden={dismiss}
       role="menu"
       tabIndex={-1}
       onKeyDown={onKeyDown}
@@ -186,7 +316,8 @@ export default function ContextMenu(props: ContextMenuProps) {
         e.preventDefault()
         e.stopPropagation()
       }}
-      // ADR-0237: while open, the chat area's Esc does not interrupt the turn (marker of `interruptKey.ts`).
+      // ADR-0526: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc in the menu runs its `popup.close` row. ADR-0237: also
+      //   keeps the chat area's Esc from interrupting the turn while the menu is up (`agent.interrupt`'s `when`, `agentCommands.ts`).
       data-engram-overlay="1"
       style={{ ...MENU_STYLE, zIndex: 1000, fontFamily: 'var(--font-ui)', fontSize: '12px', outline: 'none' }}
     >
@@ -195,7 +326,7 @@ export default function ContextMenu(props: ContextMenuProps) {
           {item.separatorBefore && (
             <div role="separator" style={{ height: '1px', background: 'var(--border)', margin: '2px 0' }} />
           )}
-          <MenuRow item={item} prefix={markerPrefix} onClose={onClose} level={1} />
+          <MenuRow item={item} prefix={markerPrefix} act={act} level={1} />
         </div>
       ))}
     </FloatingLayer>
@@ -203,7 +334,7 @@ export default function ContextMenu(props: ContextMenuProps) {
 }
 
 /** One action row — top level and submenu children draw the same thing. */
-function LeafRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: string; onClose: () => void }) {
+function LeafRow({ item, prefix, act }: { item: ContextMenuItem; prefix: string; act: MenuFocus['act'] }) {
   const enabled = !item.disabled
   return (
     <div
@@ -211,44 +342,47 @@ function LeafRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
       {...(item.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
       {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
       tabIndex={-1}
-      style={{ ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE), outline: 'none' }}
+      style={{ ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE), outline: 'none', display: 'flex', alignItems: 'center' }}
       onMouseEnter={enabled ? highlightOn : undefined}
       onMouseLeave={enabled ? highlightOff : undefined}
       onFocus={enabled ? highlightOn : undefined}
       onBlur={enabled ? highlightOff : undefined}
       onClick={e => {
         e.stopPropagation()
-        if (!enabled) return
-        item.onSelect?.()
-        onClose()
+        if (enabled) act(item.onSelect)
       }}
     >
       {item.checked !== undefined && (
-        <span aria-hidden="true" style={{ display: 'inline-block', width: '1.2em' }}>
+        <span aria-hidden="true" style={{ display: 'inline-block', width: '1.2em', flexShrink: 0 }}>
           {item.checked ? '✓' : ''}
         </span>
       )}
       {item.label}
+      {item.keyLabel !== undefined && (
+        <span {...{ [`data-${prefix}-key`]: '' }} style={{ marginLeft: 'auto', paddingLeft: '12px', opacity: 0.6, whiteSpace: 'nowrap' }}>
+          {item.keyLabel}
+        </span>
+      )}
     </div>
   )
 }
 
 /**
  * `level` = the submenu level this row's flyout opens at (1 = from the menu itself, 2 = from a flyout row; ADR-0514 stops at 2).
- * `parentPlace` = where the flyout holding this row sits (level 2 only).
+ * `keepParentOpen` = cancels a pending pointer-leave close of the row whose flyout holds this one (level 2 only).
  */
 function MenuRow({
   item,
   prefix,
-  onClose,
+  act,
   level,
-  parentPlace,
+  keepParentOpen,
 }: {
   item: ContextMenuItem
   prefix: string
-  onClose: () => void
+  act: MenuFocus['act']
   level: 1 | 2
-  parentPlace?: { top: number; left: number } | null
+  keepParentOpen?: () => void
 }) {
   const isContainer = !!item.children && item.children.length > 0
   const rowRef = useRef<HTMLDivElement>(null)
@@ -259,7 +393,7 @@ function MenuRow({
   // Opened from the keyboard: its first row takes the focus once the flyout is placed (it is hidden, so unfocusable, before).
   const [focusChild, setFocusChild] = useState(false)
   // ADR-0373: the flyout's size follows its labels' language — measure again on a switch.
-  const lang = useLanguage()
+  useLanguage()
   const enabled = !item.disabled
   const closeTimer = useRef<number | null>(null)
   const cancelClose = () => {
@@ -289,11 +423,13 @@ function MenuRow({
     if (open && !enabled) closeSubmenu()
   })
 
+  // Measured after every render, not on chosen deps: the row moves and widens with the menu or the flyout holding it (their placing,
+  //   their labels and keys) and the flyout with its own rows. Equal coordinates keep the state, so this settles.
   useLayoutEffect(() => {
     if (!isContainer || !open || !rowRef.current || !flyoutRef.current) return
     const anchor = rowRef.current.getBoundingClientRect()
     const fly = flyoutRef.current.getBoundingClientRect()
-    setFlyoutPos(
+    const next =
       level === 1
         ? flyoutPosition(anchor.left, anchor.right, anchor.top, fly.width, fly.height, window.innerWidth, window.innerHeight)
         // ADR-0498 · ADR-0514: the second level is a new floating part, so it takes the shared rule; the first level is not yet moved.
@@ -302,10 +438,22 @@ function MenuRow({
             size: { width: fly.width, height: fly.height },
             boundary: viewportRect(),
             gap: 0,
-          }),
-    )
-    // The parent flyout's place is a dependency: on a language switch it is placed after this one measured, which moves this row.
-  }, [isContainer, open, lang, level, parentPlace?.top, parentPlace?.left])
+          })
+    setFlyoutPos(prev => (prev !== null && prev.top === next.top && prev.left === next.left ? prev : { top: next.top, left: next.left }))
+  })
+
+  // ADR-0530: the keymap's Esc row in the flyout closes the flyout alone. It takes the key before the rows' `onKeyDownCapture`, so it
+  //   keeps the outer flyout open itself.
+  const closeByKey = useRef(() => {})
+  closeByKey.current = () => {
+    keepParentOpen?.()
+    closeSubmenu()
+  }
+  useLayoutEffect(() => {
+    const flyout = flyoutRef.current
+    if (!open || flyout === null) return
+    return provideWidgetHandler(flyout, 'popup.close', () => closeByKey.current())
+  }, [open])
 
   useEffect(() => {
     if (!open || !focusChild || !flyoutPos || !flyoutRef.current) return
@@ -320,7 +468,7 @@ function MenuRow({
     return () => window.removeEventListener('resize', closeSubmenu)
   }, [open])
 
-  if (!isContainer) return <LeafRow item={item} prefix={prefix} onClose={onClose} />
+  if (!isContainer) return <LeafRow item={item} prefix={prefix} act={act} />
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!enabled) return
@@ -328,7 +476,7 @@ function MenuRow({
     if (!inFlyout && e.target === itemRef.current && (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) {
       openSubmenu()
       setFocusChild(true)
-    } else if (inFlyout && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
+    } else if (inFlyout && (e.key === 'ArrowLeft' || (e.key === 'Escape' && !isKeymapInstalled()))) {
       closeSubmenu()
     } else {
       return
@@ -385,6 +533,7 @@ function MenuRow({
           role="menu"
           style={{
             ...MENU_STYLE,
+            maxWidth: FLYOUT_MAX_WIDTH,
             position: 'fixed',
             top: flyoutPos?.top ?? 0,
             left: flyoutPos?.left ?? 0,
@@ -395,9 +544,9 @@ function MenuRow({
         >
           {item.children!.map(child =>
             level === 1 ? (
-              <MenuRow key={child.id} item={child} prefix={prefix} onClose={onClose} level={2} parentPlace={flyoutPos} />
+              <MenuRow key={child.id} item={child} prefix={prefix} act={act} level={2} keepParentOpen={cancelClose} />
             ) : (
-              <LeafRow key={child.id} item={child} prefix={prefix} onClose={onClose} />
+              <LeafRow key={child.id} item={child} prefix={prefix} act={act} />
             ),
           )}
         </div>

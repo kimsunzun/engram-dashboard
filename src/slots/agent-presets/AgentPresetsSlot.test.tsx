@@ -62,7 +62,7 @@ function agentView(over: Partial<AgentPresetsOk> = {}): AgentPresetsOk {
     presets: [ATTACHED],
     cwd: 'D:/work',
     workspace_lock: null,
-    backend: 'claude',
+    harness: 'claude',
     mode: 'StreamJson',
     base_rev: 'rev-1',
     takes_presets: true,
@@ -95,7 +95,7 @@ function preset(path: string, over: Partial<PresetGetOk> = {}): PresetGetOk {
 const ATTACHED_VIEW = preset(ATTACHED, {
   instructions: [
     { path: 'team/rules.md', line: 2 },
-    { path: 'team/codex-rules.md', backend: 'codex', line: 3 },
+    { path: 'team/codex-rules.md', harness: 'codex', line: 3 },
   ],
   skills: [{ path: 'team/skills/alpha', line: 4 }],
   folders: [{ path: 'D:/docs', line: 5, status: 'ok' }],
@@ -235,7 +235,7 @@ describe('AgentPresetsSlot — a claude agent', () => {
   it('an intended exclusion that the library cannot find is still only dimmed — no "Not found", no mark (SD24)', async () => {
     answer(`preset.get ${ATTACHED}`, {
       ...ATTACHED_VIEW,
-      instructions: [{ path: 'team/codex-rules.md', backend: 'codex', line: 3, state: { code: 'not-found', args: {} } }],
+      instructions: [{ path: 'team/codex-rules.md', harness: 'codex', line: 3, state: { code: 'not-found', args: {} } }],
     })
     await mount()
     fireEvent.click(row('review.yaml'))
@@ -277,7 +277,7 @@ describe('AgentPresetsSlot — a codex terminal agent', () => {
       args: { instructions: ['team/rules.md'], skills: ['alpha'], skill_paths: ['team/skills/alpha'] },
       text: 'daemon text',
     }
-    answer('agent.presets', agentView({ backend: 'codex', mode: 'Terminal', notices: [notice] }))
+    answer('agent.presets', agentView({ harness: 'codex', mode: 'Terminal', notices: [notice] }))
     await mount()
     expect(screen.getByRole('region', { name: 'Presets of reviewer' }).textContent).toContain('codex · Terminal')
     const line = problemList()!.querySelector('[data-problem-notice]')!
@@ -296,7 +296,7 @@ describe('AgentPresetsSlot — a codex terminal agent', () => {
 
   const codexWith = (instructions: string[], over: Partial<AgentPresetsOk> = {}) =>
     agentView({
-      backend: 'codex',
+      harness: 'codex',
       mode: 'Terminal',
       notices: [{ code: 'codex-terminal-omitted', args: { instructions, skills: [] }, text: 'x' }],
       ...over,
@@ -365,7 +365,7 @@ describe('AgentPresetsSlot — what the Presets area shows when it has no rows',
   })
 
   it('an agent whose backend takes no presets says so and draws no rows', async () => {
-    answer('agent.presets', agentView({ takes_presets: false, backend: 'shell', presets: [] }))
+    answer('agent.presets', agentView({ takes_presets: false, harness: 'shell', presets: [] }))
     await mount()
     expect(area('Presets').textContent).toContain('This backend takes no presets.')
     expect(screen.queryByRole('list', { name: 'Presets' })).toBeNull()

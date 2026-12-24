@@ -68,6 +68,8 @@ function recordingClient(cached: () => Promise<PeerState | null>) {
     onStatusChanged: off,
     onRestoreResult: off,
     onProfileListUpdated: off,
+    onHarnessesChanged: off,
+    onRuntimeChanged: off,
     onUsageLimitsUpdated: off,
     getUsageSnapshot: vi.fn(async () => ({ socketEpoch: 0, snapshots: [] })),
     onConnectionStateChange: (cb: (s: string) => void) => {

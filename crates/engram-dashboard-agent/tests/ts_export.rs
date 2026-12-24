@@ -13,28 +13,28 @@ use engram_dashboard_agent::commands::{
     AgentDuplicateOk, AgentInterruptArgs, AgentInterruptOk, AgentLaunchBlocksArgs,
     AgentLaunchBlocksOk, AgentListArgs, AgentListOk, AgentListQueuedInputsArgs,
     AgentListQueuedInputsOk, AgentMoveArgs, AgentMoveOk, AgentNewAgentPresetArgs,
-    AgentNewAgentPresetOk, AgentNewArgs, AgentNewOk, AgentNoticesShownArgs, AgentNoticesShownOk,
-    AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk, AgentReorderPresetsArgs,
-    AgentReorderPresetsOk, AgentResolveArgs, AgentResolveOk, AgentRosterSummaryArgs,
-    AgentRosterSummaryOk, AgentSetNewAgentPresetArgs, AgentSetNewAgentPresetOk,
-    AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs, AgentSpawnOk, LibraryAddMountArgs,
-    LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk,
-    LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk,
-    LibraryListArgs, LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs,
-    LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk,
-    LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk,
-    LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk,
-    LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk,
-    LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk,
-    LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
-    LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
-    LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
-    LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetBackendTagsArgs,
-    PresetBackendTagsOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk,
-    PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
-    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
-    PresetSetBackendOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
-    CATALOG_VERSION,
+    AgentNewAgentPresetOk, AgentNewArgs, AgentNewOk, AgentNewProgramArgs, AgentNewProgramOk,
+    AgentNoticesShownArgs, AgentNoticesShownOk, AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs,
+    AgentRenameOk, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentResolveArgs,
+    AgentResolveOk, AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
+    AgentSetNewAgentPresetOk, AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs,
+    AgentSpawnOk, HarnessListArgs, HarnessListOk, LibraryAddMountArgs, LibraryAddMountOk,
+    LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs,
+    LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk, LibraryListArgs, LibraryListOk,
+    LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs,
+    LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk, LibraryReadArgs, LibraryReadOk,
+    LibraryReferenceGraphArgs, LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk,
+    LibraryRelinkArgs, LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk,
+    LibraryRemoveMountArgs, LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs,
+    LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs,
+    LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk,
+    LibraryRestoreOk, LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs,
+    LibrarySkillMembersOk, LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk,
+    PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk, PresetHarnessTagsArgs,
+    PresetHarnessTagsOk, PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs,
+    PresetRemoveOk, PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk,
+    PresetSetHarnessArgs, PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, UsageGetArgs,
+    UsageRefreshArgs, UsageRefreshOk, UsageVendorRow, CATALOG_VERSION,
 };
 use engram_dashboard_command::{catalog_json, command_specs, CommandSpec};
 use ts_rs::TS;
@@ -92,6 +92,10 @@ fn export_typescript_bindings() {
     UsageVendorRow::export_all_to(out).expect("failed to export the UsageVendorRow bindings");
     UsageRefreshArgs::export_all_to(out).expect("failed to export the UsageRefreshArgs bindings");
     UsageRefreshOk::export_all_to(out).expect("failed to export the UsageRefreshOk bindings");
+    HarnessListArgs::export_all_to(out).expect("failed to export the HarnessListArgs bindings");
+    HarnessListOk::export_all_to(out).expect("failed to export the HarnessListOk bindings");
+    RuntimeStatusArgs::export_all_to(out).expect("failed to export the RuntimeStatusArgs bindings");
+    RuntimeStatusOk::export_all_to(out).expect("failed to export the RuntimeStatusOk bindings");
     LibraryStatusArgs::export_all_to(out).expect("failed to export the LibraryStatusArgs bindings");
     LibraryStatusOk::export_all_to(out).expect("failed to export the LibraryStatusOk bindings");
     LibraryAddMountArgs::export_all_to(out)
@@ -150,10 +154,10 @@ fn export_typescript_bindings() {
     PresetRemoveOk::export_all_to(out).expect("failed to export the PresetRemoveOk bindings");
     PresetReorderArgs::export_all_to(out).expect("failed to export the PresetReorderArgs bindings");
     PresetReorderOk::export_all_to(out).expect("failed to export the PresetReorderOk bindings");
-    PresetSetBackendArgs::export_all_to(out)
-        .expect("failed to export the PresetSetBackendArgs bindings");
-    PresetSetBackendOk::export_all_to(out)
-        .expect("failed to export the PresetSetBackendOk bindings");
+    PresetSetHarnessArgs::export_all_to(out)
+        .expect("failed to export the PresetSetHarnessArgs bindings");
+    PresetSetHarnessOk::export_all_to(out)
+        .expect("failed to export the PresetSetHarnessOk bindings");
     PresetSaveArgs::export_all_to(out).expect("failed to export the PresetSaveArgs bindings");
     PresetSaveOk::export_all_to(out).expect("failed to export the PresetSaveOk bindings");
     PresetPreviewFolderArgs::export_all_to(out)
@@ -181,6 +185,9 @@ fn export_typescript_bindings() {
     AgentDuplicateArgs::export_all_to(out)
         .expect("failed to export the AgentDuplicateArgs bindings");
     AgentDuplicateOk::export_all_to(out).expect("failed to export the AgentDuplicateOk bindings");
+    AgentNewProgramArgs::export_all_to(out)
+        .expect("failed to export the AgentNewProgramArgs bindings");
+    AgentNewProgramOk::export_all_to(out).expect("failed to export the AgentNewProgramOk bindings");
     AgentNoticesShownArgs::export_all_to(out)
         .expect("failed to export the AgentNoticesShownArgs bindings");
     AgentNoticesShownOk::export_all_to(out)
@@ -201,10 +208,10 @@ fn export_typescript_bindings() {
         .expect("failed to export the AgentLaunchBlocksArgs bindings");
     AgentLaunchBlocksOk::export_all_to(out)
         .expect("failed to export the AgentLaunchBlocksOk bindings");
-    PresetBackendTagsArgs::export_all_to(out)
-        .expect("failed to export the PresetBackendTagsArgs bindings");
-    PresetBackendTagsOk::export_all_to(out)
-        .expect("failed to export the PresetBackendTagsOk bindings");
+    PresetHarnessTagsArgs::export_all_to(out)
+        .expect("failed to export the PresetHarnessTagsArgs bindings");
+    PresetHarnessTagsOk::export_all_to(out)
+        .expect("failed to export the PresetHarnessTagsOk bindings");
     LibraryMoveArgs::export_all_to(out).expect("failed to export the LibraryMoveArgs bindings");
     LibraryMoveOk::export_all_to(out).expect("failed to export the LibraryMoveOk bindings");
     LibraryRenameArgs::export_all_to(out).expect("failed to export the LibraryRenameArgs bindings");

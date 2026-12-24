@@ -18,7 +18,7 @@
 | R16 – R18 · R22 | add / edit dialog fixes F1 – F3 (timeout: the main button and [Close] back on), F7 | U6 (the deadline: U3a) |
 | R23 | the shared waiting piece for buttons that wait for the daemon (frontend, app-wide) | U3a |
 | R10 | English copy | U7 |
-| — | T-200 · T-202 · T-203 flakes | separate piece (another worker; T-200 / T-202 fixed in `5b8b658f`, T-203 decision pending T-268) — no design here |
+| — | T-200 · T-202 · T-203 flakes | separate piece (another worker; T-200 / T-202 fixed in `5b8b658f`, T-203 decision pending T-296) — no design here |
 | — | review of `ea26d379` (two peer-runtime tests: `every_frame_is_checked_against_the_list_and_stray_answers_are_dropped`, `resync_requests_are_answered_at_most_once_a_second`) | bundled into this step's code review |
 
 M3 (popup engage rule) is resolved by S59 (ADR-0484); nothing here.

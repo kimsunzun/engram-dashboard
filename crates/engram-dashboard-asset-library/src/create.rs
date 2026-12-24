@@ -352,6 +352,7 @@ impl LibraryService {
             &HashMap::new(),
             &read,
             &*self.values.backends,
+            None,
             SystemTime::now(),
         )
         .entries
@@ -478,7 +479,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::catalog::{key, ItemKind};
     use crate::config::{LibraryConfig, MountPlace};
     use crate::folder::{BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP};
@@ -638,7 +639,7 @@ mod tests {
             };
             let values = LibraryValues {
                 registry: Arc::new(ProfileRegistry::new(Arc::new(NoAgents))),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

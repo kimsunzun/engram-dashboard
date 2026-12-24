@@ -42,7 +42,9 @@ impl ProfileEditPort for AgentManager {
         //   overlapping this call is always caught by one of the two (reading in reverse misses a launch that finished in between). The
         //   session id is written by that launch's first submission, so it is read last.
         // ADR-0386: only a launch holder is `Preparing` — `agent.setWorkspace` asks this while holding the reservation itself.
-        let preparing = self.activation_in_flight(id);
+        // ADR-0475: so is a launch waiting for its runtime adapter, read after the reservations — its entry stands before its
+        //   launch drops the reservation, and its publication removes it in the section that inserts the session.
+        let preparing = self.activation_in_flight(id) || self.has_pending_launch(id);
         // ADR-0116: a corpse (before the reaper reaps it) is not running — the same predicate as the roster.
         let running = self
             .get_session(id)
@@ -76,6 +78,7 @@ mod tests {
     use super::*;
     use crate::profile::scripted_store::{Outcome, FAILURES};
     use crate::profile::{AttachedPreset, StoreError};
+    use crate::session_id::SessionId;
     use crate::types::TerminalReason;
 
     fn attachments(default_preset: bool, paths: &[&str]) -> Attachments {
@@ -104,9 +107,8 @@ mod tests {
     }
 
     fn converse(manager: &AgentManager, id: AgentId) {
-        assert!(manager
-            .profiles
-            .update_with(id, |p| p.backend_session_id = Some(Uuid::new_v4())));
+        assert!(manager.profiles.update_with(id, |p| p.backend_session_id =
+            Some(SessionId::from(Uuid::new_v4()))));
     }
 
     // ── attachment writes ──

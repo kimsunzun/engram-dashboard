@@ -1,5 +1,5 @@
-// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup and the PC
-//   connection tab's dialogs. A new modal adds no portal, stack, trap or shortcut code of its own.
+// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup, the PC
+//   connection tab's dialogs and the agent monitoring picker (ADR-0531). A new modal adds no portal, stack, trap or shortcut code of its own.
 // ★It renders in the window's top layer★ through a portal to the document body, never inside a slot (ADR-0429), capped at the window
 //   with its own scroll (ADR-0431).
 // ★While one is open the rest of the window is inert★ through this window's modal stack (`modalStack.ts` `useModalLayer`): only the
@@ -9,8 +9,9 @@
 //   before paint, so no key in between reaches a shortcut beneath it. Tab stays inside the dialog box and skips disabled controls.
 // ★A portal's events still bubble up the React tree★ to the slot's `LayoutLeaf` (its click focuses the slot, its right-click opens the
 //   slot menu), so the overlay stops click, context menu, mouse, pointer and key events.
-// ★A press on the backdrop does nothing★ (settings-ui-conventions rule 12): no modal closes or answers on it, so there is no prop for
-//   it. Its mousedown default is prevented — otherwise the browser moves the focus to the body — and its context menu is swallowed.
+// ★A press on the backdrop never closes or answers a dialog★ (ADR-0518, settings-ui-conventions rule 12); only a picker that holds no
+//   unsaved input may close on it (`lightDismiss`). Its mousedown default is prevented — otherwise the browser moves the focus to the
+//   body — and its context menu is swallowed.
 //   ★A press inside the box keeps its native default★ (focus, caret, text selection): on text the box itself takes the focus
 //   (`tabIndex={-1}`), so Esc and Tab still reach its key handler.
 // ★The caller owns the policy★: what Esc does (`onEscape` / `onKeyDown`, default nothing), where the focus starts (`initialFocus`,
@@ -58,6 +59,7 @@ export function Modal({
   fill,
   onKeyDown,
   onEscape,
+  lightDismiss,
   onTopAgain,
   onAttention,
   initialFocus,
@@ -77,6 +79,11 @@ export function Modal({
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
   /** Esc inside the dialog box, unless `onKeyDown` prevented it; absent = Esc does nothing here. */
   onEscape?: () => void
+  /**
+   * ADR-0518 · ADR-0531: for a picker that holds no unsaved input — closes it on a primary press on the backdrop. ★Never on a dialog★:
+   * a dialog does not close on an outside press.
+   */
+  lightDismiss?: () => void
   /** This modal is on top again (a modal above it closed). */
   onTopAgain?: () => void
   /** With `guard`: called after each attention rearm (mount, window focus, page visible, on top again), for the caller to place the focus; not when `guard` itself turns on. */
@@ -176,7 +183,10 @@ export function Modal({
       data-testid={testId}
       onMouseDown={e => {
         e.stopPropagation()
-        if (!dialog.current?.contains(e.target as Node)) e.preventDefault()
+        if (dialog.current?.contains(e.target as Node)) return
+        e.preventDefault()
+        // Primary only: a right press would leave its contextmenu to land beneath the closed overlay.
+        if (e.button === 0) lightDismiss?.()
       }}
       onClick={e => e.stopPropagation()}
       onContextMenu={e => {

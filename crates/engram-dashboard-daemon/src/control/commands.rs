@@ -15,15 +15,16 @@ use std::sync::Arc;
 
 use crate::conn_port::ConnId;
 use engram_dashboard_agent::commands::{
-    make_table, resolve_in, AgentBackend, AgentCommandHost, AgentOutputFormat, AgentRosterRow,
-    LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk,
-    LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
-    LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
-    LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk,
-    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PresetView, ProblemRow, RefreshErrorRow, RosterChanged, TrashAddressRow,
+    make_table, resolve_in, AgentCommandHost, AgentOutputFormat, AgentRosterRow, LibraryAddMountOk,
+    LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
+    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
+    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
+    PresetView, ProblemRow, RefreshErrorRow, RosterChanged, RuntimeStatusHost, TrashAddressRow,
     UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
@@ -63,15 +64,21 @@ use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
 /// different books. Non-production assemblies plug in [`NoUsageLimits`].
 /// `library` must be the service `manager` launches through (production: `DaemonWiring.library`), or the bus edits one
 /// library and launches read another. Assemblies without one plug in [`NoLibrary`].
+/// `harnesses` = the daemon's harness registry (production: [`DaemonHarnesses`](crate::harnesses::DaemonHarnesses) — the same
+/// port the manager resolves through); assemblies that scan no plugin folder plug in the native-only
+/// [`NativeHarnesses`](engram_dashboard_agent::backend::native::NativeHarnesses).
 // ADR-0155
 // ADR-0231
 // ADR-0386
+// ADR-0439
 pub fn make_daemon_table(
     manager: Arc<AgentManager>,
     broadcast: Arc<RosterBroadcastSlot>,
     lease: Arc<dyn InputLease>,
     usage: Arc<dyn UsageCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
+    harnesses: Arc<dyn HarnessLookup>,
+    runtime: Arc<dyn RuntimeStatusHost>,
 ) -> DaemonTable {
     DaemonTable {
         table: make_table(
@@ -79,6 +86,8 @@ pub fn make_daemon_table(
             Arc::new(LateRosterBroadcast(broadcast)),
             usage,
             library,
+            harnesses,
+            runtime,
         ),
         roster: manager,
         lease,
@@ -165,11 +174,11 @@ impl InputLease for NoInputLeases {
 pub struct NoUsageLimits;
 
 impl UsageCommandHost for NoUsageLimits {
-    fn get(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn get(&self, _harness: &str) -> Option<UsageVendorRow> {
         None
     }
 
-    fn refresh(&self, _backend: &AgentBackend) -> Option<UsageVendorRow> {
+    fn refresh(&self, _harness: &str) -> Option<UsageVendorRow> {
         None
     }
 }
@@ -336,7 +345,7 @@ impl LibraryCommandHost for NoLibrary {
         &self,
         _path: &str,
         _entries: &PresetEntries,
-        _backend: Option<&str>,
+        _harness: Option<&str>,
         _after: Option<&str>,
         _root_generation: Option<u64>,
     ) -> Result<PresetAddOk, PortRefusal> {
@@ -360,13 +369,13 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<PresetView, PortRefusal> {
         Self::refused()
     }
-    fn preset_set_backend(
+    fn preset_set_harness(
         &self,
         _path: &str,
         _items: &[String],
-        _backend: Option<&str>,
+        _harness: Option<&str>,
         _root_generation: Option<u64>,
-    ) -> Result<PresetSetBackendOk, PortRefusal> {
+    ) -> Result<PresetSetHarnessOk, PortRefusal> {
         Self::refused()
     }
     fn preset_save(
@@ -381,7 +390,7 @@ impl LibraryCommandHost for NoLibrary {
     fn preview_folder(
         &self,
         _folder: &str,
-        _backend: Option<&str>,
+        _harness: Option<&str>,
         _mode: Option<AgentOutputFormat>,
     ) -> Result<PresetPreviewFolderOk, PortRefusal> {
         Self::refused()
@@ -851,12 +860,12 @@ mod tests {
         call_daemon_command(table, name, &mut args, "test", agent()).expect("a name in the table")
     }
 
-    /// A verb that adds one roster entry — the cheapest place to hang a notification (no launch, no backend).
+    /// A verb that adds one roster entry — the cheapest place to hang a notification (no launch, no harness).
     fn register_one(table: &DaemonTable) {
         call(
             table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude" }),
         )
         .expect("registration succeeded");
     }
@@ -872,7 +881,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 50] = [
+        const BUS_ONLY: [&str; 53] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -881,6 +890,7 @@ mod tests {
             "agent.launchBlocks",
             "agent.listQueuedInputs",
             "agent.newAgentPreset",
+            "agent.newProgram",
             "agent.noticesShown",
             "agent.presets",
             "agent.reorderPresets",
@@ -888,6 +898,7 @@ mod tests {
             "agent.rosterSummary",
             "agent.setNewAgentPreset",
             "agent.setWorkspace",
+            "harness.list",
             "library.addMount",
             "library.copy",
             "library.delete",
@@ -913,14 +924,15 @@ mod tests {
             "library.skillMembers",
             "library.status",
             "preset.add",
-            "preset.backendTags",
             "preset.check",
             "preset.get",
+            "preset.harnessTags",
             "preset.previewFolder",
             "preset.remove",
             "preset.reorder",
             "preset.save",
-            "preset.setBackend",
+            "preset.setHarness",
+            "runtime.status",
             "usage.get",
             "usage.refresh",
         ];
@@ -930,6 +942,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let mut held: Vec<&str> = table.specs().map(|spec| spec.name).collect();
@@ -957,11 +973,15 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude" }),
         )
         .expect("registration succeeded");
         // The spelling the manager stores (`normalize_spelling`: `\` → `/`).
@@ -999,6 +1019,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         register_one(&table);
@@ -1021,6 +1045,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
         slot
     }
@@ -1198,6 +1226,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let broadcast = Arc::new(CountingBroadcast::default());
@@ -1265,6 +1297,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         let ids = names
             .iter()
@@ -1272,7 +1308,7 @@ mod tests {
                 let ok = call(
                     &real,
                     "agent.new",
-                    json!({ "cwd": format!("C:/work/{name}"), "name": name, "backend": "Claude" }),
+                    json!({ "cwd": format!("C:/work/{name}"), "name": name, "harness": "Claude" }),
                 )
                 .expect("registration succeeded");
                 ok["agent_id"]
@@ -1470,6 +1506,10 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         for target in [json!("   "), json!(5)] {
@@ -1506,6 +1546,10 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let listed = call_daemon_command(
@@ -1543,6 +1587,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
         let bus = DaemonLocalCommands::new(slot);
 
@@ -1582,6 +1630,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         for name in INPUT_AFFECTING {
             let spec = table
@@ -1612,6 +1664,10 @@ mod tests {
             Arc::new(NoInputLeases),
             usage,
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )
     }
 
@@ -1632,11 +1688,11 @@ mod tests {
     }
 
     /// A waiting bus request answers with a row, not `OUTCOME_UNKNOWN` (TRD §3 #17): the common entrance drives only handlers finishing on the first poll ([`drive_to_completion`]); while blocked there is no
-    /// answer (it waits on the calling thread), once released the value comes as `Fresh`. Also checks the bus word (`Claude`) reaches the prober key's cell.
+    /// answer (it waits on the calling thread), once released the value comes as `Fresh`. Also checks the bus word (`Claude`) reaches the usage key's cell.
     #[test]
     fn a_waiting_bus_request_answers_a_row_through_the_common_entrance() {
-        let real = engram_dashboard_agent::backend::usage_probe_for("claude").expect("prober");
-        let (probe, mut gate) = fakes::gated_probe(real, 37.5, 1_900_000_000);
+        let key = engram_dashboard_agent::backend::usage_vendor_key("claude").expect("a usage key");
+        let (probe, mut gate) = fakes::gated_probe(key, 37.5, 1_900_000_000);
         // The wait cap is long: asserting "no answer yet" would fail falsely if the production cap (5 s) ended first on a slow runner.
         let service = fakes::service_with_wait(
             vec![probe],
@@ -1648,7 +1704,7 @@ mod tests {
         let caller = Arc::clone(&table);
         // Imitates a blocking pool thread — the entrance is called from a thread outside the runtime.
         let worker = std::thread::spawn(move || {
-            let mut args = json!({ "backend": "Claude" });
+            let mut args = json!({ "harness": "Claude" });
             let outcome =
                 call_daemon_command(&caller, "usage.get", &mut args, "bus", Caller::Shell(1))
                     .expect("a name of this table");
@@ -1667,7 +1723,7 @@ mod tests {
             .expect("a row, not OUTCOME_UNKNOWN");
         worker.join().expect("calling thread");
 
-        assert_eq!(row["backend"], "Claude");
+        assert_eq!(row["harness"], "claude", "the folded harness id (ADR-0441)");
         assert_eq!(
             row["served"], "Fresh",
             "it is the value the waited query brought: {row}"
@@ -1691,6 +1747,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         let refusing = [
             ("library.status", json!({})),
@@ -1741,7 +1801,7 @@ mod tests {
                 json!({ "path": "p.yaml", "section": "skills", "order": [], "base_rev": "r" }),
             ),
             (
-                "preset.setBackend",
+                "preset.setHarness",
                 json!({ "path": "p.yaml", "items": ["a.md"] }),
             ),
             (
@@ -1782,11 +1842,15 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         let created = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude" }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude" }),
         )
         .expect("registration succeeded");
         let target = created["agent_id"].clone();
@@ -1830,12 +1894,16 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
 
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/presets/default.yaml", "p.yaml"] }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude", "presets": ["built-in/presets/default.yaml", "p.yaml"] }),
         )
         .expect_err("a library preset with no library");
         assert_eq!(err.code(), ErrorCode::Conflict);
@@ -1849,7 +1917,7 @@ mod tests {
             &table,
             "agent.new",
             json!({
-                "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/presets/default.yaml"],
+                "cwd": "C:/work/probe", "harness": "Claude", "presets": ["built-in/presets/default.yaml"],
                 "root_generation": 123_456,
             }),
         )
@@ -1871,6 +1939,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         for folder in ["../x", "/abs", "a:b", "rules/"] {
             let err = call(&table, "library.refresh", json!({ "folder": folder }))
@@ -1890,11 +1962,11 @@ mod tests {
         let table = usage_table(Arc::new(NoUsageLimits));
         for name in ["usage.get", "usage.refresh"] {
             let err =
-                call(&table, name, json!({ "backend": "Claude" })).expect_err("there is no cell");
+                call(&table, name, json!({ "harness": "Claude" })).expect_err("there is no cell");
             assert_eq!(err.code(), ErrorCode::NotFound, "{name}");
             assert!(
                 err.message()
-                    .contains("this daemon keeps no usage limits for backend 'Claude'"),
+                    .contains("this daemon keeps no usage limits for harness 'claude'"),
                 "{name}: {err}"
             );
         }
@@ -1938,7 +2010,7 @@ mod tests {
 
         for (name, mut args) in [
             ("agent.listQueuedInputs", json!({ "target": "alpha" })),
-            ("usage.get", json!({ "backend": "Claude" })),
+            ("usage.get", json!({ "harness": "Claude" })),
             ("agent.rename", json!({ "target": "alpha", "name": "beta" })),
         ] {
             let contained = call_daemon_command(&table, name, &mut args, "test", agent())
@@ -1992,6 +2064,10 @@ mod tests {
                 Arc::new(NoInputLeases),
                 Arc::new(NoUsageLimits),
                 Arc::new(NoLibrary),
+                Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+                Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                    "no runtime store in this assembly",
+                )),
             )
             .with_peer(PeerCommands::new(approvals)),
         ));
@@ -2123,6 +2199,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         );
         assert!(
             call_daemon_command(&without_peer, "peer.list", &mut json!({}), "cli", agent())
@@ -2329,11 +2409,11 @@ mod tests {
             &self,
             path: &str,
             entries: &PresetEntries,
-            backend: Option<&str>,
+            harness: Option<&str>,
             after: Option<&str>,
             root_generation: Option<u64>,
         ) -> Result<PresetAddOk, PortRefusal> {
-            NoLibrary.preset_add(path, entries, backend, after, root_generation)
+            NoLibrary.preset_add(path, entries, harness, after, root_generation)
         }
         fn preset_remove(
             &self,
@@ -2353,14 +2433,14 @@ mod tests {
         ) -> Result<PresetView, PortRefusal> {
             NoLibrary.preset_reorder(path, section, order, base_rev, root_generation)
         }
-        fn preset_set_backend(
+        fn preset_set_harness(
             &self,
             path: &str,
             items: &[String],
-            backend: Option<&str>,
+            harness: Option<&str>,
             root_generation: Option<u64>,
-        ) -> Result<PresetSetBackendOk, PortRefusal> {
-            NoLibrary.preset_set_backend(path, items, backend, root_generation)
+        ) -> Result<PresetSetHarnessOk, PortRefusal> {
+            NoLibrary.preset_set_harness(path, items, harness, root_generation)
         }
         fn preset_save(
             &self,
@@ -2374,10 +2454,10 @@ mod tests {
         fn preview_folder(
             &self,
             folder: &str,
-            backend: Option<&str>,
+            harness: Option<&str>,
             mode: Option<AgentOutputFormat>,
         ) -> Result<PresetPreviewFolderOk, PortRefusal> {
-            NoLibrary.preview_folder(folder, backend, mode)
+            NoLibrary.preview_folder(folder, harness, mode)
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             NoLibrary.agent_presets(agent)
@@ -2522,6 +2602,10 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::clone(&library) as Arc<dyn LibraryCommandHost>,
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
         (slot, library)
     }

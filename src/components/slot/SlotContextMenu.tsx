@@ -1,10 +1,16 @@
 // ★Role★: human click, palette, keybinding and LLM all pass through the same command and id (§5 single control surface, ADR-0055); the menu never calls the store directly (ADR-0064 invariant).
 // ★One menu component★ (ADR-0064 §5): content (AgentList, etc.) no longer owns its own pane menu. It draws through the shared `ContextMenu`
-//   and turns the registry items into its rows: each row runs its command id with the slot's bag (`fireAndForget`).
+//   (focus, Esc, submenus) and turns the registry items into its rows: each row runs its command id with the slot's bag (`fireAndForget`) and
+//   shows the key that would run that command in the slot the menu was opened on (ADR-0535).
 
+import { useRef } from 'react'
+
+import type { KeybindingsClient } from '../../api/keybindingsClient'
 import { fireAndForget } from '../../commands/dispatch'
 import type { CommandArgs } from '../../commands/registry'
 import type { ResolvedSlotMenuItem, SlotMenuCtx } from '../../commands/slotMenu'
+import { innermostAreaElement, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
 import ContextMenu, { type ContextMenuItem } from '../ui/ContextMenu'
 
 interface SlotContextMenuProps {
@@ -14,6 +20,33 @@ interface SlotContextMenuProps {
   items: ResolvedSlotMenuItem[]
   ctx: SlotMenuCtx
   onClose: () => void
+  /** The keybindings whose keys the items show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
+  keybindings?: KeybindingsClient
+}
+
+/** The leaf's border element (`LayoutLeaf.tsx` `data-slot-border`) — it holds the slot's content and then this menu. */
+function slotBorderOf(menu: Element): Element | null {
+  return menu.closest('[data-slot-border]')
+}
+
+/**
+ * The place whose keys the items show (R12): the slot content's innermost keyboard area (a terminal's `.xterm`, the graph canvas, a
+ * chat root, the agent tree, a preset editor, else the library screen around it), else the content root (the border's first child),
+ * else the slot's frame.
+ */
+function slotPlaceOf(menu: Element): Element | null {
+  const first = slotBorderOf(menu)?.firstElementChild
+  const content = first && first !== menu ? first : null
+  return (content && innermostAreaElement(content)) ?? content ?? menu.closest(SLOT_FRAME_SELECTOR)
+}
+
+/** The slot (and its agent) the menu was opened on — a key acts on it only with these values, from the row or the slot's chain. */
+function slotTarget(ctx: SlotMenuCtx): PlaceTarget {
+  return {
+    slotId: { value: ctx.slotId },
+    ...(ctx.viewId ? { viewId: { value: ctx.viewId } } : {}),
+    ...(ctx.agentId ? { agentId: { value: ctx.agentId } } : {}),
+  }
 }
 
 // ★The execution bag = slot coordinates + slot content only★ — pick fields so that fields added to ctx for menu-state verdicts are not passed on. The caller's identity is not carried either: `__engramCmd` can build the same bag, so the argument value cannot be the caller verdict (`registry.ts` `humanOnly` doc — the closing axis is the caller).
@@ -32,29 +65,35 @@ function evaluate(item: ResolvedSlotMenuItem, what: 'checked' | 'enabled', fn: (
 }
 
 // ADR-0064/0055: a row runs through the palette/keybinding/LLM helper — the sync throw, async reject and thenable-swallow safety net is not re-implemented. Submenu children run the same way (§5 — a submenu is presentation only).
-function toRow(item: ResolvedSlotMenuItem, ctx: SlotMenuCtx): ContextMenuItem {
+function toRow(item: ResolvedSlotMenuItem, ctx: SlotMenuCtx, keyOf: (id: string) => string | null): ContextMenuItem {
   const checkedFn = item.checked
   const enabledFn = item.enabled
-  return {
+  const row: ContextMenuItem = {
     id: item.id,
     label: item.title,
     separatorBefore: item.separatorBefore,
     ...(checkedFn ? { checked: evaluate(item, 'checked', () => checkedFn(ctx)) } : {}),
     ...(enabledFn && !evaluate(item, 'enabled', () => enabledFn(ctx)) ? { disabled: true } : {}),
-    ...(item.children && item.children.length > 0
-      ? { children: item.children.map(child => toRow(child, ctx)) }
-      : { onSelect: () => fireAndForget(item.id, commandArgs(ctx)) }),
   }
+  if (item.children && item.children.length > 0) return { ...row, children: item.children.map(child => toRow(child, ctx, keyOf)) }
+  return { ...row, keyLabel: keyOf(item.id) ?? undefined, onSelect: () => fireAndForget(item.id, commandArgs(ctx)) }
 }
 
-export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotContextMenuProps) {
+export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings }: SlotContextMenuProps) {
+  const ref = useRef<HTMLDivElement>(null)
+  // R12: a keybindings change redraws the open menu too (it subscribes as any reader does).
+  const labels = useKeyLabels(keybindings)
+  // The content can be replaced under the open menu (LayoutLeaf swaps it), so the place is read again when the border's tree changes.
+  const chain = usePlaceChain(ref, slotPlaceOf, slotBorderOf)
+  const target = slotTarget(ctx)
   return (
     <ContextMenu
       x={x}
       y={y}
-      items={items.map(item => toRow(item, ctx))}
+      items={items.map(item => toRow(item, ctx, id => labels(id, chain, target)))}
       onClose={onClose}
       markerPrefix="slot-menu"
+      menuRef={ref}
       // Predates ADR-0429 and keeps its place inside the slot until it is audited (`docs/reference/architecture.md` frontend rules).
       portal={false}
     />

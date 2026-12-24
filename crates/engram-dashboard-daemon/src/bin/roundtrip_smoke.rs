@@ -31,7 +31,9 @@
 //! ## Exit labels (stdout and stderr — no silent skip)
 //! - `SKIPPED` exit 0 — `claude --version` could not start or exited unsuccessfully (the claude CLI is absent) — asked
 //!   once before any spawn (after the config gates), and again when an agent does not start.
-//! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built).
+//! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built;
+//!   the built-in plugin module is not built — `node scripts/build-plugins.mjs`; it answers the built-in ids' settings;
+//!   the adapter runtime is not usable within its install cap — the first run downloads it).
 //! - `SETUP-FAIL` exit 1 — an argument error (before any spawn) · a launch that would not carry the built-in priming:
 //!   a blocked launch check, any `builtin-unavailable` notice (a missing or unreadable priming file, or a partial
 //!   `--builtin-dir` that would launch unprimed or without its settings — ADR-0361), or a plan without the
@@ -68,22 +70,26 @@
 // ADR-0092
 // ADR-0370
 
+#[path = "shared/harness_wiring.rs"]
+mod harness_wiring;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{
     notice_text, LaunchKitSource, LaunchPorts, StdLaunchFs, BUILTIN_UNAVAILABLE,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, OutputEvent, OutputFrame, OutputPayload,
-    OutputSink, SinkError, SinkId, StatusSink, CLI_EXE_NAME,
+    OutputSink, SinkError, SinkId, StatusSink, TurnOutcome, CLI_EXE_NAME,
 };
 
 use engram_dashboard_asset_library::path::WellKnown;
@@ -94,6 +100,7 @@ use engram_dashboard_daemon::control::mcp_server::{
 use engram_dashboard_daemon::control::priming::mentions_mail_cli_surface;
 use engram_dashboard_daemon::control::registry::{BoundIdentity, ControlRegistry};
 use engram_dashboard_daemon::control::DaemonControlChannel;
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
 use engram_dashboard_daemon::messaging_host::messaging_for_manager;
 use engram_dashboard_daemon::{build_library_service, LibraryHost, LibraryStart};
 use engram_dashboard_messaging::envelope::{DeliveryObservation, DeliveryObserver, Entrance};
@@ -304,8 +311,9 @@ fn probe_verdict(end: ProbeEnd) -> ProbeVerdict {
         ProbeEnd::WaitFailed(e) => {
             ProbeVerdict::Broken(format!("waiting on `claude --version` failed: {e}"))
         }
-        ProbeEnd::TimedOut { deadline, .. } => ProbeVerdict::Broken(format!(
-            "`claude --version` timed out after {deadline:?} and was ended — the CLI is there but does not answer"
+        ProbeEnd::TimedOut { deadline, reaped } => ProbeVerdict::Broken(format!(
+            "`claude --version` timed out after {deadline:?} and was ended{} — the CLI is there but does not answer",
+            if reaped { "" } else { " (it did not exit after the kill)" }
         )),
     }
 }
@@ -525,7 +533,7 @@ async fn run() -> i32 {
         return setup_fail(reason);
     }
 
-    let repo_root = repo_root_from_manifest();
+    let repo_root = harness_wiring::repo_root();
     let builtin_dir = resolve_builtin_dir(args.builtin_dir.as_deref(), &repo_root);
     let case_label = args.builtin_dir.as_deref().unwrap_or("repo-builtin");
     // Nothing has been spawned yet, so a failure return has nothing to clean up.
@@ -561,6 +569,17 @@ async fn run() -> i32 {
     let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
         profile_dir.clone(),
     ))));
+    let registry = Arc::new(ControlRegistry::new());
+    // The built-in plugin registry answers the library's settings views of the built-in ids and is the manager's harness port,
+    //   as the daemon wires it.
+    let plugins = match harness_wiring::builtin_registry(&data_dir, registry.clone(), "roundtrip") {
+        Ok(plugins) => plugins,
+        Err(why) => {
+            remove_dirs(&dirs);
+            return setup_skip(&format!("{why} (case={case_label})"));
+        }
+    };
+    let harnesses: Arc<dyn HarnessLookup> = Arc::new(DaemonHarnesses(plugins.clone()));
     // The harness mounts the built-in folder itself — no copy, so no shipped originals apart from it.
     let library = Arc::new(build_library_service(
         profiles.clone(),
@@ -569,6 +588,7 @@ async fn run() -> i32 {
         data_dir.join("launch"),
         LibraryHost::process(),
         library_start(&data_dir),
+        harnesses.clone(),
     ));
     let profile_a = agent_profile(NAME_A, &args.model, &ws_a);
     let profile_b = agent_profile(NAME_B, &args.model, &ws_b);
@@ -631,12 +651,21 @@ async fn run() -> i32 {
             return setup_fail(&why);
         }
     }
+    // After the probe, so a run without claude does not wait on the adapter download. The handle is held to the end of the run;
+    //   dropping it stops the store.
+    let (runtime, _runtime_handle) =
+        match harness_wiring::adapter_runtime(&plugins, "roundtrip").await {
+            Ok(store) => store,
+            Err(why) => {
+                remove_dirs(&dirs);
+                return setup_skip(&format!("{why} (case={case_label})"));
+            }
+        };
     // Set before the control channel exists, so both agents (A · B) are provisioned with the same grant set.
     if args.disallow_mcp {
         std::env::set_var("ENGRAM_DISALLOW_MCP_SEND", "1");
         eprintln!("[roundtrip] --disallow-mcp → MCP send grant removed (CLI-only measurement, ENGRAM_DISALLOW_MCP_SEND=1)");
     }
-    let registry = Arc::new(ControlRegistry::new());
     let observer = Arc::new(CapturingObserver::new());
     registry.set_delivery_observer(observer.clone());
 
@@ -691,12 +720,14 @@ async fn run() -> i32 {
         Arc::new(|_, _| {}),
     ));
     let manager = Arc::new(
-        AgentManager::new_with_control(sink, profiles, tracker, control).with_launch_ports(
-            LaunchPorts {
+        AgentManager::new_with_control(sink, profiles, tracker, control)
+            .with_harnesses(harnesses.clone())
+            .with_runtime(runtime)
+            .with_attach_watch(registry.clone())
+            .with_launch_ports(LaunchPorts {
                 kits: library.clone(),
                 fs: Arc::new(StdLaunchFs),
-            },
-        ),
+            }),
     );
     slot.set(manager.clone());
     // ADR-0380: the production order — the manager goes into the library as its profile-edit port before the table
@@ -710,6 +741,10 @@ async fn run() -> i32 {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             library,
+            harnesses.clone(),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         ),
     ));
     // MessagingService assembly (3-way send branch · flush), wrapping the manager as a DeliveryPort. No flush sink is wired (NoopStatus), so parking scenarios take only the direct path; the seed goes to a live recipient (delivered).
@@ -767,13 +802,12 @@ async fn run() -> i32 {
 
     // ── 1) B original task turn (working teammate context) ────────────────────────────────────────────
     // ★Do not revert to warn-and-continue★: it would report `B_SENT=false` as a normal negative without the teammate context, mistaking a setup failure for an experiment result.
-    if !send_and_wait(&manager, agent_b.id, &obs_b, &task_prompt_b) {
+    let ended = send_and_wait(&manager, agent_b.id, &obs_b, &task_prompt_b);
+    if let Some(why) = setup_turn_failure(ended, obs_b.last_outcome().as_ref()) {
         if !is_agent_alive(&manager, agent_b.id) {
             fail_setup!("B exited during the original task turn (process death) — teammate context setup failed");
         }
-        fail_setup!(
-            "B original task turn gave no end signal within the cap — teammate context setup failed (not a valid negative)"
-        );
+        fail_setup!(&why);
     }
     eprintln!(
         "[roundtrip] --- B task turn ---\n{}\n--- end ---",
@@ -1091,16 +1125,6 @@ fn print_delivery_census(observer: &CapturingObserver) {
     }
 }
 
-/// This harness always runs inside the source tree via `cargo run`, so `CARGO_MANIFEST_DIR` can be trusted (unlike the production daemon's exe walk-up).
-fn repo_root_from_manifest() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")); // .../crates/engram-dashboard-daemon
-    manifest
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .unwrap_or(manifest)
-}
-
 fn sibling_send_exe() -> Option<PathBuf> {
     engram_dashboard_platform::env::sibling_exe(CLI_EXE_NAME).filter(|cand| cand.is_file())
 }
@@ -1120,10 +1144,11 @@ fn agent_profile(name: &str, model: &str, workspace: &Path) -> AgentProfile {
     // (ADR-0101 WYSIWYA).
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Claude {
-            extra_args: vec!["--model".to_string(), model.to_string()],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::StreamJson,
+            vec!["--model".to_string(), model.to_string()],
+        ),
         workspace.to_path_buf(),
         vec![],
         false,
@@ -1201,6 +1226,21 @@ fn wait_for_matching_reply(
     }
 }
 
+/// Why B's original task turn does not set up the teammate context — `None` = it ended `Completed`. A failed end (an ACP
+///   stop such as max_tokens or refusal) is a setup failure, not a valid negative.
+fn setup_turn_failure(ended: bool, outcome: Option<&TurnOutcome>) -> Option<String> {
+    match (ended, outcome) {
+        (false, _) => Some(
+            "B original task turn gave no end signal within the cap — teammate context setup failed (not a valid negative)"
+                .to_string(),
+        ),
+        (true, Some(TurnOutcome::Completed)) => None,
+        (true, outcome) => Some(format!(
+            "B original task turn ended without success ({outcome:?}) — teammate context setup failed (not a valid negative)"
+        )),
+    }
+}
+
 fn send_and_wait(
     manager: &Arc<AgentManager>,
     id: AgentId,
@@ -1244,6 +1284,8 @@ impl StatusSink for NoopStatus {
 struct TurnState {
     text: String,
     done_count: u64,
+    /// The outcome of the last turn end since [`TurnObserver::begin_turn`].
+    last_outcome: Option<TurnOutcome>,
 }
 
 struct TurnObserver {
@@ -1259,12 +1301,18 @@ impl TurnObserver {
             state: Mutex::new(TurnState {
                 text: String::new(),
                 done_count: 0,
+                last_outcome: None,
             }),
             cv: Condvar::new(),
         }
     }
     fn begin_turn(&self) {
-        self.state.lock().unwrap().text.clear();
+        let mut g = self.state.lock().unwrap();
+        g.text.clear();
+        g.last_outcome = None;
+    }
+    fn last_outcome(&self) -> Option<TurnOutcome> {
+        self.state.lock().unwrap().last_outcome.clone()
     }
     fn done_snapshot(&self) -> u64 {
         self.state.lock().unwrap().done_count
@@ -1298,9 +1346,10 @@ impl OutputSink for TurnObserver {
             OutputEvent::TextDelta { text, .. } => {
                 self.state.lock().unwrap().text.push_str(text);
             }
-            OutputEvent::MessageDone { .. } => {
+            OutputEvent::TurnEnd { outcome, .. } => {
                 let mut g = self.state.lock().unwrap();
                 g.done_count += 1;
+                g.last_outcome = Some(outcome.clone());
                 drop(g);
                 self.cv.notify_all();
             }
@@ -1496,7 +1545,7 @@ mod tests {
     }
 
     fn repo_builtin() -> PathBuf {
-        repo_root_from_manifest().join("defaults")
+        harness_wiring::repo_root().join("defaults")
     }
 
     /// A built-in folder under `root` holding the repo built-ins named in `copied` and the priming text `priming`
@@ -1531,7 +1580,22 @@ mod tests {
                 env: Arc::new(|_| None),
             },
             library_start(root),
+            test_harnesses(root),
         )
+    }
+
+    /// The built-in plugin registry as `run` builds it, over `root` — one per test, never shared: a plugin admits at most
+    ///   `MAX_WAITING` calls at once and answers the rest busy, which a launch check reports as `agent-harness-unavailable`.
+    fn test_harnesses(
+        root: &Path,
+    ) -> Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup> {
+        let plugins = harness_wiring::builtin_registry(
+            &root.join("plugin-data"),
+            Arc::new(ControlRegistry::new()),
+            "roundtrip",
+        )
+        .expect("the built-in harnesses");
+        Arc::new(DaemonHarnesses(plugins))
     }
 
     /// `check_builtin` over `kits` for the run's two agents, as `run` calls it.
@@ -1630,6 +1694,56 @@ mod tests {
         let library = library_over(&root.0, &dir);
         check_with(&root.0, &library).expect("an empty priming passes");
         assert_eq!(std::fs::read_to_string(priming_file(&dir)).unwrap(), "");
+    }
+
+    /// B's setup turn counts only when it ended `Completed`: a failed end (an ACP stop such as max_tokens or refusal), an
+    ///   interrupted or unknown one, or no end at all is a setup failure.
+    #[test]
+    fn the_setup_turn_counts_only_a_completed_end() {
+        assert_eq!(
+            setup_turn_failure(true, Some(&TurnOutcome::Completed)),
+            None
+        );
+        for outcome in [
+            TurnOutcome::Failed {
+                detail: Some("max_tokens".to_string()),
+            },
+            TurnOutcome::Interrupted,
+            TurnOutcome::Unknown,
+        ] {
+            let why = setup_turn_failure(true, Some(&outcome)).expect("a setup failure");
+            assert!(why.contains("ended without success"), "{why}");
+        }
+        let why = setup_turn_failure(false, Some(&TurnOutcome::Completed)).expect("no end");
+        assert!(why.contains("no end signal"), "{why}");
+    }
+
+    /// The observer keeps the outcome of the turn's end, and `begin_turn` forgets the last turn's.
+    #[test]
+    fn the_observer_keeps_the_turn_end_outcome_until_the_next_turn() {
+        let obs = TurnObserver::new();
+        let failed = OutputEvent::TurnEnd {
+            turn_id: None,
+            outcome: TurnOutcome::Failed {
+                detail: Some("refusal".to_string()),
+            },
+        };
+        obs.send(OutputFrame {
+            agent_id: AgentId::nil(),
+            epoch: 0,
+            seq: 0,
+            payload: OutputPayload::Event(&failed),
+        })
+        .expect("send");
+        assert_eq!(obs.done_snapshot(), 1);
+        assert_eq!(
+            obs.last_outcome(),
+            Some(TurnOutcome::Failed {
+                detail: Some("refusal".to_string())
+            })
+        );
+        obs.begin_turn();
+        assert_eq!(obs.last_outcome(), None);
     }
 
     /// A launch-kit source whose every check is refused.
@@ -1748,6 +1862,14 @@ mod tests {
             panic!("a timeout is a misbehaving CLI, not an absent one");
         };
         assert!(why.contains("timed out after 10s"), "{why}");
+        assert!(!why.contains("did not exit"), "{why}");
+        let ProbeVerdict::Broken(why) = probe_verdict(ProbeEnd::TimedOut {
+            deadline: Duration::from_secs(10),
+            reaped: false,
+        }) else {
+            panic!("a timeout is a misbehaving CLI, not an absent one");
+        };
+        assert!(why.contains("it did not exit after the kill"), "{why}");
     }
 
     /// A real long-lived child (through the same console wrapping — on Windows `ping` is a grandchild under `cmd.exe`)

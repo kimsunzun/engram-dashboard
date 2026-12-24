@@ -38,6 +38,7 @@ import { useWindowDrop } from './dock/useWindowDrop'
 import { useShownTab } from './tabStrip/useTabDragSource'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
+import { TabShownContext } from '../ui/tabShown'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { reportFirstPaint } from '../../theme/firstPaint'
 import { confirmLeave } from '../../slots/settings/leaveCheck'
@@ -265,6 +266,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           <div
             key={tab.id}
             data-testid="tab-canvas"
+            // ADR-0526: the keymap reads a slot frame's `viewId` from the nearest `[data-view-id]` above it (`src/keymap/areas.ts`).
             data-view-id={tab.id}
             // ★keep-alive★: overlay them with absolute positioning so a switch is a display toggle, not a remount (ADR-0056).
             style={{
@@ -273,7 +275,10 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
               display: tab.id === shown ? 'block' : 'none',
             }}
           >
-            <TabCanvas viewId={tab.id} />
+            {/* What the tab floats in the window's top layer is outside this element: it goes by this value (`FloatingLayer`). */}
+            <TabShownContext value={tab.id === shown}>
+              <TabCanvas viewId={tab.id} />
+            </TabShownContext>
           </div>
         ))}
         {/* Drag guide — always mounted and cleared with `null` (taking it down would lose the disappear fade). This layer is the same box as the canvas, so guide coordinates = canvas CSS px (same origin as the decision). */}
@@ -324,7 +329,9 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           (slot.assignRunningAgent) opens it through monitoringPickerStore, and on-select flows to assign_agent (§5).
           When closed (target=null) nothing is rendered.
           key={openId}: the key changes on every open() for a fresh remount → query/activeIndex are
-          reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067). */}
+          reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067).
+          ADR-0531: keep it mounted while closed and keyed by openId only — its focus return runs in the same instance's effect after close,
+          so mounting it only while open, or a key that changes on close, would drop the return silently. */}
       {tabs && <AgentMonitoringPicker key={openId} />}
       {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
       <LeavePrompt label={label} />

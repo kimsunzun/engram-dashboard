@@ -100,7 +100,7 @@ function createFollowEngine(
   }
 
   const listen = (el: HTMLDivElement): (() => void) => {
-    // ★Make the viewport take focus on click★: Radix Viewport has no tabIndex, so clicking conversation text leaves focus on body and the up key's keydown never reaches the listener below (an ArrowUp within the threshold gets dragged down by growth). -1 = focus only by click · code (outside tab order); keydown still bubbles to the slot root. Outline removed per the codebase convention (inline `outline: none` on focusable list containers).
+    // ★Make the viewport take focus on click★: Radix Viewport has no tabIndex, so clicking conversation text leaves focus on body and the up key's keydown never reaches the listener below (an ArrowUp within the threshold gets dragged down by growth). -1 = focus only by click · code (outside tab order); the viewport is inside the slot root, so the keymap's `chat` rows (Esc) still apply. Outline removed per the codebase convention (inline `outline: none` on focusable list containers).
     const prevTabIndex = el.getAttribute('tabindex')
     const prevOutline = el.style.outline
     el.tabIndex = -1

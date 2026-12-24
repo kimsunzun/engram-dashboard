@@ -9,4 +9,4 @@
  *   expressible for the screen's 「running wins」 rule to hold.
  * ★To add variants, fix only the one `declare_failure_kinds!` call★ — you cannot write them here directly.
  */
-export type AgentFailureKind = "NoConversationToResume" | "SpawnFailed" | "EarlyExitAfterResume" | "Other";
+export type AgentFailureKind = "NoConversationToResume" | "SpawnFailed" | "EarlyExitAfterResume" | "Other" | "RuntimeFailed";

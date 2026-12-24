@@ -1,6 +1,6 @@
 // ADR-0239: pure logic of chat tool row bundling — `groupToolRuns` · `summarizeGroup` · bundle key. Derived during render (no state; neither the accumulator nor the backend makes bundles; expansion state lives in `store/toolGroupStore.ts`).
 // ADR-0241: the error/decline decision of one call (`toolCallVerdict`) and the decline marker switch (`DECLINED_MARK`) live here so the summary line and the expanded row's badge use one decision.
-// ★The vendor result body is not parsed here★ — `rowKind` and `vendorErrorIds` take the results of `StructuredTextView`'s `rowKindOf` · `buildToolResultMap`; deciding in two places would split the rail calculation and the DOM (ADR-0051).
+// ★The row kind is not decided here★ — `rowKind` takes `StructuredTextView`'s `rowKindOf`; deciding in two places would split the rail calculation and the DOM (ADR-0051).
 
 import {
   normalizeToolCategory,
@@ -112,17 +112,15 @@ export type ToolCallVerdict = 'error' | 'declined' | null
 
 /**
  * @param mark the end marker the accumulator attached (a missing field is the same as no marker).
- * @param vendorError did the vendor result body say it is an error — `isError` of `buildToolResultMap` (claude).
  */
 export function toolCallVerdict(
   mark: ToolResultMark | null | undefined,
-  vendorError: boolean,
   declinedMark: DeclinedMarkMode = DECLINED_MARK,
 ): ToolCallVerdict {
   if (mark === 'failed') return 'error'
-  // ADR-0241: a decline was not executed, so it is not an error. The marker precedes the vendor body: it is the neutral end result, and vendor body parsing substitutes for backends not yet carrying it.
+  // ADR-0241: a decline was not executed, so it is not an error.
   if (mark === 'declined' || mark === 'refused') return declinedMark === 'error' ? 'error' : 'declined'
-  return vendorError ? 'error' : null
+  return null
 }
 
 /**
@@ -139,13 +137,6 @@ export function declinedReasonKey(
   return null
 }
 
-/** Call ids whose vendor result body said error — `results` = the result of `StructuredTextView`'s `buildToolResultMap`. */
-export function vendorErrorIdsOf(results: ReadonlyMap<string, { readonly isError: boolean }>): Set<string> {
-  const ids = new Set<string>()
-  for (const [id, result] of results) if (result.isError) ids.add(id)
-  return ids
-}
-
 export interface ToolGroupSummary {
   /** Calls per kind (0 omitted); order: search · read · list · edit · command · web · agent · MCP · other. */
   counts: ReadonlyArray<readonly [ToolCategory, number]>
@@ -156,11 +147,9 @@ export interface ToolGroupSummary {
 
 /**
  * Bundle head summary counts — a call falls into at most one of `errors` · `declined` (`toolCallVerdict`).
- * @param vendorErrorIds call ids whose vendor result body is an error (`vendorErrorIdsOf`); codex arrives as a marker instead.
  */
 export function summarizeGroup(
   calls: readonly ToolItem[],
-  vendorErrorIds: ReadonlySet<string>,
   declinedMark: DeclinedMarkMode = DECLINED_MARK,
 ): ToolGroupSummary {
   // ADR-0239: key order = summary order; a `Record`, so adding/removing a `ToolCategory` word turns tsc red here.
@@ -179,8 +168,7 @@ export function summarizeGroup(
   let declined = 0
   for (const call of calls) {
     table[normalizeToolCategory(call.category)] += 1
-    const vendorError = typeof call.id === 'string' && vendorErrorIds.has(call.id)
-    const verdict = toolCallVerdict(call.resultMark, vendorError, declinedMark)
+    const verdict = toolCallVerdict(call.resultMark, declinedMark)
     if (verdict === 'error') errors += 1
     else if (verdict === 'declined') declined += 1
   }

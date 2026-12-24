@@ -17,16 +17,19 @@
 //!   links — Windows junction, path keys and path comparison, folder-path normalization, the Win32 reserved-device-name test, file
 //!   identity, the network share a path is on, the kind of a path's root (local, absent, network), a rename that never
 //!   replaces, clearing read-only below a folder without following links, a folder's modified time, opening a file for
-//!   reading without following its last name, a path as forward-slash text) · [`spawn`] (windowless spawn,
+//!   reading without following its last name, a path as forward-slash text, opening with the final path of the handle and
+//!   listing a folder through it, whether a path is under another) · [`spawn`] (windowless spawn,
 //!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume; preparing a child a group owner adopts;
 //! "program not found" verdict; spawning outside this process's Job — Windows WMI, unix `setsid`) · [`shell`] (interactive default
-//!   shell, wrapping a CLI in a console shell) · [`env`] (home dir, executable name/sibling path, env var name
+//!   shell, wrapping a CLI in a console shell, resolving a program as its child would and the refusal rule of that wrapping) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
 //!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
-//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules) · [`pty`] (whether closing a
-//!   pseudo-terminal waits for its output to be read) · [`account`] (current account id, machine id, computer name, the account owning one end of a
-//!   local TCP connection) · [`secret`] (sealing a secret for the current account — DPAPI) · [`owner_only`] (creating and checking files only the
-//!   current account can open, whether a folder's volume stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
+//! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules, the host OS family, the
+//!   key of the Node.js build for the host — ADR-0469) · [`pty`] (whether closing a pseudo-terminal waits for its output to be read,
+//!   a pseudo console whose one child starts from a command line given as is — Windows ConPTY) · [`account`] (current account id,
+//!   machine id, computer name, the account owning one end of a local TCP connection) · [`secret`] (sealing a secret for the current
+//!   account — DPAPI) · [`owner_only`] (creating and checking files only the current account can open, whether a folder's volume
+//!   stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
 //!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID) ·
 //!   [`startup`] (sign-in start values of the current user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared
 //!   by the signed-in user's processes in one session) · [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog,
@@ -58,7 +61,8 @@
 //! 3. **Unix branches are real implementations where a decision lists them; the rest are placeholders** (ADR-0430, which
 //!    ends ADR-0266 decision 7's "no implementation for another OS"). Placeholders are the branches that existed when moved (an
 //!    empty answer, a `bash`/`HOME` one-liner) — window, input, snap overlay, `file_holders`, the process table and child pids,
-//!    and `group`'s weak handle, member pins and birth watching. Implemented on unix (ADR-0430): the instance lock
+//!    and `group`'s weak handle, member pins and birth watching; `pty::spawn_console_line` answers `Unsupported`
+//!    (no console line is made there). Implemented on unix (ADR-0430): the instance lock
 //!    (`fs::open_deny_write` — an exclusive `flock`, owner-only file); process identity and liveness (`process::process_start` ·
 //!    `presence` · `pid_alive*` · `terminate_if_same` — `kill(pid, 0)`, `/proc` or `proc_pidinfo`, a pidfd on Linux); the group owner
 //!    (`group::GroupOwner` — the child's process group, guarded `killpg`); `spawn::spawn_outside_job` (`setsid`) and
@@ -183,13 +187,14 @@
 //! `^(tokio|mio|tokio-tungstenite|futures-util) `.
 //! - **Where** — the canonical command and decision are the `platform gate 7` step of `.github/workflows/ci.yml`; this header writes the
 //!   pattern too, so fix both together.
-//! - **Two targets** — ① agent → 0 lines: a sync crate carrying this crate, base and command as production dependencies; measuring agent
+//! - **Three targets** — ① agent → 0 lines: a sync crate carrying this crate, base and command as production dependencies; measuring agent
 //!   (not this crate alone) also catches a runtime agent pulls in by another path
 //!   ② cli → 0 lines: the sync CLI (`engram-dashboard-cli`) left the daemon package to avoid tokio (ADR-0273); it does not call this crate
 //!   directly but shares the function and decision, so it also covers the CLI's own
-//!   third-party dependencies (serde_json today).
+//!   third-party dependencies (serde_json today). ③ agent-harness-api → 0 lines with all features: the plugin API a plugin module links
+//!   (ADR-0438); it does not call this crate either.
 //! - **Pair** — transport → at least 1 line (its tokio dependency is unconditional); a broken pattern or changed `cargo tree` form would
-//!   pass both 0 expectations blind.
+//!   pass the 0 expectations blind.
 //! - ★**Do not remove the `^…␣` anchor (trailing space included)**★: with `--prefix none` the crate name starts the line; without it the
 //!   agent side bites `termios` (via portable-pty) and the 0 expectation breaks (measured).
 //! - ★**Limits**★ — only the normal graph (dev/build runtimes not counted); whether to add a new sync crate is decided when it appears;
@@ -206,14 +211,17 @@
 //! --locked -e normal --prefix none --target all`), count the lines matching `^(tokio|mio|tokio-tungstenite|futures-util) `.
 //! - **Where it is** — the canonical command · decision is the `platform gate 7` step of `.github/workflows/ci.yml`. This header
 //!   writes the pattern too, so when the pattern is fixed, fix both together.
-//! - **Two targets** — ① agent → 0 lines: a synchronous crate without tokio that carries this crate · base · command
+//! - **Three targets** — ① agent → 0 lines: a synchronous crate without tokio that carries this crate · base · command
 //!   as production dependencies. A runtime in this crate would actually spread there, so the gate measures agent rather
 //!   than this crate alone (a runtime agent pulls in by another path is caught too). ② cli → 0 lines: the synchronous
 //!   CLI (`engram-dashboard-cli`) left the daemon package so as not to pull tokio in (ADR-0273). It does not call this
 //!   crate directly, but it takes the same function and the same decision, so it sits in this gate — on top of what ①
-//!   covers it covers the CLI's own direct third-party dependencies (serde_json today).
+//!   covers it covers the CLI's own direct third-party dependencies (serde_json today). ③ agent-harness-api → 0 lines with all
+//!   features: the plugin API a plugin module links (ADR-0438); it does not call this crate either.
 //! - **Pair** — transport → at least 1 line (its tokio dependency is unconditional). If the pattern breaks or the
-//!   `cargo tree` output form changes, the two 0 expectations pass blind.
+//!   `cargo tree` output form changes, the 0 expectations pass blind.
+//! - **Not a target** — plugin-host: it carries tokio through `wasmtime-wasi`, which is why the wasm host is its own crate
+//!   and not part of agent (ADR-0439).
 //! - ★**Do not remove the `^…␣` anchor of the pattern (including the trailing space)**★ — with `--prefix none` the crate name comes at the
 //!   very start of the line, so
 //!   the anchor is exact. Without it, the agent side bites `termios` (via portable-pty) and the 0 expectation breaks (measured).

@@ -27,10 +27,10 @@ import type { TurnOutcome } from "./TurnOutcome";
  */
 export type StructuredEvent = { "type": "TextDelta", text: string, turn_id: string | null, message_id: string | null, } | { "type": "ToolCall", name: string, args_json: string, 
 /**
- * Call identifier (for permission UX · result matching). claude tool_use id etc.
+ * Call identifier (for permission UX · result matching) — the agent's tool call id (ACP `toolCallId`).
  */
 id: string | null, turn_id: string | null, message_id: string | null, 
 /**
  * The tool's neutral category. ★If the field is absent (old daemon), the frontend consumer reads it as `Other`★ — a new daemon always carries it.
  */
-category?: ToolCategory, } | { "type": "ToolResult", id: string, outcome: ToolOutcome, } | { "type": "Usage", input_tokens: number, output_tokens: number, turn_id: string | null, } | { "type": "MessageDone", turn_id: string | null, message_id: string | null, } | { "type": "TurnEnd", turn_id: string | null, outcome: TurnOutcome, } | { "type": "Error", message: string, } | { "type": "Structured", kind: string, json: string, } | { "type": "QueuedInput", op: QueuedInputEvent, };
+category?: ToolCategory, } | { "type": "ToolResult", id: string, outcome: ToolOutcome, } | { "type": "ToolOutput", id: string, text: string, } | { "type": "Usage", input_tokens: number, output_tokens: number, turn_id: string | null, } | { "type": "MessageDone", turn_id: string | null, message_id: string | null, } | { "type": "TurnEnd", turn_id: string | null, outcome: TurnOutcome, } | { "type": "Error", message: string, } | { "type": "Structured", kind: string, json: string, } | { "type": "QueuedInput", op: QueuedInputEvent, };
