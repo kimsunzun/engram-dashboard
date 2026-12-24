@@ -24,6 +24,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_PKG = 'engram-dashboard';
 const DAEMON_PKG = 'engram-dashboard-daemon';
+// ADR-0543: cargo through the runner that records the build folders used.
+const CARGO = [process.execPath, path.join(ROOT, 'scripts', 'build-output', 'cargo.mjs')];
 const MAX_BUFFER = 256 * 1024 * 1024;
 
 function finish(code, outcome, counts) {
@@ -75,10 +77,10 @@ function runCargo(spec, name) {
 	if (pkg === SHELL_PKG) {
 		// Cargo.toml turns the built-in lib test target off; picking it with --lib builds an exe that dies at load.
 		if (target === undefined || target === 'lib') usage(`${SHELL_PKG} needs a test target (lib unit tests = ${SHELL_PKG}/lib_unit)`);
-		const pre = run('cargo', ['build', '-p', DAEMON_PKG, '--features', 'runtime-fixtures']);
+		const pre = run(CARGO[0], [CARGO[1], 'build', '-p', DAEMON_PKG, '--features', 'runtime-fixtures']);
 		if (pre.status !== 0) finish(4, 'build-or-run-error');
 	}
-	const { status, out } = run('cargo', ['test', '-p', pkg, ...select, '--', '--exact', name, '--include-ignored', '--test-threads=1']);
+	const { status, out } = run(CARGO[0], [CARGO[1], 'test', '-p', pkg, ...select, '--', '--exact', name, '--include-ignored', '--test-threads=1']);
 	const counts = { passed: 0, failed: 0 };
 	for (const m of out.matchAll(/test result: \w+\. (\d+) passed; (\d+) failed/g)) {
 		counts.passed += Number(m[1]);

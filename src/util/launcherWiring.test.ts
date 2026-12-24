@@ -19,7 +19,8 @@ const ROOT = process.cwd()
 
 const BUILD_SCRIPT = 'build-client-shell.mjs'
 // Catches only the form that builds the client shell directly — sibling crates such as `-p engram-dashboard-daemon`·`-agent` are legitimate, so it matches only when no character follows the name.
-const BARE_CLIENT_BUILD = /cargo\s+build\b[^\n]*-p\s+engram-dashboard(?![-\w])/
+// The runner (`build-output/cargo.mjs`, ADR-0543) only passes the command on, so a client-shell build through it is as bare.
+const BARE_CLIENT_BUILD = /cargo(?:\.mjs"?)?\s+build\b[^\n]*-p\s+engram-dashboard(?![-\w])/
 
 function read(relPath: string): string {
   return readFileSync(join(ROOT, relPath), 'utf8')
@@ -58,6 +59,38 @@ describe('debug launchers build the client shell through the overlay-injecting s
 
     it(`${relPath} has no bare client-shell cargo build`, () => {
       expect(batExecutableLines(read(relPath))).not.toMatch(BARE_CLIENT_BUILD)
+    })
+  }
+})
+
+describe('the pattern for a bare client-shell build', () => {
+  it('finds it with and without the runner, and leaves the sibling packages alone', () => {
+    for (const bare of [
+      'cargo build -p engram-dashboard',
+      'cargo build --locked -p engram-dashboard --features x',
+      'node scripts\\build-output\\cargo.mjs build -p engram-dashboard',
+      'node "scripts/build-output/cargo.mjs" build -p engram-dashboard',
+    ]) {
+      expect(bare).toMatch(BARE_CLIENT_BUILD)
+    }
+    expect('node scripts\\build-output\\cargo.mjs build -p engram-dashboard-daemon').not.toMatch(BARE_CLIENT_BUILD)
+  })
+})
+
+// ADR-0543: output that no runner recorded is removed a day after it was compiled, and the next build compiles it again.
+describe('scripts that build into target/debug go through the recording runner', () => {
+  const RUNNER = /build-output(?:[\\/]|', ')cargo\.mjs/
+
+  it('rebuild-run-debug.bat has no cargo build beside it', () => {
+    const lines = batExecutableLines(read('scripts/rebuild-run-debug.bat'))
+    expect(lines).toMatch(RUNNER)
+    expect(lines).not.toMatch(/^\s*cargo\s+(build|test|check)\b/m)
+  })
+
+  for (const relPath of ['scripts/build-client-shell.mjs', 'scripts/qa-mutate-test.mjs', 'scripts/run-detached.ps1']) {
+    it(`${relPath} calls it`, () => {
+      expect(read(relPath)).toMatch(RUNNER)
+      expect(read(relPath)).not.toMatch(/(run|spawnSync)\('cargo', \['(build|test|check)'/)
     })
   }
 })

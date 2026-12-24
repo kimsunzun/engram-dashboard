@@ -586,4 +586,5 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0537](0537-modal-keeps-one-light-dismiss-prop-for-the-agent-monitoring.md) | Modal keeps one light-dismiss prop, for the agent monitoring picker only | Accepted |
 | [0538](0538-the-library-screens-and-the-preset-editors-keys-are-default.md) | The library screen's and the preset editor's keys are default keymap rows in two new areas, libraryScreen and presetEditor | Accepted |
 | [0539](0539-popups-in-the-windows-top-layer-go-with-their-tab-and-every.md) | Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour | Accepted |
+| [0543](0543-scripted-cargo-builds-record-the-output-they-use-and-once-a.md) | Scripted cargo builds record the output they use, and once a day the rest of target/debug goes | Accepted |
 | [0544](0544-the-rust-tests-run-in-one-full-ci-run-right-before-a-master.md) | The Rust tests run in one full CI run right before a master merge, split over four jobs; an ordinary push runs only the gates and the frontend | Accepted |
