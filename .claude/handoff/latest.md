@@ -1,72 +1,70 @@
-# Handoff: S37 PC-link follow-ups merged to master; S69 (T-227 error box) opened — on load, tell the user the open list below
+# Handoff: hand-test the PC link (S37, iroh) at home on two PCs — guide the user step by step, in Korean
 
 ## Know first
-- **The user will load this without a question** (「다음에 내가 무지성 핸드오프 로드 할텐데 그때 너가 이런이런 이슈있고 확인해야된다고 얘기 꺼내면 될듯.」). After the load report, bring up "To raise on load" yourself — Korean, one line per item, ask only one question.
-- Push is standing-approved; a master merge needs the user's approval each time. Artificial load tests need approval.
-- Conventions: basis = mainstream apps the user knows (Windows, macOS, Chrome, VS Code, GitHub). The user reads short answers; answer the asked thing first.
-- Company PC: keep "Connect with other PCs" off. QA at full regression pegs the CPU and the session has dropped; use `-j 4`, `--test-threads=4`, `--maxWorkers=4`, no parallel builds.
+- **The user will only type `/engram-handoff load` at home and wants to be guided.** Do the building and starting yourself; give the user one small step at a time (what to press → what should show), Korean, short, no labels such as T-numbers without saying what they are. The user lost much of 2026-12-24 to a wrong scope (main offered the whole 142-row checklist and an app-wide structure page while the user meant the PC link only). **Scope = the PC link only.**
+- First thing after the load report: show how the PC link is built as a small Korean HTML figure (app ↔ daemon ↔ iroh ↔ the other PC's daemon; relay, address lookup, same network, direct). The user asked for the structure first (「일단 음.. 우리 구조부터 html로 보자」, meant for iroh). None was made for the current code.
+- At home the network is the user's own: "Connect with other PCs" may be turned on there (never at work). Ask once whether this really is the home network and whether the second PC is ready.
+- Load runs (CPU load on purpose) need the user's approval. A master merge needs the user's approval each time; push does not.
 
 ## One-line status · next first action
-S37 merged (master f729877a, 2026-12-22). Now on v0.5.0/fix/approval-failure-box (S69) with docs only. Next first action (proposal): check the master CI result, raise the list, then start T-227 when the user agrees.
+S37 is on master and no two-PC check has ever been run on the merged code. Next first action (proposal): build the release folder on this PC, then guide the user through copying it to the second PC.
 
-## To raise on load
-1. **Master CI** run 50948121415 (f729877a): at save in_progress — read its conclusion first; if red, that leads the report. The merged code equals the CI-green 940cb885 plus docs.
-2. **Merge queue**: wt1 library-screen → wt4 keybindings → wt3 agent-harness-plugins (swap wt1 / wt4 if wt4's U5 lands first), then this branch after wt1. The user got a paste-in brief for wt1. Measure where each stands. At save, conflicts with master: wt1 26 files; wt4 9 and wt3 about 50 (simulated with pc-link before the merge). wt1's CI fails on `tests::the_destroyed_arm_hands_every_label_to_the_block_window_cleanup` (src-tauri/src/lib.rs) — 미검 추정: it searches "\n" while CI checks out CRLF. ADR-0511 clashes in wt1; T-numbers clash in all; PROTOCOL_VERSION: master 11, wt3 13, wt1 14.
-3. **Hand checks**: docs/unverified-tests.md, To test — six rows added for this merge plus the rewritten add / rename / remove row are doable at work with the link off; the `home` rows need two PCs or a home network. No two-PC check has been run on the merged code.
-4. **Waiting for the user's decision**: 30% dialog dimming (ADR-0518, on trial) · T-228 (English daemon detail shown as the cause; "Couldn't" next to "Could not") · 22 new Korean lines not approved (`src/i18n/ko.ts` pcLink refusal lines and the "다시 묻습니다" lead in the daemon's approvals/text.rs) · T-226 load re-run.
-5. **Not told to the user yet**:
-   - T-212 (first row): the daemon's approval dialog may open behind other windows (Windows ignores topmost for a process without foreground permission; not measured on a real daemon). It matters for T-227: the error box would have the same problem — check it in that work.
-   - T-204 and T-205 were set to become their own topic after this merge — that trigger has now come.
-   - In the approval popup, a re-asked question keeps the old one up with its line; the new one shows only after ✕ (reported by the U2 coder, not judged).
-   - After a PC is added again, "That PC is no longer in the list." can stay under Other PCs (QA observation; may be intended).
-   - The source of the once-seen "Failed: INTERNAL" on Remove is unknown (TRD trd-refusal-lines.md §6 R1).
-   - Why the QUIC library (noq) sometimes sends no close packet is unknown (T-224); the test no longer depends on it.
-   - master's tracking.md has two T-212 rows, and Done rows T-220 – T-225 still sit in it (the file's rule: remove or archive).
-   - wt2 holds one unpushed handoff commit and many untracked handoff attachments; wt-mobile holds an uncommitted survey and tracking edit.
-   - `I:/Engram` master is ahead of its origin (feedback commits, several sessions) — not pushed.
-6. **Told, no answer**: three unfixed review recommendations, all rare — a wrong "turn on" hint when shutdown, a settings change and a redial overlap; a re-ask line cleared by another new request; `LINK_BUSY` carries no reason. Also open: whether one app-wide failure notifier becomes its own topic (none exists; main's view: separate topic).
+## How to set up the two PCs
+1. PC A (has the repo): be on this branch at its pushed head, `npm ci`, then `pwsh scripts/build-release.ps1` (PowerShell 7) → a self-contained folder `release/` (exes, plugins, runtime). It was not run on this branch yet; needs the `wasm32-wasip2` Rust target.
+2. **Copy `release/` to PC B before starting the app on A.** The app writes `data/` inside that folder, and it holds this PC's ID key; copying a used folder gives both PCs one identity.
+3. PC B needs no dev tools: start `engram-dashboard.exe` from the copied folder. A Windows Firewall prompt on either PC is itself a checklist row — note whether it appears.
+4. Both PCs: Settings (gear) › PC connection › turn on "Connect with other PCs", tick "Same network", [Save]. Copy B's ID (This PC) into A's [Add PC], and A's ID into B's.
+- Do not use `scripts/rebuild-run-release.bat` on a clean checkout without `node scripts/build-plugins.mjs --locked` first: it skips the plugin build, so claude / codex are missing (T-297).
 
-## T-227 (S69) — what is settled
-- Flow: Allow → the OS dialog closes → the change is applied → on failure a native error box at once, saying what did not happen and why, one button, no Try again (the approval is used up). A re-ask as a new request keeps its new question led by "Asked again …". An already-waiting or not-asked-again outcome also gets the box (told to the user in the accepted proposal).
-- Main's plan: on the existing route — `crates/engram-dashboard-daemon/src/ask_user.rs` (`AskUser`, `Dialogs`) and `approvals.rs` `answer_question` (logs only today), with an error-box function next to `crates/engram-dashboard-platform/src/approval.rs`.
-- Needs /engram-implement with a small TRD (ADR-0446 rule a; ADR-0519 reasons `applied_failed`, `reasked` + `reask`). Texts in en and ko. Nothing coded.
+## Test order (docs/unverified-tests.md, To test)
+1. Link off, about 7 rows: Add / Edit / Remove a PC, Connection methods card, leave prompt, This PC's name, a refused action, Korean text, 30% dimming (the user decides keep or change).
+2. `home — network on`: 7 rows, one PC.
+3. `home — 2 PCs, same router`: 16 rows, 2 more need a third daemon, 1 more is the "n more waiting" count. Begin with: find each other, connect, mail both ways.
+4. `home — 2 PCs, different networks`: 3 rows, one PC on phone tethering.
+- Mail rows need an agent on each PC (claude or codex signed in there; costs tokens).
+- Passed → one line in Done; failed → a T- item, its number in the row. Fix only when the user says so.
 
-## Repo state (measured 20261222-112254)
-- Branch v0.5.0/fix/approval-failure-box, HEAD fdb9ca4d, 0/0 with its origin, 1 ahead / 0 behind origin/master (before this handoff commit). Untracked: .claude/explain/ (kept, not committed by convention).
-- fdb9ca4d: CLAUDE.md doc-guide line names "user checklist"; docs/README.md checklist wording fixed; S69 README. These reach other sessions only when this branch merges.
-- Merged branch v0.5.0/feat/pc-link-followups = fc998ac4 (do not delete). wt4 5266f8c7 CI green; wt1 634cf790 CI red; wt3 a70f8d2a.
+## Known — tell the user, do not report as new bugs
+- An error reason after a Korean line is still English (T-228: decided, not built).
+- Allow in the Windows approval dialog and then a failure: nothing shows, log only (T-227: decided, not built).
+- After a daemon restart with the app open, a waiting question can open as a Windows dialog instead of in the app (T-204: left as is).
+- Mail to a PC that is off ends as "not delivered"; it is not kept and resent (T-176, the unit after this).
+- To look at during the tests: whether the Windows approval dialog opens behind other windows (T-296; it was in front on 2026-12-08), and whether "That PC is no longer in the list." stays after the PC is added again.
+
+## Repo state (measured 20261225-002417, before this handoff's commit)
+- Branch v0.5.0/fix/approval-failure-box, HEAD 8b647d9e, 581 ahead / 0 behind its origin (pushed right after this commit), origin/master 88faf74b merged in (02a8d799).
+- Uncommitted on the company PC, from another session, left there: docs/refactoring/README.md, one line of docs/tracking.md, docs/refactoring/performance-audit-2026-12-22*, whole-codebase-refactor-survey-2026-12-22.md, .claude/explain/. src-tauri/Cargo.toml shows as modified by line endings only.
+- wt1 – wt4 topics from the last handoff's merge queue (library screen, keybindings, agent harness) are all on master.
 
 ## Verification state
-- Run on 940cb885: full regression PASS (8183 Rust, 3767 frontend, gates 34/34), CI green, mutations caught; GUI through CDP on 99de063e's tree (Edit refusal, Other PCs line, leave prompt, en / ko live switch). Review: deep / full with Codex, PASS.
-- Not run: the link_off line in the Add dialog, a non-NOT_FOUND Remove refusal, everything needing two PCs, load runs (T-226). fdb9ca4d is docs only.
+- Run 2026-12-24 at 02a8d799 on the company PC: `rebuild-run-release.bat` built and started the app; after `build-plugins.mjs --locked` the daemon log had no plugin error. Master CI was green at ec43b049; 88faf74b's CI was not looked at.
+- Not run: any hand check, any two-PC check, `build-release.ps1` on this branch, the test suites on 02a8d799.
 - Re-run: /engram-qa; quick — `npm test`, `npx tsc --noEmit`, `cargo test --workspace -- --test-threads=4`.
 
 ## Failed approaches (do-not)
-- Telling a person about a failed approval on the next app start — the user rejected it; they are waiting at the dialog (rule a, not rule c).
-- Load generators in a worker brief — the CPU hit 100% and the session dropped.
-- A QA worker that waits silently on a long run is cut after 600 s — have it poll with output.
-- Many parallel shell calls can time out the rm-guard hook and get blocked.
+- Offering the whole checklist or an app-wide architecture page for "test" — see Know first.
+- Recommending to hide the English error cause from the screen — ADR-0519 keeps it because it is the person's only diagnosis; the decided way is codes translated at display.
+- Several things in one message — the user answered 「뭔소리야?」; one item, one example, one question.
 
 ## Resume command
-`gh run view 50948121415 --json status,conclusion; git fetch -q; git log --oneline -3 origin/master; git status -sb; for b in library-screen keybindings agent-harness-plugins; do git rev-list --left-right --count origin/master...origin/v0.5.0/feat/$b; done`
+`git fetch -q; git status -sb | head -5; git log --oneline -3; git rev-list --left-right --count origin/master...HEAD; ls release`
 
 ## Decisions
 User decided:
-- (묻지 않음) push 승인 범위 · 상황: 통과한 커밋 9개를 push하지 않고 승인을 물음 · 선택지 없음 · 고른 것 「푸쉬는 너가 알아서하고 마스터만 나한테 승인받으면됨.」 · 추천과 —
-- (지적) 「야 인위적인 부하 테스트는 내 승인받고해 아니면 다음에 해야될듯.」 → 부하 시험을 지시서에서 빼고 T-226으로 미룸
-- (지적) 「실패하면 그자리에서 보여줘야지 왜 다음앱 실행할때 보여줌?」 → 승인 후 적용 실패를 다음 실행 때 띠로 알리자던 안을 거두고 그 자리 표시로 바꿈
-- 승인 후 적용 실패를 보이는 방식 · 상황: OS 대화상자에서 허용한 뒤 실패하면 로그에만 남음, 적용은 몇 밀리초 · 선택지 닫고 오류창 ★ / 창을 연 채 그 안에 표시 / 토스트 · 고른 것 「ㅇㅇ 닫고 오류창으로 하고」 · 추천과 같음 · 근거: 「보통은 닫고 에러 나오는게 맞긴한데」
-- pc-link를 PC 2대 테스트 전에 master에 머지 · 상황: 2026-12-17에는 「아직 테스트는 안됐으니 머지는 하지말고」로 보류, 브랜치 넷이 쌓임, 자동 테스트와 CI 통과, 릴리스는 태그 때만 나감 · 선택지 지금 머지 ★ / 테스트 후 머지 · 고른 것 「ㅇㅇ 그럼 너꺼 테스트 다 하고(이미했나?) 내 체크리스트 리스트업한다음에 푸쉬해.」 · 추천과 같음 · 근거: 「언제까지 썩혀두긴 그래서」 · 조건: 「나중에 꺼내서 UI 동작이나 그런거 전부 체크할거임.」
-- 체크리스트 위치를 CLAUDE.md에 넣기 · 상황: CLAUDE.md는 매 세션 읽히고 docs/README.md에 이미 위치가 있음 · 선택지 전용 줄 추가 ★ / 기존 안내 줄에 단어만 추가 · 고른 것 「ㅇㅇ 그냥 넣어.」(단어만 추가하는 안에) · 추천과 갈림 · 근거: 「체크리스트라는게 특정 상황에서만 필요한거라 뭔가 claude.md에 넣기는 애매해서」
-- (묻지 않음) 체크리스트가 둘이 되는 경우 · 상황: 다른 세션이 안내를 못 보고 따로 만들 수 있음 · 선택지 없음 · 고른 것 「나중에 못봐서 체크리스트가 2개가 된다고 해도 그냥 나중에 합치면 되니깐.」 · 추천과 —
-Claude decided: merge order by readiness, then conflict size; S69 merges after wt1 so wt1's base does not move; ADR-0519's three `PeerError::NotRunning` kinds (off, down, stopping); the ask_user picker fix in production, not in the test.
-Open: section "To raise on load" 4 – 6.
+- (지적) 「현재 폴더에서 테스트 하면되는데 왜 테스트 브렌치를 만듬? 그러라고 있는 폴더잖아.」 → 별도 worktree 안을 버리고 현재 브랜치에 master를 머지함
+- PC 연결 테스트 장소 · 상황: iroh로 실제 연결하는 29개는 집에서만 가능, 회사에서 되는 것은 연결 끈 화면 7개 · 선택지 회사 7개 먼저 후 집 ★ / 전부 집 · 고른 것 「집에서 할게 다잖아.」 · 추천과 갈림
+- (지적) 「저건 에러이기도하지만 노출해야되는 로컬이기도 하잖아.」 → 에러 이유를 영어로 남기던 안을 로컬라이징 대상으로 바꿈
+- (묻지 않음) 에러를 주고받는 방식 · 상황: 데몬이 이유를 영어 문장으로 보내고 화면은 앞부분만 번역, ADR-0519가 그렇게 정함(2026-12-17) · 선택지 없음 · 고른 것 「ㅇㅇ 에러는 그냥 코드로 하는게 좋음.」 · 추천과 — · 근거: 「실제 메세지에 출력할때 최종막단?에 변환하던가해야지. 그리고 로컬키? 같은걸로 왓다갓다 하면 되는거 아님?」
+- 에러 문구 규칙과 ADR을 쓸 곳 · 상황: failure-reporting-conventions.md에 문구 규칙이 없음, 이 세션이 쓰기 시작하려던 참 · 선택지 이 세션이 작성 ★ / 다른 세션이 정리 · 고른 것 「레퍼런스 문서 저쪽에 정리하라고 할건데 너는 그냥 하던거 진행하면 될듯.」 · 추천과 갈림
+- 데몬 재시작 직후 질문이 Windows 창으로 뜨는 것 · 상황: 앱이 켜져 있어도 데몬에 연결되기 전이면 Windows 창으로 감, 드묾 · 선택지 이번에는 두고 T-204 때 고침 ★ / 지금 고침 · 고른 것 「그럼 그냥 넘어가자. 복잡하면 구현 안해도되고 정해진건 정해진거고.」 · 추천과 같음 · 근거: 「처리하기 번잡하면 그냥 두면 되는데」
+Claude decided: T-227 and T-228 wait until after the two-PC test (read from the same user sentence — 「복잡하면 구현 안해도되고」; confirm if it matters); PC B gets the packaged `release/` folder instead of its own build (no dev tools needed, same build on both).
+Open: 22 Korean lines not approved (`src/i18n/ko.ts` pcLink refusal lines, the "다시 묻습니다" lead); T-226 load re-run; T-204 / T-205 as their own topic; whether an app-wide failure notifier becomes a topic; three rare review recommendations not fixed (a wrong "turn on" hint when shutdown, a settings change and a redial overlap; a re-ask line cleared by another new request; `LINK_BUSY` without a reason).
 
 ## Stop conditions
-- A master merge, load runs, turning on a connection method at work: ask first. Two-PC tests only when the user says the home setup is ready.
+- Not the home network, or the second PC is not ready: do not turn the link on.
+- A master merge, load runs: ask first.
 
 ## Reference paths
-- docs/unverified-tests.md · docs/tracking.md (T-204, T-205, T-212, T-226 – T-228)
-- docs/research/confirm-dialog-apply-failure-pattern-2026-12-21.md · docs/research/approved-action-failure-notice-2026-12-21.md
-- docs/reference/failure-reporting-conventions.md · docs/process/S37-multi-daemon/trd-refusal-lines.md · docs/decisions/0519-*.md
-- docs/handbook/branch-commit.md (integration)
+- docs/unverified-tests.md · docs/tracking.md (T-176, T-204, T-226 – T-228, T-296, T-297)
+- docs/reference/structure/peer-link.md · docs/reference/architecture.md · scripts/build-release.ps1 (header)
+- docs/handbook/branch-commit.md
