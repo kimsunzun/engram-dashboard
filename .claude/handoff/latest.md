@@ -1,49 +1,58 @@
-# S73 merged to master; S72 (tray follow-ups) ready, waits for one mouse check before its merge
+# S75 mobile client — research and structure talk done; the user is looking at the slot/tab pictures, next is the rest of the system design
 
 ## What to know first
-- **S72 is not merged on purpose.** The user approved the merge on the condition "reviews and QA pass and CI is green". QA ended PARTIAL: the PC was locked, so a real mouse drag of the window with a dialog open was never done. Everything else passed. Ask the user for that one check (or for a merge without it); do not merge on your own reading of the condition.
-- The user finds long lists tiring and wants one question at a time.
+- This handoff lives in the worktree `I:/Engram/apps/engram-dashboard-wt-mobile`. The talk ran in a session opened in wt4, but wt4 belongs to S68 keybindings — do not write its handoff file.
+- No code exists. Everything about the phone is a proposal until a PRD; the development order in CLAUDE.md applies (user decision → TRD → user decision → implementation).
+- The user reads pictures better than prose. Explain with screen pictures and short text; an earlier page of layer boxes was not understood.
+- Never delete `engram-dashboard-wt2/target` as a whole: the running Engram app and its data (`target/release/data`) are in it.
+- `docs/research/mobile-usage-patterns-2026-12-22.md` and the usage page describe Engram as of f9d4eb82, before S52 (ACP) merged. Re-checked on master 2026-12-23: the daemon still sends no "waiting for you" state, claude still runs with permissions bypassed, no client-over-iroh code. The rest of that section was not re-read.
 
 ## One-line status · next first action
-- Status: S73 build output cleanup is on master (9f8796fa, pushed). S72 is implemented, reviewed (PASS), pushed, master merged in.
-- Next: read the CI of S72's head (`gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups`), then ask the user to do the drag check: Settings › PC connection › Add PC (link off), drag the top row by its empty part and by a tab head → the window moves, the tab does not switch, the dialog stays. When it holds: move that row of docs/unverified-tests.md to Done and merge (docs/handbook/branch-commit.md).
+- Status: three surveys, the system structure page and the slot/tab picture page are done. The question below is asked and unanswered.
+- Next: get the answer to "do tabs made on the PC show on the phone, or does each device keep its own?" (proposed: its own; the layout is saved by the PC shell today, Herdr shows PC spaces on the phone). Then settle the last big system question — how a phone is registered with a PC and what it may do (T-183, T-11) — then UI, then PRD/TRD.
 
-## Repo state (measured 20261224-0710)
-- I:/Engram/apps/engram-dashboard-wt2: branch v0.5.0/fix/tray-test-followups at 11cbff81 + this handoff commit, level with origin before it; 0 behind origin/master (9f8796fa); no tracked changes. Untracked: old handoff attachments, .claude/explain/2026-12-23-tray-test-structure.html (one-off explanation page), bindings/ at the root (generated files in the wrong place, not from this session).
-- The S73 worktree (engram-dashboard-wt5) was removed after the merge.
+## Repo state (measured 20261225-004938)
+- Branch v0.5.0/docs/mobile-client-survey at 6f31b5df (S75), pushed, 1 ahead of origin/master 88faf74b before this handoff commit. Docs only; not merged to master (needs the user's go; `integrate.mjs merge --docs-only`).
+- Uncommitted on purpose: `.claude/explain/2026-12-22-mobile-usage.html`, `.claude/explain/2026-12-24-mobile-slots.html` — they embed other products' store screenshots and the repository is public.
+- Session scratch (images, page builder) is in the temp folder and may vanish; nothing there is needed.
 
 ## Verification state
-- S72 at d96bf890: workspace 8704 passed, frontend 5362 passed, 45 gate steps, stop_smoke real-daemon lane 6 passed, GUI scenes by injected input (band, title row under a dialog, restore question, picker, logs, pointer), mutation 2 of 2 caught. After d96bf890 only docs and the merge of master came (tsc and src/util tests run again: green). CI: green on 29d35462; the run on 11cbff81 was queued at save time — unverified.
-- S72 unverified: 5 rows in docs/unverified-tests.md marked S72 (mouse drag; 1 s hold after a tray show; a held quit brought back by tray Quit; tray log lines; the look of the band). Nothing run on Linux or macOS.
-- S73: CI green on f8b67a09, QA pass (real chain through run-detached.ps1, a cleaning started by a build, repeated builds compile nothing). Unverified: a build-started cleaning of real output older than a day, and the time to delete tens of GB. Check `target/debug/.engram-build-output/log.txt` in a worktree in use after a day or two.
-- Seen once: LibraryListPane test under load (T-292).
+- Run: main re-opened the key citations of all three surveys; each page was rendered with headless Edge and looked at. No re-run command — documents only.
+- Not verified: no cross-family review on any survey; no product was tried on a real phone; complaint counts were not recounted; module line counts (shared 28k, to split 12k, PC-only 10k) are a rough script count including comments; whether `src-tauri` builds for Android; Korean typing in xterm.js on Android; speed of long chats in the phone WebView; whether NDK is installed; how claude's question tool behaves in chat mode.
 
 ## Failed approaches
-- Cleaning only while no cargo runs on the PC: with several sessions building, it never got a quiet moment. Recording builds by running each command a second time: waits for other builds and re-links their files. Both are in ADR-0543.
+- Describing the structure as "PC app / shared / phone app" layer boxes: the user could not follow it. Screens per device and a folder tree worked better.
+- `cmd //c start "" <path>` opens a page in the browser quickly; PowerShell calls took about 30–50 s in this session.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -5; gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups -L 2`
+- `git -C I:/Engram/apps/engram-dashboard-wt-mobile status --short --branch && git -C I:/Engram/apps/engram-dashboard-wt-mobile log --oneline -3`
 
 ## Decisions
-User:
-- 팝업이 떠 있을 때 창 이동·최소화 · 상황: 승인 팝업의 배경이 제목 줄까지 덮어 창을 못 옮기고 최소화도 못 했고, 창이 화면 밖에 걸치면 버튼을 못 누름, 관례(Win32·WinUI)는 막는 쪽 · 선택지 풀기 ★ / 지금대로 막기 · 고른 것 「어쨋든 최소화 이동은 되는게 맞음.」 · 추천과 같음 · 근거(Claude): 이 팝업은 에이전트가 갑자기 띄우고 혼자 옮길 수 없음
-- 빌드 폴더를 지우는 기준 · 상황: 워크트리마다 target 이 60~120G 까지 쌓임, 증분 캐시와 라이브러리가 설정별로 여러 벌 · 선택지 60G 넘으면 지우기 ★ / 다음 빌드가 쓸 것만 남기고 삭제 · 고른 것 「새로 컴파일만 안되게 캐싱된거(폴더단위인가?) 보관하고 나머지는 필요없으니 삭제하면 됨.」 · 추천과 갈림 · 근거: 「결국 활용될 빌드는 남기는게 좋지 않음?」
-- 빌드 폴더 정리를 무엇이 시작하나 · 상황: cargo 에는 자동 정리와 빌드 훅이 없음 · 선택지 Windows 작업 스케줄러 ★ / 빌드 스크립트 · 고른 것 「윈도우 자동 스퀘줄러보다는 engram 빌드나 뭐나 어쨋든 그쪽에서 트리거 되서 동작되게 하는게 좋아보이는데?」 · 추천과 갈림
-- 막힌 버튼의 금지 커서 · 상황: 1초 막기 중 버튼 위에서 not-allowed 커서가 나옴, 앱마다 관례가 갈림 · 선택지 빼기 ★ / 두기 · 고른 것 「금지 커서 빼 뭔 관례도 아닌 니 상상속의 구현 우겨넣고 있어.」 · 추천과 같음 · 근거: 「뭔가 걸리적거리는데?」
-- (묻지 않음) 여러 곳이 쓰는 창 동작의 위치 · 상황: 창 보이기·숨기기 함수가 tray 폴더에 있고 에이전트 명령도 그걸 거침, 동작은 안 바뀜 · 선택지 없음 · 고른 것 「공용 커맨드? 그게 트레이에 있으면 안될것같은데.」 · 추천과 —
-- (지적) 「왜 코드로 하면 되는걸 자꾸 문서로 남겨서 버그의 여지를 남기는거지?」 → 트레이의 OS별 차이를 tracking 메모 대신 platform 크레이트의 OS별 값으로 만듦
-- 트레이의 OS별 경계를 만드는 순서 · 상황: 트레이 등록은 Tauri 가 대신해 빈 함수로 잡히지 않음 · 선택지 TRD 후 구현 ★ / 안 함 · 고른 것 「테스트 후 TRD로 모양을 잡고 진행하면 되긴하는데」 · 추천과 같음
-- 밤사이 끝난 브랜치의 master 머지 · 상황: 트레이 수정과 빌드 정리 두 브랜치, 조건은 리뷰·QA 통과와 CI green · 선택지 머지 ★ / 안 함 · 고른 것 「ㅇㅇ 다 끝나면 마스터에 머지하고 핸드오프 하면 될듯.」 · 추천과 같음
-Claude (defaults the user has not seen — ask when they look):
-- The look of the notice band: red tint, line above and below, icon, Reconnect after the text (ADR-0542, decision pending). Screenshot: C:/Users/kimsunzun/AppData/Local/Temp/claude/84f3b99300f99da6/3dfc8206-7d7a-4a05-a835-0917d6364a6f/scratchpad/notice-band-dark-2026-12-24.png (temporary folder). Basis: WinUI, Fluent, Primer, Firefox. Rejected: keeping the left bar, the action at the far edge.
-- S73 forgets a build nobody ran for 14 days (T-294). The user named no limit; without one, records of one-off builds stay until the toolchain moves.
-- A pop-out's ✕ stays blocked while a dialog is open in it (typed input would be lost); main's hide button works.
-- macOS: a click on the tray icon opens the menu; Linux: menu only (ADR-0541).
-- The tray notice's new text (en / ko) as shown to the user in the chat.
-Open, not started: T-289 (agents after a daemon restart — the user wants to talk about it), T-290, T-291 (approval question's content, in the PC-link session), T-293.
+### 사용자가 정한 것
+- (묻지 않음) 폰에서 할 수 있는 범위 · 상황: 구상 단계, 코드 없음, 화면 수가 크게 달라짐 · 선택지 확인하고 답하는 리모컨 ★ / 폰에서도 거의 다 하기 / 터미널을 그대로 · 고른 것 「일단 기능은 그냥 pc에서 하듯이 다 되는걸 원하고」 · 추천과 갈림 · 조건: 「일단 아직 구상중이긴하는데 다 하는걸원하는데」
+- (묻지 않음) 대화와 터미널 중 어디에 힘을 줄지 · 상황: 폰 폭에서 터미널 글자가 작아짐, 에이전트는 띄울 때 한 방식으로 정해짐 · 선택지 대화 기본에 터미널은 되게만 ★ / 둘 다 같은 비중 · 고른 것 「둘다 되게하면 되는데 터미널은 되게만하고 json에 힘주면 되긴함」 · 추천과 같음 · 근거: 「터미널은 우리가 메인이 아니라 json 이긴함」
+- (묻지 않음) 먼저 만들 플랫폼 · 상황: Mac 없음, Android SDK는 있음 · 선택지 Android 먼저 ★ / iOS 먼저 · 고른 것 「일단은 안드로이드. 나중에는 ios를 만들거긴 한데」 · 추천과 같음 · 근거(Claude): Windows에서 바로 빌드하고 APK로 설치할 수 있음
+- (묻지 않음) 분할과 슬롯을 모바일에서도 쓸지 · 상황: 분할 코드는 PC 셸 안에 있음, 태블릿도 대상 · 선택지 분할은 PC 전용 ★ / 분할과 슬롯도 공용 · 고른 것 「화면 분할되고 슬롯 껴넣을 수 있고, 뭐 그런시긍로 되면 되는데 보통은 테블릿에서도 할거고 pc에서도 할거임」 · 추천과 갈림
+- (묻지 않음) 진행 순서 · 상황: 구조와 UI가 정해지지 않음 · 선택지 데몬 상태 신호 PRD 먼저 ★ / 시스템, UI, 작업 순 · 고른 것 「시스템 그림을 풀고, UI를 풀고 작업을 쭉 하면 될것같은데?」 · 추천과 갈림
+- (묻지 않음) PC 전용 셸 코드(창, 트레이, 데몬 켜기)를 나누는 방법 · 상황: 셸 모듈 여러 곳에 흩어져 있음 · 선택지 셸 안에서 PC 전용으로 묶어 모듈 분리 ★ / 추상화로 감추기 · 고른 것 「일단 모듈로 빼서 구분하는게 맞지않음?」 「ㅇㅇ 어떻게 분리해야될지 잘 고민해서 해봐」 · 추천과 같음 · 근거(Claude): 공용 코드가 부를 일이 없으면 추상화할 이유가 없음
+- (묻지 않음) 외부 확장을 다룰 때 · 상황: 외부 화면을 불러오는 기능이 아직 없음 · 선택지 없음 · 고른 것 「내부 먼저 얘기하고 외부 얘기하자. 외부는 음.. 기능이 좀 제한되야겠지?」 · 추천과 —
+- (지적) 「html 봐서는 잘 모르겠네」 → 층 구조 그림 대신 기기별 화면 그림과 폴더 구조로 다시 그림
 
-## Stop conditions
-- Merging S72 without the drag check or the user's word.
+### Claude decided (all proposals, open to change)
+- One project built for PC, Android and iOS (Tauri's default; Paseo and Readest keep one app) instead of a separate phone project. Reason: tablets need the same splits and slots. Discarded: a separate phone app (T3 Code, Orca) — two UI codebases. If `src-tauri` does not build for Android, only the start part is split.
+- Shared code never knows PC or mobile. Called by shared code and different per device → trait; never called by shared code → module left out of the other build. Traits to cut at: `Dialer`, `EndpointSource`, `DaemonEnsure`, `WindowHost` / `WindowControl`; a notification trait would be new.
+- Slot content is shared, the frame around it is not (10 of 10 products change the frame on a phone; all 5 WebView phone apps share content).
+- On a phone the areas of one tab become pages: swipe the header, layout map, tab count, and back for tree → chat. Tablet landscape keeps the split, portrait shows two.
+- Layout is chosen by size, not device name: under 600 in width or height = phone, 600–840, 840 and up.
+- Cross-family review left out of the surveys: the user asked 「설마 이거 코덱스 리뷰하는건 아니지?」, read as a refusal.
+
+### Open
+- The tab question above · phone registration and permission · name of the shared crate · whether Kotlin notification code can sit in the platform crate · exact protocol version match between phone and daemon (a phone app would break on every PC update) · what outside extensions may do.
+- S37 two-PC iroh check is the user's to run; needed before a phone can attach.
+- Leftover cache `I:/Engram/apps/flake-probe-target` (14 GB) is still there; the user was given the command to delete it. The deletion rule has since changed to plain `rm`.
 
 ## Reference paths
-- docs/process/S72-tray-test-followups/trd.md · docs/decisions/0540–0543 · docs/unverified-tests.md (rows "S72") · docs/tracking.md T-289 to T-294 · scripts/README.md (build output cleanup)
+- `docs/process/S75-mobile-client/README.md` (direction, proposals, open list) and `structure.html`
+- `.claude/explain/2026-12-24-mobile-slots.html` (what the user is looking at)
+- `docs/research/mobile-ui-sharing-2026-12-24.md` · `mobile-usage-patterns-2026-12-22.md` · `mobile-client-survey-2026-12-13.md`
+- `docs/tracking.md` T-183, T-11, T-149, T-151, T-172, T-109
