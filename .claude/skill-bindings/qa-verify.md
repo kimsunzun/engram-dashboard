@@ -42,11 +42,11 @@ This is the local version of the step `Gate: ts-rs bindings are in sync with the
 
 ```bash
 B="crates/engram-dashboard-protocol/bindings crates/engram-dashboard-agent/bindings src-tauri/bindings"
-git ls-files -co -- $B | while read -r f; do echo "$(git hash-object "$f") $f"; done > "$QA_TMP/bindings.before"
+git ls-files -co -- $B | while read -r f; do echo "$(git hash-object "$f") $f"; done > "$QA_TMP/bindings.before"; wc -l < "$QA_TMP/bindings.before"
 ```
 
 - Do not add `--exclude-standard` — ignored generated files must also enter the comparison (the same reason CI uses `git add -N -f`).
-- After running the Rust jobs, take the snapshot again into `bindings.after` with the same command; PASS if `diff "$QA_TMP/bindings.before" "$QA_TMP/bindings.after"` is empty.
+- After running the Rust jobs, take the snapshot again into `bindings.after` with the same command; PASS if `diff "$QA_TMP/bindings.before" "$QA_TMP/bindings.after"` is empty and the printed line count is not 0 (0 = nothing was measured).
 - If there is a diff, it is FAIL — regenerated files are output, so do not revert them; report the list.
 - Do not measure with `git add -N` — it changes the user's index.
 
@@ -57,10 +57,10 @@ The license gate reads `node_modules` (CI runs `npm ci` in this job · `skip` be
 - Run `npm ci` by split run only when `npm ls --depth=0` prints missing (`missing`) · mismatched (`invalid`).
 - If this worktree's vite is running, do not run `npm ci` — it dies with `EPERM` because of `esbuild.exe` held by vite, and `node_modules` is left half deleted. Check = `qa.md` "Pre-launch check" fourth line (regardless of port). If it is running, do not kill it; tell the user.
 - If the change touches `package.json` · `package-lock.json` (`git diff --name-only <baseline>`), also run `npm ci` by split run in a separately made copy `$QA_TMP/npm` — if the installed packages are intact, the condition above skips `npm ci` and the mismatch does not show. Do not run `npm ci` in the user's tree for this reason.
-- Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the three lines of `qa.md` "Mutation check" › "Isolated copy", and delete it right after the `npm ci` verdict with `git worktree remove --force "$QA_TMP/npm"` — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
+- Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the block of `qa.md` "Mutation check" › "Isolated copy", and leave it for `qa.md` "Cleanup" — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
 - If `npm ci` dies with `EUSAGE` (`package.json` · `package-lock.json` mismatch), it is FAIL whether in the user's tree or the copy — it is a repository defect where CI also dies at the same place.
 
-Then extract the bash steps of `ci.yml` and run them as they are in a subshell of the current shell (the harness's `rg` is a shell function, so a fresh `bash` does not have it):
+Then extract the bash steps of `ci.yml` and run each as it is in its own `bash -eo pipefail`, as CI does (`BASH_ENV` passes in the harness's `rg`, which is a shell function), with the fingerprint index of `qa.md` "Affected set = local, everything = CI" — a gate that lists files through git does not see new untracked files otherwise:
 
 ```bash
 G="$(mktemp -d "$QA_TMP/gates-XXXX")"
@@ -80,11 +80,13 @@ for s in w['jobs']['gates']['steps']:
         sys.exit('FAIL: a condition this block does not know: ' + name)
     n += 1
     open('%s/gate-%02d.sh' % (sys.argv[1], n), 'w', encoding='utf-8').write('# ' + name + '\n' + s['run'])
-" "$G" && for f in "$G"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$G"; GITHUB_OUTPUT="$G/output"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done
+" "$G" && if [ ! -s "$QA_TMP/fp.idx" ]; then echo "FAIL no fp.idx — make the fingerprint first (qa.md)"; else
+declare -f rg > "$G/rg.sh"
+for f in "$G"/gate-*.sh; do RUNNER_TEMP="$G" GITHUB_OUTPUT="$G/output" GIT_INDEX_FILE="$QA_TMP/fp.idx" BASH_ENV="$G/rg.sh" bash --noprofile --norc -eo pipefail "$f" > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done; fi
 ```
 
 - There is no cache of the runtime bundle here, so the block runs the cache-miss step (it builds the bundle and downloads Node.js and the npm packages, about 120 MB) and leaves the cache-hit step out. Every run gets its own folder `$G`, because the builder's output folder must be new.
-- Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
+- Do not `source` a step in the current shell — the Bash tool runs its command inside an `&&` list, where bash ignores `set -e`, so a step whose middle command fails prints `rc=0`. Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
 - Tool missing = PARTIAL — PCRE2 of `rg` (`rg --pcre2-version`) · `cargo-about` 0.9.2 · `npm ci` failure caused by the environment (network · no npm · cannot run because the vite above is running).
 - This block executes the `ci.yml` shell of the checkout — run it only in a local checkout you trust.
 
@@ -120,6 +122,7 @@ for s in w['jobs']['gates']['steps']:
 
 - One per window, and it exists in release builds too. Do profile work that the registry lacks here.
 - `createHarnessProfile(name, cwd, harness, extraArgs, env, autoRestore, mode?)` → a profile. Always give `harness`, such as `'claude'` · `'codex'`. `spawnProfile(id, resume)` (resolves `{agent, notices}` since S25 step 11 — read `.agent.id`, not `.id`) · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `name` is not the display name — the tree and tabs show the cwd folder name until the agent is renamed.
 - `env` is an array of `[key, value]` pairs, not an object — pass `[]` if there is none.
 - If `mode` is left out, it is `'Terminal'` (the daemon's `CreateProfile` default) — different from the registry `agentlist.createAgent` default (`'StreamJson'`) and the `agent.spawnInto` default (the harness's default).
 - `window.__engram` (store snapshot) exists only in DEV builds.
@@ -141,7 +144,7 @@ for s in w['jobs']['gates']['steps']:
 - This PC's WebView reports `prefers-reduced-motion: reduce` — measure motion after setting CDP `Emulation.setEmulatedMedia` (`prefers-reduced-motion` = `no-preference`).
 - Whether a subscription went out is not left in the shell · daemon logs — listen to that event (e.g. `usage-limits-updated`) with `window.__TAURI__.event.listen` and take arrival of the first snapshot as the sign.
 - On the first launch after adding a new package, vite re-optimizes dependencies and the main window can go blank with `Invalid hook call` — `location.reload()` once.
-- Put the write target of the codex approval-rejection test outside `%TEMP%` — `$QA_TMP` is also inside `%TEMP%`, so no approval request is raised. Add that folder to the cleanup list.
+- Put the write target of the codex approval-rejection test outside `%TEMP%` and `$QA_TMP` (which can be inside it) — inside `%TEMP%` no approval request is raised. Add that folder to the cleanup list.
 
 ### Agent input · output
 
@@ -154,9 +157,10 @@ for s in w['jobs']['gates']['steps']:
 ## Window control · sessions
 
 - Before measuring window · focus · screen capture · native input, check that the session is not locked — if `powershell -NoProfile -Command "\$s = (Get-Process -Id \$PID).SessionId; Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { \$_.SessionId -eq \$s }"` prints anything, it is locked (this is the test for unverified). A LogonUI in another session (console · another RDP) is not a lock. If locked, that live run stops early as no-means PARTIAL.
+- Measure with CDP input or the DOM where they can show the same thing. Real OS clicks · keys land in whatever window is in front — before the first one, report to main so the user can pause typing; before each click check that `WindowFromPoint` at that point is the app window, and before each key that the app window is the foreground. A CDP click does not bring the window to the foreground.
 - Moving · maximizing · minimizing · closing a window and foreground verdicts cannot be done with webview JS (capability blocks it).
 - Hidden-window verdict = `window.__TAURI__.window.getCurrentWindow().isVisible()` in that window (`CDP_MATCH`). `document.visibilityState` is `visible` even in a hidden window.
-- The hook blocks PowerShell `Add-Type` P/Invoke — build a C# helper (user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `EnumWindows`) in `$QA_TMP`:
+- The hook blocks PowerShell `Add-Type` P/Invoke — build a C# helper (user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `WindowFromPoint` · `EnumWindows`) in `$QA_TMP`:
   ```bash
   MSYS_NO_PATHCONV=1 /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /out:"$(cygpath -w "$QA_TMP/win.exe")" "$(cygpath -w "$QA_TMP/win.cs")"
   ```

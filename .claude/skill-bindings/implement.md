@@ -12,9 +12,9 @@
 Sections:
 1. What · why
 2. Scope / non-goals
-3. Requirements — numbered (`R1` …).
+3. Requirements — numbered (`R1` …). Before requiring a data format or a migration, check the file name the code uses now and which `v*` tag shipped it.
 4. Acceptance criteria — sentences verified by live measurement (screen · CLI). Numbered (`AC1` …).
-5. Open decisions — items for the user to decide (tradeoffs and missed alternatives for each option) · main's default.
+5. Open decisions — items for the user to decide (tradeoffs and missed alternatives for each option) · main's default. Search `docs/reference/` and the existing screens for the element first — what they settle is not listed (the same for a question that comes up in the TRD).
 6. Risks
 
 ## TRD — how
@@ -24,6 +24,7 @@ Sections:
 - Test plan = what is verified by what — point to the rows of the qa binding table · local lanes · GUI scenes.
 - Implementation units = units whose files overlap go sequentially. Build · tests must be green at the end of each unit.
 - For a format that has never shipped in any `v*` tag, do not design migration · old-shape readers · compatibility (ADR-0398). Main does not raise such an item as a user decision.
+- Each constant, default and user-facing policy value carries its basis: a research report section, a user decision, or `unverified`.
 - If you design a path that reports failure, follow `docs/reference/failure-reporting-conventions.md` — to decide against it, write the reason in the TRD decision and raise it to the user.
 - 「Review record」 section = a single line that PRD+TRD review passed — date · intensity · verdict · commit of the reviewed version. Do not write the review course (rounds · findings · fixes).
 - Parent TRD (a TRD that bundles several stages) = one item per stage. If a stage TRD exists separately, that item is one status line + a link, and does not copy the stage TRD's content.
@@ -55,7 +56,15 @@ Sections:
 ## Decision ledger
 
 - Where decisions are read when picking material for the coder brief = ADR (`docs/decisions/`) · this task's PRD 「Open decisions」 · the 「Decisions」 of an unhardened TRD (this stage's TRD · the parts of the parent TRD that are not `Implemented`) · `docs/tracking.md` (held items).
-- Hold-record location = `docs/tracking.md` — write here the recommendations the user decided "later" and left unfixed, and the decisions still open at hardening time (held · conditional).
+- Hold-record location = `docs/tracking.md` — write here the recommendations the user decided "later" and left unfixed, and the decisions still open at hardening time (held · conditional). Number a new item and close one by the rules at the head of that file.
+
+## Coder checks before hand-over
+
+The checks implement flow §2 asks the binding to name:
+
+- The gates-job block of `qa-verify.md`, after the `$QA_TMP` and `fp.idx` lines of `qa.md` ("Temp folder" · "Affected set = local, everything = CI"). It includes `cargo fmt --check`. Unless the change touches `Cargo.lock` · `package-lock.json` or another input of `scripts/runtime-bundle-cache-key.mjs`, add `'runtime bundle: '` and `'Gate: third-party license'` to `skip` in that block — those steps do a release build and download about 120 MB. When the results are written up, delete your `$QA_TMP` with `rm -rf`.
+- If a test gained, lost or moved an OS `cfg` or `std::os` use, update the file lists of platform gates 4 · 6 in `ci.yml` in the same change — a failing gate prints the difference. Production OS code goes into `platform` instead.
+- If a changed file contains `ts(export`, that crate's tests ("Per-module commands") — the `bindings/*.ts` they regenerate go into the same change.
 
 ## Without QA
 

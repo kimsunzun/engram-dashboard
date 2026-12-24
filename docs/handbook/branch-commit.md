@@ -19,7 +19,7 @@ The rules are in `../../CLAUDE.md` 「브랜치·커밋」. This document is the
 
 ## Adding a tracking item — getting `T<n>`
 
-- Same rule as `S<n>` (decided 2026-12-04, T-159): after `git fetch`, take the largest `T-<n>` across all refs' `docs/tracking.md` and `docs/tracking-archive.md` and use n + 1. Looking only at the current branch gives the same number on two branches.
+- Same rule as `S<n>` (decided 2026-12-04, T-159): after `git fetch`, take the largest `T-<n>` across all refs' `docs/tracking.md` and `docs/tracking-archive.md` and use n + 1. Looking only at the current branch gives the same number on two branches. If two branches still collide at a merge, master's item keeps the number.
   ```bash
   for r in $(git for-each-ref --format='%(refname)' refs/heads refs/remotes); do for f in docs/tracking.md docs/tracking-archive.md; do MSYS_NO_PATHCONV=1 git show "$r:$f" 2>/dev/null; done; done | grep -oE 'T-[0-9]+' | tr -d T- | sort -n | tail -1
   ```
