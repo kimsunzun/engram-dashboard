@@ -107,4 +107,4 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 
 ## Status
 
-- The regression net is still tied to Windows — the CI runner (the build · test job of `.github/workflows/ci.yml`) and the run scripts are Windows only, and some real-process tests are `#![cfg(windows)]` for the whole file.
+- The regression net is still tied to Windows — the CI runner (the test and gate jobs of `.github/workflows/ci.yml`) and the run scripts are Windows only, and some real-process tests are `#![cfg(windows)]` for the whole file.

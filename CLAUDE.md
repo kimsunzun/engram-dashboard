@@ -22,7 +22,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
   - Keep the UI knowledge as it is found: add each researched UI convention to `docs/reference/ui-conventions.md`, and each settled UI rule to `docs/reference/ui-rules.md` — a rule that departs from a convention says why.
   - Save the result as a `docs/research/` report and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
-  - Basis = the apps · projects that use it, with a source. For an option specific to this project, the repo path or ADR it rests on.
+  - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows, with a source. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
   - Leave out an option with no basis, unless no option has one — then the next line applies.
   - Write "convention unverified" only after looking and finding none, with where you looked; then offer the options under that label. Re-check a worker's "convention unverified" the same way.
   - When the same kind of UI question comes up a second time, write a `docs/reference/<area>-ui-conventions.md` rule; from then on follow it without asking.
@@ -32,7 +32,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 - One branch = one topic, branched from master. Collect minor changes in a single `v<next release>/chore/misc` branch.
 - Branch name = `v<version>/<type>/<slug>` — the version is the next release this work ships in. Commit title = `S<n>: <type>(<scope>): <summary>` — get a fresh `S<n>` for each topic. Do not prefix merge commits.
-- Do not commit directly to master. Integration = push → CI green → `--no-ff` merge, and never check out master.
+- Do not commit directly to master. Integration = push → full CI run started by hand, its `full suite` job green → `--no-ff` merge, and never check out master.
 - Open `docs/handbook/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
 - Tags are for versions only. Pushing a `v*` tag publishes a release — it cannot be undone.
 
