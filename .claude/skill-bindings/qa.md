@@ -64,7 +64,7 @@ git status --porcelain > "$QA_TMP/status.start"
 
 - The first line picks the drive with more free space — `%TEMP%`'s or the worktree's.
 - Put every log · screenshot · copy · data folder qa creates under `$QA_TMP` (only `target/qa` is outside). When the Bash call changes, reuse the path printed first, as is.
-- Before each cold build (`base` · `wt` · `target/qa` · release), look at `df -h "$QA_TMP" .` — a full-regression `target` takes about 40 GB. If short, stop and report; do not delete things to make space.
+- Before each cold build (`base` · `wt` · `target/qa` · release), look at `df -h "$QA_TMP" .` — a `target` holding the whole workspace takes about 40 GB (upper bound). If short, stop and report; do not delete things to make space.
 - Make the qa copies (`base` · `wt` · `npm`) only with this binding's commands — no `core.autocrlf` override, even in a brief. Tests that read their own source pass or fail by line ending, and CI checks out with the default.
 - `status.start` = the working-tree state at start. "Cleanup" compares against it before deleting.
 
@@ -95,6 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
   grep -oE 'test result: [a-zA-Z]+\. [0-9]+ passed' "$QA_TMP/<name>.log" | awk '{s+=$4} END {print "passed=" s+0; exit !(s>0)}'
   ```
 - For a line that picks names with `--exact`, the pass count must equal the number of picked names to be PASS.
+- cargo stops at the first test executable that fails, so a failed `cargo test` line has not run the rest. Run that line once more with `--no-fail-fast` before `--` and triage from that log — it is for the tests that did not run, not for a pass.
 - On failure, copy the name list under `failures:` in the log as is.
 - Do not rerun a timing · flaky failure until it passes — report it as FAIL and attach ADR-0038 (`docs/reference/debugging-conventions.md`).
 
@@ -217,7 +218,7 @@ git worktree add --detach "$QA_TMP/base" <baseline>
 - If a lane could not run because of the environment (no CLI · not logged in), do not triage — write it as no-means PARTIAL (skeleton §4) and do not rerun it here.
 - The copy = the baseline as is — do not lay working-tree changes on it. Keep it separate from the mutation-check copy (`$QA_TMP/wt`).
 - Make the copy only once — at the next triage, if `$QA_TMP/base` already exists, check that its HEAD is the baseline and reuse it.
-- Rust: do the split run with `-WorkDir "$QA_TMP/base"` (no `--target-dir` — it builds in the copy's own `target/`) and add `--exact <broken name>…` after `--` of the broken line ("Per-module commands" · lane line). For a lane with a daemon build in front, build that in the copy too.
+- Rust: do the split run with `-WorkDir "$QA_TMP/base"` (no `--target-dir` — it builds in the copy's own `target/`) and add `--exact <broken name>…` after `--` of the broken line ("Per-module commands" · lane line). For a lane with a daemon build in front, build that in the copy too. For daemon · plugin-host tests, run `node scripts/build-plugins.mjs` in the copy first — the wasm modules are not in git.
 - Frontend: in the copy, two split runs — `npm ci`, then `npx vitest run <broken test file>`.
 - Label rules = qa skeleton `references/flow.md` §2 "Triaging broken tests". Find `FAIL(선재)` (pre-existing) by "Where tracking records go".
 
@@ -276,7 +277,7 @@ git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt"
 - `--allow-empty` lets an empty diff through when there are no tracked-file changes (only untracked additions · rerun after commit) — without it, it dies with exit code 128.
 - If `COPY_OK` is not printed, stop the mutation check and report — do not measure with a copy missing the change.
 - A ` M` file differing only in line endings does not show in `git diff` and does not cross to the copy — the content is the same. `-c core.safecrlf=false` only silences the LF→CRLF warning printed per such file (errors are still printed).
-- Rust does a cold build in the copy's `target/` — check the disk first ("Temp folder").
+- Rust does a cold build in the copy's `target/` — check the disk first ("Temp folder"). For daemon · plugin-host tests, run `node scripts/build-plugins.mjs` in the copy first.
 - For the frontend, run `npm ci` first by split run in the copy — the copy has no `node_modules`.
 - The copy is deleted whole at cleanup. The working-tree comparison is the first line of "Cleanup".
 
