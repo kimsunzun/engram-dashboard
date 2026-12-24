@@ -14,13 +14,13 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 - The user should never have to ask for a convention or doubt one: anything user-facing you present already carries its convention and source.
 - Base every PRD · TRD decision — frontend and backend — and every user-facing choice made while implementing (screens · behavior · text) on researched industry and open-source conventions, not on your own guess.
-  - Check order = `docs/reference/` rules → this app's existing screens → `docs/research/` reports → open-source primary sources. Follow what `docs/reference/` rules or the app's existing screens settle without asking; when they disagree, the `docs/reference/` rule wins.
+  - Check order = `docs/reference/` rules → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources. Follow what `docs/reference/` rules or the app's existing screens settle without asking; when they disagree, the `docs/reference/` rule wins.
   - Research once per PRD · TRD, before showing it to the user: give one research worker every decision and user-facing element in it, and have it research them thoroughly.
   - Collect questions that come up later into one more batch — not one research per question.
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
   - Keep the UI knowledge as it is found: add each researched UI convention to `docs/reference/ui-conventions.md`, and each settled UI rule to `docs/reference/ui-rules.md` — a rule that departs from a convention says why.
-  - Save the result as a `docs/research/` report and cite it per decision in the PRD · TRD.
+  - Save the result as a `docs/research/` report, add its line to `docs/research/README.md`, and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
   - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows, with a source. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
   - Leave out an option with no basis, unless no option has one — then the next line applies.
@@ -39,7 +39,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 ## Language
 
 - Write in Korean only what the user reads directly — conversation reports · HTML reports.
-  - Exception: the public page the README points to (`docs/reference/architecture.html`) is English by default, with a toggle at the top that also shows Korean.
+  - Exception: the picture pages in `docs/human/` are in English and Korean, English by default, with a switch at the top. Agents write them only on request and never use them as a source (ADR-0545).
 - English is the original for app UI text (`src/i18n/en.ts` · shell `src-tauri/src/ui_text.rs`). Korean is a translation under the same keys (`ko.ts`), switched by the setting `ui.language`. Add new text in both languages together (ADR-0372 · 0373).
 - Write everything else in English — instruction files (CLAUDE.md · `.claude/worker-rules.md` · skills · skill bindings) · code comments · log messages · md docs under `docs/` (including research reports · ADRs · step-log) · commit messages (title · body · merge commits). The same holds even if the request · surrounding text · old history is in Korean.
 - English UI copy follows conventions — check how named apps or style guides (Microsoft, Apple, GNOME) word the same thing and name them; no drafted or AI-sounding wording. Korean translations may lag and be redone in one batch (user 2026-12-09).

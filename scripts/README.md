@@ -25,6 +25,10 @@ Builds and tests are run the same way, outside the process tree through [`run-de
 | `node scripts/affected-tests.mjs [--base <ref>]` | Prints the local checks the current change needs before a push. It runs nothing; the commands come from the qa binding |
 | `node scripts/ci-test-targets.mjs` | Fails when the CI jobs do not name every crate and test target once, or in a call that might not count (a step of the `gates` job, ADR-0544) |
 
+### Picture pages in `docs/human/`
+
+`node scripts/human-docs-stale.mjs` — lists the pages whose sources changed after they were drawn. It changes nothing; a page is redrawn when the user asks (ADR-0545).
+
 ### Merging into master
 
 `node scripts/integrate.mjs start` · `status` · `merge` — starts the full CI run of a branch and merges the commit it passed for, without a checkout. When to use which: [`docs/handbook/branch-commit.md`](../docs/handbook/branch-commit.md) "Integration".

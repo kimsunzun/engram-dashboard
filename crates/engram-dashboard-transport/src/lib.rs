@@ -53,7 +53,7 @@
 //! ★Do not replace this with grep on the manifest text, nor shrink the flags★ — rename · `[dependencies.<name>]` · `[build-dependencies]` · inactive target ·
 //! `optional` all slip through. ★Two holes★ (members are identified by the `engram-dashboard` **name prefix** — ADR-0151 「the rename trap」): a member without
 //! the prefix passes untouched; and if this crate drops the prefix, other crates' cap gates and messaging name regex can no longer see edges to it (list in
-//! `ci.yml` — the messaging isolation step — and `docs/testing-strategy.md`; not copied here).
+//! `ci.yml` — the messaging isolation step — and `docs/reference/testing-strategy.md`; not copied here).
 //!
 //! **② Tauri import 0** (ADR-0003): `rg "^\s*use tauri" crates/engram-dashboard-transport/src/` → **0 lines**. ① does not cover third-party `tauri`.
 //!

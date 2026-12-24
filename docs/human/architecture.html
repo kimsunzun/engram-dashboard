@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Engram Dashboard Module Map</title>
+<!-- What this page was drawn from. scripts/human-docs-stale.mjs reads these two lines; set both again when redrawing. -->
+<meta name="drawn-at" content="46af81fd">
+<meta name="drawn-from" content="docs/reference/architecture.md">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
@@ -148,7 +151,7 @@
 </style>
 <script>
 (function () {
-  var KEY = 'engram-arch-lang';
+  var KEY = 'engram-docs-lang';
   var TITLE = { en: 'Engram Dashboard Module Map', ko: 'Engram Dashboard 모듈 지도' };
   var root = document.documentElement;
   function stored() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
@@ -186,7 +189,7 @@
 <main>
   <header>
     <div class="langsw" role="group" aria-label="Language"><button type="button" data-set-lang="en" aria-pressed="true">EN</button><button type="button" data-set-lang="ko" aria-pressed="false">한국어</button></div>
-    <div class="eyebrow"><span lang="en">docs/reference · architecture overview page</span><span lang="ko">docs/reference · 아키텍처 설명 페이지</span></div>
+    <div class="eyebrow"><span lang="en">docs/human · architecture overview page</span><span lang="ko">docs/human · 아키텍처 설명 페이지</span></div>
     <h1><span lang="en">Engram Dashboard Module Map</span><span lang="ko">Engram Dashboard 모듈 지도</span></h1>
     <p class="lede"><span lang="en">There are three processes: the <b>app (shell + frontend) · the daemon · the agents</b>. The daemon holds the agents, so they stay alive when the app is closed and reopened. The frontend talks to the shell through Tauri calls, the shell talks to the daemon over one WebSocket connection, and agents talk to the daemon over the HTTP control plane.</span><span lang="ko">프로세스는 <b>앱(셸 + 프론트) · 데몬 · 에이전트</b> 셋이고, 에이전트는 데몬이 쥐고 있어 앱을 껐다 켜도 산다. 프론트↔셸은 Tauri 호출, 셸↔데몬은 WebSocket 연결 하나, 에이전트→데몬은 HTTP 제어 평면으로 말한다.</span></p>
   </header>
@@ -451,13 +454,13 @@
     <details>
       <summary><span lang="en">Module → path → reference doc (expand)</span><span lang="ko">모듈 → 경로 → 참조 문서 (펼치기)</span></summary>
       <div class="inner">
-        <p style="color:var(--ink-2);font-size:.93rem"><span lang="en">Doc paths are relative to <code>docs/reference/</code>. Where it says “No reference topic yet”, the source of truth for now is <a href="architecture.md">architecture.md</a> and the header comment of that crate's <code>src/lib.rs</code>.</span><span lang="ko">문서 경로는 <code>docs/reference/</code> 기준. 「참조 주제 아직 없음」이면 지금은 <a href="architecture.md">architecture.md</a>와 그 crate의 <code>src/lib.rs</code> 머리 주석이 정본이다.</span></p>
+        <p style="color:var(--ink-2);font-size:.93rem"><span lang="en">Doc paths are relative to <code>docs/reference/</code>. Where it says “No reference topic yet”, the source of truth for now is <a href="../reference/architecture.md">architecture.md</a> and the header comment of that crate's <code>src/lib.rs</code>.</span><span lang="ko">문서 경로는 <code>docs/reference/</code> 기준. 「참조 주제 아직 없음」이면 지금은 <a href="../reference/architecture.md">architecture.md</a>와 그 crate의 <code>src/lib.rs</code> 머리 주석이 정본이다.</span></p>
         <div class="tbl-wrap">
           <table>
             <thead><tr><th><span lang="en">Module</span><span lang="ko">모듈</span></th><th><span lang="en">Path</span><span lang="ko">경로</span></th><th><span lang="en">Reference doc</span><span lang="ko">참조 문서</span></th></tr></thead>
             <tbody>
               <tr><td><span class="chip c-app"><span lang="en">Frontend comms</span><span lang="ko">프론트 통신</span></span></td><td><code>src/api/</code> (agentClient · protocolClient · tauriTransport)</td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
-              <tr><td><span class="chip c-app"><span lang="en">Frontend commands</span><span lang="ko">프론트 명령</span></span></td><td><code>src/commands/</code> (registry · viewCommandBridge)</td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Frontend commands</span><span lang="ko">프론트 명령</span></span></td><td><code>src/commands/</code> (registry · viewCommandBridge)</td><td><a href="../reference/llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
               <tr><td><span class="chip c-app"><span lang="en">UI text</span><span lang="ko">화면 문구</span></span></td><td><code>src/i18n/</code> · <code>src-tauri/src/ui_text.rs</code></td><td>—</td></tr>
               <tr><td><span class="chip c-app"><span lang="en">Reference graph slot</span><span lang="ko">참조 그래프 슬롯</span></span></td><td><code>src/slots/reference-graph/</code></td><td>—</td></tr>
               <tr><td><span class="chip c-app"><span lang="en">Shell · daemon connection</span><span lang="ko">셸 · 데몬 연결</span></span></td><td><code>src-tauri/src/daemon_client/</code> · <code>output_router.rs</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
@@ -465,16 +468,16 @@
               <tr><td><span class="chip c-app"><span lang="en">Shell · layout</span><span lang="ko">셸 · 레이아웃</span></span></td><td><code>src-tauri/src/layout/</code> · <code>tab_drop/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
               <tr><td><span class="chip c-app"><span lang="en">Shell · windows</span><span lang="ko">셸 · 창</span></span></td><td><code>src-tauri/src/webview_env.rs</code> · <code>src-tauri/src/ui_windows.rs</code> · <code>chrome/</code> · <code>tray/</code></td><td class="gap"><span lang="en">No reference topic yet (architecture.md “Windows” section)</span><span lang="ko">참조 주제 아직 없음 (architecture.md 「Windows」 절)</span></td></tr>
               <tr><td><span class="chip c-app"><span lang="en">Shell · saving UI state</span><span lang="ko">셸 · 화면 상태 저장</span></span></td><td><code>src-tauri/src/state/</code></td><td class="gap"><span lang="en">No reference topic yet (TRD <code>docs/process/S21-storage/trd.md</code> §6)</span><span lang="ko">참조 주제 아직 없음 (TRD <code>docs/process/S21-storage/trd.md</code> §6)</span></td></tr>
-              <tr><td><span class="chip c-app"><span lang="en">Shell · webview command relay</span><span lang="ko">셸 · 웹뷰 명령 중계</span></span></td><td><code>src-tauri/src/view_commands.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
+              <tr><td><span class="chip c-app"><span lang="en">Shell · webview command relay</span><span lang="ko">셸 · 웹뷰 명령 중계</span></span></td><td><code>src-tauri/src/view_commands.rs</code></td><td><a href="../reference/llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
               <tr><td><span class="chip c-daemon"><span lang="en">Daemon · accepting WS</span><span lang="ko">데몬 · WS 받기</span></span></td><td><code>crates/engram-dashboard-daemon/src/link/</code> · <code>conn_port.rs</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
-              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · command bus</span><span lang="ko">데몬 · 명령 버스</span></span></td><td><code>…/daemon/src/command_roster.rs</code> · <code>command_delivery.rs</code></td><td><span lang="en"><a href="llm-command-conventions.md">llm-command-conventions.md</a> (command shape only)</span><span lang="ko"><a href="llm-command-conventions.md">llm-command-conventions.md</a> (명령 모양만)</span></td></tr>
+              <tr><td><span class="chip c-daemon"><span lang="en">Daemon · command bus</span><span lang="ko">데몬 · 명령 버스</span></span></td><td><code>…/daemon/src/command_roster.rs</code> · <code>command_delivery.rs</code></td><td><span lang="en"><a href="../reference/llm-command-conventions.md">llm-command-conventions.md</a> (command shape only)</span><span lang="ko"><a href="../reference/llm-command-conventions.md">llm-command-conventions.md</a> (명령 모양만)</span></td></tr>
               <tr><td><span class="chip c-daemon"><span lang="en">Daemon · control plane</span><span lang="ko">데몬 · 제어 평면</span></span></td><td><code>…/daemon/src/control/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
               <tr><td><span class="chip c-daemon"><span lang="en">Daemon · mail host</span><span lang="ko">데몬 · 우편 호스트</span></span></td><td><code>…/daemon/src/messaging_host.rs</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
               <tr><td><span class="chip c-daemon"><span lang="en">Daemon · other</span><span lang="ko">데몬 · 기타</span></span></td><td><code>data_dir.rs</code> · <code>instance.rs</code> · <code>portfile.rs</code> · <code>usage_service/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
               <tr><td><span class="chip c-lib"><span lang="en">agent · backends</span><span lang="ko">agent · 백엔드</span></span></td><td><code>crates/engram-dashboard-agent/src/backend/</code></td><td><a href="../research/backend-capabilities-2026-09-21.md">research/backend-capabilities-2026-09-21.md</a></td></tr>
               <tr><td><span class="chip c-lib"><span lang="en">agent · runtime</span><span lang="ko">agent · 런타임</span></span></td><td><code>…/agent/src/manager.rs</code> · <code>session.rs</code> · <code>output_core.rs</code> · <code>transport/</code></td><td class="gap"><span lang="en">No reference topic yet (invariants = architecture.md “Runtime invariants”)</span><span lang="ko">참조 주제 아직 없음 (불변식 = architecture.md 「Runtime invariants」)</span></td></tr>
               <tr><td><span class="chip c-lib">asset-library</span></td><td><code>crates/engram-dashboard-asset-library/</code></td><td><span lang="en"><code>lib.rs</code> header comment</span><span lang="ko"><code>lib.rs</code> 머리 주석</span></td></tr>
-              <tr><td><span class="chip c-agent">cli</span></td><td><code>crates/engram-dashboard-cli/src/bin/engram.rs</code></td><td><a href="llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
+              <tr><td><span class="chip c-agent">cli</span></td><td><code>crates/engram-dashboard-cli/src/bin/engram.rs</code></td><td><a href="../reference/llm-command-conventions.md">llm-command-conventions.md</a></td></tr>
               <tr><td><span class="chip c-lib">protocol</span></td><td><code>crates/engram-dashboard-protocol/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
               <tr><td><span class="chip c-lib">transport</span></td><td><code>crates/engram-dashboard-transport/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>
               <tr><td><span class="chip c-lib">command</span></td><td><code>crates/engram-dashboard-command/</code></td><td class="gap"><span lang="en">No reference topic yet</span><span lang="ko">참조 주제 아직 없음</span></td></tr>

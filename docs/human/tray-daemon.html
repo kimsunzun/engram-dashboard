@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" data-title-en="Tray and daemon lifetime" data-title-ko="트레이와 데몬 수명">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tray and daemon lifetime</title>
+<!-- What this page was drawn from. scripts/human-docs-stale.mjs reads these two lines; set both again when redrawing. -->
+<meta name="drawn-at" content="88faf74b">
+<meta name="drawn-from" content="src-tauri/src/tray src-tauri/src/app_exit.rs src-tauri/src/ui_host.rs src-tauri/src/ui_windows.rs src-tauri/src/daemon_client/start.rs src-tauri/src/sign_in crates/engram-dashboard-tray-launch">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="human.css">
+<script src="human.js"></script>
+</head>
+<body>
+<main>
+<header>
+<div class="langsw" role="group" aria-label="Language"><button type="button" data-set-lang="en" aria-pressed="true">EN</button><button type="button" data-set-lang="ko" aria-pressed="false">한국어</button></div>
+<a class="home" href="index.html"><span lang="en">All pages</span><span lang="ko">전체 목록</span></a>
+<h1><span lang="en">Tray and daemon lifetime</span><span lang="ko">트레이와 데몬 수명</span></h1>
+<p class="lede"><span lang="en"><b>Closing the windows does not stop the agents.</b> The daemon runs them, and only Stop daemon or Quit in the tray ends it.</span><span lang="ko"><b>창을 닫아도 에이전트는 멈추지 않습니다.</b> 에이전트는 데몬이 돌리고, 데몬은 트레이의 「데몬 끄기」나 「종료」로만 꺼집니다.</span></p>
+</header>
+<section><h2><span lang="en">What stays alive</span><span lang="ko">무엇이 언제까지 살아 있나</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 330" role="img" aria-label="Windows end first; the app, the daemon and the agents run until Quit" data-aria-ko="창이 먼저 없어지고 앱과 데몬과 에이전트는 종료할 때까지 돈다">
+<path d="M190 44V300" class="wire-dash"/><text x="190" y="30" text-anchor="middle" class="sub" lang="en">Start the app</text><text x="190" y="30" text-anchor="middle" class="sub" lang="ko">앱을 켬</text>
+<path d="M380 44V300" class="wire-dash"/><text x="380" y="30" text-anchor="middle" class="sub" lang="en">Press ✕ on the main window</text><text x="380" y="30" text-anchor="middle" class="sub" lang="ko">메인 창의 ✕를 누름</text>
+<path d="M570 44V300" class="wire-dash"/><text x="570" y="30" text-anchor="middle" class="sub" lang="en">Tray: Close windows</text><text x="570" y="30" text-anchor="middle" class="sub" lang="ko">트레이: 창 닫기</text>
+<path d="M780 44V300" class="wire-dash"/><text x="780" y="30" text-anchor="middle" class="sub" lang="en">Tray: Quit</text><text x="780" y="30" text-anchor="middle" class="sub" lang="ko">트레이: 종료</text>
+<text x="20" y="92" class="b" lang="en">Windows</text><text x="20" y="92" class="b" lang="ko">창</text><rect x="190" y="70" width="190" height="34" rx="3" class="box f-app"/><text x="285" y="92" text-anchor="middle" lang="en">on screen</text><text x="285" y="92" text-anchor="middle" lang="ko">보임</text><rect x="380" y="70" width="190" height="34" rx="3" class="box p-app" fill="none" stroke-dasharray="5 4"/><text x="475" y="92" text-anchor="middle" lang="en">hidden</text><text x="475" y="92" text-anchor="middle" lang="ko">숨김</text><text x="675" y="92" text-anchor="middle" class="lab" lang="en">gone until opened again</text><text x="675" y="92" text-anchor="middle" class="lab" lang="ko">없음 (열면 다시 만듦)</text>
+<text x="20" y="148" class="b" lang="en">App · tray icon</text><text x="20" y="148" class="b" lang="ko">앱 · 트레이 아이콘</text><rect x="190" y="126" width="590" height="34" rx="3" class="box f-app"/>
+<text x="20" y="204" class="b" lang="en">Daemon</text><text x="20" y="204" class="b" lang="ko">데몬</text><rect x="200" y="182" width="580" height="34" rx="3" class="box f-daemon"/>
+<text x="20" y="260" class="b" lang="en">Agents</text><text x="20" y="260" class="b" lang="ko">에이전트</text><rect x="230" y="238" width="550" height="34" rx="3" class="box f-agent"/><text x="505" y="260" text-anchor="middle" lang="en">keep working</text><text x="505" y="260" text-anchor="middle" lang="ko">계속 일함</text>
+<text x="868" y="204" text-anchor="middle" class="t-absent" lang="en">all stopped</text><text x="868" y="204" text-anchor="middle" class="t-absent" lang="ko">모두 꺼짐</text>
+</svg></div></figure></section>
+<section><h2><span lang="en">How it starts</span><span lang="ko">어떻게 켜지나</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 250" role="img" aria-label="Three ways to start lead to one app, which starts the daemon and builds windows when needed" data-aria-ko="세 가지 시작 방법이 한 앱으로 모이고 앱이 데몬을 켜고 필요할 때 창을 만든다">
+<defs><marker id="m2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs><rect x="20" y="16" width="190" height="54" rx="3" class="box f-plain"/><text x="34" y="40" class="b" lang="en">Open the app</text><text x="34" y="40" class="b" lang="ko">앱을 직접 켬</text><text x="34" y="58" class="mono">engram-dashboard.exe</text><path d="M210 43L324 100" class="wire" marker-end="url(#m2)"/>
+<rect x="20" y="92" width="190" height="54" rx="3" class="box f-plain"/><text x="34" y="116" class="b" lang="en">Start at sign-in</text><text x="34" y="116" class="b" lang="ko">로그인 시 시작</text><text x="34" y="134" class="mono">--hidden</text><path d="M210 119L324 119" class="wire" marker-end="url(#m2)"/>
+<rect x="20" y="168" width="190" height="54" rx="3" class="box f-plain"/><text x="34" y="192" class="b" lang="en">Tray only</text><text x="34" y="192" class="b" lang="ko">트레이만 켬</text><text x="34" y="210" class="mono">engram-tray.exe</text><path d="M210 195L324 138" class="wire" marker-end="url(#m2)"/>
+<rect x="330" y="82" width="160" height="74" rx="3" class="box f-app"/><text x="410" y="114" text-anchor="middle" class="b" lang="en">App</text><text x="410" y="114" text-anchor="middle" class="b" lang="ko">앱</text><text x="410" y="134" text-anchor="middle" class="sub" lang="en">tray icon appears</text><text x="410" y="134" text-anchor="middle" class="sub" lang="ko">트레이 아이콘이 뜸</text>
+<path d="M490 104L684 46" class="wire" marker-end="url(#m2)"/><text x="580" y="40" text-anchor="middle" class="sub" lang="en">opened directly: at once</text><text x="580" y="40" text-anchor="middle" class="sub" lang="ko">직접 켰으면 바로</text><text x="646" y="96" text-anchor="middle" class="sub" lang="en">otherwise: on icon click</text><text x="646" y="96" text-anchor="middle" class="sub" lang="ko">아니면 아이콘을 누를 때</text>
+<rect x="690" y="16" width="250" height="54" rx="3" class="box f-app"/><text x="815" y="48" text-anchor="middle" class="b" lang="en">Windows</text><text x="815" y="48" text-anchor="middle" class="b" lang="ko">창</text>
+<path d="M490 136L684 194" class="wire" marker-end="url(#m2)"/><text x="570" y="200" text-anchor="middle" class="sub" lang="en">if “Start daemon on launch” is on</text><text x="570" y="200" text-anchor="middle" class="sub" lang="ko">「시작 시 데몬 켜기」가 켜져 있으면</text>
+<rect x="690" y="168" width="110" height="54" rx="3" class="box f-daemon"/><text x="745" y="200" text-anchor="middle" class="b" lang="en">Daemon</text><text x="745" y="200" text-anchor="middle" class="b" lang="ko">데몬</text>
+<path d="M800 195H834" class="wire" marker-end="url(#m2)"/><rect x="840" y="168" width="100" height="54" rx="3" class="box f-agent"/><text x="890" y="200" text-anchor="middle" class="b" lang="en">Agents</text><text x="890" y="200" text-anchor="middle" class="b" lang="ko">에이전트</text>
+</svg></div></figure></section>
+<section><h2><span lang="en">What each action stops</span><span lang="ko">누르면 무엇이 멈추나</span></h2><div class="tbl-wrap"><table><thead><tr><th><span lang="en">Action</span><span lang="ko">동작</span></th><th><span lang="en">Windows</span><span lang="ko">창</span></th><th><span lang="en">App</span><span lang="ko">앱</span></th><th><span lang="en">Daemon and agents</span><span lang="ko">데몬 · 에이전트</span></th></tr></thead><tbody><tr><td>✕ · <span lang="en">Hide main window</span><span lang="ko">메인 창 숨기기</span></td><td><span lang="en">hidden</span><span lang="ko">숨김</span></td><td><span lang="en">keeps running</span><span lang="ko">계속 돎</span></td><td><span lang="en">keeps running</span><span lang="ko">계속 돎</span></td></tr>
+<tr><td><span lang="en">Close windows</span><span lang="ko">창 닫기</span></td><td><span lang="en">removed</span><span lang="ko">없앰</span></td><td><span lang="en">keeps running</span><span lang="ko">계속 돎</span></td><td><span lang="en">keeps running</span><span lang="ko">계속 돎</span></td></tr>
+<tr><td><span lang="en">Stop daemon</span><span lang="ko">데몬 끄기</span></td><td><span lang="en">unchanged</span><span lang="ko">그대로</span></td><td><span lang="en">keeps running</span><span lang="ko">계속 돎</span></td><td><span lang="en">stops</span><span lang="ko">멈춤</span></td></tr>
+<tr><td><span lang="en">Quit</span><span lang="ko">종료</span></td><td><span lang="en">removed</span><span lang="ko">없앰</span></td><td><span lang="en">stops</span><span lang="ko">멈춤</span></td><td><span lang="en">stops</span><span lang="ko">멈춤</span></td></tr></tbody></table></div></section>
+</main>
+</body>
+</html>

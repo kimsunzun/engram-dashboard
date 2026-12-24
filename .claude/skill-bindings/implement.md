@@ -44,7 +44,7 @@ Sections:
 - **Write a promise that other code relies on in the comment directly above the code that would break it** — on the function · type · constant to be edited, in 1~2 lines with the rule and the opposite place (file · symbol · ADR). If both sides are places to edit, on both sides. A missing comment is the defect (2026-12-02 A/B measurement: a rule written at the place being edited was kept even without docs, while a rule found only in another file · an ADR was missed).
 - A crate's `lib.rs` head comment · promise comments are current-behavior docs — fix them in the same commit as the change that made them wrong.
 - `architecture.md` holds only connections between crates · processes and invariants. A rule inside one crate goes in that code's comment. For 「why」, link the ADR. Do not write dates · history · line numbers.
-- The explanation HTML (`architecture.html`) is made only when the user requests it, and each time redrawn from the current md. Do not put in facts that are not in the md.
+- Picture pages for people (`docs/human/`) are drawn or redrawn only when the user requests it, from the current code, ADRs and reference md — rules = `docs/README.md` 「For people」.
 
 ## User-facing HTML — only on request
 
