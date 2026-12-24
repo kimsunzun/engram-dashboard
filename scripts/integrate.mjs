@@ -9,9 +9,11 @@
 //
 // What holds the merge to the tested commit: every ref is read once, right after a fetch, and only those SHAs are used from then on; the
 //   run is named by its id and must have passed for that commit; the resulting tree may differ from the tested one only in paths CI
-//   ignores (`ci-paths.mjs`); master moves by compare-and-swap here and without force on origin.
+//   ignores (`ci-paths.mjs`); master moves on origin first, without force, then here by compare-and-swap.
+// The same `merge` command can always be run again: before the push nothing has moved, after it the second run only moves local master.
+// A call that gives no answer within its deadline is "cannot tell", never a pass.
 // It never touches a working tree or an index. The commit hooks do not run on the merge commit; `pre-push` does.
-// Exit of start and merge: 0 = done, 1 = refused (one sentence says what to do), 2 = wrong arguments.
+// Exit of start and merge: 0 = done, 1 = refused or cannot tell (one sentence says what to do), 2 = wrong arguments.
 // Tests: `src/util/integrate.test.ts` (a temporary repository, a fake `gh` through `tools`).
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -25,7 +27,9 @@ const USAGE = `usage: node scripts/integrate.mjs start [<branch>]
        node scripts/integrate.mjs status <run id>
        node scripts/integrate.mjs merge <branch> (--run <run id> | --docs-only) --message <file> [--dry-run]`
 
+const WORKFLOW_NAME = 'CI' // the `name` of ci.yml
 const VERDICT_JOB = 'full suite'
+export const DEADLINE_MS = { git: 300_000, gh: 30_000 }
 const [PASSED, FAILED, UNKNOWN] = [0, 1, 2]
 const POLL_MS = 5000
 const POLLS = 24 // two minutes
@@ -36,16 +40,19 @@ const refuse = (sentence) => {
 }
 const short = (sha) => sha.slice(0, 8)
 const some = (files) => `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`
-/** The telling line of a program's error output, without control characters. */
+const plain = (text) => text.replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+/** The telling line of a program's error output. */
 const reason = (text) => {
   const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '')
-  return (lines.find((l) => /rejected|error|fatal/i.test(l)) ?? lines[0] ?? 'no message').replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+  return plain(lines.find((l) => /rejected|error|fatal/i.test(l)) ?? lines[0] ?? 'no message')
 }
 
 function openRepo({ git }) {
+  /** The output of a git call that must succeed; the last argument may be `{ input }`. */
   const read = (...args) => {
-    const r = git(args)
-    if (r.status !== 0) refuse(`git ${args[0]} failed (${reason(r.err)}): nothing was changed`)
+    const input = typeof args.at(-1) === 'object' ? args.pop().input : undefined
+    const r = git(args, input)
+    if (r.status !== 0) refuse(`git ${args[0]} failed (${reason(r.err)}): nothing was changed, run the same command again`)
     return r.out
   }
   const rev = (name) => {
@@ -66,20 +73,32 @@ function openRepo({ git }) {
       read('diff-tree', '-r', '--name-only', '--no-renames', '-z', from, to)
         .split('\0')
         .filter((file) => file !== '' && !isExcluded(file, patterns)),
-    patterns: (commit) => readPathFilter(read('show', `${commit}:${WORKFLOW}`)),
+    patterns(commit) {
+      const yaml = read('show', `${commit}:${WORKFLOW}`)
+      try {
+        return readPathFilter(yaml)
+      } catch (e) {
+        return refuse(`${e.message}: write it in a shape scripts/ci-paths.mjs reads, or teach it the new one`)
+      }
+    },
   }
 }
 
-/** Fetches, then reads every ref once. */
+/** Fetches, then reads every ref in one call. */
 function pinRefs(repo, branch) {
   if (branch === 'master') refuse('master is what branches are merged into: name the topic branch')
   repo.read('fetch', '--quiet', 'origin')
-  const [master, localMaster] = [repo.commit('refs/remotes/origin/master'), repo.commit('refs/heads/master')]
+  const names = ['refs/remotes/origin/master', 'refs/heads/master', `refs/remotes/origin/${branch}`, `refs/heads/${branch}`]
+  const listed = repo.read('for-each-ref', '--format=%(refname) %(objectname)', ...names).split('\n')
+  const refs = new Map(listed.map((line) => line.split(' ')))
+  const [master, localMaster, tip, local] = names.map((name) => refs.get(name))
   if (!master || !localMaster) refuse('master is missing here or on origin: create it with "git fetch origin master:master"')
-  const [tip, local] = [repo.commit(`refs/remotes/origin/${branch}`), repo.commit(`refs/heads/${branch}`)]
   if (!tip) refuse(`there is no branch ${branch} on origin: push it, then start again`)
   if (local && local !== tip) refuse(`${branch} is ${short(local)} here and ${short(tip)} on origin: push or pull until they are the same, then start again`)
-  if (repo.contains(master, tip)) refuse(`${branch} has nothing that origin/master does not have: there is nothing to merge`)
+  if (localMaster !== master && !repo.contains(master, localMaster)) {
+    const own = repo.read('rev-list', '--no-commit-header', '--format=%h %s', `${master}..${localMaster}`).trim().split('\n').map(plain)
+    refuse(`local master has commits that origin/master lacks (${some(own)}): keep them on a branch and integrate that branch — "git branch <name> master", then "git branch -f master origin/master"`)
+  }
   return { master, localMaster, tip }
 }
 
@@ -108,9 +127,10 @@ function openCi({ gh }, repo) {
     },
     /** The run's latest attempt with its verdict; `why` completes "the full suite …". */
     run(id) {
-      const { value: run, error } = json(['run', 'view', id, '--json', 'attempt,event,headBranch,headSha,jobs,status'])
+      const { value: run, error } = json(['run', 'view', id, '--json', 'attempt,event,headBranch,headSha,jobs,status,workflowName'])
       if (error) return { verdict: UNKNOWN, why: `cannot be read: ${error}` }
-      if (!/^[0-9a-f]{40}$/.test(run?.headSha) || !Array.isArray(run.jobs)) return { verdict: UNKNOWN, why: 'cannot be read: gh left out the commit or the jobs' }
+      if (!/^[0-9a-f]{40}$/.test(run?.headSha) || !Array.isArray(run.jobs) || !run.workflowName) return { verdict: UNKNOWN, why: 'cannot be read: gh left out the commit, the jobs or the workflow' }
+      if (run.workflowName !== WORKFLOW_NAME) return { ...run, verdict: FAILED, why: `is not in this run: it belongs to the workflow "${plain(run.workflowName)}", not to ${WORKFLOW}` }
       const broken = run.jobs.filter((j) => ['failure', 'cancelled', 'timed_out'].includes(j.conclusion)).map((j) => j.name)
       const also = broken.length > 0 ? ` (failed or cancelled: ${broken.join(', ')})` : ''
       if (run.status !== 'completed') return { ...run, verdict: UNKNOWN, why: `is still running${also}` }
@@ -127,7 +147,8 @@ function start(tools, branchName) {
   const branch = branchName ?? repo.read('branch', '--show-current').trim()
   if (branch === '') refuse('no branch is checked out here: name the branch to start')
   const { master, localMaster, tip } = pinRefs(repo, branch)
-  if (localMaster !== master) refuse(`local master (${short(localMaster)}) is not origin/master (${short(master)}): run "git fetch origin master:master", or push what only it has, then start again`)
+  if (repo.contains(master, tip)) refuse(`${branch} has nothing that origin/master does not have: there is nothing to merge`)
+  if (localMaster !== master) refuse(`local master (${short(localMaster)}) is behind origin/master (${short(master)}): run "git fetch origin master:master", then start again`)
   if (!repo.contains(tip, master)) refuse(`${branch} does not contain origin/master: merge origin/master into it, push, then start again`)
 
   const ci = openCi(tools, repo)
@@ -151,13 +172,15 @@ function start(tools, branchName) {
     if (repo.seenByCi(before, tip, repo.patterns(tip)).length === 0) {
       tools.say(`no push run to wait for: since ${short(before)} the branch changed only paths CI ignores`)
     } else if (!poll('push', (runs) => runs.find((r) => r.headSha === tip))) {
-      refuse(`no push run of ${short(tip)} appeared in two minutes, and a late one would cancel the full run: look at ${ci.page}, then start again`)
+      // GitHub starts none when it sees no change in the push itself, as after an amended message.
+      tools.say(`no push run of ${short(tip)} appeared in two minutes: starting the full run anyway — if one still comes it cancels this run, and a cancelled run is not a pass`)
     }
   }
 
   const known = new Set(list('workflow_dispatch').map((r) => r.databaseId))
   const sent = ci.dispatch(branch)
-  if (sent.status !== 0) refuse(`GitHub did not take the start (${reason(sent.err)}): try again`)
+  // Without an answer the start may have been taken: the list below tells.
+  if (sent.status !== 0 && sent.status !== null) refuse(`GitHub did not take the start (${reason(sent.err)}): try again`)
   const run = poll('workflow_dispatch', (runs) => runs.find((r) => !known.has(r.databaseId) && r.headSha === tip))
   if (!run) refuse(`a full run was asked for, but none of ${short(tip)} appeared in two minutes: look at ${ci.page} before you start again`)
   tools.say(`full run ${run.databaseId} of ${branch} at ${tip}`)
@@ -185,6 +208,8 @@ function merge(tools, { branch, id, message, dryRun }) {
   } catch (e) {
     refuse(`the message file cannot be read (${e.code}): write the merge commit's text to it`)
   }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1) // a byte order mark
+  text = text.replace(/\r\n?/g, '\n')
   if (text.trim() === '') refuse(`${message} is empty: write the merge commit's text to it`)
 
   const repo = openRepo(tools)
@@ -194,7 +219,16 @@ function merge(tools, { branch, id, message, dryRun }) {
     .split(/\n\n/)
     .find((entry) => /^branch refs\/heads\/master$/m.test(entry))
   if (holder) refuse(`master is checked out in ${holder.match(/^worktree (.*)$/m)[1]}: run "git checkout --detach" there, then merge again`)
-  if (!repo.contains(master, localMaster)) refuse(`local master (${short(localMaster)}) has commits that origin/master lacks: push or drop them, then merge again`)
+  /** The last step: origin has `commit` already. */
+  const moveLocalMaster = (commit) => {
+    const swap = tools.git(['update-ref', '-m', `merge ${branch}`, 'refs/heads/master', commit, localMaster])
+    if (swap.status !== 0) tools.say(`local master was left alone (${reason(swap.err)}): bring it up with "git fetch origin master:master"`)
+    return 0
+  }
+  if (repo.contains(master, tip)) {
+    tools.say(`${branch} is already in origin/master (${short(master)})`)
+    return dryRun || localMaster === master ? 0 : moveLocalMaster(master) // an earlier merge stopped after its push
+  }
 
   const base = repo.read('merge-base', master, tip).trim()
   const again = `merge origin/master into ${branch}, push, and start a new full run`
@@ -224,23 +258,23 @@ function merge(tools, { branch, id, message, dryRun }) {
   const isTested = base === master ? tree === repo.rev(`${tip}^{tree}`) : repo.seenByCi(tested, tree, patterns).length === 0
   if (!isTested) refuse(`the merge would not give what was tested: ${again}`)
 
-  const commit = repo.read('commit-tree', tree, '-p', master, '-p', tip, '-F', message).trim()
+  const commit = repo.read('commit-tree', tree, '-p', master, '-p', tip, '-F', '-', { input: text }).trim()
   const what = `${branch} at ${short(tip)} into master ${short(master)} = ${commit}`
   if (dryRun) {
     tools.say(`would merge ${what}; no ref was moved`)
     return 0
   }
-  const swap = tools.git(['update-ref', '-m', `merge ${branch}`, 'refs/heads/master', commit, localMaster])
-  if (swap.status !== 0) refuse(`local master moved while this ran (${reason(swap.err)}): start again`)
   // --no-follow-tags: a pushed `v*` tag publishes a release.
   const push = tools.git(['push', '--no-follow-tags', 'origin', `${commit}:refs/heads/master`])
   if (push.status !== 0) {
-    const back = tools.git(['update-ref', '-m', 'push refused', 'refs/heads/master', localMaster, commit])
-    const now = back.status === 0 ? `local master is back at ${short(localMaster)}` : `local master could not be put back to ${localMaster} (${reason(back.err)})`
-    refuse(`origin did not take the push (${reason(push.err)}); ${now}: start again`)
+    const isFetched = tools.git(['fetch', '--quiet', 'origin']).status === 0
+    const isTaken = isFetched && repo.contains(repo.commit('refs/remotes/origin/master'), commit)
+    // A push without an answer can still arrive.
+    if (!isTaken && (!isFetched || push.status === null)) refuse(`cannot tell whether origin took the push (${reason(push.err)}); local master was not moved: run the same command again`)
+    if (!isTaken) refuse(`origin did not take the push (${reason(push.err)}) and nothing moved: run the same command again`)
   }
   tools.say(`merged and pushed ${what}`)
-  return 0
+  return moveLocalMaster(commit)
 }
 
 function readMergeArgs(args) {
@@ -259,7 +293,8 @@ function readMergeArgs(args) {
   return isWhole ? asked : null
 }
 
-/** `tools` = `{ git, gh, wait, say }`; `git` and `gh` take arguments and return `{ status, out, err }`. */
+/** `tools` = `{ git, gh, wait, say }`; `git` and `gh` take arguments (and what to write to stdin) and return `{ status, out, err }`, `status`
+ *  null = no answer. */
 export function main([command, ...args], tools) {
   try {
     if (command === 'start' && args.length <= 1 && !args[0]?.startsWith('-')) return start(tools, args[0])
@@ -275,9 +310,12 @@ export function main([command, ...args], tools) {
   return 2
 }
 
+/** A program that is ended at its deadline: the one of DEADLINE_MS, or `options.timeout`. */
 export function program(command, options) {
-  return (args) => {
-    const r = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...options })
+  const all = { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: DEADLINE_MS[command], ...options }
+  return (args, input) => {
+    const r = spawnSync(command, args, { ...all, input })
+    if (r.error?.code === 'ETIMEDOUT') return { status: null, out: '', err: `no answer in ${all.timeout / 1000} s` }
     return { status: r.error ? null : r.status, out: r.stdout ?? '', err: r.error?.message ?? r.stderr }
   }
 }

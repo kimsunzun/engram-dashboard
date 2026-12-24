@@ -29,20 +29,20 @@ The rules are in `../../CLAUDE.md` 「브랜치·커밋」. This document is the
 An ordinary push runs only the gates and the frontend checks. The full suite runs once, right before the merge, and only its pass is merged (ADR-0544). `scripts/integrate.mjs` does both ends; a refusal is one sentence that says what to do.
 
 1. Merge origin/master into the branch if it is not in there. Push.
-2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id.
+2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id. It can wait up to two minutes for the push run first.
 3. `node scripts/integrate.mjs status <run id>` — exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell (an API error is never a verdict).
-4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves.
+4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves. If it was interrupted or cannot tell, run the same command again.
 
 - The message file = the merge commit's title and body. List as items what went into the merge — it is this body, not the branch name, that records 「그 덩어리가 무슨 작업이었나」 (what work that chunk was).
 - Do not delete merged branches.
 
 ### What the script holds, and why
 
-- **The new run, by its id.** A run of the same commit can already exist, passed or failed. `start` first waits for the push run of that commit, because one that arrives later cancels the full run, and names the run that appeared after its own start.
+- **The new run, by its id.** A run of the same commit can already exist, passed or failed. `start` first waits for the push run of that commit, because one that arrives later cancels the full run, and names the run that appeared after its own start. GitHub starts no push run for some pushes (an amended message); then the full run starts anyway.
 - **One set of commits from the check to the push.** Several PCs and worktrees push. The script fetches, reads every ref once and works with those SHAs; the tree it merges must be the tested one, except for paths CI ignores.
 - **Changes after the test only in paths CI ignores.** The list = `on.push.paths` in `.github/workflows/ci.yml` (ADR-0232), applied in its order; a file moved out of `src/` into `docs/` counts as a change in `src/`. The same rule covers a master that moved during the run.
 - **Always a merge commit, master as its first parent** — the chunk boundary stays in the graph and `--first-parent` follows master.
-- **Nobody's master is overwritten.** Local master moves only from the value that was read, origin's only without force; if origin refuses, local master goes back.
+- **Nobody's master is overwritten.** Origin's master moves first, without force, and local master after it, only from the value that was read. So nothing has to be taken back when origin refuses, and a stop in between leaves only local master behind.
 - **No checkout.** No working tree is touched, so the commit hooks do not run on the merge commit (`pre-push` does). It refuses while a worktree has master checked out — holding it keeps the others from integrating.
 
 Do not judge a run by its own `conclusion`, by a green push run or by `gh run watch`: skipped jobs leave a run at `success`.

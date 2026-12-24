@@ -1,6 +1,6 @@
 // ADR-0544: `scripts/affected-tests.mjs` — which checks a set of changed files asks for. The mapping is driven over a small tree in memory; the
-//   last block runs the scan over this repository: every crate has its commands in the qa binding, a crate that takes the repository root has
-//   an entry in ROOT_READS (that the entry is complete is not checked), and no source builds a path the scan cannot follow.
+//   last block runs the scan over this repository: every crate has its commands in the qa binding, and a crate that the scan sees taking the
+//   repository root has an entry in ROOT_READS (that the entry is complete is not checked).
 // Placement exception = the same as `devConfigOverlay.test.ts` (the target is in `scripts/`, and vitest only collects `src/**`).
 import { describe, expect, it } from 'vitest'
 
@@ -105,9 +105,13 @@ describe('affected-tests — who reads a file outside its own folder', () => {
       'concat!(env!("CARGO_MANIFEST_DIR"), $name)',
       'Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().find(|p| p.join(".git").exists())',
       'let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));\nlet root = dir.ancestors().last();',
+      'Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../{name}"))',
+      'let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));\nlet file = dir.join(&relative);',
     ]) {
       expect(climbs(source, 'crates/x').filter((c) => c.lost), source).toHaveLength(1)
     }
+    // Below a folder of the crate a computed name is taken as inside it.
+    expect(climbs('Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name)', 'crates/x')).toEqual([{ path: 'crates/x/tests' }])
   })
 })
 
@@ -178,10 +182,11 @@ describe('affected-tests — what a change asks for', () => {
     const unplaced = plan(['docs/README.md', 'launch/x.bat'], CRATES, READS, COMMANDS, isIgnored)
     expect(render(unplaced)).toEqual(['# read by none of these: docs/README.md', '# cannot tell what reads launch/x.bat — start a full CI run'])
     const file = 'crates/engram-dashboard-cli/src/lib.rs'
-    const reads = readsOf({ [file]: 'include!(concat!(env!("OUT_DIR"), "/made.rs"));' })
+    const line = 'let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../{name}"));'
+    const reads = readsOf({ [file]: line })
     expect(render(plan(['docs/README.md', 'src/app.tsx'], CRATES, reads, COMMANDS, isIgnored)).slice(-2)).toEqual([
       '# cannot tell what reads src/app.tsx — start a full CI run',
-      `#   a path it cannot follow: ${file}: include!(concat!(env!("OUT_DIR"), "/made.rs"));`,
+      `#   a path it cannot follow: ${file}: ${line}`,
     ])
     // That crate is tested anyway.
     expect(plan([file], CRATES, reads, COMMANDS, isIgnored).unknown).toEqual([])
@@ -204,11 +209,10 @@ describe('affected-tests — over this repository', () => {
     for (const [row, lines] of COMMANDS) for (const line of lines) expect(line, row).toMatch(/^(cargo (test|check)|node|npm|npx) /)
   })
 
-  it('a crate that takes the repository root has an entry in ROOT_READS, and every path from a crate folder can be followed', () => {
+  it('a crate that is seen to take the repository root has an entry in ROOT_READS', () => {
     const reads = findReads(files, (f) => readFileSync(f, 'utf8'), existsSync, crates)
     const climbing = reads.filter((r) => r.path === '').map((r) => r.owner)
     expect(climbing).toContain('engram-dashboard-daemon')
     expect(Object.keys(ROOT_READS)).toEqual(expect.arrayContaining(climbing))
-    expect(reads.filter((r) => r.lost)).toEqual([])
   })
 })

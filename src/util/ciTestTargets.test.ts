@@ -171,6 +171,15 @@ describe('ci-test-targets — the jobs against the workspace', () => {
     expect(check(workflow(GOOD).replace('  rest:', '  "rest":'), workspace())[0]).toContain('cannot read this line in jobs')
   })
 
+  it('an empty --skip leaves every test out; the default written out and a comment after a value change nothing', () => {
+    for (const skip of ['--skip ""', "--skip ''", '--skip']) {
+      expect(withJob(`      - run: |\n          cargo test --locked -p core --features x -- ${skip}\n`)[0], skip).toContain('--skip without a name')
+    }
+    const more = '      - run: cargo test --locked -p core --features x # why\n        continue-on-error: false\n'
+    const yaml = workflow({ ...GOOD, more }).replace('  more:\n', '  more: # a job\n    continue-on-error: false # not lax\n')
+    expect(check(yaml.replace(/( {4}needs: \[.*\])/g, '$1 # all of them'), workspace())).toEqual([])
+  })
+
   it('a target whose required features are off in its call, where cargo leaves it out', () => {
     const packages = workspace()
     packages[1].targets.push({ ...target('bin', 'driver', 'core/src/bin/driver.rs'), 'required-features': ['harness'] })
@@ -228,6 +237,7 @@ describe('ci.yml — which jobs an event starts (ADR-0544)', () => {
   it('the gates and the frontend run on every event, and both verdict jobs need all of them', () => {
     expect(conditionOf('gates')).toBeUndefined()
     expect(conditionOf('frontend')).toBeUndefined()
+    for (const { id, keys } of jobs) expect(keys.has('continue-on-error'), id).toBe(false)
     const all = jobs.map((j) => j.id).filter((id) => !['full-suite', 'release-build', 'release-publish'].includes(id))
     for (const id of ['full-suite', 'release-build']) expect((keyOf(id, 'needs') ?? '').replace(/[[\]]/g, '').split(', ').sort(), id).toEqual([...all].sort())
   })

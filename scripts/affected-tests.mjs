@@ -11,11 +11,15 @@
 //   the file or the crate's folder), a Rust path that climbs from `CARGO_MANIFEST_DIR` (see `climbs`), an import that leaves `src/`. The path
 //   exists, or the change removed it. A crate that only takes the repository root that way and joins names later: what it reads stands in
 //   ROOT_READS, by hand. A script that stands in a crate's commands is an input of that crate.
-// "cannot tell what reads X — start a full CI run" = no rule places X and CI does not ignore it, or a source builds a path that cannot be
-//   followed, so its crate might read X.
-// Not covered, left to the full CI run: a root path that ROOT_READS does not name, when X has another reader (the daemon test that looks
-//   for one variable name in package.json, scripts/ and .github/ is one) · the isolation gates · tests of crates that are only compiled
-//   here · a crate that compiles only with the features of its neighbours: the compile check is one call, which merges them.
+// "cannot tell what reads X — start a full CI run" = no rule places X and CI does not ignore it, or a source builds a path that the scan
+//   sees and cannot follow, so its crate might read X.
+// Not covered, left to the full CI run:
+//   - a root path that ROOT_READS does not name, when X has another reader (the daemon test that looks for one variable name in
+//     package.json, scripts/ and .github/ is one);
+//   - a path in a form the scan does not see, and so does not report: the crate's folder behind a const or from a helper function, a
+//     `p.pop();` of its own, `env::var("OUT_DIR")`, a computed name that climbs from another folder than the crate's;
+//   - the isolation gates, and tests of crates that are only compiled here;
+//   - a crate that compiles only with the features of its neighbours: the compile check is one call, which merges them.
 // Usage: `node scripts/affected-tests.mjs [--base <ref>]` (cwd-independent). Exit 1 = git, cargo or qa.md could not be read.
 // Tests: `src/util/affectedTests.test.ts`.
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -81,12 +85,13 @@ const PATH_STEPS = [
   [/^\.join\(\s*"([^"\\]*)"\s*,?\s*\)/, (path, name) => posix.join(path, name)],
 ]
 
-/** `path` after the steps that open `code`; `rest` = what follows them, `isLost` = another way up follows. */
-function follow(path, code) {
+/** `path` after the steps that open `code`; `rest` = what follows them. `isLost` = another way up follows, or a computed name while the path
+ *  is still the crate's folder `dir`: that name may hold `../`. Behind any other folder a computed name counts as inside it. */
+function follow(path, code, dir) {
   let rest = code
   for (;;) {
     const step = PATH_STEPS.map(([shape, apply]) => [rest.match(shape), apply]).find(([m]) => m)
-    if (!step) return { path, rest, isLost: /^\.(parent|ancestors|and_then|map|pop)\b/.test(rest) }
+    if (!step) return { path, rest, isLost: /^\.(parent|ancestors|and_then|map|pop)\b/.test(rest) || (path === dir && rest.startsWith('.join(')) }
     const [[text, ...groups], apply] = step
     path = apply(path, groups[0])
     rest = rest.slice(text.length)
@@ -94,7 +99,8 @@ function follow(path, code) {
 }
 
 /** The paths a Rust source builds from its crate's folder `dir`, as `{ path }` from the repository root or `{ lost }` = the line of one this
- *  cannot follow. It follows literals and the way up in one expression, and once more where a `let` name of the same function is used. */
+ *  cannot follow. It looks at expressions that start with `CARGO_MANIFEST_DIR` or `env!("OUT_DIR")` and at the uses of a `let` name such an
+ *  expression gives, in the same function; the forms it does not see are listed at the top. */
 export function climbs(source, dir) {
   const code = source.replace(/\r\n/g, '\n').replace(/(^|\s)\/\/.*$/gm, '$1')
   const found = []
@@ -113,13 +119,13 @@ export function climbs(source, dir) {
       start += [...pieces[1].matchAll(/"([^"]*)"/g)].map(([, text]) => text).join('')
       after = after.slice(pieces[0].length)
     }
-    const { path, rest, isLost } = follow(posix.normalize(start), after)
+    const { path, rest, isLost } = follow(posix.normalize(start), after, dir)
     found.push(isLost ? { lost: lineAt(m.index) } : { path })
     const name = before.match(/\blet (?:mut )?(\w+)(?:: [^=;]+)? =[^;{}]*$/)?.[1]
     if (isLost || !name || !rest.startsWith(';')) continue
     const scope = rest.split(/\n\s*(?:pub(?:\([\w ]+\))? )?(?:async )?fn /, 1)[0]
     for (const use of scope.matchAll(new RegExp(`\\b${name}(?=\\s*\\.(?:parent|ancestors|join)\\()`, 'g'))) {
-      const next = follow(path, scope.slice(use.index + name.length))
+      const next = follow(path, scope.slice(use.index + name.length), dir)
       found.push(next.isLost ? { lost: lineAt(code.length - rest.length + use.index) } : { path: next.path })
     }
   }

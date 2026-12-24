@@ -45,7 +45,7 @@ export const REQUIRED = [
 
 /** The jobs of a workflow file: `{ id, keys, steps }`; `keys` = the job's own keys with the value on their line, a step = `{ keys, run }`
  *  with the lines of its script. Not YAML in general but the layout this repository writes: two spaces a level, plain keys, one `- key:`
- *  a step, `run` on one line or as a `|` block. Any other line goes to `unread`. */
+ *  a step, `run` on one line or as a `|` block; comments after a value are dropped. Any other line goes to `unread`. */
 export function readJobs(yaml) {
   const jobs = []
   const unread = []
@@ -61,7 +61,8 @@ export function readJobs(yaml) {
     if (!inJobs) continue
     const indent = line.search(/\S/)
     const isStep = indent === 6 && line.startsWith('- ', 6)
-    const [, key, value = ''] = line.slice(isStep ? 8 : indent).match(/^([\w-]+):(?: +(.*))?$/) ?? []
+    const [, key, written = ''] = line.slice(isStep ? 8 : indent).match(/^([\w-]+):(?: +(.*))?$/) ?? []
+    const value = written.match(/^(?:"[^"]*"|'[^']*')(?= +#)/)?.[0] ?? (/^["']/.test(written) ? written : written.replace(/(^| +)#.*$/, ''))
     const job = jobs.at(-1)
     if (indent === 2 && key && value === '') jobs.push({ id: key, keys: new Map(), steps: [] })
     else if (indent === 4 && key && job && !(key === 'steps' && value !== '')) {
@@ -136,8 +137,9 @@ export function readCall(args) {
     else call.filter = true
   }
   for (let i = 0; i < harness.length; i++) {
-    if (harness[i] === '--skip') i++
-    else if (harness[i] === '--list' || !harness[i].startsWith('-')) call.filter = true
+    if (harness[i] === '--skip') {
+      if (!harness[++i]?.replace(/["']/g, '')) return { error: '--skip without a name leaves every test out' }
+    } else if (harness[i] === '--list' || !harness[i].startsWith('-')) call.filter = true
     else return unknown(harness[i])
   }
   if (call.crates.length !== (call.manifest ? 0 : 1)) return { error: 'it must name exactly one crate with -p — a call over several merges their features' }
@@ -152,12 +154,15 @@ export function readCall(args) {
 
 const JOB_KEYS = new Set(['name', 'if', 'needs', 'runs-on', 'timeout-minutes', 'env', 'permissions', 'steps'])
 const STEP_KEYS = new Set(['name', 'shell', 'run'])
+const isLax = (keys) => keys.has('continue-on-error') && keys.get('continue-on-error') !== 'false'
+/** The keys outside `known`; `continue-on-error: false` is the default written out. */
+const oddKeys = (keys, known) => [...keys.keys()].filter((k) => !known.has(k) && (k !== 'continue-on-error' || isLax(keys)))
 
 /** Why a call might not run, or fail unnoticed; empty = it runs and counts. */
 function doubts(job, step, isWhole) {
   const odd = [
-    ...[...job.keys.keys()].filter((k) => !JOB_KEYS.has(k)).map((k) => `its job has \`${k}\``),
-    ...[...step.keys.keys()].filter((k) => !STEP_KEYS.has(k)).map((k) => `its step has \`${k}\``),
+    ...oddKeys(job.keys, JOB_KEYS).map((k) => `its job has \`${k}\``),
+    ...oddKeys(step.keys, STEP_KEYS).map((k) => `its step has \`${k}\``),
   ]
   const commands = commandsOf(step)
   if (isWhole && !(commands.length === 1 && commands[0].startsWith('cargo test'))) odd.push('its step holds more than that one command')
@@ -232,7 +237,7 @@ export function check(yaml, packages, required = []) {
       }
     }
     if (VERDICTS.includes(job.id) || job.id === AFTER_VERDICT) continue
-    if (job.keys.has('continue-on-error')) found.push(`job ${job.id} has \`continue-on-error\`: its failure would stop nothing`)
+    if (isLax(job.keys)) found.push(`job ${job.id} has \`continue-on-error\`: its failure would stop nothing`)
     for (const id of VERDICTS) {
       const needs = jobs.find((j) => j.id === id)?.keys.get('needs') ?? ''
       if (!needs.replace(/^\[|\]$/g, '').split(/,\s*/).includes(job.id)) found.push(`job ${job.id} is not in \`needs\` of ${id}: its failure would not stop it`)
