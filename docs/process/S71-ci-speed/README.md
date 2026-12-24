@@ -9,13 +9,17 @@ Every push to any branch ran the whole CI, and the Rust job grew from about 30 t
 
 ## Measured after the change
 
-Full runs of this branch, all green, without a cache for the Rust jobs (only master saves them):
+Full runs of this branch, all green; those of the branch had no cache for the Rust jobs (only master saves them):
 
 | Run | Whole run | Longest job |
 |---|---|---|
 | 51485759718 (`b3254304`) | 15 min 37 s | daemon, 15 min 20 s |
 | 51493983990 (`856b901e`) | about 17 min | shell, 16 min 48 s |
 | 51497362714 (`ee553ec4`) | about 15 min | daemon, 14 min 48 s |
+| 51499979836 (master, `aeb7758a`, saves the caches) | 12 min 51 s | shell, 12 min 38 s |
+| 51501897732 (master, with the caches) | 7 min 4 s | gates, 6 min 47 s |
+
+An ordinary push waits for the gates job (6 min 40 s – 6 min 47 s with its cache) and the frontend job (about 3 – 4.5 min). The four Rust caches and the gates cache on master take 3.5 GB.
 
 ## Measured before the change
 
