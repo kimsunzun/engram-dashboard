@@ -1,7 +1,7 @@
 # ADR-0435: Publish only the architecture overview page to GitHub Pages through an Actions workflow
 
-- Status: Accepted (2026-12-02, basis: user request 2026-12-02 + measured raw-file content type)
-- Related: ADR-0397 (cross-platform probe — the other non-gate workflow) · ADR-0232 (ci.yml path filter) · S51 (`docs/process/S51-architecture-bilingual/`) · tracking T-158 (Node.js 20 action pins)
+- Status: Accepted (2026-12-02, basis: user request 2026-12-02 + measured raw-file content type) · partly replaced by ADR-0545 (decision 1 path docs/reference/architecture.html)
+- Related: ADR-0397 (cross-platform probe — the other non-gate workflow) · ADR-0232 (ci.yml path filter) · S51 (`docs/process/S51-architecture-bilingual/`) · tracking T-158 (Node.js 20 action pins) · Amended by ADR-0545 (decision 1 path docs/reference/architecture.html)
 
 ## Context
 README's "Architecture" link pointed at `docs/reference/architecture.md`, the agent-facing canonical text. The user wants that link to open the human overview page instead — 「아키텍처 모듈은 우리 html하고 연결해야될듯? 사람이 봐야되는거잖아」 — with English as the default and Korean behind a switch — 「영문이 디폴트면 될듯」 (done in S51).
