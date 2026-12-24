@@ -4,7 +4,7 @@ Open only when `qa.md` points here. The temp folder (`$QA_TMP`) · split runs ·
 
 ## The CI jobs run locally — when CI cannot be used
 
-This replaces the full CI run (`qa.md` "Run table" › Full CI run). Run the jobs of `ci.yml` locally, one after another.
+Run the jobs of `ci.yml` locally, one after another — to find the failures a full CI run (`qa.md` "Run table") would find. ★A local run never authorizes a master merge★: it measures this PC and its working tree, not a commit. If CI cannot be used, ask the user (`docs/handbook/branch-commit.md`).
 
 ### Rust jobs — `rust-shell` · `rust-daemon` · `rust-plugin-host` · `rust-crates`
 
@@ -63,6 +63,7 @@ The license gate reads `node_modules` (CI runs `npm ci` in this job · `skip` be
 Then extract the bash steps of `ci.yml` and run them as they are in a subshell of the current shell (the harness's `rg` is a shell function, so a fresh `bash` does not have it):
 
 ```bash
+G="$(mktemp -d "$QA_TMP/gates-XXXX")"
 PYTHONIOENCODING=utf-8 py -c "
 import sys, yaml
 w = yaml.safe_load(open('.github/workflows/ci.yml', encoding='utf-8'))
@@ -72,12 +73,17 @@ for s in w['jobs']['gates']['steps']:
     name = s.get('name', '')
     if 'run' not in s or s.get('shell') != 'bash' or name.startswith(skip):
         continue
+    cond = s.get('if', '')
+    if 'cache-hit == ' in cond:
+        continue
+    if cond and 'cache-hit != ' not in cond:
+        sys.exit('FAIL: a condition this block does not know: ' + name)
     n += 1
     open('%s/gate-%02d.sh' % (sys.argv[1], n), 'w', encoding='utf-8').write('# ' + name + '\n' + s['run'])
-" "$QA_TMP"
-for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done
+" "$G" && for f in "$G"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$G"; GITHUB_OUTPUT="$G/output"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done
 ```
 
+- There is no cache of the runtime bundle here, so the block runs the cache-miss step (it builds the bundle and downloads Node.js and the npm packages, about 120 MB) and leaves the cache-hit step out. Every run gets its own folder `$G`, because the builder's output folder must be new.
 - Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
 - Tool missing = PARTIAL — PCRE2 of `rg` (`rg --pcre2-version`) · `cargo-about` 0.9.2 · `npm ci` failure caused by the environment (network · no npm · cannot run because the vite above is running).
 - This block executes the `ci.yml` shell of the checkout — run it only in a local checkout you trust.

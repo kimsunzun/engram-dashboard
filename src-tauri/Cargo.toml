@@ -15,8 +15,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 #   makes it a target that receives that argument.
 # ★Remaining trap — this flag only removes it from the **default selection**★ (measured): `--lib` and `--all-targets` still pick that
 #   built-in target and build `engram_dashboard_lib-<hash>.exe`, and that exe gets no manifest and still
-#   dies with 0xC0000139. It is not a hole a manifest can close, so **avoid it by the invocation form** — the only correct command
-#   to run this package's lib unit tests is `cargo test -p engram-dashboard --test lib_unit`.
+#   dies with 0xC0000139. It is not a hole a manifest can close, so **avoid it by the invocation form** — cargo's default selection
+#   (`cargo test -p engram-dashboard`) and `--test lib_unit` run this package's lib unit tests.
 test = false
 # ★doctest is a field **independent** of `test`★ — the `test = false` above does not turn it off (it defaults to true,
 #   and the rlib crate-type keeps the target eligible), so it is turned off here. Why off = this package has no

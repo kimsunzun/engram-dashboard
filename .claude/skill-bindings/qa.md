@@ -33,8 +33,8 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - In `.rs`, a line starting with `*` is not a comment — it is a dereference assignment (`*x.lock().unwrap() = …`).
 - If a changed file contains `ts(export`, it is the "Rust source" row even when comment-only — that doc comment flows into the generated files (`bindings/*.ts`) and breaks the sync gate.
 - Scope definitions:
-  - **Affected set** = what `node scripts/affected-tests.mjs` prints for the current change (ADR-0544): the tests of the changed crates and of those that read a changed file, a compile check of the crates that depend on them, the frontend checks. Run every printed line by split run, and put the script's output in the report. It takes the whole branch since master; `--base <commit>` narrows it to what changed after a commit that already passed.
-  - **Full CI run** = the six jobs of `ci.yml` with the verdict job `full suite`, started by hand (`docs/handbook/branch-commit.md` "Integration"). Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" replaces it.
+  - **Affected set** = what `node scripts/affected-tests.mjs` prints for the current change (ADR-0544): the tests of the changed crates and of those that read a changed file, a compile check of the crates that depend on them, the frontend checks. Run every printed line by split run, and put the script's output in the report. A line `cannot tell what reads …` = the last row of the table: also start a full CI run. It takes the whole branch since master; `--base <commit>` narrows it to what changed after a commit that already passed.
+  - **Full CI run** = the six jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/handbook/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
 - Local order = affected set → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
 - If an unlabeled failure remains after triage, stop there — do not run the token lanes (claude · codex).
 
@@ -50,7 +50,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
 - The CI verdict does not enter the qa verdict. A test that breaks in a crate that was only compiled locally shows in the full CI run.
 - What CI cannot run = GUI measurement · real claude tests (CI `--skip` list) · `#[ignore]` tests → "Local lanes" · "GUI measurement".
-- The differences between local and CI command lines are intended — do not align them: `--locked` only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.
+- The differences between local and CI command lines are intended — do not align them: `--locked` only in CI (exception: the built-in plugin row below has it in both) · the shell's target names only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.
 
 ## Local commands
 

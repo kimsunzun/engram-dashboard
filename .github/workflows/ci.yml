@@ -71,7 +71,7 @@ on:
 # die with it whatever their group is. So whether to cancel at all is split here by ref kind.
 # A full run started by hand on a branch (workflow_dispatch) shares the group of that branch's pushes: a later push cancels it, and
 # its verdict would be of an old commit anyway. The push run of the same commit must exist before the dispatch, or it arrives late and
-# cancels the full run — `docs/handbook/branch-commit.md` "Integration" waits for it.
+# cancels the full run — `scripts/integrate.mjs start` waits for it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -102,12 +102,13 @@ jobs:
   # Four jobs, split by crate so that they take about as long as each other. Each crate is tested once, by itself (`-p`), with its own
   #   features — the claim that it stands alone (ADR-0012), and the way the release builds the daemon, the CLI and the tray launcher.
   #   A run over the whole workspace would merge every crate's features and hide a missing one.
-  #   `scripts/ci-test-targets.mjs` (gates job) fails on a crate or test target that no job here runs, and on one run twice.
+  #   `scripts/ci-test-targets.mjs` (gates job) fails on a crate or test target that no job here names, on one named twice, and on a call
+  #   in a form it cannot judge.
   # ★When they run★ (the `if` of these four jobs and of `full-suite`): on every event except an ordinary branch push — a dispatch by
   #   hand (the run before a master merge), a pull request, a push to master, a `v*` tag. A skipped job does not make a run red, so a green
   #   push run says nothing about the Rust tests; the verdict is the job `full-suite`.
-  # ★Caches★: one per job, saved only on master — a branch can restore only its own and master's, and one set for each branch would
-  #   overflow the repository's 10 GB.
+  # ★Caches★: one per job (`gates` has its own too), saved only on master — a branch can restore only its own and master's, and one set for
+  #   each branch would overflow the repository's 10 GB.
   # ★Debug info★: line tables only. The build output is less than half the size and a cold build about a quarter faster; panics and
   #   backtraces keep names and lines (with none at all they name wrong functions).
   # Why windows-latest alone: the Job Object code is `#[cfg(windows)]` and the PTY fixtures are cmd.exe/powershell.exe (ADR-0131).
@@ -139,16 +140,20 @@ jobs:
           key: shell
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      # One call with cargo's default target selection — the four integration targets and the unit suite `lib_unit`. (`stop_smoke` is
-      #   compiled; its real-daemon tests are `#[ignore]`.) ★Never `--lib` or `--all-targets`★: they pick the lib's built-in test target,
-      #   which gets no manifest and dies with 0xC0000139 (ADR-0174). What holds that suite up, and what fails without it:
-      #     `[lib] test = false` and `[[test]] lib_unit` in `src-tauri/Cargo.toml` — `scripts/ci-test-targets.mjs` (the default selection
-      #     itself is silent about a target that is gone) · the link argument of `src-tauri/build.rs` — this step (no exe starts).
+      # Every target by name: cargo fails when a named one is gone (its default selection would just run the rest), and
+      #   `scripts/ci-test-targets.mjs` fails when the package has one that is not named here. (`stop_smoke`: one test
+      #   runs, its real-daemon tests are `#[ignore]`. `--bins` = the app's own, without tests today.)
+      # `lib_unit` is the unit suite of the lib. ★Never `--lib` or `--all-targets`★: they pick the lib's built-in test target, which gets no
+      #   manifest and dies with 0xC0000139 (ADR-0174). The pair behind it in `src-tauri/Cargo.toml` (`[lib] test = false`, `[[test]] lib_unit`)
+      #   is held by the same two; the link argument of `src-tauri/build.rs` by this step (without it the exe does not start).
       # Keep it one call: the first cargo call after a fresh build compiles the shell crate again.
       # `lib_unit` also writes `src-tauri/bindings/*.ts` again, so this comes before the bindings gate below.
       - name: cargo test -p engram-dashboard
         shell: bash
-        run: cargo test --locked -p engram-dashboard
+        run: |
+          cargo test --locked -p engram-dashboard --bins \
+            --test layout_apply --test layout_commands --test daemon_client_pending --test daemon_client_replay \
+            --test lib_unit --test stop_smoke
 
       # The step above only writes the bindings again; a difference from the committed ones is caught here. The frontend job's tsc reads the
       #   committed files, on another runner. The same gate stands in `rust-crates` for the protocol and agent bindings; both compare all three
@@ -479,6 +484,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: gates
+          save-if: ${{ github.ref == 'refs/heads/master' }} # like the Rust jobs' caches (see "Caches" there)
 
       # Whether the windows-latest runner has ripgrep is not guaranteed by the image docs → pin the version and install it directly.
       # The gate decisions depend on regex behavior, so they run with the same rg whatever the runner image carries.
@@ -542,7 +548,7 @@ jobs:
 
       # ADR-0544: compares the crates and test targets that the `cargo test` lines of this file run with `cargo metadata` — the rules are in the
       #   script's header. It stands here because this job runs on every push.
-      - name: 'test-target gate: the CI jobs run every crate and test target once'
+      - name: 'test-target gate: the CI jobs name every crate and test target once'
         shell: bash
         run: node scripts/ci-test-targets.mjs
 
@@ -1965,9 +1971,9 @@ jobs:
         run: npx tsc --noEmit
 
   # ── The verdict of a full run (ADR-0544) ────────────────────────────────────────
-  # This job is what a master merge looks at (`docs/handbook/branch-commit.md` "Integration"): green only when every job of the full run
+  # This job is what a master merge looks at (`scripts/integrate.mjs`, by the job's name): green only when every job of the full run
   #   succeeded. `always()` makes it run after a failed, cancelled or skipped job too — without it the job would be skipped, and a skipped
-  #   job does not turn a run red. A job added to the full run goes into `needs` here and in `release-build`.
+  #   job does not turn a run red. Every other job goes into `needs` here and in `release-build` (`scripts/ci-test-targets.mjs` checks it).
   full-suite:
     name: full suite
     if: always() && (github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag')

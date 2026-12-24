@@ -26,45 +26,28 @@ The rules are in `../../CLAUDE.md` 「브랜치·커밋」. This document is the
 
 ## Integration — push → full CI run → `--no-ff` merge
 
-An ordinary push runs only the gates and the frontend checks. The full suite runs once, right before the merge, and only its pass is merged (ADR-0544).
+An ordinary push runs only the gates and the frontend checks. The full suite runs once, right before the merge, and only its pass is merged (ADR-0544). `scripts/integrate.mjs` does both ends; a refusal is one sentence that says what to do.
 
-1. The branch contains master (merge it in if it does not). Push.
-2. Start the full run once the push's own run is listed — a push run that arrives later cancels it. If the push changed only excluded paths, no run appears and the loop ends after a minute.
-   ```bash
-   B='<branch>'; SHA="$(git rev-parse "$B")"
-   for i in $(seq 12); do [ "$(gh run list -w ci.yml -c "$SHA" -e push --json databaseId --jq length)" -gt 0 ] && break; sleep 5; done
-   gh workflow run ci.yml --ref "$B"
-   ```
-3. Read the `full suite` job of a `workflow_dispatch` run of that exact SHA. One line `completed success` = pass; anything else, or no line, is not a pass:
-   ```bash
-   for id in $(gh run list -w ci.yml -c "$SHA" -e workflow_dispatch --json databaseId --jq '.[].databaseId'); do gh run view "$id" --json jobs --jq '.jobs[] | select(.name == "full suite") | "\(.status) \(.conclusion)"'; done
-   ```
-4. Merge. If master moved since step 1, merge it into the branch and start again — unless `git diff --name-only "$(git merge-base <branch> master)" master` is entirely inside the excluded paths (below).
+1. Merge origin/master into the branch if it is not in there. Push.
+2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id.
+3. `node scripts/integrate.mjs status <run id>` — exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell (an API error is never a verdict).
+4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves.
 
-- Do not judge by a run's own `conclusion` or by a green push run: skipped jobs leave it at `success`. `gh run watch <id>` exits 0 on a failed run unless you pass `--exit-status`.
-- A pass counts for its SHA only. A later push to the branch cancels a running full run; start a new one.
-- Do not fast-forward — the merge commit leaves the chunk boundary in the graph.
-- List as items what went into the merge commit body — it is this body, not the branch name, that records 「그 덩어리가 무슨 작업이었나」 (what work that chunk was).
+- The message file = the merge commit's title and body. List as items what went into the merge — it is this body, not the branch name, that records 「그 덩어리가 무슨 작업이었나」 (what work that chunk was).
 - Do not delete merged branches.
 
-### Exception: merging without a new full run — a change touching only paths the path filter excludes
+### What the script holds, and why
 
-The excluded paths = `on.push.paths` in `.github/workflows/ci.yml` (ADR-0232). Do not decide 「문서만 고쳤다」 ("I only changed docs") from memory; measure it as below.
+- **The new run, by its id.** A run of the same commit can already exist, passed or failed. `start` first waits for the push run of that commit, because one that arrives later cancels the full run, and names the run that appeared after its own start.
+- **One set of commits from the check to the push.** Several PCs and worktrees push. The script fetches, reads every ref once and works with those SHAs; the tree it merges must be the tested one, except for paths CI ignores.
+- **Changes after the test only in paths CI ignores.** The list = `on.push.paths` in `.github/workflows/ci.yml` (ADR-0232), applied in its order; a file moved out of `src/` into `docs/` counts as a change in `src/`. The same rule covers a master that moved during the run.
+- **Always a merge commit, master as its first parent** — the chunk boundary stays in the graph and `--first-parent` follows master.
+- **Nobody's master is overwritten.** Local master moves only from the value that was read, origin's only without force; if origin refuses, local master goes back.
+- **No checkout.** No working tree is touched, so the commit hooks do not run on the merge commit (`pre-push` does). It refuses while a worktree has master checked out — holding it keeps the others from integrating.
 
-- A branch with no full run at all: `git diff --name-only master...<브랜치>` must be entirely inside the excluded paths.
-- Otherwise: the changes after the last SHA whose `full suite` passed (`git diff --name-only <SHA> <브랜치>`) must be entirely inside the excluded paths.
-- If the decision is ambiguous, start the full run.
+Do not judge a run by its own `conclusion`, by a green push run or by `gh run watch`: skipped jobs leave a run at `success`.
 
-### Merging without a checkout
+### Merging without a full run
 
-No worktree keeps master checked out permanently — holding it keeps other worktrees from integrating. If you hold it, let go with `git checkout --detach`.
-
-Capture the old master SHA first (step 3 uses it).
-
-1. `git merge-tree --write-tree master <브랜치>` → the first line is the tree hash. Only exit code 0 is clean — even on a conflict a tree hash is printed, and that tree contains `<<<<<<<` markers. On a conflict, stop and resolve it with a plain `git merge` in a temporary worktree (`git worktree add`).
-2. `git commit-tree <트리> -p master -p <브랜치> -F <본문파일>` — the parent order is master first (reversed, `--first-parent` rides the topic).
-3. `git update-ref -m "<사유>" refs/heads/master <새 커밋> <옛 master SHA>` — if you leave out the fourth argument (the old SHA), you overwrite a master another worktree moved in the meantime, and someone else's merge disappears.
-
-- Do not `update-ref` while master is checked out — that worktree goes out of sync.
-- Check before pushing: are both parents ancestors (`git merge-base --is-ancestor`) · is the first parent the old master (`git rev-list --parents -n1 master` → the second of three tokens) · is the tree the same as the hash from step 1 (`git rev-parse master^{tree}`) · did the actual files get carried (`git ls-tree`).
-- This path skips the commit hooks (`pre-commit` · `commit-msg` · `pre-merge-commit`, etc.). The push `pre-push` hook still runs.
+- **A branch that changes only paths CI ignores** — `merge <branch> --docs-only --message <file>`. The script measures it; do not decide 「문서만 고쳤다」 ("I only changed docs") from memory.
+- **A local run never authorizes a master merge**, not even every CI job run by hand (`.claude/skill-bindings/qa-verify.md`): it measures one PC and its working tree, not a commit. If CI cannot be used, ask the user.

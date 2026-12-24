@@ -1,4 +1,5 @@
-// ADR-0544: `scripts/ci-test-targets.mjs` — the CI jobs run every crate and test target once — and the events on which `ci.yml` starts its jobs.
+// ADR-0544: `scripts/ci-test-targets.mjs` — the CI jobs name every crate and test target once, in calls that count — and the events on which
+//   `ci.yml` starts its jobs.
 // Placement exception = the same as `devConfigOverlay.test.ts` (the target is in `scripts/`, and vitest only collects `src/**`).
 import { describe, expect, it } from 'vitest'
 
@@ -13,17 +14,20 @@ const { join } = require('node:path')
 const { readFileSync } = require('node:fs')
 const { createRequire } = require('node:module')
 
-type Target = { name: string; kind: string[]; test: boolean; src_path: string }
-type Package = { name: string; targets: Target[] }
-type Job = { id: string; needs: string[]; lines: string[] }
+type Target = { name: string; kind: string[]; test: boolean; src_path: string; doctest?: boolean; 'required-features'?: string[] }
+type Package = { name: string; targets: Target[]; features?: Record<string, string[]>; dependencies?: { name: string; features: string[] }[] }
+type Job = { id: string; keys: Map<string, string>; steps: unknown[] }
+type Required = { what: string; features: string }
 
 // The plain Node loader, not `import` (vite would transform the script — see `devConfigOverlay.test.ts`).
 const nodeRequire = createRequire(join(process.cwd(), 'package.json'))
-const { check, readJobs, cargoTests } = nodeRequire(join(process.cwd(), 'scripts', 'ci-test-targets.mjs')) as {
-  check: (yaml: string, packages: Package[]) => string[]
-  readJobs: (yaml: string) => Job[]
-  cargoTests: (lines: string[]) => string[][]
+const { check, readJobs, testCalls, REQUIRED } = nodeRequire(join(process.cwd(), 'scripts', 'ci-test-targets.mjs')) as {
+  check: (yaml: string, packages: Package[], required?: Required[]) => string[]
+  readJobs: (yaml: string) => { jobs: Job[]; unread: string[] }
+  testCalls: (job: Job) => unknown[]
+  REQUIRED: Required[]
 }
+const CI = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n')
 
 const target = (kind: string, name: string, src: string, test = true): Target => ({ kind: [kind], name, test, src_path: src })
 
@@ -119,11 +123,87 @@ describe('ci-test-targets — the jobs against the workspace', () => {
     expect(check(workflow({ ...GOOD, more: other.join('') }), workspace())).toEqual([])
   })
 
-  it('a job with tests that a verdict job does not need', () => {
-    expect(check(workflow(GOOD, ['shell']), workspace())).toEqual([
-      'job rest runs tests but is not in `needs` of full-suite',
-      'job rest runs tests but is not in `needs` of release-build',
+  it('a job that a verdict job does not need, with tests or without', () => {
+    expect(check(workflow({ ...GOOD, gates: '      - run: cargo fmt --check\n' }, ['shell']), workspace())).toEqual([
+      'job rest is not in `needs` of full-suite: its failure would not stop it',
+      'job rest is not in `needs` of release-build: its failure would not stop it',
+      'job gates is not in `needs` of full-suite: its failure would not stop it',
+      'job gates is not in `needs` of release-build: its failure would not stop it',
     ])
+  })
+
+  /** What it says about one more job with these steps. */
+  const withJob = (steps: string, packages = workspace()) => check(workflow({ ...GOOD, more: steps }), packages)
+
+  it('a call that might not run, or fail unnoticed: a condition, another key, another command in its step', () => {
+    const only = '-p core --test socket --features x'
+    expect(withJob(`      - run: cargo test --locked ${only}\n`)).toEqual([])
+    const steps = {
+      'its step has `if`': `      - if: github.ref == 'x'\n        run: cargo test --locked ${only}\n`,
+      'its step has `continue-on-error`': `      - run: cargo test --locked ${only}\n        continue-on-error: true\n`,
+      'its step has `working-directory`': `      - working-directory: x\n        run: cargo test --locked ${only}\n`,
+      'its step holds more than that one command': `      - run: |\n          if [ -f x ]; then exit 0; fi\n          cargo test --locked ${only}\n`,
+    }
+    for (const [why, step] of Object.entries(steps)) expect(withJob(step)[0], why).toContain(why)
+    const list = `      - run: |\n          out=$(cargo test --locked -p core -- --list)\n          echo "$out"\n        if: x\n`
+    expect(withJob(list)[0]).toContain('its step has `if`')
+  })
+
+  it('a job whose failure would not count, or that runs in variants', () => {
+    const more = `      - run: cargo test --locked -p core --features x\n`
+    const yaml = workflow({ ...GOOD, more })
+    expect(check(yaml, workspace())).toEqual([])
+    const lax = check(yaml.replace('  more:\n', '  more:\n    continue-on-error: true\n'), workspace())
+    expect(lax).toContain('job more has `continue-on-error`: its failure would stop nothing')
+    expect(check(yaml.replace('  more:\n', '  more:\n    strategy:\n      matrix:\n        x: [1, 2]\n'), workspace())[0]).toContain('its job has `strategy`')
+  })
+
+  it('a flag it does not know, a call or a line it cannot read', () => {
+    for (const flags of ['-- --ignored', '-- --test-threads=1', '--no-run', '--workspace', '--exclude core', '--example x', '--features=x']) {
+      expect(withJob(`      - run: cargo test --locked -p core ${flags}\n`)[0], flags).toContain('is not a flag this script knows')
+    }
+    for (const line of ['cargo test -p core || true', 'cargo test -p core | tee log', 'X=1 cargo test -p core', 'cargo +nightly test -p core', 'cargo nextest run -p core', 'if cargo test -p core; then exit 0; fi']) {
+      expect(withJob(`      - run: ${line}\n`)[0], line).toContain('in a form this script cannot read')
+    }
+    for (const step of ['      - run: >\n          cargo test -p core\n', '      - run: cargo test\n          -p core\n', '      - { run: cargo test -p core }\n', '      - "run": cargo test -p core\n']) {
+      expect(withJob(step)[0], step).toContain('cannot read this line in jobs')
+    }
+    expect(check(workflow(GOOD).replace('  rest:', '  "rest":'), workspace())[0]).toContain('cannot read this line in jobs')
+  })
+
+  it('a target whose required features are off in its call, where cargo leaves it out', () => {
+    const packages = workspace()
+    packages[1].targets.push({ ...target('bin', 'driver', 'core/src/bin/driver.rs'), 'required-features': ['harness'] })
+    packages[1].features = { all: ['harness'], harness: [] }
+    expect(check(workflow(GOOD), packages)).toEqual(['no job runs the bin target driver of core: its call leaves the required features harness off'])
+    packages[1].dependencies = [{ name: 'core', features: ['all'] }]
+    expect(check(workflow(GOOD), packages)).toEqual([])
+  })
+
+  it('doc tests of a crate that is only called with target names', () => {
+    const packages = workspace()
+    packages[1].targets[0].doctest = true
+    expect(check(workflow(GOOD), packages)).toEqual([])
+    packages[2].targets.push({ ...target('lib', 'cli_lib', 'cli/src/lib.rs', false), doctest: true }, target('test', 'units', 'cli/src/lib.rs'))
+    expect(check(workflow({ ...GOOD, rest: GOOD.rest.replace('tool_cli', 'tool_cli --test units') }), packages)).toEqual([
+      'no job runs the doc tests of cli: they need a call without target names',
+    ])
+  })
+
+  // ADR-0174
+  it('the unit suite of a lib with test = false stands there twice', () => {
+    const packages = workspace()
+    packages[0].targets.push(target('test', 'lib_again', 'app/src/lib.rs'))
+    expect(check(workflow(GOOD), packages)).toEqual(['app: lib_unit and lib_again compile the same lib, so its unit tests run twice (ADR-0174)'])
+  })
+
+  it('a run that must be there: gone, narrowed to one target or to a filter', () => {
+    const required = [{ what: 'core', features: '' }, { what: 'core', features: '--all-features' }, { what: 'plugins/x/Cargo.toml', features: '' }]
+    const more = '      - run: cargo test --locked -p core --all-features\n      - run: cargo test --locked --manifest-path plugins/x/Cargo.toml\n'
+    expect(check(workflow({ ...GOOD, more }), workspace(), required)).toEqual([])
+    expect(check(workflow({ ...GOOD, more: more.replace('--all-features', '--all-features one_name') }), workspace(), required)).toEqual(['no job runs all tests of core with --all-features'])
+    expect(check(workflow({ ...GOOD, more: more.replace('--all-features', '--all-features --test socket') }), workspace(), required)).toEqual(['no job runs all tests of core with --all-features'])
+    expect(check(workflow(GOOD), workspace(), required)).toContain('no job runs all tests of plugins/x/Cargo.toml without features')
   })
 
   it('a workflow it finds no test line in', () => {
@@ -132,12 +212,14 @@ describe('ci-test-targets — the jobs against the workspace', () => {
 })
 
 describe('ci.yml — which jobs an event starts (ADR-0544)', () => {
-  const jobs = readJobs(readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8'))
-  const conditionOf = (id: string) => jobs.find((j) => j.id === id)?.lines.find((l) => /^ {4}if: /.test(l))?.trim().slice(4)
+  const { jobs, unread } = readJobs(CI)
+  const keyOf = (id: string, key: string) => jobs.find((j) => j.id === id)?.keys.get(key)
+  const conditionOf = (id: string) => keyOf(id, 'if')
   const FULL_RUN = "github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag'"
 
   it('every job with tests runs in a full run only, and the verdict job always reports on one', () => {
-    const testing = jobs.filter((j) => cargoTests(j.lines).length > 0).map((j) => j.id)
+    expect(unread).toEqual([])
+    const testing = jobs.filter((j) => testCalls(j).length > 0).map((j) => j.id)
     expect(testing.length).toBeGreaterThan(0)
     for (const id of testing) expect(conditionOf(id), id).toBe(FULL_RUN)
     expect(conditionOf('full-suite')).toBe(`always() && (${FULL_RUN})`)
@@ -147,6 +229,21 @@ describe('ci.yml — which jobs an event starts (ADR-0544)', () => {
     expect(conditionOf('gates')).toBeUndefined()
     expect(conditionOf('frontend')).toBeUndefined()
     const all = jobs.map((j) => j.id).filter((id) => !['full-suite', 'release-build', 'release-publish'].includes(id))
-    for (const id of ['full-suite', 'release-build']) expect([...(jobs.find((j) => j.id === id)?.needs ?? [])].sort(), id).toEqual([...all].sort())
+    for (const id of ['full-suite', 'release-build']) expect((keyOf(id, 'needs') ?? '').replace(/[[\]]/g, '').split(', ').sort(), id).toEqual([...all].sort())
+  })
+
+  it('the transport runs and the built-in plugin run cannot leave it unnoticed', () => {
+    const missing = (yaml: string) => check(yaml, [], REQUIRED).filter((f) => f.startsWith('no job runs all tests of'))
+    expect(missing(CI)).toEqual([])
+    const without = (call: string) => {
+      const yaml = CI.replace(`        run: ${call}\n`, '        run: echo\n')
+      expect(yaml, call).not.toBe(CI)
+      return missing(yaml)
+    }
+    expect(without('cargo test --locked -p engram-dashboard-transport')).toEqual(['no job runs all tests of engram-dashboard-transport without features'])
+    expect(without('cargo test --locked -p engram-dashboard-transport --all-features')).toEqual(['no job runs all tests of engram-dashboard-transport with --all-features'])
+    expect(without('cargo test --locked --manifest-path plugins/builtin-agent-harnesses/Cargo.toml --target-dir target/wasm')).toEqual([
+      'no job runs all tests of plugins/builtin-agent-harnesses/Cargo.toml without features',
+    ])
   })
 })

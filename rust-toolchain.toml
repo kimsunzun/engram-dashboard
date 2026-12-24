@@ -3,7 +3,7 @@
 # 1.100.0 = the newest stable at least two weeks old when it was chosen (2026-12-03; 1.100.1 was then 6 days old). wasmtime 51 needs
 #   rustc >= 1.97 (S52 spike W6).
 # With profile = "minimal", rustfmt is not included by default → it is listed explicitly for the `cargo fmt --check` gate.
-# wasm32-wasip2 = the target of agent harness plugin modules (ADR-0436); the CI step that builds the interface crate's guest side needs it.
+# wasm32-wasip2 = the target of agent harness plugin modules (ADR-0436); `scripts/build-plugins.mjs` builds them.
 # When the version moves, run `node scripts/build-output/scratch-check.mjs <empty folder>` again: the cleaning of target/debug reads
 #   Cargo's internal folder layout, fingerprint files and lock names (ADR-0543).
 [toolchain]
