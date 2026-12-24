@@ -1,4 +1,5 @@
-// Lists the picture pages in docs/human/ whose sources changed after they were drawn. Read-only; nothing runs it by itself.
+// Prints, for each picture page in docs/human/, how many commits changed its sources after it was drawn. Committed changes
+// only. Read-only; nothing runs it by itself.
 //   node scripts/human-docs-stale.mjs
 // A page names its sources in <meta name="drawn-at"> (commit) and <meta name="drawn-from"> (space-separated paths).
 import { execFileSync } from 'node:child_process'

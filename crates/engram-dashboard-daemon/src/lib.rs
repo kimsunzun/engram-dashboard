@@ -726,7 +726,7 @@ pub async fn run() -> Result<(), i32> {
 
     // 0.1) file log → panic hook.
     //    Masking is not included: init_logging does not hide keys; mask_secrets is only a helper and the caller applies it
-    //    (docs/reference/logging-conventions.md).
+    //    (docs/conventions/logging-conventions.md).
     // ADR-0292
     let log_file = init_logging_and_panic_hook(&layout);
     runtime_wiring::keep_fixture_marker();

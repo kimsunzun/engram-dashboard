@@ -2,7 +2,7 @@
 
 > Live reference doc — edit in place when the code moves. Anchors are file and symbol names only.
 > Decisions and their reasons: ADR-0155 (one bus; declarations next to producers; same three delivery steps per hop; registry by runtime registration only) · ADR-0156 (`help` blob opaque) · ADR-0154 (daemon picks the target from its own registry) · ADR-0157 (unknown fields: entrances refuse, wiring tolerates) · ADR-0160 (agent relay through the control routes) · ADR-0161 (caller request ids) · ADR-0081 (opaque relay, apply off the connection task) · ADR-0308 (daemon rewrites agent-reference args to ids) · ADR-0231 (input lease) · ADR-0055 (single webview registry). Files under `docs/decisions/`.
-> Canonical crate contract = the header of `crates/engram-dashboard-command/src/lib.rs`. Rules for designing LLM-facing commands = `docs/reference/llm-command-conventions.md`.
+> Canonical crate contract = the header of `crates/engram-dashboard-command/src/lib.rs`. Rules for designing LLM-facing commands = `docs/conventions/llm-command-conventions.md`.
 
 **Whole picture** = `docs/reference/architecture.md` · **Daemon link** = `docs/reference/structure/daemon-link.md`
 

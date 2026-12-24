@@ -14,18 +14,18 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 - The user should never have to ask for a convention or doubt one: anything user-facing you present already carries its convention and source.
 - Base every PRD · TRD decision — frontend and backend — and every user-facing choice made while implementing (screens · behavior · text) on researched industry and open-source conventions, not on your own guess.
-  - Check order = `docs/reference/` rules → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources. Follow what `docs/reference/` rules or the app's existing screens settle without asking; when they disagree, the `docs/reference/` rule wins.
+  - Check order = `docs/conventions/` rules → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources. Follow what `docs/conventions/` rules or the app's existing screens settle without asking; when they disagree, the `docs/conventions/` rule wins.
   - Research once per PRD · TRD, before showing it to the user: give one research worker every decision and user-facing element in it, and have it research them thoroughly.
   - Collect questions that come up later into one more batch — not one research per question.
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
-  - Keep the UI knowledge as it is found: add each researched UI convention to `docs/reference/ui-conventions.md`, and each settled UI rule to `docs/reference/ui-rules.md` — a rule that departs from a convention says why.
+  - Keep the UI knowledge as it is found: add each researched UI convention to `docs/conventions/ui-conventions.md`, and each settled UI rule to `docs/conventions/ui-rules.md` — a rule that departs from a convention says why.
   - Save the result as a `docs/research/` report, add its line to `docs/research/README.md`, and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
   - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows, with a source. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
   - Leave out an option with no basis, unless no option has one — then the next line applies.
   - Write "convention unverified" only after looking and finding none, with where you looked; then offer the options under that label. Re-check a worker's "convention unverified" the same way.
-  - When the same kind of UI question comes up a second time, write a `docs/reference/<area>-ui-conventions.md` rule; from then on follow it without asking.
+  - When the same kind of UI question comes up a second time, write a `docs/conventions/<area>-ui-conventions.md` rule; from then on follow it without asking.
 - Do not offer a policy that works around a bug as an option. Raise the root-cause fix as a separate item.
 
 ## Branches and commits
@@ -33,7 +33,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 - One branch = one topic, branched from master. Collect minor changes in a single `v<next release>/chore/misc` branch.
 - Branch name = `v<version>/<type>/<slug>` — the version is the next release this work ships in. Commit title = `S<n>: <type>(<scope>): <summary>` — get a fresh `S<n>` for each topic. Do not prefix merge commits.
 - Do not commit directly to master. Integration = push → full CI run started by hand, its `full suite` job green → `--no-ff` merge, and never check out master.
-- Open `docs/handbook/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
+- Open `docs/workflow/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
 - Tags are for versions only. Pushing a `v*` tag publishes a release — it cannot be undone.
 
 ## Language
@@ -43,7 +43,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 - English is the original for app UI text (`src/i18n/en.ts` · shell `src-tauri/src/ui_text.rs`). Korean is a translation under the same keys (`ko.ts`), switched by the setting `ui.language`. Add new text in both languages together (ADR-0372 · 0373).
 - Write everything else in English — instruction files (CLAUDE.md · `.claude/worker-rules.md` · skills · skill bindings) · code comments · log messages · md docs under `docs/` (including research reports · ADRs · step-log) · commit messages (title · body · merge commits). The same holds even if the request · surrounding text · old history is in Korean.
 - English UI copy follows conventions — check how named apps or style guides (Microsoft, Apple, GNOME) word the same thing and name them; no drafted or AI-sounding wording. Korean translations may lag and be redone in one batch (user 2026-12-09).
-- Keep log messages short and recognizable to anyone, not narrated — format = `docs/reference/logging-conventions.md`.
+- Keep log messages short and recognizable to anyone, not narrated — format = `docs/conventions/logging-conventions.md`.
 - When you edit a comment or paragraph, rewrite the whole of it in English. Leave a paragraph in its original language if only names · paths · referenced section names changed.
 
 ## Design principles
@@ -55,7 +55,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 - **Block only the minimum** — Block only what breaks execution or opens a security hole.
 - **LLM-first control** — Every feature must be controllable by an LLM. (ADR-0055 · 0307)
   - Build on the existing surfaces (daemon bus · frontend `__engramCmd`) and do not create a second surface.
-  - Build the LLM path together with any new UI, and follow `docs/reference/llm-command-conventions.md` for its shape.
+  - Build the LLM path together with any new UI, and follow `docs/conventions/llm-command-conventions.md` for its shape.
   - Record each exception (a feature deliberately not opened to the LLM — daemon shutdown ADR-0451 · emptying the trash ADR-0322/0419) as an ADR and add it to that document's exception list.
 
 ## Modules

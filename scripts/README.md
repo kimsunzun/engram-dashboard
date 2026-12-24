@@ -31,7 +31,7 @@ Builds and tests are run the same way, outside the process tree through [`run-de
 
 ### Merging into master
 
-`node scripts/integrate.mjs start` · `status` · `merge` — starts the full CI run of a branch and merges the commit it passed for, without a checkout. When to use which: [`docs/handbook/branch-commit.md`](../docs/handbook/branch-commit.md) "Integration".
+`node scripts/integrate.mjs start` · `status` · `merge` — starts the full CI run of a branch and merges the commit it passed for, without a checkout. When to use which: [`docs/workflow/branch-commit.md`](../docs/workflow/branch-commit.md) "Integration".
 
 ## Cleaning of `target/debug`
 

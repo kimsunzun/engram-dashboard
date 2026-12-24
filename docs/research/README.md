@@ -2,8 +2,8 @@
 
 Reports of what was found, kept as evidence for the decisions made from them. **Look here before researching a question again**: `rg -i "<word>" docs/research/README.md`, then open the report.
 
-- A report is a record of its date and is not updated later. Once the decision is made only its status line changes. When the facts move, write a new report and name the old one in it.
-- What is true now is in the code and `../reference/`; what was decided is in `../decisions/`. A convention used again and again moves up to `../reference/` (UI: `ui-conventions.md`).
+- A report is a record of its date and is not updated later. Once the decision is made only its status line changes. When the facts move, write a new report and name the old one in it. One file is a living list instead: `reference-implementations.md` (peer projects).
+- What is true now is in the code and `../reference/`; what was decided is in `../decisions/`. A convention used again and again moves up to `../conventions/` (UI: `ui-conventions.md`).
 - **Adding a report = adding its line here**, newest first in its topic. Refactoring measurements go to `../refactoring/` instead.
 - "Finding" is one line made from the report's conclusion; read the report before relying on it.
 
@@ -38,7 +38,6 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 | 2026-09-26 | [usage-limit-display-ui-survey](usage-limit-display-ui-survey-2026-09-26.md) | How do Claude and Codex usage limit UIs present data? | All show 5-hour and weekly windows with percent and reset time; percentage direction differs by vendor; compact display plus detail is commonest. |
 | 2026-09-26 | [usage-limit-passive-update-peers](usage-limit-passive-update-peers-2026-09-26.md) | How do peers merge usage limits arriving in conversations? | Partial updates merge per window, later writes win without timestamp comparison, and failed fetches do not overwrite good values. |
 | 2026-09-23 | [oss-peer-hands-on](oss-peer-hands-on-2026-09-23.md) | How do herdr and orca run, and what is orca orchestration? | herdr builds from source on Windows with Zig; orca's orchestration complaint likely stems from expectation mismatch, setup gaps or Windows defects. |
-| 2026-09-21 | [backend-capabilities](backend-capabilities-2026-09-21.md) | What does each agent CLI actually provide to us? | No conclusion stated; a living per-backend capability table of versioned, evidence-graded facts, with unknown cells left unverified as research targets. |
 | 2026-09-20 | [codex-instruction-injection](codex-instruction-injection-2026-09-20.md) | How can per-agent instructions be injected into codex? | developer_instructions appends at developer role (502k chars tested), model_instructions_file fully replaces the system prompt; terminal mode is limited by the cmd shell. |
 | 2026-09-19 | [codex-session-id-recovery-survey](codex-session-id-recovery-survey-2026-09-19.md) | How to recover codex session id for terminal-mode resume? | A codex SessionStart hook calls our CLI, returning session_id with an env correlation token; end-to-end wiring was not yet verified. |
 | 2026-09-19 | [reference-implementations](reference-implementations.md) | Which OSS projects already solved what Engram is building? | Sample peer list (t3code, paseo and others); consensus items come first, e.g. no project streams scrollback; figures go stale. |
@@ -295,6 +294,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-25 | [docs-folder-naming](docs-folder-naming-2026-12-25.md) | What do large repositories call their docs folders? | Rules are style guides or guidelines and procedures are contributing or workflow; handbook means a whole company manual; reference means lookup of what exists. |
 | 2026-12-24 | [human-docs-folder-naming](human-docs-folder-naming-2026-12-24.md) | What do repositories call the human side of their docs? | No standard; human/, humans/, for-humans/ and human-docs/ all exist, and a name alone does not keep agents out, so state the rule. |
 | 2026-12-01 | [workflow-procedure-placement](workflow-procedure-placement-2026-12-01.md) | Where should workflow procedures live in an agent-driven repo? | Multi-step procedures belong in an on-demand skill with deterministic steps scripted and must-hold rules enforced by hooks or CI. |
 | 2026-11-14 | [living-reference-dual-audience-structure](living-reference-dual-audience-structure-2026-11-14.md) | How to structure living reference docs for agents and humans? | Recommends one map plus one file per topic, paired Korean HTML and English md, with facts only in md. |

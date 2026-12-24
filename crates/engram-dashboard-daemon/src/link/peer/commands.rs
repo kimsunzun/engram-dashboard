@@ -18,7 +18,7 @@
 //!   blocking-pool thread and never wait for a link — endpoint and link results show in `peer.list`. An agent's gated call never waits
 //!   for the human either.
 //!
-//! The answers are for an LLM caller (`docs/reference/llm-command-conventions.md`): one query for the whole area (`peer.list`, filter by
+//! The answers are for an LLM caller (`docs/conventions/llm-command-conventions.md`): one query for the whole area (`peer.list`, filter by
 //!   one PC), a PC named by `--name` or `--id` (separate arguments), refusals that say what to do next, and `actions` in `peer.list`
 //!   naming every state that needs a human.
 

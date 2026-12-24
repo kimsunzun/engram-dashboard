@@ -698,7 +698,7 @@ fn session_id_to_hand_over(
 /// daemon over a format change (ADR-0292); a failed record just makes the resume fall to Fresh, honestly reported. ★The value is not logged★.
 /// ★Pins the incarnation marker (ADR-0007/0163)★: bound to one spawn, a record arriving after **a newer incarnation stood** is refused; a
 /// session that **only ended** keeps the marker, so this is no late-record block (that window: the link's `record_session_id` doc).
-/// ★Three log outcomes★ (`docs/reference/logging-conventions.md`): recorded (info) · refused (debug) · decode failure (warn); not-received
+/// ★Three log outcomes★ (`docs/conventions/logging-conventions.md`): recorded (info) · refused (debug) · decode failure (warn); not-received
 /// is the link's handshake log, held-for-lack-of-submission the latch's.
 /// ★`true` ≠ persisted★ — only the in-memory roster changed; a failed disk save keeps it (the store logs). Lock order `latch → expected →
 /// profiles → store-state`, one-way; only this port takes `expected`.

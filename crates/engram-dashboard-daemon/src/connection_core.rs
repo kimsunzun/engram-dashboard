@@ -319,7 +319,7 @@ pub struct ConnectionSession {
     /// Whether this connection already warned once about a command outcome with no round trip to attach to (the `CommandOutcome` arm).
     ///
     /// The client can send this frame any number of times and the release daemon's file sink is always on
-    /// (`docs/reference/logging-conventions.md`); a per-frame `warn!` would hand log size to the other side. Same as `claimed_owner_warned`.
+    /// (`docs/conventions/logging-conventions.md`); a per-frame `warn!` would hand log size to the other side. Same as `claimed_owner_warned`.
     stray_outcome_warned: AtomicBool,
     /// Whether this connection already warned once about an inbound-lane saturation refusal (`AgentConnection::on_inbound_saturated`).
     ///

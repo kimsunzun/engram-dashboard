@@ -14,7 +14,7 @@ Sections:
 2. Scope / non-goals
 3. Requirements — numbered (`R1` …). Before requiring a data format or a migration, check the file name the code uses now and which `v*` tag shipped it.
 4. Acceptance criteria — sentences verified by live measurement (screen · CLI). Numbered (`AC1` …).
-5. Open decisions — items for the user to decide (tradeoffs and missed alternatives for each option) · main's default. Search `docs/reference/` and the existing screens for the element first — what they settle is not listed (the same for a question that comes up in the TRD).
+5. Open decisions — items for the user to decide (tradeoffs and missed alternatives for each option) · main's default. Search `docs/conventions/` (its `README.md` says which file covers what) and the existing screens for the element first — what they settle is not listed (the same for a question that comes up in the TRD).
 6. Risks
 
 ## TRD — how
@@ -25,7 +25,7 @@ Sections:
 - Implementation units = units whose files overlap go sequentially. Build · tests must be green at the end of each unit.
 - For a format that has never shipped in any `v*` tag, do not design migration · old-shape readers · compatibility (ADR-0398). Main does not raise such an item as a user decision.
 - Each constant, default and user-facing policy value carries its basis: a research report section, a user decision, or `unverified`.
-- If you design a path that reports failure, follow `docs/reference/failure-reporting-conventions.md` — to decide against it, write the reason in the TRD decision and raise it to the user.
+- If you design a path that reports failure, follow `docs/conventions/failure-reporting-conventions.md` — to decide against it, write the reason in the TRD decision and raise it to the user.
 - 「Review record」 section = a single line that PRD+TRD review passed — date · intensity · verdict · commit of the reviewed version. Do not write the review course (rounds · findings · fixes).
 - Parent TRD (a TRD that bundles several stages) = one item per stage. If a stage TRD exists separately, that item is one status line + a link, and does not copy the stage TRD's content.
 - Hardened marker = `Implemented` · re-review marker = `Re-review needed` (TRDs are in English).
@@ -38,13 +38,13 @@ Sections:
 
 ## Reference
 
-- Convention docs (`docs/reference/*-conventions.md` — logging · LLM commands · debugging · failure reporting) are outside the 「Place」 rule below — they are documents that state rules to follow, not current behavior, and are not per-topic structure docs.
+- Convention docs (`docs/conventions/` — logging · LLM commands · debugging · failure reporting) are outside the 「Place」 rule below — they are documents that state rules to follow, not current behavior, and are not per-topic structure docs.
 - Place = `docs/reference/architecture.md` only — connections between crates · runtime invariants (I1…). Do not create per-topic docs (`structure/`).
 - The only reader is AI agents (coders · reviewers). It is for work, not for the record. Agents read code quickly, so do not write what shows when the code is opened (structure · files · flow · constant values).
 - **Write a promise that other code relies on in the comment directly above the code that would break it** — on the function · type · constant to be edited, in 1~2 lines with the rule and the opposite place (file · symbol · ADR). If both sides are places to edit, on both sides. A missing comment is the defect (2026-12-02 A/B measurement: a rule written at the place being edited was kept even without docs, while a rule found only in another file · an ADR was missed).
 - A crate's `lib.rs` head comment · promise comments are current-behavior docs — fix them in the same commit as the change that made them wrong.
 - `architecture.md` holds only connections between crates · processes and invariants. A rule inside one crate goes in that code's comment. For 「why」, link the ADR. Do not write dates · history · line numbers.
-- Picture pages for people (`docs/human/`) are drawn or redrawn only when the user requests it, from the current code, ADRs and reference md — rules = `docs/README.md` 「For people」.
+- Picture pages for people (`docs/human/`) are drawn or redrawn only when the user requests it, from the current code (`architecture.md` only tells where to look) — rules = `docs/README.md` 「For people」.
 
 ## User-facing HTML — only on request
 

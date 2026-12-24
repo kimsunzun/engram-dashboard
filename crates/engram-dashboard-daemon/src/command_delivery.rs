@@ -2223,7 +2223,7 @@ impl CommandBus {
         //   **an event to look at rather than everyday noise**, and the sibling gate (the mail refusal) sits in the same place. By contrast what the success line here adds is **only the one fact that it ended**, and that is recovered after the fact — the operation
         //   itself (a tab was created · a window was closed) is the evidence and a state lookup confirms it. So not being printed at the default level is not a loss. A failure is warn again: "it was rejected" leaves no trace on screen so the log is the only evidence.
         //   ★As a result one relay has one warn line★ — raising success would make two lines and then "an event to look at" and "normal completion" cannot be told apart in this channel. Do not raise it for that reason.
-        // ★This is **an intentional departure from the logging convention's level table**★ (`docs/reference/logging-conventions.md` — normal lifecycle event = info). What its §15 forbids is raising the level of a normal notice on the ground that
+        // ★This is **an intentional departure from the logging convention's level table**★ (`docs/conventions/logging-conventions.md` — normal lifecycle event = info). What its §15 forbids is raising the level of a normal notice on the ground that
         //   "the default filter hides it", and the reason above is not that but **a record of attribution that cannot be recovered**. Writing that exception into that document has not been done yet (open — out of this round's scope).
         match &reply.outcome {
             Ok(_) => tracing::info!(

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="ko" data-lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>클로드가 읽는 순서</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: one reading column (~46rem) with figures allowed wider; process lanes color-coded app / daemon / agent throughout.
+     Dark-first. */
+  :root {
+    --paper: #0F1518; --surface: #161F22; --surface-2: #1E282B;
+    --ink: #DEE7E8; --ink-2: #B3C1C4; --muted: #7D8E93;
+    --line: #2E3B3F; --line-soft: #253034;
+    --app: #59B7BC; --daemon: #DE9A48; --agent: #B49AE0; --absent: #DB7B84;
+    --app-bg: #15292B; --daemon-bg: #2B2216; --agent-bg: #231E2E;
+    --sans: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+    --r: 4px;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --paper: #EDF1F1; --surface: #F7FAFA; --surface-2: #E3E9E9;
+      --ink: #121A1D; --ink-2: #3E4C51; --muted: #6C7C82;
+      --line: #C3CFD0; --line-soft: #D8E0E0;
+      --app: #0E6B72; --daemon: #A85D16; --agent: #6A4FA3; --absent: #8E2F38;
+      --app-bg: #DCE9E8; --daemon-bg: #F2E4D3; --agent-bg: #E8E2F2;
+      color-scheme: light;
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #EDF1F1; --surface: #F7FAFA; --surface-2: #E3E9E9;
+    --ink: #121A1D; --ink-2: #3E4C51; --muted: #6C7C82;
+    --line: #C3CFD0; --line-soft: #D8E0E0;
+    --app: #0E6B72; --daemon: #A85D16; --agent: #6A4FA3; --absent: #8E2F38;
+    --app-bg: #DCE9E8; --daemon-bg: #F2E4D3; --agent-bg: #E8E2F2;
+    color-scheme: light;
+  }
+
+  body {
+    background: var(--paper); color: var(--ink);
+    font-family: var(--sans); font-size: 15.5px; line-height: 1.72;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 2.5rem 3rem;
+    word-break: keep-all; overflow-wrap: anywhere;
+  }
+  main { max-width: 64rem; margin: 0 auto; display: grid; gap: 3.25rem; }
+  .col { max-width: 46rem; }
+  section { display: grid; gap: 1rem; min-width: 0; }
+
+  header { display: grid; gap: .6rem; }
+  .eyebrow { font-family: var(--mono); font-size: .78rem; letter-spacing: .06em; color: var(--muted); }
+  h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); line-height: 1.25; margin: 0; font-weight: 700; text-wrap: balance; }
+  .lede { font-size: 1.12rem; color: var(--ink); margin: 0; max-width: 46rem; }
+  .lede b { color: var(--app); font-weight: 600; }
+  h2 { font-size: 1.35rem; margin: 0; font-weight: 600; text-wrap: balance; display: flex; gap: .6rem; align-items: baseline; }
+  h2 .n { font-family: var(--mono); font-size: .85rem; color: var(--muted); font-weight: 500; }
+  h3 { font-size: 1.05rem; margin: 0; font-weight: 600; }
+  p { margin: 0; }
+  code { font-family: var(--mono); font-size: .86em; background: var(--surface-2); padding: .05em .35em; border-radius: 3px; }
+  a { color: var(--app); text-underline-offset: 3px; }
+  a:focus-visible, summary:focus-visible { outline: 2px solid var(--app); outline-offset: 3px; }
+
+  .ue { border-left: 3px solid var(--line); padding: .55rem .9rem; background: var(--surface); color: var(--ink-2); font-size: .95rem; border-radius: 0 var(--r) var(--r) 0; }
+  .ue strong { color: var(--ink); font-weight: 600; }
+
+  figure { margin: 0; display: grid; gap: .6rem; min-width: 0; }
+  .fig-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 1rem; }
+  .fig-wrap svg { display: block; width: 100%; min-width: 760px; height: auto; }
+  figcaption { font-size: .9rem; color: var(--ink-2); max-width: 52rem; }
+
+  /* SVG classes — colored from the page tokens so both themes work */
+  svg text { font-family: var(--sans); fill: var(--ink); font-size: 13px; }
+  svg .mono { font-family: var(--mono); font-size: 11.5px; fill: var(--ink-2); }
+  svg .sub { font-size: 11.5px; fill: var(--ink-2); }
+  svg .lab { font-size: 11.5px; fill: var(--muted); }
+  svg .b { font-weight: 600; }
+  svg .proc { fill: none; stroke-width: 1.5; stroke-dasharray: 6 4; }
+  svg .box { stroke-width: 1.3; }
+  svg .p-app { stroke: var(--app); } svg .p-daemon { stroke: var(--daemon); } svg .p-agent { stroke: var(--agent); }
+  svg .f-app { fill: var(--app-bg); stroke: var(--app); }
+  svg .f-daemon { fill: var(--daemon-bg); stroke: var(--daemon); }
+  svg .f-agent { fill: var(--agent-bg); stroke: var(--agent); }
+  svg .f-plain { fill: var(--surface-2); stroke: var(--line); }
+  svg .t-app { fill: var(--app); } svg .t-daemon { fill: var(--daemon); } svg .t-agent { fill: var(--agent); } svg .t-absent { fill: var(--absent); }
+  svg .wire { stroke: var(--ink-2); stroke-width: 1.5; fill: none; }
+  svg .wire-dash { stroke: var(--muted); stroke-width: 1.3; fill: none; stroke-dasharray: 4 4; }
+  svg .ah { fill: var(--ink-2); }
+  svg .ah-m { fill: var(--muted); }
+  svg .e-app { stroke: var(--app); } svg .e-daemon { stroke: var(--daemon); } svg .e-agent { stroke: var(--agent); } svg .e-ink { stroke: var(--ink-2); }
+  svg .edge { stroke-width: 1.2; fill: none; opacity: .75; }
+  svg .bracket { stroke: var(--muted); stroke-width: 1.2; fill: none; }
+
+  /* crate table */
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+  th, td { text-align: left; padding: .55rem .8rem; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: .8rem; letter-spacing: .04em; background: var(--surface); }
+  tr:last-child td { border-bottom: none; }
+  td:first-child { white-space: nowrap; }
+  .chip { display: inline-block; font-family: var(--mono); font-size: .74rem; padding: .05rem .45rem; border-radius: 99px; border: 1px solid; white-space: nowrap; line-height: 1.6; }
+  .c-app { color: var(--app); border-color: var(--app); background: var(--app-bg); }
+  .c-daemon { color: var(--daemon); border-color: var(--daemon); background: var(--daemon-bg); }
+  .c-agent { color: var(--agent); border-color: var(--agent); background: var(--agent-bg); }
+  .c-lib { color: var(--ink-2); border-color: var(--line); background: var(--surface-2); }
+  .gap { color: var(--muted); font-style: italic; }
+
+  /* flows */
+  .flows { display: grid; gap: 2.25rem; }
+  .flow { display: grid; gap: .8rem; }
+  .flow > p { max-width: 46rem; color: var(--ink-2); }
+  ol.hops { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; counter-reset: hop; }
+  ol.hops li { counter-increment: hop; display: grid; grid-template-columns: 2rem 7.2rem minmax(0, 1fr); gap: .3rem .8rem; padding: .7rem 0; border-top: 1px solid var(--line-soft); align-items: start; }
+  ol.hops li::before { content: counter(hop); font-family: var(--mono); font-size: .85rem; color: var(--muted); padding-top: .1rem; }
+  ol.hops li > div { min-width: 0; }
+  ol.hops .where { font-family: var(--mono); font-size: .8rem; color: var(--muted); display: block; margin-top: .15rem; }
+  @media (max-width: 560px) {
+    ol.hops li { grid-template-columns: 1.6rem minmax(0, 1fr); }
+    ol.hops li > .chip { grid-column: 2; justify-self: start; }
+    ol.hops li > div { grid-column: 2; }
+  }
+  .note { font-size: .92rem; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: .7rem .9rem; max-width: 46rem; }
+
+  details { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+  summary { cursor: pointer; padding: .9rem 1rem; font-weight: 600; }
+  details[open] summary { border-bottom: 1px solid var(--line); }
+  details .inner { padding: 1rem; display: grid; gap: 1rem; }
+  details .tbl-wrap { background: var(--paper); }
+
+  ul.plain { margin: 0; padding-left: 1.2rem; display: grid; gap: .35rem; }
+  footer { font-size: .82rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 1rem; font-family: var(--mono); }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+
+  /* Language switch — English is the default; Korean shows when html[data-lang="ko"] */
+  html:not([data-lang="ko"]) [lang="ko"] { display: none; }
+  html[data-lang="ko"] [lang="en"] { display: none; }
+  header { position: relative; }
+  .langsw { display: none; position: absolute; top: -2rem; right: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+  html[data-js] .langsw { display: inline-flex; }
+  .langsw button { font: inherit; font-family: var(--mono); font-size: .78rem; line-height: 1; letter-spacing: .04em; padding: .4rem .75rem; border: 0; background: transparent; color: var(--ink-2); cursor: pointer; }
+  .langsw button + button { border-left: 1px solid var(--line); }
+  .langsw button:hover { background: var(--surface-2); color: var(--ink); }
+  .langsw button[aria-pressed="true"] { background: var(--app-bg); color: var(--app); font-weight: 600; }
+  .langsw button:focus-visible { outline: 2px solid var(--app); outline-offset: -2px; }
+
+*{box-sizing:border-box}body{margin:0}header{padding-right:9rem}.langsw{top:0}.langsw button{min-height:36px}
+.kinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:1rem}
+.kind{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:1.1rem 1.2rem;display:grid;gap:.6rem;align-content:start;min-width:0}.kind.go{border-color:var(--app)}
+.kind p{color:var(--ink-2);font-size:.94rem}.kind ul{list-style:none;margin:0;padding:0}.kind li{display:grid;gap:.1rem;padding:.55rem 0;border-top:1px solid var(--line-soft)}.kind li code{justify-self:start}.kind li span{font-size:.92rem;color:var(--ink-2)}
+@media(max-width:560px){header{padding:3rem 0 0}}
+</style>
+<script>
+(function () {
+  var KEY = 'engram-docs-lang';
+  var TITLE = { en: 'What Claude reads, in order', ko: '클로드가 읽는 순서' };
+  var root = document.documentElement;
+  function stored() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+  function valid(v) { return v === 'en' || v === 'ko' ? v : null; }
+  var q = null;
+  try { q = valid(new URLSearchParams(location.search).get('lang')); } catch (e) {}
+  var lang = q || valid(stored()) || 'ko';
+  root.setAttribute('data-js', '');
+  function apply(l, save) {
+    lang = l;
+    root.setAttribute('data-lang', l);
+    root.lang = l;
+    document.title = TITLE[l];
+    if (save) { try { localStorage.setItem(KEY, l); } catch (e) {} }
+    var btns = document.querySelectorAll('.langsw button');
+    for (var i = 0; i < btns.length; i++) btns[i].setAttribute('aria-pressed', String(btns[i].getAttribute('data-set-lang') === l));
+    var svgs = document.querySelectorAll('svg[data-aria-ko]');
+    for (var j = 0; j < svgs.length; j++) {
+      var s = svgs[j];
+      if (!s.hasAttribute('data-aria-en')) s.setAttribute('data-aria-en', s.getAttribute('aria-label'));
+      s.setAttribute('aria-label', s.getAttribute(l === 'ko' ? 'data-aria-ko' : 'data-aria-en'));
+    }
+  }
+  apply(lang, false);
+  document.addEventListener('DOMContentLoaded', function () {
+    var btns = document.querySelectorAll('.langsw button');
+    for (var i = 0; i < btns.length; i++) btns[i].addEventListener('click', function (ev) { apply(ev.currentTarget.getAttribute('data-set-lang'), true); });
+    apply(lang, false);
+  });
+})();
+</script>
+</head><body><main>
+<header><div class="langsw" role="group" aria-label="Language"><button type="button" data-set-lang="en" aria-pressed="false">EN</button><button type="button" data-set-lang="ko" aria-pressed="true">한국어</button></div>
+<h1><span lang="ko">클로드가 읽는 순서</span><span lang="en">What Claude reads, in order</span></h1>
+<p class="lede"><span lang="ko"><b>처음에는 규칙만 자동으로 읽습니다.</b> 나머지 문서는 받은 일에 따라 필요한 것만 엽니다.</span><span lang="en"><b>Only the rules load by themselves.</b> Every other document is opened when the task needs it.</span></p></header>
+<section><h2><span lang="ko">시작부터 일을 고를 때까지</span><span lang="en">From the start to picking the work</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 372" role="img" aria-label="Rules load by themselves at session start; after that Claude opens only what the task needs"><defs><marker id="r1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="20" y="12" width="590" height="82" rx="3" class="box f-app"/><text x="38" y="38" class="b" style="font-size:15px" lang="ko">1. 세션 시작: 자동으로 읽음</text><text x="38" y="38" class="b" style="font-size:15px" lang="en">1. Session starts: read automatically</text><text x="38" y="62" class="mono">CLAUDE.md</text><text x="130" y="62" class="sub" lang="ko">이 프로젝트의 규칙</text><text x="130" y="62" class="sub" lang="en">rules of this project</text><text x="38" y="82" class="mono">~/.claude/rules/</text><text x="170" y="82" class="sub" lang="ko">모든 프로젝트 공통 규칙 4개</text><text x="170" y="82" class="sub" lang="en">4 rule files shared by all projects</text>
+<rect x="640" y="12" width="300" height="82" rx="3" class="box f-plain" stroke-dasharray="5 4"/><text x="658" y="38" class="b" lang="ko">이어서 하는 날만</text><text x="658" y="38" class="b" lang="en">Only when resuming</text><text x="658" y="62" class="mono">/engram-handoff load</text><text x="658" y="82" class="sub" lang="ko">지난 세션의 인계 메모</text><text x="658" y="82" class="sub" lang="en">notes from the last session</text>
+<path d="M315 94V126" class="wire" marker-end="url(#r1)"/><path d="M790 94V152H586" class="wire-dash" marker-end="url(#r1)"/>
+<rect x="250" y="132" width="330" height="42" rx="3" class="box f-daemon"/><text x="415" y="158" class="b" text-anchor="middle" lang="ko">2. 일을 받음: 필요한 것만 골라 읽음</text><text x="415" y="158" class="b" text-anchor="middle" lang="en">2. Task arrives: open only what it needs</text>
+<path d="M415 174V200M127 200H833" class="wire"/><path d="M127 200V222" class="wire" marker-end="url(#r1)"/><rect x="20" y="228" width="215" height="130" rx="3" class="box f-agent"/><text x="36" y="256" class="b" style="font-size:14.5px" lang="ko">질문에 답하기</text><text x="36" y="256" class="b" style="font-size:14.5px" lang="en">Answer a question</text><text x="36" y="284" class="sub" lang="ko">코드에서 바로 찾음</text><text x="36" y="284" class="sub" lang="en">look in the code</text><text x="36" y="316" class="lab" lang="ko">어디인지 모르면</text><text x="36" y="316" class="lab" lang="en">if the place is unknown</text><text x="36" y="336" class="mono">architecture.md</text><path d="M362 200V222" class="wire" marker-end="url(#r1)"/><rect x="255" y="228" width="215" height="130" rx="3" class="box f-app"/><text x="271" y="256" class="b" style="font-size:14.5px" lang="ko">기능 만들기</text><text x="271" y="256" class="b" style="font-size:14.5px" lang="en">Build something</text><text x="271" y="284" class="sub" lang="ko">스킬 순서대로 진행</text><text x="271" y="284" class="sub" lang="en">follow the skill</text><text x="271" y="316" class="lab" lang="ko">아래 그림</text><text x="271" y="316" class="lab" lang="en">see below</text><text x="271" y="336" class="mono">engram-implement</text><path d="M597 200V222" class="wire" marker-end="url(#r1)"/><rect x="490" y="228" width="215" height="130" rx="3" class="box f-daemon"/><text x="506" y="256" class="b" style="font-size:14.5px" lang="ko">조사하기</text><text x="506" y="256" class="b" style="font-size:14.5px" lang="en">Research</text><text x="506" y="284" class="sub" lang="ko">이미 조사했는지 확인</text><text x="506" y="284" class="sub" lang="en">check past reports</text><text x="506" y="316" class="lab" lang="ko">없으면 새로 조사</text><text x="506" y="316" class="lab" lang="en">research if none</text><text x="506" y="336" class="mono">research/README.md</text><path d="M832 200V222" class="wire" marker-end="url(#r1)"/><rect x="725" y="228" width="215" height="130" rx="3" class="box f-plain"/><text x="741" y="256" class="b" style="font-size:14.5px" lang="ko">문서 · 머지</text><text x="741" y="256" class="b" style="font-size:14.5px" lang="en">Docs and merge</text><text x="741" y="284" class="sub" lang="ko">둘 곳은 docs/README.md</text><text x="741" y="284" class="sub" lang="en">placement: docs/README.md</text><text x="741" y="316" class="lab" lang="ko">머지 순서는</text><text x="741" y="316" class="lab" lang="en">merge order:</text><text x="741" y="336" class="mono">workflow/branch-commit.md</text></svg></div></figure></section>
+<section><h2><span lang="ko">기능을 만들 때</span><span lang="en">When building something</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 250" role="img" aria-label="Design, code, review, QA and commit, with the documents each step opens"><defs><marker id="r2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs><rect x="10" y="12" width="160" height="42" rx="3" class="box f-daemon"/><text x="90" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="ko">설계</text><text x="90" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="en">Design</text><text x="14" y="80" class="lab" lang="ko">읽음</text><text x="14" y="80" class="lab" lang="en">reads</text><text x="14" y="104" class="mono" style="font-size:12.5px;fill:var(--ink)">conventions/</text><text x="14" y="122" class="sub" lang="ko">지킬 규칙</text><text x="14" y="122" class="sub" lang="en">rules</text><text x="14" y="152" class="mono" style="font-size:12.5px;fill:var(--ink)">research/</text><text x="14" y="170" class="sub" lang="ko">조사한 근거</text><text x="14" y="170" class="sub" lang="en">evidence</text><text x="14" y="200" class="mono" style="font-size:12.5px;fill:var(--ink)">decisions/</text><text x="14" y="218" class="sub" lang="ko">전에 정한 것</text><text x="14" y="218" class="sub" lang="en">past decisions</text><path d="M170 33H198" class="wire" marker-end="url(#r2)"/><rect x="202" y="12" width="160" height="42" rx="3" class="box f-agent"/><text x="282" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="ko">코딩</text><text x="282" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="en">Code</text><text x="206" y="80" class="lab" lang="ko">읽음</text><text x="206" y="80" class="lab" lang="en">reads</text><text x="206" y="104" class="mono" style="font-size:12.5px;fill:var(--ink)">architecture.md</text><text x="206" y="122" class="sub" lang="ko">어디를 볼지</text><text x="206" y="122" class="sub" lang="en">where to look</text><text x="206" y="152" class="mono" style="font-size:12.5px;fill:var(--ink)">src/ · crates/</text><text x="206" y="170" class="sub" lang="ko">코드와 주석</text><text x="206" y="170" class="sub" lang="en">code, comments</text><text x="206" y="200" class="mono" style="font-size:12.5px;fill:var(--ink)">decisions/</text><text x="206" y="218" class="sub" lang="ko">주석에 적힌 번호만</text><text x="206" y="218" class="sub" lang="en">only cited ones</text><path d="M362 33H390" class="wire" marker-end="url(#r2)"/><rect x="394" y="12" width="160" height="42" rx="3" class="box f-app"/><text x="474" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="ko">리뷰</text><text x="474" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="en">Review</text><text x="398" y="80" class="lab" lang="ko">읽음</text><text x="398" y="80" class="lab" lang="en">reads</text><text x="398" y="104" class="mono" style="font-size:12.5px;fill:var(--ink)">review.md</text><text x="398" y="122" class="sub" lang="ko">볼 항목</text><text x="398" y="122" class="sub" lang="en">what to check</text><text x="398" y="152" class="mono" style="font-size:12.5px;fill:var(--ink)">conventions/</text><text x="398" y="170" class="sub" lang="ko">관련 규칙만</text><text x="398" y="170" class="sub" lang="en">rules that apply</text><path d="M554 33H582" class="wire" marker-end="url(#r2)"/><rect x="586" y="12" width="160" height="42" rx="3" class="box f-app"/><text x="666" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="ko">QA</text><text x="666" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="en">QA</text><text x="590" y="80" class="lab" lang="ko">읽음</text><text x="590" y="80" class="lab" lang="en">reads</text><text x="590" y="104" class="mono" style="font-size:12.5px;fill:var(--ink)">qa.md</text><text x="590" y="122" class="sub" lang="ko">돌릴 테스트</text><text x="590" y="122" class="sub" lang="en">tests to run</text><path d="M746 33H774" class="wire" marker-end="url(#r2)"/><rect x="778" y="12" width="160" height="42" rx="3" class="box f-daemon"/><text x="858" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="ko">커밋</text><text x="858" y="38" text-anchor="middle" class="b" style="font-size:14.5px" lang="en">Commit</text><text x="782" y="80" class="lab" lang="ko">적음</text><text x="782" y="80" class="lab" lang="en">writes</text><text x="782" y="104" class="mono" style="font-size:12.5px;fill:var(--ink)">decisions/</text><text x="782" y="122" class="sub" lang="ko">새로 정한 것</text><text x="782" y="122" class="sub" lang="en">new decisions</text><text x="782" y="152" class="mono" style="font-size:12.5px;fill:var(--ink)">tracking.md</text><text x="782" y="170" class="sub" lang="ko">남은 일</text><text x="782" y="170" class="sub" lang="en">what is left</text><text x="782" y="200" class="mono" style="font-size:12.5px;fill:var(--ink)">unverified-tests.md</text><text x="782" y="218" class="sub" lang="ko">직접 볼 것</text><text x="782" y="218" class="sub" lang="en">for you to check</text></svg></div><figcaption><span lang="ko">설계는 새로 정할 것이 있을 때만 합니다. 코딩 · 리뷰 · QA는 따로 띄운 작업자가 하고, 이 작업자는 <code>CLAUDE.md</code>를 자동으로 읽지 않습니다. 작업자용 규칙 파일(<code>worker-rules.md</code>)과 지시서에 적힌 파일을 읽습니다.</span><span lang="en">Design happens only when something new must be decided. Separate workers do the coding, review and QA. They do not load <code>CLAUDE.md</code> by themselves; they read the worker rules (<code>worker-rules.md</code>) and the files named in their brief.</span></figcaption></figure></section>
+</main></body></html>

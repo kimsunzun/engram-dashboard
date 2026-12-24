@@ -206,7 +206,7 @@ impl CommandRoster {
     /// Do not write 1's invariant back as "one for the whole" — now false, and deleting 2 would look justified by a "single removal point"; without 2 that entry stays for the process lifetime and permanently lengthens the linear scan in [`CommandRoster::sink_of`].
     /// The carve-out holds because the two kinds cannot touch each other's entries: fake connections count down from `u64::MAX`, real ones up from 1 (that issuer's doc), and fake ones register no names, so 2 only removes its own entry from `live`.
     /// Log what was erased — this line is the event's only diagnostic surface: the registry keeps no trace of a dropped owner (ADR-0150 decision 3), so without it nothing answers "which command vanished and why" (the bounce log tells only refused packets). `info!` as a connection-lifetime event
-    /// (`docs/reference/logging-conventions.md` level table · "Instrumentation duty"). A drop with no names to remove is `debug!`: nothing erased, the connection's end is logged by the network layer, and registering clients are still zero, so that branch is the usual case in full.
+    /// (`docs/conventions/logging-conventions.md` level table · "Instrumentation duty"). A drop with no names to remove is `debug!`: nothing erased, the connection's end is logged by the network layer, and registering clients are still zero, so that branch is the usual case in full.
     /// The log is called after the lock is released: the file sink writes synchronously (logging convention "Infrastructure"), so inside the critical section it would stall registration, query and others' cleanup for the IO. `help` is not included (client-sent; cap 32× a name — `Roster::MAX_HELP_BYTES`).
     ///
     /// Known mismatch — the removal unit is the owner token but `Shared::live` is keyed by [`ConnId`]: harmless while [`CommandRoster::owner_of`] is 1:1; if slice B lets several connections share one owner, `detach(conn1)` erases the still-alive `conn2`'s registrations while it keeps passing
@@ -546,7 +546,7 @@ mod tests {
     /// The log must say what the disconnect erased.
     ///
     /// No trace is kept (ADR-0150 decision 3), so this line is the only surface answering "which command vanished and why" (the bounce log in `reply_roster` tells only refused packets).
-    /// It checks the level and fields, not the wording: `info!` as a connection-lifetime event (`docs/reference/logging-conventions.md` level table), and names are carried since the count cannot say which command vanished.
+    /// It checks the level and fields, not the wording: `info!` as a connection-lifetime event (`docs/conventions/logging-conventions.md` level table), and names are carried since the count cannot say which command vanished.
     #[test]
     fn a_detach_logs_the_names_it_removed() {
         let roster = CommandRoster::new();

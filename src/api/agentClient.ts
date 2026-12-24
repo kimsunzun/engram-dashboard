@@ -143,7 +143,7 @@ export type PeerCommandName = `peer.${string}`
  * several commands gives each its own wait. ★It must stay above the daemon's own answer★: the daemon seats an ordinary command for 7 s and
  * its 1 s sweep then answers `TIMEOUT`, so that answer normally comes first (about 8 s); this deadline covers a reply lost on the way, which
  * would otherwise wait for the shell's shared 30 s. Equal to the CLI's wait for the same seat (`CLI_CONTROL_READ_TIMEOUT_SECS`, agent
- * `types.rs`, which the daemon's compile-time check keeps above seat + sweep + margin — `docs/reference/settings-ui-conventions.md`
+ * `types.rs`, which the daemon's compile-time check keeps above seat + sweep + margin — `docs/conventions/settings-ui-conventions.md`
  * rule 6); `protocolClient.test.ts` pins the two equal.
  */
 // ADR-0369
