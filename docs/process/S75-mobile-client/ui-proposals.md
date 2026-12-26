@@ -42,7 +42,7 @@ Reports: [N] = `../../research/narrow-desktop-window-and-breakpoints-2026-12-27.
 | # | Proposal | Basis |
 |---|---|---|
 | 16 | Settings and the library go one level per screen with a back button | Paseo, T3 Code, Android list-detail [E7]. Three levels (folder, list, detail) have no example |
-| 17 | Adding a PC: scan a QR code; paste a code as the second way | Orca, T3 Code, Paseo, Codex [E9] |
+| 17 | Adding a PC: for now paste its ID in the settings and press Add on the PC, as between PCs (user 2026-12-27). A QR scan comes with stage 4 | QR first in Orca, T3 Code, Paseo, Codex [E9]; pasting an ID = the PC link screens of this app |
 | 18 | A lost link shows as a small status near the title; what is on screen stays readable | T3 Code, Orca; Paseo uses a toast [E9] |
 | 19 | Notifications for "your turn" and "failed"; a tap opens that agent | [U]; needs the same signal as 3 |
 
