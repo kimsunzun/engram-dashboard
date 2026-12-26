@@ -161,7 +161,7 @@ pub(crate) enum InboundLane {
 }
 
 /// Wording of the inbound-lane saturation refusal — a spoken refusal, not a silent loss, so the receiver can retry or give up
-/// (same disposition as the codex transport's `INPUT_QUEUE_LIMIT`/ADR-0190).
+/// (same disposition as the agent link's `INPUT_QUEUE_LIMIT`, `acp/turn.rs`, ADR-0190).
 pub(crate) const SATURATED_REFUSAL: &str =
     "daemon inbound queue for this connection is saturated; this command was refused, not applied — \
      retry it, or send Kill if an agent is wedged";
@@ -2535,7 +2535,7 @@ fn note_claimed_owner(
 /// Length: the wire has no frame size cap; cuts at a character boundary. Shape: escapes control characters — the log layer uses the
 /// Display value as is, so a newline in a name would split a line and forge an entry. Range: `char::is_control` (C0/C1); U+2028 passes
 /// and the fmt layer does not split on it.
-/// The width fits one piece of a name; a place carrying more calls [`sanitize_within`] with its own width. ★Do not widen this one★.
+/// The width fits one piece of a name. ★Do not widen it★.
 ///
 /// Scope is this crate's log fields; do not widen this to "everything" (three earlier editions did and each had counterexamples):
 /// - Guards: an unverified peer's string in a log field — the socket layer (this file), delivery (`command_delivery::deliver`), roster
@@ -2549,20 +2549,15 @@ fn note_claimed_owner(
 /// `control::agent::preview` is for response wording only and lets control characters through.
 pub(crate) fn sanitize_for_log(text: &str) -> String {
     const MAX_CHARS: usize = 64;
-    sanitize_within(text, MAX_CHARS)
-}
-
-/// The branch where the caller decides the width of [`sanitize_for_log`]; trimming rules are the same.
-pub(crate) fn sanitize_within(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
-    for ch in text.chars().take(max_chars) {
+    for ch in text.chars().take(MAX_CHARS) {
         if ch.is_control() {
             out.extend(ch.escape_debug());
         } else {
             out.push(ch);
         }
     }
-    if text.chars().nth(max_chars).is_some() {
+    if text.chars().nth(MAX_CHARS).is_some() {
         out.push('…');
     }
     out
@@ -2999,7 +2994,7 @@ mod tests {
     /// ★The ad-hoc create's start (`SpawnByCwd`) is not called on an async worker either★ — the launch-material check
     /// can wait on the library lock and the real process spawn runs without yielding (TRD S25 §5-2 4). Why it is
     /// measured from the source, the two axes and what it cannot see are the same as the activation sibling above.
-    /// The call is the one creation body (`create_and_start(`, ADR-0348), and it waits for the codex link verdict too.
+    /// The call is the one creation body (`create_and_start(`, ADR-0348), and it waits for the chat link's verdict too.
     #[test]
     fn the_by_cwd_spawn_hands_the_blocking_call_to_the_pool() {
         let src = include_str!("connection_core.rs");

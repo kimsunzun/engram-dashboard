@@ -123,7 +123,7 @@ fn the_queued_input_verbs_are_declared_with_their_effect_and_generation() {
 
 /// The two usage verbs (TRD S21 usage-limit-slot §1-6) — the query is `Read`, the forced refresh is `Write`; both in catalog 6.
 /// ★`usage.refresh` being `Write` is a contract★ — delivery holds the number by that value (a resend with the same number does not launch
-/// the query again), so the result log after the deadline carries that payload and the original is stripped there (daemon `command_delivery`).
+/// the query again).
 #[test]
 fn the_usage_verbs_are_declared_with_their_effect_and_generation() {
     let get = spec_of("usage.get").expect("declaration");

@@ -168,8 +168,8 @@ pub struct Activated {
     pub info: AgentInfo,
     /// The plan's notices — empty when this call launched nothing (the agent was already running), when the plan had
     /// no notices, or when the agent was already shown this set ([`AgentProfile::notice_fingerprint`]); otherwise the
-    /// plan's full list — followed by the run notices the link raised while setting up (codex: the post-open hook
-    /// check), which are given on every launch they occur, whatever the fingerprint.
+    /// plan's full list — followed by the run notices the link raised while setting up (e.g.
+    /// [`crate::launch::ACP_INSTRUCTIONS_DEFERRED`]), which are given on every launch they occur, whatever the fingerprint.
     // ADR-0341
     // ADR-0420
     pub notices: Vec<Notice>,
@@ -1162,22 +1162,8 @@ impl AgentManager {
         })
     }
 
-    /// Whether this stored profile resumes its stored session — the profile-level resume question, asked through the port
-    ///   within the activation's launch budget `call` ([`backend::can_resume_profile`]). `Err` = its harness is
-    ///   unavailable (the reason).
-    // ADR-0185
-    // ADR-0441
-    pub fn can_resume_profile(
-        &self,
-        profile: &AgentProfile,
-        call: &CallCtx,
-    ) -> Result<bool, PtyError> {
-        let harness = self.resolve_harness(profile, call)?;
-        Ok(backend::can_resume_profile(harness.harness(), profile))
-    }
-
     /// The mode a wake of this stored profile starts in (ADR-0076): `Resume` when asked, or when its harness resumes the stored
-    ///   session ([`AgentManager::can_resume_profile`]); else `Fresh`. `call` = the activation's launch budget
+    ///   session ([`backend::can_resume_profile`]); else `Fresh`. `call` = the activation's launch budget
     ///   ([`launch_budget`]) — the caller hands the same one to [`AgentManager::activate_profile_within`]. `Err` = its
     ///   harness is unavailable — recorded as the entry's last failure, so the agent stays asleep and shows why (ADR-0082).
     ///   Blocking (it may wait for a loading harness).
@@ -2104,7 +2090,7 @@ impl AgentManager {
         // ★`sid` is not passed as is — this field is **the stored backend sid** (ADR-0185 two axes)★: `sid` is filled only for issuing backends, so for codex
         //   it is always `None` even when a resumable value exists.
         // ★One value goes to **two places**★ — `build_command_spec` (backends resuming by command line, codex terminal `resume <id>`) and `open_spawn`
-        //   (link-requested resume, codex app-server `thread/resume`); different values would split 「what this spawn resumes」. ★No assembly here
+        //   (the resume the agent link asks for); different values would split 「what this spawn resumes」. ★No assembly here
         //   (ADR-0004)★ — the backend decides subcommand/flag/none. ★Empty on Fresh★ (`resume_handle_for` above): the mode is not re-judged by the backend.
         // ★Materials are placed here once and passed with the same value to assembly · launch below★ — built in two places, the command line
         //   and the channel would carry different materials. Built only from the materials the preparation above produced (not unpacked from the
@@ -4878,8 +4864,8 @@ mod tests {
         (id, kills)
     }
 
-    /// ★The link's run notices ride the verdict and then the reply, whatever the fingerprint★ — a `Ready` carrying the
-    /// codex post-open notice becomes `EarlyVerdict::Ready` with it; appended after the plan's notices, it reaches the
+    /// ★The link's run notices ride the verdict and then the reply, whatever the fingerprint★ — a `Ready` carrying a
+    /// run notice becomes `EarlyVerdict::Ready` with it; appended after the plan's notices, it reaches the
     /// reply also when the plan's set was already shown (empty plan notices, unchanged fingerprint), and the fingerprint
     /// recorded stays the plan's. A launch that started nothing carries none (ADR-0341 decision 5 as amended).
     // ADR-0341
@@ -5895,7 +5881,7 @@ mod tests {
     }
 
     /// ★Measures **the half the two entries above cannot**★ — that the interval lasts **until the connection outcome**: they hold the reservation by hand and stay green even if production releases it where spawn
-    /// ends. ★Measured in the source★ (needs a real app-server holding the handshake). ★Cannot catch★ a waiter taking only the mailbox from the value (e.g. `watch.map(|w| w.rx)`), silently releasing the
+    /// ends. ★Measured in the source★ (needs a real agent process holding the handshake). ★Cannot catch★ a waiter taking only the mailbox from the value (e.g. `watch.map(|w| w.rx)`), silently releasing the
     /// reservation — only both callers holding `watch` whole prevents that.
     #[test]
     fn the_link_watch_holds_the_spawn_reservation_until_the_verdict() {
@@ -5948,7 +5934,7 @@ mod tests {
         rest[..j].to_string()
     }
 
-    /// ★★A Fresh spawn also claims success only after seeing the connection outcome★★, in **both entries**. ★Measured in the source★: running needs a real app-server refusing `thread/start`; a regression is
+    /// ★★A Fresh spawn also claims success only after seeing the connection outcome★★, in **both entries**. ★Measured in the source★: running needs a real agent process that refuses the new session; a regression is
     /// **a silent ownerless state** (Running, all input refused, nobody collecting). Both entries: a boot restore that falls behind opens the hole for every codex profile without a resume handle.
     #[test]
     fn both_fresh_entrances_settle_the_link_before_reporting_success() {
@@ -6090,8 +6076,8 @@ mod tests {
 
     /// ★Both `Ready` arms hand the link's run notices to the reply★ (ADR-0420) — `spawn_fresh_settled` and
     /// `resume_no_fallback` each call `with_run_notices` with the verdict's `notices`. ★Measured in the source★: running
-    /// it needs a real codex behind the activation entrance; deleting either call leaves `notices` unused (only a
-    /// warning), so the post-open notice would silently stop reaching the reply on that entrance.
+    /// it needs a real chat agent behind the activation entrance; deleting either call leaves `notices` unused (only a
+    /// warning), so the run notices would silently stop reaching the reply on that entrance.
     #[test]
     fn both_ready_arms_hand_the_run_notices_to_the_reply() {
         let squash = |s: String| s.split_whitespace().collect::<String>();
@@ -6141,7 +6127,7 @@ mod tests {
     /// ★A launch that fails after its process started carries no notices out, so no caller records them★ — the
     /// fingerprint is recorded at one door, fed only by success returns.
     ///
-    /// Why in source: the link verdicts (`LinkFailed` · `Ready`) need a real codex app-server, which the harness lacks.
+    /// Why in source: the link verdicts (`LinkFailed` · `Ready`) need a real agent process on the link, which the harness lacks.
     /// The non-link post-start failure (an early exit in the resume window) is run in `tests/activation.rs`.
     // ADR-0341
     // TRD S25 §1-5 「Notices once per agent」
@@ -8535,11 +8521,6 @@ mod tests {
             ),
             (
                 "fn resolve_for_activation(",
-                "pub fn can_resume_profile(",
-                "self.resolve_harness(profile,call)",
-            ),
-            (
-                "pub fn can_resume_profile(",
                 "pub fn activation_mode(",
                 "self.resolve_harness(profile,call)",
             ),
@@ -8636,7 +8617,7 @@ mod tests {
             spawning.contains("Some(latch.offer_sink())"),
             "the record port of `open_spawn` is not the latch's receiving port — the fetched id bypasses the latch"
         );
-        // ★Submissions of the mode where the link owns the turn (codex JSON) come only through this port★ — missing, no incarnation of that mode can persist its id (the session does not count there — ADR-0226 amendment).
+        // ★Submissions of the mode where the link owns the turn (chat over ACP) come only through this port★ — missing, no incarnation of that mode can persist its id (the session does not count there — ADR-0226 amendment).
         // The latch's port reaches the transport inside the hash-recording wrapper, bound to this incarnation and the
         //   kit's hash (what the wrapper does = `first_turn_sink_recording_hash` tests).
         assert!(

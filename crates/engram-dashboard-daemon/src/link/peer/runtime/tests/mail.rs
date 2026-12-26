@@ -272,6 +272,39 @@ async fn a_mail_to_a_pc_without_a_live_link_is_not_sent() {
     a.link.stop().await;
 }
 
+/// Editing the address of a linked PC leaves its live link as it is. The mail's round trip is the checkpoint: a cut asked for by the
+///   edit would be taken by the link while the mail waits for its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_edit_keeps_the_live_link() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, b) = hosted_pair(&da, &db, Vec::new(), Vec::new()).await;
+    // The route is written on the actor's turn after the one that shows the PC online.
+    settled(&b.link).await;
+    let link = raw(&b, &a.id);
+    assert_eq!(
+        lock(&b.link.core.book).chosen_dir(&a.id),
+        Some(Dir::Dialed),
+        "premise: B dialed this link"
+    );
+    let before = (link.generation(), dials(&b.link, a.id));
+    b.link
+        .edit(
+            &a.id,
+            PeerEdit {
+                name: None,
+                address: Some(Some(SocketAddr::from(([127, 0, 0, 1], free_port())))),
+            },
+        )
+        .unwrap();
+    settled(&b.link).await;
+    let end = end_of(send(&b.link, a.id, mail("m-1", &["bob"], "hi"))).await;
+    assert!(matches!(end, MailEnd::Verdict(_)), "{end:?}");
+    assert_eq!(link.peer_state(), PeerState::Live);
+    assert_eq!((link.generation(), dials(&b.link, a.id)), before);
+    a.link.stop().await;
+    b.link.stop().await;
+}
+
 /// ADR-0390: the sender checks the encoded size — its own oversized frame never closes the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_oversized_mail_is_not_sent_and_the_link_stays_up() {

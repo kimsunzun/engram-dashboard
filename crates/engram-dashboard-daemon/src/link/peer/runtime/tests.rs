@@ -375,26 +375,9 @@ async fn a_local_address_change_makes_only_the_waiting_pcs_dial_now() {
     // A listed PC with no address: every dial fails at once and it backs off 2 s, 4 s, 8 s …
     let waiting = PeerId::from_bytes([77; 32]);
     a.add(entry(waiting, "far", None)).unwrap();
-    let dials = |link: &PeerLink| lock(&link.core.dials).get(&waiting).copied().unwrap_or(0);
-    let deadline = tokio::time::Instant::now() + PATIENCE;
-    while dials(&a) < 3 || dial_state(&a, waiting).await != Some(PeerState::Backoff) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never backed off three times"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    // Its next attempt is ≥ 6.4 s away (8 s ± 20 %); the change brings it within the settle time.
-    let before = dials(&a);
+    let before = long_backoff(&a, waiting).await;
     a.core.tx.send(Msg::FakeAddrsChanged).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while dials(&a) == before {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the waiting PC did not dial now"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    dialed_again(&a, waiting, before).await;
     // The other PC with no live link (the bystander `linked_pair` lists) waits too; the linked one is never asked.
     let mut nudged = lock(&a.core.nudged).clone();
     nudged.sort_unstable();
@@ -406,6 +389,56 @@ async fn a_local_address_change_makes_only_the_waiting_pcs_dial_now() {
     assert_eq!(live_links(&a, &b_id), 1, "the live link is untouched");
     assert_eq!(online_of(&a.snapshot(), &b_id), Some(Online::Online));
     a.stop().await;
+}
+
+/// Editing the address of a PC whose dialing waits out a backoff dials it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_edit_makes_a_waiting_pc_dial_now() {
+    let da = TempDir::new();
+    let (a, _, _) = pc(&da).await;
+    let waiting = PeerId::from_bytes([77; 32]);
+    a.add(entry(waiting, "far", None)).unwrap();
+    let before = long_backoff(&a, waiting).await;
+    a.edit(
+        &waiting,
+        PeerEdit {
+            name: None,
+            address: Some(Some(SocketAddr::from(([127, 0, 0, 1], free_port())))),
+        },
+    )
+    .unwrap();
+    dialed_again(&a, waiting, before).await;
+    a.stop().await;
+}
+
+fn dials(link: &PeerLink, node: PeerId) -> u64 {
+    lock(&link.core.dials).get(&node).copied().unwrap_or(0)
+}
+
+/// Waits until `node`, whose every dial fails at once, waits out its third backoff or a later one, so its own next attempt is at least
+///   6.4 s away (8 s ± 20 %). Gives the dials so far.
+async fn long_backoff(link: &PeerLink, node: PeerId) -> u64 {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while dials(link, node) < 3 || dial_state(link, node).await != Some(PeerState::Backoff) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never backed off three times"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    dials(link, node)
+}
+
+/// Waits for a dial of `node` past `before`, for less than what [`long_backoff`] leaves until the handle's own next attempt.
+async fn dialed_again(link: &PeerLink, node: PeerId, before: u64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while dials(link, node) == before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the waiting PC did not dial now"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn dial_state(link: &PeerLink, node: PeerId) -> Option<PeerState> {

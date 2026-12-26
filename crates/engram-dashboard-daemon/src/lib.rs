@@ -957,7 +957,7 @@ pub async fn run() -> Result<(), i32> {
 
     // 6) AgentManager wiring. The runtime port is given its store at 6.1: the store's pushes need the connection registry
     //   this wiring makes. The directory bell is rung by the profile store and the status chain whenever this PC's agent
-    //   directory may have changed; the peer link's publisher (8.5) listens to it (ADR-0391).
+    //   directory may have changed; the peer link's publisher (8.7) listens to it (ADR-0391).
     let runtime_port = runtime_wiring::DaemonRuntime::new();
     let directory_bell = link::peer::directory::DirectoryBell::new();
     let wiring = build_daemon_wiring(
@@ -996,7 +996,7 @@ pub async fn run() -> Result<(), i32> {
     //   the order relative to the fanout set above: the table holds the slot, read at notification time (`control::commands::make_daemon_table`).
     // The lease port is that `multiview` passed to the accept loop below (ADR-0231): `clone()` is a handle on the same shared state. A new
     //   `MultiViewState::new()` is wrong — an empty table would make bus · CLI cancels silently ignore the viewer's input lease.
-    // The peer link (8.5) starts after this table, so the `peer.*` table reads it from `peer_slot` at call time; until it lands those
+    // The peer link (8.7) starts after this table, so the `peer.*` table reads it from `peer_slot` at call time; until it lands those
     //   commands answer that it is not running. Approvals own the "ask the user" seam (its dialog thread, and its app picker on this
     //   runtime); its app route is the connection layer's peer-state hub (any connection subscribed — ADR-0468), which then gets the
     //   approvals as its state source.
@@ -1026,7 +1026,7 @@ pub async fn run() -> Result<(), i32> {
         .with_peer(link::peer::commands::PeerCommands::new(approvals.clone())),
     ));
     // The app's view of the peer area: built from the same answer as `peer.list`, sent on every change of the requests here and of the
-    //   peer link once it runs (8.5). Both tasks are aborted at shutdown.
+    //   peer link once it runs (8.7). Both tasks are aborted at shutdown.
     peer_hub.bind(Arc::new(link::peer::commands::AppPeerState::new(
         approvals.clone(),
     )));
@@ -1047,7 +1047,7 @@ pub async fn run() -> Result<(), i32> {
 
     // 6.5) MessagingService assembly — with mail to and from other PCs: addresses resolve across the listed PCs (read from `peer_slot`
     //   at send time — before the link lands no PC is listed, so every address resolves locally and `name@pc` is `RECIPIENT_NOT_FOUND`), and the same adapter is the
-    //   peer link's mail host (8.5).
+    //   peer link's mail host (8.7).
     // ADR-0390
     let (messaging, peer_mail) = messaging_host::messaging_with_peers(
         manager.clone(),
@@ -1140,7 +1140,7 @@ pub async fn run() -> Result<(), i32> {
     // Do not revive a periodic job that republishes a vanished file (ADR-0135 decision 4): the file cannot be deleted while we hold it, and an app
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
-    // 8.5) The peer link (daemon ↔ daemon): this account's identity and trusted list, loaded on the blocking pool; the endpoint comes up only
+    // 8.7) The peer link (daemon ↔ daemon): this account's identity and trusted list, loaded on the blocking pool; the endpoint comes up only
     //   while "Connect with other PCs" and a connection method are on and the identity allows it. Started on its own task so a slow load (disk, DPAPI) never holds up the accept loop;
     //   the started link lands in `peer_slot`. Its failure does not stop the daemon — this PC then has no links to other PCs. The same task
     //   then keeps the approvals in step with the peer state (the questions it raises, request expiry) until shutdown aborts it.

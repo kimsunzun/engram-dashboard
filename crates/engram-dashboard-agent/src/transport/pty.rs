@@ -320,9 +320,9 @@ fn build_pty_command(spec: &CommandSpec) -> CommandBuilder {
 
 /// Closes the input queue **whichever way the pump ends** and reaps the writer thread.
 ///
-/// ★A `Drop` on purpose★ — normal EOF or a pump-body panic (absorbed by `contain`) both pass here, as the codex path's `ReaderExit`; ★if
-///   missed, **a writer thread remains forever for every naturally exited agent**★ (`shutdown()` is not called from the
-///   reaper path, so nothing else wakes it, and it holds the queue and the PTY writer handle).
+/// ★A `Drop` on purpose★ — normal EOF and a pump-body panic (absorbed by `contain`) both pass here; ★if missed, **a writer thread
+///   remains forever for every naturally exited agent**★ (`shutdown()` is not called from the reaper path, so nothing else
+///   wakes it, and it holds the queue and the PTY writer handle).
 struct WriterStop(Arc<InputQueue>);
 
 impl Drop for WriterStop {
@@ -389,8 +389,8 @@ impl AgentTransport for PtyTransport {
         // ★Nobody joins it★ — `core` holds only one pump handle, and waiting inside `shutdown()` violates ADR-0001's 2-verb contract. It
         //   ends by itself when the queue closes (`WriterStop`'s `Drop` and `shutdown()`); a hanging `write_all` is released as an
         //   error by kill+master drop. ★So it **cannot delay the kill causality**★.
-        // ★Launched in `start()`, not `open()`★ — like the codex writer, separating 「what made the path」 from 「what started it」; input
-        //   before `start()` waits in the queue and flows out here (ADR-0190 discipline 1).
+        // ★Launched in `start()`, not `open()`★ — `open()` makes the path, `start()` starts it; input before `start()` waits in the queue
+        //   and flows out here (ADR-0190 discipline 1).
         if let Some(mut writer) = self.writer.lock().expect("writer poisoned").take() {
             let queue = self.input.clone();
             // ★The id must be passed in to attribute the writer's warnings★ — `core` cannot be held inside (only queue and writer move to

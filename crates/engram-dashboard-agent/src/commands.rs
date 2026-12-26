@@ -1441,8 +1441,8 @@ declare_commands! {
         ///
         /// ★The `Debug` of this type prints the original as is — do not put it into logs with `{:?}` or a tracing `?` field, whether the whole row or this
         ///   field★. The declaration macro always derives `Debug` and there is no door to turn it off per type, so it cannot be hand-written like the masked `Debug` (agent
-        ///   `usage::UpstreamText` · protocol `UsageStateDetail`). The way to the log is the one result log after the deadline,
-        ///   and there the key of this name is stripped from the JSON copy (daemon `command_delivery::log_late_local`).
+        ///   `usage::UpstreamText` · protocol `UsageStateDetail`). The result log after the deadline carries no answer (daemon
+        ///   `command_delivery::log_late_local`).
         upstream: Option<String>,
     } errors [NOT_FOUND];
 

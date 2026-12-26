@@ -304,11 +304,12 @@ pub struct AgentProfile {
     #[serde(default)]
     pub presets: Vec<AttachedPreset>,
 
-    /// The hash of the instructions the last launch carried to the peer — codex JSON resume checks it to tell whether the instructions
-    /// changed (carried on the first turn only when different). `None` = never carried.
-    /// ★Author = a launch★ — written as a roster change with the incarnation-marker guard when the first turn carrying those instructions
-    ///   reached the peer (not on the session-id compare-and-swap — a resume's compare-and-swap writes the same value, so it does not
-    ///   write). Written at spawn, a resume after an incarnation whose first turn never went out would skip the changed instructions. Clone does not copy it.
+    /// The hash of the instructions the agent's conversation last received — a chat launch compares it with its own to tell whether the
+    /// instructions changed ([`crate::launch::LaunchArtifacts::instructions_changed`]). `None` = never carried.
+    /// ★Author = a chat's first turn★ — `ProfileRegistry::record_instructions_hash` writes it, with the incarnation-marker guard, once the
+    ///   turn that carried those instructions reached the agent; a reopened chat whose changed instructions are deferred does not write it.
+    ///   Not on the session-id compare-and-swap: a resume's writes the same value, so it does not write. Not at spawn: a resume after an
+    ///   incarnation whose first turn never went out would take the changed instructions for received. Clone does not copy it.
     // ADR-0337
     // TRD S25 §1-5 profile table · T6 · M16
     #[serde(default)]

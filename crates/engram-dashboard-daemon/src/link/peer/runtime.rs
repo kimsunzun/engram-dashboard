@@ -259,7 +259,8 @@ pub(crate) struct PeerSnapshot {
     pub(crate) status: PeerStatus,
     /// This PC's ID, once there is a key.
     pub(crate) id: Option<PeerId>,
-    /// Why the local identity lock is not held although the key is loaded (an OS failure).
+    /// Why the local identity lock is not held although the key is loaded (an OS failure). Nothing shows or logs it yet.
+    #[allow(dead_code)]
     pub(crate) lock_note: Option<String>,
     pub(crate) network: Option<NetworkSettings>,
     /// This PC's name on the same network ([`lan_name`]) — `None` while there is no ID or no known settings.
@@ -1400,7 +1401,8 @@ impl PeerLink {
         removed
     }
 
-    /// Replaces the network settings; the endpoint follows them (a restart only when what it is built from changed — [`Want`]).
+    /// Tests: replaces the network settings; the endpoint follows them (a restart only when what it is built from changed — [`Want`]).
+    #[cfg(test)]
     pub(crate) fn set_network(&self, network: NetworkSettings) -> Result<(), PeerError> {
         self.change(|store| store.set_network(network))
     }
@@ -2382,13 +2384,11 @@ impl Actor {
         for peer in &published.peers {
             let before = running.addresses.insert(peer.id, peer.address);
             if before.is_some_and(|before| before != peer.address) {
-                // A handle waiting out its backoff tries the new address now; one mid-attempt or live keeps going.
+                // A handle waiting out its backoff tries the new address now; one mid-attempt or live keeps going. ★Not
+                //   `reconnect_now` after a look at the state★ — the link may come up between the two, and that call would cut it.
                 for handle in running.handles.values() {
-                    if handle.node == peer.id
-                        && handle.dir == Dir::Dialed
-                        && handle.peer.peer_state() == PeerState::Backoff
-                    {
-                        handle.peer.reconnect_now();
+                    if handle.node == peer.id && handle.dir == Dir::Dialed {
+                        handle.peer.reconnect_if_waiting();
                     }
                 }
             }

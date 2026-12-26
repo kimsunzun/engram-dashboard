@@ -47,7 +47,8 @@ use crate::session_id::SessionId;
 use crate::transport::LinkResolution;
 use crate::types::MCP_SERVER_NAME;
 
-/// The whole handshake, the attach wait included — below `LINK_RESOLUTION_BACKSTOP` (15 s), as the codex link keeps its 10 s.
+/// The whole handshake, the attach wait included. ★Below `manager::LINK_RESOLUTION_BACKSTOP`★ (15 s) — else the activation stops
+///   waiting before the handshake reports why it failed.
 // ADR-0475 decision 6
 pub(crate) const ACP_HANDSHAKE_BUDGET: Duration = Duration::from_secs(12);
 
