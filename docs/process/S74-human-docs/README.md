@@ -9,17 +9,15 @@ People get one folder, `docs/human/` — picture pages in English and Korean tha
 
 ## Done
 
-- `docs/human/` with `index.html`, `architecture.html` (moved, wrong lifetime lines fixed, not redrawn) and `tray-daemon.html`.
+- `docs/human/` with `index.html`, `architecture.html` (redrawn from the code 2026-12-27) and `tray-daemon.html`.
 - `conventions/` (rules out of `reference/`, with an index) · `workflow/` (was `handbook/`) · `research/README.md` index · `docs/README.md` regrouped · reviews get the UI rules.
+- `docs/reference/` is gone (2026-12-27): `docs/architecture.md` is an outline, the agent CLI capability table is back in `research/`, and the detail of the old document and of the five `structure/` documents stands in code comments. 842 claims were checked against the code; 34 were stale in the documents, no regression found. Found on the way: T-304 (possible defect in the peer link), T-305, T-306.
 
 ## Left, in order
 
-1. `docs/reference/` goes away: `architecture.md` → `docs/architecture.md` · `backend-capabilities.md` back to `docs/research/`, named in its index as a living table. Record it in ADR-0545, which still keeps `reference/`.
-2. Shrink `architecture.md` to an outline: processes and modules and what each does, how they connect, which folder to open for what. A detail or invariant leaves only after its comment at the code is confirmed or written. The five `structure/` documents are folded and deleted in the same pass.
-3. Redraw `docs/human/architecture.html` from the code and set its `drawn-` lines to the code paths.
-4. Ask first: a `docs/human/` page with the user's open decisions (41 rows of `tracking.md`) and hand checks (142 rows of `unverified-tests.md`), English and Korean.
-5. Ask first: `process/` → `specs/` (hundreds of path mentions; other branches open) · 28 ADRs still Proposed, 27 of them the preset library · `refactoring/` into `research/` (the user split it off on 2026-08-23) · 42 tracked files in `_wip/` · trimming `tracking.md`.
-6. More picture pages, once the user is content with the tray page: windows and layout · presets and library · running agents · mail and commands · PC link · keyboard shortcuts.
+1. Ask first: a `docs/human/` page with the user's open decisions (41 rows of `tracking.md`) and hand checks (142 rows of `unverified-tests.md`), English and Korean.
+2. Ask first: `process/` → `specs/` (hundreds of path mentions; other branches open) · 28 ADRs still Proposed, 27 of them the preset library · `refactoring/` into `research/` (the user split it off on 2026-08-23) · 42 tracked files in `_wip/` · trimming `tracking.md`.
+3. More picture pages, once the user is content with the tray page: windows and layout · presets and library · running agents · mail and commands · PC link · keyboard shortcuts.
 
 ## TRDs
 
