@@ -6,7 +6,7 @@
   --xy-background-color: var(--bg);
   --xy-background-pattern-dots-color: var(--border);
   --xy-edge-stroke: var(--graph-edge);
-  --xy-minimap-background-color: var(--bg-secondary);
+  --xy-minimap-background-color: var(--surface-elevated);
   --xy-minimap-mask-background-color: color-mix(in srgb, var(--bg) 60%, transparent);
   --xy-minimap-mask-stroke-color: var(--graph-selection);
   --xy-minimap-mask-stroke-width: 1;
@@ -36,9 +36,9 @@
   width: 140px;
   height: 22px;
   padding: 0 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: 4px;
-  background: var(--bg-secondary);
+  background: var(--bg);
   color: var(--text);
   font: inherit;
 }
@@ -50,8 +50,8 @@
   gap: 4px;
   height: 22px;
   padding: 0 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-secondary);
+  border: 1px solid var(--button-border);
+  background: var(--button-bg);
   color: var(--text);
   font: inherit;
   cursor: pointer;
@@ -202,7 +202,7 @@
   z-index: 10000;
   box-sizing: border-box;
   padding: 6px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--elevated-border);
   border-radius: 5px;
   background: var(--surface-elevated);
   line-height: 1.5;

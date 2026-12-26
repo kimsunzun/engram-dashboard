@@ -195,10 +195,10 @@ const BuiltInIcon = kindIcon('Preset')
 const POPOVER_STYLE: CSSProperties = {
   width: 360,
   padding: 6,
-  background: 'var(--bg-secondary)',
-  border: '1px solid var(--border)',
+  background: 'var(--surface-elevated)',
+  border: '1px solid var(--elevated-border)',
   borderRadius: 4,
-  boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+  boxShadow: 'var(--menu-shadow)',
   boxSizing: 'border-box',
   zIndex: 1000,
 }

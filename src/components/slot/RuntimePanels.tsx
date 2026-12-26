@@ -98,7 +98,7 @@ export function RuntimePreparingPanel({ runtime }: { runtime: RuntimeRef }) {
         {progress !== null && ` · ${progress}`}
       </div>
       {fraction !== null && (
-        <div className="h-1 w-48 max-w-full overflow-hidden rounded bg-surface">
+        <div className="h-1 w-48 max-w-full overflow-hidden rounded bg-[var(--usage-track)]">
           <div className="h-full bg-accent" style={{ width: `${Math.round(fraction * 100)}%` }} />
         </div>
       )}
@@ -149,7 +149,7 @@ export function RuntimeFailurePanel({ agentId, reason }: { agentId: string; reas
         data-runtime-start=""
         disabled={starting}
         onClick={start}
-        className="pointer-events-auto rounded border border-border bg-surface px-3 py-1 text-[12px] text-foreground hover:border-accent disabled:opacity-50"
+        className="pointer-events-auto rounded border border-button-border bg-button px-3 py-1 text-[12px] text-foreground hover:border-accent disabled:opacity-50"
       >
         {t('runtime.start')}
       </button>

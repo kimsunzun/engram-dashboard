@@ -94,9 +94,9 @@ const FAILURE: CSSProperties = { color: 'var(--status-danger)' }
 
 const BUTTON: CSSProperties = {
   padding: '4px 10px',
-  border: '1px solid var(--border)',
+  border: '1px solid var(--button-border)',
   borderRadius: '4px',
-  background: 'var(--bg-secondary)',
+  background: 'var(--button-bg)',
   color: 'var(--text)',
   font: 'inherit',
   cursor: 'pointer',

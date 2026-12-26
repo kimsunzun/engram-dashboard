@@ -18,8 +18,8 @@ export function ChatRow({
   runPos?: RailRunPosition
 }) {
   if (rail) {
-    // Dot color = the extension look benchmark.
-    const dotColor = tone === 'tool' ? 'bg-green-500' : tone === 'error' ? 'bg-red-500' : 'bg-muted'
+    // Which kinds get a color = the extension look benchmark; the colors are the status tokens.
+    const dotColor = tone === 'tool' ? 'bg-running' : tone === 'error' ? 'bg-danger' : 'bg-muted'
     const pos = runPos ?? 'mid'
     const lineStyle: Record<string, string> =
       pos === 'top'

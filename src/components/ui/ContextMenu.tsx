@@ -1,4 +1,4 @@
-// The app's one context menu — rows, separators, disabled and checked rows, up to two submenu levels — placed through `FloatingLayer`
+// The app's one context menu — rows, separators, red, disabled and checked rows, up to two submenu levels — placed through `FloatingLayer`
 //   (PRD R59: no per-feature copy). Its role is drawing and closing: a row's action is the caller's `onSelect`, so the slot menu routes
 //   it to the command registry (`SlotContextMenu`) and a screen to its own handler. It closes on a press outside it (capture phase —
 //   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`), after a row runs and when its tab
@@ -12,13 +12,13 @@
 // When it closes with the focus inside it or on the body, the focus goes back to where it was when the menu opened — unless a row's action
 //   moved it, or its tab is no longer shown; an opener that cannot take it (gone, or hidden since — a browser does not focus what it
 //   does not render) hands it to `focusFallback`, else to the slot's root (`returnFocus`).
-// A contextmenu inside it goes no further: React bubbles it through the portal to the opener's ancestors, where a slot opens its own menu
-//   (`LayoutLeaf.tsx`) — and the Menu key's contextmenu should land here: read from Chromium's code (sent on keyup) and this menu
+// A click, a double click and a contextmenu inside it go no further, on its padding too: React bubbles them through the portal to the opener's
+//   ancestors, where a row selects or opens itself and a slot opens its own menu (`LayoutLeaf.tsx`) — and the Menu key's contextmenu should land here: read from Chromium's code (sent on keyup) and this menu
 //   taking the focus as soon as it is shown; unverified in WebView2 (QA, live).
 // ADR-0493
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, RefObject, SyntheticEvent } from 'react'
+import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
 
 import { isKeymapInstalled } from '../../commands/keybindings'
 import { useLanguage } from '../../i18n/react'
@@ -29,6 +29,7 @@ import FloatingLayer from './FloatingLayer'
 import { FLOATING_MARGIN, placeFloating, viewportRect, type FloatingAnchor, type Rect } from './floatingPlacement'
 import { returnFocus } from './returnFocus'
 import { useTabShown } from './tabShown'
+import './uiParts.css'
 
 /** One row — an action (`onSelect`) or a submenu (`children`, two levels at most: a third level's `children` are ignored, ADR-0514). A disabled submenu row does not open. */
 export interface ContextMenuItem {
@@ -39,6 +40,8 @@ export interface ContextMenuItem {
   separatorBefore?: boolean
   /** Defined = a check row (`menuitemcheckbox`) drawn on or off. */
   checked?: boolean
+  /** It removes or ends something: red text (ui-rules R34). Not drawn on a submenu row. */
+  danger?: boolean
   /** Drawn dimmed; pressing it neither runs nor closes, and a submenu row does not open. */
   disabled?: boolean
   /** The key that runs the row's action here, drawn right-aligned (ADR-0535 — the caller works it out); absent = none. */
@@ -100,27 +103,14 @@ export function flyoutPosition(
   return { top, left: clampedLeft }
 }
 
-const MENU_STYLE: CSSProperties = {
-  background: 'var(--bg-secondary)',
-  border: '1px solid var(--border)',
-  borderRadius: '4px',
-  minWidth: '150px',
-  // Its natural width wherever it sits: a fixed box with no width shrinks to the room left of the window edge, so one measured near the
-  //   right edge would never flip.
-  width: 'max-content',
-  boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
-}
+/** The menu and its submenus: the shared popup frame with the menu's own spacing (`uiParts.css`). */
+const MENU_CLASS = 'ui-popup-frame ui-menu'
+// Its natural width wherever it sits: a fixed box with no width shrinks to the room left of the window edge, so one measured near the
+//   right edge would never flip.
+const MENU_STYLE: CSSProperties = { width: 'max-content' }
+const ROW_STYLE: CSSProperties = { display: 'flex' }
 /** A submenu is never wider than the window (its labels wrap), so placement can keep it inside; the menu itself is capped by `FloatingLayer`. */
 const FLYOUT_MAX_WIDTH = `calc(100vw - ${2 * FLOATING_MARGIN}px)`
-const ROW_STYLE: CSSProperties = { padding: '6px 12px', cursor: 'pointer', color: 'var(--text)' }
-const DISABLED_ROW_STYLE: CSSProperties = { ...ROW_STYLE, cursor: 'default', opacity: 0.4 }
-
-function highlightOn(e: SyntheticEvent<HTMLElement>) {
-  e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 20%, transparent)'
-}
-function highlightOff(e: SyntheticEvent<HTMLElement>) {
-  e.currentTarget.style.background = 'transparent'
-}
 
 /** The rows of `menu` itself (not of a submenu inside it) that can be focused. */
 function enabledRows(menu: Element): HTMLElement[] {
@@ -316,16 +306,17 @@ export default function ContextMenu(props: ContextMenuProps) {
         e.preventDefault()
         e.stopPropagation()
       }}
+      onClick={e => e.stopPropagation()}
+      onDoubleClick={e => e.stopPropagation()}
       // ADR-0526: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc in the menu runs its `popup.close` row. ADR-0237: also
       //   keeps the chat area's Esc from interrupting the turn while the menu is up (`agent.interrupt`'s `when`, `agentCommands.ts`).
       data-engram-overlay="1"
-      style={{ ...MENU_STYLE, zIndex: 1000, fontFamily: 'var(--font-ui)', fontSize: '12px', outline: 'none' }}
+      className={MENU_CLASS}
+      style={{ ...MENU_STYLE, zIndex: 1000, fontSize: '13px' }}
     >
       {items.map(item => (
         <div key={item.id} role="none">
-          {item.separatorBefore && (
-            <div role="separator" style={{ height: '1px', background: 'var(--border)', margin: '2px 0' }} />
-          )}
+          {item.separatorBefore && <div role="separator" className="ui-menu-separator" />}
           <MenuRow item={item} prefix={markerPrefix} act={act} level={1} />
         </div>
       ))}
@@ -342,24 +333,22 @@ function LeafRow({ item, prefix, act }: { item: ContextMenuItem; prefix: string;
       {...(item.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
       {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
       tabIndex={-1}
-      style={{ ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE), outline: 'none', display: 'flex', alignItems: 'center' }}
-      onMouseEnter={enabled ? highlightOn : undefined}
-      onMouseLeave={enabled ? highlightOff : undefined}
-      onFocus={enabled ? highlightOn : undefined}
-      onBlur={enabled ? highlightOff : undefined}
+      data-danger={item.danger ? '' : undefined}
+      className="ui-menu-row"
+      style={ROW_STYLE}
       onClick={e => {
         e.stopPropagation()
         if (enabled) act(item.onSelect)
       }}
     >
       {item.checked !== undefined && (
-        <span aria-hidden="true" style={{ display: 'inline-block', width: '1.2em', flexShrink: 0 }}>
+        <span aria-hidden="true" style={{ width: '1.2em', flexShrink: 0, marginRight: '-12px' }}>
           {item.checked ? '✓' : ''}
         </span>
       )}
       {item.label}
       {item.keyLabel !== undefined && (
-        <span {...{ [`data-${prefix}-key`]: '' }} style={{ marginLeft: 'auto', paddingLeft: '12px', opacity: 0.6, whiteSpace: 'nowrap' }}>
+        <span {...{ [`data-${prefix}-key`]: '' }} data-menu-hint="" style={{ marginLeft: 'auto' }}>
           {item.keyLabel}
         </span>
       )}
@@ -508,29 +497,20 @@ function MenuRow({
         aria-haspopup="menu"
         aria-expanded={open}
         {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
-        style={{
-          ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE),
-          outline: 'none',
-          display: 'flex',
-          justifyContent: 'space-between',
-          gap: '12px',
-          alignItems: 'center',
-        }}
+        className="ui-menu-row"
+        style={ROW_STYLE}
         ref={itemRef}
         tabIndex={-1}
-        onMouseEnter={enabled ? highlightOn : undefined}
-        onMouseLeave={enabled ? highlightOff : undefined}
-        onFocus={enabled ? highlightOn : undefined}
-        onBlur={enabled ? highlightOff : undefined}
       >
         <span>{item.label}</span>
-        <span style={{ opacity: 0.6 }}>▶</span>
+        <span data-menu-hint="" style={{ marginLeft: 'auto' }}>▸</span>
       </div>
       {open && (
         <div
           ref={flyoutRef}
           {...{ [`data-${prefix}-flyout`]: item.id }}
           role="menu"
+          className={MENU_CLASS}
           style={{
             ...MENU_STYLE,
             maxWidth: FLYOUT_MAX_WIDTH,

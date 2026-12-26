@@ -414,9 +414,9 @@ export function Btn({
         onClick()
       }}
       style={{
-        background: 'var(--bg-secondary)',
+        background: 'var(--button-bg)',
         color: 'var(--text)',
-        border: '1px solid var(--border)',
+        border: '1px solid var(--button-border)',
         borderStyle: looksOff ? 'dashed' : 'solid',
         borderRadius: 4,
         padding: '1px 8px',

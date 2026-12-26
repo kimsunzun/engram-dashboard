@@ -515,16 +515,15 @@ function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
     <div
       data-library-tree-row={row.id}
       data-selected={selected ? 'true' : 'false'}
-      className="flex items-center gap-1 whitespace-nowrap hover:bg-[var(--row-hover-bg)]"
+      // C11 · R10: the selection stays when the focus leaves the tree, drawn with the inactive fill.
+      className={`flex items-center gap-1 whitespace-nowrap hover:bg-[var(--row-hover-bg)]${
+        selected ? (tree.hasFocus ? ' row-selected' : ' row-selected-inactive') : ''
+      }`}
       title={cue ? (cue.tooltip ?? undefined) : (row.mount?.path ?? undefined)}
       style={{
         ...style,
         paddingLeft: node.level * INDENT,
-        // C11 · R10: the selection stays when the focus leaves the tree, drawn with the inactive fill.
-        ...(selected
-          ? { background: tree.hasFocus ? 'var(--row-selected-bg)' : 'var(--row-selected-inactive-bg)', fontWeight: 'var(--row-selected-font-weight)' }
-          : {}),
-        ...(node.isFocused && tree.hasFocus ? { outline: 'var(--row-focus-outline)', outlineOffset: -1 } : {}),
+        ...(node.isFocused && tree.hasFocus ? { outline: 'var(--row-focus-outline)', outlineOffset: -2 } : {}),
         ...(cue ? { color: 'var(--cue-warning)' } : {}),
         cursor: 'pointer',
         userSelect: 'none',

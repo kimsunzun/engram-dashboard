@@ -3,11 +3,12 @@
    `:has(:focus)`, not `:focus-within`: jsdom's selector engine keeps the first answer of a `:focus-within` compound (measured), and the
    tests match these selectors. */
 
+@reference "../../../styles/rowStates.css";
+
 .library-detail-file[aria-selected='true'] {
-  background: var(--row-selected-inactive-bg);
-  font-weight: var(--row-selected-font-weight);
+  @apply row-selected-inactive-look;
 }
 
 .library-detail-files:has(:focus) .library-detail-file[aria-selected='true'] {
-  background: var(--row-selected-bg);
+  @apply row-selected-look;
 }

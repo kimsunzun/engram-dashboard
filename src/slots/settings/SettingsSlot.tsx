@@ -57,6 +57,7 @@ export default function SettingsSlot({ viewId, slotId, tab }: SettingsSlotProps)
               aria-controls={selected ? panelId : undefined}
               disabled={!openable}
               onClick={() => choose(entry.id)}
+              className={selected ? 'row-selected' : undefined}
               style={tabStyle(openable, selected)}
             >
               <span>{entry.title()}</span>
@@ -129,8 +130,8 @@ function tabStyle(openable: boolean, selected: boolean): CSSProperties {
     borderRadius: '6px',
     textAlign: 'left',
     font: 'inherit',
-    background: selected ? 'var(--bg-secondary)' : 'transparent',
-    color: openable ? 'var(--text)' : 'var(--text-muted)',
+    // The selected tab's fill and text come from `.row-selected` (rowStates.css).
+    ...(selected ? {} : { background: 'transparent', color: openable ? 'var(--text)' : 'var(--text-muted)' }),
     cursor: openable ? 'pointer' : 'default',
   }
 }

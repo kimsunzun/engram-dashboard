@@ -35,7 +35,7 @@ export function formatSavedAt(ms: number): string | null {
 }
 
 const BUTTON =
-  'rounded border border-border bg-surface px-3 py-1 hover:bg-background disabled:cursor-default disabled:opacity-50'
+  'rounded border border-button-border-raised bg-button-raised px-3 py-1 hover:bg-background disabled:cursor-default disabled:opacity-50'
 
 interface Props {
   /** The state where `crash_copy === 'awaiting'`. */

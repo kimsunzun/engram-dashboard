@@ -58,10 +58,10 @@ describe('ToolGroupRow — summary head', () => {
     ].join(' · ')
     expect(header().textContent).toBe(line)
     expect(root(container).getAttribute('data-tool-group-live')).toBe('0')
-    expect(screen.getByText(t('chat.toolGroupErrors', { count: '1' })).className).toContain('text-red-500')
+    expect(screen.getByText(t('chat.toolGroupErrors', { count: '1' })).className).toContain('text-danger')
     const declined = screen.getByText(t('chat.toolGroupDeclined', { count: '1' }))
     expect(declined.style.color).toBe('var(--status-blocked)')
-    expect(declined.className).not.toContain('text-red-500')
+    expect(declined.className).not.toContain('text-danger')
     expect(root(container).getAttribute('data-tool-group-count')).toBe('4')
   })
 

@@ -56,14 +56,14 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
           <button
             type="button"
             onClick={this.redraw}
-            className="rounded border border-border bg-surface px-3 py-1 hover:bg-elevated"
+            className="rounded border border-button-border bg-button px-3 py-1 hover:bg-button-raised"
           >
             {t('window.redraw')}
           </button>
           <button
             type="button"
             onClick={this.reload}
-            className="rounded border border-border bg-surface px-3 py-1 hover:bg-elevated"
+            className="rounded border border-button-border bg-button px-3 py-1 hover:bg-button-raised"
           >
             {t('window.reload')}
           </button>

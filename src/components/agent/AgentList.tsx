@@ -234,6 +234,7 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       // ★Machine-readable channel for selection state★: background color alone is unreadable to CDP/LLM selectors (the "tree selection state" gap of `docs/tracking.md` T-77) and tests miss a color-only regression.
       //   ★Do not put `aria-selected` here★: this div has no role so it is invalid ARIA, and react-arborist already sets `role="treeitem" + aria-selected` on the parent row — if the two differ AT reads the outer value and the wrong state.
       data-selected={selectedAgentId === data.id ? 'true' : 'false'}
+      className={selectedAgentId === data.id ? 'row-selected' : undefined}
       style={{
         ...style, // react-arborist virtualization position/height (top/height). Indent is reflected by paddingLeft below per level.
         display: 'flex',
@@ -243,12 +244,6 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
         paddingLeft: `${12 + node.level * INDENT}px`,
         paddingRight: '12px',
         cursor: showsWait ? 'wait' : 'pointer',
-        // ★Do not use `--surface-elevated`★: in light (#ffffff) and e-ink (#f0f0f0) it equals this panel background (`--bg-secondary`), so the selection mark vanishes (only dark differs, so a visual check misses it).
-        //   Mixing in `--text` works because that token contrasts with the background by definition, so a difference remains in all three themes.
-        background:
-          selectedAgentId === data.id
-            ? 'color-mix(in srgb, var(--text) 12%, var(--bg-secondary))'
-            : 'transparent',
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
         color: shownReserved ? 'var(--text-muted)' : 'var(--text)',
@@ -349,6 +344,7 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       {editing ? (
         <input
           data-agent-rename-input={data.id}
+          className="row-own-fill"
           value={draft}
           autoFocus
           ref={inputRef}

@@ -6,26 +6,28 @@
    The class here attaches only to the rich slot root so it does not leak outside that subtree.
 
    ★Why variables and not utilities★: `@theme inline` does not freeze values into Tailwind utilities and emits `var(--bg)`
-   as is (index.css). So redeclaring `--bg` at the root makes `bg-background` · `bg-surface` follow
+   as is (index.css). So redeclaring `--bg` at the root makes `bg-background` · `bg-surface` · `bg-elevated` follow
    across the whole subtree — no need to swap classes at each place. */
 
 /* ★Snapshot — the base of the tint computation★. Why it is on :root: a custom property **cannot reference itself**:
    using `--bg: color-mix(…, var(--bg))` at the slot root is a CSS cycle that invalidates the whole declaration and
    the panel background disappears entirely. The base value must be held by an element **above** where the tint is applied.
-   ★These two lines change no pixel★ — the only reader is the one class below, so on a screen without a tint their existence
+   ★These lines change no pixel★ — the only reader is the one class below, so on a screen without a tint their existence
    does not show (so it is a :root declaration but not a 「global theme change」). */
 :root {
   --rich-base-bg: var(--bg);
   --rich-base-surface: var(--bg-secondary);
+  --rich-base-elevated: var(--surface-elevated);
 }
 
 /* codex panel — a faint brand wash over the theme color. The percentage is the line where 「the background changed」 is visible out of the corner of the eye but does not
-   shake the body contrast. The surface (--bg-secondary) is tinted one step more than the background so the input box and tool box do not
-   sink into the panel background. ★The color value is the same as CodexMascot's fill★ — the marker and the tint come from one color. */
+   shake the body contrast. The raised surface (--surface-elevated) is tinted one step more than the background so the input box and tool box do not
+   sink into the panel background; --bg-secondary is the page's own surface and takes the page's tint. ★The color value is the same as CodexMascot's fill★ — the marker and the tint come from one color. */
 .rich-tint-codex {
   --rich-brand: #10a37f;
   --bg: color-mix(in srgb, var(--rich-brand) 7%, var(--rich-base-bg));
-  --bg-secondary: color-mix(in srgb, var(--rich-brand) 10%, var(--rich-base-surface));
+  --bg-secondary: color-mix(in srgb, var(--rich-brand) 7%, var(--rich-base-surface));
+  --surface-elevated: color-mix(in srgb, var(--rich-brand) 10%, var(--rich-base-elevated));
 }
 
 /* ★e-ink is a theme that neutralizes color★ (theme.css — `--accent: #000`, `--status-*` neutralized). Only in that theme
@@ -34,4 +36,5 @@
 :root[data-theme='e-ink'] .rich-tint-codex {
   --bg: var(--rich-base-bg);
   --bg-secondary: var(--rich-base-surface);
+  --surface-elevated: var(--rich-base-elevated);
 }

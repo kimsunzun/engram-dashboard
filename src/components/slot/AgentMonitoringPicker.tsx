@@ -161,6 +161,7 @@ export default function AgentMonitoringPicker() {
               <div
                 key={c.id}
                 data-monitoring-candidate={c.id}
+                className={i === activeIndex ? 'row-selected' : undefined}
                 onClick={() => selectAgent(c.id)}
                 onMouseEnter={() => setActiveIndex(i)}
                 title={c.cwd}
@@ -168,9 +169,6 @@ export default function AgentMonitoringPicker() {
                   padding: '6px 10px',
                   cursor: 'pointer',
                   borderBottom: '1px solid var(--border)',
-                  // accent mix without color literals.
-                  background:
-                    i === activeIndex ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'transparent',
                 }}
               >
                 <div

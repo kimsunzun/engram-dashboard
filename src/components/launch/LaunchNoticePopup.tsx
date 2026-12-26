@@ -184,7 +184,7 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
       onFocus={() => setFocusInside(true)}
       onBlur={recheckFocus}
       onKeyDown={onKeyDown}
-      className="w-[360px] max-w-[calc(100vw-1.5rem)] shrink-0 rounded border border-border bg-elevated text-xs leading-5 text-foreground shadow-lg focus:outline-none"
+      className="w-[360px] max-w-[calc(100vw-1.5rem)] shrink-0 rounded border border-elevated-border bg-elevated text-xs leading-5 text-foreground [box-shadow:var(--menu-shadow)] focus:outline-none"
       style={{ borderLeft: '3px solid var(--cue-warning)' }}
     >
       <div className="flex items-start gap-2 px-3 py-2">

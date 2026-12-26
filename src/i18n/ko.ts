@@ -1112,6 +1112,11 @@ export const ko = {
     title: '실행 알림 - {agent}',
     close: '닫기',
   },
+  // The shared UI parts' own words (`components/ui/`).
+  ui: {
+    moreActions: '추가 작업', // The ⋮ button at the end of a list row.
+    clearSearch: '검색어 지우기',
+  },
 } as const
 
 ko satisfies Translation<typeof ko>

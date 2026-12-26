@@ -122,6 +122,14 @@ describe('the top layer, the stack and the shortcut pause', () => {
     expect(box().style.overflowY).toBe('auto')
   })
 
+  // On e-ink there is no dimming and no shadow: the border, 2px there, is the only edge of the box.
+  it('the box is a raised surface with the dialog border and shadow of the theme', () => {
+    render(<Dialog />)
+    expect(box().style.background).toBe('var(--surface-elevated)')
+    expect(box().style.border).toBe('var(--dialog-border-width) solid var(--elevated-border)')
+    expect(box().style.boxShadow).toBe('var(--dialog-shadow)')
+  })
+
   // ADR-0540: jsdom lays nothing out — the numbers in the app are the GUI check's.
   it('the overlay starts below the title row and dims the row with a strip that takes no pointer; without a row it covers the window', () => {
     render(<Dialog />)
@@ -141,6 +149,7 @@ describe('the top layer, the stack and the shortcut pause', () => {
       'var(--title-row-height, 0px)',
       'none',
     ])
+    expect(overlay.style.background).toBe('var(--scrim)')
     expect(strip.style.background).toBe(overlay.style.background)
   })
 

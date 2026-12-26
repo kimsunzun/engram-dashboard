@@ -328,7 +328,7 @@ function NameField({
         aria-invalid={error !== null}
         title={error ?? undefined}
         defaultValue={initial.name}
-        className="min-w-0 flex-1 rounded px-1"
+        className="row-own-fill min-w-0 flex-1 rounded px-1"
         style={{ background: 'var(--bg)', color: 'var(--text)', border: `1px solid ${error === null ? 'var(--border)' : 'var(--cue-blocking)'}` }}
         onChange={e => onDraft(e.currentTarget.value)}
         onClick={e => e.stopPropagation()}

@@ -34,7 +34,7 @@ export interface ToolGroupRowProps {
 }
 
 function toneClass(tone: SummaryTone): string | undefined {
-  return tone === 'error' ? 'text-red-500' : tone === 'default' ? 'text-foreground' : undefined
+  return tone === 'error' ? 'text-danger' : tone === 'default' ? 'text-foreground' : undefined
 }
 
 export function ToolGroupRow({

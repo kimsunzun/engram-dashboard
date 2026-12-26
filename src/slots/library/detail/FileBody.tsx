@@ -11,7 +11,7 @@ import { formatSize } from './detailWords'
 import { splitFrontMatter } from './frontMatter'
 
 const CODE_BOX_STYLE = {
-  background: 'var(--bg-secondary)',
+  background: 'var(--surface-elevated)',
   border: '1px solid var(--border)',
   fontFamily: 'var(--font-code)',
 } as const

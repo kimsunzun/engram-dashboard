@@ -617,8 +617,8 @@ function Toggle({
         height: 16,
         padding: 0,
         borderRadius: 8,
-        border: '1px solid var(--border)',
-        background: checked ? 'var(--accent)' : 'var(--bg-secondary)',
+        border: '1px solid var(--field-border)',
+        background: checked ? 'var(--accent)' : 'var(--bg)',
         cursor: unavailable ? 'default' : 'pointer',
         opacity: unavailable ? 0.45 : undefined,
       }}

@@ -161,8 +161,8 @@ function RowHeader({
 }) {
   return (
     <div className={HEADER_CLASSNAMES}>
-      <Icon className={cn('size-3.5 flex-none', tone === 'error' ? 'text-red-500' : 'text-foreground')} />
-      <span className={cn('font-bold', tone === 'error' ? 'text-red-500' : 'text-foreground')}>
+      <Icon className={cn('size-3.5 flex-none', tone === 'error' ? 'text-danger' : 'text-foreground')} />
+      <span className={cn('font-bold', tone === 'error' ? 'text-danger' : 'text-foreground')}>
         {title}
       </span>
     </div>
@@ -180,7 +180,7 @@ function RowHeader({
  */
 function InertCode({ code }: { code: string }) {
   return (
-    <pre className="overflow-x-auto rounded-xs border border-border bg-surface px-2.5 py-2 text-xs">
+    <pre className="overflow-x-auto rounded-xs border border-border bg-elevated px-2.5 py-2 text-xs">
       <code className="whitespace-pre-wrap break-words font-mono text-foreground">{code}</code>
     </pre>
   )
@@ -231,8 +231,8 @@ function ToolItemRow({
       <RowHeader icon={Icon} title={name} tone={isErr ? 'error' : 'default'} />
       <div
         className={cn(
-          'bg-surface rounded-sm overflow-hidden border',
-          isErr ? 'border-red-500/60' : !isDeclined && 'border-border',
+          'bg-elevated rounded-sm overflow-hidden border',
+          isErr ? 'border-danger/60' : !isDeclined && 'border-border',
         )}
         style={isDeclined ? { borderColor: DECLINED_BOX_BORDER } : undefined}
       >
@@ -256,7 +256,7 @@ function ToolItemRow({
             <span className="truncate font-mono text-xs opacity-70">{t('chat.toolNoArgs')}</span>
           )}
           {isErr && (
-            <span className="ml-auto flex-none rounded border border-red-500 px-1.5 text-[10px] text-red-500">
+            <span className="ml-auto flex-none rounded border border-danger px-1.5 text-[10px] text-danger">
               {t('chat.toolErrorBadge')}
             </span>
           )}
@@ -286,7 +286,7 @@ function ToolItemRow({
                 <div
                   className={cn(
                     'mb-1 text-[10px] uppercase tracking-wide',
-                    isErr ? 'text-red-500' : 'text-muted',
+                    isErr ? 'text-danger' : 'text-muted',
                   )}
                 >
                   {t('chat.toolOutput')}
@@ -328,7 +328,7 @@ function OutcomeRow({ outcome, detail }: { outcome: TurnOutcomeMark; detail: str
       {outcome === 'interrupted' ? (
         <InterruptedLine>{t('chat.turnInterrupted')}</InterruptedLine>
       ) : (
-        <div className={cn('flex items-center gap-2.5', isErr ? 'text-red-500' : 'text-muted')}>
+        <div className={cn('flex items-center gap-2.5', isErr ? 'text-danger' : 'text-muted')}>
           <Icon className="size-3.5 flex-none" />
           <span className={cn(isErr && 'font-bold')}>
             {isErr ? t('chat.turnFailed') : t('chat.turnUnknown')}
@@ -340,7 +340,7 @@ function OutcomeRow({ outcome, detail }: { outcome: TurnOutcomeMark; detail: str
         <div
           className={cn(
             'mt-1 whitespace-pre-wrap break-words',
-            isErr ? 'text-red-500' : 'text-muted',
+            isErr ? 'text-danger' : 'text-muted',
           )}
         >
           {detail}
@@ -369,7 +369,7 @@ function UnsupportedRow({ count }: { count: number }) {
 function GenericItemRow({ label, json }: { label: string; json: string }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className="bg-surface rounded-sm overflow-hidden border border-border">
+    <div className="bg-elevated rounded-sm overflow-hidden border border-border">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -528,7 +528,7 @@ function renderItem(item: StructuredItem, runPos: RailRunPosition | null): React
       return (
         <ChatRow key={k} rail tone="error" runPos={pos}>
           <RowHeader icon={AlertTriangle} title={t('chat.errorTitle')} tone="error" />
-          <div className="text-red-500 whitespace-pre-wrap break-words">{errorMessageText(item.message)}</div>
+          <div className="text-danger whitespace-pre-wrap break-words">{errorMessageText(item.message)}</div>
         </ChatRow>
       )
 

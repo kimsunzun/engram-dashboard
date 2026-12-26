@@ -269,9 +269,9 @@ function DialogButton({
       aria-disabled={off || undefined}
       onClick={onPress}
       style={{
-        background: plain ? 'var(--bg)' : 'var(--bg-secondary)',
+        background: plain ? 'var(--bg)' : 'var(--button-bg-raised)',
         color: danger ? 'var(--status-danger)' : 'var(--text)',
-        border: '1px solid var(--border)',
+        border: '1px solid var(--button-border-raised)',
         borderStyle: off ? 'dashed' : 'solid',
         borderRadius: 4,
         padding: '1px 8px',

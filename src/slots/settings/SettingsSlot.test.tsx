@@ -39,6 +39,14 @@ describe('SettingsSlot — the production tabs', () => {
     expect(screen.getByTestId('settings-pc-connection')).toBeTruthy()
   })
 
+  // An inline background or colour would beat the look's stylesheet rule (rowStates.css).
+  it('only the selected tab takes the shared selected look, with no inline fill or colour over it', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="agents" />)
+    const selected = screen.getAllByRole('tab').filter(tab => tab.classList.contains('row-selected'))
+    expect(selected).toEqual([tabOf('agents')])
+    expect([selected[0].style.background, selected[0].style.color]).toEqual(['', ''])
+  })
+
   // ADR-0462: the S25 tab is openable — its saved id shows its panel, and choosing it writes `agents`.
   it('the Agents tab is openable: its saved id shows its panel, and choosing it writes agents', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="agents" />)

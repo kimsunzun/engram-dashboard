@@ -218,8 +218,8 @@ function DimReason({ rect, text }: { rect: Rect; text: string }) {
       gap={2}
       style={{
         padding: '2px 6px',
-        background: 'var(--bg-secondary)',
-        border: '1px solid var(--border)',
+        background: 'var(--surface-elevated)',
+        border: '1px solid var(--elevated-border)',
         borderRadius: '4px',
         zIndex: 950,
         fontFamily: 'var(--font-ui)',

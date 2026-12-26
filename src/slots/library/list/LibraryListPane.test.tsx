@@ -27,6 +27,7 @@ import type { LibraryViewState } from '../libraryViewStore'
 import type { LibraryPaneProps } from '../paneProps'
 import { installKeybindings } from '../../../commands/keybindings'
 import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
+import { classSpecificity, selectionFills } from '../../../styles/testing/selectionFills'
 import listCss from './libraryList.css?raw'
 
 type Row = LibraryListOk['rows'][number]
@@ -323,10 +324,14 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
     fireEvent.click(rowOf('m/b.md'))
     const matching = () => selectors.filter(s => rowOf('m/b.md').matches(s)).length
+    const { active, inactive } = selectionFills(listCss)
+    expect(classSpecificity(active)).toBeGreaterThan(classSpecificity(inactive))
     act(() => body().focus())
     expect(matching()).toBe(2)
+    expect([rowOf('m/b.md').matches(active), rowOf('m/b.md').matches(inactive)]).toEqual([true, true])
     act(() => (screen.getByRole('columnheader', { name: /Kind/ }).querySelector('button') as HTMLButtonElement).focus())
     expect(matching()).toBe(0)
+    expect([rowOf('m/b.md').matches(active), rowOf('m/b.md').matches(inactive)]).toEqual([false, true])
   })
 })
 
@@ -536,6 +541,8 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
     expect(daemon.busCommand).toHaveBeenCalledWith('library.newFile', { folder: 'm', name: 'New markdown (2).md', kind: 'Markdown', root_generation: 1n })
     const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
     expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'New markdown (2)'.length])
+    // The field has its own fill, so on a selected row it takes the page's colours back (rowStates.css).
+    expect(field.classList.contains('row-own-fill')).toBe(true)
     fireEvent.change(field, { target: { value: 'notes.md' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(actions.select).toHaveBeenLastCalledWith(['m/notes.md'], ['instruction']))

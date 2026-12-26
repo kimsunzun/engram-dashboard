@@ -146,9 +146,9 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     const { container } = render(<StructuredTextView items={items} />)
     expect(screen.getByText(t('chat.turnInterrupted'))).toBeTruthy()
     expect(screen.queryByText(t('chat.turnFailed'))).toBeNull()
-    expect(container.querySelector('.text-red-500')).toBeNull()
-    // The rail dot is not a failure tone either (error uses the bg-red-500 dot).
-    expect(container.querySelector('.rounded-full.bg-red-500')).toBeNull()
+    expect(container.querySelector('.text-danger')).toBeNull()
+    // The rail dot is not a failure tone either (error uses the bg-danger dot).
+    expect(container.querySelector('.rounded-full.bg-danger')).toBeNull()
   })
 
   it('outcome=unknown is drawn as 「unknown」, not a failure', () => {
@@ -157,7 +157,7 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     ]
     const { container } = render(<StructuredTextView items={items} />)
     expect(screen.getByText(t('chat.turnUnknown'))).toBeTruthy()
-    expect(container.querySelector('.text-red-500')).toBeNull()
+    expect(container.querySelector('.text-danger')).toBeNull()
   })
 
   it('the three outcomes use different text (not smeared into one shape)', () => {
@@ -318,13 +318,13 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     // ※ The connector (w-px bg-border) is conditional on run length (single = none) — see the separate clean-ends test.
   })
 
-  it('rail dot color = row kind: tool is green (bg-green-500), reasoning/body is muted', () => {
+  it('rail dot color = row kind: tool is green (bg-running), reasoning/body is muted', () => {
     const items: StructuredItem[] = [
       { kind: 'text', text: 'hi', itemId: 0 },
       { kind: 'tool', name: 'Bash', argsJson: '{"command":"ls"}', id: 'tu_1', category: 'Command', resultMark: null, itemId: 1 },
     ]
     const { container } = render(<StructuredTextView items={items} />)
-    expect(container.querySelector('.rounded-full.bg-green-500')).toBeTruthy()
+    expect(container.querySelector('.rounded-full.bg-running')).toBeTruthy()
     expect(container.querySelector('.rounded-full.bg-muted')).toBeTruthy()
   })
 
@@ -356,14 +356,14 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     expect(container.querySelectorAll('button').length).toBe(0)
   })
 
-  it('tool item → rendered as header (icon + bold name) + bg-surface box', () => {
+  it('tool item → rendered as header (icon + bold name) + bg-elevated box', () => {
     const items: StructuredItem[] = [
       { kind: 'tool', name: 'Bash', argsJson: '{"command":"ls"}', id: 'tu_1', category: 'Command', resultMark: null, itemId: 0 },
     ]
     const { container } = render(<StructuredTextView items={items} />)
     const title = screen.getByText('Bash')
     expect(title.className).toContain('font-bold')
-    expect(container.querySelector('.bg-surface.rounded-sm')).toBeTruthy()
+    expect(container.querySelector('.bg-elevated.rounded-sm')).toBeTruthy()
   })
 })
 
@@ -601,7 +601,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     )
     const row = container.querySelector('[data-tool-mark]') as HTMLElement
     expect(row.getAttribute('data-tool-mark')).toBe('failed')
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
+    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-danger')
     fireEvent.click(screen.getByRole('button', { name: 'commandExecution' }))
     expect(screen.getByText(t('chat.toolInput'))).toBeTruthy()
     expect(screen.queryByText(t('chat.toolOutput'))).toBeNull()
@@ -618,7 +618,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     expect(badge.style.color).toBe('var(--status-blocked)')
     expect(badge.style.borderColor).toBe('var(--status-blocked)')
     expect(screen.queryByText(t('chat.toolErrorBadge'))).toBeNull()
-    expect(container.querySelector('.text-red-500, .border-red-500, .border-red-500\\/60')).toBeNull()
+    expect(container.querySelector('.text-danger, .border-danger, .border-danger\\/60')).toBeNull()
     // The head (tool name) is the default tone.
     expect(screen.getByText('commandExecution').className).toContain('text-foreground')
 
@@ -718,7 +718,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     fireEvent.click(groupHeader(g))
     const marks = Array.from(container.querySelectorAll('[data-tool-mark]')).map((el) => el.getAttribute('data-tool-mark'))
     expect(marks).toEqual(['failed'])
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
+    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-danger')
     const outcome = screen.getByText(t('chat.turnInterrupted'))
     expect(g.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
@@ -794,7 +794,7 @@ describe('StructuredTextView outcome row tone (ADR-0237 U8)', () => {
   it('failed = red tone + bold as today', () => {
     const { title, line } = titleOf('failed', t('chat.turnFailed'))
     expect(title.className).toContain('font-bold')
-    expect(line.className).toContain('text-red-500')
+    expect(line.className).toContain('text-danger')
     expect(line.className).not.toContain('text-accent')
   })
 

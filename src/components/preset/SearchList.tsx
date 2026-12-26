@@ -137,14 +137,13 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
                   aria-disabled={blocked !== null || pending ? true : undefined}
                   data-search-path={row.path}
                   title={blocked ?? row.path}
-                  className="flex min-w-0 cursor-default items-center gap-1 rounded px-1 hover:bg-[var(--row-hover-bg)]"
+                  className={`flex min-w-0 cursor-default items-center gap-1 rounded px-1 hover:bg-[var(--row-hover-bg)]${v.index === active ? ' row-selected' : ''}`}
                   style={{
                     position: 'absolute',
                     top: v.start,
                     left: 0,
                     right: 0,
                     height: SEARCH_ROW_HEIGHT,
-                    ...(v.index === active ? { background: 'var(--row-selected-bg)' } : {}),
                     ...(blocked !== null ? { opacity: 0.5 } : {}),
                   }}
                   onMouseEnter={() => setActive(v.index)}

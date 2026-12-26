@@ -1,24 +1,28 @@
 /* The library list's row states (PRD R60 · SD11 · SD23): the shared row variables of `src/styles/theme.css`, so every theme — e-ink
    included — draws selection, focus and hover its own way. The selection fill is the inactive one until the list holds the focus. */
 
+@reference "../../../styles/rowStates.css";
+
 .library-list-row:hover {
   background: var(--row-hover-bg);
+  outline: var(--row-hover-outline);
+  outline-offset: -1px;
 }
 
 .library-list-row[aria-selected='true'] {
-  background: var(--row-selected-inactive-bg);
-  font-weight: var(--row-selected-font-weight);
+  @apply row-selected-inactive-look;
 }
 
 /* The header sits inside the body (one scroll box): a sort button holding the focus is not the list holding it. */
 .library-list-body:focus-within:not(:has([data-library-list-header] :focus)) .library-list-row[aria-selected='true'] {
-  background: var(--row-selected-bg);
+  @apply row-selected-look;
 }
 
 /* One focused row, also inside a multi-selection (Win32 LVIS_FOCUSED) — shown only while the list holds the focus. */
 .library-list-body:focus-within:not(:has([data-library-list-header] :focus)) .library-list-row[data-focused] {
   outline: var(--row-focus-outline);
-  outline-offset: -1px;
+  /* Whole inside the row: a selected one draws the line in its own colour, which the page does not show (e-ink: 2px white). */
+  outline-offset: -2px;
 }
 
 .library-list-dimmed {
@@ -29,6 +33,7 @@
 /* Underlined too, so e-ink (no colour) still shows the hit. */
 .library-list-hit {
   background: color-mix(in srgb, var(--accent) 35%, transparent);
-  color: inherit;
+  /* Not inherited: a hit in muted text (a description) is under 4.5:1 on this fill. */
+  color: var(--text);
   text-decoration: underline;
 }

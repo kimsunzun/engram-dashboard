@@ -46,7 +46,7 @@ export function JumpToBottom({
       }}
       // bottom-7 · centered — a height set back when the old name label covered the bottom of the region. The label now stands on the wait row (WaitStrip) outside the region and
       //   does not cover it — whether to lower the button is a visible change so it was left to the user (2026-10-01).
-      className="absolute bottom-7 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-surface p-1 text-muted shadow-sm hover:text-foreground"
+      className="absolute bottom-7 left-1/2 z-10 -translate-x-1/2 rounded-full border border-elevated-border bg-elevated p-1 text-muted shadow-sm hover:text-foreground"
     >
       <ChevronDown className="size-4" />
     </button>

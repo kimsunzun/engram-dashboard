@@ -46,8 +46,8 @@ function tabbable(el: HTMLElement): boolean {
 }
 
 const TITLE_ROW_HEIGHT = `var(${TITLE_ROW_HEIGHT_VAR}, 0px)`
-// settings-ui-conventions: dimming behind a dialog — 30%, as the WinUI ContentDialog smoke layer.
-const DIMMING = 'rgba(0, 0, 0, 0.3)'
+/** ADR-0546 decision 6: the dimming behind a dialog; e-ink has none, there the 2px border carries the edge. */
+const DIMMING = 'var(--scrim)'
 
 const GuardContext = createContext(false)
 
@@ -247,8 +247,9 @@ export function Modal({
           boxSizing: 'border-box',
           padding: 16,
           borderRadius: 6,
-          border: '1px solid var(--border)',
-          background: 'var(--bg-secondary)',
+          border: 'var(--dialog-border-width) solid var(--elevated-border)',
+          background: 'var(--surface-elevated)',
+          boxShadow: 'var(--dialog-shadow)',
           color: 'var(--text)',
           overflowWrap: 'anywhere',
         }}

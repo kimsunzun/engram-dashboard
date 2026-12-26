@@ -84,7 +84,14 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
     render(<Host />)
     open()
+    const looksSelected = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-monitoring-candidate]')].map(row => [row.classList.contains('row-selected'), row.style.background])
+    expect(looksSelected()[0]).toEqual([true, ''])
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    expect(looksSelected().slice(0, 2)).toEqual([
+      [false, ''],
+      [true, ''],
+    ])
     fireEvent.keyDown(search(), { key: 'ArrowDown', altKey: true })
     fireEvent.keyDown(search(), { key: 'ArrowUp' })
     fireEvent.keyDown(search(), { key: 'Enter' })

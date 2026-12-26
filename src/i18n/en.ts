@@ -1191,6 +1191,11 @@ export const en = {
     title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.
     close: 'Close',
   },
+  // The shared UI parts' own words (`components/ui/`).
+  ui: {
+    moreActions: 'More actions', // The ⋮ button at the end of a list row.
+    clearSearch: 'Clear search',
+  },
 } as const
 
 export type EnTable = typeof en

@@ -161,13 +161,15 @@ describe('LibraryTreePane — the shown folder while the focus is elsewhere (C11
   it('draws the shown folder with the active fill while the tree holds the focus, and the inactive fill otherwise', async () => {
     daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
     await shown(viewOf({ expanded: ['team'], folder: 'team/rules' }), [mount('team')], 'team/rules')
-    const look = () => ({ background: row('team/rules').style.background, weight: row('team/rules').style.fontWeight })
-    expect(look()).toEqual({ background: 'var(--row-selected-inactive-bg)', weight: 'var(--row-selected-font-weight)' })
+    const look = (id = 'team/rules') => [...row(id).classList].filter(name => name.startsWith('row-selected'))
+    expect(look()).toEqual(['row-selected-inactive'])
     act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
-    expect(look()).toEqual({ background: 'var(--row-selected-bg)', weight: 'var(--row-selected-font-weight)' })
+    expect(look()).toEqual(['row-selected'])
     act(() => (document.activeElement as HTMLElement).blur())
-    expect(look()).toEqual({ background: 'var(--row-selected-inactive-bg)', weight: 'var(--row-selected-font-weight)' })
-    expect(row('team').style.background).toBe('')
+    expect(look()).toEqual(['row-selected-inactive'])
+    expect(look('team')).toEqual([])
+    // An inline background would beat the look's stylesheet rule.
+    expect(row('team/rules').style.background).toBe('')
   })
 })
 

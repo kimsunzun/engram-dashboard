@@ -479,16 +479,15 @@ describe('AgentList tree render', () => {
     expect(document.querySelector('[data-agent-row="a2"]')?.getAttribute('data-selected')).toBe('false')
   })
 
-  // If the selection background regresses to *the same token* as the panel background token it is invisible depending on theme. jsdom cannot
-  //   compare values so it is pinned in the weak form "does not use the same var".
-  it('the selection background does not use the panel background (--bg-secondary) as is', () => {
-    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+  // An inline background or colour would beat the look's stylesheet rule. That the fill differs from the panel in every theme is measured by `styles/contrast.test.ts`.
+  it('the selected row, and only it, takes the shared selected look, with no inline background over it', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w'), agent('a2', 'C:/x')] })
     render(<AgentList />)
     fireEvent.click(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    const bg = (document.querySelector('[data-agent-row="a1"]') as HTMLElement).style.background
-    expect(bg).not.toBe('var(--bg-secondary)')
-    expect(bg).not.toBe('var(--surface-elevated)')
-    expect(bg).toContain('var(')
+    const row = document.querySelector('[data-agent-row="a1"]') as HTMLElement
+    expect(row.classList.contains('row-selected')).toBe(true)
+    expect(row.style.background).toBe('')
+    expect(document.querySelector('[data-agent-row="a2"]')?.classList.contains('row-selected')).toBe(false)
   })
 
   it('reserved row double-click → spawnProfile (restore UX kept)', () => {
@@ -558,6 +557,8 @@ describe('row right-click menu', () => {
     fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
     expect(input).toBeTruthy()
+    // The field has its own fill, so on a selected row it takes the page's colours back (rowStates.css).
+    expect(input.classList.contains('row-own-fill')).toBe(true)
     fireEvent.change(input, { target: { value: '  my agent  ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(clientMock.renameProfile).toHaveBeenCalledWith('a1', 'my agent')
