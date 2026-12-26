@@ -10,6 +10,7 @@ Engram daemons on the user's own PCs (same LAN, or home ↔ office across NAT) l
 
 - `structure.html` — how the PC link is built, one page for people (Korean, 2026-12-25).
 - `settings-look-background.html` — mock of the settings page in Chrome's style and the app at three background levels (2026-12-27); #1f1f1f chosen (ui-rules R20, R21).
+- `ui-all-chrome-style.html` — every settings page, dialog, menu and control in Chrome's style, the reference for ui-rules R20 – R24; 「제안」 = behaviour not decided. `approval-look.html` — the approval popup's alternatives.
 - `dialog-look.html` — four dialog styles; Chrome's chosen (ui-rules R22).
 - `prd.md` — draft 2, D1–D7 decided.
 - `trd.md` — U0 – U4 Implemented; U5 (two-PC check) not started — home network.
