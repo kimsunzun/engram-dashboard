@@ -3,15 +3,17 @@
 //   draft still dirty: [Save] asks the shell to save, [Don't save] reverts it; one that does not go through (a save of an earlier
 //   snapshot included) keeps the question up with why, and the quit stays held. [Cancel] ends this hold (`draft_quit_cancel` with its
 //   id — tray Quit asks again next time); the question goes only once the shell answered it, and a cancel that did not reach the
-//   shell keeps the question with why. A draft whose save is still out shows "still saving" with [Cancel] only — nothing acts on a
+//   shell keeps the question with why. A draft whose save is still out — not one asked for here — shows "still saving" with [Cancel] only — nothing acts on a
 //   save in flight; its question comes if it settles still dirty. There is no "go on": once every held draft is clean or gone the
 //   shell quits by itself (ADR-0451 — no page starts a quit).
+// ★It comes up by itself★ (`appearedByItself`, ADR-0547): the hold arrives after the shell's last writes, whatever the person does by then — so
+//   its first second is held and the focus is on the dialog box, where Enter answers nothing.
 // The hold comes as `drafts:quit-held` and is also read on mount (a window the hold brought up missed the event). It is asked from its
 //   own payload at once; whether a held draft is still dirty, and still saving, then follows the shell's `draft_list` kept by
 //   `drafts:changed` (`draftSummary`), read again every HOLD_LIST_RETRY_MS until it reads, and what this question saw through.
 // ADR-0525 · ADR-0338 decision 10
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { DRAFT_GONE, EVT_DRAFTS_QUIT_HELD, draftFailureText, draftRefusalCode, presetDrafts, type QuitHeld } from '../../api/presetDrafts'
 import { t } from '../../i18n'
@@ -45,6 +47,8 @@ export default function QuitHeldQuestion() {
   const [cancelling, setCancelling] = useState(false)
   /** The held drafts this question saw through (saved, nothing to save, reverted or gone), by `draftKey`. */
   const [settled, setSettled] = useState<ReadonlySet<string>>(new Set())
+  /** The draft (its `draftKey`) this question's own [Save] is about, until the list no longer says it is saving. */
+  const ownSave = useRef<string | null>(null)
   const unsaved = useAllUnsaved()
   const read = useDraftsRead()
 
@@ -111,6 +115,8 @@ export default function QuitHeldQuestion() {
   const draft = held.drafts.find(d => known(d).dirty)
   if (draft === undefined) return null
   const name = presetName(draft.path)
+  const { saving } = known(draft)
+  if (!busy && !saving) ownSave.current = null
 
   const cancel = () => {
     if (cancelling) return
@@ -149,6 +155,7 @@ export default function QuitHeldQuestion() {
 
   const save = () =>
     act(async () => {
+      ownSave.current = draftKey(draft)
       try {
         const saved = await presetDrafts.save(draft.daemon_id, draft.path)
         if (saved.entry !== null) deliverEntry(saved.entry)
@@ -174,11 +181,19 @@ export default function QuitHeldQuestion() {
   const why = failure !== null && failure.draft === draftKey(draft) ? failure.text : null
   const line = why === null ? null : <span role="alert">{why}</span>
 
-  if (known(draft).saving) {
+  // One question per draft of one hold: another draft is a new dialog, a new line under the same question is not.
+  const question = `${held.hold}:${draftKey(draft)}`
+
+  // Its own [Save] keeps the question up: the same question if it does not go through, and the other dialog has [Cancel] where [Save] was.
+  const own = ownSave.current === draftKey(draft)
+
+  if (saving && !own) {
     return (
       <Dialog
+        key={question}
         testId="quit-held-saving-overlay"
         role="alertdialog"
+        appearedByItself
         title={t('presetDrafts.stillSavingTitle', { name })}
         onEscape={cancel}
         actions={
@@ -195,14 +210,15 @@ export default function QuitHeldQuestion() {
 
   return (
     <ConfirmDialog
-      key={`${held.hold}:${draftKey(draft)}:${why ?? ''}`}
+      key={question}
       testId="quit-held"
+      appearedByItself
       title={t('presetDrafts.closeTitle', { name })}
-      body={line ?? undefined}
+      body={line ?? (saving ? <span role="status">{t('presetDrafts.stillSavingBody')}</span> : undefined)}
       confirmLabel={t('presetDrafts.closeSave')}
       alternativeLabel={t('presetDrafts.closeDontSave')}
-      defaultAnswer="confirm"
-      // [Cancel] stays open while a save or revert is out; the others wait for it.
+      // [Cancel] stays open while a save or revert is out, this question's own or another window's save; the others wait for it.
+      actingOff={busy || saving}
       onAnswer={answer => (answer === 'cancel' ? cancel() : answer === 'confirm' ? void save() : void discard())}
     />
   )

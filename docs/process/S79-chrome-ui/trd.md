@@ -64,7 +64,7 @@ Names are fixed here because the pieces run in parallel. Existing names keep the
   - The second starts when that question is first topmost **and** the page is visible (not under another modal, window not minimized), and it never starts again for the same question: not on focus, scroll, resize or layout. A new `questionKey` in a dialog that stays mounted (`DraftQuestionHost`, the approval queue) is a new question and starts it again.
   - A press begun inside the second does nothing even when it is released after it; the same for a held key. Esc is held too.
   - A dialog that appeared by itself puts the focus on its box, not on a button, and gets it back there when it resurfaces, so Enter and Space press nothing.
-  - A dialog that comes back on top because the one above it closed is not held again; it only ignores the later clicks of a multi-click (`event.detail > 1`), so the second half of a double click on the upper dialog cannot land on it.
+  - A dialog that comes back on top because the one above it closed is not held again; it only ignores the later clicks of a multi-click (`event.detail > 1`), so the second half of a double click on the upper dialog cannot land on it. The same holds for a dialog the person just opened: only a first press counts, so a double click on what opened it does not answer it. The start of a press is the pointer going down (touch included).
   - `moveHold.ts`, `ConfirmDialog.hold` and every per-screen hold go.
   - Native approval dialog: the same second for all its buttons and Esc; closing it from the program stays possible. (Today Deny and Esc work at once, by a comment in `approval.rs`; if a decision record says so on purpose, that stays and P3 reports it.)
 
@@ -106,7 +106,7 @@ Names are fixed here because the pieces run in parallel. Existing names keep the
 | Library | three panes on one surface with thin lines; pane widths and splitters as today; rows 36 high, icon 16; search as a pill; column header with one line under it; ⋮ at the row end; centred empty state; detail pane with titled groups of label and value | US A: bookmarks manager, side panel compact row 36, history 36, Files app header and Quick View | drag handle, multi-add popover's behaviour, lock, order of the head (R12) |
 | Preset editor | heads and rows on the shared small buttons, chips, sections titled as in US A | US A | row order, drag |
 | Chat | user message on its own surface with radius 6; tool rows one quiet line; code block on `--surface-elevated` with radius 6 and the copy button inside; composer field border and radius 8; jump button 24 high, radius 8 | US B: VS Code, Zed | spacing variables, wait strip, queued list behaviour |
-| Usage popup | name left, reset time right, percent, 4px bar radius 4, width 320 - 360 | US C: VS Code | "used" or "left" as today, colour bands |
+| Usage popup | popup frame, colours, 4px bar radius 4, shared buttons | US C: VS Code | **the one aligned table (ADR-0261 d5, the user's own choice; VS Code's block layout is shown to them as an alternative)**, "used" or "left" as today, colour bands |
 | Reference graph | node on `--surface-elevated`, thin border, radius 8, lit edges #727272 dark, #555555 light, controls as ordinary icon buttons | US D: React Flow | layout, kind colours, dimming |
 | Notices, launch-blocked, error pages | shared parts | picture, BB infobar | band tint shares |
 

@@ -10,7 +10,8 @@
 // ★On the shared dialog★ (`Dialog.tsx`): Esc cancels and a press on the backdrop does nothing (ADR-0518); the default button has the focus
 //   when the dialog opens; Enter answers the focused button, or the default one when the focus is on no button. The confirm button is the main
 //   one, red with `danger`; the alternative is the quiet link at the left (ui-rules R28).
-// ★When a press counts is the shared modal's alone★ (ADR-0547): it holds one that follows another dialog, and a new `questionKey`.
+// ★When a press counts is the shared modal's alone★ (ADR-0547): it holds one that follows another dialog, one nobody asked for
+//   (`appearedByItself`) and a new `questionKey`. Such a one has the focus on its box, and Enter there answers nothing: no default button.
 // ★`waiting`★: a host that keeps the dialog open while the act of an answer waits gives the act's lock group. Meanwhile the acting buttons
 //   are off, Cancel says Close — it only closes the dialog, the act goes on — and is the only way out: Esc, and Enter anywhere but on
 //   it, do nothing, so a stray key cannot hide the act's outcome. `notice` = that outcome, shown while the dialog stays open.
@@ -46,6 +47,10 @@ interface ConfirmBase {
   danger?: boolean
   /** For a host that keeps the dialog mounted over several questions: what it asks now, a new value each time (`ModalProps.questionKey`). */
   questionKey?: string | number
+  /** The confirm button and the alternative cannot be pressed for now; Cancel can, and keeps its meaning. */
+  actingOff?: boolean
+  /** The person did not open it (`ModalProps.appearedByItself`, head). */
+  appearedByItself?: boolean
 }
 
 /** The alternative can be the default only when there is an alternative button. */
@@ -89,6 +94,8 @@ export function ConfirmDialog({
   defaultAnswer = 'cancel',
   hideId,
   questionKey,
+  actingOff = false,
+  appearedByItself,
   waiting,
   onAnswer,
 }: ConfirmOptions & { onAnswer: (answer: ConfirmAnswer) => void }) {
@@ -109,7 +116,7 @@ export function ConfirmDialog({
   }, [])
 
   const answer = (choice: ConfirmAnswer) => {
-    if (saving || (busy && choice !== 'cancel')) return
+    if (saving || ((busy || actingOff) && choice !== 'cancel')) return
     if (choice !== 'confirm' || hideId === undefined || !hideChecked) {
       onAnswer(choice)
       return
@@ -134,7 +141,7 @@ export function ConfirmDialog({
     ref: choice === defaultAnswer ? defaultButton : undefined,
     testId: `${testId}-${choice}`,
     'data-answer': choice,
-    disabled: saving || (choice !== 'cancel' && busy),
+    disabled: saving || (choice !== 'cancel' && (busy || actingOff)),
     onClick: () => answer(choice),
   })
 
@@ -145,6 +152,7 @@ export function ConfirmDialog({
       title={title}
       describedBy={body !== undefined ? bodyId : undefined}
       questionKey={questionKey}
+      appearedByItself={appearedByItself}
       initialFocus={defaultButton}
       onEscape={() => {
         if (!busy) answer('cancel')
@@ -155,7 +163,8 @@ export function ConfirmDialog({
         e.preventDefault()
         e.stopPropagation()
         const pressed = (e.target as HTMLElement).closest<HTMLElement>('[data-answer]')?.dataset.answer as ConfirmAnswer | undefined
-        if (!busy || pressed === 'cancel') answer(pressed ?? defaultAnswer)
+        const choice = pressed ?? (appearedByItself ? undefined : defaultAnswer)
+        if (choice !== undefined && (!busy || pressed === 'cancel')) answer(choice)
       }}
       actions={
         <>

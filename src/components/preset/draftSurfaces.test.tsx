@@ -242,9 +242,13 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     }
     render(<QuitHeldQuestion />)
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
+    await advance(MODAL_GUARD_MS)
+    const shown = dialog()
     fireEvent.click(screen.getByTestId('quit-held-confirm'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure'))
-    await advance(MODAL_GUARD_MS)
+    // The same question with a line under it: the same dialog, its first second not held again.
+    expect(dialog()).toBe(shown)
+    expect(isOff('quit-held-alternative')).toBe(false)
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(dialog()).toBeNull())
     expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
@@ -259,7 +263,7 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     shell.quitHeld = { hold: 7, drafts: [P, Q].map(path => ({ daemon_id: 'd', path, saving: false })) }
     render(<QuitHeldQuestion />)
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
-    expect(isOff('quit-held-alternative')).toBe(false)
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to q?'))
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
@@ -280,7 +284,7 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     shell.quitHeld = { hold: 7, drafts: ['d', 'e'].map(daemon_id => ({ daemon_id, path: P, saving: false })) }
     render(<QuitHeldQuestion />)
     await waitFor(() => expect(shell.callsOf('draft_list')).toHaveLength(2))
-    await advance(0)
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(shell.callsOf('draft_revert')).toHaveLength(1))
     await advance(0)
@@ -305,11 +309,11 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     await waitFor(() => expect(dialog()).not.toBeNull())
     vi.spyOn(console, 'error').mockImplementation(() => {})
     shell.refuseNext('draft_quit_cancel', 'ipc', 'the shell did not answer')
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('quit-held-cancel'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The quit could not be cancelled: the shell did not answer'))
     expect(dialog()).not.toBeNull()
     const release = shell.holdAnswer('draft_quit_cancel')
-    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('quit-held-cancel'))
     await waitFor(() => expect(shell.callsOf('draft_quit_cancel')).toEqual([{ hold: 7 }, { hold: 7 }]))
     expect(dialog()).not.toBeNull()
@@ -357,18 +361,68 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     shell.save = () => new Promise(resolve => (finish = resolve))
     render(<QuitHeldQuestion />)
     await waitFor(() => expect(dialog()).not.toBeNull())
+    await advance(MODAL_GUARD_MS)
+    const shown = dialog()
     fireEvent.click(screen.getByTestId('quit-held-confirm'))
     await waitFor(() => expect(shell.entry('d', P)!.saving).toBe(true))
     a.edit({ type: 'remove', section: 'skills', index: 0 })
     await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
+    // Its own save: the question stays up and says what happens next.
+    expect(screen.getByRole('status').textContent).toBe('The app quits once the save is through, or asks again if it does not go through.')
+    expect(dialog()).toBe(shown)
+    expect(['quit-held-confirm', 'quit-held-alternative', 'quit-held-cancel'].map(isOff)).toEqual([true, true, false])
     await act(async () => finish('r2'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Saved, but the changes made during the save are not saved yet'))
-    await advance(MODAL_GUARD_MS)
+    expect(dialog()).toBe(shown)
     // The shell mirrors a revert to the window that sent it only when it holds a second view: the answer goes to this one.
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(dialog()).toBeNull())
     await waitFor(() => expect(a.dirty).toBe(false))
     expect(reread).toHaveBeenCalledTimes(1)
+  })
+
+  it('a save another window started first turns [Save] and [Don\'t save] off while it runs: nothing is discarded under it', async () => {
+    const a = await view(P)
+    await edit(a.binding)
+    shell.quitHeld = hold()
+    render(<QuitHeldQuestion />)
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    await advance(MODAL_GUARD_MS)
+    let finish: (rev: string) => void = () => {}
+    shell.save = () => new Promise(resolve => (finish = resolve))
+    // Both saves are asked for in one turn: the shell takes the other one and refuses this question's as busy.
+    void presetDrafts.save('d', P)
+    fireEvent.click(screen.getByTestId('quit-held-confirm'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('a save of this preset is under way'))
+    expect(['quit-held-confirm', 'quit-held-alternative', 'quit-held-cancel'].map(isOff)).toEqual([true, true, false])
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    fireEvent.keyDown(screen.getByTestId('quit-held-alternative'), { key: 'Enter' })
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([])
+    await act(async () => finish('r2'))
+    await waitFor(() => expect(dialog()).toBeNull())
+  })
+
+  // ADR-0547: the hold arrives after the shell's last writes, over whatever the person does by then.
+  it('comes up by itself: every button and Esc are held for its first second, the focus is on the box, and Enter there answers nothing, before or after', async () => {
+    const a = await view(P)
+    await edit(a.binding)
+    shell.quitHeld = hold()
+    render(<QuitHeldQuestion />)
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    const nothing = async () => {
+      expect(document.activeElement).toBe(dialog())
+      fireEvent.keyDown(dialog()!, { key: 'Enter' })
+      await advance(0)
+      expect([shell.callsOf('draft_save'), shell.callsOf('draft_revert'), shell.callsOf('draft_quit_cancel')]).toEqual([[], [], []])
+    }
+    for (const answer of ['confirm', 'alternative', 'cancel']) fireEvent.click(screen.getByTestId(`quit-held-${answer}`))
+    fireEvent.keyDown(dialog()!, { key: 'Escape' })
+    await nothing()
+    await advance(MODAL_GUARD_MS)
+    await nothing()
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await waitFor(() => expect(shell.callsOf('draft_revert')).toHaveLength(1))
   })
 
   it('a draft still saving shows "still saving" with [Cancel] only; once its save settles still dirty, the question comes', async () => {
@@ -384,9 +438,14 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     await act(async () => shell.emit('drafts:quit-held', hold(true)))
     await waitFor(() => expect(screen.getByText('p is still saving…')).toBeTruthy())
     expect(screen.queryByTestId('quit-held-confirm')).toBeNull()
-    expect(screen.getByTestId('quit-held-saving-cancel')).toBeTruthy()
+    expect(isOff('quit-held-saving-cancel')).toBe(true)
+    expect(document.activeElement).toBe(dialog())
+    await advance(MODAL_GUARD_MS)
+    expect(isOff('quit-held-saving-cancel')).toBe(false)
     await act(async () => finish('r2'))
     await waitFor(() => expect(screen.getByTestId('quit-held-confirm')).toBeTruthy())
+    // A question of its own, in place of what was read.
+    expect(isOff('quit-held-confirm')).toBe(true)
   })
 })
 
@@ -457,10 +516,9 @@ describe('the close gestures', () => {
       layouts: { v1: { layout: { type: 'slot', id: 'ps1', content: { type: 'empty' } } } as unknown as CachedView },
     })
     const unregister = registerPanel('ps1', {
+      commit: () => {},
       hasPendingEdits: () => true,
-      patch: () => ({ port: '1' }),
       inFlight: () => [],
-      save: async () => ({ outcome: 'ok' }),
     })
     return () => {
       askedLeave()?.settle(false)
@@ -564,10 +622,9 @@ describe('one question after another, and the wait of an answer', () => {
   /** A settings panel in slot `ps1` with an unsaved edit. */
   const settingsPanel = () =>
     registerPanel('ps1', {
+      commit: () => {},
       hasPendingEdits: () => true,
-      patch: () => ({ port: '1' }),
       inFlight: () => [],
-      save: async () => ({ outcome: 'ok' }),
     })
 
   /** A slot `s1` showing the dirty draft p, a save that waits for `finish`, and the person's close of it answered [Save]. */
@@ -592,7 +649,7 @@ describe('one question after another, and the wait of an answer', () => {
     return { ...a, closeSlot, closing, finish: (rev: string) => finish(rev), fail: (e: Error) => fail(e) }
   }
 
-  it('a double click on [Discard] of the leave prompt does not answer the draft question after it — click or Enter — until the hold is over', async () => {
+  it('a double click on [Leave] of the leave prompt does not answer the draft question after it — click or Enter — until the hold is over', async () => {
     render(
       <>
         <LeavePrompt label="main" />
@@ -608,7 +665,7 @@ describe('one question after another, and the wait of an answer', () => {
     try {
       const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 'ps1' }) as Promise<unknown>
       await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
-      fireEvent.click(screen.getByTestId('leave-prompt-discard'))
+      fireEvent.click(screen.getByTestId('leave-prompt-leave'))
       await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
       expect([isOff('draft-close-alternative'), isOff('draft-close-confirm'), isOff('draft-close-cancel')]).toEqual([true, true, true])
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
@@ -709,7 +766,7 @@ describe('one question after another, and the wait of an answer', () => {
     }
   })
 
-  it('a save that fails says why in the same dialog, its buttons held again, and the slot stays', async () => {
+  it('a save that fails says why in the same dialog, whose buttons act at once, and the slot stays', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { closing, closeSlot, fail } = await closeWithSaveOut()
     const shown = dialog()
@@ -717,12 +774,9 @@ describe('one question after another, and the wait of an answer', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Last save failed'))
     expect(dialog()).toBe(shown)
     expect(screen.getByTestId('draft-close-cancel').textContent).toBe('Cancel')
-    // The second click of a double click on [Save].
-    fireEvent.click(screen.getByTestId('draft-close-alternative'))
-    await advance(0)
-    expect(shell.callsOf('draft_revert')).toEqual([])
     expect(closeSlot).not.toHaveBeenCalled()
-    await advance(MODAL_GUARD_MS)
+    // The same question with a line under it (ADR-0547): not held again.
+    expect(isOff('draft-close-alternative')).toBe(false)
     fireEvent.click(screen.getByTestId('draft-close-alternative'))
     await closing
     expect(closeSlot).toHaveBeenCalledTimes(1)

@@ -119,6 +119,18 @@ describe('the default button and the keys', () => {
     expect(answered).toHaveBeenCalledWith('confirm')
   })
 
+  // ADR-0547
+  it('one that came up by itself has no default: the focus is on its box and Enter there answers nothing, after its first second too', async () => {
+    render(<Host defaultAnswer="confirm" appearedByItself />)
+    const dialog = screen.getByRole('alertdialog')
+    expect(document.activeElement).toBe(dialog)
+    await advance(MODAL_GUARD_MS)
+    fireEvent.keyDown(dialog, { key: 'Enter' })
+    expect(answered).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByTestId('c-confirm'), { key: 'Enter' })
+    expect(answered).toHaveBeenCalledWith('confirm')
+  })
+
   it('an alternative default has the focus at open and answers Enter with the focus on no button', () => {
     render(<Host alternativeLabel="Other" defaultAnswer="alternative" />)
     expect(document.activeElement).toBe(screen.getByTestId('c-alternative'))

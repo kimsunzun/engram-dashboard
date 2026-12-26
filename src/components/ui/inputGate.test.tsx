@@ -3,10 +3,10 @@
 // jsdom presses no button on Enter or Space, so a held key is measured by what a browser goes by: `defaultPrevented` of its keydown and keyup.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useContext, useRef, type ReactNode } from 'react'
+import { StrictMode, useContext, useRef, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const shell = vi.hoisted(() => ({ present: false, visible: true, minimized: false, answer: null as null | (() => Promise<never>) }))
+const shell = vi.hoisted(() => ({ present: false, visible: true, minimized: false, answer: null as null | (() => Promise<boolean>) }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => {
     if (!shell.present) throw new TypeError('no __TAURI_INTERNALS__')
@@ -44,11 +44,27 @@ const advance = async (ms: number) => {
   await act(async () => void (await vi.advanceTimersByTimeAsync(0)))
   await act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
 }
-const down = (el: HTMLElement, detail = 1) => fireEvent.mouseDown(el, { button: 0, detail })
+const MOUSE = { pointerId: 1, isPrimary: true, pointerType: 'mouse' }
+const down = (el: HTMLElement, detail = 1) => {
+  fireEvent.pointerDown(el, { ...MOUSE, button: 0 })
+  fireEvent.mouseDown(el, { button: 0, detail })
+}
+/** The click a browser makes of a press: a pointer event with the pointer's id. */
+const clickOf = (el: HTMLElement, pointerId: number, detail = 1) =>
+  fireEvent(el, new PointerEvent('click', { bubbles: true, cancelable: true, pointerId, detail }))
+const FINGER = { pointerId: 7, isPrimary: true, pointerType: 'touch' }
+/** What Chromium sends when a finger lifts: the mouse events come only now, all at once. */
+const lift = (el: HTMLElement, detail = 1) => {
+  fireEvent.pointerUp(el, FINGER)
+  fireEvent.mouseDown(el, { button: 0, detail })
+  fireEvent.mouseUp(el, { button: 0, detail })
+  return clickOf(el, FINGER.pointerId, detail)
+}
 /** The rest of a mouse press, after its mousedown. */
 const release = (el: HTMLElement, detail = 1) => {
+  fireEvent.pointerUp(el, { ...MOUSE, button: 0 })
   fireEvent.mouseUp(el, { button: 0, detail })
-  return fireEvent.click(el, { button: 0, detail })
+  return clickOf(el, 1, detail)
 }
 const press = (el: HTMLElement, detail = 1) => {
   down(el, detail)
@@ -86,6 +102,33 @@ describe('a dialog the person opened', () => {
     press(button())
     esc(button())
     expect(acted()).toEqual([2, 1])
+  })
+
+  it('the later clicks of the double click that opened it do nothing; its own first press acts at once, and so does its own double click', () => {
+    render(<Dialog />)
+    expect(press(button(), 2)).toBe(false)
+    expect(press(button(), 3)).toBe(false)
+    expect(acted()).toEqual([0, 0])
+    press(button())
+    press(button(), 2)
+    expect(acted()).toEqual([2, 0])
+  })
+
+  it('the repeats of the key that opened it do nothing; the key pressed anew acts', () => {
+    render(<Dialog />)
+    for (const key of ['Enter', ' ', 'Escape']) expect(fireEvent.keyDown(button(), { key, repeat: true })).toBe(false)
+    expect(fireEvent.keyUp(button(), { key: ' ' })).toBe(false)
+    expect(acted()).toEqual([0, 0])
+    expect(fireEvent.keyDown(button(), { key: 'Enter' })).toBe(true)
+    esc(button())
+    expect(acted()).toEqual([0, 1])
+  })
+
+  it('a tap acts at once', () => {
+    render(<Dialog />)
+    fireEvent.pointerDown(button(), FINGER)
+    lift(button())
+    expect(acted()).toEqual([1, 0])
   })
 })
 
@@ -170,17 +213,50 @@ describe('the second counts only while the question can be read', () => {
     expect(held()).toBe(false)
   })
 
-  it('a window minimized during the second stops it there, and it goes on where it stood', async () => {
+  // The shell is asked every 250 ms of the second, and once more at its end.
+  it.each([
+    ['minimized', { minimized: true }],
+    ['hidden', { visible: false }],
+  ])('the second does not end while the window is %s, though nothing told the page and the last answer said shown', async (_name, away) => {
     shell.present = true
     render(<Dialog appearedByItself />)
-    await advance(400)
+    await advance(MODAL_GUARD_MS - 10)
+    Object.assign(shell, away)
+    await advance(MODAL_GUARD_MS * 3)
+    expect(held()).toBe(true)
+    press(button())
+    expect(acted()).toEqual([0, 0])
+    Object.assign(shell, { visible: true, minimized: false })
+    await advance(500)
+    await advance(250)
+    expect(held()).toBe(false)
+  })
+
+  it('a press at the end of the second waits for the shell to say the window is still shown', async () => {
+    shell.present = true
+    render(<Dialog appearedByItself />)
+    await advance(MODAL_GUARD_MS - 1)
+    let say: (visible: boolean) => void = () => {}
+    shell.answer = () => new Promise(resolve => (say = resolve))
+    await advance(100)
+    press(button())
+    expect(acted()).toEqual([0, 0])
+    await act(async () => say(true))
+    press(button())
+    expect(acted()).toEqual([1, 0])
+  })
+
+  it('a window minimized during the second stops it there, and it goes on from the last time it was known to be shown', async () => {
+    shell.present = true
+    render(<Dialog appearedByItself />)
+    await advance(250)
     shell.minimized = true
     act(() => void window.dispatchEvent(new Event('blur')))
     await advance(MODAL_GUARD_MS * 3)
     expect(held()).toBe(true)
     shell.minimized = false
     act(() => void window.dispatchEvent(new Event('focus')))
-    await advance(599)
+    await advance(749)
     expect(held()).toBe(true)
     await advance(1)
     expect(held()).toBe(false)
@@ -209,6 +285,22 @@ describe('the second counts only while the question can be read', () => {
     await advance(MODAL_GUARD_MS)
     expect(held()).toBe(false)
     expect(warn).toHaveBeenCalled()
+  })
+
+  it('a page that was blocked or a PC that slept does not use it up in one step', async () => {
+    render(<Dialog appearedByItself />)
+    await advance(100)
+    // The clock goes on while no timer fires.
+    const real = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + 60_000)
+    press(button())
+    expect(acted()).toEqual([0, 0])
+    await advance(300)
+    press(button())
+    expect(acted()).toEqual([0, 0])
+    await advance(200)
+    press(button())
+    expect(acted()).toEqual([1, 0])
   })
 
   it('a question covered by another modal does not use it up: what is left runs once it is on top', async () => {
@@ -241,6 +333,47 @@ describe('a press or key that began inside the second', () => {
     await advance(200)
     expect(held()).toBe(false)
     expect(release(button())).toBe(false)
+    expect(acted()).toEqual([0, 0])
+    press(button())
+    expect(acted()).toEqual([1, 0])
+  })
+
+  it('a touch begun in it does nothing when the finger lifts after it — its mouse events all come then; the next tap acts', async () => {
+    render(<Dialog appearedByItself />)
+    await advance(MODAL_GUARD_MS - 100)
+    fireEvent.pointerDown(button(), FINGER)
+    await advance(200)
+    expect(lift(button())).toBe(false)
+    expect(acted()).toEqual([0, 0])
+    fireEvent.pointerDown(button(), FINGER)
+    lift(button())
+    expect(acted()).toEqual([1, 0])
+  })
+
+  it('a press of one pointer begun in it is not let through by a press of another one after it', async () => {
+    render(<Dialog appearedByItself />)
+    await advance(MODAL_GUARD_MS - 100)
+    down(button())
+    await advance(200)
+    fireEvent.pointerDown(button(), FINGER)
+    expect(clickOf(button(), MOUSE.pointerId)).toBe(false)
+    expect(acted()).toEqual([0, 0])
+  })
+
+  it('a press the browser took over is void', () => {
+    render(<Dialog />)
+    fireEvent.pointerDown(button(), FINGER)
+    fireEvent.pointerCancel(button(), FINGER)
+    expect(lift(button())).toBe(false)
+    expect(acted()).toEqual([0, 0])
+  })
+
+  it('the later clicks of a multi-click begun in it do nothing after it', async () => {
+    render(<Dialog appearedByItself />)
+    await advance(MODAL_GUARD_MS - 100)
+    press(button())
+    await advance(200)
+    expect(press(button(), 2)).toBe(false)
     expect(acted()).toEqual([0, 0])
     press(button())
     expect(acted()).toEqual([1, 0])
@@ -357,6 +490,48 @@ describe('a dialog that comes right after another one, with nothing passed', () 
     await advance(MODAL_GUARD_MS)
     press(button('c'))
     expect(pressed.mock.calls).toEqual([['c']])
+  })
+})
+
+describe('two dialogs mounted in one commit', () => {
+  const two = (upper: boolean) => (
+    <>
+      <Dialog />
+      {upper && <Dialog id="b" />}
+    </>
+  )
+
+  it('the upper one follows the lower: held for its second', async () => {
+    render(two(true))
+    expect(held('b')).toBe(true)
+    press(button('b'))
+    expect(acted()).toEqual([0, 0])
+    await advance(MODAL_GUARD_MS)
+    press(button('b'))
+    expect(pressed.mock.calls).toEqual([['b']])
+  })
+
+  it('the lower one, seen first when the upper closes, is held then', async () => {
+    const { rerender } = render(two(true))
+    await advance(MODAL_GUARD_MS)
+    rerender(two(false))
+    expect(held()).toBe(true)
+    press(button())
+    expect(acted()).toEqual([0, 0])
+    await advance(MODAL_GUARD_MS)
+    press(button())
+    expect(acted()).toEqual([1, 0])
+  })
+
+  it('a dialog on its own is not held under Strict Mode, which registers it twice', () => {
+    render(
+      <StrictMode>
+        <Dialog />
+      </StrictMode>,
+    )
+    expect(held()).toBe(false)
+    press(button())
+    expect(acted()).toEqual([1, 0])
   })
 })
 

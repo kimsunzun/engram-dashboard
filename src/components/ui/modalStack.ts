@@ -15,8 +15,8 @@
 //   which undoes every mark taken before, so it ends on top and interactive.
 // A modal that is on top again because the one above it closed is told so (`onTopAgain`) — it was inert meanwhile, so what it does
 //   when it appears (a hold, where the focus goes) may need doing again.
-// ★It also knows whether a modal is open or has just closed★ (`followsModal`) — the one place that does, so a dialog that comes up
-//   right after another holds its input with no flag passed along by the callers (`inputGate.ts`).
+// ★It also knows whether a modal is open or has just closed★ and tells a modal so as it registers (`onRegistered`) — the one place that does,
+//   so a dialog that comes up right after another holds its input with no flag passed along by the callers (`inputGate.ts`).
 
 import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 
@@ -33,6 +33,8 @@ export const TITLE_ROW_HEIGHT_VAR = '--title-row-height'
 export interface ModalLayerOptions {
   /** The dialog box inside the overlay — a press anywhere else is outside; absent = the whole overlay is the box. */
   box?: () => HTMLElement | null
+  /** This modal was put on the stack; `sinceOther` = how long ago (ms) another modal of this window was open, 0 = one is. */
+  onRegistered?: (sinceOther: number) => void
   /** This modal is on top again (a modal above it closed). */
   onTopAgain?: () => void
   /** A primary press outside the box while this modal is on top. */
@@ -75,11 +77,6 @@ export function useModalOpen(): boolean {
 /** Whether `overlay` is the topmost modal of this window. */
 export function isTopModal(overlay: HTMLElement | null): boolean {
   return overlay !== null && stack[stack.length - 1]?.overlay === overlay
-}
-
-/** Whether a modal is open in this window now, or one closed less than `withinMs` ago. */
-export function followsModal(withinMs: number): boolean {
-  return stack.length > 0 || performance.now() - closedAt < withinMs
 }
 
 // ADR-0540: a live title-row button has no inert ancestor under a modal — without the stack check a popup closing beneath another modal
@@ -187,9 +184,11 @@ export function useModalLayer(ref: RefObject<HTMLElement | null>, options: Modal
     const overlay = ref.current
     if (!overlay) return
     const layer: Layer = { overlay, options: () => latest.current }
+    const sinceOther = stack.length > 0 ? 0 : performance.now() - closedAt
     stack.push(layer)
     apply()
     publishOpen()
+    latest.current.onRegistered?.(sinceOther)
     return () => {
       const wasTop = stack[stack.length - 1] === layer
       stack.splice(stack.indexOf(layer), 1)

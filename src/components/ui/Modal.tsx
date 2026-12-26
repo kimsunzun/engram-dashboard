@@ -106,6 +106,7 @@ export function Modal({
 
   useModalLayer(overlay, {
     box: () => dialog.current,
+    onRegistered: gate.registered,
     onTopAgain: () => {
       gate.resurfaced()
       if (appearedByItself) dialog.current?.focus()
