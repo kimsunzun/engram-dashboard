@@ -34,6 +34,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 | Folder/file | What it is |
 |---|---|
 | `architecture.md` | The map: processes, crates, how they connect, which folder to open, and an index of the runtime invariants. No per-topic docs beside it — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「Reference」). |
+
 ### Conventions — rules to follow
 
 | Folder/file | What it is |

@@ -66,6 +66,8 @@ Three processes — app (shell + frontend) · daemon · agent. The daemon owns t
 - **Shell** (`src-tauri`) — The daemon's resident client. Windows · tray · layout authority · screen-state persistence · finding/launching/stopping the daemon. Talks to the daemon over one WS connection and relays output per window. Does not own agents and does not depend on the agent crate. One window (main); pop-outs are created at runtime.
 - **daemon** — Owns `AgentManager`. Accepts the shell over WS and runs command-bus delivery · mail host · control plane (one HTTP server with MCP `/mcp` + CLI `/control/*`, identity = Bearer token). Connects to daemons on other PCs through a peer link (`link/peer/`, transport `iroh`).
 - **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · piped spawn for ACP adapters) · backend (the native Program (shell) + plugin harnesses (claude · codex) that run over ACP).
+- **plugin-host** — Loads and runs the harness plugins (wasm, wasmtime) and fills the harness port the agent crate defines.
+- **agent-harness-api** — The contract between the host and a harness plugin (WIT + mirrored Rust types, zero workspace dependencies).
 - **cli** — `engram.exe`. A spawned agent attaches to the daemon's control routes over HTTP (auth + delivery only).
 - **protocol** — Shell ↔ daemon wire contract + codec + ts-rs bindings (zero workspace dependencies).
 - **command** — Command-bus tooling (zero commands — commands are declared next to their producer).

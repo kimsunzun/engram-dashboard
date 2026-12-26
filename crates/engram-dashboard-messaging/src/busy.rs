@@ -20,7 +20,7 @@
 //!   gate**. If the proxy breaks (a structured backend with no turn events), add a real
 //! capability field (ADR-0104 capability principle).
 //! ★Callback discipline (load-bearing)★: `IdleNotifier::notify_idle` runs on the host's sweep task, and the host rings the same flush
-//!   channel from its output pump threads; both must do **only a non-blocking notification send** — injection, the messaging lock or
+//!   channel from whichever thread emitted the signal (a pump, a chat link's thread, a caller withdrawing an input); both must do **only a non-blocking notification send** — injection, the messaging lock or
 //! a blocking write would stall the sweep or every agent's output stream behind delivery. The flush worker that receives it does the flush.
 //! ★Known unverified (spec §7)★: whether the `result` line of a nested Task subagent leaks as a **parent turn end** signal; if so the
 //!   parent could be judged idle mid-turn and injected early (no loss, only timing). Left as a
