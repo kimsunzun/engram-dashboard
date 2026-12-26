@@ -11,6 +11,7 @@ The phone and tablet client of the user's own daemon. Status: design talk with t
 - PC-only code (windows, tray, starting the daemon) is split off as modules.
 - What outside extensions may do is limited; settle the inside first.
 - Tabs belong to each device; tabs made on the PC do not show on the phone (2026-12-27): 「pc에서 만든 탭은 폰에 안보여도됨. 어차피 저장도 공유못하잖아」.
+- The PC app's UI is being reworked in another session; this topic takes that as given and works on the mobile UI and its functions (2026-12-27): 「넌 UI는 수정한다는거 가만하고, 모바일 UI 및 기능 자체에 집중하면 될듯」. First to settle: the phone's first screen.
 
 ## Proposed, not decided
 
@@ -22,7 +23,7 @@ The phone and tablet client of the user's own daemon. Status: design talk with t
 
 ## Open
 
-- The home screen and bottom bar of the phone, and the order of the agent list (`ui-proposals.md` 2 and 3).
+- The first screen of the phone (`ui-proposals.md` 2 and 3) and how it treats several PCs (3a).
 - How a phone is registered with a PC and what it may do (T-183, T-11).
 - Does `src-tauri` build for Android at all? Not tried. Korean input in the terminal and chat speed in the phone WebView: not measured.
 - The two-PC check of S37 (iroh) was run at home 2026-12-26/27: PC to PC works, also over a phone hotspot; the checks left are in `docs/unverified-tests.md` on the S69 branch. It covers daemon to daemon only; a phone client's own connection (T-183) does not exist yet.
