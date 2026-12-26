@@ -53,7 +53,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 |---|---|
 | `tracking.md` | Open deferred items (T-). The "re-introduction point" is the trigger. When one is resolved, remove it, and if anything points to its number, move it to `tracking-archive.md` as one line. |
 | `tracking-archive.md` | Only those resolved items that other documents or code point to by number, one line each. Full text = git history. |
-| `unverified-tests.md` | The user's checklist — checks a change needed but that could not be run yet (a human click, a real desktop, two PCs, a second account, elevation). A row that passes moves to its Done section as one line. |
+| `unverified-tests.md` | The user's checklist — checks a change needed but that could not be run yet (a human click, a real desktop, two PCs, a second account, elevation) — run them together later. A row that passes moves to its Done section as one line. |
 
 ### Research — kept as evidence, reused
 

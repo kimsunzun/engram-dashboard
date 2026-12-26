@@ -1,0 +1,43 @@
+## Claim review
+
+Read-only code review. Runtime impact remains unmeasured.
+
+1. **partly** — Draft edits and each committed chat render reparse all rendered assistant Markdown. React can batch several streamed frames into one render. Memoize Markdown by text, hoist plugin arrays and renderer types, and subscribe `PreBlock` to language changes. Memoize `StructuredTextView` with a stable group-toggle callback and keep the draft in one persistent textarea child with the existing IME and Escape guards. Cache tool-result parsing by item identity, including misses. Coalesce item snapshots per animation frame while processing awaiting, queue and interrupt transitions per event. Flush on replay completion, cancel pending snapshots on reset or unmount, and preserve ADR-0242’s viewport and pin/unpin behavior. [RichSlot.tsx:183](../../../src/components/slot/RichSlot.tsx:183), [StructuredTextView.tsx:666](../../../src/components/slot/StructuredTextView.tsx:666), [Markdown.tsx:61](../../../src/components/slot/chat/Markdown.tsx:61)
+
+2. **confirmed** — Hidden tabs stay mounted under `display: none`. Their chats still accumulate frames and render in React. Defer the conversation snapshot while hidden and publish it on show. Preserve per-frame state handling and account for tooling that reads hidden DOM markers. [WindowLayout.tsx:261](../../../src/components/layout/WindowLayout.tsx:261), [RichSlot.tsx:192](../../../src/components/slot/RichSlot.tsx:192)
+
+3. **confirmed** — Both payloads broadcast app-wide. Fresh node references redraw bodies in the affected view. An unchanged-focus return is safe after slot validation under the layout lock. Propagate the unchanged result through both focus entry points so they skip notifications, and preserve the targeted command’s returned rows. [manager.rs:1087](../../../src-tauri/src/layout/manager.rs:1087), [apply.rs:592](../../../src-tauri/src/layout/apply.rs:592), [apply.rs:2234](../../../src-tauri/src/layout/apply.rs:2234), [commands/layout.rs:48](../../../src-tauri/src/commands/layout.rs:48)
+
+4. **partly** — In `tokio-tungstenite` 0.26.2, `false` leaves `TCP_NODELAY` at its default. Accept also leaves it alone. A second small daemon write can wait if the first remains unacknowledged. The input writer can race the application Ack, and delayed ACK on this Windows loopback path remains unverified. A/B test `TCP_NODELAY` on the accepted socket for echo latency. [ws.rs:174](../../../crates/engram-dashboard-transport/src/ws.rs:174), [ws.rs:527](../../../crates/engram-dashboard-transport/src/ws.rs:527), [Microsoft Winsock guidance](https://learn.microsoft.com/en-us/windows/win32/winsock/tcp-ip-specific-issues-2)
+
+5. **confirmed** — Kill blocks the ordered consumer despite using `spawn_blocking`. Bare detachment lets same-agent input or resize overtake retirement, delete cleanup see a live target, and `StopDaemon` see the old active count. `SpawnProfile` already detaches and can return the existing session. Kill Ack can precede reaping today. Any redesign needs explicit same-agent and shutdown ordering while allowing unrelated input through. [connection_core.rs:246](../../../crates/engram-dashboard-daemon/src/connection_core.rs:246), [connection_core.rs:1411](../../../crates/engram-dashboard-daemon/src/connection_core.rs:1411), [manager.rs:3020](../../../crates/engram-dashboard-agent/src/manager.rs:3020)
+
+6. **confirmed** — Each PTY starts a watcher that calls `try_wait` and sleeps 50 ms between polls. A Windows process-handle wait must preserve master close, pump drain, and natural-exit classification. [pty.rs:246](../../../crates/engram-dashboard-agent/src/transport/pty.rs:246)
+
+7. **confirmed** — The newline search restarts at byte zero after each append, giving quadratic scanning for a long partial line arriving in fixed-size chunks. Scan new bytes and preserve overflow resynchronization and EOF flushing. [claude/mod.rs:993](../../../crates/engram-dashboard-agent/src/backend/claude/mod.rs:993)
+
+8. **confirmed** — The existing-profile merge reports a change whenever the profile exists. The later `auto_restore` setter also saves unconditionally, though it usually changes the flag after an exit. Compare merged values, retain dirty retries, and account for unchanged launches succeeding where an unnecessary save failure currently refuses them. [manager.rs:1417](../../../crates/engram-dashboard-agent/src/manager.rs:1417), [manager.rs:2281](../../../crates/engram-dashboard-agent/src/manager.rs:2281), [profile.rs:621](../../../crates/engram-dashboard-agent/src/profile.rs:621), [profile.rs:789](../../../crates/engram-dashboard-agent/src/profile.rs:789)
+
+9. **confirmed** — Reachable if an observer resolved its PID before natural exit and another Claude later writes that PID’s file in the same sessions directory. The reaper leaves the watch registered. A missing file leaves it polling. The replacement file passes the numeric PID check, and the changed SID reaches the retained profile with `incarnation=None`. Resume can then use that SID. Retire watches by incarnation and reject callbacks already collected before retirement. The saved profile epoch survives exit. [reaper.rs:75](../../../crates/engram-dashboard-agent/src/reaper.rs:75), [session_file.rs:192](../../../crates/engram-dashboard-agent/src/backend/claude/session_file.rs:192), [daemon/lib.rs:446](../../../crates/engram-dashboard-daemon/src/lib.rs:446), [profile.rs:1047](../../../crates/engram-dashboard-agent/src/profile.rs:1047)
+
+10. **confirmed** — Fresh launch reads recursively scan referenced skill folders with empty tags and read admitted Markdown and YAML files. Resolution and stamping use the selected marker. A marker-only read must preserve marker precedence and explicitly account for the catalog refresh currently performed by the scan. [launch.rs:1042](../../../crates/engram-dashboard-asset-library/src/launch.rs:1042), [launch.rs:736](../../../crates/engram-dashboard-asset-library/src/launch.rs:736), [catalog.rs:281](../../../crates/engram-dashboard-asset-library/src/catalog.rs:281)
+
+11. **confirmed** — Each routed frame triggers one Tauri Channel eval per target window. In Tauri 2.11.3, larger frames also require an IPC fetch. The channel has no page-consumption backpressure. The upstream daemon queue is bounded. Batch by window with byte and frame limits, preserving sequence numbers and replay marker order. [output_channel.rs:30](../../../src-tauri/src/output_channel.rs:30), [daemon/link/server.rs:327](../../../crates/engram-dashboard-daemon/src/link/server.rs:327), `tauri/src/ipc/channel.rs:163`
+
+12. **confirmed** — Replay clones the entire ring, even for a tail request, then encodes and enqueues the selected frames under the subscribers lock. Use shared events and snapshot only the selected range. Preserve replay-before-live ordering and stop encoding once the connection queue fails. [output_core.rs:896](../../../crates/engram-dashboard-agent/src/output_core.rs:896), [agent_conn.rs:128](../../../crates/engram-dashboard-daemon/src/agent_conn.rs:128)
+
+## Missed
+
+- **Session discovery blocks tracker operations.** Every unresolved poll after a direct PID miss can scan the sessions directory under the shared watch lock, up to 15 attempts per observer. Code-proven work. [session_file.rs:94](../../../crates/engram-dashboard-agent/src/backend/claude/session_file.rs:94), [session_tracker.rs:154](../../../crates/engram-dashboard-agent/src/session_tracker.rs:154)
+- **Launch cleanup delays subsequent reaps.** Every exit with a launch lease can recursively delete files on the sole reaper thread. Later exits wait to leave the roster. Code-proven serialization. [reaper.rs:101](../../../crates/engram-dashboard-agent/src/reaper.rs:101), [launch.rs:1531](../../../crates/engram-dashboard-asset-library/src/launch.rs:1531)
+- **Codex tool completions can scan the transcript.** Each result searches backward for its call. Late or missing calls can traverse the entire retained item list, including during replay. Code-proven worst case. [structuredAccumulator.ts:275](../../../src/components/slot/structuredAccumulator.ts:275)
+
+## Top five by user-visible value per effort
+
+1. Memoize Markdown, cache tool-result parses, and isolate the input draft.
+2. Skip duplicate focus writes and broadcasts.
+3. Retire Claude session watches safely on exit.
+4. A/B test `TCP_NODELAY` on Windows loopback.
+5. Batch shell-to-webview output with bounded payloads.
+
+Most time went into tracing session tracking across exit, PID reuse, and resume.
