@@ -41,10 +41,10 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 ## Affected set = local, everything = CI
 
 - qa measures the working tree — it does not wait for commit · push. Main commits after qa.
-- At start, qa writes the tree it measured as a fingerprint and puts it in the report — the tree id made by adding only the payload's changed-file list onto a copy of the index, plus HEAD (the real index is not touched). Only the list is added, so untracked folders unrelated to the change do not mix in. Paths that exist in neither the working tree nor the index (the old path of a staged rename) are filtered out by `ls-files`:
+- At start, qa writes the tree it measured as a fingerprint and puts it in the report — the tree id made by adding only the payload's changed-file list onto a copy of the index, plus HEAD (the real index is not touched). Only the list is added, so untracked folders unrelated to the change do not mix in. Write the list to `$QA_TMP/changed.txt` first, one path per line — given as arguments, a list of about a thousand files fails with `Argument list too long`. Paths that exist in neither the working tree nor the index (the old path of a staged rename) are filtered out by `ls-files`:
   ```bash
   ( set -o pipefail; cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx" &&
-  git ls-files -z -c -o --exclude-standard -- <changed-file list> | GIT_INDEX_FILE="$QA_TMP/fp.idx" xargs -0 -r git add -A -- && T="$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree)" && echo "HEAD=$(git rev-parse HEAD) TREE=$T" )
+  tr -d '\r' < "$QA_TMP/changed.txt" | tr '\n' '\0' | xargs -0 -r git ls-files -z -c -o --exclude-standard -- | GIT_INDEX_FILE="$QA_TMP/fp.idx" xargs -0 -r git add -A -- && T="$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree)" && echo "HEAD=$(git rev-parse HEAD) TREE=$T" )
   ```
 - If no `HEAD=` line is printed, the fingerprint failed — put the printed error in the report. Do not discard the error output.
 - After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
