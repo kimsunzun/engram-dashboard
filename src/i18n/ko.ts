@@ -1112,6 +1112,10 @@ export const ko = {
     title: '실행 알림 - {agent}',
     close: '닫기',
   },
+  commandFailure: {
+    failed: '{command} 실패: {error}',
+    dismiss: '알림 닫기',
+  },
 } as const
 
 ko satisfies Translation<typeof ko>

@@ -1,5 +1,5 @@
 // ADR-0512: the in-page leave seam — the settings panels' pending-edits registry and `confirmLeave`, which a person's leave of slots
-//   from inside the page awaits before it runs (`runAsHuman` for the commands that declare `leaves`, the tab strip's ✕). A panel that
+//   from inside the page awaits before it runs (`runAsHuman` for the commands that declare `leaves`, the tab strip's ✕, the choice in `AgentMonitoringPicker`). A panel that
 //   can hold edits registers under its slot id for its whole mount; the leave reads the registration of each slot it would remove.
 // ★One registration per slot id, per window★ (module state — each window is its own webview). A registration is removed only by the
 //   unregister its own `register` call returned, and only while it is still the entry: a remount's registration survives the old
@@ -9,6 +9,7 @@
 // ★The prompt is `LeavePrompt`★ (one per window, mounted by `WindowLayout`), which draws the leave being asked here and ends it.
 
 import type { RunResult } from '../../components/ui/daemonWait'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
 export type { RunResult } from '../../components/ui/daemonWait'
 
@@ -45,6 +46,8 @@ export interface AskedLeave {
   id: number
   /** The listed slots that hold a registration, in registration order. */
   entries: readonly LeaveEntry[]
+  /** The text field the leave took the focus from ([`blurField`]) — the prompt gives it back; `null` = none. */
+  field: HTMLElement | null
   /** Ends the leave — `true` runs the action. Only the first call counts. */
   settle(leave: boolean): void
 }
@@ -103,9 +106,22 @@ export function blockLeaves(): () => void {
 }
 
 /**
+ * Blurs the text field that has the focus inside a panel being left, and returns it: a field that sends its edit on blur (the PC tab's
+ * Name) sends it now. A click on a leave control has blurred it already; a key has not. The caller owes the field its focus back.
+ */
+function blurField(listed: ReadonlySet<string>): HTMLElement | null {
+  const field = document.activeElement
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return null
+  const slotId = field.closest(SLOT_FRAME_SELECTOR)?.getAttribute('data-slot-id')
+  if (!slotId || !listed.has(slotId) || !registrations.has(slotId)) return null
+  field.blur()
+  return field
+}
+
+/**
  * Whether a person's leave of `slots` may run: at once `true` when none of them holds a registration with a run open or a pending edit;
  * otherwise the leave is asked (`LeavePrompt`) and this resolves with its answer. ★Resolves, never rejects★ — Cancel is `false`, so a
- * caller that only logs rejections (`fireAndForget`) logs nothing for it. One leave is asked at a time: another one while it is open
+ * caller that reports rejections (`fireAndForget`) reports nothing for it. One leave is asked at a time: another one while it is open
  * resolves `false` (logged), whatever its slots hold — and so does every leave while [`blockLeaves`] holds.
  */
 export function confirmLeave(slots: readonly string[]): Promise<boolean> {
@@ -115,16 +131,23 @@ export function confirmLeave(slots: readonly string[]): Promise<boolean> {
     return Promise.resolve(false)
   }
   const listed = new Set(slots)
-  // The runs are read here, in the call the leave control made — a run admitted before it (a Name sent by the blur onto that control)
-  //   is waited for.
+  const field = blurField(listed)
+  // The runs are read here, in the call the leave control made — a run admitted before it (a Name sent by the blur above, or by the blur
+  //   onto that control) is waited for.
   const entries = [...registrations]
     .filter(([slotId]) => listed.has(slotId))
     .map(([slotId, reg]) => ({ slotId, reg, runs: reg.inFlight() }))
-  if (entries.every(entry => entry.runs.length === 0 && !entry.reg.hasPendingEdits())) return Promise.resolve(true)
+  if (entries.every(entry => entry.runs.length === 0 && !entry.reg.hasPendingEdits())) {
+    // The panel may stay after all (the command is cancelled or refused, or shows its content elsewhere), and with no prompt nothing else
+    //   gives the focus back.
+    field?.focus({ preventScroll: true })
+    return Promise.resolve(true)
+  }
   return new Promise(resolve => {
     const leave: AskedLeave = {
       id: ++lastId,
       entries,
+      field,
       settle: go => {
         if (asked !== leave) return
         asked = null

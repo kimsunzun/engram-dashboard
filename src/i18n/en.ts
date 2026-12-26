@@ -1191,6 +1191,11 @@ export const en = {
     title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.
     close: 'Close',
   },
+  // The band of a click whose command failed (`KeybindingNotices.tsx`); a key's is `keybindings.keyRunFailed`.
+  commandFailure: {
+    failed: '{command} failed: {error}',
+    dismiss: 'Dismiss notice',
+  },
 } as const
 
 export type EnTable = typeof en

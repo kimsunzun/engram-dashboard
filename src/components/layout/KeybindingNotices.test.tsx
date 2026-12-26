@@ -1,4 +1,4 @@
-// The keymap's bands — key-run failures (one per key and command) and the keybindings-file band.
+// The command-failure bands (one per key and command, or per command for a click) and the keybindings-file band.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -30,6 +30,16 @@ describe('KeyFailureNotices', () => {
     expect(bands).toHaveLength(1)
     expect(bands[0].textContent).toContain(t('keybindings.keyRunFailed', { key: 'Ctrl+Tab', command: t('tab.next'), error: 'second' }))
     fireEvent.click(screen.getByLabelText(t('keybindings.dismissKeyRunFailed')))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a failure without a key (a click) names the command and the error, no shortcut; ✕ closes it', () => {
+    render(<KeyFailureNotices />)
+    act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: 'refused' }))
+    expect(screen.getByRole('alert').firstElementChild?.textContent).toBe(
+      t('commandFailure.failed', { command: t('tab.next'), error: 'refused' }),
+    )
+    fireEvent.click(screen.getByLabelText(t('commandFailure.dismiss')))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 

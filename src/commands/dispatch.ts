@@ -1,6 +1,8 @@
 // ADR-0055 ★Separation of the execution paths★:
-//   - fireAndForget(id, args)  ← human UI clicks (FIX-4): the result does not matter, a failure is only a warn. Swallowed.
-//   - runFromKey(id, args, key) ← the keymap: a failure is a warn and a band in this window (failure-reporting rule a).
+//   - fireAndForget(id, args)  ← human UI clicks (FIX-4): the result does not matter; a failure is a warn and a band in this window
+//     (failure-reporting rule a). A click whose work is no single command run reports with reportClickFailure.
+//   - runFromKey(id, args, key) ← the keymap: a failure is a warn and a band naming the key.
+//   - runAutomatic(id, args)   ← the screen itself, nobody acted: a failure is only a warn (rule c).
 //   - run(id, args)            ← cdp/__engramCmd/await call sites: expose the return · throw as is (await · error observation).
 //   Click/key consumers must reuse these helpers (do not reimplement the safety net — this file is the copy template).
 
@@ -11,22 +13,44 @@ import { getCommand, runAsHuman } from './registry'
 import type { CommandArgs, KeyContext } from './registry'
 
 /**
- * For consumers that do not await the result, such as clicks.
- * - Synchronous throw: catch with try/catch and warn (so the listener does not die).
- * - Asynchronous reject: swallow with Promise.resolve(result).catch — it does not narrow with instanceof Promise, so
+ * Runs `id` on the human path and hands a failure to `failed` (`how` = the log line's mark of an async one); nothing propagates.
+ * - Synchronous throw: caught, so the listener does not die.
+ * - Asynchronous reject: taken with Promise.resolve(result).catch — it does not narrow with instanceof Promise, so
  *   it also covers thenable/cross-realm Promises (FIX-3). run() itself is not touched, so await call sites lose nothing.
  */
-export function fireAndForget(id: string, args?: CommandArgs): void {
+function runGuarded(id: string, args: CommandArgs | undefined, failed: (err: unknown, how: string) => void): void {
   try {
-    // ★It is `runAsHuman`, not `registry.run`★: the callers of this path are human clicks (keys: [`runFromKey`]), so they
+    // ★It is `runAsHuman`, not `registry.run`★: the callers of this path are human clicks and what the screen itself starts for the person (keys: [`runFromKey`]), so they
     //   do not pass the `humanOnly` gate (the doc of that field is canonical). Reverting this to `run` would block the path by which a human
     //   creates codex from the tree menu — the gate was aimed only at the LLM path.
-    const result = runAsHuman(id, args)
-    // ADR-0348: a launch refusal is logged without the rows it carries (`loggable`).
-    Promise.resolve(result).catch((err) => console.warn(`[commands] '${id}' failed (async):`, loggable(err)))
+    Promise.resolve(runAsHuman(id, args)).catch((err) => failed(err, ' (async)'))
   } catch (err) {
-    console.warn(`[commands] '${id}' failed:`, loggable(err))
+    failed(err, '')
   }
+}
+
+function warnFailure(id: string, err: unknown, how: string): void {
+  // ADR-0348: a launch refusal is logged without the rows it carries (`loggable`).
+  console.warn(`[commands] '${id}' failed${how}:`, loggable(err))
+}
+
+/** For a person's click that does not await the result: a failure is a warn line and a band naming the command, one band per command. */
+export function fireAndForget(id: string, args?: CommandArgs): void {
+  runGuarded(id, args, (err, how) => reportClickFailure(id, err, how))
+}
+
+/**
+ * The failure of a click whose work the caller runs itself, shown as [`fireAndForget`]'s is — `id` = the command that work belongs to.
+ * Not for a caller that shows the failure in its own place.
+ */
+export function reportClickFailure(id: string, err: unknown, how = ''): void {
+  warnFailure(id, err, how)
+  reportKeyFailure({ key: null, commandId: id, message: errorText(err) })
+}
+
+/** For a run the screen starts itself, with nobody waiting on it: as [`fireAndForget`], but a failure is only a warn line (rule c). */
+export function runAutomatic(id: string, args?: CommandArgs): void {
+  runGuarded(id, args, (err, how) => warnFailure(id, err, how))
 }
 
 function errorText(err: unknown): string {

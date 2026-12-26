@@ -1,5 +1,6 @@
-// The keymap's bands (failure-reporting rules a and c) — drawn on the notice layer (`NoticeOverlay`) of every window:
-//   - a key-run failure band per key and command (`keymap/keyFailures.ts`), closable;
+// The command-failure bands and the keymap's file band (failure-reporting rules a and c) — drawn on the notice layer (`NoticeOverlay`) of
+//   every window:
+//   - a failure band per key and command, or per command for a click (`keymap/keyFailures.ts`), closable;
 //   - the keybindings-file band while the loaded file is not applied (`newer` · `unusable` · `oversized` · `unreadable`) or rows of it
 //     were skipped. Closing it hides it until the shell publishes another snapshot (`rev`).
 
@@ -9,9 +10,16 @@ import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } f
 import { getCommand } from '../../commands/registry'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
-import { dismissKeyFailure, keyFailures, subscribeKeyFailures } from '../../keymap/keyFailures'
+import { dismissKeyFailure, keyFailures, subscribeKeyFailures, type KeyFailure } from '../../keymap/keyFailures'
 import { userRowsOf } from '../../keymap/rows'
 import NoticeBand from './NoticeBand'
+
+function failureSentence({ key, commandId, message }: KeyFailure): string {
+  const command = getCommand(commandId)?.title() ?? commandId
+  return key === null
+    ? t('commandFailure.failed', { command, error: message })
+    : t('keybindings.keyRunFailed', { key, command, error: message })
+}
 
 export function KeyFailureNotices() {
   // ADR-0373: the command title and the sentence follow a language change while the band is open.
@@ -25,14 +33,10 @@ export function KeyFailureNotices() {
           severity="danger"
           role="alert"
           data-key-failure={f.commandId}
-          dismissLabel={t('keybindings.dismissKeyRunFailed')}
+          dismissLabel={f.key === null ? t('commandFailure.dismiss') : t('keybindings.dismissKeyRunFailed')}
           onDismiss={() => dismissKeyFailure(f.id)}
         >
-          {t('keybindings.keyRunFailed', {
-            key: f.key,
-            command: getCommand(f.commandId)?.title() ?? f.commandId,
-            error: f.message,
-          })}
+          {failureSentence(f)}
         </NoticeBand>
       ))}
     </>

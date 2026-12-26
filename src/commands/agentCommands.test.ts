@@ -440,7 +440,7 @@ describe('agent.interrupt', () => {
     await expect(run('agent.interrupt', { agentId: 'a1' })).rejects.toThrow(`CONFLICT: ${INPUT_LOCKED_REFUSAL}`)
   })
 
-  it('the human click path (fireAndForget) calls the same command too, and a refusal is only swallowed as a warning', async () => {
+  it('the human click path (fireAndForget) calls the same command too, and a refusal is warned, not propagated', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientMock.interruptAgent.mockImplementation(async () => {
       throw 'no turn to interrupt'

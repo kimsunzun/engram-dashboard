@@ -787,6 +787,44 @@ describe('the in-page leave seam (person)', () => {
   })
 })
 
+describe('a person\'s command the shell refuses keeps the focus in the text field of the panel it leaves there', () => {
+  const setSlotContent = vi.fn(async () => undefined)
+  it.each([
+    ['tab.close', { window: POPUP, view: 'v1' }, closeTabSpy],
+    ['window.close', { window: POPUP }, controlWindowSpy],
+    ['layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'empty' } }, setSlotContent],
+  ])('%s', async (id, args, spy) => {
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.dataset.slotId = 's1'
+    const field = document.createElement('input')
+    frame.append(field)
+    document.body.append(frame)
+    const unregister = registerPanel('s1', {
+      hasPendingEdits: () => false,
+      patch: () => ({}),
+      inFlight: () => [],
+      save: async () => ({ outcome: 'ok' }),
+    })
+    const { setSlotContent: original } = useViewStore.getState()
+    useViewStore.setState({
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: [{ id: 'v1', name: 'v1', named: true }], active: 'v1', version: 1 } },
+      layouts: { v1: { layout: { type: 'slot', id: 's1', content: { type: 'settings', tab: 'pc_connection' } } } as unknown as CachedView },
+      setSlotContent,
+    })
+    try {
+      field.focus()
+      spy.mockRejectedValueOnce(new Error('refused (test)'))
+      await expect(runAsHuman(id, args)).rejects.toThrow('refused (test)')
+      expect(document.activeElement).toBe(field)
+    } finally {
+      unregister()
+      frame.remove()
+      useViewStore.setState({ layouts: {}, setSlotContent: original })
+    }
+  })
+})
+
 // ADR-0448: the webview `agent.spawnInto` speaks the bus words — `harness` · `mode` reach the shell's `spawn_into` under those names.
 describe('agent.spawnInto → spawn_into', () => {
   // The shell answers `spawn_into` with the agent and its notices (ADR-0491).

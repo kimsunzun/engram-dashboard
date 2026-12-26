@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LaunchRefusedError } from '../api/agentClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
-import { fireAndForget, runFromKey } from './dispatch'
+import { fireAndForget, reportClickFailure, runAutomatic, runFromKey } from './dispatch'
 import { __resetRegistryForTest, register, type KeyContext } from './registry'
 
 beforeEach(() => {
@@ -74,6 +74,55 @@ describe('fireAndForget (ADR-0055 fire-and-forget safety net)', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(warn).toHaveBeenCalled()
+  })
+})
+
+describe('fireAndForget (failure band — failure-reporting rule a)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  it('a synchronous throw and an async reject each show a band with the command id and the error, and no key', async () => {
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error('nope') } })
+    register({ id: 'later', title: () => 'Later', run: () => Promise.reject('refused') })
+    fireAndForget('boom')
+    expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'boom', message: 'nope' })])
+    fireAndForget('later')
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(2))
+    expect(keyFailures()[1]).toMatchObject({ key: null, commandId: 'later', message: 'refused' })
+  })
+
+  it('one band per command: a repeat replaces its text; the same command run by a key keeps its own band', () => {
+    let n = 0
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error(`n${++n}`) } })
+    fireAndForget('boom')
+    fireAndForget('boom')
+    expect(keyFailures().map(f => f.message)).toEqual(['n2'])
+    runFromKey('boom', {}, { key: 'f2', area: 'global', args: {}, target: null, areaElement: document, repeat: false })
+    expect(keyFailures().map(f => f.key)).toEqual([null, 'F2'])
+  })
+
+  it('reportClickFailure (work the caller runs itself) warns and shows the same band', () => {
+    reportClickFailure('tab.switch', new Error('gone'))
+    expect(console.warn).toHaveBeenCalledWith("[commands] 'tab.switch' failed:", expect.any(Error))
+    expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'tab.switch', message: 'gone' })])
+  })
+})
+
+describe('runAutomatic (nobody acted — failure-reporting rule c)', () => {
+  it('runs with the human mark; a throw and a reject are only warned — no band', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = vi.fn()
+    register({ id: 'ok', title: () => 'ok', run: spy })
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error('nope') } })
+    register({ id: 'later', title: () => 'Later', run: () => Promise.reject('refused') })
+    runAutomatic('ok', { a: 1 })
+    expect(spy).toHaveBeenCalledWith({ a: 1 }, { human: true })
+    runAutomatic('boom')
+    runAutomatic('later')
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[commands] 'later' failed (async):", 'refused'))
+    expect(warn).toHaveBeenCalledWith("[commands] 'boom' failed:", expect.any(Error))
+    expect(keyFailures()).toEqual([])
   })
 })
 
