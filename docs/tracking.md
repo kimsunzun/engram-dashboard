@@ -12,6 +12,9 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-314 | The daemon log grows by one WARN line per refused PC-link mail: 54,500 lines (11.9 MB) in a 19 s burst (PC-link soak 2026-12-27) | Bug | Not started — low |
+| T-313 | Mails handed over back to back to one agent on another PC can arrive out of order (PC-link soak 2026-12-27); a send that waits for its answer keeps the order | Bug | Not started — low, needs a decision whether order is promised |
+| T-312 | After the other PC's daemon is killed and starts again within 30 s, mail to it fails for about 10 s more, though mail from it already works (PC-link soak 2026-12-27) | Bug | Not started — cause traced, ADR-0389 decision 8 |
 | T-311 | Left over from the S74 comment check: comments that still describe the removed codex JSON link (agent `launch.rs` `LaunchKit` · `LaunchArtifacts` and two notice codes, `profile.rs` `last_applied_instructions_hash`, `acp/session.rs` handshake budget, `acp/turn.rs` `INPUT_QUEUE_LIMIT`, `transport/pty.rs` `WriterStop` · `start`) · `AgentManager::can_resume_profile` has no caller but tests that scan the source · `#[allow(dead_code)]` on `link::peer` (daemon `link/mod.rs`) may no longer be needed (needs a build) · two steps labelled 8.5 in the daemon's `run` | Minor feature · cleanup | Not started (2026-12-27) |
 | T-310 | Possible content in the log, by reading only: a daemon command that writes and succeeds after its deadline has up to 512 characters of its answer logged (daemon `command_delivery.rs` `log_late_local`). The rule on `LocalCommands::run` was checked for `agent.*` and `usage.*` only; `library.*` and `preset.*` write commands came later — check whether their answers can carry file text or full paths. Read commands (`library.read`) are not affected: their answers are never logged | Bug | Not started — found folding the structure docs (S74, 2026-12-27) |
 | T-309 | Flaky in CI: daemon `link::peer::runtime::tests::mail::an_overdue_flood_is_bounded` (`mail.rs:456` panic `a route to that PC`) failed once in run 51985369844 (2026-12-26, commit 95e0b26d, one binding file changed against a green master); the same commit passed on the one re-run. Read, not measured: `hosted_pair` waits until both PCs show online, and `raw` then takes the route at once — the route may be entered or replaced a moment later | Bug | Watch — seen once 2026-12-26; reproduce before any change, no timeout or sleep fit (ADR-0038) |
@@ -636,6 +639,28 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-314. One WARN line per refused PC-link mail
+- **Status:** not started · found 2026-12-27 in the PC-link soak (test build of ba19d1ae, loopback).
+- **Seen:** a burst far over the in-flight cap wrote 54,500 WARN lines (11.9 MB) in 19 s; a listed PC that ignores the limits caused 3,135 lines in 20 s.
+- **Where:** daemon `link/peer/runtime.rs` `send_mail` ("too many mails waiting for a verdict") and `on_mail` ("its receive queue is full"). Refusals of PCs that are not listed are already folded (`gate.rs`); these are not.
+- **Not checked:** whether the log has a size limit.
+- **Reproduce:** branch `v0.5.0/test/pc-link-soak`, `soak-run.sh 2-burst burst`.
+
+### T-313. Back-to-back mails to one agent on another PC can arrive out of order
+- **Status:** not started · found 2026-12-27 in the PC-link soak (test build of ba19d1ae, loopback).
+- **Seen:** 47 and 30 of 2,000 mails out of order (two seeds) when the sender does not wait; 0 of 4,500 per seed when the next mail follows the answer or comes 1 ms or 20 ms later. None lost or duplicated.
+- **Cause (by reading):** daemon `link/peer/runtime.rs` `PeerLink::send_mail` spawns one task per mail, and the mail joins the link's queue inside that task.
+- **Not checked:** parallel `eg_send` calls through `/mcp`. An `eg_send` that waits for its answer is not affected.
+- **Open:** whether sending order is promised at all — the code and the TRD promise it on the receiving side only.
+- **Reproduce:** branch `v0.5.0/test/pc-link-soak`, `soak-run.sh 1-order order`.
+
+### T-312. After a kill and quick restart of the other PC's daemon, mail to it fails for about 10 s more
+- **Status:** not started · found 2026-12-27 in the PC-link soak (test build of ba19d1ae, two processes on loopback); not yet seen on two real PCs.
+- **Seen:** 26 of 26 kills: the first mail to the restarted PC was delivered 10.10 – 10.22 s after its restart; mail sent before that ended "unconfirmed" and did not arrive. After a normal stop (26 of 26) 0.10 – 0.22 s. Mail from the restarted PC works at once. The sender is told "unconfirmed", so nothing is lost silently.
+- **Cause (traced):** daemon `link/peer/book.rs` `LinkBook::link_up` — a link of a new run (`instance`) while the old link still looks alive sends a `Probe` on the old one and keeps `chosen` on it until `PROBE_WINDOW` (10 s) ends; mail follows `chosen`.
+- **Part of the design:** the probe is the duplicate-identity check of ADR-0389 decision 8 (a), so a shorter window or sending on the new link meanwhile touches that decision.
+- **Reproduce:** branch `v0.5.0/test/pc-link-soak`, `SOAK_CYCLES=26 SOAK_BOTH_DIAL=0 soak-run.sh 4-disruption disruption`.
 
 ### T-303. The n0 relay throttles a PC that sends almost nothing
 - **Status:** not started · found 2026-12-27 in the logs of the S37 two-PC test (release build c7977225); no harm seen by the user.
