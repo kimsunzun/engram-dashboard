@@ -594,3 +594,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0545](0545-people-read-docs-human-and-everything-else-under-docs-stays.md) | People read docs/human and everything else under docs stays agent-facing | Accepted |
 | [0551](0551-one-shell-crate-serves-pc-and-phone-split-into-pc-and-mobile.md) | One shell crate serves PC and phone, split into pc and mobile folders that shared code never names | Accepted |
 | [0552](0552-a-phone-is-a-client-of-the-daemon-with-a-key-and-a-list-of.md) | A phone is a client of the daemon with a key and a list of its own over one shared iroh endpoint | Accepted |
+| [0553](0553-what-a-phone-may-not-do-is-one-table-in-the-daemon-and.md) | What a phone may not do is one table in the daemon, and commands, answers and questions stay with the PC app | Accepted |
