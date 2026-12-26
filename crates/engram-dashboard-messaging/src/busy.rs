@@ -19,9 +19,9 @@
 //! `LiveAgent::turn_signal` (ADR-0116 decision 7), and the send path injects at once for `turn_signal == false` **without asking this
 //!   gate**. If the proxy breaks (a structured backend with no turn events), add a real
 //! capability field (ADR-0104 capability principle).
-//! ★Callback discipline (load-bearing)★: `IdleNotifier::notify_idle` is also called on **the host's output pump thread**; its
-//!   implementation must do **only a non-blocking notification send** — injection, the messaging lock or
-//! a blocking write would stall every agent's output stream behind delivery. The flush worker that receives it does the flush.
+//! ★Callback discipline (load-bearing)★: `IdleNotifier::notify_idle` runs on the host's sweep task, and the host rings the same flush
+//!   channel from whichever thread emitted the signal (a pump, a chat link's thread, a caller withdrawing an input); both must do **only a non-blocking notification send** — injection, the messaging lock or
+//! a blocking write would stall the sweep or every agent's output stream behind delivery. The flush worker that receives it does the flush.
 //! ★Known unverified (spec §7)★: whether the `result` line of a nested Task subagent leaks as a **parent turn end** signal; if so the
 //!   parent could be judged idle mid-turn and injected early (no loss, only timing). Left as a
 //! real-harness measurement item.
@@ -47,8 +47,8 @@ pub const BUSY_MAX_TURN: Duration = Duration::from_secs(30 * 60);
 
 /// ★Idle gate lookup seam (ADR-0012)★ — the only door through which MessagingService asks "can this recipient receive mail now"; the
 ///   service calls only `busy_reason` (delivery decision = `is_some()`, hint = that value).
-/// ★Contract★: a pure query — no side effects, no blocking (short locks only); safe to call **while holding** the messaging lock (current
-///   sites call outside it, but this keeps future sites deadlock-free).
+/// ★Contract★: a pure query — no side effects, no blocking (short locks only); must not take the messaging lock — `drain_queue`
+///   (`service.rs`) calls it **while holding** that lock.
 pub trait BusyGate: Send + Sync {
     fn is_busy(&self, id: PeerId, epoch: u32) -> bool;
 
@@ -108,8 +108,8 @@ pub trait TurnFacts: Send + Sync {
     fn in_turn_snapshot(&self) -> Vec<(PeerId, u32, Instant)>;
 }
 
-/// ★Turn-end (idle transition) notification seam★ — where the host reports "this agent's turn ended" and where the limit sweep wakes a
-///   stopped turn; production = a non-blocking send to the flush worker channel.
+/// ★Idle doorbell seam★ — how the limit sweep (`BusyPolicy::sweep_stale_busy`) wakes a stopped turn; production = a non-blocking send to
+///   the flush worker channel. The host rings that channel for a real turn end on its own path (daemon `MessagingFlushSink::turn_ended`).
 /// ★Contract (load-bearing)★: **non-blocking and non-reentrant** (module header callback discipline). ★Idempotency dependence (accepted)★:
 ///   a notification goes out on **every turn-end signal**, transition or not — narrowing to
 /// "only when the previous state was busy" would drop the notification for a turn ending at once with no assistant event, stranding

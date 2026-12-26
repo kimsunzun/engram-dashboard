@@ -835,6 +835,7 @@ function ValueText({
 /**
  * Opens downward first, flipping upward from the summary's top edge if it does not fit (flipping from the bottom edge would cover the summary). If neither fits, it falls back to the slot right-click menu's push, and ★then the popup may partly cover the summary★ (staying on screen comes first). Horizontally exactly that menu's rule (R7).
  */
+// ADR-0498 · ADR-0429: not yet on the shared placement — this popup stays in the slot's DOM with no height cap; a new popup uses `FloatingLayer`.
 function placePopup(anchor: Anchor, w: number, h: number, vw: number, vh: number): { top: number; left: number } {
   const pushed = clampMenuPosition(anchor.left, anchor.bottom, w, h, vw, vh)
   const below = anchor.bottom + ANCHOR_GAP

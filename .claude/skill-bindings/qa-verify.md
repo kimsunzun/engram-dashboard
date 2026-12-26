@@ -4,7 +4,7 @@ Open only when `qa.md` points here. The temp folder (`$QA_TMP`) · split runs ·
 
 ## The CI jobs run locally — when CI cannot be used
 
-Run the jobs of `ci.yml` locally, one after another — to find the failures a full CI run (`qa.md` "Run table") would find. ★A local run never authorizes a master merge★: it measures this PC and its working tree, not a commit. If CI cannot be used, ask the user (`docs/handbook/branch-commit.md`).
+Run the jobs of `ci.yml` locally, one after another — to find the failures a full CI run (`qa.md` "Run table") would find. ★A local run never authorizes a master merge★: it measures this PC and its working tree, not a commit. If CI cannot be used, ask the user (`docs/workflow/branch-commit.md`).
 
 ### Rust jobs — `rust-shell` · `rust-daemon` · `rust-plugin-host` · `rust-crates`
 

@@ -17,6 +17,8 @@ use engram_dashboard_messaging::envelope::{new_msg_id, Entrance, EnvelopeFormat}
 use super::registry::{BoundIdentity, ControlRegistry};
 
 /// The cap on the body string itself — separate from the MCP route's transport-layer cap (`mcp_server` `RequestBodyLimitLayer`).
+/// Keep equal to `messaging_host::REMOTE_LIMITS`: the receiving PC re-checks the body, so a larger cap here is refused there (`REMOTE_LIMIT`).
+// ADR-0390
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// The normalized control command (ADR-0086) both entrances build and hand to `handle_send`.
@@ -49,6 +51,8 @@ pub struct SendContract {
 ///
 /// Load-bearing for daemon stability: the ledger computes `created_at + reply_by` (`Instant + Duration`), which panics on overflow — without a cap one `--reply-by 99999999999999s`
 /// could kill the sweep task. 30 days suffices for the in-memory stage (parking TTL 24h; a restart wipes the ledger).
+/// Keep equal to the kernel's `service::MAX_REMOTE_REPLY_BY`: a longer deadline would fail every row to another PC (`REMOTE_REFUSED`).
+// ADR-0390
 const MAX_REPLY_BY_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// Floor of `reply_by` — 1 minute; under is bounced.

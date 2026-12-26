@@ -1,6 +1,6 @@
 # GitHub Pages — publishes the human architecture overview page only. Read ADR-0435 (`docs/decisions/0435-*`) before changing this workflow.
 #
-# What it publishes: `docs/reference/architecture.html` as `/architecture.html` (plus an `index.html` that forwards to it).
+# What it publishes: `docs/human/architecture.html` as `/architecture.html` (plus an `index.html` that forwards to it).
 # Nothing else in the repository becomes part of the site. README's Architecture link points at
 # https://kimsunzun.github.io/engram-dashboard/architecture.html.
 # Pages source must be "GitHub Actions" (repo Settings → Pages, or `gh api -X POST repos/<owner>/<repo>/pages -f build_type=workflow`).
@@ -10,7 +10,7 @@ on:
   push:
     branches: [master]
     paths:
-      - 'docs/reference/architecture.html'
+      - 'docs/human/architecture.html'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p _site
-          cp docs/reference/architecture.html _site/architecture.html
+          cp docs/human/architecture.html _site/architecture.html
           printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Engram Dashboard</title>' \
             '<meta http-equiv="refresh" content="0; url=architecture.html">' \
             '<a href="architecture.html">Architecture overview</a>' > _site/index.html

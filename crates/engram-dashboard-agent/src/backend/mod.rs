@@ -265,8 +265,8 @@ pub(crate) fn builtin_harness_ids() -> Vec<String> {
 
 /// Whether this profile **can be resumed with the stored sid** = the resume axis of its harness ∧ a stored sid exists.
 ///
-/// ★Keeps the activation entries from each writing this rule★: boot restore, the command bus and WS all call here (through
-///   [`crate::manager::AgentManager::can_resume_profile`], which resolves the harness); a copy could transcribe one of the two terms and
+/// ★Keeps the activation entries from each writing this rule★: boot restore, the command bus and WS all call here (the last two through
+///   [`crate::manager::AgentManager::activation_mode`], which resolves the harness); a copy could transcribe one of the two terms and
 ///   only that entry would silently decide differently.
 /// ★Does not know an explicit resume request★ — the calling entry decides whether to add it.
 // ADR-0185

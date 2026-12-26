@@ -1,4 +1,4 @@
-// The shared waiting piece (`docs/reference/settings-ui-conventions.md` rule 6) on virtual time: the lock, the 1 s label, the outcome
+// The shared waiting piece (`docs/conventions/settings-ui-conventions.md` rule 6) on virtual time: the lock, the 1 s label, the outcome
 //   classes, the per-RPC deadline of the real `ProtocolClient` over a fake transport, the scope a leave waits on, and unmount.
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'

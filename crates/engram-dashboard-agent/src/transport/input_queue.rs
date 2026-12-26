@@ -215,7 +215,7 @@ impl InputQueue {
 ///   (「cap exceeded」) while nothing goes out. Same discipline as the `spawn` failure branch (`pty.rs`): **no writer → close
 ///   the queue and reject honestly from then.**
 /// ★`agent` is for log attribution★ — these warnings are the **only trace** of a 「write that failed after acceptance」
-///   (`docs/reference/logging-conventions.md`).
+///   (`docs/conventions/logging-conventions.md`).
 pub(crate) fn drain(
     queue: &InputQueue,
     label: &str,
@@ -245,7 +245,7 @@ pub(crate) fn drain(
 
     if let Err(caught) = outcome {
         let reason = format!("{label} input writer panicked: {caught}");
-        // Level = error: this agent's input path died **unrecoverably** and a person must look (`docs/reference/logging-conventions.md`
+        // Level = error: this agent's input path died **unrecoverably** and a person must look (`docs/conventions/logging-conventions.md`
         //   level table).
         tracing::error!(agent = %agent, "{reason}");
         queue.close(&reason);

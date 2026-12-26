@@ -327,8 +327,8 @@ pub struct AgentProfile {
     #[serde(default)]
     pub notice_fingerprint: Option<String>,
 
-    /// The current backend session id. **Mutable** — written right before the incarnation's first user turn goes out (ADR-0226), and
-    ///   updated by the session_tracker
+    /// The current backend session id. **Mutable** — written right before the incarnation's first user turn goes out, on an ACP chat at
+    ///   its first-turn evidence instead (ADR-0226 · `session_id_latch.rs`), and updated by the session_tracker
     /// watcher on `/clear` etc. `None` = no conversation to resume.
     ///
     /// ★The neutral name is intended★ — it does not say who draws the id: claude receives the id we chose via `--session-id`, codex tells

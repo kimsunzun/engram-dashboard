@@ -18,7 +18,7 @@
 //!   blocking-pool thread and never wait for a link — endpoint and link results show in `peer.list`. An agent's gated call never waits
 //!   for the human either.
 //!
-//! The answers are for an LLM caller (`docs/reference/llm-command-conventions.md`): one query for the whole area (`peer.list`, filter by
+//! The answers are for an LLM caller (`docs/conventions/llm-command-conventions.md`): one query for the whole area (`peer.list`, filter by
 //!   one PC), a PC named by `--name` or `--id` (separate arguments), refusals that say what to do next, and `actions` in `peer.list`
 //!   naming every state that needs a human.
 
@@ -1389,6 +1389,8 @@ impl AppPeerState {
 
 impl crate::peer_state::PeerStateSource for AppPeerState {
     fn state(&self) -> PeerState {
+        // ADR-0389 d3: `list` directly, never `PeerCommands::call` — `call` makes this PC's identity on first need, and a push to the app
+        //   must not (the shell's `daemon_client::peer_cache` relies on it, so app start makes no ID).
         match list(
             &self.approvals,
             PeerListArgs {

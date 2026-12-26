@@ -1,8 +1,10 @@
 //! AgentSession — one agent = OutputCore (output side) + `Box<dyn AgentTransport>` (channel/resource side), exposing a surface independent
 //!   of the transport kind.
 //!
-//! Ownership split: master/child/shutdown/job/reader/writer → transport (PtyTransport); subscribers/replay/seq/status/finalized → core
-//!   (OutputCore).
+//! Ownership split: the child, its terminal or pipes, its process group and the shutdown → transport (a chat link also its turn state
+//!   and input queue — `acp/link.rs` `State`); subscribers/replay/seq/status/finalized and the waiting-input registry with its seal → core
+//!   (OutputCore — the session only reads that registry, ADR-0231); id/cwd/epoch/cols/rows, the first-submission latch and the mid-turn
+//!   policy → here.
 //! Every method touches only its own fields (cols/rows atomics) or delegates to core/transport. Zero tauri imports.
 
 use std::path::PathBuf;

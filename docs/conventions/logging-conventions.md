@@ -19,13 +19,13 @@
 
 | Level | Criterion | Actual examples |
 |---|---|---|
-| **error!** | **Data at risk or unrecoverable** — a person must see it (even if isolation recovers it) | agents.json · presets.json load — corrupt → empty list (copied aside just before the first save) · new edition · read failure → empty list + read-only for that whole run (agent `persistence/mod.rs` load · ADR-0291), serialization failure, panic (`daemon/lib.rs:91`, reaper isolation recovery `reaper.rs:196`), instance guard · data_dir failure |
-| **warn!** | **Abnormal but falls back safely** (no data risk) | resume failure → fresh fallback (`manager.rs:324`), a corrupt agents.json copied aside to `.corrupt` just before the first save (a save of the same file), accept failure |
+| **error!** | **Data at risk or unrecoverable** — a person must see it (even if isolation recovers it) | agent-profiles.json · presets.json load — corrupt → empty list (copied aside just before the first save) · new edition · read failure → empty list + read-only for that whole run (agent `persistence/mod.rs` load · ADR-0291), serialization failure, panic (`daemon/lib.rs:91`, reaper isolation recovery `reaper.rs:196`), instance guard · data_dir failure |
+| **warn!** | **Abnormal but falls back safely** (no data risk) | a failed resume, which ends the agent and starts no new conversation (agent `manager.rs`, ADR-0082), a corrupt agent-profiles.json copied aside to `.corrupt` just before the first save (a save of the same file), accept failure |
 | **info!** | Normal lifecycle events (of interest to the operator). Default is warn so they are not seen normally, but turning it on shows the flow | agent spawn (`manager.rs:169`), restore start/result, daemon · thread start/stop, connection established (`Server::run_connection` of the daemon's `link/server.rs`) |
 | **debug!** | Detailed flow · diagnostics. Only while debugging | connection accepted (`Server::run` of the daemon's `link/server.rs`), reaper/thread exit, trivial handle cleanup failure |
 | **trace!** | Only ultra-high-frequency hot paths. Currently unused (0 cases) | (per-frame output chunks etc. — be careful when introducing) |
 
-One-line reading: **data at risk/unrecoverable (error) → odd but safe fallback (warn) → normal but worth tracing (info) → internal detail (debug).** (agents.json is error for both corruption and read failure — corruption is a signal that the registry is lost, and a read failure blocks saving for that whole run · if the copy-aside afterwards succeeds it is warn — a branching example.)
+One-line reading: **data at risk/unrecoverable (error) → odd but safe fallback (warn) → normal but worth tracing (info) → internal detail (debug).** (agent-profiles.json is error for both corruption and read failure — corruption is a signal that the registry is lost, and a read failure blocks saving for that whole run · if the copy-aside afterwards succeeds it is warn — a branching example.)
 
 ## Format
 

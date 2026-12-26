@@ -13,7 +13,7 @@
 
 ### Design
 
-- **Do not fix a non-obvious technical defect (concurrency · timing · flaky · performance · memory) by guessing or by tuning magic numbers · timing constants** — follow `docs/reference/debugging-conventions.md` for when it applies and the procedure. (ADR-0038)
+- **Do not fix a non-obvious technical defect (concurrency · timing · flaky · performance · memory) by guessing or by tuning magic numbers · timing constants** — follow `docs/conventions/debugging-conventions.md` for when it applies and the procedure. (ADR-0038)
 - **Borrow only the pattern from external code.** If it must be copied as is, report the source and license before copying.
 - **A third-party library goes behind a purpose interface if any one of the three below is "yes"; if all three are "no", just use it** — ① does it touch the outside (disk · network · process · OS · external service)? ② is it likely to change (RC · few maintainers · unsure of the choice)? ③ does its type spread to many places · many crates? The unit to wrap is the purpose, not the library — do not make a 1:1 thin wrapper. Do not wrap language standards · foundations (serde · tokio · React · Zustand) · pure helpers used in one place only. (`docs/tracking.md` T-61)
 
