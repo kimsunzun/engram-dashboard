@@ -9,6 +9,18 @@ In a chat slot every key typed in the input box, and every stream update that is
 - Canonical ADRs to keep: ADR-0145 (the input box is one element that never remounts) · ADR-0242 (scroll follow) · ADR-0373 (language switch reaches memoized parts) · ADR-0044 · 0231 · 0244 (awaiting, queued input, interrupting) · ADR-0505 (`chat.send` handler).
 - Tracking: none · related T-148 (frontend module split — the user's decision, not part of this).
 
+## Result (2026-12-27)
+
+(1) and (2) are done. Measured in headless Edge with the production build, median / p95 in ms; an answer is about 1,500 characters with a code block:
+
+| Turns | Key to paint, before | Key to paint, after | Main thread per streamed delta, before | After |
+|---|---|---|---|---|
+| 20 | 86 / 132 | 7 / 11 | – | – |
+| 100 | 402 / 526 | 13 / 23 | 387 / 644 | 39 / 61 |
+| 300 | 1062 / 1278 | 31 / 45 | 1082 / 1901 | 78 / 116 |
+
+Typing no longer renders or parses the conversation (0 renders for 12 keys in the live app). A streamed delta still renders every row, without parsing it.
+
 ## Documents
 
 - No TRD: no new decision for (1) and (2).
