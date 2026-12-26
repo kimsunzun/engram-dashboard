@@ -1,49 +1,76 @@
-# S73 merged to master; S72 (tray follow-ups) ready, waits for one mouse check before its merge
+# S76: make the chat view redraw only what changed — diagnosed and approved, no code written yet
 
-## What to know first
-- **S72 is not merged on purpose.** The user approved the merge on the condition "reviews and QA pass and CI is green". QA ended PARTIAL: the PC was locked, so a real mouse drag of the window with a dialog open was never done. Everything else passed. Ask the user for that one check (or for a merge without it); do not merge on your own reading of the condition.
-- The user finds long lists tiring and wants one question at a time.
+## Know first
+- The user opens this session in wt3 to carry out the fix: 「그럼 그쪽 핸드오프 준비해줘 실행하게.」 After the load report, start when they say go; do not ask again whether to fix the chat view.
+- User-facing replies: Korean, answer first, one item at a time (「일단 먼저 고칠거 먼저 얘기해봐. 하나씩」), described by what happens on screen. Do not bring in `docs/tracking.md` items when the user asks about the audit findings (they objected on 2026-12-27).
+- This folder held the plugin work (S52), merged as f581c66e; its user checks and pending decisions are in `docs/unverified-tests.md` and `docs/tracking.md`, and its last handoff is `.claude/handoff/history/` on branch `v0.5.0/feat/agent-harness-plugins`. An idle S52 session may still be open on this folder; it must not be used while this branch is checked out.
+- Other sessions work in the other worktrees (main folder, wt2, wt4, wt-factory). Stay in wt3.
+- Few workers at a time: 「세션은 너무 많이돌면 끊기니깐 적당히 돌리고.」 (the audit ran at most two at once).
 
 ## One-line status · next first action
-- Status: S73 build output cleanup is on master (9f8796fa, pushed). S72 is implemented, reviewed (PASS), pushed, master merged in.
-- Next: read the CI of S72's head (`gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups`), then ask the user to do the drag check: Settings › PC connection › Add PC (link off), drag the top row by its empty part and by a tab head → the window moves, the tab does not switch, the dialog stays. When it holds: move that row of docs/unverified-tests.md to Done and merge (docs/handbook/branch-commit.md).
+Status: cause read in code and cross-reviewed, fix approved, nothing implemented or measured. Next first action (proposal): `/engram-implement "S76: the chat view redraws only what changed — typing does not redraw the conversation, unchanged messages are not parsed again"`, beginning with the "before" measurement of typing delay in a long conversation.
 
-## Repo state (measured 20261224-0710)
-- I:/Engram/apps/engram-dashboard-wt2: branch v0.5.0/fix/tray-test-followups at 11cbff81 + this handoff commit, level with origin before it; 0 behind origin/master (9f8796fa); no tracked changes. Untracked: old handoff attachments, .claude/explain/2026-12-23-tray-test-structure.html (one-off explanation page), bindings/ at the root (generated files in the wrong place, not from this session).
-- The S73 worktree (engram-dashboard-wt5) was removed after the merge.
+## The problem (read in code at 88faf74b, not measured)
+- `src/components/slot/RichSlot.tsx` `LiveRichSlot`: the draft (`input` state) and the conversation (`items` state) are in one component, so every key renders `StructuredTextView` again.
+- `src/components/slot/StructuredTextView.tsx`: not memoized, and `onGroupToggle` is a new function on every render.
+- `src/components/slot/chat/Markdown.tsx` `Markdown`: not memoized; `remarkPlugins`, `rehypePlugins` and `components` are new on every render, so every answer is parsed again (highlight and math included), and the inline `components` functions remount every code block.
+- React Compiler is not on (nothing in `vite.config.ts` or `package.json`).
+
+## What to do
+1. Typing does not redraw the conversation. Two ways: memo `StructuredTextView` and give it a stable `onGroupToggle` (smaller; main's preference), or move the draft into its own child component (what the user was told as 「입력창 분리」). The screen result is the same; pick while implementing.
+2. An unchanged message is not parsed again: memo `Markdown` by its props (`markdown`, `untrusted`) and move plugins and components to module level.
+3. Measure again. Only if it is still heavy: at most one conversation update per animation frame, then hidden tabs drawn when shown. Both change when things are drawn, so tell the user first.
+
+## Must not break
+- Language switch: a memoized part does not see the switch from its parent. Parts that call `t()` (the code block's copy button in `PreBlock`, rows of `StructuredTextView`) need `useLanguage()` (`src/i18n/react`; ADR-0373, pattern in `LayoutLeaf.tsx`).
+- The textarea is one element that never remounts (ADR-0145); the `chat.send` handler closes over the current draft and absence (ADR-0505); the `onKeyDown` stopPropagation shield stays (T-281); Korean IME input.
+- Scroll follow and expanding a tool group (ADR-0242); awaiting, queued input, interrupting (ADR-0044, 0231, 0244).
+- `Markdown` has a second user since the merge: `src/slots/library/detail/FileBody.tsx` with `untrusted` (links and images inert) — keep that split when hoisting `components`.
+- The message being streamed is still parsed on each update after (1) and (2); that is expected, not a miss.
+
+## Repo state (measured 20261227-022657)
+- wt3 = `I:/Engram/apps/engram-dashboard-wt3`, branch `v0.5.0/fix/chat-rerender` cut from origin/master 88faf74b, HEAD f51a03d2 (docs only), 1 ahead / 0 behind origin/master, pushed. Working tree clean. This handoff's commit comes on top.
+- `package-lock.json`, `Cargo.lock` and `plugins` do not differ between the old and the new branch, so `node_modules` was left as it is. Nothing was built after the switch.
+- wt2 has an unmerged branch (S74) that moves `docs/reference/` and other docs folders; the docs of this branch may conflict with it later.
 
 ## Verification state
-- S72 at d96bf890: workspace 8704 passed, frontend 5362 passed, 45 gate steps, stop_smoke real-daemon lane 6 passed, GUI scenes by injected input (band, title row under a dialog, restore question, picker, logs, pointer), mutation 2 of 2 caught. After d96bf890 only docs and the merge of master came (tsc and src/util tests run again: green). CI: green on 29d35462; the run on 11cbff81 was queued at save time — unverified.
-- S72 unverified: 5 rows in docs/unverified-tests.md marked S72 (mouse drag; 1 s hold after a tray show; a held quit brought back by tray Quit; tray log lines; the look of the band). Nothing run on Linux or macOS.
-- S73: CI green on f8b67a09, QA pass (real chain through run-detached.ps1, a cleaning started by a build, repeated builds compile nothing). Unverified: a build-started cleaning of real output older than a day, and the time to delete tens of GB. Check `target/debug/.engram-build-output/log.txt` in a worktree in use after a day or two.
-- Seen once: LibraryListPane test under load (T-292).
+Run: reading of the code at 88faf74b; cross-family review of the finding (codex, gpt-6.2-sol, high, 2026-12-22 at bb7ed0b3: "partly" — the parsing is real, but several stream frames can share one render).
+Not verified:
+- How slow it is: no timing exists. Do not state a speed-up before measuring.
+- No test, build or app run on this branch.
+- Whether a long conversation can be put on screen for measuring without spending tokens (a saved chat, or `src/lab`) — not looked at.
+Re-run: `npx tsc --noEmit` · `npm test`; the full list and the GUI measuring procedure = `.claude/skill-bindings/qa.md`, `qa-verify.md`.
+Useful tests: `RichSlot.test.tsx`, `StructuredTextView.test.tsx`, `chat/Markdown.test.tsx`, `scrollFollow/*.test.tsx` under `src/components/slot/`. A regression test should count parses or renders, not time.
 
-## Failed approaches
-- Cleaning only while no cargo runs on the PC: with several sessions building, it never got a quiet moment. Recording builds by running each command a second time: waits for other builds and re-links their files. Both are in ADR-0543.
+## Failed approaches (do-not)
+- Taking the line numbers in the audit files as current: they are from bb7ed0b3, and the plugin merge changed `RichSlot.tsx` and `StructuredTextView.tsx`. Find places by name.
+- Virtualizing the message list: ADR-0242 set it aside as not needed; not part of this.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -5; gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups -L 2`
+`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git status -sb | head -5; git log --oneline -4; git rev-list --left-right --count origin/master...HEAD; grep -rnE 'memo\(' src/components/slot`
 
 ## Decisions
-User:
-- 팝업이 떠 있을 때 창 이동·최소화 · 상황: 승인 팝업의 배경이 제목 줄까지 덮어 창을 못 옮기고 최소화도 못 했고, 창이 화면 밖에 걸치면 버튼을 못 누름, 관례(Win32·WinUI)는 막는 쪽 · 선택지 풀기 ★ / 지금대로 막기 · 고른 것 「어쨋든 최소화 이동은 되는게 맞음.」 · 추천과 같음 · 근거(Claude): 이 팝업은 에이전트가 갑자기 띄우고 혼자 옮길 수 없음
-- 빌드 폴더를 지우는 기준 · 상황: 워크트리마다 target 이 60~120G 까지 쌓임, 증분 캐시와 라이브러리가 설정별로 여러 벌 · 선택지 60G 넘으면 지우기 ★ / 다음 빌드가 쓸 것만 남기고 삭제 · 고른 것 「새로 컴파일만 안되게 캐싱된거(폴더단위인가?) 보관하고 나머지는 필요없으니 삭제하면 됨.」 · 추천과 갈림 · 근거: 「결국 활용될 빌드는 남기는게 좋지 않음?」
-- 빌드 폴더 정리를 무엇이 시작하나 · 상황: cargo 에는 자동 정리와 빌드 훅이 없음 · 선택지 Windows 작업 스케줄러 ★ / 빌드 스크립트 · 고른 것 「윈도우 자동 스퀘줄러보다는 engram 빌드나 뭐나 어쨋든 그쪽에서 트리거 되서 동작되게 하는게 좋아보이는데?」 · 추천과 갈림
-- 막힌 버튼의 금지 커서 · 상황: 1초 막기 중 버튼 위에서 not-allowed 커서가 나옴, 앱마다 관례가 갈림 · 선택지 빼기 ★ / 두기 · 고른 것 「금지 커서 빼 뭔 관례도 아닌 니 상상속의 구현 우겨넣고 있어.」 · 추천과 같음 · 근거: 「뭔가 걸리적거리는데?」
-- (묻지 않음) 여러 곳이 쓰는 창 동작의 위치 · 상황: 창 보이기·숨기기 함수가 tray 폴더에 있고 에이전트 명령도 그걸 거침, 동작은 안 바뀜 · 선택지 없음 · 고른 것 「공용 커맨드? 그게 트레이에 있으면 안될것같은데.」 · 추천과 —
-- (지적) 「왜 코드로 하면 되는걸 자꾸 문서로 남겨서 버그의 여지를 남기는거지?」 → 트레이의 OS별 차이를 tracking 메모 대신 platform 크레이트의 OS별 값으로 만듦
-- 트레이의 OS별 경계를 만드는 순서 · 상황: 트레이 등록은 Tauri 가 대신해 빈 함수로 잡히지 않음 · 선택지 TRD 후 구현 ★ / 안 함 · 고른 것 「테스트 후 TRD로 모양을 잡고 진행하면 되긴하는데」 · 추천과 같음
-- 밤사이 끝난 브랜치의 master 머지 · 상황: 트레이 수정과 빌드 정리 두 브랜치, 조건은 리뷰·QA 통과와 CI green · 선택지 머지 ★ / 안 함 · 고른 것 「ㅇㅇ 다 끝나면 마스터에 머지하고 핸드오프 하면 될듯.」 · 추천과 같음
-Claude (defaults the user has not seen — ask when they look):
-- The look of the notice band: red tint, line above and below, icon, Reconnect after the text (ADR-0542, decision pending). Screenshot: C:/Users/kimsunzun/AppData/Local/Temp/claude/84f3b99300f99da6/3dfc8206-7d7a-4a05-a835-0917d6364a6f/scratchpad/notice-band-dark-2026-12-24.png (temporary folder). Basis: WinUI, Fluent, Primer, Firefox. Rejected: keeping the left bar, the action at the far edge.
-- S73 forgets a build nobody ran for 14 days (T-294). The user named no limit; without one, records of one-off builds stay until the toolchain moves.
-- A pop-out's ✕ stays blocked while a dialog is open in it (typed input would be lost); main's hide button works.
-- macOS: a click on the tray icon opens the menu; Linux: menu only (ADR-0541).
-- The tray notice's new text (en / ko) as shown to the user in the chat.
-Open, not started: T-289 (agents after a daemon restart — the user wants to talk about it), T-290, T-291 (approval question's content, in the PC-link session), T-293.
+User decided:
+- 채팅 화면을 입력창 분리와 안 바뀐 메시지 건너뛰기부터 고칠지 · 상황: 글자를 칠 때마다 대화 전체 마크다운을 다시 해석, 얼마나 느린지는 미측정, 수정이 작고 되돌릴 수 있음 · 선택지 고침 ★ / 안 함 · 고른 것 「ㅇㅇ 애초에 잘못만들었네?」 · 추천과 같음 · 근거(Claude): 대화가 길수록 무거워지고 수정이 작음
+- 작업 폴더 · 상황: wt3는 플러그인 작업이 master에 합쳐졌고 미커밋이 없음 · 선택지 wt3 ★ · 고른 것 「아 맞다 wt3이 비어있었구나. (…) 그럼 거기서 리팩토리 진행하면 되는건가?」 · 추천과 같음 · 근거(Claude): 비어 있는 폴더
+- 작업을 이어 갈 곳 · 상황: 조사와 진단은 이 세션에 있고 wt3는 플러그인 작업이 master에 합쳐져 비어 있음, 새 브랜치라 되돌릴 수 있음 · 선택지 이 세션이 wt3 폴더로 작업 ★ / wt3 새 세션에 핸드오프 · 고른 것 「그럼 그쪽 핸드오프 준비해줘 실행하게.」 · 추천과 갈림
+- (묻지 않음) 고칠 항목을 다루는 방식 · 상황: 성능 · 버그 · 리팩토링 후보를 한꺼번에 목록으로 냈음 · 선택지 없음 · 고른 것 「일단 먼저 고칠거 먼저 얘기해봐. 하나씩」 · 추천과 —
+- (지적) 「야야 포커스가 다르잖아. 트레킹을 보라는게 아니라 너가 조사해서 나온 것 중에 퍼포먼스나 급하게 수정해야될거, 그리고 리팩토링 할 수 있는거 추리라고 했잖아.」 → 트래킹 항목을 빼고 조사에서 나온 것만으로 목록을 다시 추림
+Claude decided:
+- Per-frame updates and hidden-tab drawing wait for the second measurement — they change when things are drawn (told to the user, no objection).
+- Performance fixes and file splitting go on separate branches, so a fault can be traced to one of them.
+- The two survey documents were committed on this branch, because S76 rests on them; they had been uncommitted in the main folder.
+Open — the user has not decided these; raise them one at a time after the chat view (main's proposed order):
+- Clicking the already focused slot sends the layout to every window again (audit #3).
+- An agent that exits by itself stays watched, so its saved session id could be overwritten (audit #5; not reproduced).
+- Splitting `dispatch` in `connection_core.rs` (1,046 lines), on its own branch.
+- The rest of the audit: output batching, Nagle, kill order, `agents.json` rewrites.
 
 ## Stop conditions
-- Merging S72 without the drag check or the user's word.
+- Merging to master: the user's approval each time. Push needs none.
+- Load made on purpose (many agents, output floods, CPU pressure): the user's approval first. Typing in one long chat to measure is not that.
+- If the "before" measurement shows no noticeable delay, report it and ask before going on.
 
 ## Reference paths
-- docs/process/S72-tray-test-followups/trd.md · docs/decisions/0540–0543 · docs/unverified-tests.md (rows "S72") · docs/tracking.md T-289 to T-294 · scripts/README.md (build output cleanup)
+- `docs/process/S76-chat-rerender/README.md` — scope and ADRs
+- `docs/refactoring/performance-audit-2026-12-22.md` (re-check section) · `docs/refactoring/performance-audit-2026-12-22/perf-C-frontend.md` F1 – F4 · `cross-review.md` claims 1 – 2
