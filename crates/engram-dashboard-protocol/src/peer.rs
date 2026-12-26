@@ -99,6 +99,15 @@ pub struct PeerStatePc {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub last_connected_ms: Option<i64>,
+    /// How its live link runs now: direct | relay. Absent while it is not linked or the way is not known yet, and from a daemon built
+    /// before it.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub route: Option<String>,
+    /// The other PC's `ip:port` a direct link runs on — with `route` direct only.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub address_in_use: Option<String>,
 }
 
 /// An agent on a trusted PC, as that PC's directory lists it.
@@ -139,6 +148,26 @@ pub struct PeerStateNearby {
     pub last_seen_ms: i64,
 }
 
+/// One line of what a request changes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerStateChange {
+    pub label: String,
+    /// Absent = nothing to compare with; only what it will be.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub from: Option<String>,
+    pub to: String,
+}
+
+/// One line behind "Details" of a request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerStateDetail {
+    pub label: String,
+    pub value: String,
+}
+
 /// One request waiting for a human's answer — an agent's trust change or a question the peer state raised.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
@@ -172,6 +201,42 @@ pub struct PeerStateRequest {
     /// kind per minute, shared with its OS dialog). Absent from a daemon built before it (read as false).
     #[serde(default)]
     pub popup: bool,
+    /// The same question in fields, in the words of `heading` and `lines` (ADR-0549): who wants to do what. Absent from a daemon built
+    /// before the fields — then `heading` and `lines` are shown.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub title_text: Option<String>,
+    /// What changes.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<PeerStateChange>>", optional)]
+    pub changes: Vec<PeerStateChange>,
+    /// What follows from the yes.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub consequence: Option<String>,
+    /// Always shown, not behind Details.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub notes: Vec<String>,
+    /// Behind Details: IDs and the request number. ★Nothing the answer rests on is only here★.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<PeerStateDetail>>", optional)]
+    pub details: Vec<PeerStateDetail>,
+    /// The full ID of the PC the person has to compare — always shown, whole.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub compare_id: Option<String>,
+    /// The user put it off ("Later"): it is asked again when its hold ends. Until then it is never the popup and is not counted as
+    /// waiting, but it can be answered.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub put_off: bool,
+    /// The number of this asking — given back with the answer (`presentation` of `peer.approve` / `peer.deny`), it answers this asking or
+    /// is refused (reason `question_changed`). A new one is drawn when the question is put off and when it is asked again. Absent from a
+    /// daemon built before it — then it must not be sent either.
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub presentation: Option<u64>,
 }
 
 #[cfg(test)]
@@ -212,6 +277,8 @@ pub(crate) mod tests {
                     state: "live".into(),
                 }],
                 last_connected_ms: Some(1_700_000_000_000),
+                route: Some("direct".into()),
+                address_in_use: Some("192.168.0.3:47120".into()),
             }],
             knocks: vec![PeerStateKnock {
                 id: "ghi".into(),
@@ -243,6 +310,28 @@ pub(crate) mod tests {
                     "Request 0123456789ab.".into(),
                 ],
                 popup: true,
+                title_text: Some("Agent \u{201C}worker\u{201D} wants to add a PC".into()),
+                changes: vec![
+                    PeerStateChange {
+                        label: "PC name".into(),
+                        from: None,
+                        to: "\"office\"".into(),
+                    },
+                    PeerStateChange {
+                        label: "Same network".into(),
+                        from: Some("off".into()),
+                        to: "on".into(),
+                    },
+                ],
+                consequence: Some("c".into()),
+                notes: vec!["n".into()],
+                details: vec![PeerStateDetail {
+                    label: "Request".into(),
+                    value: "0123456789ab".into(),
+                }],
+                compare_id: Some("abcd efgh".into()),
+                put_off: false,
+                presentation: Some(3),
             }],
             actions: vec![],
         }
@@ -281,7 +370,9 @@ pub(crate) mod tests {
                     "warning": null,
                     "directory": "connected",
                     "agents": [{ "name": "worker", "id": "a1", "state": "live" }],
-                    "last_connected_ms": 1_700_000_000_000_i64
+                    "last_connected_ms": 1_700_000_000_000_i64,
+                    "route": "direct",
+                    "address_in_use": "192.168.0.3:47120"
                 }],
                 "knocks": [{ "id": "ghi", "name": "laptop", "count": 2, "last_at_ms": 1_700_000_000_000_i64 }],
                 "nearby": [{
@@ -302,7 +393,18 @@ pub(crate) mod tests {
                     "title": "Engram",
                     "heading": "Allow agent \u{201C}worker\u{201D} to add PC \u{201C}office\u{201D}?",
                     "lines": ["ID: abcd", "", "Request 0123456789ab."],
-                    "popup": true
+                    "popup": true,
+                    "title_text": "Agent \u{201C}worker\u{201D} wants to add a PC",
+                    "changes": [
+                        { "label": "PC name", "from": null, "to": "\"office\"" },
+                        { "label": "Same network", "from": "off", "to": "on" }
+                    ],
+                    "consequence": "c",
+                    "notes": ["n"],
+                    "details": [{ "label": "Request", "value": "0123456789ab" }],
+                    "compare_id": "abcd efgh",
+                    "put_off": false,
+                    "presentation": 3
                 }],
                 "actions": []
             })
@@ -331,5 +433,38 @@ pub(crate) mod tests {
         json["requests"][0].as_object_mut().unwrap().remove("popup");
         let back: PeerState = serde_json::from_value(json).unwrap();
         assert!(!back.requests[0].popup);
+    }
+    /// ADR-0549: a daemon built before the question fields, the put-off mark and the route still reads — no field, not put off, no route.
+    #[test]
+    fn a_state_from_before_the_question_fields_still_reads() {
+        let mut json = serde_json::to_value(sample()).unwrap();
+        let request = json["requests"][0].as_object_mut().unwrap();
+        for field in [
+            "title_text",
+            "changes",
+            "consequence",
+            "notes",
+            "details",
+            "compare_id",
+            "put_off",
+            "presentation",
+        ] {
+            request.remove(field).expect(field);
+        }
+        let pc = json["pcs"][0].as_object_mut().unwrap();
+        for field in ["route", "address_in_use"] {
+            pc.remove(field).expect(field);
+        }
+        let back: PeerState = serde_json::from_value(json).unwrap();
+        let request = &back.requests[0];
+        assert_eq!(request.title_text, None);
+        assert!(request.changes.is_empty() && request.notes.is_empty());
+        assert!(request.details.is_empty() && !request.put_off);
+        assert_eq!(request.presentation, None);
+        assert_eq!((&request.consequence, &request.compare_id), (&None, &None));
+        assert_eq!(
+            (&back.pcs[0].route, &back.pcs[0].address_in_use),
+            (&None, &None)
+        );
     }
 }

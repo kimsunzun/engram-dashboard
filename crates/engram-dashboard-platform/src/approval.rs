@@ -1,6 +1,8 @@
-//! The native approval dialog — one question, three choices (allow / deny / a third the caller names, such as "deny & don't ask
-//!   again"), deny the default, allow and the third choice enabled only a second after the dialog appears (it shows topmost without the focus, so a click aimed beneath must not
-//!   act) — shown with [`ask_approval`], closable from another thread through a [`DialogCloser`]. All text comes from the caller; this module only shows it.
+//! The native approval dialog — one question; deny, the default, an optional yes and an optional third choice the caller names, such
+//!   as "start fresh" — shown with [`ask_approval`], closable from another thread through a [`DialogCloser`]. ★Nothing the user presses
+//!   acts in the first [`HOLD_MS`]★, Deny, Esc and the close box included, nor does a press begun in it and held past it (it shows
+//!   topmost without the focus, so a click or a key meant for what is beneath must not answer it); the hold runs once, and [`DialogCloser::dismiss`] is not held. All text comes from the
+//!   caller; this module only shows it.
 //!
 //! Windows = a Task Dialog (`TaskDialogIndirect`). ★It is loaded at run time from comctl32 v6 under an activation context★ — the
 //!   function exists only in comctl32 v6, which a process gets only through a manifest; the daemon and the test executables carry none, and
@@ -11,7 +13,7 @@
 //! Windows only for now: outside Windows [`ask_approval`] is `Unsupported` without trying (no OS code); the behaviour defined for other
 //!   OSes (a native dialog where a display exists, [`ApprovalAnswer::NoDesktop`] otherwise) is built with T-174 / T-175.
 
-// ADR-0266, ADR-0394
+// ADR-0266, ADR-0394, ADR-0547, ADR-0549
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,12 +21,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(windows)]
 use windows::core::{HRESULT, PCWSTR};
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, S_FALSE, S_OK, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TDF_ALLOW_DIALOG_CANCELLATION,
-    TDF_CALLBACK_TIMER, TDF_NO_SET_FOREGROUND, TDM_ENABLE_BUTTON, TDN_CREATED, TDN_DESTROYED,
-    TDN_TIMER,
+    TDF_CALLBACK_TIMER, TDF_NO_SET_FOREGROUND, TDM_ENABLE_BUTTON, TDN_BUTTON_CLICKED, TDN_CREATED,
+    TDN_DESTROYED, TDN_TIMER,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -35,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(windows)]
 use crate::win::to_wide;
 
-/// The text of one question. Shown as given: no hyperlinks are enabled, so markup such as `<a href=…>` stays literal text. In the three
+/// The text of one question. Shown as given: no hyperlinks are enabled, so markup such as `<a href=…>` stays literal text. In the
 ///   button labels `&` marks the access key (the Win32 button rule) — write `&&` for a literal `&`.
 #[derive(Debug, Clone, Copy)]
 pub struct ApprovalQuestion<'a> {
@@ -45,9 +47,11 @@ pub struct ApprovalQuestion<'a> {
     pub heading: &'a str,
     /// The text under it.
     pub body: &'a str,
-    pub approve: &'a str,
+    /// The yes button; `None` = the dialog offers no yes.
+    pub approve: Option<&'a str>,
     pub deny: &'a str,
-    pub deny_and_stop: &'a str,
+    /// The third button; `None` = the dialog has two.
+    pub third: Option<&'a str>,
 }
 
 /// How a question ended.
@@ -55,7 +59,8 @@ pub struct ApprovalQuestion<'a> {
 pub enum ApprovalAnswer {
     Approve,
     Deny,
-    DenyAndStop,
+    /// The third button — its meaning is the caller's.
+    Third,
     /// The user closed the window without choosing (Esc, the close box, Alt+F4). What that means is the caller's decision.
     Closed,
     /// [`DialogCloser::dismiss`] was called before the dialog opened or while it was open. A dismissal that lands before the answer is
@@ -79,8 +84,11 @@ struct CloserState {
     /// The open dialog's window (`HWND` as an integer); 0 while none is open.
     window: isize,
     dismissed: bool,
-    /// The acting buttons (Approve, the third choice) were enabled after [`APPROVE_ARM_MS`].
-    approve_armed: bool,
+    /// The hold is over ([`HOLD_MS`], and nothing held down since): the buttons are enabled and a press counts.
+    armed: bool,
+    /// The deny button's label as the dialog shows it, null-terminated — how the button is found to give it the focus.
+    #[cfg(windows)]
+    deny: Vec<u16>,
 }
 
 impl DialogCloser {
@@ -106,7 +114,7 @@ impl DialogCloser {
     }
 
     fn state(&self) -> MutexGuard<'_, CloserState> {
-        // The state is two plain fields written in one step each; a panic elsewhere cannot leave it half-written.
+        // The state is plain fields written in one step each; a panic elsewhere cannot leave it half-written.
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -135,11 +143,12 @@ pub fn ask_approval(
 
 const APPROVE_ID: i32 = 100;
 const DENY_ID: i32 = 101;
-const DENY_AND_STOP_ID: i32 = 102;
-/// Approve and the third choice stay disabled this long after the dialog appears — it shows topmost without taking the focus, so a
-///   click meant for the window beneath must not land on a button that acts (Deny, the default, is enabled at once).
+const THIRD_ID: i32 = 102;
+/// No press answers the dialog this long after it appears (module head) — the in-app popup's hold. It lasts longer while a key or mouse
+///   button that could answer is down ([`answering_input_held`]).
+// ADR-0547 decision 7
 #[cfg_attr(not(windows), allow(dead_code))]
-const APPROVE_ARM_MS: usize = 1000;
+const HOLD_MS: usize = 1000;
 /// What the dialog returns when it is cancelled — Esc, the close box, Alt+F4, or the close message [`DialogCloser::dismiss`] sends
 ///   (Win32 `IDCANCEL`).
 const CANCEL_ID: i32 = 2;
@@ -169,7 +178,7 @@ fn answer_of(button: i32, dismissed: bool) -> io::Result<ApprovalAnswer> {
     match button {
         APPROVE_ID => Ok(ApprovalAnswer::Approve),
         DENY_ID => Ok(ApprovalAnswer::Deny),
-        DENY_AND_STOP_ID => Ok(ApprovalAnswer::DenyAndStop),
+        THIRD_ID => Ok(ApprovalAnswer::Third),
         CANCEL_ID => Ok(ApprovalAnswer::Closed),
         other => Err(io::Error::other(format!(
             "the approval dialog returned an unknown button id {other}"
@@ -183,30 +192,39 @@ struct Prepared {
     title: Vec<u16>,
     heading: Vec<u16>,
     body: Vec<u16>,
-    labels: [(i32, Vec<u16>); 3],
+    labels: Vec<(i32, Vec<u16>)>,
 }
 
 #[cfg(windows)]
 impl Prepared {
     fn new(q: &ApprovalQuestion<'_>) -> io::Result<Self> {
         let w = |s: &str| to_wide(s.as_ref());
+        let mut labels = Vec::new();
+        for (id, label) in [
+            (APPROVE_ID, q.approve),
+            (DENY_ID, Some(q.deny)),
+            (THIRD_ID, q.third),
+        ] {
+            if let Some(label) = label {
+                labels.push((id, w(label)?));
+            }
+        }
         Ok(Self {
             title: w(q.title)?,
             heading: w(q.heading)?,
             body: w(q.body)?,
-            labels: [
-                (APPROVE_ID, w(q.approve)?),
-                (DENY_ID, w(q.deny)?),
-                (DENY_AND_STOP_ID, w(q.deny_and_stop)?),
-            ],
+            labels,
         })
     }
 
-    fn buttons(&self) -> [TASKDIALOG_BUTTON; 3] {
-        self.labels.each_ref().map(|(id, label)| TASKDIALOG_BUTTON {
-            nButtonID: *id,
-            pszButtonText: PCWSTR(label.as_ptr()),
-        })
+    fn buttons(&self) -> Vec<TASKDIALOG_BUTTON> {
+        self.labels
+            .iter()
+            .map(|(id, label)| TASKDIALOG_BUTTON {
+                nButtonID: *id,
+                pszButtonText: PCWSTR(label.as_ptr()),
+            })
+            .collect()
     }
 
     /// The dialog's configuration. No hyperlink flag (texts stay literal); cancellation allowed, so the user can close it and
@@ -214,7 +232,7 @@ impl Prepared {
     ///   [`callback`] as its reference data.
     fn config(
         &self,
-        buttons: &[TASKDIALOG_BUTTON; 3],
+        buttons: &[TASKDIALOG_BUTTON],
         state: *const Mutex<CloserState>,
     ) -> TASKDIALOGCONFIG {
         TASKDIALOGCONFIG {
@@ -275,6 +293,12 @@ fn show(prepared: &Prepared, closer: &DialogCloser) -> io::Result<i32> {
     let buttons = prepared.buttons();
     let config = prepared.config(&buttons, Arc::as_ptr(&closer.inner));
     let task_dialog = comctl6::TaskDialogIndirect::load()?;
+    closer.state().deny = prepared
+        .labels
+        .iter()
+        .find(|(id, _)| *id == DENY_ID)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
     let mut button: i32 = 0;
     // SAFETY: `config` and everything it points at (`prepared`, `buttons`, the closer state behind its `Arc`) outlive the blocking call.
     let outcome = unsafe { task_dialog.call(&config, &mut button) };
@@ -300,9 +324,9 @@ fn raise_topmost(window: HWND) -> windows::core::Result<()> {
     }
 }
 
-/// Keeps Approve and the third choice disabled for [`APPROVE_ARM_MS`] (the dialog's timer enables them), raises the window topmost without activating it once
-///   it exists, and records it for [`DialogCloser::dismiss`] — closing it at once if
-///   the dismissal came first. ★It runs on the dialog's thread inside the OS's message loop★, so it neither panics nor returns errors; a
+/// Holds the dialog for [`HOLD_MS`] (the buttons are disabled until the dialog's timer enables them, and a press or a close that comes
+///   anyway is refused), raises the window topmost without activating it once it exists, and records it for [`DialogCloser::dismiss`]
+///   — closing it at once if the dismissal came first. ★It runs on the dialog's thread inside the OS's message loop★, so it neither panics nor returns errors; a
 ///   failed raise or close is only logged (header rule 4: no way to return it).
 #[cfg(windows)]
 unsafe extern "system" fn callback(
@@ -320,9 +344,7 @@ unsafe extern "system" fn callback(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     };
     if notification == TDN_CREATED {
-        // Every button but the default Deny starts disabled — Approve and the third choice may act (an asker can make the third
-        //   one "start fresh"); the timer below enables them after `APPROVE_ARM_MS`.
-        enable_acting_buttons(window, false);
+        enable_buttons(window, false);
         // Outside the lock: a window call can wait on other windows, and `dismiss` must not wait behind it.
         if let Err(e) = raise_topmost(window) {
             tracing::warn!(error = %e, "could not raise the approval dialog topmost");
@@ -341,12 +363,22 @@ unsafe extern "system" fn callback(
         }
     } else if notification == TDN_TIMER {
         // `wparam` = milliseconds since the dialog was created (or the timer last reset — never here).
-        let arm = wparam.0 >= APPROVE_ARM_MS && {
-            let mut state = lock();
-            !std::mem::replace(&mut state.approve_armed, true)
-        };
-        if arm {
-            enable_acting_buttons(window, true);
+        let held = !lock().armed;
+        if held && wparam.0 >= HOLD_MS && !answering_input_held() {
+            let deny = {
+                let mut state = lock();
+                state.armed = true;
+                state.deny.clone()
+            };
+            enable_buttons(window, true);
+            focus_button(window, &deny);
+        }
+    } else if notification == TDN_BUTTON_CLICKED {
+        // Esc, the close box, Alt+F4 and the program's own close message all arrive here as the cancel button; only the last is let
+        //   through while the hold runs. `S_FALSE` keeps the dialog open.
+        let state = lock();
+        if !state.armed && !state.dismissed {
+            return S_FALSE;
         }
     } else if notification == TDN_DESTROYED {
         lock().window = 0;
@@ -354,10 +386,74 @@ unsafe extern "system" fn callback(
     S_OK
 }
 
-/// Enables or disables the two buttons that may act (Approve and the third choice); Deny, the default, is always enabled.
+/// Whether a key or mouse button that could answer the dialog is down now, wherever its press began: Esc, Enter, Space, F4 and Alt (Alt+F4,
+///   an access key), the primary mouse button. A held key repeats, so without this an Esc begun during the hold would
+///   close the dialog as soon as it ends.
 #[cfg(windows)]
-fn enable_acting_buttons(window: HWND, enable: bool) {
-    for id in [APPROVE_ID, DENY_AND_STOP_ID] {
+fn answering_input_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_F4, VK_MENU, VK_RETURN, VK_SPACE,
+    };
+    #[cfg(test)]
+    if let Some(held) = tests::INPUT_HELD.get() {
+        return held;
+    }
+    crate::input::escape_down()
+        || crate::input::primary_button_down()
+        || [VK_RETURN, VK_SPACE, VK_F4, VK_MENU]
+            .iter()
+            // SAFETY: a value argument only. The high bit = down now.
+            .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+}
+
+/// Puts the dialog's keyboard focus on the button labelled `label`. ★Needed after the hold★: with every button disabled when the dialog
+///   opened, nothing in it has the focus, and Windows then sends its keys as system keys. Focus inside this thread's own window only —
+///   it does not bring the dialog to the foreground.
+#[cfg(windows)]
+fn focus_button(window: HWND, label: &[u16]) {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetWindowTextW};
+
+    struct Search<'a> {
+        label: &'a [u16],
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn look(child: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: the `Search` below, alive for the enumeration.
+        let search = unsafe { &mut *(search.0 as *mut Search<'_>) };
+        let mut text = vec![0u16; search.label.len() + 1];
+        // SAFETY: a live child window of this thread and a buffer of its passed length.
+        let len = unsafe { GetWindowTextW(child, &mut text) } as usize;
+        if len > 0 && search.label.strip_suffix(&[0]) == Some(&text[..len]) {
+            search.found = Some(child);
+        }
+        BOOL::from(search.found.is_none())
+    }
+    let mut search = Search { label, found: None };
+    // SAFETY: the dialog's own live window (called from its callback); `search` outlives the call. The result only says whether the
+    //   enumeration ran to the end.
+    let _ = unsafe {
+        EnumChildWindows(
+            window,
+            Some(look),
+            LPARAM(std::ptr::addr_of_mut!(search) as isize),
+        )
+    };
+    let focused = match search.found {
+        // SAFETY: a live window of this thread.
+        Some(button) => unsafe { SetFocus(button) }.is_ok(),
+        None => false,
+    };
+    if !focused {
+        tracing::debug!("the approval dialog's deny button did not get the keyboard focus");
+    }
+}
+
+/// Enables or disables every button (an id the dialog does not have is ignored by it).
+#[cfg(windows)]
+fn enable_buttons(window: HWND, enable: bool) {
+    for id in [APPROVE_ID, DENY_ID, THIRD_ID] {
         // SAFETY: the dialog's own live window (called from its callback); the message is the Task Dialog's own.
         unsafe {
             SendMessageW(
@@ -554,6 +650,14 @@ mod comctl6 {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    thread_local! {
+        /// What [`answering_input_held`] answers on this thread; `None` = the real keys and buttons.
+        pub(super) static INPUT_HELD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        /// The enable / disable messages the stand-in window got: button id, enabled.
+        static ENABLED: std::cell::RefCell<Vec<(i32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     #[test]
     fn each_button_maps_to_its_answer_and_cancel_is_closed() {
         assert_eq!(
@@ -561,10 +665,7 @@ mod tests {
             ApprovalAnswer::Approve
         );
         assert_eq!(answer_of(DENY_ID, false).unwrap(), ApprovalAnswer::Deny);
-        assert_eq!(
-            answer_of(DENY_AND_STOP_ID, false).unwrap(),
-            ApprovalAnswer::DenyAndStop
-        );
+        assert_eq!(answer_of(THIRD_ID, false).unwrap(), ApprovalAnswer::Third);
         assert_eq!(answer_of(CANCEL_ID, false).unwrap(), ApprovalAnswer::Closed);
         assert!(
             answer_of(7, false).is_err(),
@@ -574,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_dismissal_wins_over_any_button() {
-        for button in [APPROVE_ID, DENY_ID, DENY_AND_STOP_ID, CANCEL_ID, 7] {
+        for button in [APPROVE_ID, DENY_ID, THIRD_ID, CANCEL_ID, 7] {
             assert_eq!(
                 answer_of(button, true).unwrap(),
                 ApprovalAnswer::Dismissed,
@@ -629,8 +730,8 @@ mod tests {
     #[test]
     fn with_a_desktop_the_shown_choice_is_the_answer() {
         let closer = DialogCloser::new();
-        let answer = ask_with(&closer, || Ok(true), || Ok(DENY_AND_STOP_ID));
-        assert_eq!(answer.unwrap(), ApprovalAnswer::DenyAndStop);
+        let answer = ask_with(&closer, || Ok(true), || Ok(THIRD_ID));
+        assert_eq!(answer.unwrap(), ApprovalAnswer::Third);
     }
 
     #[cfg(windows)]
@@ -639,9 +740,9 @@ mod tests {
             title: "Engram",
             heading: "Allow agent \"a1b2\" to add a PC?",
             body: "Agent \"a1b2\" asks to trust PC \"<a href=\"x\">lab</a>\".",
-            approve: "Allow",
+            approve: Some("Allow"),
             deny: "Deny",
-            deny_and_stop: "Deny && don't ask again",
+            third: Some("Start && fresh"),
         }
     }
 
@@ -690,9 +791,9 @@ mod tests {
         assert_eq!(
             shown,
             vec![
-                (APPROVE_ID, q.approve.to_string()),
+                (APPROVE_ID, q.approve.unwrap().to_string()),
                 (DENY_ID, q.deny.to_string()),
-                (DENY_AND_STOP_ID, q.deny_and_stop.to_string()),
+                (THIRD_ID, q.third.unwrap().to_string()),
             ]
         );
         let pointer = config.pButtons;
@@ -717,6 +818,139 @@ mod tests {
         let (callback, data) = (config.pfCallback, config.lpCallbackData);
         assert!(callback.is_some());
         assert_eq!(data, &state as *const _ as isize);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_answers_a_question_offers_have_buttons() {
+        let prepared = Prepared::new(&ApprovalQuestion {
+            third: None,
+            ..question()
+        })
+        .expect("prepare");
+        let ids: Vec<i32> = prepared.buttons().iter().map(|b| b.nButtonID).collect();
+        assert_eq!(ids, [APPROVE_ID, DENY_ID]);
+        let prepared = Prepared::new(&ApprovalQuestion {
+            approve: None,
+            third: None,
+            ..question()
+        })
+        .expect("prepare");
+        let ids: Vec<i32> = prepared.buttons().iter().map(|b| b.nButtonID).collect();
+        assert_eq!(ids, [DENY_ID], "no yes offered");
+    }
+
+    /// Every press — a button, or Esc / the close box / Alt+F4 as the cancel button — is refused until [`HOLD_MS`] is over, counts from
+    ///   then on, and is never held again.
+    #[cfg(windows)]
+    #[test]
+    fn no_press_answers_in_the_first_second_and_every_press_does_after_it() {
+        INPUT_HELD.set(Some(false));
+        let stand_in = crate::test_window::TestWindow::new(true);
+        let closer = DialogCloser::new();
+        let press = |id: i32| notified(stand_in.hwnd(), TDN_BUTTON_CLICKED, id as usize, &closer);
+        notify(stand_in.hwnd(), TDN_CREATED, &closer);
+        let all = [APPROVE_ID, DENY_ID, THIRD_ID, CANCEL_ID];
+        for id in all {
+            assert_eq!(press(id), S_FALSE, "{id} at once");
+        }
+        assert_eq!(
+            notified(stand_in.hwnd(), TDN_TIMER, HOLD_MS - 1, &closer),
+            S_OK
+        );
+        for id in all {
+            assert_eq!(press(id), S_FALSE, "{id} just before the hold ends");
+        }
+        assert_eq!(notified(stand_in.hwnd(), TDN_TIMER, HOLD_MS, &closer), S_OK);
+        for id in all {
+            assert_eq!(press(id), S_OK, "{id} after the hold");
+        }
+        assert_eq!(notified(stand_in.hwnd(), TDN_TIMER, 0, &closer), S_OK);
+        assert_eq!(press(DENY_ID), S_OK, "held once only");
+    }
+
+    /// A press begun during the hold and still down when the second is over answers nothing until it was let go: the dialog stays held.
+    #[cfg(windows)]
+    #[test]
+    fn a_press_held_past_the_first_second_keeps_the_dialog_held_until_it_is_released() {
+        let stand_in = crate::test_window::TestWindow::new(true);
+        let closer = DialogCloser::new();
+        let press = |id: i32| notified(stand_in.hwnd(), TDN_BUTTON_CLICKED, id as usize, &closer);
+        let tick = |ms: usize| {
+            assert_eq!(notified(stand_in.hwnd(), TDN_TIMER, ms, &closer), S_OK);
+        };
+        notify(stand_in.hwnd(), TDN_CREATED, &closer);
+        INPUT_HELD.set(Some(true));
+        for ms in [HOLD_MS, HOLD_MS * 3] {
+            tick(ms);
+            for id in [APPROVE_ID, DENY_ID, THIRD_ID, CANCEL_ID] {
+                assert_eq!(press(id), S_FALSE, "{id} while a key is down at {ms} ms");
+            }
+        }
+        INPUT_HELD.set(Some(false));
+        tick(HOLD_MS * 3 + 200);
+        assert_eq!(press(CANCEL_ID), S_OK, "released, then pressed");
+        INPUT_HELD.set(Some(true));
+        tick(HOLD_MS * 4);
+        assert_eq!(press(CANCEL_ID), S_OK, "never held again");
+    }
+
+    /// Every button is greyed when the dialog appears and all of them are enabled once, when the hold ends.
+    #[cfg(windows)]
+    #[test]
+    fn every_button_is_disabled_at_first_and_enabled_when_the_hold_ends() {
+        use windows::Win32::Foundation::LRESULT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC,
+        };
+        unsafe extern "system" fn record(
+            window: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if message == TDM_ENABLE_BUTTON.0 as u32 {
+                ENABLED.with_borrow_mut(|seen| seen.push((wparam.0 as i32, lparam.0 != 0)));
+                return LRESULT(0);
+            }
+            // SAFETY: the message as it came.
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        INPUT_HELD.set(Some(false));
+        let stand_in = crate::test_window::TestWindow::new(true);
+        // SAFETY: this thread's own window and a window procedure of the right signature.
+        unsafe { SetWindowLongPtrW(stand_in.hwnd(), GWLP_WNDPROC, record as *const () as isize) };
+        let closer = DialogCloser::new();
+        let seen = || ENABLED.take();
+        let all = |on: bool| [(APPROVE_ID, on), (DENY_ID, on), (THIRD_ID, on)];
+        notify(stand_in.hwnd(), TDN_CREATED, &closer);
+        assert_eq!(seen(), all(false), "greyed when it appears");
+        notified(stand_in.hwnd(), TDN_TIMER, HOLD_MS - 1, &closer).unwrap();
+        assert_eq!(seen(), [], "not before the hold ends");
+        notified(stand_in.hwnd(), TDN_TIMER, HOLD_MS, &closer).unwrap();
+        assert_eq!(seen(), all(true), "enabled when it ends");
+        notified(stand_in.hwnd(), TDN_TIMER, HOLD_MS * 2, &closer).unwrap();
+        assert_eq!(seen(), [], "once");
+    }
+
+    /// The program's own close is not held: once dismissed, the cancel its close message makes goes through.
+    #[cfg(windows)]
+    #[test]
+    fn a_dismissal_closes_a_dialog_still_held() {
+        let stand_in = crate::test_window::TestWindow::new(true);
+        let closer = DialogCloser::new();
+        notify(stand_in.hwnd(), TDN_CREATED, &closer);
+        closer.dismiss().expect("close posted");
+        assert!(took_close(stand_in.hwnd()));
+        assert_eq!(
+            notified(
+                stand_in.hwnd(),
+                TDN_BUTTON_CLICKED,
+                CANCEL_ID as usize,
+                &closer
+            ),
+            S_OK
+        );
     }
 
     #[cfg(windows)]
@@ -751,11 +985,20 @@ mod tests {
 
     /// Delivers one dialog notification to [`callback`] as the dialog would, with `closer`'s state as the reference data.
     #[cfg(windows)]
-    fn notify(window: HWND, notification: TASKDIALOG_NOTIFICATIONS, closer: &DialogCloser) {
+    fn notified(
+        window: HWND,
+        notification: TASKDIALOG_NOTIFICATIONS,
+        wparam: usize,
+        closer: &DialogCloser,
+    ) -> HRESULT {
         let data = Arc::as_ptr(&closer.inner) as isize;
         // SAFETY: `data` points at the closer's state, alive for the call.
-        let answer = unsafe { callback(window, notification, WPARAM(0), LPARAM(0), data) };
-        assert_eq!(answer, S_OK);
+        unsafe { callback(window, notification, WPARAM(wparam), LPARAM(0), data) }
+    }
+
+    #[cfg(windows)]
+    fn notify(window: HWND, notification: TASKDIALOG_NOTIFICATIONS, closer: &DialogCloser) {
+        assert_eq!(notified(window, notification, 0, closer), S_OK);
     }
 
     /// The callback driven on a stand-in window: a dismissal that came before the window existed closes it as soon as it is created,
@@ -824,6 +1067,83 @@ mod tests {
         };
         let answer = ask_approval(&q, &DialogCloser::new()).expect("shown");
         eprintln!("answer = {answer:?}");
+    }
+
+    /// The keyboard on a real dialog, by keys posted to that window only: Esc and a close during the hold do nothing; when it ends the
+    ///   deny button has the focus, so Enter denies, Tab moves on and Esc closes.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "shows three real dialogs for about a second each"]
+    fn manual_the_keyboard_works_after_the_hold_and_not_during_it() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_TAB,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetGUIThreadInfo, GetWindowTextW, GetWindowThreadProcessId, GUITHREADINFO, WM_KEYDOWN,
+            WM_KEYUP,
+        };
+
+        fn focus_of(window: isize) -> (HWND, String) {
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            let mut text = [0u16; 64];
+            // SAFETY: the open dialog's window and out-buffers on the stack.
+            let len = unsafe {
+                let thread = GetWindowThreadProcessId(HWND(window as *mut _), None);
+                GetGUIThreadInfo(thread, &mut info).expect("thread info");
+                GetWindowTextW(info.hwndFocus, &mut text) as usize
+            };
+            (info.hwndFocus, String::from_utf16_lossy(&text[..len]))
+        }
+        fn key(to: HWND, key: VIRTUAL_KEY) {
+            for (message, lparam) in [(WM_KEYDOWN, 1), (WM_KEYUP, 0xC000_0001)] {
+                // SAFETY: a posted message to the dialog's own window.
+                unsafe { PostMessageW(to, message, WPARAM(usize::from(key.0)), LPARAM(lparam)) }
+                    .expect("posted");
+            }
+        }
+        fn until(what: &str, ready: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        for (keys, wanted) in [
+            (vec![VK_RETURN], ApprovalAnswer::Deny),
+            (vec![VK_TAB, VK_RETURN], ApprovalAnswer::Third),
+            (vec![VK_ESCAPE], ApprovalAnswer::Closed),
+        ] {
+            let closer = DialogCloser::new();
+            let remote = closer.clone();
+            let typist = std::thread::spawn(move || {
+                until("the dialog opened", || remote.state().window != 0);
+                let window = remote.state().window;
+                key(HWND(window as *mut _), VK_ESCAPE);
+                post_close(window).expect("close posted");
+                until("the hold ended", || remote.state().armed);
+                until("the deny button has the focus", || {
+                    focus_of(window).1 == "Deny"
+                });
+                for vk in keys {
+                    let (focus, name) = focus_of(window);
+                    eprintln!("{vk:?} on {name:?}");
+                    key(focus, vk);
+                    if vk == VK_TAB {
+                        until("Tab moved the focus", || {
+                            let (now, _) = focus_of(window);
+                            now != focus && !now.0.is_null()
+                        });
+                    }
+                }
+            });
+            let answer = ask_approval(&question(), &closer).expect("shown");
+            typist.join().expect("typist");
+            assert_eq!(answer, wanted);
+        }
     }
 
     /// Opens a dialog and dismisses it from another thread after a second — it must close by itself with `Dismissed`.

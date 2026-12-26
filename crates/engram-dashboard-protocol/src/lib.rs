@@ -54,8 +54,8 @@ pub use messages::{
     SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
-    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
-    PeerStateRequest,
+    PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail, PeerStateKnock, PeerStateNearby,
+    PeerStateNetwork, PeerStatePc, PeerStateRequest,
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
@@ -150,4 +150,9 @@ pub use secret::Secret;
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
+/// The question fields and the put-off mark of [`PeerStateRequest`], and `route` · `address_in_use` of [`PeerStatePc`] (ADR-0549) — every
+/// one is absent-tolerant and says less, never something else: a new page behind an old daemon shows the old lines and no route; an old
+/// page behind a new daemon drops the unknown keys, and lists a question put off as one more waiting, which it is. `presentation` goes back
+/// with an answer only when the row had one, so an old daemon never gets the argument; without it the answer counts as before. The switch turning
+/// Same network on (ADR-0548 decision 5) is decided and reported by the daemon — either page shows the methods that daemon has on.
 pub const PROTOCOL_VERSION: u32 = 15;

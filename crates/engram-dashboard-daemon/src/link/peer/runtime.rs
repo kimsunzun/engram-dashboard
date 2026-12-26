@@ -15,7 +15,8 @@
 //!   with the endpoint) and, like the refused knocks at the accept gate, ring the change signal only through the network ring limiter
 //!   ([`super::gate::NetRing`], ADR-0506); a change of this PC's own addresses makes the dialing handles waiting out a backoff dial now
 //!   ([`RedialGate`], [`LinkBook::waiting_dials`]); each link-up notes the time and, a few times after it, the other PC's direct addresses in the
-//!   addresses file ([`super::addrs`], written on the blocking pool), which the next dials try ([`dial_addrs`]).
+//!   addresses file ([`super::addrs`], written on the blocking pool), which the next dials try ([`dial_addrs`]). How each link runs —
+//!   directly, and at which address, or over a relay — is watched while the endpoint runs ([`Actor::read_paths`]) and shown on its row.
 //!
 //! Who does what:
 //! - ★Trust operations are blocking★ (disk, DPAPI) — call them on the blocking pool; they finish without waiting for any link (endpoint and
@@ -44,7 +45,7 @@
 //!   before the copies (the rows); the store lock before the entry tokens; the addresses file's write lock before the addresses book. ★The
 //!   published state is innermost★: trust is read again under the refused-knock list, the link book, the copies, the publisher and the
 //!   addresses book, and nothing takes a lock while holding the published state. The knock list and the addresses book otherwise, the
-//!   nearby list, the endpoint view, the network ring limiter, the in-flight counts, the receive and overdue queues and the resync state
+//!   nearby list, the link paths, the endpoint view, the network ring limiter, the in-flight counts, the receive and overdue queues and the resync state
 //!   are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's checks of directory rows run before
 //!   the copies' lock is taken — again under it when this PC's agent ids changed in between.
 //!
@@ -62,7 +63,7 @@ use std::time::{Duration, Instant, SystemTime};
 use engram_dashboard_base::sync::{lock, read, write};
 use engram_dashboard_transport::iroh::{
     self as adapter, IrohAcceptPolicy, IrohConfig, IrohDialer, IrohEndpoint, IrohListener,
-    LanConfig, LanEvent,
+    LanConfig, LanEvent, LinkPath, LinkPaths,
 };
 use engram_dashboard_transport::{
     with_deadline, Accepted, Address, Clock, CloseCode, DialFailure, Dialer, GaveUpReason,
@@ -227,6 +228,8 @@ pub(crate) struct PeerRow {
     pub(crate) agents: Option<Vec<DirAgent>>,
     /// The last link-up with it, in milliseconds since the Unix epoch (the addresses file) — `None` = never linked.
     pub(crate) last_connected_ms: Option<i64>,
+    /// How its live link runs now — `None` while it is not online or iroh has not said yet; ★never read as "over a relay"★.
+    pub(crate) path: Option<LinkPath>,
 }
 
 /// The daemon's side of mail and the directory, handed to [`PeerLink::start`].
@@ -401,6 +404,9 @@ enum Msg {
     /// Tests: an address change of the running endpoint, whatever its epoch.
     #[cfg(test)]
     FakeAddrsChanged,
+    /// Tests: a link of `PeerId` runs on that path now, as the endpoint would report it.
+    #[cfg(test)]
+    FakePath(PeerId, LinkPath),
     /// Tests: the actor waits on this before anything else (a stuck runtime).
     #[cfg(test)]
     Stall(oneshot::Receiver<()>),
@@ -454,6 +460,8 @@ struct Core {
     knocks: Mutex<Knocks>,
     /// When the network's changes may ring the change signal ([`Core::ring_network`]).
     net_ring: Mutex<NetRing>,
+    /// How each PC with an open link is reached, as the actor last read it ([`Actor::read_paths`]).
+    paths: Mutex<HashMap<PeerId, LinkPath>>,
     /// Each listed PC's entry token — the insertion that listed it this run ([`PeerLink::add`]). ★Taken only under the store lock★, and
     ///   cleared by every operation that takes the list as a whole ([`PeerLink::replace_list`], [`Core::retry_store`]), so a token
     ///   always names the row the list has.
@@ -528,6 +536,9 @@ struct Core {
     /// Tests: the next endpoint start, once its bind succeeded, tells `reached` and waits for `release` before it goes on.
     #[cfg(test)]
     bind_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    /// Tests: a link of `PeerId` runs on that path before the next endpoint start subscribes to the paths.
+    #[cfg(test)]
+    early_path: Mutex<Option<(PeerId, LinkPath)>>,
     /// Tests: the next endpoint start, once its bind failed, tells `reached` and waits for `release` before it judges the failure.
     #[cfg(test)]
     bind_error_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -702,22 +713,30 @@ impl Core {
                 .map(|peer| addrs.last_connected_ms(&peer.id))
                 .collect()
         };
+        let paths = lock(&self.paths).clone();
         let book = lock(&self.book);
         let copies = lock(&self.copies);
         published
             .peers
             .iter()
             .zip(last_connected)
-            .map(|(peer, last_connected_ms)| PeerRow {
-                peer: peer.clone(),
-                online: match endpoint {
+            .map(|(peer, last_connected_ms)| {
+                let online = match endpoint {
                     EndpointView::Error(_) => Online::EndpointError,
                     EndpointView::Off => Online::Offline,
                     EndpointView::Up { .. } => book.online(&peer.id),
-                },
-                warning: book.warning(&peer.id),
-                agents: copies.get(&peer.id).map(|copy| copy.agents.clone()),
-                last_connected_ms,
+                };
+                PeerRow {
+                    peer: peer.clone(),
+                    online,
+                    warning: book.warning(&peer.id),
+                    agents: copies.get(&peer.id).map(|copy| copy.agents.clone()),
+                    last_connected_ms,
+                    // A path is known before the Hello and a moment after the end — only a link that is up has one to show.
+                    path: (online == Online::Online)
+                        .then(|| paths.get(&peer.id).copied())
+                        .flatten(),
+                }
             })
             .collect()
     }
@@ -841,7 +860,7 @@ impl Core {
         false
     }
 
-    /// A change the network made (a refusal's row, a batch of same-network events) rings the change signal through [`NetRing`]: now,
+    /// A change the network made (a refusal's row, a batch of same-network events, a link that moved to another path) rings the change signal through [`NetRing`]: now,
     ///   or the one trailing ring the actor schedules ([`Actor::on_timer`]).
     fn ring_network(&self) {
         let ring = lock(&self.net_ring).ask(self.clock.now());
@@ -954,6 +973,7 @@ impl PeerLink {
             book: Arc::new(Mutex::new(LinkBook::new(own, nonce_seed()))),
             knocks: Mutex::new(Knocks::default()),
             net_ring: Mutex::new(NetRing::default()),
+            paths: Mutex::new(HashMap::new()),
             entries: Mutex::new(HashMap::new()),
             entry_seq: std::sync::atomic::AtomicU64::new(0),
             nearby: Mutex::new(Nearby::default()),
@@ -995,6 +1015,8 @@ impl PeerLink {
             added_hold: Mutex::new(None),
             #[cfg(test)]
             bind_hold: Mutex::new(None),
+            #[cfg(test)]
+            early_path: Mutex::new(None),
             #[cfg(test)]
             bind_error_hold: Mutex::new(None),
             #[cfg(test)]
@@ -1695,6 +1717,8 @@ struct Running {
     lan_name: String,
     /// When to read a linked PC's direct addresses ([`ADDR_CHECKS`]).
     addr_checks: Vec<(Instant, PeerId)>,
+    /// The path each link of the endpoint runs on.
+    paths: LinkPaths,
     /// The tasks handing the endpoint's same-network and address-change events to the actor.
     watchers: Vec<JoinHandle<()>>,
     /// [`Actor::teardown`] closed the endpoint — the drop then holds no endpoint clone past it (a same-port restart binds at once).
@@ -1753,6 +1777,7 @@ impl Actor {
         loop {
             self.refresh_routes();
             let deadline = self.next_deadline();
+            let moved = paths_moved(&mut self.running);
             let msg = match deadline {
                 Some(at) => {
                     let wait = self
@@ -1765,9 +1790,19 @@ impl Actor {
                             self.on_timer().await;
                             continue;
                         }
+                        () = moved => {
+                            self.read_paths();
+                            continue;
+                        }
                     }
                 }
-                None => self.rx.recv().await,
+                None => tokio::select! {
+                    msg = self.rx.recv() => msg,
+                    () = moved => {
+                        self.read_paths();
+                        continue;
+                    }
+                },
             };
             let Some(msg) = msg else {
                 self.teardown().await;
@@ -1811,6 +1846,12 @@ impl Actor {
                     }
                 }
                 #[cfg(test)]
+                Msg::FakePath(node, path) => {
+                    if let Some(running) = &self.running {
+                        running.endpoint.pretend_path(node.as_bytes(), path);
+                    }
+                }
+                #[cfg(test)]
                 Msg::Stall(release) => {
                     let _ = release.await;
                 }
@@ -1828,6 +1869,29 @@ impl Actor {
                     let _ = answer.send(state);
                 }
             }
+        }
+    }
+
+    /// Takes over how each link runs now; a change rings through the network ring limiter, so a link that flaps between paths cannot
+    ///   flood the app. The endpoint says when to look ([`LinkPaths::changed`]) — nothing is polled.
+    fn read_paths(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let now: HashMap<PeerId, LinkPath> = running
+            .paths
+            .now()
+            .into_iter()
+            .map(|(key, path)| (PeerId::from_bytes(key), path))
+            .collect();
+        let changed = {
+            let mut paths = lock(&self.core.paths);
+            let changed = *paths != now;
+            *paths = now;
+            changed
+        };
+        if changed {
+            self.core.ring_network();
         }
     }
 
@@ -2253,6 +2317,11 @@ impl Actor {
         lock(&self.core.resyncs).epoch = self.epoch;
         let accept_task = tokio::spawn(accept_loop(listener, self.core.tx.clone(), self.epoch));
         let addrs = endpoint.bound_addrs();
+        #[cfg(test)]
+        if let Some((node, path)) = lock(&self.core.early_path).take() {
+            endpoint.pretend_path(node.as_bytes(), path);
+        }
+        let paths = endpoint.link_paths();
         tracing::info!(addrs = ?addrs, pc = %want.id, "peer link endpoint up");
         self.running = Some(Running {
             epoch: self.epoch,
@@ -2264,9 +2333,12 @@ impl Actor {
             addresses: HashMap::new(),
             lan_name: name,
             addr_checks: Vec::new(),
+            paths,
             watchers,
             closed: false,
         });
+        // The subscription does not replay what the table held before it — the endpoint takes connections from its bind on.
+        self.read_paths();
         self.execute(restarted);
         self.sync_nodes(published);
         // Up only once the listed PCs are tracked — a link that comes up is then never taken for an unlisted PC's.
@@ -2297,6 +2369,7 @@ impl Actor {
             watcher.abort();
         }
         lock(&self.core.nearby).clear();
+        lock(&self.core.paths).clear();
         lock(&self.core.lan_inbox).events.clear();
         // The drain tasks keep reading these inboxes to the end; this task drains none of them.
         if running.registry.close_all(FLUSH).await.is_err() {
@@ -2606,6 +2679,14 @@ impl Actor {
                 }
             }
         }
+    }
+}
+
+/// Waits until a link of the running endpoint came up, ended or moved to another path — forever while no endpoint runs.
+async fn paths_moved(running: &mut Option<Running>) {
+    match running {
+        Some(running) => running.paths.changed().await,
+        None => std::future::pending().await,
     }
 }
 
