@@ -3481,7 +3481,7 @@ impl AgentManager {
             // Not in the roster = not on it yet or already collected → treated as exited.
             // ★This `AgentStatus::Failed` is **not published**★ — a local value never reaching `StatusSink`, used only in the reason string
             //   `format!("resume exited early ({status:?})")` and the `matches!(status, AgentStatus::Killed)` decision. "A published `Failed` is only for pump panics" holds;
-            //   canonical: docs/reference/architecture.md 「Session restore · activation」.
+            //   canonical: docs/architecture.md 「Session restore · activation」.
             Err(_) => {
                 return EarlyVerdict::Terminal {
                     status: AgentStatus::Failed {

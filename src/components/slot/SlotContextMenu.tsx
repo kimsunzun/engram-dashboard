@@ -94,7 +94,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings
       onClose={onClose}
       markerPrefix="slot-menu"
       menuRef={ref}
-      // Predates ADR-0429 and keeps its place inside the slot until it is audited (`docs/reference/architecture.md` frontend rules).
+      // Predates ADR-0429 and keeps its place inside the slot until it is audited (`docs/architecture.md` frontend rules).
       portal={false}
     />
   )

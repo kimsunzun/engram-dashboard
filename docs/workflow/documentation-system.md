@@ -19,7 +19,7 @@ The **definition** of the whole development flow is in `../../CLAUDE.md` 「개�
 
 - **An ADR is not dedicated to one stage** — write one whenever a major decision is made (in both PRD and TRD).
 - The **commit message** (`S<n>:` title) records *when/what* at every stage, review and QA results included. Timeline = git log + each work folder's `README.md` (one status line per TRD). `process/step-log.md` is frozen.
-- **reference** (`reference/`) holds current behavior — a sentence a code change makes wrong is fixed in the same commit as that code.
+- **reference** (`architecture.md`) holds current behavior — a sentence a code change makes wrong is fixed in the same commit as that code.
 - **Handoff** (`/engram-handoff`) is a one-off session handover tool — **outside the document architecture, leaves no record.**
 
 ## 3. Invariants (keep only these and the rest stays flexible)
@@ -31,7 +31,7 @@ The **definition** of the whole development flow is in `../../CLAUDE.md` 「개�
   - Step docs (PRD · TRD) are workspaces. At the step's last commit an `Implemented` line is added and the TRD is frozen for good — its body is not aligned to the code, and later steps do not read it (history only). Decisions later work relies on go to ADR; decisions still open go to `tracking.md`.
   - Picture pages for people (`human/`) may lag behind the code: they are redrawn only when the user asks and are never a source for agents (ADR-0545).
   - Reference md is edited in the same commit as the code change that makes a sentence wrong.
-  - Folding: a durable current-behaviour promise found in frozen step docs (PRD · TRD) or research goes into a comment right above the code that would break it (other side · ADR named); cross-crate wiring and runtime invariants go into `reference/architecture.md`. The source document stays where it is and is not edited (code comments and `tracking.md` cite its sections). Neither copies history or rationale — they link the ADR.
+  - Folding: a durable current-behaviour promise found in frozen step docs (PRD · TRD) or research goes into a comment right above the code that would break it (other side · ADR named); cross-crate wiring and runtime invariants go into `architecture.md`. The source document stays where it is and is not edited (code comments and `tracking.md` cite its sections). Neither copies history or rationale — they link the ADR.
   - Removal: only a one-off working note (coder briefing, request guide, review of a superseded draft) or a superseded draft whose durable content lives in an ADR, the reference or a later document may be deleted — research is evidence and is never removed under this rule. It may go only when nothing points to it except history records: the frozen `process/step-log.md`, `.claude/handoff/` (attachments and history), and mentions in ADRs or frozen TRDs that only record history. A document an ADR or a kept document cites as its basis or source stays. A deletion the user decides (e.g. `todo` — T-37 in `tracking-archive.md`) is allowed regardless; historical mentions of it stay as written. Git history is the archive — no archive folder.
   - Basis: `../research/design-doc-lifecycle-after-implementation-2026-11-13.md` · `../research/living-reference-dual-audience-structure-2026-11-14.md`.
 

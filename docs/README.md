@@ -9,7 +9,7 @@ Tauri v2 + React + xterm.js (frontend) / Rust + portable-pty (backend).
 
 **Open [`human/index.html`](human/index.html)** — picture pages of the structure and the flows, English with a Korean switch. Everything else in `docs/` is written for agents.
 
-Agents write `human/` pages and **never use them as a source** — they may lag behind the code (ADR-0545). For the same facts read `reference/architecture.md`, the ADRs and the code.
+Agents write `human/` pages and **never use them as a source** — they may lag behind the code (ADR-0545). For the same facts read `architecture.md`, the ADRs and the code.
 
 - Draw or redraw a page only when the user asks. `node scripts/human-docs-stale.mjs` lists the pages whose sources changed since they were drawn.
 - Draw from the code; `architecture.md` only tells where to look, and the ADRs why. A page drawn from a document alone copies its mistakes.
@@ -22,7 +22,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 
 1. `../CLAUDE.md` — development order · branch/commit · design principles · modules (always loaded).
 2. This file — which documents exist and where new content goes.
-3. `reference/architecture.md` — modules · connection map · runtime invariants, when you need the big picture.
+3. `architecture.md` — modules · connection map · runtime invariants, when you need the big picture.
 4. The area you are touching — search the `decisions/README.md` index for it (`rg -i "<word>"`; it is about 160 KB, do not open it whole) + the `// ADR-NNNN` anchors in code (`rg "ADR-"`). Why it is so = the ADR (decision + rejected alternatives).
 5. What was already looked into — the `research/README.md` index.
 6. When/what — git log (`S<n>:` commit titles) + each work folder's `README.md`.
@@ -33,7 +33,8 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 
 | Folder/file | What it is |
 |---|---|
-| `reference/` | What the code looks like now: `architecture.md` (cross-crate wiring and runtime invariants) · `backend-capabilities.md` (what the agent CLIs we attach give us; fill in its row before attaching a feature) · `structure/` (five topics written before 2026-12-02, still to be folded into code comments and deleted). No new per-topic docs — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「Reference」). |
+| `architecture.md` | The map: processes, crates, how they connect, runtime invariants. No per-topic docs beside it — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「Reference」). |
+| `reference/structure/` | Five topics written before 2026-12-02, being folded into code comments and `architecture.md`, then deleted. |
 
 ### Conventions — rules to follow
 
@@ -59,7 +60,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 
 | Folder | What it is |
 |---|---|
-| `research/` | What was found out: practice surveys, comparisons, measurements. **Index = `research/README.md` — look there before researching again.** A report is a record of its date; when the facts move, write a new one. |
+| `research/` | What was found out: practice surveys, comparisons, measurements. **Index = `research/README.md` — look there before researching again.** A report is a record of its date; when the facts move, write a new one. Two files are living instead: `backend-capabilities-2026-09-21.md` (what the agent CLIs we attach give us — fill in its row before attaching a feature) and `reference-implementations.md` (peer projects). |
 | `refactoring/` | The same for refactoring — measured boundaries for splitting/merging, structural-debt measurements, plans and order. Kept apart so it can be skimmed in one place (user remark 2026-08-23). List = that folder's `README.md`. |
 
 ### Records — added to, not rewritten
@@ -77,7 +78,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 - **What was done, when** → the commit message (`S<n>:` title) + the work folder's `README.md` TRD status line
 - **Research** before a step starts → `research/`, plus its line in `research/README.md`
 - **Refactoring** boundary measurements · structural-debt measurements · plans → `refactoring/` (not a decision — if you decide, record it in `decisions/` and link from there. 「나중에 다룬다」 (handle later) goes to `tracking.md` as a T-)
-- A **shared rule** → `conventions/`, with a line in its `README.md` · **current structure** → `reference/architecture.md` · a **work procedure** → `workflow/` (all edited in place; the *why* is an ADR)
+- A **shared rule** → `conventions/`, with a line in its `README.md` · **current structure** → `architecture.md` · a **work procedure** → `workflow/` (all edited in place; the *why* is an ADR)
 - A **picture for people** → `human/`, only when the user asks for it (rules in 「For people」 above)
 - Starting a new feature **design** → a new folder `process/SN-name/` (read the related `research/` and ADRs first)
 
@@ -92,4 +93,4 @@ Do not maintain this in duplicate in this file (to prevent rot). Single sources:
 
 ## Moved folders
 
-Records keep the paths of their time. `docs/handbook/` is now `docs/workflow/` · `docs/testing-strategy.md` is `docs/workflow/testing-strategy.md` · the `*-conventions.md` files and `ui-rules.md` moved from `docs/reference/` to `docs/conventions/` · `docs/research/backend-capabilities-2026-09-21.md` is `docs/reference/backend-capabilities.md` (all 2026-12-25).
+Records keep the paths of their time. `docs/handbook/` is now `docs/workflow/` · `docs/testing-strategy.md` is `docs/workflow/testing-strategy.md` · the `*-conventions.md` files and `ui-rules.md` moved from `docs/reference/` to `docs/conventions/` (all 2026-12-25) · `docs/reference/architecture.md` is `docs/architecture.md` (2026-12-27).

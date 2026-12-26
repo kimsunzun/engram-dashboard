@@ -3,7 +3,7 @@
 > Live reference doc — edit in place when the code moves. Anchors are file and symbol names only.
 > Decisions and their reasons: ADR-0389 (identity per OS account and machine, sealing, list MAC, duplicate detection, local identity lock; its form is ADR-0401) · ADR-0401 (the local identity lock is a private namespace bounded by the account SID) · ADR-0291 (data file rules) · ADR-0395 (the OS account is the local trust boundary) · ADR-0266 (OS code lives in platform) · ADR-0388 (the iroh link adapter: one QUIC connection per link, liveness from QUIC, tie-break) · ADR-0390 (mail only, the accept gate, removal before the save) · ADR-0310 (D2: its own Wire · Registry · Listener) · ADR-0403 (refinements from coding: idle dial handles, same-direction flaps, run-long duplicate evidence, one refusal-log budget, revocation abort) · ADR-0394 (humans approve trust changes, agents only request; the typed caller; the one ask-the-user seam) · ADR-0391 (addresses across PCs: bare names through directory copies, `name@pc`) · ADR-0393 / ADR-0404 (remote mail rows in the kernel, one final verdict per mail, late inbound mail dropped) · ADR-0307 (LLM command shape).
 
-**Whole picture** = `docs/reference/architecture.md` · **Transport crate** = `docs/reference/structure/transport.md` · **Shell link** = `docs/reference/structure/daemon-link.md`
+**Whole picture** = `docs/architecture.md` · **Transport crate** = `docs/reference/structure/transport.md` · **Shell link** = `docs/reference/structure/daemon-link.md`
 
 ## What it is
 

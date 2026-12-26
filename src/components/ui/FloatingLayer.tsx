@@ -33,7 +33,7 @@ export interface FloatingLayerProps extends HTMLAttributes<HTMLDivElement> {
   tooltip?: boolean
   /**
    * false = rendered where the caller is, not in the top layer — only for `SlotContextMenu`, which predates ADR-0429 and keeps its place
-   * inside the slot until it is audited (`docs/reference/architecture.md` frontend rules).
+   * inside the slot until it is audited (`docs/architecture.md` frontend rules).
    */
   portal?: boolean
   /** Called after the box was first placed (shown, so it can take the focus from here on) and each time its place changes. */

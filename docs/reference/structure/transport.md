@@ -4,7 +4,7 @@
 > Decisions and their reasons: ADR-0177 (`docs/decisions/0177-전송을-transport-crate-로-새로-세우고-밖에는-패킷-정의만-남긴다.md`) · ADR-0180 (connection events, refusal budget) · ADR-0181 · ADR-0182 (event stream) · ADR-0183 · ADR-0310 (stage-3 decisions) · ADR-0346 (shell retry policy) · ADR-0388 (the iroh adapter).
 > Canonical contract and isolation gates = the header of `crates/engram-dashboard-transport/src/lib.rs`; WS limits = the header of `src/ws.rs`; iroh limits = the header of `src/iroh.rs`. This doc does not copy them.
 
-**Whole picture** = `docs/reference/architecture.md` · **Consumers** = `docs/reference/structure/daemon-link.md`
+**Whole picture** = `docs/architecture.md` · **Consumers** = `docs/reference/structure/daemon-link.md`
 
 ## What it is
 

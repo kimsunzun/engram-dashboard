@@ -77,7 +77,7 @@ Three processes — app (shell + frontend) · daemon · agent. The daemon owns t
 
 Report to the user when adding or changing crates · packages.
 
-Details (connection diagram · runtime invariants · frontend rules · windows · screen-state persistence) = `docs/reference/architecture.md` — open it when touching or designing the runtime.
+Details (connection diagram · runtime invariants · frontend rules · windows · screen-state persistence) = `docs/architecture.md` — open it when touching or designing the runtime.
 
 ## Former section names
 

@@ -4,7 +4,7 @@
 > Decisions and their reasons: ADR-0110 (kernel crate, port ownership) · ADR-0086 (dual entrance MCP + CLI) · ADR-0104 (idle gate, batch injection) · ADR-0111 (send overhaul, one path) · ADR-0116 (three entrance branches, dormant parking, reply contract failure) · ADR-0121 (`@all` vs `@here`) · ADR-0125 (send drains its own queue) · ADR-0309 (internal key = agent id, edge address = name) · ADR-0113 · ADR-0231 (busy facts) · ADR-0390 (remote mail only, remote entrance, backstop) · ADR-0391 (addresses across PCs) · ADR-0393 (remote rows in the ledger, verdict entry). Files under `docs/decisions/`.
 > Canonical crate boundary = the header of `crates/engram-dashboard-messaging/src/lib.rs`; per-module rules = each module header.
 
-**Whole picture** = `docs/reference/architecture.md` · **Daemon link** = `docs/reference/structure/daemon-link.md`
+**Whole picture** = `docs/architecture.md` · **Daemon link** = `docs/reference/structure/daemon-link.md`
 
 ## What it is
 

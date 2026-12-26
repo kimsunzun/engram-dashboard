@@ -11,7 +11,7 @@ Paths are relative to this project's root.
 For design · technology research, read these before starting.
 
 - `CLAUDE.md` 「Design principles」 · 「Modules」.
-- `docs/reference/architecture.md` — module connections · invariants.
+- `docs/architecture.md` — module connections · invariants.
 - `docs/decisions/README.md` index → related ADRs.
 - The PRD · TRD in that task's folder `docs/process/<task>/`.
 

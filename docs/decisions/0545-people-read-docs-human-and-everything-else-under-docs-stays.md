@@ -14,7 +14,7 @@
 5. **A page is redrawn when the user asks**, not with every code change. It names the commit and paths it was drawn from (`drawn-at` · `drawn-from`), and `node scripts/human-docs-stale.mjs` lists the pages whose sources changed since.
 6. **The overview page moves to `docs/human/architecture.html`.** GitHub Pages still publishes that one page only, at the same address (ADR-0435).
 7. **The 31 pages from past work stay in their folders**; `docs/human/index.html` lists them as records of their time.
-8. **Agent-facing folders are named after what they hold** (2026-12-25): `conventions/` = shared rules, split out of `reference/`; `workflow/` = how work is done, formerly `handbook/`; `reference/` = the structure of the code only. `conventions/README.md` says which rule file to read for what is being touched.
+8. **Agent-facing folders are named after what they hold** (2026-12-25): `conventions/` = shared rules, split out of `reference/`; `workflow/` = how work is done, formerly `handbook/`; `reference/` goes away (2026-12-27): `architecture.md` lies directly under `docs/`, the capability table of the agent CLIs is back in `research/`, and the per-topic `structure/` docs are folded into code comments and `architecture.md`, then deleted. `conventions/README.md` says which rule file to read for what is being touched.
 
 ## Rejected alternatives
 - `docs/guide/` — "guide" usually names a how-to manual and does not say who reads it (Vite `docs/guide/`); rejected directly by the user (「guide 라고 하면 햇깔리잖아」).
@@ -22,6 +22,7 @@
 - `human-docs/` at the repository root — the most used precedent found (whitecircle/halo, with `agent-docs/` beside it), but it puts documents in a second place outside `docs/`. weak
 - Gathering the agent-facing folders under one such as `docs/ai/` — 543 files in `docs/` and 31 outside point at the record folders by path (measured 2026-12-24); all would need fixing, with no gain for agents.
 - Keeping the shared rules in `reference/` and the procedures in `handbook/` — the user questioned both names (「내말은 레퍼런스가 맞냐는거지? 공용룰인데?」 · 「일하는 절차가 핸드북이 맞다고 생각해?」); `docs/research/docs-folder-naming-2026-12-25.md`.
+- Keeping `reference/` for the structure of the code only, or an `architecture/` folder — what was left was one map, one table of outside facts and five documents due for deletion; the user questioned both (「현재 짬뽕해서 넣었는데 뭔가 의미가 있음?」 · 「근데 폴더까지 필요한거임?」).
 - An agent-facing md beside every page, as its source — per-topic structure docs were dropped by the user decision of 2026-12-02 (commit 3fafbb3b), because rules written at the code were kept and rules written elsewhere were missed.
 
 ## Rationale

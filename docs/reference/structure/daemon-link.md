@@ -3,7 +3,7 @@
 > Live reference doc — edit in place when the code moves. Anchors are file and symbol names only.
 > Decisions and their reasons: ADR-0129 (daemon layers: network row · agent system · assembly) · ADR-0177 (transport crate) · ADR-0310 (stage-3 transport attachment) · ADR-0346 (shell retry and refusal policy) · ADR-0021 (a reconnect never starts a daemon) · ADR-0347 (`AUTH_TIMEOUT`, pre-auth window) · ADR-0206 (read loop hands off; read / dispatch / bypass lane split) · ADR-0395 (the OS account is the trust boundary: owner-only token file, account checks on both ends) · ADR-0399 (a data folder on a drive without file ACLs is refused before any spawn).
 
-**Whole picture** = `docs/reference/architecture.md` · **Transport crate** = `docs/reference/structure/transport.md`
+**Whole picture** = `docs/architecture.md` · **Transport crate** = `docs/reference/structure/transport.md`
 
 ## What it is
 

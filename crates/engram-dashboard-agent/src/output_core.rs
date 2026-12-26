@@ -700,7 +700,7 @@ impl OutputCore {
     /// enter_exiting() (only then does the pump wake and finish), so Exiting completes before terminal. The inversion window is only a
     ///   natural process exit overlapping kill — existing S9 behavior (manager.kill_agent's Exiting vs drain.transition's terminal). The
     ///   frontend decides terminal by agent-list-updated (the list), not status_changed
-    /// (`docs/reference/architecture.md` 「runtime invariants」 I4), so a late Exiting does not stick.
+    /// (`docs/architecture.md` 「runtime invariants」 I4), so a late Exiting does not stick.
     pub fn enter_exiting(&self) -> bool {
         // If termination has already been handled, do not write Exiting (fast path — the real status field protection is the lock span below).
         if self.finalized.load(Ordering::Acquire) {

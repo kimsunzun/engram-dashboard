@@ -2,8 +2,8 @@
 
 Reports of what was found, kept as evidence for the decisions made from them. **Look here before researching a question again**: `rg -i "<word>" docs/research/README.md`, then open the report.
 
-- A report is a record of its date and is not updated later. Once the decision is made only its status line changes. When the facts move, write a new report and name the old one in it. One file is a living list instead: `reference-implementations.md` (peer projects).
-- What is true now is in the code and `../reference/`; what was decided is in `../decisions/`. A convention used again and again moves up to `../conventions/` (UI: `ui-conventions.md`).
+- A report is a record of its date and is not updated later. Once the decision is made only its status line changes. When the facts move, write a new report and name the old one in it. Two files are living instead: `reference-implementations.md` (peer projects) and `backend-capabilities-2026-09-21.md` (what the agent CLIs we attach give us; fill in its row before attaching a feature).
+- What is true now is in the code and `../architecture.md`; what was decided is in `../decisions/`. A convention used again and again moves up to `../conventions/` (UI: `ui-conventions.md`).
 - **Adding a report = adding its line here**, newest first in its topic. Refactoring measurements go to `../refactoring/` instead.
 - "Finding" is one line made from the report's conclusion; read the report before relying on it.
 
@@ -11,6 +11,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| living | [backend-capabilities](backend-capabilities-2026-09-21.md) | What do the agent CLIs we attach actually give us? | Comparison table per feature with version and evidence grade; empty cells are the next research targets. Fill in the row before attaching a feature. |
 | 2026-12-08 | [acp-adapter-node-runtime](acp-adapter-node-runtime-2026-12-08.md) | How do ACP clients obtain Node for ACP adapters? | Closest precedents, Block's Buzz and Berd, download a pinned checksummed Node at runtime, matching our design; small non-Electron hosts mostly use the user's Node. |
 | 2026-12-04 | [plugin-enable-default](plugin-enable-default-2026-12-04.md) | Are new third-party plugins active on install or opt-in? | Depends on install path: marketplace installs activate after consent; hand-placed files are often discovered but disabled. |
 | 2026-12-02 | [agent-kind-naming-survey](agent-kind-naming-survey-2026-12-02.md) | What do others call the kind of agent program (our backend)? | No universal term; "agent" is most common but collides with ours, "agent harness" is the only precise not-the-model term, "backend" is rare. |
