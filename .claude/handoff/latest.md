@@ -1,70 +1,77 @@
-# Handoff: hand-test the PC link (S37, iroh) at home on two PCs — guide the user step by step, in Korean
+# Handoff: S37 two-PC PC-link test at home — the overnight load/security test did NOT run (claude agents are blocked from CLI mail); pick a working mail path and restart
 
 ## Know first
-- **The user will only type `/engram-handoff load` at home and wants to be guided.** Do the building and starting yourself; give the user one small step at a time (what to press → what should show), Korean, short, no labels such as T-numbers without saying what they are. The user lost much of 2026-12-24 to a wrong scope (main offered the whole 142-row checklist and an app-wide structure page while the user meant the PC link only). **Scope = the PC link only.**
-- First thing after the load report: show how the PC link is built as a small Korean HTML figure (app ↔ daemon ↔ iroh ↔ the other PC's daemon; relay, address lookup, same network, direct). The user asked for the structure first (「일단 음.. 우리 구조부터 html로 보자」, meant for iroh). It is made: `docs/process/S37-multi-daemon/structure.html` (2026-12-25) — open it for the user, do not make another.
-- At home the network is the user's own: "Connect with other PCs" may be turned on there (never at work). Ask once whether this really is the home network and whether the second PC is ready.
-- Load runs (CPU load on purpose) need the user's approval. A master merge needs the user's approval each time; push does not.
+- **Scope = the PC link (iroh) only.** Guide the user in Korean, one small step at a time, short. Feedback from the user is **collected only, not fixed here** (fixes happen later on the company PC). Feedback goes into `docs/tracking.md` (T-298 numbered items, or its own T item when it is a real bug).
+- **Overall plan (user, in force):** ① user looks through everything — done. ② I run the hard load/security tests, write up, commit, push — **this is where we are, and tonight's run produced nothing (see below)**. ③ fixes on the company PC. ④ final self-test by me (needs the home setup).
+- **The user is asleep (자리 비움).** Keep-awake is on for this session. Do read-only / load tests through the night; anything that needs the user (or the remote PC-B user) waits.
+- **The session model keeps flipping to Opus 4.8 / Fast mode** on its own. Not an engram problem — it is the app. The user turned Fast off and set the model back to `claude-opus-5-6`. If it flips again, tell the user; you cannot change your own model.
+- **VPN (Cato) is OFF** — confirmed (adapter Disconnected, default route via 192.168.50.1). The link may stay on only while the VPN is off. **Before the VPN is ever turned back on, tell the user to switch 「다른 PC와 연결」 OFF first**, and the switch stays off on the company PC.
 
 ## One-line status · next first action
-S37 is on master and no two-PC check has ever been run on the merged code. Next first action (proposal): build the release folder on this PC, then guide the user through copying it to the second PC.
+**The overnight load/security test did not actually run.** The approach was wrong: I had agent `A` (a **claude** backend) run a bash script that sends `engram mail send` from the command line, but **claude agents are refused CLI mail** — every send returned `{"code":"MAIL_NOT_ALLOWED"}` (ADR-0133: claude mails only over its MCP channel, `mail_allowed` is false for MCP-capable backends). 0 of ~840 mails were delivered. I created a `stop` file and the script ended at 04:30:40; nothing to keep.
 
-## How to set up the two PCs
-1. PC A (has the repo): be on this branch at its pushed head, `npm ci`, then `pwsh scripts/build-release.ps1` (PowerShell 7) → a self-contained folder `release/` (exes, plugins, runtime). It was not run on this branch yet; needs the `wasm32-wasip2` Rust target.
-2. **Copy `release/` to PC B before starting the app on A.** The app writes `data/` inside that folder, and it holds this PC's ID key; copying a used folder gives both PCs one identity.
-3. PC B needs no dev tools: start `engram-dashboard.exe` from the copied folder. A Windows Firewall prompt on either PC is itself a checklist row — note whether it appears.
-4. Both PCs: Settings (gear) › PC connection › turn on "Connect with other PCs", tick "Same network", [Save]. Copy B's ID (This PC) into A's [Add PC], and A's ID into B's.
-- Do not use `scripts/rebuild-run-release.bat` on a clean checkout without `node scripts/build-plugins.mjs --locked` first: it skips the plugin build, so claude / codex are missing (T-297).
+**Next first action (proposal):** pick a mail path that actually works, then restart the load/security run. Two options — recommend the first for a hard overnight run:
+1. **A separate test daemon + a CLI-mail-capable credential.** A `shell`(Program) backend is *excluded from mail entirely* (ADR, security), so it is NOT the answer. The CLI-mail grant (`mail_allowed = uses_mail && !accepts_mcp_config`, `crates/engram-dashboard-daemon/src/control/mod.rs:162`) is true only for a **non-MCP** mail-using backend (codex/gemini shape). Decide with care and verify in a throwaway before trusting it; do not fabricate a credential by hand.
+2. **Drive agent `A` in natural language** — tell `A` "send N numbered mails to the other PC's agent and log the replies". That uses claude's real MCP path (the one real users hit), but it is slow and burns tokens on both PCs. Good for correctness/edge cases, poor for raw load.
 
-## Test order (docs/unverified-tests.md, To test)
-1. Link off, about 7 rows: Add / Edit / Remove a PC, Connection methods card, leave prompt, This PC's name, a refused action, Korean text, 30% dimming (the user decides keep or change).
-2. `home — network on`: 7 rows, one PC.
-3. `home — 2 PCs, same router`: 16 rows, 2 more need a third daemon, 1 more is the "n more waiting" count. Begin with: find each other, connect, mail both ways.
-4. `home — 2 PCs, different networks`: 3 rows, one PC on phone tethering.
-- Mail rows need an agent on each PC (claude or codex signed in there; costs tokens).
-- Passed → one line in Done; failed → a T- item, its number in the row. Fix only when the user says so.
+## Two-PC state right now
+- **PC A** = this PC, DESKTOP-TIBVHR4, `192.168.50.159`, Ethernet into the Wi-Fi router. Engram + daemon running (daemon pid was 31616 earlier; re-check). Agent `A` at `C:\Users\kimsu\OneDrive\문서\A`. Control URL/token are in this shell's env only for *this* daemon.
+- **PC B** = DESKTOP-O2AGEB6, `192.168.50.162`, Wi-Fi "Kim4G", Windows 10, one HDD, i5-3450S, 8 GB. Engram + agent `C:\` running (node pid 8360 → claude pid 3500, per PC-B Claude at 04:26). Sleep off, screen-off 10 min. **Reached only via the Claude session "PC 이름 확인"** (`bridge:session_01Pv6RuqXWgMsjqUuXYiJfMn`, Remote Control). That session is **read-only**: agent-stop / daemon-kill / Engram-restart / PC-restart all need PC-B's own user to approve there, and that approval is not given. Its name for PC A is `main`.
+- **Link:** both on the same router; **「같은 네트워크」(LAN) only** — relay OFF, direct OFF, lookup OFF (`network = {enabled, lan:true, relay_on:false, direct:false, lookup_on:false}`). Last link-up 01:38:45. The user turned PC-B's LAN on.
+- Recipient string that resolves to PC-B's agent: `C:\@DESKTOP-O2AGEB6` (earlier a manual mail there returned delivered + reply).
 
-## Known — tell the user, do not report as new bugs
-- An error reason after a Korean line is still English (T-228: decided, not built).
-- Allow in the Windows approval dialog and then a failure: nothing shows, log only (T-227: decided, not built).
-- After a daemon restart with the app open, a waiting question can open as a Windows dialog instead of in the app (T-204: left as is).
-- Mail to a PC that is off ends as "not delivered"; it is not kept and resent (T-176, the unit after this).
-- To look at during the tests: whether the Windows approval dialog opens behind other windows (T-296; it was in front on 2026-12-08), and whether "That PC is no longer in the list." stays after the PC is added again.
+## The hard tests still to run (from `docs/unverified-tests.md`, "home — 2 PCs" rows)
+None of these ran tonight. Pick the working mail path first, then:
+- Mail to a **stopped agent** on PC B is held, delivered on its start (needs PC-B user to stop/start `C:\`).
+- **Forced daemon kill** on PC B during sends → "unconfirmed"/"not delivered", link back on restart (needs PC-B user).
+- **Removing a PC under traffic** drops the live link within 1 s; later attempts refused (can do from PC A alone).
+- **Per-PC backstop: >600 mails/min → `REMOTE_LIMIT`**, normal rates all delivered (needs a working CLI-mail path — this is the main load test).
+- **Third unpaired daemon refused** (AC5) — spin a 3rd daemon with its own data dir + `network.port`.
+- **Burst of knock attempts** rings the knock list ≤ once/2 s (AC, `gate.rs`).
+- Edge inputs: oversize body (64 KiB cap = `control/ingress.rs` MAX_BODY_BYTES), bad UTF-8, forged `from`, bad recipient — these are quick once mail works.
+- **Restart PC B and start an agent first thing** confirms T-300 (slow first start) — LAST, with the user present.
 
-## Repo state (measured 20261225-002417, before this handoff's commit)
-- Branch v0.5.0/fix/approval-failure-box, HEAD 8b647d9e, 581 ahead / 0 behind its origin (pushed right after this commit), origin/master 88faf74b merged in (02a8d799).
-- Uncommitted on the company PC, from another session, left there: docs/refactoring/README.md, one line of docs/tracking.md, docs/refactoring/performance-audit-2026-12-22*, whole-codebase-refactor-survey-2026-12-22.md, .claude/explain/. src-tauri/Cargo.toml shows as modified by line endings only.
-- wt1 – wt4 topics from the last handoff's merge queue (library screen, keybindings, agent harness) are all on master.
+## Repo state
+- Branch `v0.5.0/fix/approval-failure-box`, HEAD `423b2485`, **in step with origin** (this handoff's commit comes after this body is written, so it will be +1 after).
+- Uncommitted, **there before this session, not mine, left alone:** `src-tauri/Cargo.toml`, `src-tauri/gen/schemas/{desktop,windows}-schema.json` (line-ending noise), and untracked `docs/process/S37-multi-daemon/pc-link-structure.html` (a duplicate). Do not sweep these into an unrelated commit.
+- Today's feedback is already committed and pushed: T-298 (23 screen items), T-291, T-300–T-303.
 
 ## Verification state
-- Run 2026-12-24 at 02a8d799 on the company PC: `rebuild-run-release.bat` built and started the app; after `build-plugins.mjs --locked` the daemon log had no plugin error. Master CI was green at ec43b049; 88faf74b's CI was not looked at.
-- Not run: any hand check, any two-PC check, `build-release.ps1` on this branch, the test suites on 02a8d799.
-- Re-run: /engram-qa; quick — `npm test`, `npx tsc --noEmit`, `cargo test --workspace -- --test-threads=4`.
+- **Verified earlier in the hand test** (moved to Done in `docs/unverified-tests.md`): same-network auto-link, direct-address-only link, phone-hotspot link, rename+approval keeps the link, off/on re-link, remove+re-add from knock row, [Discard] of unsaved methods. All on a **release build of c7977225**.
+- **NOT verified / 미검:** every "hard test" listed above. Tonight's overnight run = **0 delivered (all MAIL_NOT_ALLOWED)** — treat as not run.
+- **미커밋/미저장:** nothing of mine is pending — the night-test output (`.../372479261113/scratchpad/night/out/`) is all failures and is **not worth moving into the repo**; that scratchpad is on the OLD session dir and may be cleared. New session dir = `398991145449`.
 
 ## Failed approaches (do-not)
-- Offering the whole checklist or an app-wide architecture page for "test" — see Know first.
-- Recommending to hide the English error cause from the screen — ADR-0519 keeps it because it is the person's only diagnosis; the decided way is codes translated at display.
-- Several things in one message — the user answered 「뭔소리야?」; one item, one example, one question.
+- **Do NOT run `engram mail send` from a claude agent** (A, or any claude backend) — always `MAIL_NOT_ALLOWED`. Exact body: `{"code":"MAIL_NOT_ALLOWED","hint":"This credential is not allowed to use mail. Retrying will not change that.","status":"error"}`. The night script `.../scratchpad/night/night-test.sh` is built on this wrong assumption — do not reuse it as-is.
+- **Do NOT expect a `shell`/Program backend to send mail** — shells are excluded from the mail recipient list entirely (`backend/shell/mod.rs`, user decision 2026-08-17), so they can neither send nor receive.
 
 ## Resume command
-`git fetch -q; git status -sb | head -5; git log --oneline -3; git rev-list --left-right --count origin/master...HEAD; ls release`
+```
+cd /c/engram/app/engram-dashboard && git status -sb && git log --oneline -3
+PYTHONUTF8=1 python -c "import json,glob;print(json.loads(json.load(open(glob.glob('release/data/daemon/state/peers.*.json')[0],encoding='utf-8'))['body'])['network'])"
+```
+Reach PC B only through the Claude session `PC 이름 확인` (SendMessage). ListAgents to confirm it is still listed.
 
 ## Decisions
-User decided:
-- (지적) 「현재 폴더에서 테스트 하면되는데 왜 테스트 브렌치를 만듬? 그러라고 있는 폴더잖아.」 → 별도 worktree 안을 버리고 현재 브랜치에 master를 머지함
-- PC 연결 테스트 장소 · 상황: iroh로 실제 연결하는 29개는 집에서만 가능, 회사에서 되는 것은 연결 끈 화면 7개 · 선택지 회사 7개 먼저 후 집 ★ / 전부 집 · 고른 것 「집에서 할게 다잖아.」 · 추천과 갈림
-- (지적) 「저건 에러이기도하지만 노출해야되는 로컬이기도 하잖아.」 → 에러 이유를 영어로 남기던 안을 로컬라이징 대상으로 바꿈
-- (묻지 않음) 에러를 주고받는 방식 · 상황: 데몬이 이유를 영어 문장으로 보내고 화면은 앞부분만 번역, ADR-0519가 그렇게 정함(2026-12-17) · 선택지 없음 · 고른 것 「ㅇㅇ 에러는 그냥 코드로 하는게 좋음.」 · 추천과 — · 근거: 「실제 메세지에 출력할때 최종막단?에 변환하던가해야지. 그리고 로컬키? 같은걸로 왓다갓다 하면 되는거 아님?」
-- 에러 문구 규칙과 ADR을 쓸 곳 · 상황: failure-reporting-conventions.md에 문구 규칙이 없음, 이 세션이 쓰기 시작하려던 참 · 선택지 이 세션이 작성 ★ / 다른 세션이 정리 · 고른 것 「레퍼런스 문서 저쪽에 정리하라고 할건데 너는 그냥 하던거 진행하면 될듯.」 · 추천과 갈림
-- 데몬 재시작 직후 질문이 Windows 창으로 뜨는 것 · 상황: 앱이 켜져 있어도 데몬에 연결되기 전이면 Windows 창으로 감, 드묾 · 선택지 이번에는 두고 T-204 때 고침 ★ / 지금 고침 · 고른 것 「그럼 그냥 넘어가자. 복잡하면 구현 안해도되고 정해진건 정해진거고.」 · 추천과 같음 · 근거: 「처리하기 번잡하면 그냥 두면 되는데」
-Claude decided: T-227 and T-228 wait until after the two-PC test (read from the same user sentence — 「복잡하면 구현 안해도되고」; confirm if it matters); PC B gets the packaged `release/` folder instead of its own build (no dev tools needed, same build on both).
-Open: 22 Korean lines not approved (`src/i18n/ko.ts` pcLink refusal lines, the "다시 묻습니다" lead); T-226 load re-run; T-204 / T-205 as their own topic; whether an app-wide failure notifier becomes a topic; three rare review recommendations not fixed (a wrong "turn on" hint when shutdown, a settings change and a redial overlap; a re-ask line cleared by another new request; `LINK_BUSY` without a reason).
+**User decided:**
+- 「피드백은 그냥 수집만하면되고 나중에 회사컴 세션에서 하면될듯」 — collect feedback only tonight; fixes on the company PC.
+- 「너가 하드 테스트든 뭐든 쭉쭉 테스트해서 정리하고 올리고」 / 「토큰도 남아서 부하테스트? 그런것도 막해도 될듯」 — run the hard/load tests through the night, write up, commit, push. Autonomy to go hard.
+- 「A를 경유하든 뭐든」 — any path to drive the test is fine (A, or otherwise). → that is why option 1 (test daemon) is open.
+- Merging a work branch to master **always needs the user's approval**; push on a personal project does not.
+- PC-B off/kill/restart tests need PC-B's own user's approval, which is **not given** — skip those until then.
 
-## Stop conditions
-- Not the home network, or the second PC is not ready: do not turn the link on.
-- A master merge, load runs: ask first.
+**Claude decided (this session):**
+- Recommend a separate test daemon with a CLI-mail-capable credential over driving A in natural language, for a real overnight load run. Open for the next session to re-judge after checking `mail_allowed` derivation.
+
+## Stop conditions (stop and ask the user)
+- The link will not come back up on the same-network path, or PC A's network/VPN state changed.
+- A test would need PC B's user to stop/kill/restart anything — hold it and do the PC-A-only tests first.
+- Before the VPN is turned back on — the link switch must go off first.
 
 ## Reference paths
-- docs/unverified-tests.md · docs/tracking.md (T-176, T-204, T-226 – T-228, T-296, T-297)
-- docs/reference/structure/peer-link.md · docs/reference/architecture.md · scripts/build-release.ps1 (header)
-- docs/handbook/branch-commit.md
+- `docs/tracking.md` — T-298/T-291/T-300–T-303 (tonight's collected feedback).
+- `docs/unverified-tests.md` — the "home — 2 PCs" rows are the hard-test checklist; Done rows are what passed.
+- `crates/engram-dashboard-daemon/src/control/mod.rs:162` — `mail_allowed = uses_mail && !accepts_mcp_config` (why claude CLI mail is refused; how a CLI-mail credential would arise).
+- `crates/engram-dashboard-daemon/src/control/mcp_server.rs:166` — `MAIL_NOT_ALLOWED` code/hint and the gate.
+- `crates/engram-dashboard-daemon/src/link/peer/{mail.rs,gate.rs,book.rs,approvals.rs}` — the link limits (IN_FLIGHT_CAP 256, MAX_QUEUED 64, MAX_KNOCKS 32, MAX_PENDING 8, flap window, etc.) to target in the load/security tests.
+- `crates/engram-dashboard-messaging/src/service.rs` `BACKSTOP_WINDOW` (600/min per-PC backstop).
