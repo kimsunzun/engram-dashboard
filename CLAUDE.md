@@ -20,6 +20,7 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
   - Keep the UI knowledge as it is found: add each researched UI convention to `docs/reference/ui-conventions.md`, and each settled UI rule to `docs/reference/ui-rules.md` — a rule that departs from a convention says why.
+  - Change how a screen looks or behaves only on an outside basis (a named product with its source). With one, go ahead without asking; without one, leave it as it is and list it for the user; where products split or an earlier user decision would change, ask, with mocks.
   - Before coding a new or reworked screen, show the user rendered mocks of it, several alternatives beside the screens of well-known apps.
   - Save the result as a `docs/research/` report and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
