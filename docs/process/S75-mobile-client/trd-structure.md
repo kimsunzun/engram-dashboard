@@ -67,7 +67,7 @@ src-tauri/src/pc/
 | D6 | The invoke list is one macro with the shared entries that takes extra ones; `pc/run.rs` adds the PC's. | A second `invoke_handler` call replaces the first; two full lists would drift. |
 | D7 | Every invoke keeps its name and argument names. | The page is not touched in this stage. |
 | D8 | `tauri-plugin-single-instance` and `tauri-plugin-autostart` move to a `cfg(not(any(target_os = "android", target_os = "ios")))` table of `Cargo.toml`; `popup.json` and `launch-blocked.json` get `"platforms"` with the three PC systems. | Both crates are empty on mobile; the windows named there do not exist on a phone. |
-| D9 | `platform::tray::icon_click` gets explicit `android` and `ios` arms (`MenuOnly`: there is no icon to click). Any other target stays a compile error. | ADR-0541: one arm per OS and no fallback. |
+| D9 | `platform::tray::icon_click` gets explicit `android` and `ios` arms (`MenuOnly`: there is no icon to click). Any other target stays a compile error. `platform` `fs/opened.rs` reads errno through Android's own function (one more arm). | ADR-0541: one arm per OS and no fallback. The two are all that stops the platform crate on Android (`android-spike.md` 2a). |
 
 ### 4.1 `ShellSurface`
 
@@ -137,7 +137,7 @@ Construction, in this order: runtime and clock → `LaunchAdmission` (it is the 
 
 ## 7. Risks
 
-- The Android spike runs in parallel; what it finds beyond D8 and D9 is added here before P4.
+- The Android spike (`android-spike.md`) built and ran this shell on an emulator with small cuts at the places section 3 names. Its run-time findings (exit policy, restore question, data folder, one window) are stage 2 work; the seams they need are the ones of sections 4 and 8.
 - `daemon_client/connection/tests.rs` drives daemon starts through the client. It stays where it is and builds a `LocalDaemon` in its harness (R3 allows it).
 - S79 merges first or second; whoever is second resolves. Pure moves are followed by git, so P3 is a commit of moves with as few content lines as possible.
 
