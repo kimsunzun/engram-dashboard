@@ -2,7 +2,7 @@
 
 A **native agent-management dashboard** built on Tauri v2 + React 19 + Rust (portable-pty). It launches multiple agents (claude · codex · gemini) and manages them on one screen through terminals, trees, and diffs.
 
-Guide to the project docs (status · decisions · timeline · to-dos): `docs/README.md` — open it when needed.
+Guide to the project docs (status · decisions · timeline · to-dos · user checklist): `docs/README.md` — open it when needed.
 
 ## Development order
 
@@ -13,13 +13,15 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 ## Conventions first
 
 - The user should never have to ask for a convention or doubt one: anything user-facing you present already carries its convention and source.
-- Base every PRD · TRD decision — frontend and backend — and every user-facing choice made while implementing (screens · behavior · text) on researched industry and open-source conventions, not on your own guess.
+- Base every PRD · TRD decision — frontend and backend — and every user-facing choice made while implementing (screens and how they look — grouping, size, colour, spacing · behavior · text) on researched industry and open-source conventions, not on your own guess.
   - Check order = `docs/conventions/` rules → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources. Follow what `docs/conventions/` rules or the app's existing screens settle without asking; when they disagree, the `docs/conventions/` rule wins.
   - Research once per PRD · TRD, before showing it to the user: give one research worker every decision and user-facing element in it, and have it research them thoroughly.
   - Collect questions that come up later into one more batch — not one research per question.
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
   - Keep the UI knowledge as it is found: add each researched UI convention to `docs/conventions/ui-conventions.md`, and each settled UI rule to `docs/conventions/ui-rules.md` — a rule that departs from a convention says why.
+  - Change how a screen looks or behaves only on an outside basis (a named product with its source). With one, go ahead without asking; without one, leave it as it is and list it for the user; where products split or an earlier user decision would change, ask, with mocks.
+  - Before coding a new or reworked screen, show the user rendered mocks of it, several alternatives beside the screens of well-known apps — procedure = `docs/conventions/ui-rules.md` 「How a screen change is worked」.
   - Save the result as a `docs/research/` report, add its line to `docs/research/README.md`, and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
   - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows, with a source. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
