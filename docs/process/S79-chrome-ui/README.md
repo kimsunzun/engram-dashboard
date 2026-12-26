@@ -10,4 +10,6 @@ Builds what the 2026-12-27 session decided: one look for the whole app, taken fr
 
 | File | Status |
 |---|---|
-| `trd.md` | being written |
+| `trd.md` | draft, in review |
+
+`ui-inventory.md` = what the UI code held before the change (2026-12-27), with the file list of each piece.
