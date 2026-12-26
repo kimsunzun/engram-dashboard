@@ -596,3 +596,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0552](0552-a-phone-is-a-client-of-the-daemon-with-a-key-and-a-list-of.md) | A phone is a client of the daemon with a key and a list of its own over one shared iroh endpoint | Accepted |
 | [0553](0553-what-a-phone-may-not-do-is-one-table-in-the-daemon-and.md) | What a phone may not do is one table in the daemon, and commands, answers and questions stay with the PC app | Accepted |
 | [0554](0554-a-phone-keeps-asking-after-not-added-and-access-off-refusals.md) | A phone keeps asking after not-added and access-off refusals, each refusal has its own code and rule | Accepted |
+| [0555](0555-a-phone-never-changes-a-terminals-size-it-follows-the-pcs.md) | A phone never changes a terminal's size, it follows the PC's and scrolls sideways | Proposed |
