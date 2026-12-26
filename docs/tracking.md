@@ -12,6 +12,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-303 | The n0 relay throttles a PC that sends almost nothing: "The relay is rate-limiting this endpoint" (S37 two-PC test) | Bug | Not started — seen in the logs only, cause unknown |
 | T-302 | The first press of a button is lost after coming back to the window (approval popup, [Save], [Add] …) — T-298 (7) (15) (18) in one | Bug | Not started — user 2026-12-27 「추가 버튼 한번 안눌리는 버그 고쳐야될듯. 야 모든 버튼이 다 이상하잖아」 |
 | T-301 | A PC removed from the list does not show under "PCs nearby" though it is on the same network (found in the S37 two-PC test) | Bug | Not started — cause read in the library source, fix not chosen |
 | T-300 | The first start of a claude JSON agent fails on a slow PC: `initialize: no answer within 12 s` (found in the S37 two-PC test; user 2026-12-26 「이거 생각보다 중요할것같은데」) | Bug | Not started — cause likely, not proven; one confirming check left |
@@ -627,6 +628,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-303. The n0 relay throttles a PC that sends almost nothing
+- **Status:** not started · found 2026-12-27 in the logs of the S37 two-PC test (release build c7977225); no harm seen by the user.
+- **Seen:** `iroh::socket::transports::relay::actor: The relay is rate-limiting this endpoint; outbound relay traffic is being throttled` — on the second PC at 01:03:21 and 01:12:44 local, on the development PC at 00:18:22. Between the two PCs went a few mails and the agent directory only.
+- **Not known:** what the traffic was (retries, path probing, the directory, or a shared limit of the public relay), and whether it slows mail.
+- **Next:** measure the bytes the daemon sends over the relay on an idle link; look up the public relay's limits in the n0 docs.
 
 ### T-302. The first press of a button is lost after coming back to the window
 - **Status:** not started · found 2026-12-26/27 in the S37 two-PC test, three times: 「허용」 in the approval popup, [Save] on the Connection methods card, [Add] in the Add PC dialog · user 「추가 버튼 한번 안눌리는 버그 고쳐야될듯. 야 모든 버튼이 다 이상하잖아. 그리고 비활성되는 버튼? 이건 특수타입만 적용된거 아님?」. Takes over T-298 (7), (15) and (18).
