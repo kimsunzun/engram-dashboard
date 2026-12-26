@@ -148,7 +148,7 @@ Each has its place in the cut; nothing has to move again for it.
 | Gap | Where it is filled |
 |---|---|
 | Settings opens a new window when no settings slot exists; with one window it needs "a tab in main" | stage 2: `WindowHost` says whether it can open windows, `layout/apply.rs` branches |
-| A paused phone app may be ended without `Exit`: it needs a write that does not close the state session | stage 2: a checkpoint beside `StateSession::shutdown`, a new request of the saver (the clean mark is written only by the final one today) that is taken back on resume |
+| A paused phone app may be ended without `Exit`: it needs a write that does not close the state session | stage 2 (`trd-port.md` E2, E3): a write at once beside `StateSession::shutdown`, a new request of the saver; the clean-exit mark is not used on a phone |
 | A phone must not take the PC app's command names on the daemon, nor decide the language of the PC's dialogs (the settings hook sends it on every change), nor draw the approval questions to itself | stage 3: the daemon knows a phone's connection and leaves these three to the PC app |
 | A phone must keep trying while it waits for Add on the PC, and dial at once when it comes back to the front | stage 3: retry and nudge in the shared driver |
 
