@@ -69,6 +69,8 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-27 | [dialog-look-and-approval](dialog-look-and-approval-2026-12-27.md) | How do well-known products lay out confirm, form and approval dialogs in a dark theme? | Shared: a filled main button, a dimmer body under a heavier title, the exact command in its own block; products split on the main button's side and Allow's weight over Deny. |
+| 2026-12-27 | [settings-page-visual-structure](settings-page-visual-structure-2026-12-27.md) | How do dark settings pages separate groups, place descriptions and draw borders? | Card fills are faint everywhere (1.16 to 1.27:1); most put the description under the title on the left and the control on the right; WCAG 3:1 can apply to input borders, not card borders. |
 | 2026-12-24 | [tray-followups-band-title-row-tray-clicks](tray-followups-band-title-row-tray-clicks-2026-12-24.md) | What do tray follow-up band, title row and tray click conventions suggest? | Recommends new severity band background and border tokens mixed from status colors, with top and bottom lines and a severity icon. |
 | 2026-12-21 | [approved-action-failure-notice](approved-action-failure-notice-2026-12-21.md) | Where should a later background failure of an approved action show? | Guidance favors a non-blocking notification once, a modal only if the user must act now, and a findable status or log surface. |
 | 2026-12-21 | [confirm-dialog-apply-failure-pattern](confirm-dialog-apply-failure-pattern-2026-12-21.md) | Where should an apply failure show after clicking Allow? | Close the dialog on Allow and show a native error box on failure; keep it open only for applies over about one second. |
@@ -196,6 +198,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-27 | [ui-behaviour-basis](ui-behaviour-basis-2026-12-27.md) | What do well-known products do for nine PC-link, settings and agent-creation UI questions? | Basis found for separate known and nearby lists, link type in details, language on a settings page and create-starts-the-agent; split on greyed or hidden fields and on tree grouping. |
 | 2026-12-16 | [unknown-outcome-retry-boundary](unknown-outcome-retry-boundary-2026-12-16.md) | Should unknown-outcome retries be special-cased per operation? | Use one uniform rule: restore the dialog's main button after no answer; special-case only irreversible harm that protocol preconditions cannot prevent. |
 | 2026-12-10 | [pc-link-followups-conventions](pc-link-followups-conventions-2026-12-10.md) | What UI conventions fit PC connection tab follow-ups? | Recommends bottom Apply and Reset disabled until pending, Add/Ignore knock rows, revised English copy and in-repo Korean particle helper. |
 | 2026-12-08 | [app-update-keep-agents](app-update-keep-agents-2026-12-08.md) | Can Windows app updates avoid stopping running agents? | Node choice does not decide it; the daemon exe in the install folder plus strict version gate forces stops, so daemon needs versioned folders. |
