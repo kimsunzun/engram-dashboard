@@ -2,6 +2,21 @@
 
 **Status:** living document, started 2026-12-19. The UI behaviour Engram settled, one row per rule, with its decision record and how it relates to the researched conventions in `ui-conventions.md` (same, or departs — and why). Add a row whenever a UI rule is settled; a rule that departs from a convention must say why. This file is an index: the decision record named in each row is canonical — if they differ, the record wins and this row is fixed.
 
+## How a screen change is worked
+
+The way the 2026-12-27 session settled R18 – R35 (user: 「이걸 공용룰에 축척해서 앞으로는 이런식으로 작업할수 있도록」). Use it for every new or reworked screen.
+
+1. **Order the decisions first:** the look (background, grouping, type) → shared parts (dialogs, buttons) → how values are saved → the page's order → details and wording → new behaviour. A later one rests on the earlier ones.
+2. **Look outside before drawing.** One research worker reads sources and official pages; collect real screenshots of apps the user knows (Chrome, VS Code, Visual Studio, Windows, PowerToys) and of the closest product for that job (Mouse Without Borders and Syncthing for linking PCs).
+3. **Show, do not describe.** One HTML page: the screen as it is now beside three or four alternatives, each named after the app it follows, with a recommendation and what it costs. Use the app's real texts, and made-up names and IDs. Draw only what has a basis; do not mark open points on the picture.
+4. **Ask one thing at a time,** in words about what is seen on the screen. No list of open items above the question.
+5. **Apply the answer everywhere at once:** redraw the page that holds every screen (`docs/process/S37-multi-daemon/ui-all-chrome-style.html`), so parts that no longer match show.
+6. **Write it down before going on:** the rule here with the user's words, its source in `ui-conventions.md`, the survey in `docs/research/`. Say when it changes an earlier decision.
+7. **With a basis, go ahead without asking; without one, change nothing and list it.** Ask where products split or an earlier user decision would change.
+8. **Code only after that,** from the shared parts, and check the built screen against the page.
+
+## Rules
+
 | # | Rule | Decided by | Convention | Same / departs |
 |---|---|---|---|---|
 | R1 | Library{n} opens once app-wide; opening it again reveals the open one (focus, bring its window forward), no notice | ADR-0428; user 「포커스가 가는게 맞아 보이는데? … 알림은 아닌것같고.」 | C1 | same |
