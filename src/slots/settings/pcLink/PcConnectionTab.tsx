@@ -13,10 +13,7 @@
 //   while the request the line is about is gone. Both lists answer like the popup (`peers.approve` / `peers.deny`); the `popup` row flag
 //   is not read here. Approving a card is not blocked by the card's drafts: what it starts is the saved values its own text lists
 //   (ADR-0394 d6).
-// ★Mis-aimed clicks★ (rules in `peerUi.tsx`): the hold key counts the cards and placeholders of both lists, the UI language, the size
-//   of the tab and its marked boxes, a scroll of the panel it scrolls in, the window events and this slot's place in the layout. Held:
-//   the answer buttons, the switch in its turn-on direction and the card's [Save] while what it sends turns a method on (ADR-0463 d4:
-//   an agent may only request these). Turning off is never held.
+// ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
 // ★Instant controls and one batched card★ (settings-ui rules 1 – 5, 10): the switch, the Name and every action act at once; only the
 //   Connection methods card waits for its [Save]. Its drafts are this panel's own state and go when it unmounts.
 // ★Waiting for the daemon★ (`docs/conventions/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each of these is
@@ -26,13 +23,12 @@
 //   component would not join), and the panel registers that scope with its card under its slot id (`../leaveCheck.ts`) — what an
 //   in-page leave reads.
 // ★The new-ID-key confirm, a PC's remove confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 ·
-//   ADR-0431 — `Modal.tsx`), one at a time (settings-ui rule 11); a confirm's default answer is Cancel and its confirm button waits out
-//   the hold (the shared `components/ui/ConfirmDialog.tsx`). The tab opens the add and edit dialogs through `PcDialogHost` (`PcDialogs.tsx`).
+//   ADR-0431 — `Modal.tsx`), one at a time (settings-ui rule 11); a confirm's default answer is Cancel (the shared `components/ui/ConfirmDialog.tsx`).
+//   The tab opens the add and edit dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 import {
   useCallback,
-  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -59,7 +55,7 @@ import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { register, type CardPatch, type SaveResult } from '../leaveCheck'
 import type { SettingsPanelProps } from '../settingsTabs'
-import { CARD_KEYS, isMethod, type CardKey, type Method } from './cardFields'
+import { CARD_KEYS, type CardKey, type Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { pcNameError } from './pcName'
 import {
@@ -67,11 +63,8 @@ import {
   CopyButton,
   groupId,
   heading,
-  HOLD_MS,
   idEnd,
   input,
-  merged,
-  MoveClockContext,
   muted,
   NO_REGENERATE,
   NoticeLine,
@@ -83,15 +76,11 @@ import {
   section,
   Sentence,
   StateWord,
-  useGeometry,
-  useHold,
   useHumanAct,
   useRevealNew,
-  useSlotPlace,
   type ActOn,
   type Done,
   type Ghost,
-  type MoveClock,
   type Notice,
   type PeerOp,
 } from './peerUi'
@@ -132,15 +121,6 @@ export function ago(ms: number, now: number = Date.now()): string {
   return relative().format(-Math.floor(s / 86400), 'day')
 }
 
-/** The nearest ancestor that scrolls this tab — the settings slot's panel; its scroll moves every button in the tab. */
-function scrollParent(el: HTMLElement | null): HTMLElement | null {
-  for (let p = el?.parentElement ?? null; p !== null; p = p.parentElement) {
-    const style = getComputedStyle(p)
-    if (/(auto|scroll)/.test(`${style.overflowY} ${style.overflow}`)) return p
-  }
-  return null
-}
-
 /**
  * The panel as the settings slot mounts it: the wait scope every lock group of the panel joins sits here, above the component that
  * holds their hooks — a hook in the component that renders the provider would not join it.
@@ -154,24 +134,15 @@ export default function PcConnectionPanel(props: SettingsPanelProps) {
   )
 }
 
-function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope: WaitScope }) {
+function PcConnectionTab({ slotId, scope }: SettingsPanelProps & { scope: WaitScope }) {
   // Re-render on a language switch — every text here is made at render (ADR-0373).
-  const lang = useLanguage()
+  useLanguage()
   const state = usePeerStore(s => s.state)
   const readFailed = usePeerStore(s => s.readFailed)
   const { notices, setNotice, act } = useHumanAct<Scope>()
   const [cardGhosts, setCardGhosts] = useState<Ghost[]>([])
   const [systemGhosts, setSystemGhosts] = useState<Ghost[]>([])
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
-  const root = useRef<HTMLDivElement>(null)
-  const scroller = useRef<HTMLElement | null>(null)
-  const moveClock = useRef<MoveClock>({ last: -Infinity }).current
-  // Before `useGeometry`'s effect, which listens to the scroller's scroll.
-  useLayoutEffect(() => {
-    scroller.current = scrollParent(root.current)
-  }, [])
-  const geometry = useGeometry(root, scroller, moveClock)
-  const place = useSlotPlace(viewId, slotId)
   const card = useMethodsCard(state?.network ?? null, act)
   // ADR-0512: the leave seam reads the card and the panel's open runs through this registration while the panel is mounted.
   const latestCard = useRef(card)
@@ -204,11 +175,6 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
   const requests = state?.requests ?? []
   const cards = requests.filter(r => !isSystemQuestion(r))
   const system = requests.filter(isSystemQuestion)
-  const shown = [...merged(cards, cardGhosts), ...merged(system, systemGhosts)].map(item =>
-    'ghost' in item ? `~${item.ghost.id}` : item.request.request,
-  )
-  // The stale-read line comes and goes above every section, so it moves the guarded controls too.
-  const held = useHold(`${lang}|${geometry}|${place}|${readFailed}|${shown.join(',')}`, moveClock)
   const requestsRef = useRef<HTMLElement>(null)
   useRevealNew(requestsRef, cards)
   // The request each section's line is about — set with the line by `RequestList`.
@@ -221,103 +187,97 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
   const run = (op: PeerOp, id: string, args: Record<string, unknown>, on: ActOn) => act(null, op, id, args, on)
 
   return (
-    <MoveClockContext.Provider value={moveClock}>
-      <div
-        ref={root}
-        data-testid="settings-pc-connection"
-        style={{ display: 'flex', flexDirection: 'column', color: 'var(--text)', fontSize: 12, overflowWrap: 'anywhere', maxWidth: 720 }}
-      >
-        {state === null ? (
-          <div style={{ ...section, ...muted }}>{readFailed ? t('peers.readFailed') : t('peers.loading')}</div>
-        ) : (
-          <>
-            {/* A failed read (the tab's own, or the one after an action) leaves the last state on screen — say it may be stale. */}
-            {readFailed && (
-              <div role="status" data-testid="pc-read-failed" style={{ ...section, ...muted }}>
-                {t('pcLink.readFailedStale')}
+    <div
+      data-testid="settings-pc-connection"
+      style={{ display: 'flex', flexDirection: 'column', color: 'var(--text)', fontSize: 12, overflowWrap: 'anywhere', maxWidth: 720 }}
+    >
+      {state === null ? (
+        <div style={{ ...section, ...muted }}>{readFailed ? t('peers.readFailed') : t('peers.loading')}</div>
+      ) : (
+        <>
+          {/* A failed read (the tab's own, or the one after an action) leaves the last state on screen — say it may be stale. */}
+          {readFailed && (
+            <div role="status" data-testid="pc-read-failed" style={{ ...section, ...muted }}>
+              {t('pcLink.readFailedStale')}
+            </div>
+          )}
+          <SwitchSection state={state} act={act} notice={notices.switch} />
+          <Section title={t('pcLink.thisPc')} testId="pc-this">
+            {state.state !== 'ready' && (
+              <div role="alert">
+                <StateWord word={state.state} />
               </div>
             )}
-            <SwitchSection state={state} held={held} act={act} notice={notices.switch} />
-            <Section title={t('pcLink.thisPc')} testId="pc-this">
-              {state.state !== 'ready' && (
-                <div role="alert" data-peers-geom="">
-                  <StateWord word={state.state} />
-                </div>
-              )}
-              {(system.length > 0 || systemGhosts.length > 0 || notices.system !== undefined) && (
-                <div
-                  ref={systemRef}
-                  role="group"
-                  aria-label={t('pcLink.systemQuestions')}
-                  data-testid="pc-system-questions"
-                  data-peers-geom=""
-                  style={{ borderLeft: '3px solid var(--status-blocked)', paddingLeft: 8, margin: '4px 0' }}
-                >
-                  <RequestList
-                    requests={system}
-                    ghosts={systemGhosts}
-                    setGhosts={setSystemGhosts}
-                    held={held}
-                    shownWhile={panelMounted}
-                    run={run}
-                    setNotice={(notice, request) => {
-                      lineAbout.current.system = request
-                      setNotice('system', notice)
-                    }}
-                  />
-                  <NoticeLine notice={notices.system} />
-                </div>
-              )}
-              {state.network !== null && <NameRow network={state.network} effective={state.name} act={act} />}
-              <div style={row}>
-                <span style={{ ...muted, minWidth: 48 }}>{t('pcLink.id')}</span>
-                {state.id !== null ? (
-                  <>
-                    <span data-testid="pc-my-id">
-                      <Outside mono>{groupId(state.id)}</Outside>
-                    </span>
-                    <CopyButton text={state.id} />
-                  </>
-                ) : (
-                  <span style={muted}>{t('peers.stateNoIdentity')}</span>
-                )}
-              </div>
-              <NoticeLine notice={notices.my} />
-              {!NO_REGENERATE.has(state.state) && <NewKeyRow act={act} notice={notices.key} setNotice={setNotice} />}
-            </Section>
-            {/* Kept while its line is set: the card a failed answer belongs to may already be gone (the daemon consumes a request first). */}
-            {(cards.length > 0 || cardGhosts.length > 0 || notices.requests !== undefined) && (
-              <Section
-                sectionRef={requestsRef}
-                title={t('pcLink.requests')}
-                testId="pc-requests"
-                style={{ background: 'color-mix(in srgb, var(--status-blocked) 12%, transparent)' }}
+            {(system.length > 0 || systemGhosts.length > 0 || notices.system !== undefined) && (
+              <div
+                ref={systemRef}
+                role="group"
+                aria-label={t('pcLink.systemQuestions')}
+                data-testid="pc-system-questions"
+                style={{ borderLeft: '3px solid var(--status-blocked)', paddingLeft: 8, margin: '4px 0' }}
               >
                 <RequestList
-                  requests={cards}
-                  ghosts={cardGhosts}
-                  setGhosts={setCardGhosts}
-                  held={held}
+                  requests={system}
+                  ghosts={systemGhosts}
+                  setGhosts={setSystemGhosts}
                   shownWhile={panelMounted}
                   run={run}
                   setNotice={(notice, request) => {
-                    lineAbout.current.requests = request
-                    setNotice('requests', notice)
+                    lineAbout.current.system = request
+                    setNotice('system', notice)
                   }}
                 />
-                <NoticeLine notice={notices.requests} />
-              </Section>
+                <NoticeLine notice={notices.system} />
+              </div>
             )}
-            <KnocksSection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
-            <OtherPcsSection state={state} openDialog={setDialog} />
-            <NearbySection state={state} openDialog={setDialog} />
-            <ComingSoonSection />
-            {state.network !== null && <MethodsCard network={state.network} card={card} held={held} />}
-            <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
-          </>
-        )}
-      </div>
-    </MoveClockContext.Provider>
+            {state.network !== null && <NameRow network={state.network} effective={state.name} act={act} />}
+            <div style={row}>
+              <span style={{ ...muted, minWidth: 48 }}>{t('pcLink.id')}</span>
+              {state.id !== null ? (
+                <>
+                  <span data-testid="pc-my-id">
+                    <Outside mono>{groupId(state.id)}</Outside>
+                  </span>
+                  <CopyButton text={state.id} />
+                </>
+              ) : (
+                <span style={muted}>{t('peers.stateNoIdentity')}</span>
+              )}
+            </div>
+            <NoticeLine notice={notices.my} />
+            {!NO_REGENERATE.has(state.state) && <NewKeyRow act={act} notice={notices.key} setNotice={setNotice} />}
+          </Section>
+          {/* Kept while its line is set: the card a failed answer belongs to may already be gone (the daemon consumes a request first). */}
+          {(cards.length > 0 || cardGhosts.length > 0 || notices.requests !== undefined) && (
+            <Section
+              sectionRef={requestsRef}
+              title={t('pcLink.requests')}
+              testId="pc-requests"
+              style={{ background: 'color-mix(in srgb, var(--status-blocked) 12%, transparent)' }}
+            >
+              <RequestList
+                requests={cards}
+                ghosts={cardGhosts}
+                setGhosts={setCardGhosts}
+                shownWhile={panelMounted}
+                run={run}
+                setNotice={(notice, request) => {
+                  lineAbout.current.requests = request
+                  setNotice('requests', notice)
+                }}
+              />
+              <NoticeLine notice={notices.requests} />
+            </Section>
+          )}
+          <KnocksSection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
+          <OtherPcsSection state={state} openDialog={setDialog} />
+          <NearbySection state={state} openDialog={setDialog} />
+          <ComingSoonSection />
+          {state.network !== null && <MethodsCard network={state.network} card={card} />}
+          <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
+        </>
+      )}
+    </div>
   )
 }
 
@@ -377,8 +337,6 @@ interface MethodsCardState {
   hasPending(): boolean
   /** The drafts now as `peers.setNetwork` fields and values, in card order — exactly what [Save] sends. */
   patch(): CardPatch
-  /** The drafts turn a method on — [Save] is held like the other turn-on controls. */
-  turnsOn: boolean
   /** A refused or unanswered Save's line, while something is pending. */
   line: Notice | undefined
   discard(): void
@@ -486,7 +444,6 @@ function useMethodsCard(network: PeerStateNetwork | null, act: Act): MethodsCard
     pendingKeys,
     hasPending: () => pendingNow().length > 0,
     patch,
-    turnsOn: pendingKeys.some(key => isMethod(key) && pendingIn(entries, key) === true),
     line: clean ? undefined : line,
     discard: () => {
       update(() => ({}))
@@ -551,7 +508,6 @@ function Section({
       ref={sectionRef}
       aria-labelledby={titleId}
       data-testid={testId}
-      data-peers-geom=""
       style={{ ...section, ...style }}
       onFocus={onFocus}
       onBlur={onBlur}
@@ -568,10 +524,7 @@ function Section({
 }
 
 /**
- * An on/off switch — `aria-disabled`, not `disabled`, so a focused switch that becomes unavailable keeps the focus. ★Turning it on is
- * held★ like an answer button: off while `held`, and a press within [`HOLD_MS`] of the last move ([`MoveClock`]) is refused at click
- * time; turning it off never is. The hold counts every move of the tab, the switch's own effects included: a notice line appearing
- * under it (an error, an outcome) re-holds it for HOLD_MS, so a second turn-on within that second is refused, dimmed.
+ * An on/off switch — `aria-disabled`, not `disabled`, so a focused switch that becomes unavailable keeps the focus.
  */
 function Toggle({
   checked,
@@ -579,7 +532,6 @@ function Toggle({
   describedBy,
   off,
   busy,
-  held,
   testId,
   onChange,
 }: {
@@ -589,12 +541,9 @@ function Toggle({
   off?: boolean
   /** Its own send waits for the daemon — told apart from plain off in the accessibility tree. */
   busy?: boolean
-  held: boolean
   testId: string
   onChange: (on: boolean) => void
 }) {
-  const clock = useContext(MoveClockContext)
-  const unavailable = off || (!checked && held)
   return (
     <button
       type="button"
@@ -602,13 +551,11 @@ function Toggle({
       aria-checked={checked}
       aria-labelledby={labelledBy}
       aria-describedby={describedBy}
-      aria-disabled={unavailable || undefined}
+      aria-disabled={off || undefined}
       aria-busy={busy || undefined}
       data-testid={testId}
       onClick={() => {
-        if (unavailable) return
-        if (!checked && performance.now() - clock.last < HOLD_MS) return
-        onChange(!checked)
+        if (!off) onChange(!checked)
       }}
       style={{
         position: 'relative',
@@ -619,8 +566,8 @@ function Toggle({
         borderRadius: 8,
         border: '1px solid var(--field-border)',
         background: checked ? 'var(--accent)' : 'var(--bg)',
-        cursor: unavailable ? 'default' : 'pointer',
-        opacity: unavailable ? 0.45 : undefined,
+        cursor: off ? 'default' : 'pointer',
+        opacity: off ? 0.45 : undefined,
       }}
     >
       <span
@@ -632,12 +579,12 @@ function Toggle({
 }
 
 /** The master switch — instant, never blocked by the card's drafts (settings-ui rule 1). */
-function SwitchSection({ state, held, act, notice }: { state: PeerState; held: boolean; act: Act; notice: Notice | undefined }) {
+function SwitchSection({ state, act, notice }: { state: PeerState; act: Act; notice: Notice | undefined }) {
   const labelId = useId()
   const lineId = useId()
   const wait = useDaemonWait()
   return (
-    <section aria-labelledby={labelId} data-testid="pc-switch-section" data-peers-geom="" style={section}>
+    <section aria-labelledby={labelId} data-testid="pc-switch-section" style={section}>
       {state.network !== null && (
         <div style={row}>
           <Toggle
@@ -646,7 +593,6 @@ function SwitchSection({ state, held, act, notice }: { state: PeerState; held: b
             describedBy={lineId}
             off={wait.waiting}
             busy={wait.waiting}
-            held={held}
             testId="pc-switch"
             onChange={on => void act('switch', 'networkSwitch', 'peers.setNetwork', { enabled: on }, { wait, noAnswer: 'pcLink.noAnswerSwitch' })}
           />
@@ -928,7 +874,6 @@ function RemoveConfirm({
       title={<Sentence text={t('pcLink.removeTitle', { name: '{name}' })} values={{ name: pc.name }} />}
       confirmLabel={t('peers.remove')}
       danger
-      hold
       notice={notice && <NoticeLine notice={notice} />}
       onAnswer={answer => {
         if (answer !== 'confirm') {
@@ -1379,7 +1324,7 @@ function MethodRow({
  * its [Save] (one `peers.setNetwork`, so one restart at most) or dropped by [Discard]; both always shown, on only while a draft is
  * pending ([`useMethodsCard`]). A method switched off keeps its value (ADR-0463 d2), so the values stay editable whatever the boxes say.
  */
-function MethodsCard({ network, card, held }: { network: PeerStateNetwork; card: MethodsCardState; held: boolean }) {
+function MethodsCard({ network, card }: { network: PeerStateNetwork; card: MethodsCardState }) {
   const titleId = useId()
   const waiting = card.wait.waiting
   const pending = card.pendingKeys.length > 0
@@ -1404,7 +1349,6 @@ function MethodsCard({ network, card, held }: { network: PeerStateNetwork; card:
     <section
       aria-labelledby={titleId}
       data-testid="pc-methods"
-      data-peers-geom=""
       style={{ margin: '8px 10px', padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 6 }}
     >
       <h3 id={titleId} style={{ ...heading, margin: 0, fontSize: 13 }}>
@@ -1439,8 +1383,7 @@ function MethodsCard({ network, card, held }: { network: PeerStateNetwork; card:
         <Btn testId="pc-methods-discard" off={!pending || waiting} onClick={card.discard}>
           {t('pcLink.discard')}
         </Btn>
-        {/* Held like the other turn-on controls while what it sends turns a method on. */}
-        <Btn testId="pc-methods-save" off={!pending || waiting || (card.turnsOn && held)} guarded={card.turnsOn} onClick={card.saveCard}>
+        <Btn testId="pc-methods-save" off={!pending || waiting} onClick={card.saveCard}>
           <WaitLabel wait={card.wait} label={t('peers.save')} busyLabel={t('pcLink.saving')} />
         </Btn>
       </div>
@@ -1498,7 +1441,6 @@ function NewKeyRow({
           body={t('pcLink.newKeyLine')}
           confirmLabel={t('pcLink.newKeyConfirm')}
           danger
-          hold
           onAnswer={answer => (answer === 'confirm' ? void make() : close())}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />

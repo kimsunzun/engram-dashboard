@@ -1,36 +1,32 @@
 // ADR-0493: the one confirmation dialog of this frontend — a use gives only its text, its buttons (two, or three with an alternative;
-//   one of them the default), whether the confirm button reads as dangerous, whether the acting buttons wait out the move hold, and an
-//   optional confirmation id. A new confirmation adds no dialog, suppression or hold code of its own.
+//   one of them the default), whether the confirm button removes something, and an optional confirmation id. A new confirmation adds no
+//   dialog or suppression code of its own.
 // ★"Do not ask me again" is owned here★: with `hideId` the dialog shows the checkbox, and a confirm with it checked adds the id to the
 //   shell's hidden set (`api/confirmHidden.ts`) and answers only once that save succeeded. ★A failed save shows in the dialog★ (failure
 //   reporting rule a — the person who pressed waits there): it stays open with an alert line, and the person may confirm again (a new
 //   try), uncheck the box and confirm without saving, or cancel. While the save is on its way no button or key answers.
 //   A mounted dialog cannot skip itself without flashing, so the skip is at the call:
 //   `useConfirm`'s `ask` answers "confirm" at once, with no dialog, for an id already hidden. A use that must always ask passes no id.
-// ★On the shared modal★ (`Modal.tsx`, guard off — ADR-0484): Esc cancels and a press on the backdrop does nothing (ADR-0518); the
-//   default button has the focus when the dialog opens; Enter answers the focused button, or the default one when the focus is on no
-//   button.
+// ★On the shared dialog★ (`Dialog.tsx`): Esc cancels and a press on the backdrop does nothing (ADR-0518); the default button has the focus
+//   when the dialog opens; Enter answers the focused button, or the default one when the focus is on no button. The confirm button is the main
+//   one, red with `danger`; the alternative is the quiet link at the left (ui-rules R28).
+// ★When a press counts is the shared modal's alone★ (ADR-0547): it holds one that follows another dialog, and a new `questionKey`.
 // ★`waiting`★: a host that keeps the dialog open while the act of an answer waits gives the act's lock group. Meanwhile the acting buttons
 //   are off, Cancel says Close — it only closes the dialog, the act goes on — and is the only way out: Esc, and Enter anywhere but on
 //   it, do nothing, so a stray key cannot hide the act's outcome. `notice` = that outcome, shown while the dialog stays open.
-// ★`hold`★: the acting buttons (confirm, alternative) are held for MODAL_GUARD_MS after the dialog appears, after anything moves it
-//   (`useGeometry`, the window brought to the front included) and after it is on top again (`moveHold.ts`), so a double click on what
-//   opened it cannot land on them. Cancel is never held.
-// ★A dialog that follows another is held without `hold`★ (`moveHold.ts` `useFollowsModal`): one that comes up right after, or over,
-//   another modal of this window, one on top again, and a mounted one whose `question` changed — the second click of a double click
-//   on the answer before must not answer it unread. A dialog that comes up on its own is not held.
 // ★Focus return on close stays with the host★ that opened it, as for every modal.
 // ★Screen-only★: a confirmation is a prompt to the person and has no bus command of its own.
 // ★Style = variables only (theme-compliant)★.
 // ADR-0429 · ADR-0484
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import { hideConfirm, isConfirmHidden, type ConfirmId } from '../../api/confirmHidden'
 import { t } from '../../i18n'
+import { Button, TextLink } from './Button'
 import { WaitLabel, type DaemonWait } from './daemonWait'
-import { Modal, MODAL_GUARD_MS } from './Modal'
-import { useFollowsModal, useGeometry, useHold, type MoveClock } from './moveHold'
+import { Dialog } from './Dialog'
+import { Checkbox } from './Field'
 
 /** How the person answered: the confirm button, the optional alternative, or Cancel (Esc included). */
 export type ConfirmAnswer = 'confirm' | 'alternative' | 'cancel'
@@ -46,19 +42,17 @@ interface ConfirmBase {
   confirmLabel: string
   /** Absent = "Cancel". */
   cancelLabel?: string
-  /** The confirm button's label in the danger color. */
+  /** Confirming removes something: the confirm button is red. */
   danger?: boolean
-  /** Holds the acting buttons after the dialog appears, moves or is on top again (head). */
-  hold?: boolean
-  /** For a host that keeps the dialog mounted over several questions: what it asks now, a new value each time (head). */
-  question?: string | number
+  /** For a host that keeps the dialog mounted over several questions: what it asks now, a new value each time (`ModalProps.questionKey`). */
+  questionKey?: string | number
 }
 
 /** The alternative can be the default only when there is an alternative button. */
 export type ConfirmOptions = ConfirmBase &
   (
     | {
-        /** A third button between Cancel and the confirm button. */
+        /** A third answer, apart from the two others. */
         alternativeLabel: string
         /** The button that has the focus at open and answers Enter when the focus is on no button; absent = Cancel. */
         defaultAnswer?: ConfirmAnswer
@@ -94,23 +88,13 @@ export function ConfirmDialog({
   danger,
   defaultAnswer = 'cancel',
   hideId,
-  hold = false,
-  question,
+  questionKey,
   waiting,
   onAnswer,
 }: ConfirmOptions & { onAnswer: (answer: ConfirmAnswer) => void }) {
   const busy = waiting?.wait.waiting === true
-  const titleId = useId()
   const bodyId = useId()
   const defaultButton = useRef<HTMLButtonElement>(null)
-  const moveClock = useRef<MoveClock>({ last: -Infinity }).current
-  const box = useRef<HTMLDivElement>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const geometry = useGeometry(box, scroller, moveClock)
-  const [onTop, setOnTop] = useState(0)
-  const [follows, followsAgain] = useFollowsModal(question)
-  const holds = hold || follows
-  const held = useHold(`open|${question ?? ''}|${geometry}|${onTop}`, moveClock) && holds
   const [hideChecked, setHideChecked] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveFailed, setSaveFailed] = useState<string | null>(null)
@@ -126,8 +110,6 @@ export function ConfirmDialog({
 
   const answer = (choice: ConfirmAnswer) => {
     if (saving || (busy && choice !== 'cancel')) return
-    // Checked at press time too: a move stamps the clock before React re-renders the held look.
-    if (choice !== 'cancel' && holds && (held || performance.now() - moveClock.last < MODAL_GUARD_MS)) return
     if (choice !== 'confirm' || hideId === undefined || !hideChecked) {
       onAnswer(choice)
       return
@@ -147,36 +129,25 @@ export function ConfirmDialog({
     )
   }
   const alternativeWaits = waiting?.wait.tag === 'alternative'
-  const button = (choice: ConfirmAnswer, label: ReactNode) => (
-    <DialogButton
-      key={choice}
-      choice={choice}
-      testId={`${testId}-${choice}`}
-      buttonRef={choice === defaultAnswer ? defaultButton : undefined}
-      plain={choice === 'cancel'}
-      off={saving || (choice !== 'cancel' && (held || busy))}
-      danger={choice === 'confirm' && danger === true}
-      onPress={() => answer(choice)}
-    >
-      {label}
-    </DialogButton>
-  )
+  /** What every answer's button shares. */
+  const button = (choice: ConfirmAnswer) => ({
+    ref: choice === defaultAnswer ? defaultButton : undefined,
+    testId: `${testId}-${choice}`,
+    'data-answer': choice,
+    disabled: saving || (choice !== 'cancel' && busy),
+    onClick: () => answer(choice),
+  })
 
   return (
-    <Modal
+    <Dialog
       testId={`${testId}-overlay`}
       role="alertdialog"
-      labelledBy={titleId}
+      title={title}
       describedBy={body !== undefined ? bodyId : undefined}
-      boxRef={scroller}
+      questionKey={questionKey}
       initialFocus={defaultButton}
       onEscape={() => {
         if (!busy) answer('cancel')
-      }}
-      onTopAgain={() => {
-        moveClock.last = performance.now()
-        setOnTop(n => n + 1)
-        followsAgain()
       }}
       onKeyDown={e => {
         if (e.key !== 'Enter') return
@@ -186,111 +157,51 @@ export function ConfirmDialog({
         const pressed = (e.target as HTMLElement).closest<HTMLElement>('[data-answer]')?.dataset.answer as ConfirmAnswer | undefined
         if (!busy || pressed === 'cancel') answer(pressed ?? defaultAnswer)
       }}
-    >
-      <div ref={box}>
-        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-          {title}
-        </h2>
-        {body !== undefined && (
-          <div id={bodyId} style={{ margin: '0 0 12px' }}>
-            {body}
-          </div>
-        )}
-        {notice !== undefined && <div style={{ margin: '0 0 12px' }}>{notice}</div>}
-        {hideId !== undefined && (
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '0 0 12px' }}>
-            <input
-              type="checkbox"
-              data-testid={`${testId}-hide`}
-              checked={hideChecked}
-              // Fixed while the save is on its way (the save already carries the checked choice) — `aria-disabled`, not `disabled`: a
-              //   focused box that becomes `disabled` drops the focus to the body, where Esc and Enter miss the dialog.
-              aria-disabled={saving || undefined}
-              onChange={e => {
-                if (saving) return
-                setHideChecked(e.target.checked)
-                setSaveFailed(null)
-              }}
-            />
-            {t('confirm.doNotAskAgain')}
-          </label>
-        )}
-        {saveFailed !== null && (
-          <div role="alert" data-testid={`${testId}-hide-failed`} style={{ color: 'var(--status-danger)', margin: '0 0 12px' }}>
-            {t('confirm.hideFailed', { error: saveFailed })}
-          </div>
-        )}
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
-          {button('cancel', busy ? t('confirm.close') : (cancelLabel ?? t('confirm.cancel')))}
-          {alternativeLabel !== undefined &&
-            button(
-              'alternative',
-              waiting && alternativeWaits ? <WaitLabel wait={waiting.wait} label={alternativeLabel} busyLabel={alternativeLabel} /> : alternativeLabel,
-            )}
-          {button(
-            'confirm',
-            waiting && !alternativeWaits ? <WaitLabel wait={waiting.wait} label={confirmLabel} busyLabel={waiting.busyLabel} /> : confirmLabel,
+      actions={
+        <>
+          {alternativeLabel !== undefined && (
+            <TextLink {...button('alternative')} aria-busy={busy && alternativeWaits}>
+              {waiting && alternativeWaits ? <WaitLabel wait={waiting.wait} label={alternativeLabel} busyLabel={alternativeLabel} /> : alternativeLabel}
+            </TextLink>
           )}
-        </div>
-      </div>
-    </Modal>
-  )
-}
-
-/**
- * ★`aria-disabled`, not `disabled`★ — a focused button that becomes held keeps the focus (`disabled` drops it to the body); the press
- * is refused by the dialog. `plain` = Cancel's look.
- */
-function DialogButton({
-  choice,
-  testId,
-  buttonRef,
-  plain,
-  off,
-  danger,
-  onPress,
-  children,
-}: {
-  choice: ConfirmAnswer
-  testId: string
-  buttonRef?: Ref<HTMLButtonElement>
-  plain: boolean
-  off: boolean
-  danger: boolean
-  onPress: () => void
-  children: ReactNode
-}) {
-  return (
-    <button
-      ref={buttonRef}
-      type="button"
-      data-answer={choice}
-      data-testid={testId}
-      aria-disabled={off || undefined}
-      onClick={onPress}
-      style={{
-        background: plain ? 'var(--bg)' : 'var(--button-bg-raised)',
-        color: danger ? 'var(--status-danger)' : 'var(--text)',
-        border: '1px solid var(--button-border-raised)',
-        borderStyle: off ? 'dashed' : 'solid',
-        borderRadius: 4,
-        padding: '1px 8px',
-        fontFamily: 'var(--font-ui)',
-        fontSize: 12,
-        cursor: off ? 'default' : 'pointer',
-        opacity: off ? 0.45 : undefined,
-      }}
+          <Button {...button('cancel')}>{busy ? t('confirm.close') : (cancelLabel ?? t('confirm.cancel'))}</Button>
+          <Button {...button('confirm')} kind="main" danger={danger} aria-busy={busy && !alternativeWaits}>
+            {waiting && !alternativeWaits ? <WaitLabel wait={waiting.wait} label={confirmLabel} busyLabel={waiting.busyLabel} /> : confirmLabel}
+          </Button>
+        </>
+      }
     >
-      {children}
-    </button>
+      {body !== undefined && <div id={bodyId}>{body}</div>}
+      {notice !== undefined && <div>{notice}</div>}
+      {hideId !== undefined && (
+        <div>
+          <Checkbox
+            testId={`${testId}-hide`}
+            checked={hideChecked}
+            // Fixed while the save is on its way: the save already carries the checked choice.
+            disabled={saving}
+            onChange={checked => {
+              setHideChecked(checked)
+              setSaveFailed(null)
+            }}
+          >
+            {t('confirm.doNotAskAgain')}
+          </Checkbox>
+        </div>
+      )}
+      {saveFailed !== null && (
+        <div role="alert" data-testid={`${testId}-hide-failed`} style={{ color: 'var(--status-danger)' }}>
+          {t('confirm.hideFailed', { error: saveFailed })}
+        </div>
+      )}
+    </Dialog>
   )
 }
 
 /**
  * "Ask with this id": `ask(options)` shows the dialog and resolves with the answer — at once with "confirm", and no dialog, when
  * `options.hideId` is in the hidden set this window has received. The caller renders `dialog` among its own content.
- * ★Every ask settles★: a new ask while one is open settles the open one as "cancel" and shows a fresh dialog (its own checkbox and
- * hold), and so does the host unmounting.
+ * ★Every ask settles★: a new ask while one is open settles the open one as "cancel" and shows a fresh dialog (its own checkbox), and so does the host unmounting.
  */
 export function useConfirm(): { ask: (options: ConfirmOptions) => Promise<ConfirmAnswer>; dialog: ReactNode } {
   const [asking, setAsking] = useState<{ options: ConfirmOptions; key: number } | null>(null)

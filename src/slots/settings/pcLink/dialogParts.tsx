@@ -4,49 +4,43 @@
 
 import { useContext, type ReactNode, type Ref } from 'react'
 
-import { HOLD_MS, MoveClockContext, muted } from './peerUi'
+import { PressHoldContext } from '../../../components/ui/pressHold'
+import { muted } from './peerUi'
 
-/**
- * The plain button of a dialog — the dismiss button (Close, Cancel). `guarded` = a press within
- * [`HOLD_MS`] of the last move ([`MoveClock`]) is refused, as [`Btn`]'s.
- */
+/** The plain button of a dialog — the dismiss button (Close, Cancel). */
 export function PlainButton({
   onClick,
   children,
   off,
-  guarded,
   testId,
   buttonRef,
 }: {
   onClick: () => void
   children: ReactNode
   off?: boolean
-  guarded?: boolean
   testId?: string
   buttonRef?: Ref<HTMLButtonElement>
 }) {
-  const clock = useContext(MoveClockContext)
+  const looksOff = useContext(PressHoldContext) || off
   return (
     <button
       ref={buttonRef}
       type="button"
-      aria-disabled={off || undefined}
+      aria-disabled={looksOff || undefined}
       data-testid={testId}
       onClick={() => {
-        if (off) return
-        if (guarded && performance.now() - clock.last < HOLD_MS) return
-        onClick()
+        if (!off) onClick()
       }}
       style={{
         background: 'var(--bg)',
         color: 'var(--text)',
         border: '1px solid var(--border)',
-        borderStyle: off ? 'dashed' : 'solid',
+        borderStyle: looksOff ? 'dashed' : 'solid',
         borderRadius: 4,
         padding: '1px 8px',
         fontSize: 12,
-        cursor: off ? 'default' : 'pointer',
-        opacity: off ? 0.45 : undefined,
+        cursor: looksOff ? 'default' : 'pointer',
+        opacity: looksOff ? 0.45 : undefined,
       }}
     >
       {children}

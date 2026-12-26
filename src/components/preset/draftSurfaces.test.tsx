@@ -112,6 +112,8 @@ describe('the close question (ADR-0338 decision 10)', () => {
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
     fireEvent.click(screen.getByTestId('draft-close-alternative'))
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to q?'))
+    // The next question is held for its first second, [Cancel] too (ADR-0547).
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('draft-close-cancel'))
     await expect(go).resolves.toBe(false)
     expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
@@ -158,6 +160,7 @@ describe('the close question (ADR-0338 decision 10)', () => {
     )
     expect(a.binding.getState().saveFailure).toBe('the save may not have completed — save again to be sure')
     expect(other.binding.getState().saveFailure).toBeNull()
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('draft-close-cancel'))
     await expect(go).resolves.toBe(false)
   })
@@ -248,7 +251,7 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     expect(shell.callsOf('draft_quit_cancel')).toEqual([])
   })
 
-  it('a double click on an answer does not answer the next held draft: its acting buttons are held', async () => {
+  it('a double click on an answer does not answer the next held draft: its buttons are held', async () => {
     const a = await view(P)
     const b = await view(Q)
     await edit(a.binding)
@@ -306,6 +309,7 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The quit could not be cancelled: the shell did not answer'))
     expect(dialog()).not.toBeNull()
     const release = shell.holdAnswer('draft_quit_cancel')
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('quit-held-cancel'))
     await waitFor(() => expect(shell.callsOf('draft_quit_cancel')).toEqual([{ hold: 7 }, { hold: 7 }]))
     expect(dialog()).not.toBeNull()
@@ -606,7 +610,7 @@ describe('one question after another, and the wait of an answer', () => {
       await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
       fireEvent.click(screen.getByTestId('leave-prompt-discard'))
       await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
-      expect([isOff('draft-close-alternative'), isOff('draft-close-confirm'), isOff('draft-close-cancel')]).toEqual([true, true, false])
+      expect([isOff('draft-close-alternative'), isOff('draft-close-confirm'), isOff('draft-close-cancel')]).toEqual([true, true, true])
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
       fireEvent.keyDown(screen.getByTestId('draft-close-confirm'), { key: 'Enter' })
       await advance(MODAL_GUARD_MS - 1)
@@ -705,7 +709,7 @@ describe('one question after another, and the wait of an answer', () => {
     }
   })
 
-  it('a save that fails says why in the same dialog, its acting buttons held again, and the slot stays', async () => {
+  it('a save that fails says why in the same dialog, its buttons held again, and the slot stays', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { closing, closeSlot, fail } = await closeWithSaveOut()
     const shown = dialog()
@@ -920,6 +924,7 @@ describe('one question after another, and the wait of an answer', () => {
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: boom'))
     expect(dialog()).toBe(shown)
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('draft-close-cancel'))
     await expect(go).resolves.toBe(false)
   })

@@ -5,12 +5,11 @@
 //   here before that stays until its reply — below).
 // ★It answers as the OS dialog does★: the card and its buttons are the tab's (`RequestCard` in `peerUi.tsx`) in their dialog form; ✕
 //   and Esc deny. There is no way to close it without an answer (the user's "X = deny").
-// ADR-0484: ★it is a guarded modal★ (the shared `Modal` with `guard`) — for MODAL_GUARD_MS after the question appears, its window
-//   comes to the front or becomes visible, or the modal above it closes, every button (✕ and the plain no included) and Esc do
-//   nothing; then each works. No layout move holds it. Each of those attention events gives the focus to the dialog box itself, never
-//   a button (the OS dialog never takes the foreground — `TDF_NO_SET_FOREGROUND`), so Enter and Space press nothing until the person
-//   moves the focus; the first Tab from the box lands on the plain no. When the popup goes, the focus goes back where it was before
-//   the first question, if that is still there and usable.
+// ADR-0547: ★it comes up by itself★ (the shared `Modal` with `appearedByItself`) — every button (✕ and the plain no included) and Esc do
+//   nothing for the first second the question can be read (on top, main on the screen), once per question; then each works on the first press.
+//   The focus is on the dialog box itself, never a button (the OS dialog never takes the foreground — `TDF_NO_SET_FOREGROUND`), also when the
+//   popup is on top again, so Enter and Space press nothing until the person moves the focus; the first Tab from the box lands on the
+//   plain no. When the popup goes, the focus goes back where it was before the first question, if that is still there and usable.
 // ★It never raises, shows or restores the window★ (ADR-0410 decisions 2 · 3): it renders into whatever state main is in.
 // ★Top layer★ (ADR-0429 · ADR-0431): the shared modal on this window's modal stack — the newest modal is on top, so a PC-tab dialog or
 //   the restore question open before it goes inert beneath it. A press on the backdrop answers nothing (a stray click must not deny or
@@ -21,7 +20,7 @@
 //   longer waiting" — stays with its line whenever its row goes, before or after the reply: while the row is listed the answers are
 //   on again; once it has gone they are off, and ✕ or Esc closes it without sending anything. A success closes it with the row, so a
 //   success notice (moved fields, a new ID) goes with it. A row that left and is listed again (the daemon pushed the request again —
-//   after a dropped connection, say) is a new dialog: the answer in flight or refused is dropped, and the guard starts over.
+//   after a dropped connection, say) is a new dialog: the answer in flight or refused is dropped, and its first second is held again.
 // ★Each answer has a token★, taken when the answer's lock group admits it (a press while one waits takes none): a reply settles only
 //   the answer it belongs to, so the reply to an answer from before the dialog started over cannot end a newer one.
 // ★No answer is not a refusal★ (`components/ui/daemonWait.tsx`): the no-answer line shows and the answers come back on while the
@@ -86,7 +85,7 @@ export default function ApprovalPopup() {
       if (a?.token !== token) return a
       return done.outcome === 'failed' || done.outcome === 'notFound' ? { ...a, failed: done.notice } : null
     })
-  // A new question is a new dialog: the guard and the focus start again.
+  // A new question is a new dialog: the hold and the focus start again.
   return (
     <PopupDialog
       key={`${shown.request}#${generation}`}
@@ -169,8 +168,7 @@ function PopupDialog({
       maxWidth={480}
       fill
       boxRef={dialog}
-      guard
-      onAttention={() => dialog.current?.focus()}
+      appearedByItself
       onEscape={deny}
       onKeyDown={onKeyDown}
     >
@@ -185,7 +183,6 @@ function PopupDialog({
         </div>
         <RequestCard
           request={request}
-          held={false}
           wait={wait}
           off={gone}
           asDialog

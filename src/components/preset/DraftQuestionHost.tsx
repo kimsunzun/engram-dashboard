@@ -22,7 +22,7 @@ function Question({ question }: { question: DraftQuestion }) {
   return (
     <ConfirmDialog
       testId="draft-close"
-      question={question.asks}
+      questionKey={question.asks}
       title={t('presetDrafts.closeTitle', { name: question.name })}
       body={question.failure === null ? undefined : <span role="alert">{question.failure}</span>}
       confirmLabel={t('presetDrafts.closeSave')}

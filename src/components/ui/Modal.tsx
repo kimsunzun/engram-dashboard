@@ -19,22 +19,21 @@
 // ★The caller owns the policy★: what Esc does (`onEscape` / `onKeyDown`, default nothing), where the focus starts (`initialFocus`,
 //   default the box, so Enter / Space press no button), where it goes when the modal is on top again. ★Focus return on close stays
 //   with the host★ that opened the modal — so focus does not drop into the window between two modals shown in a row.
-// ★The guard★ (`guard`, default off — on for popups the user did not open) is enforced here, so no button has to cooperate: for
-//   MODAL_GUARD_MS after the modal mounts, the window gains focus, the page becomes visible or the modal is on top again, a click on any
-//   button in the box (keyboard-made included — Enter and Space click) and Esc are dropped; at MODAL_GUARD_MS they work. The attention
-//   stamp is taken in the event itself (the mount's at commit) and read at click time, so the boundary decides whatever the last render
-//   shows; `useModalGuard` is the look only.
-//   The guard moves no focus: `onAttention` is called after each rearm, and the caller places the focus.
+// ★Which presses it takes is the input gate's★ (`inputGate.ts`, ADR-0547): one second for a question nobody asked for or that follows another
+//   dialog, enforced here so that no button has to cooperate. Buttons show it through `PressHoldContext`.
+// ★A question that came up by itself (`appearedByItself`) has the focus on its box★, never on a button, whatever `initialFocus` says — when it
+//   appears, when its question changes and when it is on top again — so Enter and Space press nothing until the person moves the focus.
 // ADR-0429 · ADR-0431 · ADR-0484
 
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 import { pauseKeybindings } from '../../commands/keybindings'
+import { useInputGate } from './inputGate'
 import { TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
+import { PressHoldContext } from './pressHold'
 
-/** How long the guard holds after each attention event — Firefox's `security.dialog_enable_delay` (ADR-0484). */
-export const MODAL_GUARD_MS = 1000
+export { MODAL_GUARD_MS } from './inputGate'
 
 /** What can take the focus inside a dialog — the Tab trap goes by it, through [`tabbable`]. */
 const FOCUSABLE = 'button, input, textarea, select, a[href], [tabindex]'
@@ -49,30 +48,7 @@ const TITLE_ROW_HEIGHT = `var(${TITLE_ROW_HEIGHT_VAR}, 0px)`
 /** ADR-0546 decision 6: the dimming behind a dialog; e-ink has none, there the 2px border carries the edge. */
 const DIMMING = 'var(--scrim)'
 
-const GuardContext = createContext(false)
-
-/** `true` while the guard of the modal around the caller holds — for the look only; the guard itself is enforced at the modal boundary. */
-export function useModalGuard(): boolean {
-  return useContext(GuardContext)
-}
-
-export function Modal({
-  testId,
-  role = 'dialog',
-  labelledBy,
-  describedBy,
-  maxWidth = 380,
-  fill,
-  onKeyDown,
-  onEscape,
-  lightDismiss,
-  onTopAgain,
-  onAttention,
-  initialFocus,
-  boxRef,
-  guard = false,
-  children,
-}: {
+export interface ModalProps {
   /** The overlay's `data-testid`. */
   testId: string
   role?: 'dialog' | 'alertdialog'
@@ -92,81 +68,60 @@ export function Modal({
   lightDismiss?: () => void
   /** This modal is on top again (a modal above it closed). */
   onTopAgain?: () => void
-  /** With `guard`: called after each attention rearm (mount, window focus, page visible, on top again), for the caller to place the focus; not when `guard` itself turns on. */
-  onAttention?: () => void
-  /** What takes the focus when the modal mounts; absent = the dialog box. */
+  /** What takes the focus when the modal mounts, and again when its question changes; absent = the dialog box. */
   initialFocus?: RefObject<HTMLElement | null>
   /** Takes the dialog box — the element that scrolls. */
   boxRef?: RefObject<HTMLDivElement | null>
-  /** The input guard (head). */
-  guard?: boolean
+  /** The person did not open it: it holds its first second and keeps the focus on its box (head). Read when the modal mounts. */
+  appearedByItself?: boolean
+  /** For a modal that stays mounted over several questions: what it asks now. Another value is a new question, with a second of its own. */
+  questionKey?: string | number
+  /** Around the content; absent = the dialog's own. */
+  padding?: string | number
   children: ReactNode
-}) {
+}
+
+export function Modal({
+  testId,
+  role = 'dialog',
+  labelledBy,
+  describedBy,
+  maxWidth = 380,
+  fill,
+  onKeyDown,
+  onEscape,
+  lightDismiss,
+  onTopAgain,
+  initialFocus,
+  boxRef,
+  appearedByItself = false,
+  questionKey,
+  padding = '20px 22px 18px',
+  children,
+}: ModalProps) {
   const overlay = useRef<HTMLDivElement>(null)
   const ownBox = useRef<HTMLDivElement>(null)
   const dialog = boxRef ?? ownBox
-  // The last attention event (`performance.now()`); `null` = not committed yet, held. The mount is stamped at commit, so a slow commit
-  //   does not eat into the first second.
-  const stamp = useRef<number | null>(null)
-  // Bumped on each arming; the release timer settles only the arming it was started for, so a late fire of an older one does not lift
-  //   a newer hold.
-  const [armed, setArmed] = useState(0)
-  const [settled, setSettled] = useState(-1)
-  const held = guard && settled !== armed
-  const latest = useRef({ onAttention, guard })
-  latest.current = { onAttention, guard }
-  const holding = () => guard && (stamp.current === null || performance.now() - stamp.current < MODAL_GUARD_MS)
-  const rearm = () => {
-    if (!latest.current.guard) return
-    stamp.current = performance.now()
-    setArmed(n => n + 1)
-    latest.current.onAttention?.()
-  }
+  const gate = useInputGate({ overlay, box: dialog, appearedByItself, questionKey })
 
   useModalLayer(overlay, {
     box: () => dialog.current,
     onTopAgain: () => {
+      gate.resurfaced()
+      if (appearedByItself) dialog.current?.focus()
       onTopAgain?.()
-      rearm()
     },
     onOutsidePress: lightDismiss,
+    focusOnBox: appearedByItself,
   })
   useLayoutEffect(() => pauseKeybindings(), [])
-  // Armed at commit, and again whenever `guard` turns on.
   useLayoutEffect(() => {
-    if (!guard) return
-    stamp.current = performance.now()
-    setArmed(n => n + 1)
-  }, [guard])
-  useLayoutEffect(() => {
-    ;(initialFocus?.current ?? dialog.current)?.focus()
-    if (latest.current.guard) latest.current.onAttention?.()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!guard) return
-    const visible = () => {
-      if (document.visibilityState === 'visible') rearm()
-    }
-    window.addEventListener('focus', rearm)
-    document.addEventListener('visibilitychange', visible)
-    return () => {
-      window.removeEventListener('focus', rearm)
-      document.removeEventListener('visibilitychange', visible)
-    }
-  }, [guard]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!guard || stamp.current === null) return
-    const arming = armed
-    const timer = setTimeout(() => setSettled(arming), MODAL_GUARD_MS - (performance.now() - stamp.current))
-    return () => clearTimeout(timer)
-  }, [guard, armed])
+    // A question that changes while another modal covers this one: the focus is that modal's.
+    if (dialog.current?.closest('[inert]')) return
+    ;((appearedByItself ? null : initialFocus?.current) ?? dialog.current)?.focus()
+  }, [gate.question]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const keyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape' && holding()) {
-      e.preventDefault()
-      e.stopPropagation()
-      return
-    }
     onKeyDown?.(e)
     if (e.defaultPrevented) return
     if (e.key === 'Escape') {
@@ -229,15 +184,7 @@ export function Modal({
         aria-describedby={describedBy}
         tabIndex={-1}
         onKeyDown={keyDown}
-        // Capture phase: the press never reaches the button's own handler (head). Only this box's own buttons — a portal's click
-        //   follows the React tree, so a modal rendered as a child of this one passes through here too.
-        onClickCapture={e => {
-          const button = (e.target as Element).closest('button')
-          if (holding() && button !== null && dialog.current?.contains(button) === true) {
-            e.preventDefault()
-            e.stopPropagation()
-          }
-        }}
+        {...gate.handlers}
         style={{
           outline: 'none',
           ...(fill ? { width: '100%' } : {}),
@@ -245,8 +192,8 @@ export function Modal({
           maxHeight: '100%',
           overflowY: 'auto',
           boxSizing: 'border-box',
-          padding: 16,
-          borderRadius: 6,
+          padding,
+          borderRadius: 'var(--radius-dialog)',
           border: 'var(--dialog-border-width) solid var(--elevated-border)',
           background: 'var(--surface-elevated)',
           boxShadow: 'var(--dialog-shadow)',
@@ -254,7 +201,7 @@ export function Modal({
           overflowWrap: 'anywhere',
         }}
       >
-        <GuardContext.Provider value={held}>{children}</GuardContext.Provider>
+        <PressHoldContext.Provider value={gate.held}>{children}</PressHoldContext.Provider>
       </div>
     </div>,
     document.body,

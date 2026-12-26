@@ -445,6 +445,47 @@
     color: color-mix(in srgb, var(--text) 43%, transparent);
   }
 
+  /* ── Dialog (R28): its frame is `Modal`'s ─────────────────────────────── */
+  .ui-dialog-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
+  }
+  .ui-dialog-body {
+    margin-top: 6px;
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  :where(.ui-dialog-body) > * + * {
+    margin-top: 12px;
+  }
+  .ui-dialog-body :is(.ui-field, .ui-checkbox) {
+    color: var(--text);
+  }
+  /* The facts a question is about, apart from its sentences. */
+  .ui-dialog-block {
+    padding: 10px 14px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-card);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .ui-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 22px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ui-dialog-actions > .ui-text-link {
+    margin-right: auto;
+  }
+
   /* ── settings page (R26, R32) ─────────────────────────────────────────── */
   .ui-settings-page {
     box-sizing: border-box;
@@ -616,6 +657,10 @@
   /* ── per theme ────────────────────────────────────────────────────────── */
   :root[data-theme='e-ink'] .ui-settings-card {
     border: 1px solid var(--border);
+  }
+  /* The page and a raised surface are the same white in these two. */
+  :root:is([data-theme='light'], [data-theme='e-ink']) .ui-dialog-block {
+    border-color: var(--border);
   }
   :root[data-theme='e-ink'] :is(.ui-button, .ui-icon-button, .ui-text-link, .ui-input, .ui-chip)[aria-disabled='true'] {
     border-style: dashed;

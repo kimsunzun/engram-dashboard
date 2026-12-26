@@ -22,7 +22,7 @@ import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { t } from '../../i18n'
-import { Modal } from '../ui/Modal'
+import { Modal, MODAL_GUARD_MS } from '../ui/Modal'
 import { MODAL_LIVE } from '../ui/modalStack'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
@@ -274,6 +274,7 @@ describe('AgentMonitoringPicker — focus return', () => {
 
   it('a second open while it is open keeps the first opener — Esc goes there, not to the replaced search field', () => {
     const { opener } = slotFixture()
+    vi.useFakeTimers()
     render(<Host />)
     act(() => opener.focus())
     open()
@@ -281,8 +282,11 @@ describe('AgentMonitoringPicker — focus return', () => {
     open()
     expect(search()).not.toBe(first)
     expect(document.activeElement).toBe(search())
+    // It took the place of a modal: its first second is held (ADR-0547).
+    act(() => void vi.advanceTimersByTime(MODAL_GUARD_MS))
     fireEvent.keyDown(search(), { key: 'Escape' })
     expect(document.activeElement).toBe(opener)
+    vi.useRealTimers()
   })
 
   it('the opener is gone → the tabIndex -1 element of the target slot\'s frame', () => {

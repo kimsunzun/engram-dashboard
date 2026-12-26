@@ -391,6 +391,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     expect(within(dialog).getByText("Remove 'team' from the library?")).toBeTruthy()
     expect(within(dialog).getByText('No files will be deleted.')).toBeTruthy()
     expect(screen.getByTestId('library-mount-remove-hide')).toBeTruthy()
+    // It removes something: the main button is red (ui-rules R28).
+    expect(screen.getByTestId('library-mount-remove-confirm').dataset.danger).toBe('')
     fireEvent.click(screen.getByTestId('library-mount-remove-cancel'))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(busCalls('library.removeMount')).toEqual([])

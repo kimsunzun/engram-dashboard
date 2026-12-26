@@ -136,6 +136,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         title: t('libraryMount.removeTitle', { name: mount.name }),
         body: t('libraryMount.removeBody'),
         confirmLabel: t('libraryMount.removeConfirm'),
+        danger: true,
         hideId: 'mount-remove',
       })
       if (answer !== 'confirm') return

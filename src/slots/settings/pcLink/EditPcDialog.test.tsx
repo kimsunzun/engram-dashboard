@@ -13,6 +13,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
@@ -76,6 +77,8 @@ describe('saving', () => {
     expect(sent('peer.edit')).toEqual([{ id: PC_ID, address: '10.0.0.9:47120' }])
     cleanup()
     client.peerCommand.mockClear()
+    // The second dialog comes a while later: it does not follow the first.
+    await advance(MODAL_GUARD_MS)
     await edit(direct({ pcs: [pc('online', { address: '10.0.0.2:47120' })] }))
     type(screen.getByTestId('pc-edit-address'), '')
     await click(screen.getByTestId('pc-edit-save'))

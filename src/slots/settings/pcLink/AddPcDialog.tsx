@@ -4,14 +4,8 @@
 //   dropped, 64 hex digits in either case), then against this PC's own ID and the listed PCs; the name against the daemon's name rule
 //   (`pcName.ts`). Every other refusal is the daemon's, shown in the dialog (failure rule a) — also a name the daemon still refuses. An
 //   empty name becomes the ID end.
-// ★[Add] is the trust-changing step★ behind unheld openers, so it waits out the hold (HOLD_MS — `useHold` + the click-time move stamp)
-//   after the dialog opens, after the window comes to the front or becomes visible, after the dialog is on top again (a modal above it
-//   closed) and when it comes back after a refused or unanswered add; the dialog shows the full grouped ID it adds. ADR-0484: an ID
-//   edit, a scroll or a resize does not hold it — the open dialog means the person is looking at it.
-//   A new press of an opener is a new dialog (`PcDialogHost`), so a changed prefill is held again.
-// ★A button whose spot held another action before the last phase change is held the same way★ (Close → Cancel when the wait starts or
-//   the entry token arrives, the wait's Connecting… → Try again); a button that keeps its action keeps working. [Close] is never
-//   held: it is the way out while Esc does nothing.
+// ★[Add] is the trust-changing step★ and works on the first press (ADR-0547); what protects it is the full grouped ID the dialog shows.
+//   A new press of an opener is a new dialog (`PcDialogHost`).
 // ★Every send waits on the dialog's one lock group★ (`useDaemonWait`, settings-ui rule 6): [Add] "Adding…", [Try again] "Retrying…",
 //   [Cancel] "Cancelling…", each with its own deadline; [Close] stays on while one waits (what landed stays; the outcome is then only
 //   logged). ★No answer in time infers nothing★: the dialog keeps its fields and says the change may or may not have been made, and the
@@ -53,14 +47,11 @@ import {
   Btn,
   groupId,
   input,
-  MoveClockContext,
   muted,
   NoticeLine,
   Outside,
   peerCall,
   Sentence,
-  useHold,
-  type MoveClock,
   type Notice,
 } from './peerUi'
 
@@ -138,7 +129,8 @@ export function AddPcDialog({
   state: PeerState
   onClose: () => void
 }) {
-  const lang = useLanguage()
+  // Re-render on a language switch — every text here is made at render (ADR-0373).
+  useLanguage()
   const [idText, setIdText] = useState(prefill?.id ?? '')
   const [nameText, setNameText] = useState(prefill?.name ?? '')
   const [addressText, setAddressText] = useState('')
@@ -175,16 +167,8 @@ export function AddPcDialog({
 
   const modalBox = useRef<HTMLDivElement>(null)
   const idField = useRef<HTMLInputElement>(null)
-  const moveClock = useRef<MoveClock>({ last: -Infinity }).current
-  // Bumped each time the window comes to the front or becomes visible — the click that brings it forward must not land on [Add].
-  const [front, setFront] = useState(0)
-  // Bumped each time the dialog is on top of the window again (a modal above it closed).
-  const [onTop, setOnTop] = useState(0)
   const parsed = parsePeerId(idText)
   const token = added?.entry != null
-  // The phase and the token's arrival too: an [Add] that comes back waits out the hold again, and so does a swapped button (head).
-  const held = useHold(`${lang}|${front}|${onTop}|${phase}|${token}`, moveClock)
-  // The action at each spot, and which spot changed its action at the last change (head).
   const left: Spot = phase === 'connecting' && token ? 'cancel' : 'close'
   const right: Spot =
     phase === 'form' || phase === 'adding'
@@ -196,12 +180,6 @@ export function AddPcDialog({
           : phase === 'connecting'
             ? 'connecting'
             : null
-  const turn = `${phase}|${token}`
-  const spots = useRef({ turn, left, right, leftSwapped: false, rightSwapped: false })
-  if (spots.current.turn !== turn) {
-    spots.current = { turn, left, right, leftSwapped: spots.current.left !== left, rightSwapped: spots.current.right !== right }
-  }
-  const { leftSwapped, rightSwapped } = spots.current
   const titleId = useId()
   const idInput = useId()
   const idHint = useId()
@@ -231,21 +209,6 @@ export function AddPcDialog({
       mounted.current = false
     }
   }, [])
-  useEffect(() => {
-    const again = () => {
-      moveClock.last = performance.now()
-      setFront(n => n + 1)
-    }
-    const visible = () => {
-      if (document.visibilityState === 'visible') again()
-    }
-    window.addEventListener('focus', again)
-    document.addEventListener('visibilitychange', visible)
-    return () => {
-      window.removeEventListener('focus', again)
-      document.removeEventListener('visibilitychange', visible)
-    }
-  }, [moveClock])
   // A phase change or the token's arrival replaces the buttons, and a push turning External direct off takes the address field away: when the focused one
   //   went with them, the focus goes to what the phase leads with — never to the body, where Esc and Tab would miss the dialog. The focus
   //   on the dialog box itself (a press on its text) stays; `leaveAdd` also moves it off an [Add] that came back. While a modal above
@@ -446,9 +409,6 @@ export function AddPcDialog({
       )}
     </div>
   )
-  // [Close] is the way out and is never held; only a [Cancel] swapped in is.
-  const cancelHeld = left === 'cancel' && leftSwapped && held
-  const rightHeld = rightSwapped && held
 
   return (
     <Modal
@@ -457,11 +417,7 @@ export function AddPcDialog({
       maxWidth={460}
       fill
       boxRef={modalBox}
-      onTopAgain={() => {
-        moveClock.last = performance.now()
-        setOnTop(n => n + 1)
-        lead()
-      }}
+      onTopAgain={() => lead()}
       onKeyDown={e => {
         if (e.key === 'Escape') {
           e.preventDefault()
@@ -470,142 +426,137 @@ export function AddPcDialog({
         }
       }}
     >
-      <MoveClockContext.Provider value={moveClock}>
-        <div data-testid="pc-add-dialog">
-          <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-            {t('pcLink.addPc')}
-          </h2>
-          <DialogField label={t('pcLink.id')} inputId={idInput}>
-            <input
-              ref={idField}
-              id={idInput}
-              data-testid="pc-add-id"
-              aria-describedby={idHint}
-              aria-invalid={phase === 'form' && idError !== null ? true : undefined}
-              readOnly={readOnly}
-              spellCheck={false}
-              style={{ ...input, fontFamily: 'var(--font-mono, monospace)' }}
-              value={idText}
-              onChange={e => {
-                setIdText(e.target.value)
-                setRefusal(undefined)
-              }}
-            />
-            <div id={idHint} style={muted}>
-              {t('pcLink.idHint')}
+      <div data-testid="pc-add-dialog">
+        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
+          {t('pcLink.addPc')}
+        </h2>
+        <DialogField label={t('pcLink.id')} inputId={idInput}>
+          <input
+            ref={idField}
+            id={idInput}
+            data-testid="pc-add-id"
+            aria-describedby={idHint}
+            aria-invalid={phase === 'form' && idError !== null ? true : undefined}
+            readOnly={readOnly}
+            spellCheck={false}
+            style={{ ...input, fontFamily: 'var(--font-mono, monospace)' }}
+            value={idText}
+            onChange={e => {
+              setIdText(e.target.value)
+              setRefusal(undefined)
+            }}
+          />
+          <div id={idHint} style={muted}>
+            {t('pcLink.idHint')}
+          </div>
+          {parsed !== null && (
+            <div data-testid="pc-add-grouped">
+              <Outside mono>{groupId(parsed)}</Outside>
             </div>
-            {parsed !== null && (
-              <div data-testid="pc-add-grouped">
-                <Outside mono>{groupId(parsed)}</Outside>
-              </div>
-            )}
-            {phase === 'form' && idError !== null && (
-              <div role="alert" data-testid="pc-add-id-error" style={{ color: 'var(--status-danger)' }}>
-                {idError}
-              </div>
-            )}
-          </DialogField>
-          <DialogField label={t('pcLink.name')} inputId={nameInput}>
+          )}
+          {phase === 'form' && idError !== null && (
+            <div role="alert" data-testid="pc-add-id-error" style={{ color: 'var(--status-danger)' }}>
+              {idError}
+            </div>
+          )}
+        </DialogField>
+        <DialogField label={t('pcLink.name')} inputId={nameInput}>
+          <input
+            id={nameInput}
+            data-testid="pc-add-name"
+            aria-invalid={phase === 'form' && nameError !== null ? true : undefined}
+            readOnly={readOnly}
+            style={input}
+            value={nameText}
+            placeholder={parsed !== null ? parsed.slice(-8) : undefined}
+            onChange={e => {
+              setNameText(e.target.value)
+              setRefusal(undefined)
+            }}
+          />
+          {phase === 'form' && nameError !== null && (
+            <div role="alert" data-testid="pc-add-name-error" style={{ color: 'var(--status-danger)' }}>
+              {t(nameError)}
+            </div>
+          )}
+        </DialogField>
+        {direct && (
+          <DialogField label={t('peers.address')} inputId={addressInput}>
             <input
-              id={nameInput}
-              data-testid="pc-add-name"
-              aria-invalid={phase === 'form' && nameError !== null ? true : undefined}
+              id={addressInput}
+              data-testid="pc-add-address"
               readOnly={readOnly}
               style={input}
-              value={nameText}
-              placeholder={parsed !== null ? parsed.slice(-8) : undefined}
+              value={addressText}
               onChange={e => {
-                setNameText(e.target.value)
+                setAddressText(e.target.value)
                 setRefusal(undefined)
               }}
             />
-            {phase === 'form' && nameError !== null && (
-              <div role="alert" data-testid="pc-add-name-error" style={{ color: 'var(--status-danger)' }}>
-                {t(nameError)}
-              </div>
-            )}
           </DialogField>
-          {direct && (
-            <DialogField label={t('peers.address')} inputId={addressInput}>
-              <input
-                id={addressInput}
-                data-testid="pc-add-address"
-                readOnly={readOnly}
-                style={input}
-                value={addressText}
-                onChange={e => {
-                  setAddressText(e.target.value)
-                  setRefusal(undefined)
-                }}
-              />
-            </DialogField>
-          )}
-          {!up && (phase === 'form' || phase === 'adding') && turnOn}
-          {phase === 'down' && turnOn}
-          {(phase === 'noResponse' || phase === 'retrying') && (
-            <div role="alert" data-testid="pc-add-no-response" style={{ margin: '0 0 8px' }}>
-              {t('pcLink.noResponse')}
-            </div>
-          )}
-          {outcome !== null && (
-            <div role="alert" data-testid="pc-add-outcome" style={{ margin: '0 0 8px' }}>
-              {t(OUTCOME_KEY[outcome])}
-            </div>
-          )}
-          <NoticeLine notice={refusal} />
-          {/* Keyed by spot and action, so a button whose action changes is a new element and the focus leaves with the old one. */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
-            {left === 'cancel' ? (
-              <PlainButton key="left-cancel" testId="pc-add-cancel" guarded={leftSwapped} off={cancelHeld} onClick={() => void cancel()}>
-                {t('peers.cancel')}
-              </PlainButton>
-            ) : (
-              <PlainButton key="left-close" testId="pc-add-close" onClick={onClose}>
-                {t('pcLink.close')}
-              </PlainButton>
-            )}
-            {right === 'add' && (
-              <Btn
-                key="right-add"
-                guarded
-                testId="pc-add-submit"
-                off={phase !== 'form' || held || wait.waiting || parsed === null || idError !== null || nameError !== null}
-                onClick={() => void add()}
-              >
-                <WaitLabel wait={wait} tag="add" label={t('pcLink.add')} busyLabel={t('pcLink.adding')} />
-              </Btn>
-            )}
-            {right === 'connecting' && (
-              <Btn key="right-connecting" testId="pc-add-connecting" off onClick={() => {}}>
-                <span aria-hidden="true">◐ </span>
-                {t('pcLink.connecting')}
-              </Btn>
-            )}
-            {right === 'retry' && (
-              <Btn
-                key="right-retry"
-                guarded={rightSwapped}
-                testId="pc-add-retry"
-                off={wait.waiting || rightHeld}
-                onClick={() => void retry()}
-              >
-                <WaitLabel wait={wait} tag="retry" label={t('pcLink.tryAgain')} busyLabel={t('pcLink.retrying')} />
-              </Btn>
-            )}
-            {right === 'cancel' && (
-              <PlainButton
-                key="right-cancel"
-                testId="pc-add-cancel"
-                guarded={rightSwapped}
-                off={wait.waiting || rightHeld}
-                onClick={() => void cancel()}
-              >
-                <WaitLabel wait={wait} tag="cancel" label={t('peers.cancel')} busyLabel={t('pcLink.cancelling')} />
-              </PlainButton>
-            )}
+        )}
+        {!up && (phase === 'form' || phase === 'adding') && turnOn}
+        {phase === 'down' && turnOn}
+        {(phase === 'noResponse' || phase === 'retrying') && (
+          <div role="alert" data-testid="pc-add-no-response" style={{ margin: '0 0 8px' }}>
+            {t('pcLink.noResponse')}
           </div>
+        )}
+        {outcome !== null && (
+          <div role="alert" data-testid="pc-add-outcome" style={{ margin: '0 0 8px' }}>
+            {t(OUTCOME_KEY[outcome])}
+          </div>
+        )}
+        <NoticeLine notice={refusal} />
+        {/* Keyed by spot and action, so a button whose action changes is a new element and the focus leaves with the old one. */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+          {left === 'cancel' ? (
+            <PlainButton key="left-cancel" testId="pc-add-cancel" onClick={() => void cancel()}>
+              {t('peers.cancel')}
+            </PlainButton>
+          ) : (
+            <PlainButton key="left-close" testId="pc-add-close" onClick={onClose}>
+              {t('pcLink.close')}
+            </PlainButton>
+          )}
+          {right === 'add' && (
+            <Btn
+              key="right-add"
+              testId="pc-add-submit"
+              off={phase !== 'form' || wait.waiting || parsed === null || idError !== null || nameError !== null}
+              onClick={() => void add()}
+            >
+              <WaitLabel wait={wait} tag="add" label={t('pcLink.add')} busyLabel={t('pcLink.adding')} />
+            </Btn>
+          )}
+          {right === 'connecting' && (
+            <Btn key="right-connecting" testId="pc-add-connecting" off onClick={() => {}}>
+              <span aria-hidden="true">◐ </span>
+              {t('pcLink.connecting')}
+            </Btn>
+          )}
+          {right === 'retry' && (
+            <Btn
+              key="right-retry"
+              testId="pc-add-retry"
+              off={wait.waiting}
+              onClick={() => void retry()}
+            >
+              <WaitLabel wait={wait} tag="retry" label={t('pcLink.tryAgain')} busyLabel={t('pcLink.retrying')} />
+            </Btn>
+          )}
+          {right === 'cancel' && (
+            <PlainButton
+              key="right-cancel"
+              testId="pc-add-cancel"
+              off={wait.waiting}
+              onClick={() => void cancel()}
+            >
+              <WaitLabel wait={wait} tag="cancel" label={t('peers.cancel')} busyLabel={t('pcLink.cancelling')} />
+            </PlainButton>
+          )}
         </div>
-      </MoveClockContext.Provider>
+      </div>
     </Modal>
   )
 }

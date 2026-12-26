@@ -8,8 +8,9 @@
 //   (the title row too — ADR-0540) focus goes back to the element the store recorded when the picker opened (else into the target slot's
 //   frame); after a selection it is not moved (pending a user decision, ADR-0531 decision 5).
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 
+import { SearchField } from '../ui/Field'
 import { Modal } from '../ui/Modal'
 import { returnFocus } from '../ui/returnFocus'
 import { ScrollArea } from '../ui/scroll-area'
@@ -19,6 +20,7 @@ import { useViewStore } from '../../store/viewStore'
 import { filterMonitoringCandidates } from './monitoringPickerFilter'
 import { t } from '../../i18n'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { cn } from '../../lib/utils'
 
 /** The frame of slot `slotId` in tab `viewId` (`LayoutLeaf.tsx`, under the tab canvas's `[data-view-id]` in `WindowLayout.tsx`). */
 function slotFrame({ viewId, slotId }: MonitoringPickerTarget): Element | null {
@@ -75,7 +77,7 @@ export default function AgentMonitoringPicker() {
     close()
   }
 
-  const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const onInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setActiveIndex(i => Math.min(i + 1, Math.max(0, candidates.length - 1)))
@@ -96,6 +98,7 @@ export default function AgentMonitoringPicker() {
       labelledBy={labelId}
       maxWidth={480}
       fill
+      padding={12}
       onEscape={dismiss}
       lightDismiss={dismiss}
       initialFocus={inputRef}
@@ -107,46 +110,23 @@ export default function AgentMonitoringPicker() {
         data-monitoring-picker="1"
         style={{ maxHeight: '60vh', display: 'flex', flexDirection: 'column', fontSize: '13px' }}
       >
-        {/* Label — assign a running agent to the right-clicked slot; the dialog's name (`labelledBy`). */}
-        <div
-          id={labelId}
-          style={{
-            padding: '6px 10px',
-            borderBottom: '1px solid var(--border)',
-            color: 'var(--text-muted)',
-            fontSize: '11px',
-            fontWeight: 600,
-            letterSpacing: '0.03em',
-            flexShrink: 0,
-          }}
-        >
+        {/* The dialog's name (`labelledBy`), read and not drawn: a picker opens with its field and list alone (ui-rules R28, ADR-0546). */}
+        <div id={labelId} className="sr-only">
           {t('agent.monitoringLabel')}
         </div>
 
         {/* Search box — takes the focus when the picker opens (`initialFocus`) */}
-        <input
+        <SearchField
           ref={inputRef}
           data-monitoring-picker-search="1"
+          label={t('agent.monitoringSearch')}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={setQuery}
           onKeyDown={onInputKeyDown}
-          placeholder={t('agent.monitoringSearch')}
-          style={{
-            margin: '8px',
-            padding: '6px 8px',
-            background: 'var(--bg)',
-            color: 'var(--text)',
-            border: '1px solid var(--border)',
-            borderRadius: '4px',
-            fontFamily: 'var(--font-ui)',
-            fontSize: '13px',
-            outline: 'none',
-            flexShrink: 0,
-          }}
         />
 
         {/* Candidate list — running filter + query narrowing. Flat list scrolled through the shared ScrollArea seam (ADR-0053). */}
-        <ScrollArea style={{ flex: 1, minHeight: 0 }}>
+        <ScrollArea style={{ flex: 1, minHeight: 0, marginTop: '4px' }}>
           {candidates.length === 0 ? (
             <div
               data-monitoring-picker-empty="1"
@@ -161,32 +141,13 @@ export default function AgentMonitoringPicker() {
               <div
                 key={c.id}
                 data-monitoring-candidate={c.id}
-                className={i === activeIndex ? 'row-selected' : undefined}
+                className={cn('mt-1 flex cursor-pointer items-baseline justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-2', i === activeIndex && 'row-selected')}
                 onClick={() => selectAgent(c.id)}
                 onMouseEnter={() => setActiveIndex(i)}
                 title={c.cwd}
-                style={{
-                  padding: '6px 10px',
-                  cursor: 'pointer',
-                  borderBottom: '1px solid var(--border)',
-                }}
               >
-                <div
-                  style={{ color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                >
-                  {c.name}
-                </div>
-                <div
-                  style={{
-                    color: 'var(--text-muted)',
-                    fontSize: '11px',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {c.cwd}
-                </div>
+                <div className="max-w-[60%] flex-none truncate font-semibold">{c.name}</div>
+                <div className="min-w-0 truncate text-muted">{c.cwd}</div>
               </div>
             ))
           )}

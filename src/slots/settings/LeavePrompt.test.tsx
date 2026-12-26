@@ -1,6 +1,6 @@
 // LeavePrompt (ADR-0512) — the in-page leave prompt `confirmLeave` opens, over fake registrations: the prompt and its buttons, Discard,
 // Cancel / Esc, a backdrop press doing nothing, [Save] (the patch it read, one panel after another, Cancel between them, the conflict
-// check, the turn-on hold, "Saving…" after 1 s), the wait for runs in flight ("Saving changes…"), a leave that stops (the first
+// check, "Saving…" after 1 s), the hold of a question that takes another's place, the wait for runs in flight ("Saving changes…"), a leave that stops (the first
 // failure, "and N more", its layout tab active, focus on [Cancel]) and a registration that goes or is replaced (closed as Cancel).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -214,8 +214,7 @@ describe('LeavePrompt — [Save]', () => {
     mount('a', a.reg)
     mount('b', b.reg)
     const asked = await leave(['a', 'b'])
-    // `lan: true` turns a method on — past the hold. The press keeps the focus on [Save], so the move to [Cancel] is the prompt's.
-    await advance(HOLD_MS)
+    // The press keeps the focus on [Save], so the move to [Cancel] is the prompt's.
     button('save').focus()
     await click(button('save'))
     expect(a.saves).toEqual([])
@@ -223,24 +222,25 @@ describe('LeavePrompt — [Save]', () => {
     expect(screen.getByTestId('leave-prompt-conflict').textContent).toBe(
       en.pcLink.leaveConflict.replace('{field}', `${en.pcLink.methodRelay} ${en.pcLink.andMore.replace('{count}', '1')}`),
     )
-    // The conflict took the question's place: [Discard] is held too, so the second click of a double click does not reach it.
-    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, true, false])
+    // The conflict took the question's place: every button is held, so the second click of a double click reaches none.
+    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, true, true])
     expect(document.activeElement).toBe(button('cancel'))
     await click(button('discard'))
+    await click(button('cancel'))
     expect(asked.result()).toBeUndefined()
     await advance(HOLD_MS)
     expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, false, false])
   })
 
-  it('a prompt right after another dialog of the window holds [Save] and [Discard]; [Cancel] answers', async () => {
+  it('a prompt right after another dialog of the window is held — every button and Esc', async () => {
     const a = panel({ patch: { relay: 'x' } })
     mount('s1', a.reg)
     await leave(['s1'])
     await click(button('cancel'))
     const asked = await leave(['s1'])
-    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, true, false])
-    await click(button('save'))
-    await click(button('discard'))
+    expect([isOff(button('save')), isOff(button('discard')), isOff(button('cancel'))]).toEqual([true, true, true])
+    for (const name of ['save', 'discard', 'cancel'] as const) await click(button(name))
+    fireEvent.keyDown(button('cancel'), { key: 'Escape' })
     expect(a.saves).toEqual([])
     expect(asked.result()).toBeUndefined()
     await advance(HOLD_MS)
@@ -254,32 +254,24 @@ describe('LeavePrompt — [Save]', () => {
     mount('a', a.reg)
     mount('b', b.reg)
     const asked = await leave(['a', 'b'])
-    await advance(HOLD_MS)
     await click(button('save'))
     expect(screen.queryByTestId('leave-prompt-conflict')).toBeNull()
     expect([a.saves, b.saves]).toEqual([[{ relay: 'https://same' }], [{ relay: 'https://same', lan: true }]])
     expect(asked.result()).toBe(true)
   })
 
-  it('a patch that turns a method on holds the press for HOLD_MS; a turn-off is never held', async () => {
+  // ADR-0547
+  it('the first press saves, also a patch that turns a method on right after the window was resized and got the focus', async () => {
     const on = panel({ patch: { lan: true } })
     mount('on', on.reg)
     const asked = await leave(['on'])
-    expect(isOff(button('save'))).toBe(true)
-    await click(button('save'))
-    expect(on.saves).toEqual([])
-    await advance(HOLD_MS)
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+      window.dispatchEvent(new Event('focus'))
+    })
     await click(button('save'))
     expect(on.saves).toEqual([{ lan: true }])
     expect(asked.result()).toBe(true)
-
-    const off = panel({ patch: { lan: false } })
-    mount('off', off.reg)
-    // Past the hold of a prompt that follows the one before.
-    await advance(HOLD_MS)
-    await leave(['off'])
-    await click(button('save'))
-    expect(off.saves).toEqual([{ lan: false }])
   })
 
   it.each([
@@ -426,6 +418,9 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     await run.resolve({ outcome: 'ok' })
     expect(asked.result()).toBeUndefined()
     expect(screen.queryByTestId('leave-prompt-waiting')).toBeNull()
+    // The question comes in place of the wait: held for its first second.
+    expect(isOff(button('save'))).toBe(true)
+    await advance(HOLD_MS)
     expect(isOff(button('save'))).toBe(false)
   })
 

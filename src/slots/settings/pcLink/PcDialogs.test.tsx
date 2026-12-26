@@ -1,4 +1,4 @@
-// The modal rules of the PC connection tab's add and edit dialogs (the shared `Modal`, guard off): a portal in the window's top layer on
+// The modal rules of the PC connection tab's add and edit dialogs (the shared `Modal`): a portal in the window's top layer on
 // this window's modal stack (the rest inert), the shortcut pause taken and released, the overlay stopping events before the slot, a
 // backdrop press doing nothing (settings-ui rule 12), Tab kept inside and the focus given back to the opener. The remove confirm opens
 // from the page (`PcConnectionTab.test`).
@@ -27,7 +27,7 @@ import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { Modal } from '../../../components/ui/Modal'
 import { MODAL_LIVE, useModalLayer } from '../../../components/ui/modalStack'
 import { CONNECT_WAIT_MS } from './AddPcDialog'
-import { ask, click, daemon, isOff, open, pastHold, PC_ID, pc, push, seam, state } from './testing/dialogFixtures'
+import { ask, click, daemon, open, PC_ID, pc, push, seam, state } from './testing/dialogFixtures'
 
 const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
 const sent = (name: string) => daemon.sent(client.peerCommand, name)
@@ -132,16 +132,11 @@ describe('on top again', () => {
     await act(async () => {})
   }
 
-  it('[Add] waits out the hold again when a modal above the add dialog closes', async () => {
+  // ADR-0547
+  it('[Add] acts on the first press after a modal above the add dialog closed', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
-    await pastHold()
-    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
     await aboveOpensAndCloses()
-    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(true)
-    await click(screen.getByTestId('pc-add-submit'))
-    expect(sent('peer.add')).toEqual([])
-    await pastHold()
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toHaveLength(1)
   })
@@ -149,7 +144,6 @@ describe('on top again', () => {
   it('a phase change under a modal above puts the focus on the new lead button once the dialog is on top again — Esc works', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
-    await pastHold()
     await click(screen.getByTestId('pc-add-submit'))
     const above = render(<Above />)
     await act(async () => {})
@@ -241,7 +235,6 @@ describe('the backdrop', () => {
   it('while the add dialog waits for the new PC, a backdrop press and Esc do nothing — nothing is removed', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } }, state())
-    await pastHold()
     await click(screen.getByTestId('pc-add-submit'))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     expect(fireEvent.mouseDown(screen.getByTestId('pc-add-overlay'), { button: 0 })).toBe(false)

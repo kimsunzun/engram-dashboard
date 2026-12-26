@@ -357,12 +357,12 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     reportFirstPaintMock.mockImplementation(() => void order.push('first-paint'))
 
     render(<WindowLayout label="main" />)
-    await waitFor(() => expect(order).toEqual(['report:286x64']))
+    await waitFor(() => expect(order).toEqual(['report:314x64']))
     await new Promise(res => setTimeout(res, MIN_SIZE_WAIT_CAP_MS / 3))
     expect(reportFirstPaintMock).not.toHaveBeenCalled()
 
     await act(async () => answerReport())
-    await waitFor(() => expect(order).toEqual(['report:286x64', 'first-paint']))
+    await waitFor(() => expect(order).toEqual(['report:314x64', 'first-paint']))
   })
 
   it('even if the report does not answer or is refused the notice goes out after the cap', async () => {
@@ -1375,6 +1375,8 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
         fireEvent.click(screen.getByTestId('leave-prompt-discard'))
         await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
         expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
+        // This question follows the leave prompt: its first second is held.
+        vi.advanceTimersByTime(MODAL_GUARD_MS)
         fireEvent.click(screen.getByTestId('draft-close-cancel'))
         await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
         expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())

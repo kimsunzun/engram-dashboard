@@ -1,26 +1,15 @@
 // The PC link's answer and safety pieces, shared by the PC connection tab (`PcConnectionTab.tsx`), its dialogs and main's
 //   approval popup (`ApprovalPopup.tsx`): request cards with their answer buttons, the answered placeholders, notices and the words for
-//   the daemon's states. The hold that keeps a yes-button from acting under a pointer something else moved there ([`useHold`],
-//   [`useGeometry`], [`MoveClock`]) lives in `components/ui/moveHold.ts` and is re-exported here.
+//   the daemon's states.
 // ★Actions run only on the human path★: a card answers through a `humanOnly` command of `commands/peerCommands.ts` run by the caller
 //   through `runAsHuman` (never `run`, never the bus).
-// ★Mis-aimed clicks★ — nothing that says yes acts under a pointer that something else moved there:
+// ★A button works on the first press★ (ADR-0547): nothing on a page or in a dialog holds one because the window, the scroll or the rows moved. What
+//   keeps a stray press from saying yes:
+//   - the approval popup's first second is the shared modal's (`components/ui/inputGate.ts`), every button and Esc included; [`Btn`] only shows
+//     it. The plain no is marked as the default answer (`data-default-answer`, where the dialog's first Tab lands);
 //   - an answered card keeps its place for [`ANSWERED_MS`] as a placeholder with the outcome ([`RequestList`]), so the next card does
-//     not slide under the pointer that just answered;
-//   - in the PC connection tab and its dialogs, the buttons that say yes and the two-step buttons are held for [`HOLD_MS`] after
-//     anything that can move them — the caller puts each such change in the [`useHold`] key (the cards shown, the UI language,
-//     [`useGeometry`]'s counter, its own place in the layout). The look follows React's render; ★the press itself is checked against
-//     [`MoveClock`] at click time★, which those changes stamp synchronously, so a click that lands before React has re-rendered the
-//     hold is refused too. The answer buttons have one width in every language;
-//   - Start fresh needs a second click ([`ConfirmBtn`]), not taken within [`HOLD_MS`] of the first;
-//   - ADR-0484: in the dialog form (`asDialog`, the approval popup — a guarded `Modal`) the shared modal's guard holds every button,
-//     the plain no and ✕ included, after attention events only (no move hold) and is enforced at the modal boundary; [`Btn`] only
-//     shows it (`useModalGuard`). The plain no is marked as the default answer (`data-default-answer`, where the dialog's first Tab
-//     lands), and the third answer, a no that stops asking included, is guarded like a yes.
-//   What is held: every answer that says yes (Allow, Add, Accept, Adopt, Start fresh), a confirm's acting button, and every control
-//     that turns exposure on — the switch "Connect with other PCs", a connection method switched on (an agent may only request
-//     these — ADR-0463 d4). What is not: the answers that say no and every control that turns something off (a switch turned off) —
-//     a mis-aimed one only narrows what this PC accepts.
+//     not slide under the pointer that just answered. The answer buttons have one width in every language;
+//   - Start fresh needs a second click ([`ConfirmBtn`]), not taken within [`HOLD_MS`] of the first, so a double click does not pass.
 // ★Text from outside is data★: PC names, agent names, IDs, the daemon's lines and errors are React text nodes only (no HTML), each in a
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
@@ -30,19 +19,18 @@
 
 // ADR-0394
 
-import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { runAsHuman } from '../../../commands/registry'
 import { useDaemonWait, WaitLabel, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
-import { MODAL_GUARD_MS, useModalGuard } from '../../../components/ui/Modal'
-import { type MoveClock } from '../../../components/ui/moveHold'
+import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { PressHoldContext } from '../../../components/ui/pressHold'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
 import type { PlainKey, StringKey } from '../../../i18n'
-import { useViewStore } from '../../../store/viewStore'
 
-/** How long the buttons that say yes stay held after the request cards change — the shared modal's guard, so every hold is one length. */
+/** How long after its first press a two-step button takes no second one — as long as the shared modal's hold. */
 export const HOLD_MS = MODAL_GUARD_MS
 /** How long an armed two-step button waits for its second click. */
 export const CONFIRM_MS = 4000
@@ -50,10 +38,6 @@ export const CONFIRM_MS = 4000
 export const ANSWERED_MS = 3000
 /** One width for a request card's answer buttons in every language — sized for the longer one; the text wraps inside. */
 const ANSWER_WIDTH = '11em'
-
-export type { MoveClock }
-/** Outside a slot nothing stamps it, so nothing is refused. */
-export const MoveClockContext = createContext<MoveClock>({ last: -Infinity })
 
 /** States in which the daemon refuses a new key — the button is not offered then. */
 export const NO_REGENERATE = new Set(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])
@@ -370,16 +354,14 @@ export const input: CSSProperties = {
  * A slot button. ★`aria-disabled`, not `disabled`★ — a focused button that becomes unavailable keeps the focus (`disabled` drops it to
  * body); the press is blocked here. The unavailable look is shape and opacity, no color of its own, so it reads in every theme.
  * `fixed` = a request card's answer button: one width in every language (text wraps inside), so a language switch does not move the
- * next button under the pointer — never wider than its slot. `guarded` = a button that says yes: a press within [`HOLD_MS`] of the
- * last move ([`MoveClock`]) is refused, whatever the look says yet. Inside a guarded modal it looks off while the guard holds — the
- * modal refuses the press, not this button.
+ * next button under the pointer — never wider than its slot. In a dialog that holds presses it looks off — the modal refuses the press,
+ * not this button.
  */
 export function Btn({
   onClick,
   children,
   off,
   fixed,
-  guarded,
   testId,
   ariaLabel,
   describedBy,
@@ -389,7 +371,6 @@ export function Btn({
   children: ReactNode
   off?: boolean
   fixed?: boolean
-  guarded?: boolean
   /** The answer a dialog gives the focus to (`data-default-answer`). */
   defaultAnswer?: boolean
   testId?: string
@@ -397,9 +378,8 @@ export function Btn({
   ariaLabel?: string
   describedBy?: string
 }) {
-  const clock = useContext(MoveClockContext)
-  const guardHeld = useModalGuard()
-  const looksOff = off || guardHeld
+  const held = useContext(PressHoldContext)
+  const looksOff = off || held
   return (
     <button
       type="button"
@@ -409,9 +389,7 @@ export function Btn({
       data-default-answer={defaultAnswer ? '' : undefined}
       data-testid={testId}
       onClick={() => {
-        if (off) return
-        if (guarded && performance.now() - clock.last < HOLD_MS) return
-        onClick()
+        if (!off) onClick()
       }}
       style={{
         background: 'var(--button-bg)',
@@ -434,7 +412,7 @@ export function Btn({
 
 /**
  * A button that needs a second click: the first arms it (it says so and shows `warning`), a second one within [`CONFIRM_MS`] acts —
- * ★but not one within [`HOLD_MS`] of the arming★, so a double-click does not pass. Either press is guarded like a yes-button.
+ * ★but not one within [`HOLD_MS`] of the arming★, so a double-click does not pass.
  */
 export function ConfirmBtn({
   onConfirm,
@@ -463,7 +441,6 @@ export function ConfirmBtn({
         testId={testId}
         off={off}
         fixed={fixed}
-        guarded
         onClick={() => {
           if (armedAt === null) {
             setArmedAt(Date.now())
@@ -558,20 +535,6 @@ export function useHumanAct<S extends string>() {
   return { notices, setNotice, act }
 }
 
-/**
- * This slot's own rectangle in the shell's snapshot (ADR-0227 flat leaves), as a string for a hold key: a compensating split ratio
- * pair moves a slot without resizing it, so no box observer sees it. A string, so the store wakes the caller only when the place
- * changes; `''` while the slot is not known.
- */
-export function useSlotPlace(viewId: string | null, slotId: string | null): string {
-  return useViewStore(s => {
-    const r = viewId !== null && slotId !== null ? s.layouts[viewId]?.slotRects.find(x => x.slot_id === slotId) : undefined
-    return r ? `${r.x0},${r.y0},${r.x1},${r.y1}` : ''
-  })
-}
-
-export { useGeometry, useHold } from '../../../components/ui/moveHold'
-
 /** An answered request's place, kept for [`ANSWERED_MS`] so the next card does not slide under the pointer that just answered. */
 export type Ghost = {
   id: string
@@ -617,13 +580,12 @@ export function useRevealNew(ref: RefObject<HTMLElement | null>, requests: PeerS
  * outcome in the card's place for [`ANSWERED_MS`]; one that fails, gets no answer or finds the request no longer waiting hands its line
  * to `setNotice` — the card stays, its answers on again, while the request is listed. The caller keeps the section showing that line
  * while it is set, also once the last card has gone; the next admitted answer clears it. ★Each request's answers are one lock group★
- * (`ListedRequest`): nothing else waits with them. `ghosts` belongs to the caller, so its hold key can count the placeholders.
+ * (`ListedRequest`): nothing else waits with them. `ghosts` belongs to the caller, which keeps the section up while one stays.
  */
 export function RequestList({
   requests,
   ghosts,
   setGhosts,
-  held,
   shownWhile,
   run,
   setNotice,
@@ -631,7 +593,6 @@ export function RequestList({
   requests: PeerStateRequest[]
   ghosts: Ghost[]
   setGhosts: (update: (ghosts: Ghost[]) => Ghost[]) => void
-  held: boolean
   /** While the owner showing the outcomes is mounted — a card's run outlives the card ([`DaemonWaitOptions.shownWhile`]). */
   shownWhile: () => boolean
   run: RunCommand
@@ -679,7 +640,6 @@ export function RequestList({
           <ListedRequest
             key={item.request.request}
             request={item.request}
-            held={held}
             shownWhile={shownWhile}
             answer={(wait, ...a) => void answer(wait, item.request, index, ...a)}
           />
@@ -692,17 +652,15 @@ export function RequestList({
 /** One listed request card with its own lock group. */
 function ListedRequest({
   request,
-  held,
   shownWhile,
   answer,
 }: {
   request: PeerStateRequest
-  held: boolean
   shownWhile: () => boolean
   answer: (wait: DaemonWait, ...a: Parameters<Answer>) => void
 }) {
   const wait = useDaemonWait({ shownWhile })
-  return <RequestCard request={request} held={held} wait={wait} answer={(...a) => answer(wait, ...a)} />
+  return <RequestCard request={request} wait={wait} answer={(...a) => answer(wait, ...a)} />
 }
 
 export function GhostCard({ ghost }: { ghost: Ghost }) {
@@ -710,7 +668,6 @@ export function GhostCard({ ghost }: { ghost: Ghost }) {
   return (
     <div
       data-ghost={ghost.id}
-      data-peers-geom=""
       style={{ padding: '6px 0', borderTop: '1px dashed var(--border)', minHeight: ghost.height, boxSizing: 'border-box', ...muted }}
     >
       {/* The summary is the daemon's English — only an older daemon without a heading falls back to it, after the kind word, as its card did. */}
@@ -732,7 +689,6 @@ type Answer = (card: HTMLElement | null, verdict: Ghost['verdict'], command: str
 
 export function RequestCard({
   request: r,
-  held,
   wait,
   off,
   answer,
@@ -740,7 +696,6 @@ export function RequestCard({
   headingId,
 }: {
   request: PeerStateRequest
-  held: boolean
   /** The lock group of this request's answers — they are off while it waits. */
   wait: DaemonWait
   /** Every answer off (the popup's question whose row has gone). */
@@ -753,7 +708,7 @@ export function RequestCard({
 }) {
   const card = useRef<HTMLDivElement>(null)
   return (
-    <div ref={card} data-request={r.request} data-peers-geom="" style={{ padding: '6px 0', borderTop: '1px dashed var(--border)' }}>
+    <div ref={card} data-request={r.request} style={{ padding: '6px 0', borderTop: '1px dashed var(--border)' }}>
       <div id={headingId} style={{ fontWeight: 600 }}>
         {r.heading !== '' ? <Outside>{r.heading}</Outside> : <KindWord word={r.kind} />}
       </div>
@@ -795,7 +750,6 @@ export function RequestCard({
       <div style={row}>
         <RequestButtons
           request={r}
-          held={held}
           wait={wait}
           off={off}
           asDialog={asDialog}
@@ -808,25 +762,20 @@ export function RequestCard({
 
 export function RequestButtons({
   request,
-  held,
   wait,
   off,
   answer,
   asDialog,
 }: {
   request: PeerStateRequest
-  held: boolean
   wait: DaemonWait
   off?: boolean
   answer: (verdict: Ghost['verdict'], command: string, args: Record<string, unknown>, tag: AnswerTag) => void
-  /** The OS dialog's form (module head): the plain no is the default answer, and the third answer waits out the hold too. */
+  /** The OS dialog's form (module head): the plain no is the default answer. */
   asDialog?: boolean
 }) {
   const id = request.request
   const busy = wait.waiting || off === true
-  // The buttons that say yes wait out the hold; the ones that say no never do — except the third answer in the dialog form.
-  const yesOff = busy || held
-  const thirdOff = asDialog ? yesOff : busy
   const approve = (tag: AnswerTag, extra: Record<string, unknown> = {}) => answer('approved', 'peers.approve', { request: id, ...extra }, tag)
   const deny = (tag: AnswerTag, extra: Record<string, unknown> = {}) => answer('denied', 'peers.deny', { request: id, ...extra }, tag)
   const label = (tag: AnswerTag, text: string, busyLabel: string) => <WaitLabel wait={wait} tag={tag} label={text} busyLabel={busyLabel} />
@@ -834,7 +783,7 @@ export function RequestButtons({
     // Adopt / not this run / start fresh — the third answer is an approve with `start_fresh`, never a deny with `stop_asking`.
     return (
       <>
-        <Btn fixed guarded off={yesOff} testId="peers-adopt" onClick={() => approve('yes')}>
+        <Btn fixed off={busy} testId="peers-adopt" onClick={() => approve('yes')}>
           {label('yes', t('peers.adopt'), t('pcLink.adopting'))}
         </Btn>
         <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny('no')}>
@@ -842,7 +791,7 @@ export function RequestButtons({
         </Btn>
         <ConfirmBtn
           fixed
-          off={yesOff}
+          off={busy}
           testId="peers-start-fresh"
           warning={t('peers.startFreshConfirm')}
           onConfirm={() => approve('third', { startFresh: true })}
@@ -855,13 +804,13 @@ export function RequestButtons({
   if (request.kind === 'acceptList') {
     return (
       <>
-        <Btn fixed guarded off={yesOff} testId="peers-accept" onClick={() => approve('yes')}>
+        <Btn fixed off={busy} testId="peers-accept" onClick={() => approve('yes')}>
           {label('yes', t('peers.acceptList'), t('pcLink.accepting'))}
         </Btn>
         <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny('no')}>
           {label('no', t('peers.notNow'), t('pcLink.denying'))}
         </Btn>
-        <Btn fixed guarded={asDialog} off={thirdOff} onClick={() => deny('third', { stopAsking: true })}>
+        <Btn fixed off={busy} onClick={() => deny('third', { stopAsking: true })}>
           {label('third', t('peers.notThisRun'), t('pcLink.denying'))}
         </Btn>
       </>
@@ -869,13 +818,13 @@ export function RequestButtons({
   }
   return (
     <>
-      <Btn fixed guarded off={yesOff} testId="peers-approve" onClick={() => approve('yes')}>
+      <Btn fixed off={busy} testId="peers-approve" onClick={() => approve('yes')}>
         {label('yes', t('peers.approve'), t('pcLink.allowing'))}
       </Btn>
       <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-deny" onClick={() => deny('no')}>
         {label('no', t('peers.deny'), t('pcLink.denying'))}
       </Btn>
-      <Btn fixed guarded={asDialog} off={thirdOff} testId="peers-deny-stop" onClick={() => deny('third', { stopAsking: true })}>
+      <Btn fixed off={busy} testId="peers-deny-stop" onClick={() => deny('third', { stopAsking: true })}>
         {label('third', t('peers.denyAndStop'), t('pcLink.denying'))}
       </Btn>
     </>

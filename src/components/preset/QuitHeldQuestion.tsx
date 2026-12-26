@@ -11,14 +11,15 @@
 //   `drafts:changed` (`draftSummary`), read again every HOLD_LIST_RETRY_MS until it reads, and what this question saw through.
 // ADR-0525 · ADR-0338 decision 10
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { DRAFT_GONE, EVT_DRAFTS_QUIT_HELD, draftFailureText, draftRefusalCode, presetDrafts, type QuitHeld } from '../../api/presetDrafts'
 import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { pathKey, presetName } from '../../lib/libraryPath'
+import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
-import { Modal } from '../ui/Modal'
+import { Dialog } from '../ui/Dialog'
 import { deliverEntry } from './draftViews'
 import { readDraftList, useAllUnsaved, useDraftsRead } from './draftSummary'
 import { closeSaveText, draftRefusalText } from './presetWords'
@@ -46,7 +47,6 @@ export default function QuitHeldQuestion() {
   const [settled, setSettled] = useState<ReadonlySet<string>>(new Set())
   const unsaved = useAllUnsaved()
   const read = useDraftsRead()
-  const titleId = useId()
 
   useEffect(() => {
     let live = true
@@ -176,23 +176,20 @@ export default function QuitHeldQuestion() {
 
   if (known(draft).saving) {
     return (
-      <Modal testId="quit-held-saving-overlay" role="alertdialog" labelledBy={titleId} onEscape={cancel}>
-        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-          {t('presetDrafts.stillSavingTitle', { name })}
-        </h2>
-        <p style={{ margin: '0 0 12px' }}>{t('presetDrafts.stillSavingBody')}</p>
-        {line !== null ? <p style={{ margin: '0 0 12px' }}>{line}</p> : null}
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button
-            type="button"
-            data-testid="quit-held-saving-cancel"
-            onClick={cancel}
-            style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '1px 8px', fontSize: 12 }}
-          >
+      <Dialog
+        testId="quit-held-saving-overlay"
+        role="alertdialog"
+        title={t('presetDrafts.stillSavingTitle', { name })}
+        onEscape={cancel}
+        actions={
+          <Button testId="quit-held-saving-cancel" onClick={cancel}>
             {t('confirm.cancel')}
-          </button>
-        </div>
-      </Modal>
+          </Button>
+        }
+      >
+        <p>{t('presetDrafts.stillSavingBody')}</p>
+        {line !== null ? <p>{line}</p> : null}
+      </Dialog>
     )
   }
 

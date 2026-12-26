@@ -1,13 +1,13 @@
 // ADR-0512: the in-page leave prompt — what `confirmLeave` (`leaveCheck.ts`) shows while a person's leave is asked: "Save changes?"
-//   with [Save] [Discard] [Cancel] on the shared modal (no guard — the person just acted, ADR-0484), the focus on [Cancel]; Esc is
-//   Cancel, a backdrop press does nothing (`Modal`). One per window (`WindowLayout`). [Discard] only lets the action run — the drafts
+//   with [Save] [Discard] [Cancel] on the shared modal, the focus on [Cancel]; Esc is Cancel,
+//   a backdrop press does nothing (`Modal`). One per window (`WindowLayout`). [Discard] only lets the action run — the drafts
 //   go with the panel.
 // ★It first waits for the runs open in the panels being left★ ("Saving changes…", only [Cancel]) and then asks only if edits remain.
 // ★[Save] checks before it sends★: two panels holding different values for one field send nothing; otherwise each panel saves the patch
 //   the check read, one after another, and the action runs once all succeed. [Cancel] stops the saves not yet sent; a sent one ends on
-//   its card. The press is held (`useHold`) while what it sends turns a method on, like the card's own [Save].
-// ★A prompt that follows another dialog of this window★, and the conflict answer in place of the question, hold [Save] and [Discard]
-//   the same way (`useFollowsModal`): the second click of a double click on the answer before must not answer it unread.
+//   its card.
+// ★What it shows now is its question★ (`questionKey`, ADR-0547): the question after the wait and the conflict come in place of what the person was
+//   looking at, so each is held for its first second — a press meant for the one before must not answer it unread.
 // ★A leave that stops★ (a refused or unanswered run it waited for, or save it sent): the prompt stays with the first failure — panel
 //   order, then admission order — and only [Cancel]; the layout tab holding that panel becomes active.
 // ★On close the focus returns to the leave control★ that held it when the leave was asked, as `PcDialogHost` does.
@@ -20,14 +20,13 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { useDaemonWait, WaitLabel, WaitSpinner, type RunResult } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
 import { mayTakeFocus } from '../../components/ui/modalStack'
-import { useFollowsModal } from '../../components/ui/moveHold'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { tabSlotIds, useViewStore } from '../../store/viewStore'
 import { askedLeave, registrationOf, subscribeLeave, type AskedLeave, type CardPatch } from './leaveCheck'
-import { CARD_KEYS, cardFieldLabel, isMethod, type CardKey } from './pcLink/cardFields'
+import { CARD_KEYS, cardFieldLabel, type CardKey } from './pcLink/cardFields'
 import { PlainButton } from './pcLink/dialogParts'
-import { Btn, MoveClockContext, muted, RunLine, useGeometry, useHold, type MoveClock } from './pcLink/peerUi'
+import { Btn, muted, RunLine } from './pcLink/peerUi'
 
 /**
  * Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. When the prompt closes the focus goes
@@ -67,10 +66,6 @@ function conflicts(patches: CardPatch[]): CardKey[] {
   })
 }
 
-function turnsMethodOn(patch: CardPatch): boolean {
-  return Object.entries(patch).some(([key, value]) => isMethod(key) && value === true)
-}
-
 /** Makes the layout tab of window `label` holding `slotId` the active one. */
 function showTabOf(label: string, slotId: string): void {
   const { windows, switchTab } = useViewStore.getState()
@@ -92,18 +87,11 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
   )
   const stopped = useRef(false)
   stopped.current = phase.kind === 'stopped'
+  // A stop is an outcome with one way out, not a question.
+  const question = useRef(phase.kind)
+  if (phase.kind !== 'stopped') question.current = phase.kind
   // The prompt's own sends — [Save] and [Discard] off at once, "Saving…" after 1 s. Not under a panel's wait scope.
   const wait = useDaemonWait()
-  // Its own clock, stamped by what moves the prompt (its box resized or scrolled, the window resized, brought to the front or shown
-  //   again, on top again) and by [Save] coming on after the wait — a press that was meant for what was there must not land on it.
-  const moveClock = useRef<MoveClock>({ last: -Infinity }).current
-  const box = useRef<HTMLDivElement>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const geometry = useGeometry(box, scroller, moveClock)
-  const [onTop, setOnTop] = useState(0)
-  const [follows, followsAgain] = useFollowsModal(phase.kind === 'conflict' ? 'conflict' : 'ask')
-  const held = useHold(`${phase.kind}|${geometry}|${onTop}`, moveClock)
-
   const stop = (failures: { slotId: string; result: RunResult }[]) => {
     setPhase({ kind: 'stopped', result: failures[0].result, more: failures.length - 1 })
     showTabOf(label, failures[0].slotId)
@@ -136,11 +124,10 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- the wait runs once, for the runs the leave read
 
   useEffect(() => {
-    if (phase.kind === 'conflict' || phase.kind === 'stopped') cancelButton.current?.focus()
+    if (phase.kind === 'stopped') cancelButton.current?.focus()
   }, [phase.kind])
 
   const dirty = leave.entries.filter(entry => entry.reg.hasPendingEdits())
-  const turnsOn = dirty.some(entry => turnsMethodOn(entry.reg.patch()))
   const asking = phase.kind === 'ask' || phase.kind === 'conflict'
 
   const save = () => {
@@ -205,43 +192,24 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
       role="alertdialog"
       labelledBy={titleId}
       describedBy={bodyId}
-      boxRef={scroller}
+      questionKey={question.current}
       initialFocus={cancelButton}
       onEscape={cancel}
-      onTopAgain={() => {
-        moveClock.last = performance.now()
-        setOnTop(n => n + 1)
-        followsAgain()
-      }}
     >
-      <div ref={box}>
-        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-          {t('pcLink.leaveTitle')}
-        </h2>
-        {body}
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
-          <MoveClockContext.Provider value={moveClock}>
-            <Btn
-              testId="leave-prompt-save"
-              guarded={turnsOn || follows}
-              off={phase.kind !== 'ask' || wait.waiting || ((turnsOn || follows) && held)}
-              onClick={save}
-            >
-              <WaitLabel wait={wait} label={t('peers.save')} busyLabel={t('pcLink.saving')} />
-            </Btn>
-            <Btn
-              testId="leave-prompt-discard"
-              guarded={follows}
-              off={!asking || wait.waiting || (follows && held)}
-              onClick={() => leave.settle(true)}
-            >
-              {t('pcLink.discard')}
-            </Btn>
-          </MoveClockContext.Provider>
-          <PlainButton buttonRef={cancelButton} testId="leave-prompt-cancel" onClick={cancel}>
-            {t('peers.cancel')}
-          </PlainButton>
-        </div>
+      <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
+        {t('pcLink.leaveTitle')}
+      </h2>
+      {body}
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
+        <Btn testId="leave-prompt-save" off={phase.kind !== 'ask' || wait.waiting} onClick={save}>
+          <WaitLabel wait={wait} label={t('peers.save')} busyLabel={t('pcLink.saving')} />
+        </Btn>
+        <Btn testId="leave-prompt-discard" off={!asking || wait.waiting} onClick={() => leave.settle(true)}>
+          {t('pcLink.discard')}
+        </Btn>
+        <PlainButton buttonRef={cancelButton} testId="leave-prompt-cancel" onClick={cancel}>
+          {t('peers.cancel')}
+        </PlainButton>
       </div>
     </Modal>
   )

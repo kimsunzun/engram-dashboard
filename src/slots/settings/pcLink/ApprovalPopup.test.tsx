@@ -1,7 +1,7 @@
 // ApprovalPopup (ADR-0468) — main's in-app approval popup over the real peer store, the real `peers.*` commands and the real modal
 // stack; only the daemon call, the shortcut pause and the window API are fakes. Measures: one question at a time (only the `popup` row)
-// with "{n} more waiting", the modal's 1 s guard on every button and Esc after each attention event (the focus on the box, no layout-move
-// hold), ✕ / Esc = deny, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
+// with "{n} more waiting", the modal's 1 s hold on every button and Esc once per question (the focus on the box, nothing the window does holds it again),
+// ✕ / Esc = deny, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
 // topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise, and the answers on the waiting piece — each
 // reply settling only its own answer, no answer never kept as a refusal, `NOT_FOUND` said as "no longer waiting" (T-206).
 
@@ -279,40 +279,27 @@ describe('answers', () => {
     expect(document.activeElement).toBe(stop)
   })
 
-  it('every attention event rearms the guard: the box takes the focus, every button and Esc are held again for 1 s', async () => {
+  // ADR-0547: the click that brings Engram to the front acts.
+  it.each([
+    ['the window gets the focus', () => window.dispatchEvent(new Event('focus'))],
+    ['the page becomes visible', () => document.dispatchEvent(new Event('visibilitychange'))],
+    ['the window is resized', () => window.dispatchEvent(new Event('resize'))],
+  ])('%s after its first second: nothing is held, the focus stays where the person put it, and Allow acts at once', async (_name, happen) => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
     fireEvent.keyDown(box(), { key: 'Tab' })
-    const deny = inPopup().getByTestId('peers-deny')
-    expect(document.activeElement).toBe(deny)
-    for (const event of ['focus', 'visibilitychange'] as const) {
-      act(() => {
-        ;(event === 'focus' ? window : document).dispatchEvent(new Event(event))
-      })
-      expect(document.activeElement).toBe(box())
-      const allow = inPopup().getByTestId('peers-approve')
-      const close = screen.getByTestId('approval-popup-close')
-      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([true, true, true])
-      for (const b of [allow, deny, close]) await click(b)
-      expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
-      await act(async () => {})
-      expect(answerCalls()).toEqual([])
-      await pastHold()
-      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([false, false, false])
-      fireEvent.keyDown(box(), { key: 'Tab' })
-      expect(document.activeElement).toBe(deny)
-    }
+    act(() => void happen())
+    expect(document.activeElement).toBe(inPopup().getByTestId('peers-deny'))
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
   })
 
-  it('a layout move holds nothing — Allow acts at once', async () => {
+  it('a push that changes the rows around the question does not hold it again', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
-    act(() => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(false)
+    push([request('add', { popup: true }), request('rename', { request: 'r2' })])
     await click(inPopup().getByTestId('peers-approve'))
     expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
   })
@@ -663,7 +650,7 @@ describe('the window', () => {
     expect(confirm.hasAttribute('inert')).toBe(false)
   })
 
-  it('on top again when a modal above it closes — the box takes the focus and the hold starts over', async () => {
+  it('on top again when a modal above it closes — the box takes the focus, the rest of a multi-click answers nothing, and the next press acts', async () => {
     function Above() {
       const ref = useRef<HTMLDivElement>(null)
       useModalLayer(ref)
@@ -686,13 +673,14 @@ describe('the window', () => {
     above.unmount()
     expect(screen.getByTestId('approval-popup-overlay').hasAttribute('inert')).toBe(false)
     expect(document.activeElement).toBe(box())
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
-    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(true)
-    fireEvent.keyDown(box(), { key: 'Escape' })
+    const allow = inPopup().getByTestId('peers-approve')
+    expect(isOff(allow)).toBe(false)
+    fireEvent.mouseDown(allow, { detail: 2 })
+    fireEvent.click(allow, { detail: 2 })
+    fireEvent.keyDown(box(), { key: 'Escape', repeat: true })
     await act(async () => {})
     expect(answerCalls()).toEqual([])
-    await pastHold()
-    expect(document.activeElement).toBe(box())
+    fireEvent.keyUp(box(), { key: 'Escape' })
     fireEvent.keyDown(box(), { key: 'Escape' })
     await act(async () => {})
     expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
