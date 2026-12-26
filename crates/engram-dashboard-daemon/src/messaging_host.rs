@@ -839,7 +839,9 @@ impl IdleCoalescer {
 /// The kernel → flush worker notification implementation — `IdleNotifier` (waking the cap sweep) and `FlushTrigger` (service doorbell)
 ///   share one channel (C2); both mean "flush that id's parking queue".
 ///
-/// Non-blocking contract (load-bearing): `notify_idle` runs on the pump thread and `request_flush` on the sender (MCP/HTTP) thread;
+/// Non-blocking contract (load-bearing): `enqueue` runs on whichever thread emitted the signal (`MessagingFlushSink::turn_ended` ·
+/// `inputs_drained` — the pump, the ACP link's threads, a caller withdrawing an input),
+/// `notify_idle` on the sweep task, `request_flush` on the sweep task, the sender (MCP/HTTP) threads and the delivery lane;
 /// an unbounded `send` is non-blocking and await-free. A closed channel (worker ended) is ignored — the daemon is going down and
 /// parking is in memory (spec §0 no persistence).
 pub struct ChannelIdleNotifier {

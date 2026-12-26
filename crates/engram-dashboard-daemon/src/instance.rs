@@ -21,7 +21,7 @@
 //!
 //! ## Unix: an exclusive `flock` on the same file (platform's `fs::open_deny_write` — ADR-0430)
 //!
-//! A second daemon's lock fails with `EWOULDBLOCK`, which `is_sharing_violation` reads like Windows' 32 — so the retry, the diagnosis read and [`AcquireError::FileBusy`] below run the same on both OSes. The lock is advisory: reads are not blocked (the client reads the record as on Windows), and ★unlike Windows, a third party can delete or rename the file while we hold it★ — a daemon started after that creates a new file and is not excluded (accepted gap). The file is owner-only (`0600`) because it holds the token. On a network share `flock` may be unsupported (macOS SMB answers `ENOTSUP`), and the daemon then fails to start with [`AcquireError::Io`]. ★A `daemon.json` without write permission is a plain `Io` failure on unix★ — the read-only clearing in [`acquire`] is Windows-only (`is_access_denied` is false off Windows); std `set_readonly(false)` would make the token file world-writable.
+//! A second daemon's lock fails with `EWOULDBLOCK`, which `is_sharing_violation` reads like Windows' 32 — so the retry, the diagnosis read and [`AcquireError::FileBusy`] below run the same on both OSes. The lock is advisory: reads are not blocked (the client reads the record as on Windows), and ★unlike Windows, a third party can delete or rename the file while we hold it★ — a daemon started after that creates a new file and is not excluded (accepted gap). The opener keeps the file owner-only (`0600`) though it holds no token (ADR-0395), so on unix another account cannot open the record. On a network share `flock` may be unsupported (macOS SMB answers `ENOTSUP`), and the daemon then fails to start with [`AcquireError::Io`]. ★A `daemon.json` without write permission is a plain `Io` failure on unix★ — the read-only clearing in [`acquire`] is Windows-only (`is_access_denied` is false off Windows); std `set_readonly(false)` would make the record world-writable.
 //!
 //! ★Do not return a "guard that guarantees nothing" (do not revive it)★: if the opener has no exclusion mechanism on some OS it answers `Unsupported` without an OS code, and [`acquire`] refuses with [`AcquireError::Unsupported`] — both daemons would otherwise succeed in one folder and the later one would overwrite the earlier one's endpoint.
 //!
@@ -33,7 +33,7 @@
 //!
 //! ★The reach goes beyond one computer — only when the filesystem does its part★: SMB redirectors propagate ShareAccess and the server arbitrates, so a daemon on another computer is excluded too (measured). But on third-party redirectors · user-mode filesystems (WebDAV · Windows NFS client · Dokan/WinFsp-based rclone·sshfs-win · Google Drive virtual drive) the implementer may ignore it and both daemons acquire. With `try_lock` gone there is no second line of defense — do not put the data folder in such places.
 //!
-//! ★The shell token is not in the held file (ADR-0395)★: `daemon.json` keeps its inherited ACL so another account can read who holds the
+//! ★The shell token is not in the held file (ADR-0395)★: on Windows `daemon.json` keeps its inherited ACL so another account can read who holds the
 //!   folder and take over after a crash; the token goes to this account's owner-only `daemon-token.<account>`, replaced under the held
 //!   lock before the record is published ([`InstanceGuard::write_token_file`]).
 //!

@@ -175,7 +175,7 @@ const MAIL_NOT_ALLOWED_HINT: &str =
 /// The reachable set is the daemon table ∪ the registry (ADR-0160), whose names are set outside this crate (the dashboard adds its own), so this axis includes names unknowable from this code and "no such name today" cannot be the grounds.
 /// The family separator is the command-name convention (`<family>.<verb>`): family `mail` = mail. No prefix comparison — `mailbox.x` is not mail but a prefix check catches it. The convention's source is the command table; it is not a shared
 /// constant because the CLI carries its own copy too (`engram-dashboard-cli/src/bin/engram.rs`) — decide where a constant lives before making a third copy.
-/// Today no name makes this true (measured: the daemon table has only `agent.*`, the dashboard names no `mail.*`), so this is a guardrail, not a hole-plug: whichever side `mail.*` comes from, this line stands that day.
+/// Today no name makes this true (neither the daemon table nor the dashboard declares a `mail.*`), so this is a guardrail, not a hole-plug: whichever side `mail.*` comes from, this line stands that day.
 // ADR-0133
 // ADR-0160
 fn mail_by_name(name: &str) -> bool {
@@ -897,7 +897,7 @@ async fn control_messages_handler(
 
 /// `/control/agent` route State — only one command-table slot (ADR-0155).
 ///
-/// It does not hold the manager or fan-out slots: the table holds both (`commands::make_daemon_table`); holding them again would create a second path to the same object and break per-verb notification counts (wake-up 0 · change 1) if notifications go out from two places. No registry or messaging either — control verbs use the identity only as the typed caller (an agent, never the human path — ADR-0394), not as a sender.
+/// It does not hold the manager or fan-out slots: the table holds both (`commands::make_daemon_table`); holding them again would create a second path to the same object and break per-verb notification counts (`agent::RosterBroadcast`) if notifications go out from two places. No registry or messaging either — control verbs use the identity only as the typed caller (an agent, never the human path — ADR-0394), not as a sender.
 #[derive(Clone)]
 struct ControlAgentState {
     commands: Arc<CommandTableSlot>,

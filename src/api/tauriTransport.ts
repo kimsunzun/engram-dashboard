@@ -112,8 +112,8 @@ export class TauriTransport implements Transport {
   //   with `subscribe_output` on connected. Receives raw bytes, raises them via decodeOutputFrame. #13133: cleanup is `delete channel.onmessage`, not a null assignment.
   private outputChannel: Channel<ArrayBuffer> | null = null
 
-  // ★Output Channel registration single-flight (FIX 6)★: overlapping registrations each make a Channel and delete the old onmessage; if an older invoke reaches Rust *later*,
-  //   Rust holds the Channel whose onmessage was deleted and output is silently cut off (the arrival order is uncontrollable). So registration is serialized: in progress the promise is shared,
+  // ★Output Channel registration single-flight (FIX 6)★: overlapping registrations each make a Channel and drop the one before; if an older invoke reaches Rust *later* (the arrival order is
+  //   uncontrollable), Rust keeps a Channel this transport has dropped, and only the no-op detach (`doRegisterOutputChannel`) lets its frames through. So registration is serialized: in progress the promise is shared,
   //   a request meanwhile only sets the pending flag and re-registers exactly once after completion.
   private outputChannelInflight: Promise<void> | null = null
   private outputChannelRerun = false

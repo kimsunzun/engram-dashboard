@@ -7,7 +7,7 @@
 //!      "who exceeded"). ★Two closing reasons (ADR-0116 decisions 2/3, ADR-0118 decision 1)★: reply accepted (`replied`) or failure close
 //!      (`reply_failed` — reply hits `RECIPIENT_NOT_FOUND` / requester profile deletion cleanup). Missing the deadline is **not** a
 //!   closing reason (ADR-0108 decision 1).
-//!   ③ **Group delivery ledger** — 1 message : N delivery records (spec §4); dead members as `skipped`.
+//!   ③ **Group delivery ledger** — 1 message : N delivery records (spec §4).
 //!
 //! ★Pure, injected clock (load-bearing)★: every state transition and timeout decision takes `now: Instant`; the ring and tracking map hold
 //!   no clock,

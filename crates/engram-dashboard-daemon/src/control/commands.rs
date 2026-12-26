@@ -5,8 +5,8 @@
 //! The entrance makes three checks — the arguments (ADR-0157), the input lease of [`INPUT_AFFECTING`] commands (ADR-0231), and the
 //! shell-only gate: a [`SHELL_ONLY`] command is refused to the two routes, which carry no connection (ADR-0419).
 //! If the table is not plugged into the slot, the two routes are 503 and delivery is a stage-1 miss.
-//! Declarations are not here: the contracts of `agent.*`·`usage.*`·`library.*`·`preset.*` belong to agent (ADR-0155 decision 1); this file plugs the
-//! daemon's real things (manager · roster notification fanout · usage service · library service) into them. The daemon's own `peer.*` table is
+//! Declarations are not here: the contracts of every agent-crate family (`agent.*` · `library.*` · …) belong to agent (ADR-0155 decision 1); this file plugs the
+//! daemon's real things (manager · roster notification fanout · usage · library · harness · runtime services) into them. The daemon's own `peer.*` table is
 //! declared beside its producer (`link::peer::commands`) and joined here ([`DaemonTable::with_peer`]); its approval gate runs inside
 //! [`call_daemon_command`], from the typed [`Caller`] (ADR-0394).
 // ADR-0155
@@ -50,7 +50,7 @@ use crate::link::peer::commands::{PeerCall, PeerCaller, PeerCommands, Requester}
 
 use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
 
-/// Plugs the daemon's real things into the `agent.*`·`usage.*` table.
+/// Plugs the daemon's real things into agent's command table.
 ///
 /// The blocking contract comes along: handler bodies write to disk under the profile lock and poll for resume early exit (agent `make_table`
 /// doc), so call only through [`call_daemon_command`], on the blocking pool.
@@ -95,10 +95,11 @@ pub fn make_daemon_table(
     }
 }
 
-/// The daemon command table — the `agent.*` table plus the material for checking input-affecting commands ([`INPUT_AFFECTING`]) (roster · lease port) as one value,
+/// The daemon command table — agent's table plus the material for checking input-affecting commands ([`INPUT_AFFECTING`]) (roster · lease port) as one value,
 /// and the daemon's own `peer.*` table with its approval gate when the assembly runs the peer link ([`DaemonTable::with_peer`]).
 ///
 /// One value, since separate plugging would allow a table with an empty lease port, skipping the lease without a signal; all three enter the slot together.
+/// A further joined table must show in `specs`, `decls` and `holder` alike, or the name authority ([`LocalCommands::claim`]) and the executing table disagree.
 /// No door takes out an inner [`CommandTable`]: a second entrance skipping [`call_daemon_command`] would drop the checks (ADR-0157 arguments · ADR-0231 lease ·
 /// ADR-0394 approval gate · ADR-0419 shell-only gate).
 // ADR-0231

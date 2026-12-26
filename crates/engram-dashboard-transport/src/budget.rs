@@ -8,7 +8,7 @@
 //!
 //! ★The window share is counted separately inside the tally★ — bytes of stream fragments the resume window holds; added on holding ([`Charge::hold`]), subtracted on release or discard; the fill level is
 //! unchanged. Budget B splits into a read share and a window cap.
-//! - Read gate — if 「fill level − window share」 ≥ the read share, the read task stops reading. It decides by 「the fill level before adding」 (as net `CONN_RX_MAX_BYTES`), so while open one frame gets in
+//! - Read gate — if 「fill level − window share」 ≥ the read share, the read task stops reading. It decides by 「the fill level before adding」 (as the daemon's `CONN_RX_MAX_BYTES`, `link::server`), so while open one frame gets in
 //!   whatever its size. ★Subtracting the window share at the gate is the point★ — held fragments must not stop reading, or the replay that would fill their hole is unread and, arriving late after the deadline
 //!   close, dropped as a past number: a fillable hole becomes a permanent loss.
 //! - Window cap — the window share never exceeds the cap, even by one frame; a fragment that would is not held and the window closes as truncated (`Supervisor::route`).
