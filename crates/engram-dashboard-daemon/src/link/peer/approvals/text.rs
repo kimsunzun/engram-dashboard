@@ -11,7 +11,7 @@
 //! An agent request's heading reads as one sentence — "Allow agent “{agent}” to …?" and its Korean form — with the agent's own name
 //!   (else its id prefix) and a PC name between the language's marks ([`marked`]: “ ” / 「 」); ★[`visible`] escapes
 //!   those marks (“ ” 「 」 among the quote look-alikes)★, so a name cannot close them and write the rest of the sentence. The heading
-//!   names the agent; the body starts with the system-written id, then the agent's own name.
+//!   names the agent; the body starts with the system-written id, then the agent's own name (one asked again leads with why — [`asked_again`]).
 
 // ADR-0394, ADR-0467, ADR-0372
 

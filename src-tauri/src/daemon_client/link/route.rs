@@ -963,6 +963,8 @@ pub(crate) fn emit_broadcast(
         } => {
             tracing::warn!(%message, "daemon error event (outside a command round trip)");
         }
+        // ADR-0426: a new broadcast without an arm above is dropped here with no error; add its arm and a route test (`RuntimeChanged` is
+        //   taken earlier, in `connection.rs`).
         _ => {}
     }
 }

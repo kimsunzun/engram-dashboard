@@ -345,6 +345,10 @@ pub enum CancelError {
 
 /// The exit reason the transport produces (flat). core maps it to AgentStatus (finalize once).
 /// ※ Raw lib errors (reqwest/nix) must not be exposed directly — use domain strings.
+/// ★`Error` is the only source of a session's published `Failed`★: a pump panic, or on a chat link its terminal teardown or a pump
+///   thread that could not start (`acp/link.rs`). A preparing launch publishes its own `Failed` (`manager/preparing.rs`).
+// ADR-0005
+// ADR-0475
 #[derive(Debug, Clone)]
 pub enum TerminalReason {
     Exited { code: Option<i32> },
@@ -1219,9 +1223,10 @@ pub struct SinkError;
 /// PTY output delivery abstraction — isolated so headless tests work without a Tauri dependency. ※S12: wire encoding is the
 ///   implementation's (ChannelOutputSink = base64 PtyEvent / the daemon frame sink = binary frame), so core is transport-agnostic.
 pub trait OutputSink: Send + Sync + 'static {
-    /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. One caller holds an order lock (an exception to ADR-0006
-    ///   「send without holding a lock」): the ACP link's emit lane (`acp/link.rs` `Lane`, held with its state lock); an implementation
-    ///   waiting here stops that incarnation's input and cancellation together.
+    /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. Two callers hold a lock (exceptions to ADR-0006
+    ///   「send without holding a lock」): the replay of `OutputCore::subscribe` · `subscribe_from` (the subscribers lock) and the ACP link's
+    ///   emit lane (`acp/link.rs` `Lane`, at times with its state lock); an implementation waiting here stops that incarnation's output,
+    ///   input and cancellation together.
     // ADR-0231
     fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError>;
     fn sink_id(&self) -> SinkId;

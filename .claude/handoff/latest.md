@@ -1,49 +1,63 @@
-# S73 merged to master; S72 (tray follow-ups) ready, waits for one mouse check before its merge
+# S74 docs layout: conventions/ and workflow/ are in; next is removing docs/reference/
 
 ## What to know first
-- **S72 is not merged on purpose.** The user approved the merge on the condition "reviews and QA pass and CI is green". QA ended PARTIAL: the PC was locked, so a real mouse drag of the window with a dialog open was never done. Everything else passed. Ask the user for that one check (or for a merge without it); do not merge on your own reading of the condition.
-- The user finds long lists tiring and wants one question at a time.
+- The user is on a short fuse with this topic: answer the question first, look at the whole and not one name at a time, and do not chain tool calls while they are asking something.
+- **Say before you commit or push.** The first commit surprised them (「뭘 커밋가지 마쳐」).
+- **The docs standard they settled:** facts come from the code; a document is the map that saves scanning folders, plus what the code cannot say (why, rules, research). Pictures for people are drawn from the code, structure and flow only.
+- Nothing of S74 is on master. Merging to master needs their approval.
 
 ## One-line status · next first action
-- Status: S73 build output cleanup is on master (9f8796fa, pushed). S72 is implemented, reviewed (PASS), pushed, master merged in.
-- Next: read the CI of S72's head (`gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups`), then ask the user to do the drag check: Settings › PC connection › Add PC (link off), drag the top row by its empty part and by a tab head → the window moves, the tab does not switch, the dialog stays. When it holds: move that row of docs/unverified-tests.md to Done and merge (docs/handbook/branch-commit.md).
+- Status: `docs/human/`, `conventions/`, `workflow/`, the research index and the regrouped `docs/README.md` are committed and pushed on the branch.
+- Next (approved): step 1 of "Left, in order" in `docs/process/S74-human-docs/README.md` — `docs/reference/architecture.md` → `docs/architecture.md`, `docs/reference/backend-capabilities.md` back to `docs/research/` (as `backend-capabilities-2026-09-21.md`, the name older records cite), fix every path, update ADR-0545 (its decision 8 still keeps `reference/`). `structure/` stays until step 2 folds it.
+- Then step 2 (shrink `architecture.md` to an outline) and step 3 (redraw `docs/human/architecture.html` from the code). Steps 4 and 5 there need a question first.
 
-## Repo state (measured 20261224-0710)
-- I:/Engram/apps/engram-dashboard-wt2: branch v0.5.0/fix/tray-test-followups at 11cbff81 + this handoff commit, level with origin before it; 0 behind origin/master (9f8796fa); no tracked changes. Untracked: old handoff attachments, .claude/explain/2026-12-23-tray-test-structure.html (one-off explanation page), bindings/ at the root (generated files in the wrong place, not from this session).
-- The S73 worktree (engram-dashboard-wt5) was removed after the merge.
+## Repo state (measured 20261225-005219)
+- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/docs/human-pages at 060182b4 + this handoff commit; 0 behind and 4 ahead of origin/master (88faf74b) before it; level with origin before it.
+- No tracked changes. Untracked: old handoff attachments and .claude/explain/2026-12-23-tray-test-structure.html · 2026-12-24-tray-and-commands.html (earlier sessions).
+- v0.5.0/fix/tray-test-followups (S72) is merged (88faf74b).
+- Other open branches edit docs: v0.5.0/feat/library-screen touched 22 files under docs/ and v0.5.0/fix/approval-failure-box 2 (measured 2026-12-24). Moved files will meet them at the merge.
 
 ## Verification state
-- S72 at d96bf890: workspace 8704 passed, frontend 5362 passed, 45 gate steps, stop_smoke real-daemon lane 6 passed, GUI scenes by injected input (band, title row under a dialog, restore question, picker, logs, pointer), mutation 2 of 2 caught. After d96bf890 only docs and the merge of master came (tsc and src/util tests run again: green). CI: green on 29d35462; the run on 11cbff81 was queued at save time — unverified.
-- S72 unverified: 5 rows in docs/unverified-tests.md marked S72 (mouse drag; 1 s hold after a tray show; a held quit brought back by tray Quit; tray log lines; the look of the band). Nothing run on Linux or macOS.
-- S73: CI green on f8b67a09, QA pass (real chain through run-detached.ps1, a cleaning started by a build, repeated builds compile nothing). Unverified: a build-started cleaning of real output older than a day, and the time to delete tens of GB. Check `target/debug/.engram-build-output/log.txt` in a worktree in use after a day or two.
-- Seen once: LibraryListPane test under load (T-292).
+- Run: `npx vitest run src/util` 216 passed (before the last wording edits) · `npx tsc --noEmit -p .` and `cargo fmt --check` printed no errors · `node scripts/check-hangul.mjs` exit 0 · no broken md links in live docs · the pages rendered in English and Korean; the language button checked in jsdom.
+- CI at save time: CI 060182b4 in_progress  51618774515 · CI 0c11b55e completed success 51598779386 — re-read with the resume command.
+- Unverified: the full test suite and a Rust build (the code changes are comment paths only) · the edits after 0c11b55e had no reviewer · `docs/human/architecture.html` was never compared with the code beyond the daemon-lifetime lines · 238 of the 250 lines of `docs/research/README.md` were not compared with their reports · that the 27 Proposed preset-library ADRs are really implemented is a guess (미검 추정).
+- Review of 0c11b55e: light, one reviewer, FIX with 3 must-fix items; all three are applied, not re-reviewed.
 
 ## Failed approaches
-- Cleaning only while no cargo runs on the PC: with several sessions building, it never got a quiet moment. Recording builds by running each command a second time: waits for other builds and re-links their files. Both are in ADR-0543.
+- `docs/guide/`, `docs/reference/` for rules, `docs/handbook/`, an `architecture/` folder: each was questioned by the user. Reasons are in ADR-0545 and the decisions below.
+- Moving `backend-capabilities` into `reference/`: done in 060182b4, agreed to be wrong, to be undone in step 1.
+- Drawing a picture page from `architecture.md` alone: that is how the wrong "quitting leaves the daemon running" line got in.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -5; gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups -L 2`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -6; gh run list -b v0.5.0/docs/human-pages -L 3; node scripts/human-docs-stale.mjs`
 
 ## Decisions
 User:
-- 팝업이 떠 있을 때 창 이동·최소화 · 상황: 승인 팝업의 배경이 제목 줄까지 덮어 창을 못 옮기고 최소화도 못 했고, 창이 화면 밖에 걸치면 버튼을 못 누름, 관례(Win32·WinUI)는 막는 쪽 · 선택지 풀기 ★ / 지금대로 막기 · 고른 것 「어쨋든 최소화 이동은 되는게 맞음.」 · 추천과 같음 · 근거(Claude): 이 팝업은 에이전트가 갑자기 띄우고 혼자 옮길 수 없음
-- 빌드 폴더를 지우는 기준 · 상황: 워크트리마다 target 이 60~120G 까지 쌓임, 증분 캐시와 라이브러리가 설정별로 여러 벌 · 선택지 60G 넘으면 지우기 ★ / 다음 빌드가 쓸 것만 남기고 삭제 · 고른 것 「새로 컴파일만 안되게 캐싱된거(폴더단위인가?) 보관하고 나머지는 필요없으니 삭제하면 됨.」 · 추천과 갈림 · 근거: 「결국 활용될 빌드는 남기는게 좋지 않음?」
-- 빌드 폴더 정리를 무엇이 시작하나 · 상황: cargo 에는 자동 정리와 빌드 훅이 없음 · 선택지 Windows 작업 스케줄러 ★ / 빌드 스크립트 · 고른 것 「윈도우 자동 스퀘줄러보다는 engram 빌드나 뭐나 어쨋든 그쪽에서 트리거 되서 동작되게 하는게 좋아보이는데?」 · 추천과 갈림
-- 막힌 버튼의 금지 커서 · 상황: 1초 막기 중 버튼 위에서 not-allowed 커서가 나옴, 앱마다 관례가 갈림 · 선택지 빼기 ★ / 두기 · 고른 것 「금지 커서 빼 뭔 관례도 아닌 니 상상속의 구현 우겨넣고 있어.」 · 추천과 같음 · 근거: 「뭔가 걸리적거리는데?」
-- (묻지 않음) 여러 곳이 쓰는 창 동작의 위치 · 상황: 창 보이기·숨기기 함수가 tray 폴더에 있고 에이전트 명령도 그걸 거침, 동작은 안 바뀜 · 선택지 없음 · 고른 것 「공용 커맨드? 그게 트레이에 있으면 안될것같은데.」 · 추천과 —
-- (지적) 「왜 코드로 하면 되는걸 자꾸 문서로 남겨서 버그의 여지를 남기는거지?」 → 트레이의 OS별 차이를 tracking 메모 대신 platform 크레이트의 OS별 값으로 만듦
-- 트레이의 OS별 경계를 만드는 순서 · 상황: 트레이 등록은 Tauri 가 대신해 빈 함수로 잡히지 않음 · 선택지 TRD 후 구현 ★ / 안 함 · 고른 것 「테스트 후 TRD로 모양을 잡고 진행하면 되긴하는데」 · 추천과 같음
-- 밤사이 끝난 브랜치의 master 머지 · 상황: 트레이 수정과 빌드 정리 두 브랜치, 조건은 리뷰·QA 통과와 CI green · 선택지 머지 ★ / 안 함 · 고른 것 「ㅇㅇ 다 끝나면 마스터에 머지하고 핸드오프 하면 될듯.」 · 추천과 같음
-Claude (defaults the user has not seen — ask when they look):
-- The look of the notice band: red tint, line above and below, icon, Reconnect after the text (ADR-0542, decision pending). Screenshot: C:/Users/kimsunzun/AppData/Local/Temp/claude/84f3b99300f99da6/3dfc8206-7d7a-4a05-a835-0917d6364a6f/scratchpad/notice-band-dark-2026-12-24.png (temporary folder). Basis: WinUI, Fluent, Primer, Firefox. Rejected: keeping the left bar, the action at the far edge.
-- S73 forgets a build nobody ran for 14 days (T-294). The user named no limit; without one, records of one-off builds stay until the toolchain moves.
-- A pop-out's ✕ stays blocked while a dialog is open in it (typed input would be lost); main's hide button works.
-- macOS: a click on the tray icon opens the menu; Linux: menu only (ADR-0541).
-- The tray notice's new text (en / ko) as shown to the user in the chat.
-Open, not started: T-289 (agents after a daemon restart — the user wants to talk about it), T-290, T-291 (approval question's content, in the PC-link session), T-293.
+- (묻지 않음) 사람용과 AI용 문서 구분 · 상황: docs 1,050여 개가 거의 AI용 영어 md, 관리하는 사람용 페이지는 지도 한 장 · 선택지 없음 · 고른 것 「ai시대에 인간이 볼 수 있는것하고 ai가 보는것하고 뭔가 구분해야될것같은데?」 · 추천과 — · 근거: 「인간이 보는건 그림이 대부분이어서 이미지로 샥 훓어볼수 있는 느낌?」
+- (묻지 않음) 사람용 페이지의 언어 · 상황: 지도 페이지만 두 언어 토글이 있었음 · 선택지 없음 · 고른 것 「일단 사람용은 영어 한글 둘다 되게 하고(토글)」 · 추천과 —
+- 사람용 폴더 이름 · 상황: 새 폴더, 나중에 바꾸면 링크를 고쳐야 함 · 선택지 guide ★ / 사람용임이 드러나는 이름 · 고른 것 「guide는 사람이 본다는 말이 약하니 확인해보고」 · 추천과 갈림 · 근거: 「guide 라고 하면 햇깔리잖아.」
+- (묻지 않음) 사람용 페이지의 상세도 · 상황: 첫 시범 페이지를 그리기 전 · 선택지 없음 · 고른 것 「자세하게는 필요없고 그냥 구조 흐름? 정도만 알 수 있도록 하면 될듯?」 · 추천과 —
+- (지적) 「공용 컨벤셔 ㄴ같은 느낌인데 레퍼런스 폴더가 맞냐고」 → 공용 규칙 7개를 reference/ 에서 conventions/ 로 분리
+- (지적) 「일하는 절차가 핸드북이 맞다고 생각해?」 → handbook/ 을 workflow/ 로 변경
+- (지적) 「내가 정리라고 했잖아. 그럼 전체에서 뭔가 이상한걸 봐야지」 → 이름만 보던 것을 docs 전체 점검으로 넓힘
+- (지적) 「현재 짬뽕해서 넣었는데 뭔가 의미가 있음?」 → reference/ 유지안을 거두고 폴더를 없애기로 함
+- (지적) 「근데 폴더까지 필요한거임?」 → architecture/ 폴더 대신 docs/architecture.md 파일 하나
+- (지적) 「사람 보는거 만들때는 코드 보고 만드는거 아님?」 → 그림은 코드를 보고 그리고 개략도는 길잡이로만 씀
+- (묻지 않음) 아키텍처 문서의 깊이 · 상황: architecture.md 가 함수 이름과 잠금 순서까지 담아 3주 남짓에 커밋 47개가 고침 · 선택지 없음 · 고른 것 「결국 아키텍처는 너가 볼거니깐 그냥 흐름만 알수 있도록.」 · 추천과 — · 근거: 「어쨋든 아무것도 모르면 폴더부터 훓으면서 비용 낭비니깐」
+- 남은 정리를 정한 구조대로 진행할지 · 상황: reference/ 를 없애는 일부터 남음 · 선택지 진행 ★ / 안 함 · 고른 것 「ㅇㅇ 이대로 쭉진행하면 될것같은데」 · 추천과 같음 · 근거(Claude): 폴더 이름만 보고 내용을 알 수 있음
+- 브랜치에 커밋하고 push한 뒤 핸드오프할지 · 상황: 40여 개 파일이 커밋 전, master 머지는 아님 · 선택지 한다 ★ / 안 함 · 고른 것 「어쨋든 알아서 하고 핸드오프해.」 · 추천과 같음 · 근거(Claude): 커밋 없이 넘기면 잃을 수 있음
+
+Claude:
+- `docs/human/` as the name — short, and EmpiricaAI/empirica uses it; dropped `for-humans/` (tiny repositories only) and a root `human-docs/` (a second docs place).
+- `conventions/` and `workflow/` as the names — the files are already `*-conventions.md`; dotnet/runtime has `docs/workflow/`. Dropped `contributing/` and `guidelines/`.
+- Rule files keep their names and rule numbers, because code comments cite them; `conventions/README.md` points dialogs, notices and waits to the right rules instead of merging files.
+- Paths in ADRs, frozen TRDs and research reports were left as they were; `docs/README.md` "Moved folders" lists old → new.
+
+Open (ask the user): a page of their 41 open decisions and 142 hand checks · `process/` → `specs/` · the 28 Proposed ADRs · `refactoring/` into `research/` (they split it off on 2026-08-23) · 42 tracked files in `_wip/` · whether task pages (PRD/TRD) should also be bilingual (proposed: Korean only, not answered) · whether the tray page's way of drawing is good enough to draw the other six.
 
 ## Stop conditions
-- Merging S72 without the drag check or the user's word.
+- A detail in `architecture.md` has no matching comment at the code and you cannot tell whether it is still true: keep it and ask.
+- Any merge to master.
 
 ## Reference paths
-- docs/process/S72-tray-test-followups/trd.md · docs/decisions/0540–0543 · docs/unverified-tests.md (rows "S72") · docs/tracking.md T-289 to T-294 · scripts/README.md (build output cleanup)
+- `docs/process/S74-human-docs/README.md` (work order) · `docs/decisions/0545-people-read-docs-human-and-everything-else-under-docs-stays.md` · `docs/README.md` · `.claude/explain/2026-12-25-claude-reading-flow.html` (what Claude reads, in order — the user liked it)

@@ -28,8 +28,8 @@
 //!   watch lock inside it (nothing holding the slot or the watch takes the state lock). Stdin is written by the writer only; `shutdown` and the terminal teardown take it with
 //!   `try_lock`, and a restart publishes the next pipe only after the old group is confirmed gone, when a write into the old
 //!   pipe has failed. Every lock and condvar
-//!   mutex here is taken poison-tolerant (ADR-0475 decision 17). Emits run under the lane — an ADR-0006 exception the codex link's
-//!   announcer takes too (`OutputSink::send` never blocks) — so a routing decision (observed or not) and its emit are one step
+//!   mutex here is taken poison-tolerant (ADR-0475 decision 17). Emits run under the lane — an ADR-0006 exception
+//!   (`OutputSink::send` never blocks) — so a routing decision (observed or not) and its emit are one step
 //!   against the door, and the list events of one input keep their order across threads.
 //! Leftover sweep (`sweep.rs`): the current group's watch sits in its own slot, replaced by a restart's step 5; the writer starts
 //!   each prompt's record, the hold thread runs the kill point, the escalation, the 7 s check and the barrier, and a window it cannot
@@ -481,7 +481,9 @@ pub(super) struct TestSeams {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
     Observed,
-    /// The batch door without turn observation — the handshake's history and a cancel hold's events (ADR-0475 decisions 6 and 14).
+    /// The batch door without turn observation — the handshake's history, a cancel hold's events, the synthetic end and updates no
+    ///   written prompt owns (ADR-0475 decisions 6 and 14). Sent `Observed` instead, they hold mail back or release it early
+    ///   (`OutputCore::emit_batch_without_turn_observation`).
     Unobserved,
 }
 

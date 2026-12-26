@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engram Dashboard: the whole system</title>
+<!-- What this page was drawn from. scripts/human-docs-stale.mjs reads these two lines; set both again when redrawing. -->
+<meta name="drawn-at" content="c205bfe1">
+<meta name="drawn-from" content="Cargo.toml src-tauri/Cargo.toml src/api src/commands src/components/slot src/i18n src-tauri/src/lib.rs src-tauri/src/app_exit.rs src-tauri/src/daemon_client src-tauri/src/discovery src-tauri/src/commands/agent.rs src-tauri/src/layout/commands.rs src-tauri/src/view_commands.rs src-tauri/src/output_router.rs src-tauri/src/output_channel.rs crates/engram-dashboard-agent crates/engram-dashboard-agent-harness-api crates/engram-dashboard-asset-library/Cargo.toml crates/engram-dashboard-base/Cargo.toml crates/engram-dashboard-cli crates/engram-dashboard-command crates/engram-dashboard-daemon crates/engram-dashboard-messaging crates/engram-dashboard-platform/Cargo.toml crates/engram-dashboard-platform/src/spawn.rs crates/engram-dashboard-plugin-host crates/engram-dashboard-protocol/Cargo.toml crates/engram-dashboard-transport/Cargo.toml crates/engram-dashboard-tray-launch plugins/builtin-agent-harnesses">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<style>
+  /* Shares the look of human.css, but keeps its own copy: this page is published alone (ADR-0435). Dark only. */
+  :root {
+    --paper: #0F1518; --surface: #161F22; --surface-2: #1E282B;
+    --ink: #DEE7E8; --ink-2: #B3C1C4; --muted: #7D8E93;
+    --line: #2E3B3F; --line-soft: #253034;
+    --app: #59B7BC; --daemon: #DE9A48; --agent: #B49AE0; --absent: #DB7B84;
+    --app-bg: #15292B; --daemon-bg: #2B2216; --agent-bg: #231E2E;
+    --sans: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+    --r: 4px;
+    color-scheme: dark;
+  }
+
+
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--sans); font-size: 15.5px; line-height: 1.72;
+    padding: 2.5rem max(16px, env(safe-area-inset-right, 0px)) 3rem max(16px, env(safe-area-inset-left, 0px));
+    word-break: keep-all; overflow-wrap: anywhere;
+  }
+  main { max-width: 64rem; margin: 0 auto; display: grid; gap: 3.25rem; }
+  section { display: grid; gap: 1rem; min-width: 0; }
+  .flows { display: grid; gap: 2.25rem; min-width: 0; }
+  .flow { display: grid; gap: .8rem; min-width: 0; }
+
+  header { position: relative; display: grid; gap: .6rem; padding-right: 9rem; min-width: 0; }
+  h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); line-height: 1.25; margin: 0; font-weight: 700; text-wrap: balance; }
+  h2 { font-size: 1.35rem; margin: 0; font-weight: 600; text-wrap: balance; }
+  h3 { font-size: 1.05rem; margin: 0; font-weight: 600; }
+  p { margin: 0; }
+  .lede { font-size: 1.12rem; max-width: 46rem; }
+  .lede b { color: var(--app); font-weight: 600; }
+  code { font-family: var(--mono); font-size: .86em; background: var(--surface-2); padding: .05em .35em; border-radius: 3px; }
+
+  figure { margin: 0; display: grid; gap: .6rem; min-width: 0; }
+  .fig-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 1rem; }
+  .fig-wrap svg { display: block; width: 100%; min-width: 760px; height: auto; }
+  figcaption { font-size: .9rem; color: var(--ink-2); max-width: 52rem; }
+
+  svg text { font-family: var(--sans); fill: var(--ink); font-size: 13px; }
+  svg .mono { font-family: var(--mono); font-size: 11.5px; fill: var(--ink-2); }
+  svg .sub { font-size: 11.5px; fill: var(--ink-2); }
+  svg .lab { font-size: 11.5px; fill: var(--muted); }
+  svg .b { font-weight: 600; }
+  svg .t-app { fill: var(--app); } svg .t-daemon { fill: var(--daemon); } svg .t-agent { fill: var(--agent); }
+  svg .frame { fill: none; stroke: var(--line); stroke-width: 1.2; }
+  svg .proc { fill: none; stroke-width: 1.5; stroke-dasharray: 6 4; }
+  svg .p-app { stroke: var(--app); } svg .p-daemon { stroke: var(--daemon); }
+  svg .box { stroke-width: 1.3; }
+  svg .f-app { fill: var(--app-bg); stroke: var(--app); }
+  svg .f-daemon { fill: var(--daemon-bg); stroke: var(--daemon); }
+  svg .f-agent { fill: var(--agent-bg); stroke: var(--agent); }
+  svg .f-plain { fill: var(--surface-2); stroke: var(--line); }
+  svg .off { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; }
+  svg .mk { fill: var(--ink-2); }
+  svg .wire { stroke: var(--ink-2); stroke-width: 1.5; fill: none; }
+  svg .ah { fill: context-stroke; }
+  svg .e-app { stroke: var(--app); } svg .e-daemon { stroke: var(--daemon); } svg .e-agent { stroke: var(--agent); }
+  svg .bracket { stroke: var(--muted); stroke-width: 1.2; fill: none; }
+
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+  th, td { text-align: left; padding: .55rem .8rem; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: .8rem; background: var(--surface); }
+  tr:last-child td { border-bottom: none; }
+
+  /* Language switch: English is the default; Korean shows when html[data-lang="ko"] */
+  html:not([data-lang="ko"]) [lang="ko"] { display: none; }
+  html[data-lang="ko"] [lang="en"] { display: none; }
+  .langsw { display: none; position: absolute; top: 0; right: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+  html[data-js] .langsw { display: inline-flex; }
+  .langsw button { font: inherit; font-family: var(--mono); font-size: .78rem; line-height: 1; min-height: 36px; padding: .4rem .75rem; border: 0; background: transparent; color: var(--ink-2); cursor: pointer; }
+  .langsw button + button { border-left: 1px solid var(--line); }
+  .langsw button:hover { background: var(--surface-2); color: var(--ink); }
+  .langsw button[aria-pressed="true"] { background: var(--app-bg); color: var(--app); font-weight: 600; }
+  .langsw button:focus-visible { outline: 2px solid var(--app); outline-offset: -2px; }
+  @media (max-width: 560px) { header { padding: 3rem 0 0; } }
+</style>
+<script>
+(function () {
+  var KEY = 'engram-docs-lang';
+  var TITLE = { en: 'Engram Dashboard: the whole system', ko: 'Engram Dashboard 전체 구조' };
+  var root = document.documentElement;
+  function stored() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+  function valid(v) { return v === 'en' || v === 'ko' ? v : null; }
+  var q = null;
+  try { q = valid(new URLSearchParams(location.search).get('lang')); } catch (e) {}
+  var lang = q || valid(stored()) || 'en';
+  root.setAttribute('data-js', '');
+  function apply(l, save) {
+    lang = l;
+    root.setAttribute('data-lang', l);
+    root.lang = l;
+    document.title = TITLE[l];
+    if (save) { try { localStorage.setItem(KEY, l); } catch (e) {} }
+    var btns = document.querySelectorAll('.langsw button');
+    for (var i = 0; i < btns.length; i++) btns[i].setAttribute('aria-pressed', String(btns[i].getAttribute('data-set-lang') === l));
+    var svgs = document.querySelectorAll('svg[data-aria-ko]');
+    for (var j = 0; j < svgs.length; j++) {
+      var s = svgs[j];
+      if (!s.hasAttribute('data-aria-en')) s.setAttribute('data-aria-en', s.getAttribute('aria-label'));
+      s.setAttribute('aria-label', s.getAttribute(l === 'ko' ? 'data-aria-ko' : 'data-aria-en'));
+    }
+  }
+  apply(lang, false);
+  document.addEventListener('DOMContentLoaded', function () {
+    var btns = document.querySelectorAll('.langsw button');
+    for (var i = 0; i < btns.length; i++) btns[i].addEventListener('click', function (ev) { apply(ev.currentTarget.getAttribute('data-set-lang'), true); });
+    apply(lang, false);
+  });
+})();
+</script>
+</head>
+<body>
+<main>
+<header>
+<div class="langsw" role="group" aria-label="Language"><button type="button" data-set-lang="en" aria-pressed="true">EN</button><button type="button" data-set-lang="ko" aria-pressed="false">한국어</button></div>
+<h1><span lang="en">Engram Dashboard: the whole system</span><span lang="ko">Engram Dashboard 전체 구조</span></h1>
+<p class="lede"><span lang="en"><b>The app shows the agents; the daemon runs them.</b> That is why agents keep working after you close the windows.</span><span lang="ko"><b>앱은 에이전트를 보여 주고, 실제로 돌리는 것은 데몬입니다.</b> 그래서 창을 닫아도 에이전트는 계속 일합니다.</span></p>
+</header>
+<section><h2><span lang="en">What runs, and what connects it</span><span lang="ko">무엇이 돌고 어떻게 이어지나</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 464" role="img" aria-label="On this PC the tray launcher starts the app, the app talks to the daemon over one local connection, and the daemon runs the agents. The daemon also talks to the daemon on your other PC." data-aria-ko="이 PC에서 트레이 실행기가 앱을 켜고, 앱은 로컬 연결 하나로 데몬과 통신하며, 데몬이 에이전트를 돌린다. 데몬은 다른 PC의 데몬과도 통신한다.">
+<defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="10" y="10" width="940" height="336" rx="3" class="frame"/>
+<text x="934" y="32" text-anchor="end" class="lab" lang="en">This PC</text><text x="934" y="32" text-anchor="end" class="lab" lang="ko">이 PC</text>
+<rect x="30" y="40" width="250" height="50" rx="3" class="box f-plain"/>
+<text x="46" y="61" class="b" lang="en">Tray launcher</text><text x="46" y="61" class="b" lang="ko">트레이 실행기</text>
+<text x="46" y="79" class="mono">engram-tray.exe</text>
+<path d="M155 90V132" class="wire" marker-end="url(#a1)"/>
+<text x="166" y="116" class="sub" lang="en">starts the app without windows, then ends</text><text x="166" y="116" class="sub" lang="ko">창 없이 앱을 켜고 끝남</text>
+<rect x="30" y="138" width="250" height="190" rx="3" class="proc p-app"/>
+<text x="46" y="160" class="b t-app" lang="en">App</text><text x="46" y="160" class="b t-app" lang="ko">앱</text>
+<text x="46" y="177" class="mono">engram-dashboard.exe</text>
+<rect x="46" y="188" width="218" height="48" rx="3" class="box f-app"/><text x="155" y="209" text-anchor="middle" class="b" lang="en">Windows</text><text x="155" y="209" text-anchor="middle" class="b" lang="ko">창</text><text x="155" y="226" text-anchor="middle" class="sub" lang="en">one page in each</text><text x="155" y="226" text-anchor="middle" class="sub" lang="ko">창마다 화면 하나</text>
+<path d="M155 238V266" class="wire" marker-end="url(#a1)" marker-start="url(#a1)"/>
+<rect x="46" y="268" width="218" height="48" rx="3" class="box f-app"/><text x="155" y="289" text-anchor="middle" class="b" lang="en">Shell</text><text x="155" y="289" text-anchor="middle" class="b" lang="ko">셸</text><text x="155" y="306" text-anchor="middle" class="sub" lang="en">layout, tray, settings</text><text x="155" y="306" text-anchor="middle" class="sub" lang="ko">레이아웃 · 트레이 · 설정</text>
+<text x="345" y="256" text-anchor="middle" class="lab" lang="en">one WebSocket</text><text x="345" y="256" text-anchor="middle" class="lab" lang="ko">WebSocket 하나</text>
+<text x="345" y="276" text-anchor="middle" class="sub" lang="en">typing, commands</text><text x="345" y="276" text-anchor="middle" class="sub" lang="ko">입력 · 명령</text>
+<path d="M266 284H404" class="wire" marker-end="url(#a1)"/>
+<path d="M410 300H270" class="wire" marker-end="url(#a1)"/>
+<text x="345" y="318" text-anchor="middle" class="sub" lang="en">output, status</text><text x="345" y="318" text-anchor="middle" class="sub" lang="ko">출력 · 상태</text>
+<rect x="410" y="138" width="230" height="190" rx="3" class="proc p-daemon"/>
+<text x="426" y="160" class="b t-daemon" lang="en">Daemon</text><text x="426" y="160" class="b t-daemon" lang="ko">데몬</text>
+<text x="426" y="177" class="mono">engram-dashboard-daemon.exe</text>
+<rect x="426" y="188" width="198" height="36" rx="3" class="box f-daemon"/><text x="525" y="211" text-anchor="middle" class="b" lang="en">Runs the agents</text><text x="525" y="211" text-anchor="middle" class="b" lang="ko">에이전트 실행</text>
+<rect x="426" y="232" width="198" height="36" rx="3" class="box f-daemon"/><text x="525" y="255" text-anchor="middle" class="b" lang="en">Carries their mail</text><text x="525" y="255" text-anchor="middle" class="b" lang="ko">에이전트 간 메일 전달</text>
+<rect x="426" y="276" width="198" height="36" rx="3" class="box f-daemon"/><text x="525" y="299" text-anchor="middle" class="b" lang="en">Delivers commands</text><text x="525" y="299" text-anchor="middle" class="b" lang="ko">명령 전달</text>
+<text x="712" y="186" text-anchor="middle" class="sub" lang="en">typing, output</text><text x="712" y="186" text-anchor="middle" class="sub" lang="ko">입력 · 출력</text>
+<path d="M646 196H780" class="wire" marker-end="url(#a1)" marker-start="url(#a1)"/>
+<text x="712" y="214" text-anchor="middle" class="lab" lang="en">terminal or adapter</text><text x="712" y="214" text-anchor="middle" class="lab" lang="ko">터미널 또는 어댑터</text>
+<text x="712" y="264" text-anchor="middle" class="sub" lang="en">mail, commands</text><text x="712" y="264" text-anchor="middle" class="sub" lang="ko">메일 · 명령</text>
+<path d="M784 274H646" class="wire" marker-end="url(#a1)"/>
+<text x="712" y="292" text-anchor="middle" class="lab" lang="en">local HTTP</text><text x="712" y="292" text-anchor="middle" class="lab" lang="ko">로컬 HTTP</text>
+<path d="M798 150H788V322H798" class="bracket"/>
+<text x="865" y="136" text-anchor="middle" class="b t-agent" lang="en">Agents</text><text x="865" y="136" text-anchor="middle" class="b t-agent" lang="ko">에이전트</text>
+<rect x="802" y="146" width="126" height="48" rx="3" class="box f-agent"/><text x="865" y="175" text-anchor="middle" class="b">Claude Code</text>
+<rect x="802" y="212" width="126" height="48" rx="3" class="box f-agent"/><text x="865" y="241" text-anchor="middle" class="b">Codex</text>
+<rect x="802" y="278" width="126" height="48" rx="3" class="box f-agent"/><text x="865" y="307" text-anchor="middle" class="b" lang="en">Any program</text><text x="865" y="307" text-anchor="middle" class="b" lang="ko">일반 프로그램</text>
+<path d="M525 334V392" class="wire" marker-end="url(#a1)" marker-start="url(#a1)"/>
+<text x="538" y="366" class="sub" lang="en">mail and agent lists, encrypted</text><text x="538" y="366" class="sub" lang="ko">메일 · 에이전트 목록 (암호화)</text><text x="538" y="383" class="lab" lang="en">off until you turn it on</text><text x="538" y="383" class="lab" lang="ko">켜기 전에는 연결하지 않음</text>
+<text x="394" y="430" text-anchor="end" class="lab" lang="en">Your other PCs</text><text x="394" y="430" text-anchor="end" class="lab" lang="ko">내 다른 PC</text>
+<rect x="410" y="398" width="230" height="52" rx="3" class="box f-daemon"/><text x="525" y="429" text-anchor="middle" class="b" lang="en">Daemon</text><text x="525" y="429" text-anchor="middle" class="b" lang="ko">데몬</text>
+<path d="M646 424H796" class="wire" marker-end="url(#a1)" marker-start="url(#a1)"/>
+<rect x="802" y="398" width="126" height="52" rx="3" class="box f-agent"/><text x="865" y="429" text-anchor="middle" class="b" lang="en">Agents</text><text x="865" y="429" text-anchor="middle" class="b" lang="ko">에이전트</text>
+</svg></div><figcaption><span lang="en">In UE terms, the daemon is a dedicated server and the app is a client that can leave and come back.</span><span lang="ko">UE로 치면 데몬은 데디케이티드 서버이고, 앱은 나갔다가 다시 들어올 수 있는 클라이언트입니다.</span></figcaption></figure></section>
+<section><h2><span lang="en">What stays alive</span><span lang="ko">무엇이 계속 살아 있나</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 186" role="img" aria-label="Closing the windows leaves the app, the daemon and the agents running. If the app crashes, the daemon and the agents keep running. Quit stops everything." data-aria-ko="창을 닫으면 앱과 데몬과 에이전트는 계속 돈다. 앱이 비정상 종료되어도 데몬과 에이전트는 계속 돈다. 종료하면 모두 꺼진다.">
+<text x="390" y="24" text-anchor="middle" class="sub" lang="en">Windows</text><text x="390" y="24" text-anchor="middle" class="sub" lang="ko">창</text>
+<text x="590" y="24" text-anchor="middle" class="sub" lang="en">App and tray icon</text><text x="590" y="24" text-anchor="middle" class="sub" lang="ko">앱 · 트레이 아이콘</text>
+<text x="820" y="24" text-anchor="middle" class="sub" lang="en">Daemon and agents</text><text x="820" y="24" text-anchor="middle" class="sub" lang="ko">데몬 · 에이전트</text>
+<text x="20" y="58" class="b" lang="en">Close windows</text><text x="20" y="58" class="b" lang="ko">창 닫기</text><rect x="300" y="36" width="180" height="34" rx="3" class="box off"/><text x="390" y="58" text-anchor="middle" class="lab" lang="en">gone</text><text x="390" y="58" text-anchor="middle" class="lab" lang="ko">없음</text><rect x="500" y="36" width="180" height="34" rx="3" class="box f-app"/><text x="590" y="58" text-anchor="middle" lang="en">keeps running</text><text x="590" y="58" text-anchor="middle" lang="ko">계속 돎</text><rect x="700" y="36" width="240" height="34" rx="3" class="box f-daemon"/><text x="820" y="58" text-anchor="middle" lang="en">keeps running</text><text x="820" y="58" text-anchor="middle" lang="ko">계속 돎</text>
+<text x="20" y="108" class="b" lang="en">The app crashes</text><text x="20" y="108" class="b" lang="ko">앱이 비정상 종료됨</text><rect x="300" y="86" width="180" height="34" rx="3" class="box off"/><text x="390" y="108" text-anchor="middle" class="lab" lang="en">gone</text><text x="390" y="108" text-anchor="middle" class="lab" lang="ko">없음</text><rect x="500" y="86" width="180" height="34" rx="3" class="box off"/><text x="590" y="108" text-anchor="middle" class="lab" lang="en">gone</text><text x="590" y="108" text-anchor="middle" class="lab" lang="ko">없음</text><rect x="700" y="86" width="240" height="34" rx="3" class="box f-daemon"/><text x="820" y="108" text-anchor="middle" lang="en">keeps running</text><text x="820" y="108" text-anchor="middle" lang="ko">계속 돎</text>
+<text x="20" y="158" class="b" lang="en">Quit</text><text x="20" y="158" class="b" lang="ko">종료</text><rect x="300" y="136" width="180" height="34" rx="3" class="box off"/><text x="390" y="158" text-anchor="middle" class="lab" lang="en">gone</text><text x="390" y="158" text-anchor="middle" class="lab" lang="ko">없음</text><rect x="500" y="136" width="180" height="34" rx="3" class="box off"/><text x="590" y="158" text-anchor="middle" class="lab" lang="en">gone</text><text x="590" y="158" text-anchor="middle" class="lab" lang="ko">없음</text><rect x="700" y="136" width="240" height="34" rx="3" class="box off"/><text x="820" y="158" text-anchor="middle" class="lab" lang="en">gone</text><text x="820" y="158" text-anchor="middle" class="lab" lang="ko">없음</text>
+</svg></div><figcaption><span lang="en">The next time the app starts, it finds the running daemon and connects to it.</span><span lang="ko">다음에 앱을 켜면 돌고 있는 데몬을 찾아 다시 연결합니다.</span></figcaption></figure></section>
+<section><h2><span lang="en">The crates and who uses whom</span><span lang="ko">크레이트와 의존 관계</span></h2><figure><div class="fig-wrap"><svg viewBox="0 0 960 446" role="img" aria-label="Four programs at the top, the libraries they use below, and three small shared libraries at the bottom" data-aria-ko="맨 위에 프로그램 네 개, 그 아래에 프로그램이 쓰는 라이브러리, 맨 아래에 함께 쓰는 작은 라이브러리 세 개">
+<defs><marker id="a3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="30" y="16" width="210" height="66" rx="3" class="box f-app"/><text x="42" y="37" class="b">src-tauri</text><text x="42" y="55" class="sub" lang="en">app shell</text><text x="42" y="55" class="sub" lang="ko">앱 셸</text><text x="42" y="72" class="mono">engram-dashboard.exe</text><circle cx="197" cy="32" r="4.5" class="mk"/><path d="M212 27L217 36H207z" class="mk"/><rect x="222.5" y="27.5" width="9" height="9" class="mk"/>
+<rect x="300" y="16" width="310" height="66" rx="3" class="box f-daemon"/><text x="312" y="37" class="b">daemon</text><text x="312" y="55" class="sub" lang="en">agents, mail, commands</text><text x="312" y="55" class="sub" lang="ko">에이전트 · 메일 · 명령</text><text x="312" y="72" class="mono">engram-dashboard-daemon.exe</text><circle cx="567" cy="32" r="4.5" class="mk"/><path d="M582 27L587 36H577z" class="mk"/><rect x="592.5" y="27.5" width="9" height="9" class="mk"/>
+<rect x="650" y="16" width="130" height="66" rx="3" class="box f-agent"/><text x="662" y="37" class="b">cli</text><text x="662" y="55" class="sub" lang="en">agents call it</text><text x="662" y="55" class="sub" lang="ko">에이전트용 명령</text><text x="662" y="72" class="mono">engram.exe</text><circle cx="767" cy="32" r="4.5" class="mk"/>
+<rect x="812" y="16" width="133" height="66" rx="3" class="box f-app"/><text x="824" y="37" class="b">tray-launch</text><text x="824" y="55" class="sub" lang="en">tray launcher</text><text x="824" y="55" class="sub" lang="ko">트레이 실행기</text><text x="824" y="72" class="mono">engram-tray.exe</text>
+<rect x="20" y="140" width="262" height="72" rx="3" class="frame"/>
+<rect x="30" y="150" width="116" height="52" rx="3" class="box f-plain"/><text x="42" y="171" class="b">protocol</text><text x="42" y="189" class="sub" lang="en">message types</text><text x="42" y="189" class="sub" lang="ko">메시지 형식</text>
+<rect x="156" y="150" width="116" height="52" rx="3" class="box f-plain"/><text x="168" y="171" class="b">transport</text><text x="168" y="189" class="sub" lang="en">connections</text><text x="168" y="189" class="sub" lang="ko">연결</text>
+<path d="M120 82V134" class="wire e-app" marker-end="url(#a3)"/>
+<path d="M330 82L262 134" class="wire e-daemon" marker-end="url(#a3)"/>
+<rect x="300" y="150" width="112" height="52" rx="3" class="box f-plain"/><text x="312" y="171" class="b">messaging</text><text x="312" y="189" class="sub" lang="en">mail</text><text x="312" y="189" class="sub" lang="ko">메일</text>
+<path d="M356 82V144" class="wire e-daemon" marker-end="url(#a3)"/>
+<rect x="430" y="150" width="112" height="52" rx="3" class="box f-plain"/><text x="442" y="171" class="b">plugin-host</text><text x="442" y="189" class="sub" lang="en">plugins</text><text x="442" y="189" class="sub" lang="ko">플러그인</text><path d="M514 181L519 190H509z" class="mk"/><rect x="524.5" y="181.5" width="9" height="9" class="mk"/>
+<path d="M486 82V144" class="wire e-daemon" marker-end="url(#a3)"/>
+<rect x="572" y="150" width="146" height="52" rx="3" class="box f-plain"/><text x="584" y="171" class="b">asset-library</text><text x="584" y="189" class="sub" lang="en">presets, library</text><text x="584" y="189" class="sub" lang="ko">프리셋 · 라이브러리</text><circle cx="675" cy="166" r="4.5" class="mk"/><path d="M690 161L695 170H685z" class="mk"/><rect x="700.5" y="161.5" width="9" height="9" class="mk"/>
+<path d="M596 82L618 144" class="wire e-daemon" marker-end="url(#a3)"/>
+<path d="M557 82V256" class="wire e-daemon" marker-end="url(#a3)"/>
+<rect x="520" y="262" width="260" height="52" rx="3" class="box f-plain"/><text x="532" y="283" class="b">agent</text><text x="532" y="301" class="sub" lang="en">runs an agent, keeps its output</text><text x="532" y="301" class="sub" lang="ko">에이전트 실행 · 출력 보관</text><circle cx="737" cy="278" r="4.5" class="mk"/><path d="M752 273L757 282H747z" class="mk"/><rect x="762.5" y="273.5" width="9" height="9" class="mk"/>
+<path d="M530 202L540 256" class="wire" marker-end="url(#a3)"/>
+<path d="M645 202V256" class="wire" marker-end="url(#a3)"/>
+<path d="M750 82V256" class="wire e-agent" marker-end="url(#a3)"/>
+<rect x="330" y="262" width="160" height="52" rx="3" class="box f-plain"/><text x="342" y="283" class="b">agent-harness-api</text><text x="342" y="301" class="sub" lang="en">plugin contract</text><text x="342" y="301" class="sub" lang="ko">플러그인 규약</text>
+<path d="M450 202V256" class="wire" marker-end="url(#a3)"/>
+<rect x="30" y="262" width="220" height="52" rx="3" class="box f-plain"  stroke-dasharray="5 4"/>
+<text x="42" y="283" class="b" lang="en">claude and codex plugin</text><text x="42" y="283" class="b" lang="ko">claude · codex 플러그인</text>
+<text x="42" y="301" class="sub" lang="en">built apart, loaded by the daemon</text><text x="42" y="301" class="sub" lang="ko">따로 빌드, 데몬이 불러옴</text>
+<path d="M250 288H324" class="wire" marker-end="url(#a3)"/>
+<text x="30" y="350" class="lab" lang="en">Shared by the crates that carry the mark</text><text x="30" y="350" class="lab" lang="ko">표시가 있는 크레이트가 함께 씀</text>
+<rect x="30" y="362" width="291" height="56" rx="3" class="box f-plain"/><circle cx="50" cy="390" r="4.5" class="mk"/><text x="68" y="385" class="b">command</text><text x="68" y="404" class="sub" lang="en">command bus parts</text><text x="68" y="404" class="sub" lang="ko">명령 버스 부품</text>
+<rect x="342" y="362" width="291" height="56" rx="3" class="box f-plain"/><path d="M362 385L367 394H357z" class="mk"/><text x="380" y="385" class="b">base</text><text x="380" y="404" class="sub" lang="en">files, logs, time</text><text x="380" y="404" class="sub" lang="ko">파일 · 로그 · 시간</text>
+<rect x="654" y="362" width="291" height="56" rx="3" class="box f-plain"/><rect x="669.5" y="385.5" width="9" height="9" class="mk"/><text x="692" y="385" class="b">platform</text><text x="692" y="404" class="sub" lang="en">everything Windows or Unix specific</text><text x="692" y="404" class="sub" lang="ko">Windows · Unix 전용 코드</text>
+</svg></div><figcaption><span lang="en">An arrow points to the crate being used. The app shell does not use the agent crate: it reaches agents only through the daemon.</span><span lang="ko">화살표는 가져다 쓰는 쪽에서 쓰이는 쪽으로 향합니다. 앱 셸은 agent 크레이트를 쓰지 않고 데몬을 통해서만 에이전트를 다룹니다.</span></figcaption></figure></section>
+<section><h2><span lang="en">Four flows</span><span lang="ko">네 가지 흐름</span></h2><div class="flows">
+<div class="flow"><h3><span lang="en">Typing to an agent, and its output coming back</span><span lang="ko">에이전트에 입력하고 출력을 받기</span></h3><figure><div class="fig-wrap"><svg viewBox="0 0 960 216" role="img" aria-label="Typing goes from the window through the shell and the daemon to the agent. The output comes back the same way and reaches every window that shows the agent." data-aria-ko="입력은 창에서 셸과 데몬을 거쳐 에이전트로 간다. 출력은 같은 길로 돌아와 그 에이전트를 보여 주는 모든 창에 닿는다.">
+<defs><marker id="a4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="20" y="24" width="170" height="62" rx="3" class="box f-app"/><text x="105" y="60" text-anchor="middle" class="b" lang="en">Window you type in</text><text x="105" y="60" text-anchor="middle" class="b" lang="ko">입력하는 창</text>
+<rect x="20" y="130" width="170" height="62" rx="3" class="box f-app"/><text x="105" y="158" text-anchor="middle" class="b" lang="en">Other window</text><text x="105" y="158" text-anchor="middle" class="b" lang="ko">다른 창</text><text x="105" y="175" text-anchor="middle" class="sub" lang="en">showing the same agent</text><text x="105" y="175" text-anchor="middle" class="sub" lang="ko">같은 에이전트를 표시 중</text>
+<rect x="300" y="24" width="130" height="168" rx="3" class="box f-app"/><text x="365" y="113" text-anchor="middle" class="b" lang="en">Shell</text><text x="365" y="113" text-anchor="middle" class="b" lang="ko">셸</text>
+<rect x="540" y="24" width="180" height="168" rx="3" class="box f-daemon"/>
+<text x="630" y="66" text-anchor="middle" class="b" lang="en">Daemon</text><text x="630" y="66" text-anchor="middle" class="b" lang="ko">데몬</text>
+<rect x="556" y="126" width="148" height="48" rx="3" class="box off"/>
+<text x="630" y="155" text-anchor="middle" class="sub" lang="en">recent output</text><text x="630" y="155" text-anchor="middle" class="sub" lang="ko">최근 출력</text>
+<rect x="830" y="24" width="110" height="168" rx="3" class="box f-agent"/><text x="885" y="113" text-anchor="middle" class="b" lang="en">Agent</text><text x="885" y="113" text-anchor="middle" class="b" lang="ko">에이전트</text>
+<text x="245" y="34" text-anchor="middle" class="sub" lang="en">typing</text><text x="245" y="34" text-anchor="middle" class="sub" lang="ko">입력</text>
+<path d="M190 42H294" class="wire e-app" marker-end="url(#a4)"/>
+<path d="M430 42H534" class="wire e-app" marker-end="url(#a4)"/>
+<path d="M720 42H824" class="wire e-app" marker-end="url(#a4)"/>
+<path d="M830 150H710" class="wire e-agent" marker-end="url(#a4)"/>
+<text x="775" y="142" text-anchor="middle" class="sub" lang="en">output</text><text x="775" y="142" text-anchor="middle" class="sub" lang="ko">출력</text>
+<path d="M540 150H436" class="wire e-agent" marker-end="url(#a4)"/>
+<text x="485" y="142" text-anchor="middle" class="sub" lang="en">output</text><text x="485" y="142" text-anchor="middle" class="sub" lang="ko">출력</text>
+<path d="M300 72H196" class="wire e-agent" marker-end="url(#a4)"/>
+<path d="M300 161H196" class="wire e-agent" marker-end="url(#a4)"/>
+<text x="245" y="153" text-anchor="middle" class="sub" lang="en">output</text><text x="245" y="153" text-anchor="middle" class="sub" lang="ko">출력</text>
+<text x="245" y="90" text-anchor="middle" class="sub" lang="en">output</text><text x="245" y="90" text-anchor="middle" class="sub" lang="ko">출력</text>
+</svg></div><figcaption><span lang="en">A window opened later first gets the recent output the daemon kept.</span><span lang="ko">나중에 연 창은 데몬이 보관한 최근 출력부터 받습니다.</span></figcaption></figure></div>
+<div class="flow"><h3><span lang="en">An agent sends mail to another agent</span><span lang="ko">에이전트가 다른 에이전트에 메일 보내기</span></h3><figure><div class="fig-wrap"><svg viewBox="0 0 960 290" role="img" aria-label="The daemon looks at the recipient. A free agent gets the mail at once, a busy or stopped one gets it later, and mail for another PC goes to the daemon there." data-aria-ko="데몬이 받는 쪽을 확인한다. 받을 수 있으면 바로 주고, 작업 중이거나 꺼져 있으면 나중에 주고, 다른 PC면 그쪽 데몬에 넘긴다.">
+<defs><marker id="a5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="20" y="100" width="130" height="60" rx="3" class="box f-agent"/><text x="85" y="127" text-anchor="middle" class="b" lang="en">Agent A</text><text x="85" y="127" text-anchor="middle" class="b" lang="ko">에이전트 A</text><text x="85" y="144" text-anchor="middle" class="sub" lang="en">sends mail</text><text x="85" y="144" text-anchor="middle" class="sub" lang="ko">메일을 보냄</text>
+<path d="M150 130H224" class="wire" marker-end="url(#a5)"/>
+<rect x="230" y="90" width="170" height="80" rx="3" class="box f-daemon"/><text x="315" y="127" text-anchor="middle" class="b" lang="en">Daemon</text><text x="315" y="127" text-anchor="middle" class="b" lang="ko">데몬</text><text x="315" y="144" text-anchor="middle" class="sub" lang="en">checks the recipient</text><text x="315" y="144" text-anchor="middle" class="sub" lang="ko">받는 쪽을 확인</text>
+<path d="M400 108H430V50H784" class="wire" marker-end="url(#a5)"/>
+<text x="612" y="42" text-anchor="middle" class="sub" lang="en">free: at once</text><text x="612" y="42" text-anchor="middle" class="sub" lang="ko">받을 수 있으면 바로</text>
+<path d="M400 130H554" class="wire" marker-end="url(#a5)"/>
+<text x="494" y="122" text-anchor="middle" class="sub" lang="en">busy or stopped</text><text x="494" y="122" text-anchor="middle" class="sub" lang="ko">작업 중 · 꺼져 있음</text>
+<rect x="560" y="102" width="160" height="56" rx="3" class="box off"/>
+<text x="640" y="126" text-anchor="middle" class="b" lang="en">Waits</text><text x="640" y="126" text-anchor="middle" class="b" lang="ko">대기</text>
+<text x="640" y="144" text-anchor="middle" class="sub" lang="en">up to 24 hours</text><text x="640" y="144" text-anchor="middle" class="sub" lang="ko">최대 24시간</text>
+<path d="M720 130H784" class="wire" marker-end="url(#a5)"/>
+<text x="751" y="122" text-anchor="middle" class="sub" lang="en">later</text><text x="751" y="122" text-anchor="middle" class="sub" lang="ko">나중에</text>
+<rect x="790" y="28" width="150" height="130" rx="3" class="box f-agent"/><text x="865" y="98" text-anchor="middle" class="b" lang="en">Agent B</text><text x="865" y="98" text-anchor="middle" class="b" lang="ko">에이전트 B</text>
+<path d="M400 152H430V240H554" class="wire" marker-end="url(#a5)"/>
+<text x="494" y="232" text-anchor="middle" class="sub" lang="en">on another PC</text><text x="494" y="232" text-anchor="middle" class="sub" lang="ko">다른 PC에 있음</text>
+<rect x="560" y="212" width="160" height="56" rx="3" class="box f-daemon"/><text x="640" y="237" text-anchor="middle" class="b" lang="en">Daemon there</text><text x="640" y="237" text-anchor="middle" class="b" lang="ko">그쪽 데몬</text><text x="640" y="254" text-anchor="middle" class="sub" lang="en">applies the same rule</text><text x="640" y="254" text-anchor="middle" class="sub" lang="ko">같은 규칙을 적용</text>
+<path d="M720 240H784" class="wire" marker-end="url(#a5)"/>
+<rect x="790" y="212" width="150" height="56" rx="3" class="box f-agent"/><text x="865" y="245" text-anchor="middle" class="b" lang="en">Agent C</text><text x="865" y="245" text-anchor="middle" class="b" lang="ko">에이전트 C</text>
+</svg></div><figcaption><span lang="en">Mail does not start a stopped agent. An agent in terminal mode gets mail at once, because the daemon cannot tell whether it is busy.</span><span lang="ko">메일이 왔다고 꺼진 에이전트를 켜지는 않습니다. 터미널 모드 에이전트는 작업 중인지 데몬이 알 수 없어서 메일을 바로 받습니다.</span></figcaption></figure></div>
+<div class="flow"><h3><span lang="en">A command reaches its owner</span><span lang="ko">명령이 담당하는 곳을 찾아가기</span></h3><figure><div class="fig-wrap"><svg viewBox="0 0 960 164" role="img" aria-label="An agent’s command enters at the daemon and yours enters at the window. The daemon, the shell and the window page each run their own commands and pass on the rest." data-aria-ko="에이전트의 명령은 데몬으로, 사용자의 명령은 창으로 들어온다. 데몬과 셸과 창 화면은 자기 명령만 실행하고 나머지는 넘긴다.">
+<defs><marker id="a6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="14" y="52" width="112" height="60" rx="3" class="box f-agent"/><text x="70" y="79" text-anchor="middle" class="b" lang="en">Agent</text><text x="70" y="79" text-anchor="middle" class="b" lang="ko">에이전트</text><text x="70" y="96" text-anchor="middle" class="sub" lang="en">engram.exe</text><text x="70" y="96" text-anchor="middle" class="sub" lang="ko">engram.exe</text>
+<path d="M126 82H190" class="wire e-agent" marker-end="url(#a6)"/>
+<rect x="196" y="24" width="166" height="116" rx="3" class="box f-daemon"/><text x="279" y="50" text-anchor="middle" class="b" lang="en">Daemon</text><text x="279" y="50" text-anchor="middle" class="b" lang="ko">데몬</text><text x="279" y="78" text-anchor="middle" class="sub" lang="en">agents, presets</text><text x="279" y="78" text-anchor="middle" class="sub" lang="ko">에이전트 · 프리셋</text><text x="279" y="96" text-anchor="middle" class="sub" lang="en">library, PC connection</text><text x="279" y="96" text-anchor="middle" class="sub" lang="ko">라이브러리 · PC 연결</text>
+<rect x="430" y="24" width="166" height="116" rx="3" class="box f-app"/><text x="513" y="50" text-anchor="middle" class="b" lang="en">Shell</text><text x="513" y="50" text-anchor="middle" class="b" lang="ko">셸</text><text x="513" y="78" text-anchor="middle" class="sub" lang="en">windows, tabs</text><text x="513" y="78" text-anchor="middle" class="sub" lang="ko">창 · 탭</text><text x="513" y="96" text-anchor="middle" class="sub" lang="en">slots, settings</text><text x="513" y="96" text-anchor="middle" class="sub" lang="ko">슬롯 · 설정</text>
+<rect x="664" y="24" width="166" height="116" rx="3" class="box f-app"/><text x="747" y="50" text-anchor="middle" class="b" lang="en">Window page</text><text x="747" y="50" text-anchor="middle" class="b" lang="ko">창 화면</text><text x="747" y="78" text-anchor="middle" class="sub" lang="en">shortcuts</text><text x="747" y="78" text-anchor="middle" class="sub" lang="ko">단축키</text><text x="747" y="96" text-anchor="middle" class="sub" lang="en">reference graph</text><text x="747" y="96" text-anchor="middle" class="sub" lang="ko">참조 그래프</text>
+<text x="396" y="64" text-anchor="middle" class="sub" lang="en">pass on</text><text x="396" y="64" text-anchor="middle" class="sub" lang="ko">넘김</text><path d="M364 74H424" class="wire e-agent" marker-end="url(#a6)"/><path d="M428 100H368" class="wire e-app" marker-end="url(#a6)"/>
+<text x="630" y="64" text-anchor="middle" class="sub" lang="en">pass on</text><text x="630" y="64" text-anchor="middle" class="sub" lang="ko">넘김</text><path d="M598 74H658" class="wire e-agent" marker-end="url(#a6)"/><path d="M662 100H602" class="wire e-app" marker-end="url(#a6)"/>
+<path d="M866 82H836" class="wire e-app" marker-end="url(#a6)"/>
+<rect x="866" y="52" width="82" height="60" rx="3" class="box f-plain"/><text x="907" y="79" text-anchor="middle" class="b" lang="en">You</text><text x="907" y="79" text-anchor="middle" class="b" lang="ko">사용자</text><text x="907" y="96" text-anchor="middle" class="sub" lang="en">click, key</text><text x="907" y="96" text-anchor="middle" class="sub" lang="ko">클릭 · 키</text>
+</svg></div><figcaption><span lang="en">Each command runs only at its owner. The answer comes back the way the command went.</span><span lang="ko">명령은 담당하는 곳에서만 실행됩니다. 답은 명령이 간 길로 돌아옵니다.</span></figcaption></figure></div>
+<div class="flow"><h3><span lang="en">Activating an agent</span><span lang="ko">에이전트 활성화하기</span></h3><figure><div class="fig-wrap"><svg viewBox="0 0 960 300" role="img" aria-label="Activating an agent. In terminal mode its program starts in a terminal. In JSON mode the adapter is installed first if it is missing, then the adapter runs the program." data-aria-ko="에이전트를 활성화한다. 터미널 모드면 프로그램을 터미널에서 켠다. JSON 모드면 어댑터가 없을 때 먼저 설치하고, 어댑터가 프로그램을 돌린다.">
+<defs><marker id="a7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="ah"/></marker></defs>
+<rect x="20" y="86" width="140" height="60" rx="3" class="box f-plain"/><text x="90" y="113" text-anchor="middle" class="b" lang="en">Activate</text><text x="90" y="113" text-anchor="middle" class="b" lang="ko">활성화</text><text x="90" y="130" text-anchor="middle" class="sub" lang="en">you or an agent</text><text x="90" y="130" text-anchor="middle" class="sub" lang="ko">사용자 또는 에이전트</text>
+<path d="M160 116H214" class="wire" marker-end="url(#a7)"/>
+<rect x="220" y="86" width="120" height="60" rx="3" class="box f-daemon"/><text x="280" y="113" text-anchor="middle" class="b" lang="en">Daemon</text><text x="280" y="113" text-anchor="middle" class="b" lang="ko">데몬</text><text x="280" y="130" text-anchor="middle" class="sub" lang="en">which mode?</text><text x="280" y="130" text-anchor="middle" class="sub" lang="ko">어떤 모드?</text>
+<path d="M340 102H364V46H624" class="wire" marker-end="url(#a7)"/>
+<text x="494" y="38" text-anchor="middle" class="sub" lang="en">terminal</text><text x="494" y="38" text-anchor="middle" class="sub" lang="ko">터미널</text>
+<rect x="630" y="18" width="170" height="56" rx="3" class="box f-agent"/><text x="715" y="43" text-anchor="middle" class="b" lang="en">Program</text><text x="715" y="43" text-anchor="middle" class="b" lang="ko">프로그램</text><text x="715" y="60" text-anchor="middle" class="sub" lang="en">in a terminal</text><text x="715" y="60" text-anchor="middle" class="sub" lang="ko">터미널에서 실행</text>
+<path d="M340 130H364V166H424" class="wire" marker-end="url(#a7)"/>
+<text x="396" y="186" text-anchor="middle" class="sub" lang="en">JSON (chat)</text><text x="396" y="186" text-anchor="middle" class="sub" lang="ko">JSON (채팅)</text>
+<rect x="440" y="138" width="130" height="56" rx="3" class="box f-daemon"/><text x="505" y="163" text-anchor="middle" class="b" lang="en">Adapter</text><text x="505" y="163" text-anchor="middle" class="b" lang="ko">어댑터</text><text x="505" y="180" text-anchor="middle" class="sub" lang="en">installed?</text><text x="505" y="180" text-anchor="middle" class="sub" lang="ko">설치되어 있나?</text>
+<path d="M570 166H624" class="wire" marker-end="url(#a7)"/>
+<text x="596" y="158" text-anchor="middle" class="sub" lang="en">yes</text><text x="596" y="158" text-anchor="middle" class="sub" lang="ko">예</text>
+<rect x="630" y="138" width="170" height="56" rx="3" class="box f-agent"/><text x="715" y="163" text-anchor="middle" class="b" lang="en">Adapter</text><text x="715" y="163" text-anchor="middle" class="b" lang="ko">어댑터</text><text x="715" y="180" text-anchor="middle" class="sub" lang="en">runs the program</text><text x="715" y="180" text-anchor="middle" class="sub" lang="ko">프로그램을 돌림</text>
+<path d="M490 194V230" class="wire" marker-end="url(#a7)"/>
+<text x="482" y="217" text-anchor="end" class="sub" lang="en">no</text><text x="482" y="217" text-anchor="end" class="sub" lang="ko">아니요</text>
+<rect x="405" y="236" width="200" height="50" rx="3" class="box f-daemon"/><text x="505" y="258" text-anchor="middle" class="b" lang="en">Prepares the runtime</text><text x="505" y="258" text-anchor="middle" class="b" lang="ko">런타임 준비</text><text x="505" y="275" text-anchor="middle" class="sub" lang="en">installs Node and the adapter</text><text x="505" y="275" text-anchor="middle" class="sub" lang="ko">Node와 어댑터 설치</text>
+<path d="M530 236V200" class="wire" marker-end="url(#a7)"/>
+<path d="M800 46H826V104H852" class="wire" marker-end="url(#a7)"/>
+<path d="M800 166H826V128H852" class="wire" marker-end="url(#a7)"/>
+<rect x="858" y="84" width="88" height="64" rx="3" class="box f-agent"/><text x="902" y="121" text-anchor="middle" class="b" lang="en">Running</text><text x="902" y="121" text-anchor="middle" class="b" lang="ko">실행 중</text>
+</svg></div><figcaption><span lang="en">An agent with a saved conversation continues it. If that fails, it stays off and shows why; it does not start a new conversation by itself.</span><span lang="ko">저장된 대화가 있으면 이어서 합니다. 이어받지 못하면 꺼진 채로 이유를 보여 주고, 마음대로 새 대화를 시작하지 않습니다.</span></figcaption></figure></div>
+</div></section>
+<section><h2><span lang="en">Where to look</span><span lang="ko">어디를 보면 되나</span></h2><div class="tbl-wrap"><table><thead><tr><th><span lang="en">For</span><span lang="ko">찾는 것</span></th><th><span lang="en">Folder</span><span lang="ko">폴더</span></th></tr></thead><tbody>
+<tr><td><span lang="en">Screens</span><span lang="ko">화면</span></td><td><code>src/components/</code> <code>src/slots/</code></td></tr>
+<tr><td><span lang="en">Commands and shortcuts</span><span lang="ko">명령 · 단축키</span></td><td><code>src/commands/</code> <code>src/keymap/</code></td></tr>
+<tr><td><span lang="en">Windows, tabs, tray</span><span lang="ko">창 · 탭 · 트레이</span></td><td><code>src-tauri/src/layout/</code> <code>src-tauri/src/tray/</code></td></tr>
+<tr><td><span lang="en">App to daemon connection</span><span lang="ko">앱과 데몬의 연결</span></td><td><code>src-tauri/src/daemon_client/</code> <code>src-tauri/src/discovery/</code></td></tr>
+<tr><td><span lang="en">Running agents</span><span lang="ko">에이전트 실행</span></td><td><code>crates/engram-dashboard-agent/</code></td></tr>
+<tr><td><span lang="en">Claude Code and Codex specifics</span><span lang="ko">Claude Code · Codex 전용 처리</span></td><td><code>plugins/builtin-agent-harnesses/</code></td></tr>
+<tr><td><span lang="en">Mail between agents</span><span lang="ko">에이전트 간 메일</span></td><td><code>crates/engram-dashboard-messaging/</code></td></tr>
+<tr><td><span lang="en">Commands from agents</span><span lang="ko">에이전트가 보내는 명령</span></td><td><code>crates/engram-dashboard-daemon/src/control/</code></td></tr>
+<tr><td><span lang="en">Presets and library</span><span lang="ko">프리셋 · 라이브러리</span></td><td><code>crates/engram-dashboard-asset-library/</code></td></tr>
+<tr><td><span lang="en">Other PCs</span><span lang="ko">다른 PC</span></td><td><code>crates/engram-dashboard-daemon/src/link/peer/</code></td></tr>
+</tbody></table></div></section>
+</main>
+</body>
+</html>

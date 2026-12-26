@@ -1,7 +1,7 @@
 # ADR-0197: Collect per-topic detailed structure documents in reference/structure/ — one file = one topic
 
-- Status: Accepted (2026-09-08, basis: user decision — reusable parts are needed)
-- Related: ADR-0034(document architecture — this decision adds one more document kind under that frame) · `docs/README.md` 「고아 금지」 · `docs/reference/structure/` · first occupant = `docs/reference/structure/agent-backend.md`
+- Status: Accepted (2026-09-08, basis: user decision — reusable parts are needed) · partly replaced by ADR-0545 (per-topic docs in reference/structure)
+- Related: ADR-0034(document architecture — this decision adds one more document kind under that frame) · `docs/README.md` 「고아 금지」 · `docs/reference/structure/` · first occupant = `docs/reference/structure/agent-backend.md` · Amended by ADR-0545 (per-topic docs in reference/structure)
 
 > Numbering history: it was originally numbered `ADR-0179`, but at merge time it came to light that a parallel branch had used the same number first (2026-09-04), so it was moved to `0197`. In records from before 2026-09-14 (handoff history and so on), an `ADR-0179` that points at this decision means this document.
 

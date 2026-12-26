@@ -13,8 +13,8 @@
 
 mod auth;
 mod handshake;
-// The daemon starts and stops the peer link and the `peer.*` commands drive its trust operations; the wire's mail and directory frames
-//   wait for their callers (mail and the directory — the next pieces).
+// The daemon starts and stops the peer link (`run`), the `peer.*` commands drive its trust operations, and mail and the agent directory
+//   ride on it (`messaging_host`).
 #[allow(dead_code)]
 pub(crate) mod peer;
 pub(crate) mod server;

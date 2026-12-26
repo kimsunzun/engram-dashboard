@@ -69,8 +69,8 @@ impl RetiringSignal {
 /// One process confirmed as a member of our group and held — while held its number is not reused and the facts remain after it ends. It
 /// does not hold the group; dropping closes the handle.
 ///
-/// Ending is split in two so the caller makes **only one** OS call inside a lock: `terminate_raw` = one ending call · `classify` = sorting
-///   its raw result.
+/// Ending is split in two: `terminate_raw` = one ending OS call · `classify` = sorting its raw result. Neither is called under a lock
+///   (`acp/sweep.rs` `Watch::kill`).
 pub(crate) trait Pinned: Send + Sync {
     /// Has it ended now — does not wait. `Err` = failure of the wait query itself.
     fn exited(&self) -> io::Result<bool>;

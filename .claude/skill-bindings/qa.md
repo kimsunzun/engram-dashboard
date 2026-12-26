@@ -34,7 +34,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - If a changed file contains `ts(export`, it is the "Rust source" row even when comment-only — that doc comment flows into the generated files (`bindings/*.ts`) and breaks the sync gate.
 - Scope definitions:
   - **Affected set** = what `node scripts/affected-tests.mjs` prints for the current change (ADR-0544): the tests of the changed crates and of those that read a changed file, a compile check of the crates that depend on them, the frontend checks. Run every printed line by split run, and put the script's output in the report. A line `cannot tell what reads …` = the last row of the table: also start a full CI run. It takes the whole branch since master; `--base <commit>` narrows it to what changed after a commit that already passed.
-  - **Full CI run** = the six jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/handbook/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
+  - **Full CI run** = the six jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
 - Local order = affected set → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
 - If an unlabeled failure remains after triage, stop there — do not run the token lanes (claude · codex).
 
@@ -97,7 +97,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - For a line that picks names with `--exact`, the pass count must equal the number of picked names to be PASS.
 - cargo stops at the first test executable that fails, so a failed `cargo test` line has not run the rest. Run that line once more with `--no-fail-fast` before `--` and its own `-LogFile`, and triage the failures of both logs — the rerun is for the tests that did not run, not for a pass.
 - On failure, copy the name list under `failures:` in the log as is.
-- Do not rerun a timing · flaky failure until it passes — report it as FAIL and attach ADR-0038 (`docs/reference/debugging-conventions.md`).
+- Do not rerun a timing · flaky failure until it passes — report it as FAIL and attach ADR-0038 (`docs/conventions/debugging-conventions.md`).
 
 ### Per-module commands
 

@@ -698,7 +698,7 @@ fn session_id_to_hand_over(
 /// daemon over a format change (ADR-0292); a failed record just makes the resume fall to Fresh, honestly reported. ★The value is not logged★.
 /// ★Pins the incarnation marker (ADR-0007/0163)★: bound to one spawn, a record arriving after **a newer incarnation stood** is refused; a
 /// session that **only ended** keeps the marker, so this is no late-record block (that window: the link's `record_session_id` doc).
-/// ★Three log outcomes★ (`docs/reference/logging-conventions.md`): recorded (info) · refused (debug) · decode failure (warn); not-received
+/// ★Three log outcomes★ (`docs/conventions/logging-conventions.md`): recorded (info) · refused (debug) · decode failure (warn); not-received
 /// is the link's handshake log, held-for-lack-of-submission the latch's.
 /// ★`true` ≠ persisted★ — only the in-memory roster changed; a failed disk save keeps it (the store logs). Lock order `latch → expected →
 /// profiles → store-state`, one-way; only this port takes `expected`.
@@ -829,8 +829,8 @@ pub struct AgentManager {
     // ADR-0006
     name_allocation: Arc<Mutex<()>>,
 
-    /// The turn observation table (the ADR-0113 fact layer) — shared by every `OutputCore` this manager launched. Written by `OutputCore::emit`
-    /// (★several calling threads★ — turn.rs header), cleaned by
+    /// The turn observation table (the ADR-0113 fact layer) — shared by every `OutputCore` this manager launched. Written by `OutputCore` alone
+    /// (`emit` and its signal door, ★several calling threads★ — turn.rs header), cleaned by
     /// `OutputCore::finish` (★not the reaper★: the late-emit race must close at the finalize flag — ADR-0127 decision 5), read by consumers (the
     /// mail idle gate). ★A leaf★: nothing takes sessions/profiles while holding it (ADR-0006).
     // ADR-0113
@@ -3178,10 +3178,11 @@ impl AgentManager {
     ///
     /// On a spawn failure, or within EARLY_EXIT_WINDOW an **abnormal exit or a diagnostic stream saying it failed** (claude: "No conversation found ..." to
     /// stderr), it goes straight to a terminal point (corpse) **without creating a new conversation**, leaving the reason in the log for the LLM.
-    /// ★The terminal point is not `AgentStatus::Failed`★: state splits only by `TerminalReason` (`OutputCore::finish`); the resume child dies by itself →
-    /// `Exited{code}` (usually ≠0). `RestoreOutcome::Failed` is **a different axis** (the activation result). ★Not "dying immediately"★ (measured): claude runs
-    /// its exit hook a few more seconds, so the decision rests on evidence too (`EarlyVerdict::Diagnosed`).
-    /// ★Nothing is killed or respawned★: the child's pump does EOF→finish, the reaper collects it and lowers `auto_restore=false`, leaving the corpse in its
+    /// ★The terminal point is not `AgentStatus::Failed`★: state splits only by `TerminalReason` (`OutputCore::finish`); a terminal-mode resume child dies by itself →
+    /// `Exited{code}` (usually ≠0), a chat resume whose link failed is torn down (`LinkFailed`) → usually `Killed`. `RestoreOutcome::Failed` is
+    /// **a different axis** (the activation result). ★Not "dying immediately"★ (measured): claude runs its exit hook a few more seconds, so
+    /// the decision rests on evidence too (`EarlyVerdict::Diagnosed`).
+    /// ★Otherwise nothing is killed, and nothing is respawned★: the child's pump does EOF→finish, the reaper collects it and lowers `auto_restore=false`, leaving the corpse in its
     /// observed terminal state (the profile is not deleted: exit≠0/unknown is no deletion target). The old `fallback_fresh` (remove_session · marker reissue ·
     /// respawn) is gone — decided: kill nothing, create nothing new. `restore_one` and `activate_profile` reuse it **identically**.
     /// The return's second field = the incarnation this attempt **produced** (if any), so `activate_profile` does not flip a success when
@@ -3425,7 +3426,7 @@ impl AgentManager {
     /// ★Not `kill_agent` as is★: it sets `TerminationIntent::UserKill`, but this is not the user turning it off; that marker is frozen into `ReapMsg`, so a false
     /// one falsifies the exit classification.
     /// ★No conflict with ADR-0082 「kill nothing」★: that guards an **observed terminal point (corpse)**; here the terminal point **never stood**, and killing
-    /// **creates the exit transition** rather than erasing evidence (the failure reason is recorded **before** this call). So not called for `Terminal` ·
+    /// **creates the exit transition** rather than erasing evidence (the caller records the failure reason right **after** this call). So not called for `Terminal` ·
     /// `Diagnosed` (child already dead / claude in its exit hook).
     fn tear_down_failed_activation(&self, id: AgentId, incarnation: u32) {
         let Ok(session) = self.get_session(id) else {
@@ -3480,8 +3481,8 @@ impl AgentManager {
             Ok(s) => s,
             // Not in the roster = not on it yet or already collected → treated as exited.
             // ★This `AgentStatus::Failed` is **not published**★ — a local value never reaching `StatusSink`, used only in the reason string
-            //   `format!("resume exited early ({status:?})")` and the `matches!(status, AgentStatus::Killed)` decision. "A published `Failed` is only for pump panics" holds;
-            //   canonical: docs/reference/architecture.md 「Session restore · activation」.
+            //   `format!("resume exited early ({status:?})")` and the `matches!(status, AgentStatus::Killed)` decision. What publishes `Failed`:
+            //   [`crate::types::TerminalReason::Error`].
             Err(_) => {
                 return EarlyVerdict::Terminal {
                     status: AgentStatus::Failed {
