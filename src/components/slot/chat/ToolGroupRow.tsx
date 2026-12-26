@@ -1,4 +1,4 @@
-// ADR-0239: tool bundle one line — summary head and expand · collapse. This component alone reads and changes the expansion state in the conversation view; `StructuredTextView` stays a pure render with no state · effect · store subscription (ADR-0050).
+// ADR-0239: tool bundle one line — summary head and expand · collapse. This component alone reads and changes the expansion state in the conversation view; `StructuredTextView` stays a pure render with no state · effect · store subscription (ADR-0050) other than the UI language (ADR-0373).
 // ★No `ChatRow` rail inside★ (ADR-0051): the bundle is one rail row and rail positions are computed from the row list — a rail drawn per member would diverge the calculation and the DOM. Members come via `renderMember` — the row component lives inside `StructuredTextView`, and importing that file here would be circular.
 
 import { Fragment, type ReactNode } from 'react'

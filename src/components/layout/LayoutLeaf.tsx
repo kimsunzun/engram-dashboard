@@ -115,7 +115,7 @@ function LayoutLeaf({
   )
 }
 
-// ★Does not take the rectangle★: while dragging the splitter only the frame's four custom properties change per frame; taking the rectangle would redraw the slot renderer on every change (terminal, markdown re-parse).
+// ★Does not take the rectangle★: while dragging the splitter only the frame's four custom properties change per frame; taking the rectangle would redraw the slot renderer (terminal, chat) on every change.
 const SlotBody = memo(function SlotBody({
   node,
   isFocused,
