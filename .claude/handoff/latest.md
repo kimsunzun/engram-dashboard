@@ -1,63 +1,54 @@
-# S74 docs layout: conventions/ and workflow/ are in; next is removing docs/reference/
+# S74 docs cleanup is done and on master; next is fixing the tracking items it found, T-304 first
 
 ## What to know first
-- The user is on a short fuse with this topic: answer the question first, look at the whole and not one name at a time, and do not chain tool calls while they are asking something.
-- **Say before you commit or push.** The first commit surprised them (「뭘 커밋가지 마쳐」).
-- **The docs standard they settled:** facts come from the code; a document is the map that saves scanning folders, plus what the code cannot say (why, rules, research). Pictures for people are drawn from the code, structure and flow only.
-- Nothing of S74 is on master. Merging to master needs their approval.
+- The user wants the tracking items fixed next (「끝나면 다음번엔 트레킹들 수정하면 되는데」). Proposed order, told to the user: T-304 → T-310 → T-311. They answered with the handoff only, so the order is a proposal, not a decision.
+- Merging to master: the user told this session three times to do it without asking. `global-rules` 「진행」 still says every merge needs approval; a feedback row is recorded (Engram commit d102a99), the rule text is unchanged. Whether it holds for every topic was not asked.
+- The fixes are a new topic: a new branch from master and a fresh `S<n>` (`docs/workflow/branch-commit.md`), through `/engram-implement`.
+- Answer the question first and keep it short; the user reads pictures rather than text.
 
 ## One-line status · next first action
-- Status: `docs/human/`, `conventions/`, `workflow/`, the research index and the regrouped `docs/README.md` are committed and pushed on the branch.
-- Next (approved): step 1 of "Left, in order" in `docs/process/S74-human-docs/README.md` — `docs/reference/architecture.md` → `docs/architecture.md`, `docs/reference/backend-capabilities.md` back to `docs/research/` (as `backend-capabilities-2026-09-21.md`, the name older records cite), fix every path, update ADR-0545 (its decision 8 still keeps `reference/`). `structure/` stays until step 2 folds it.
-- Then step 2 (shrink `architecture.md` to an outline) and step 3 (redraw `docs/human/architecture.html` from the code). Steps 4 and 5 there need a question first.
+- Status: all three steps of S74 are merged (a1cd0ab2, then 89e0b262 for T-310 and T-311). Nothing of S74 is half done.
+- Next: T-304. In `crates/engram-dashboard-daemon/src/link/peer/runtime.rs` `sync_nodes` reads that a handle is in backoff and then calls `Peer::reconnect_now`, which also cuts a live link. `Peer::reconnect_if_waiting` (`crates/engram-dashboard-transport/src/peer.rs`) exists for this and `redial_waiting` uses it. Reproduce with a test first (`docs/conventions/debugging-conventions.md`, ADR-0038). That it is a real defect is 미검 추정 — found by reading only. The two calls differ in one more way: `reconnect_now` also resets the flap count.
+- Then T-310: check whether answers of `library.*` and `preset.*` write commands can carry file text or full paths into the log (`command_delivery.rs` `log_late_local`, 512 characters). 미검 추정.
+- Then T-311: comment and dead-code leftovers.
 
-## Repo state (measured 20261225-005219)
-- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/docs/human-pages at 060182b4 + this handoff commit; 0 behind and 4 ahead of origin/master (88faf74b) before it; level with origin before it.
-- No tracked changes. Untracked: old handoff attachments and .claude/explain/2026-12-23-tray-test-structure.html · 2026-12-24-tray-and-commands.html (earlier sessions).
-- v0.5.0/fix/tray-test-followups (S72) is merged (88faf74b).
-- Other open branches edit docs: v0.5.0/feat/library-screen touched 22 files under docs/ and v0.5.0/fix/approval-failure-box 2 (measured 2026-12-24). Moved files will meet them at the merge.
+## Repo state (measured 20261227-034513)
+- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/docs/human-pages at ea4c17ee + this handoff commit; before it: level with its origin, 1 behind origin/master (89e0b262, the merge commit) and 0 ahead.
+- No tracked changes. Untracked: 167 entries, old handoff attachments and .claude/explain pages of earlier sessions.
+- Other worktrees hold open branches: approval-failure-box · library-screen · chat-rerender · ci-speed · needless-work · mobile-client-survey. library-screen touched 22 files under docs/ (measured 2026-12-24) and will meet the moved files at its merge. None was checked for changes to the peer link.
 
 ## Verification state
-- Run: `npx vitest run src/util` 216 passed (before the last wording edits) · `npx tsc --noEmit -p .` and `cargo fmt --check` printed no errors · `node scripts/check-hangul.mjs` exit 0 · no broken md links in live docs · the pages rendered in English and Korean; the language button checked in jsdom.
-- CI at save time: CI 060182b4 in_progress  51618774515 · CI 0c11b55e completed success 51598779386 — re-read with the resume command.
-- Unverified: the full test suite and a Rust build (the code changes are comment paths only) · the edits after 0c11b55e had no reviewer · `docs/human/architecture.html` was never compared with the code beyond the daemon-lifetime lines · 238 of the 250 lines of `docs/research/README.md` were not compared with their reports · that the 27 Proposed preset-library ADRs are really implemented is a guess (미검 추정).
-- Review of 0c11b55e: light, one reviewer, FIX with 3 must-fix items; all three are applied, not re-reviewed.
+- Full CI run 51988275336 of 93eaa2bb passed on its first attempt; the master push CI 51989187734 of a1cd0ab2 passed; Pages published. 89e0b262 changed docs only and started no CI. Re-run: `node scripts/integrate.mjs start`.
+- An earlier full run (51986300992) failed on a PowerShell test at vitest's 5 s limit and passed when its failed jobs were re-run once: T-308.
+- Review of c302ecdc: light, one reviewer, FIX with 4 must-fix lines, 64 claims sampled, no lost promise. All must-fix and recommended items were applied in c205bfe1 and not re-reviewed.
+- Unverified: the redrawn `docs/human/architecture.html` was looked at by Claude in screenshots (English and Korean at 1280 px, Korean at 400 px), and the user has not said they have seen it; its statements were checked by the worker that drew it only · the contents of `conventions/` and `workflow/` were not compared with the code · 238 of the 250 lines of `docs/research/README.md` were not compared with their reports.
 
 ## Failed approaches
-- `docs/guide/`, `docs/reference/` for rules, `docs/handbook/`, an `architecture/` folder: each was questioned by the user. Reasons are in ADR-0545 and the decisions below.
-- Moving `backend-capabilities` into `reference/`: done in 060182b4, agreed to be wrong, to be undone in step 1.
-- Drawing a picture page from `architecture.md` alone: that is how the wrong "quitting leaves the daemon running" line got in.
+- Opening the page with `Start-Process` was interrupted by the user; whether it opened is unknown. They were given `! start "" "I:\Engram\apps\engram-dashboard-wt2\docs\human\index.html"`.
+- `adr.mjs` without `--format en` reports every ADR as broken; use the commands in `.claude/skill-bindings/adr.md`.
+- A merge message file needs a blank line after the title: a1cd0ab2 has its whole body in the subject. Left as it is.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -6; gh run list -b v0.5.0/docs/human-pages -L 3; node scripts/human-docs-stale.mjs`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -4 origin/master; grep -nE '^\| T-3(04|05|06|08|10|11) ' I:/Engram/apps/engram-dashboard-wt2/docs/tracking.md`
 
 ## Decisions
 User:
-- (묻지 않음) 사람용과 AI용 문서 구분 · 상황: docs 1,050여 개가 거의 AI용 영어 md, 관리하는 사람용 페이지는 지도 한 장 · 선택지 없음 · 고른 것 「ai시대에 인간이 볼 수 있는것하고 ai가 보는것하고 뭔가 구분해야될것같은데?」 · 추천과 — · 근거: 「인간이 보는건 그림이 대부분이어서 이미지로 샥 훓어볼수 있는 느낌?」
-- (묻지 않음) 사람용 페이지의 언어 · 상황: 지도 페이지만 두 언어 토글이 있었음 · 선택지 없음 · 고른 것 「일단 사람용은 영어 한글 둘다 되게 하고(토글)」 · 추천과 —
-- 사람용 폴더 이름 · 상황: 새 폴더, 나중에 바꾸면 링크를 고쳐야 함 · 선택지 guide ★ / 사람용임이 드러나는 이름 · 고른 것 「guide는 사람이 본다는 말이 약하니 확인해보고」 · 추천과 갈림 · 근거: 「guide 라고 하면 햇깔리잖아.」
-- (묻지 않음) 사람용 페이지의 상세도 · 상황: 첫 시범 페이지를 그리기 전 · 선택지 없음 · 고른 것 「자세하게는 필요없고 그냥 구조 흐름? 정도만 알 수 있도록 하면 될듯?」 · 추천과 —
-- (지적) 「공용 컨벤셔 ㄴ같은 느낌인데 레퍼런스 폴더가 맞냐고」 → 공용 규칙 7개를 reference/ 에서 conventions/ 로 분리
-- (지적) 「일하는 절차가 핸드북이 맞다고 생각해?」 → handbook/ 을 workflow/ 로 변경
-- (지적) 「내가 정리라고 했잖아. 그럼 전체에서 뭔가 이상한걸 봐야지」 → 이름만 보던 것을 docs 전체 점검으로 넓힘
-- (지적) 「현재 짬뽕해서 넣었는데 뭔가 의미가 있음?」 → reference/ 유지안을 거두고 폴더를 없애기로 함
-- (지적) 「근데 폴더까지 필요한거임?」 → architecture/ 폴더 대신 docs/architecture.md 파일 하나
-- (지적) 「사람 보는거 만들때는 코드 보고 만드는거 아님?」 → 그림은 코드를 보고 그리고 개략도는 길잡이로만 씀
-- (묻지 않음) 아키텍처 문서의 깊이 · 상황: architecture.md 가 함수 이름과 잠금 순서까지 담아 3주 남짓에 커밋 47개가 고침 · 선택지 없음 · 고른 것 「결국 아키텍처는 너가 볼거니깐 그냥 흐름만 알수 있도록.」 · 추천과 — · 근거: 「어쨋든 아무것도 모르면 폴더부터 훓으면서 비용 낭비니깐」
-- 남은 정리를 정한 구조대로 진행할지 · 상황: reference/ 를 없애는 일부터 남음 · 선택지 진행 ★ / 안 함 · 고른 것 「ㅇㅇ 이대로 쭉진행하면 될것같은데」 · 추천과 같음 · 근거(Claude): 폴더 이름만 보고 내용을 알 수 있음
-- 브랜치에 커밋하고 push한 뒤 핸드오프할지 · 상황: 40여 개 파일이 커밋 전, master 머지는 아님 · 선택지 한다 ★ / 안 함 · 고른 것 「어쨋든 알아서 하고 핸드오프해.」 · 추천과 같음 · 근거(Claude): 커밋 없이 넘기면 잃을 수 있음
+- 남은 세 단계(reference/ 없애기 · architecture.md 줄이기 · 사람용 전체 구조 페이지 다시 그리기)를 이어서 할지 · 상황: 문서와 코드 주석을 넓게 고침, 브랜치 작업이라 되돌릴 수 있음 · 선택지 진행 ★ / 안 함 · 고른 것 「ㅇㅇ 다 해줘. 내가 결정해야되는게 있음?」 · 추천과 같음 · 근거(Claude): 앞 세션에서 승인된 순서임
+- (묻지 않음) master 머지를 누가 정할지 · 상황: Claude가 머지만 승인을 받겠다고 했음, 2026-12-17에는 「마스터만 나한테 승인받으면됨」으로 정했음, 머지는 되돌리기 번거로움 · 선택지 머지는 승인받기 ★ / Claude가 알아서 머지 · 고른 것 「머지도 너가 알아서 하면 됨.」 · 「커밋 푸쉬 머징까지 알아서 진행하면 될듯」 · 「음? 머지같은건 알아서 전부하고」 · 추천과 갈림
+- (묻지 않음) 버그로 의심되는 것의 처리 · 상황: 문서를 코드와 대조하다 나온 의심, 재현은 안 됨 · 선택지 없음 · 고른 것 「그리고 버그? 있을만한건 트레킹에 적립하고.」 · 추천과 —
+- (묻지 않음) 문서 정리 다음에 할 일 · 상황: 새 추적 항목 T-304 ~ T-306 · T-310 · T-311이 생김 · 선택지 없음 · 고른 것 「끝나면 다음번엔 트레킹들 수정하면 되는데」 · 추천과 —
+- 트래킹 수정을 이 세션에서 이을지 · 상황: 문서 정리는 끝났고 이 세션의 맥락이 길어짐 · 선택지 핸드오프 ★ / 이어서 작업 · 고른 것 「핸드오프해.」 · 추천과 같음 · 근거(Claude): 다른 주제이고 필요한 내용은 tracking.md에 있음
 
 Claude:
-- `docs/human/` as the name — short, and EmpiricaAI/empirica uses it; dropped `for-humans/` (tiny repositories only) and a root `human-docs/` (a second docs place).
-- `conventions/` and `workflow/` as the names — the files are already `*-conventions.md`; dotnet/runtime has `docs/workflow/`. Dropped `contributing/` and `guidelines/`.
-- Rule files keep their names and rule numbers, because code comments cite them; `conventions/README.md` points dialogs, notices and waits to the right rules instead of merging files.
-- Paths in ADRs, frozen TRDs and research reports were left as they were; `docs/README.md` "Moved folders" lists old → new.
+- `architecture.md` keeps a one-line index of I1–I14 with a pointer to each full comment, because code, ADRs and reviews cite the numbers. Dropped: removing the invariants from the document altogether.
+- App-wide popup and dialog rules of the old document went to `docs/conventions/ui-rules.md` R18–R23, since someone writing a new popup would not meet the comment of an existing one.
+- ADR-0197 (per-topic structure documents) is marked partly replaced by ADR-0545.
+- The CI timeout was written into T-308 and no limit was changed (ADR-0038).
 
-Open (ask the user): a page of their 41 open decisions and 142 hand checks · `process/` → `specs/` · the 28 Proposed ADRs · `refactoring/` into `research/` (they split it off on 2026-08-23) · 42 tracked files in `_wip/` · whether task pages (PRD/TRD) should also be bilingual (proposed: Korean only, not answered) · whether the tray page's way of drawing is good enough to draw the other six.
+Open (ask the user, one at a time): draw the other six picture pages the same way (asked 2026-12-27, not answered) · a page of their open decisions and hand checks · `process/` → `specs/` · the 28 Proposed ADRs · `refactoring/` into `research/` · 42 tracked files in `_wip/` · trimming `tracking.md` · T-305 (unix lock file readable by other accounts or not).
 
 ## Stop conditions
-- A detail in `architecture.md` has no matching comment at the code and you cannot tell whether it is still true: keep it and ask.
-- Any merge to master.
+- T-304 cannot be reproduced by a test: report that and ask before changing the code.
 
 ## Reference paths
-- `docs/process/S74-human-docs/README.md` (work order) · `docs/decisions/0545-people-read-docs-human-and-everything-else-under-docs-stays.md` · `docs/README.md` · `.claude/explain/2026-12-25-claude-reading-flow.html` (what Claude reads, in order — the user liked it)
+- `docs/tracking.md` rows T-304 to T-311 · `docs/architecture.md` · `docs/process/S74-human-docs/README.md` (what is left of the docs topic) · `docs/workflow/branch-commit.md`
