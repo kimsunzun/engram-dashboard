@@ -1,6 +1,6 @@
 # TRD - stage 2: the PC screens run on Android (S75)
 
-**Status:** draft 3 · 2026-12-27 · builds on `trd-structure.md` (stage 1, ADR-0551). ADRs to write after the review: how the Android project is kept and built (amends 0137 for the debug identifier) · a phone restores its screen without asking (the restore question of S21-storage) · settings without a second window (amends 0462 d3 and 0508 d3 for a host with one window).
+**Status:** reviewed · 2026-12-27 · builds on `trd-structure.md` (stage 1, ADR-0551). ADRs to write after the review: how the Android project is kept and built (amends 0137 for the debug identifier) · a phone restores its screen without asking (the restore question of S21-storage) · settings without a second window (amends 0462 d3 and 0508 d3 for a host with one window).
 
 What to build is settled in `README.md`: the PC screens as they are; long press = right click, one tap = double click; changes to screens beyond that belong to stage 4. The link comes in stage 3; until then the app starts, keeps tabs and settings, and says that no PC is added. Conventions: `docs/research/mobile-port-and-link-conventions-2026-12-27.md` (called MC with its question number), `docs/conventions/ui-conventions.md` C23 - C44. Facts about Android: `android-spike.md` (called SP).
 
@@ -93,7 +93,7 @@ S79 changes nearly every screen file until it lands. If it is not in master when
 
 ## 7. Test plan
 
-- Unit: `can_open` false in the four callers · the start count: settled, two unsettled in a row, then Yes and then No (the next start does not ask again), first start ever, tabs not loaded, error page, suspended before the tabs are shown, 1 s after, and with the question open, an unanswered copy, an unreadable count · state and drafts on `Suspended` · every `Modal` and `FloatingLayer` user answers Back; order; a question that must be answered · tap, double tap, double click with a mouse · on the PC, Esc in a terminal with a notice open still reaches the terminal · drag switch by pointer kind · each menu item of the drag table · every invoke the page calls exists on the phone or is in the table of section 2.
+- Unit: `can_open` false in the four callers · the start count: settled, two unsettled in a row, then Yes and then No (the next start does not ask again), first start ever, tabs not loaded, error page, suspended before the tabs are shown, 1 s after, and with the question open, an unanswered copy, an unreadable count · state and drafts on `Suspended` · every `Modal` and `FloatingLayer` user answers Back; order; a question that must be answered · tap, double tap, double click with a mouse · on the PC, Esc in a terminal with a notice open still reaches the terminal · drag switch by pointer kind · each menu item of the drag table, holding the visible tab included · every invoke the page calls exists on the phone or is in the table of section 2.
 - Build: a fresh clone builds the debug app; an x86_64 release APK signed with the debug key is installed on the emulator and starts; the tracked schema files are unchanged after both.
 - Emulator (API 35, x86_64): start, tabs, splits, long-press menu, settings as a tab, rotation, Home and return, kill and start (no question), Back from menu, dialog and page, keyboard over a text field, status bar and gesture bar free, theme change. Through DevTools over `adb` (SP 4.6) and screenshots.
 - PC: affected set and the GUI scenes of stage 1 that touch windows, settings and restore.
@@ -111,4 +111,4 @@ S79 changes nearly every screen file until it lands. If it is not in master when
 
 ## Review record
 
-none yet
+Passed 2026-12-27 · full, one family (Claude lead, checked by a second Claude reviewer; no Codex by the user's scope setting) · PASS · reviewed version = the commit that adds this line.
