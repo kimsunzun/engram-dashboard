@@ -144,10 +144,10 @@ pub struct Policy {
     /// How many expired pairing numbers to remember — the length of [`crate::Pending`]'s bounded ring. ★Unverified★.
     pub retired_tags: usize,
     /// Limit on streams whose sequence numbers are tracked — ★the only collection here whose size the peer decides★ (unbounded, a peer inventing keys would grow memory without bound). Overflow forgets the
-    /// oldest registered; a forgotten stream rebuilds its dedup ledger from scratch. ★Unverified★.
+    /// least recently used; a forgotten stream rebuilds its dedup ledger from scratch. ★Unverified★.
     pub max_streams: usize,
     /// Upper limit on waiting for the answer (piece `after+1`) after a resume request. ★Separates 「the peer cannot give it」 from 「not come yet」★ — an out-of-order piece meanwhile may be one the peer sent before
-    /// the re-request, so it is dropped and we wait; only past this deadline is [`crate::TransportEvent::StreamTruncated`] raised. ★The clock stops while that peer's reading is stopped by backpressure★
+    /// the re-request, so it is held ([`Policy::resume_buffer`]) and we wait; past this deadline the window closes with [`crate::TransportEvent::StreamTruncated`] and what was held goes out. ★The clock stops while that peer's reading is stopped by backpressure★
     /// (`lib.rs` 「Receiver-side invariants」 2). ★Unverified★.
     pub resume_timeout: Duration,
     /// Upper limit on pieces one stream **holds back** while awaiting a re-request's answer (held to keep order, not droppable; unbounded the peer would push our memory). Full = the window closes at once and

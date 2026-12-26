@@ -3,7 +3,7 @@
 ## 바꾸는 규칙
 
 - **「The default intensity for the `doc` stage (general documents) is light — do not attach cross-family.」** (§Intensity table — 「If an intensity argument or the project binding raises it, follow that intensity.」)
-  - 대신: `doc`-stage reviews and reviews of reference (`docs/reference/**`) · promise-comment work default to light (1 lead reviewer · no Codex). Full only when the user raises it in words.
+  - 대신: `doc`-stage reviews and reviews of reference (`docs/architecture.md`) · promise-comment work default to light (1 lead reviewer · no Codex). Full only when the user raises it in words.
   - 이유: user decision 2026-12-01 「레퍼런스는 코덱스 리뷰 안받아도됨. 지금 하고 있는 문서 작업도 마찬가지」 (reference does not need a Codex review; the same for the document work now underway).
 
 - **「Security · data loss = … The normal-use test does not apply here — attacker input and rare timing count.」** (§3 output format — the must definition)
@@ -14,18 +14,20 @@
 
 Give every reviewer the same bundle.
 
-- **Design principles** = `CLAUDE.md` 「Design principles」 · **runtime invariants** = `docs/reference/architecture.md`. Pick and give the items that apply to the touched code.
+- **Design principles** = `CLAUDE.md` 「Design principles」 · **runtime invariants** = the I1… index in `docs/architecture.md` and the comments it points to. Pick and give the items that apply to the touched code.
 - **Decisions on the touched code** = extract anchors with `rg -n "ADR-\d{4}" <changed files>` and give the ADRs they point to (`docs/decisions/`) along with them.
 - **Command handlers do not panic; they fail with a `CommandError` value** — a panic outside the contained places (agent pump · input writer) ends the process. (ADR-0292 · ADR-0293)
 - **Do not add new global handles** — LLM control rides on the daemon bus and `__engramCmd`. Check = `rg "\)\.__ENGRAM_|\)\.__engram" src/ -g '!*.test.*'` — in the results `__engramCmd` is the official surface and the rest are gaps. If lines increased compared with before the change, flag it.
-- **If the change involves logging, give `docs/reference/logging-conventions.md`** — the canonical source for levels · instrumentation duty · the token non-exposure ruling.
-- **If the change involves a path that reports failure (dialog · banner · error response · log), give `docs/reference/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
-- **If this change makes a sentence of `docs/reference/` · a crate's `lib.rs` head comment · a promise comment wrong, was it fixed in the same commit?**
+- **If the change involves logging, give `docs/conventions/logging-conventions.md`** — the canonical source for levels · instrumentation duty · the token non-exposure ruling.
+- **If the change involves a path that reports failure (dialog · banner · error response · log), give `docs/conventions/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
+- **If the change touches a screen (dialog · notice · button · wait · settings page · list), give the files `docs/conventions/README.md` names for it** — a rule broken without a recorded reason is a finding.
+- **If this change makes a sentence of `docs/architecture.md` · `docs/conventions/` · a crate's `lib.rs` head comment · a promise comment wrong, was it fixed in the same commit?**
 - **If a new promise that other code relies on was made, was it written as a comment directly above the code that would break it?** (implement binding 「Reference」).
 
 ## prd · trd stage conventions
 
-- **If the TRD designs a path that reports failure (dialog · banner · error response · log), give `docs/reference/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
+- **If the TRD designs a path that reports failure (dialog · banner · error response · log), give `docs/conventions/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
+- **If the TRD designs a screen, give the files `docs/conventions/README.md` names for it.**
 - **Flag a constant, default or user-facing policy value with no basis, or whose cited basis does not support the value** — open the cited section.
 
 ## Screen-check conditions

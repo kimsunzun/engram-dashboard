@@ -232,6 +232,9 @@ pub struct Accepted {
 
 impl Accepted {
     /// Built by the transport. `tx` · `rx` are the pair of one link; `upgraded_at` = when the link became able to carry frames (WS: after the upgrade response).
+    ///
+    /// ★Checks nothing★ — the accept guards (permit limit · deadlines · Origin / Host checks or the key gate) are the calling listener's (`ws::WsListener`, `iroh::IrohListener`);
+    /// a new [`Listener`] must apply its own before calling this, and the compiler does not check that.
     pub fn new(
         tx: Box<dyn LinkTx>,
         rx: Box<dyn LinkRx>,

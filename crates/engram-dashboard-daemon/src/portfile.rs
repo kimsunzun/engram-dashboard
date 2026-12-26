@@ -11,7 +11,7 @@
 //!
 //! ★Do not periodically re-emit a vanished file (do not revive it)★: a running app silently rewriting a file the user just deleted is reported as a bug in every surveyed precedent (ADR-0135 rejected alternative 1). It cannot be deleted after the merge anyway.
 //!
-//! Security: this file keeps its inherited ACL and carries no token; its owner-account field is a hint only (ADR-0395).
+//! Security: this file carries no token and on Windows keeps its inherited ACL (unix: `0600`, set by the opener — `crate::instance`); its owner-account field is a hint only (ADR-0395).
 
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};

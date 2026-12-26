@@ -460,6 +460,8 @@ pub struct LibraryValues {
 /// the one before; never for a write refused with nothing applied. Called on the writer's thread after the library
 /// write lock is released — a write's ticket may still be held — so it must not block and must not call into the library.
 /// It says only that something changed (the daemon sends a bare signal; a viewer asks again).
+/// ★A new path that changes what a library read answers must reach this port★ (or the agent · profile list a viewer also
+/// listens to): no folder watcher and no polling covers for it — an edit made outside Engram shows after a refresh.
 // ADR-0426
 pub type ChangedPort = Box<dyn Fn() + Send + Sync>;
 

@@ -19,7 +19,7 @@
 //   an agent may only request these). Turning off is never held.
 // ★Instant controls and one batched card★ (settings-ui rules 1 – 5, 10): the switch, the Name and every action act at once; only the
 //   Connection methods card waits for its [Save]. Its drafts are this panel's own state and go when it unmounts.
-// ★Waiting for the daemon★ (`docs/reference/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each of these is
+// ★Waiting for the daemon★ (`docs/conventions/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each of these is
 //   one lock group, off only while its own send waits — a request's answers, a knock row's [Add] and [Ignore], the switch, the Name,
 //   the card's [Discard] [Save], the new-ID-key confirm, each dialog, a PC's Remove ([`RemoveGuards`]). Nothing else on the page is
 //   held by them. ★Every group joins the panel's one `WaitScope`★, owned by the wrapper above the panel (a hook in the provider's own
@@ -977,7 +977,7 @@ interface PcRemovals {
  * for that PC then (`listen`) — a refusal or no answer; removed (saved or not) or no longer listed (`NOT_FOUND`) closes it.
  * `showLine` gets every outcome while no confirm for that PC is open, and "not saved" / "no longer in the list" always; a send clears
  * it. Removed but not saved is not a failure (a leave waiting on it goes on), so it is also logged — the line goes with the panel such a
- * leave removes (`docs/reference/failure-reporting-conventions.md` exception).
+ * leave removes (`docs/conventions/failure-reporting-conventions.md` exception).
  */
 function RemoveGuards({
   ids,

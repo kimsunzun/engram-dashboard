@@ -12,8 +12,8 @@
 //! account before any handshake (`account_gate`).
 //!
 //! The peer link to this user's daemons on other PCs (`link::peer`, ADR-0389) starts on its own task after `daemon.json` is published —
-//! loading this account's identity and trusted list (disk, DPAPI, the identity lock) never holds up the accept loop — and stops first at
-//! shutdown, within its own deadline. It runs its endpoint only while "Connect with other PCs" and a connection method are on (ADR-0463); a failure to start it leaves the daemon running
+//! loading this account's identity and trusted list (disk, DPAPI, the identity lock) never holds up the accept loop — and stops at the
+//! start of shutdown, before the agents, within its own deadline. It runs its endpoint only while "Connect with other PCs" and a connection method are on (ADR-0463); a failure to start it leaves the daemon running
 //! without it. Mail between agents on different PCs and the agent directory ride on it: the messaging kernel is assembled with the
 //! remote side (`messaging_host::messaging_with_peers` — addresses resolve across the listed PCs, read from `peer_slot` at send time)
 //! and the same adapter is the link's mail host; the profile store and the status chain ring the directory bell the link's publisher
@@ -726,7 +726,7 @@ pub async fn run() -> Result<(), i32> {
 
     // 0.1) file log → panic hook.
     //    Masking is not included: init_logging does not hide keys; mask_secrets is only a helper and the caller applies it
-    //    (docs/reference/logging-conventions.md).
+    //    (docs/conventions/logging-conventions.md).
     // ADR-0292
     let log_file = init_logging_and_panic_hook(&layout);
     runtime_wiring::keep_fixture_marker();
@@ -1046,7 +1046,7 @@ pub async fn run() -> Result<(), i32> {
     ));
 
     // 6.5) MessagingService assembly — with mail to and from other PCs: addresses resolve across the listed PCs (read from `peer_slot`
-    //   at send time — before the link lands, every PC is unknown and remote rows fail `PEER_OFFLINE`), and the same adapter is the
+    //   at send time — before the link lands no PC is listed, so every address resolves locally and `name@pc` is `RECIPIENT_NOT_FOUND`), and the same adapter is the
     //   peer link's mail host (8.5).
     // ADR-0390
     let (messaging, peer_mail) = messaging_host::messaging_with_peers(
@@ -1095,11 +1095,12 @@ pub async fn run() -> Result<(), i32> {
     let expected_token = Arc::new(token);
 
     // 8) Write daemon.json — no token (it is in the token file of 4.1); the owner account is a hint only (ADR-0395).
-    //   ★Everything before this publish counts against the shell's ensure wait★ (src-tauri `tray/mod.rs` `ENSURE_TIMEOUT`, `commands/discovery.rs`
-    //   `search_timeout`, `daemon_client/link/endpoint.rs` `ensure`) — put slow work after the publish or leave it unawaited.
+    //   ★Everything before this publish counts against the shell's start wait★ (src-tauri `daemon_client/start.rs` `START_TIMEOUT`) — put
+    //   slow work after the publish or leave it unawaited.
     let start_time = engram_dashboard_platform::process::current_process_start_time().unwrap_or(0);
     let info = crate::portfile::DaemonInfo {
         pid: std::process::id(),
+        // The address `Listening::bind_loopback` binds — the shell dials this.
         host: "127.0.0.1".to_string(),
         port,
         protocol_version: PROTOCOL_VERSION,

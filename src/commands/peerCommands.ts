@@ -8,7 +8,7 @@
 //   The UI's write actions that the daemon leaves open to agents (remove, an address edit, ignore) are human-only here too — an agent
 //   calls `peer.remove` / `peer.edit` / `peer.ignore` itself; one rule for every UI write keeps the list short to check.
 // ★Reading stays open★: `peers.read` (peer.list) is what the tab does on mount — no trust change, so it is not human-only; it has no `help`
-//   either, because agents read `peer.list` directly (one query per area — `docs/reference/llm-command-conventions.md`).
+//   either, because agents read `peer.list` directly (one query per area — `docs/conventions/llm-command-conventions.md`).
 // ADR-0394
 
 import { agentClient } from '../api/clientFactory'

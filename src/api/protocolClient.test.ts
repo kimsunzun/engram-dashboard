@@ -2156,7 +2156,7 @@ describe('peer state and peer commands', () => {
       await rejected
     })
 
-    // The UI's wait equals the CLI's wait for the same daemon seat (`docs/reference/settings-ui-conventions.md` rule 6): the daemon's
+    // The UI's wait equals the CLI's wait for the same daemon seat (`docs/conventions/settings-ui-conventions.md` rule 6): the daemon's
     //   compile-time check keeps its 7 s seat + 1 s sweep + 2 s margin within the CLI value, so the daemon's own TIMEOUT normally comes first.
     it('is 10 s, equal to the CLI wait CLI_CONTROL_READ_TIMEOUT_SECS', () => {
       const cli = /pub const CLI_CONTROL_READ_TIMEOUT_SECS: u64 = (\d+);/.exec(agentTypesSource)

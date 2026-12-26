@@ -9,9 +9,9 @@
 //! ★The event→signal **mapping is not here** (ADR-0004/0110 decision 4)★: which output event is turn progress is backend knowledge
 //!   (`backend::AgentHarness::turn_classifier`); this module knows only the signal vocabulary (`TurnSignal`) and accumulation.
 //!
-//! ★The write path = `OutputCore::emit` alone, but with **several calling threads** (load-bearing)★: ① the output pump and the ACP
-//!   link's own threads ② the injecting thread, through the link's `Queued` list event (`acp/turn.rs` `accept` — the mail flush lane's
-//!   blocking thread · the MCP HTTP handler · the Tauri command thread). A "single thread" argument does not hold. Instead: the table's mutex is a **leaf** (never held with another lock, no
+//! ★The write path = `OutputCore` alone (`emit` and the signal door `observe_turn_signal`), but with **several calling threads**
+//!   (load-bearing)★: the ACP link's pump, writer and hold threads, and the activation thread once at publication. An injecting thread
+//!   emits only list events, which are no turn signal. A "single thread" argument does not hold. Instead: the table's mutex is a **leaf** (never held with another lock, no
 //!   outside call while held, so no cycle in the lock order — ADR-0006), and the critical section is a few hash-map operations (mandatory:
 //!   one caller is the **output pump**, whose whole output stream would back up behind a longer one).
 //!
