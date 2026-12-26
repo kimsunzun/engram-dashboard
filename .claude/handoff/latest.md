@@ -1,75 +1,76 @@
-# Handoff: every screen decision for the Chrome-style UI and the PC link is made — next is merging master, then building it
+# S76: make the chat view redraw only what changed — diagnosed and approved, no code written yet
 
 ## Know first
-- **The user is done choosing.** Do not reopen the look or ask for it again. The rules are `docs/reference/ui-rules.md` R18 – R35 (R24 – R35 and R20 – R23 from this session) and the picture of the target is `docs/process/S37-multi-daemon/ui-all-chrome-style.html`. Nothing of it is built: this session changed docs only.
-- **Way of working the user wants** (same file, 「How a screen change is worked」): look at real apps first, show mocks with several alternatives in one HTML page, ask one thing at a time in plain Korean, apply the answer to the whole page, write the rule with its source. With an outside basis go ahead without asking; without one change nothing and list it.
-- Short answers: the asked thing first, no list of open items above a question. The user interrupts long tool chains; say what you are doing in one line.
-- This is the company PC: keep "Connect with other PCs" off. Two-PC checks only at home.
-- Master merge needs the user's approval each time; push does not. Artificial load needs approval.
+- The user opens this session in wt3 to carry out the fix: 「그럼 그쪽 핸드오프 준비해줘 실행하게.」 After the load report, start when they say go; do not ask again whether to fix the chat view.
+- User-facing replies: Korean, answer first, one item at a time (「일단 먼저 고칠거 먼저 얘기해봐. 하나씩」), described by what happens on screen. Do not bring in `docs/tracking.md` items when the user asks about the audit findings (they objected on 2026-12-27).
+- This folder held the plugin work (S52), merged as f581c66e; its user checks and pending decisions are in `docs/unverified-tests.md` and `docs/tracking.md`, and its last handoff is `.claude/handoff/history/` on branch `v0.5.0/feat/agent-harness-plugins`. An idle S52 session may still be open on this folder; it must not be used while this branch is checked out.
+- Other sessions work in the other worktrees (main folder, wt2, wt4, wt-factory). Stay in wt3.
+- Few workers at a time: 「세션은 너무 많이돌면 끊기니깐 적당히 돌리고.」 (the audit ran at most two at once).
 
 ## One-line status · next first action
-Docs of S69 are pushed. Next first action (proposal): merge origin/master into this branch (18 commits, conflicts below), tell the user in one line, ask for the master merge of these docs, then open the UI topic and write its TRD.
+Status: cause read in code and cross-reviewed, fix approved, nothing implemented or measured. Next first action (proposal): `/engram-implement "S76: the chat view redraws only what changed — typing does not redraw the conversation, unchanged messages are not parsed again"`, beginning with the "before" measurement of typing delay in a long conversation.
 
-## Merge with master — what will collide
-- master (a1cd0ab2, S74) moved `docs/reference/*` to `docs/conventions/*`, `docs/handbook` to `docs/workflow`, folded `docs/reference/architecture.md` and `structure/` into `docs/architecture.md` and code comments. Conflicts (simulated): `.claude/handoff/latest.md`, `CLAUDE.md`, `docs/README.md`, `docs/conventions/ui-rules.md`, `docs/tracking.md`.
-- **Rule numbers clash:** master has its own R18 – R23 (popup layer, tab, shared Modal, `guard`, hidden confirmations, Esc). Master keeps its numbers; ours R18 – R35 move to R24 – R41 — change every reference (`ui-rules.md` itself, `ui-conventions.md`, `docs/tracking.md` T-298 / T-302, `docs/process/S37-multi-daemon/README.md`). Content: our R18 narrows master's R21 (the 1 s hold only once, when the popup appears; not on window focus), our R19 extends master's R20 (title, body and button row shared too).
-- Paths in our new text (`docs/reference/…`) must follow the move. T-numbers: master has T-304 – T-306; ours stop at T-303.
+## The problem (read in code at 88faf74b, not measured)
+- `src/components/slot/RichSlot.tsx` `LiveRichSlot`: the draft (`input` state) and the conversation (`items` state) are in one component, so every key renders `StructuredTextView` again.
+- `src/components/slot/StructuredTextView.tsx`: not memoized, and `onGroupToggle` is a new function on every render.
+- `src/components/slot/chat/Markdown.tsx` `Markdown`: not memoized; `remarkPlugins`, `rehypePlugins` and `components` are new on every render, so every answer is parsed again (highlight and math included), and the inline `components` functions remount every code block.
+- React Compiler is not on (nothing in `vite.config.ts` or `package.json`).
 
-## Work order for the UI topic (new `S<n>`, new branch from master once the docs are there)
-1. Colours: dark background #1f1f1f everywhere, terminal included (`TerminalSlot.tsx` has #0a0a0a hard-coded), tab bar, borders, muted text. ADR (ADR-0298 rests on #0a0a0a).
-2. Shared parts in `src/components/ui/`: button (two kinds), field, switch, checkbox, group / row, dialog (title, body, buttons, the 1 s hold), menu, row ⋮ menu. The lost first press (T-302) goes with it. Exact Chrome values = `docs/research/ui-behaviour-basis-2026-12-27.md` §8.
-3. Every dialog onto the parts, the approval popup included (its texts live in the daemon, `approvals/text.rs`; T-291).
-4. Settings pages: PC connection order, no Save, "Same network" on with the switch, relay off, the relay hint in a row that does not connect, address field, language, gear alignment. Needs daemon changes for the switch.
-5. Agent tree by PC (T-232, PRD R15), create = start (T-299).
-6. Library, chat, usage, reference graph: colours and parts come with 1 – 2; a new layout needs mocks first. Light and e-ink themes: not drawn, show them before finishing.
-- ADRs to write or amend: 0298, 0484 d2, 0394, 0463 d1 and d4, 0512, 0518 (dimming 50%), 0018, 0067 d3, 0475 d6 (30 s), 0519 (error codes), 0389 d2 (one folder).
-- The user must see: the built app against the page, and light / e-ink.
+## What to do
+1. Typing does not redraw the conversation. Two ways: memo `StructuredTextView` and give it a stable `onGroupToggle` (smaller; main's preference), or move the draft into its own child component (what the user was told as 「입력창 분리」). The screen result is the same; pick while implementing.
+2. An unchanged message is not parsed again: memo `Markdown` by its props (`markdown`, `untrusted`) and move plugins and components to module level.
+3. Measure again. Only if it is still heavy: at most one conversation update per animation frame, then hidden tabs drawn when shown. Both change when things are drawn, so tell the user first.
 
-## Other decided work, not built (docs/tracking.md)
-T-300 agent start limit 12 → 30 s · T-301 a removed PC is not shown nearby · T-303 relay throttling (measure) · T-297 release bat skips the plugin build · T-227 native error box after a failed approval · T-228 errors as codes, translated at display · T-298 (5) the layout shakes on a switch, cause unknown · T-298 (12) one folder for the PC-link files, **cheapest before v0.5.0 ships** · T-204 left as is.
+## Must not break
+- Language switch: a memoized part does not see the switch from its parent. Parts that call `t()` (the code block's copy button in `PreBlock`, rows of `StructuredTextView`) need `useLanguage()` (`src/i18n/react`; ADR-0373, pattern in `LayoutLeaf.tsx`).
+- The textarea is one element that never remounts (ADR-0145); the `chat.send` handler closes over the current draft and absence (ADR-0505); the `onKeyDown` stopPropagation shield stays (T-281); Korean IME input.
+- Scroll follow and expanding a tool group (ADR-0242); awaiting, queued input, interrupting (ADR-0044, 0231, 0244).
+- `Markdown` has a second user since the merge: `src/slots/library/detail/FileBody.tsx` with `untrusted` (links and images inert) — keep that split when hoisting `components`.
+- The message being streamed is still parsed on each update after (1) and (2); that is expected, not a miss.
 
-## Repo state (measured 20261227-033038, before this handoff's commit)
-- Branch v0.5.0/fix/approval-failure-box, HEAD 515e5473, 1 ahead of its origin (pushed with this commit); 20 ahead / 18 behind origin/master. No code differs from 88faf74b.
-- No tracked changes. Untracked: `.claude/explain/` (earlier pages and two of 2026-12-27 with screenshots of other companies' apps — do not commit).
-- The app started for the screenshots was stopped. `target/release/data` holds test data only (a made-up PC "laptop", language ko).
+## Repo state (measured 20261227-022657)
+- wt3 = `I:/Engram/apps/engram-dashboard-wt3`, branch `v0.5.0/fix/chat-rerender` cut from origin/master 88faf74b, HEAD f51a03d2 (docs only), 1 ahead / 0 behind origin/master, pushed. Working tree clean. This handoff's commit comes on top.
+- `package-lock.json`, `Cargo.lock` and `plugins` do not differ between the old and the new branch, so `node_modules` was left as it is. Nothing was built after the switch.
+- wt2 has an unmerged branch (S74) that moves `docs/reference/` and other docs folders; the docs of this branch may conflict with it later.
 
 ## Verification state
-- Two-PC test at home on c7977225 (the user, 2026-12-26/27): 6 of 29 home rows passed, 6 partly, the rest open — `docs/unverified-tests.md`.
-- Not run: any test suite in this session. The lost first press and the 12 s failure are explained from code, not traced.
-- CI: run 51614315105 (c7977225) failed on one frontend test, `src/util/buildOutputCargo.test.ts` "Test timed out in 5000ms" (5475 passed); that commit changed docs only. Later pushes changed docs only and started no run.
-- Re-run: /engram-qa; quick — `npm test`, `npx tsc --noEmit`, `cargo test --workspace -- --test-threads=4`.
+Run: reading of the code at 88faf74b; cross-family review of the finding (codex, gpt-6.2-sol, high, 2026-12-22 at bb7ed0b3: "partly" — the parsing is real, but several stream frames can share one render).
+Not verified:
+- How slow it is: no timing exists. Do not state a speed-up before measuring.
+- No test, build or app run on this branch.
+- Whether a long conversation can be put on screen for measuring without spending tokens (a saved chat, or `src/lab`) — not looked at.
+Re-run: `npx tsc --noEmit` · `npm test`; the full list and the GUI measuring procedure = `.claude/skill-bindings/qa.md`, `qa-verify.md`.
+Useful tests: `RichSlot.test.tsx`, `StructuredTextView.test.tsx`, `chat/Markdown.test.tsx`, `scrollFollow/*.test.tsx` under `src/components/slot/`. A regression test should count parses or renders, not time.
 
 ## Failed approaches (do-not)
-- Asking about a screen in words or tables — the user answered 「뭔소리야?」; pictures settled it at once.
-- One proposal without alternatives; 「제안」 marks on the picture (confusing).
-- Moving the connection methods up, one merged list for asking and nearby PCs, hiding the address field — dropped, no product does it or the closest ones do the opposite.
-- `Add-Type` in PowerShell is refused by a hook. Do not work around it; render each part of a page separately with headless Edge.
+- Taking the line numbers in the audit files as current: they are from bb7ed0b3, and the plugin merge changed `RichSlot.tsx` and `StructuredTextView.tsx`. Find places by name.
+- Virtualizing the message list: ADR-0242 set it aside as not needed; not part of this.
 
 ## Resume command
-`git fetch -q; git status -sb | head -4; git rev-list --left-right --count origin/master...HEAD; git merge-tree --write-tree --name-only HEAD origin/master | tail -12; git log --oneline -3 origin/master`
+`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git status -sb | head -5; git log --oneline -4; git rev-list --left-right --count origin/master...HEAD; grep -rnE 'memo\(' src/components/slot`
 
 ## Decisions
 User decided:
-- (지적) 「버튼누르면 바로 동작되야되는데」 · 「팝업 뜰때 1초 잠깐 막는거 외에 포커스 잃어도 버튼 비활성 안되고」 → 포커스·스크롤로 버튼을 막던 것을 없애고 저절로 뜬 팝업만 한 번 막음
-- 에이전트 시작 제한 시간 · 상황: 느린 PC에서 12초 제한에 걸려 첫 실행 실패 · 선택지 30초 ★ / 그대로 · 고른 것 「그게 맞으면 늘리고.」 · 추천과 같음 · 근거: 「zed 말고 다른곳도 한 30초 되나?」
-- 설정 화면 모양 · 상황: 칸 구분이 안 보임, 집 테스트에서 가독성 지적 · 선택지 Chrome식 상자 ★ / Visual Studio식 큰 제목 · 고른 것 「내가 봐도 크롬 방식이 좋아보이네.」 · 추천과 같음 · 근거(Claude): 항목이 적고 묶음이 뚜렷함
-- 어두운 바탕색 · 상황: #0a0a0a가 6월 값 그대로, 앱 전체가 바뀜 · 선택지 그대로 / #181818 / #1f1f1f ★ · 고른 것 「크롬이 국룰이라는거잖아. 그럼 그렇게 하던지.」 · 추천과 같음 · 근거: 「크롬이 국룰이라는거잖아」
-- (지적) 「야 여러 대안을 줘ㅂ야되는거 아님?」 → 팝업 시안 하나를 네 가지 비교로 바꿈
-- 팝업 모양 · 상황: 모든 팝업이 한 부품을 쓰게 됨 · 선택지 Chrome ★ / Windows 11 / GNOME / GitHub · 고른 것 「야 아무리 봐도 구글이 잘한다.」 · 추천과 같음 · 근거(Claude): 설정 화면과 한 벌
-- (묻지 않음) 앱 전체를 한 모양으로 · 상황: 승인 팝업을 고르던 중 · 선택지 없음 · 고른 것 「야 다 크롬으로 하고 나오는 팝업이나 UI들 다 html로 보여줘봐.」 · 추천과 — · 근거: 「그거 하나 보고 결정하면 되는거잖아」
-- 승인 팝업의 「거부하고 다시 묻지 않기」 · 상황: 에이전트의 모든 요청을 막는 버튼, 2026-12-09에는 유지로 정함 · 선택지 뺌 ★ / 둠 · 고른 것 「그냥 거부 버튼 없애고」 · 추천과 같음 · 근거: 「나중에 문제 되면 그때 넣던가 하지」
-- (묻지 않음) 화면을 바꾸는 기준 · 상황: 나머지 화면을 맡길지 얘기하던 중 · 선택지 없음 · 고른 것 「모든 행동에는 외부 요인이라는 근거가 있어야되. 그거 없으면 리펙토링하면 안되는거고.」 · 추천과 — · 근거: 「그래야 내가 믿고 맡기지」
-- PC 연결 화면 순서 · 상황: 연결 방법을 위로 올리자던 Claude 안은 근거가 없어 철회 · 선택지 PowerToys·Syncthing 순서 ★ / 그대로 · 고른 것 「사례 들어서 가장 우리톤에 맞는걸로 하면 되는거고.」 · 추천과 같음
-- 보통 버튼과 목록 줄 버튼 · 상황: 테두리가 진하고 줄마다 버튼 두 개 · 선택지 Windows / VS Code / ⋮ 메뉴와 흐린 버튼 ★ · 고른 것 「크롬 스타일로 하면 되긴할듯.」 · 추천과 같음 · 근거: 「버튼이 너무 확하고 눈에 띄는데」
-- 스위치를 켤 때 릴레이 · 상황: 켜면 n0 서버에 ID와 IP가 가고 계속 연결됨 · 선택지 같이 켬 ★ / 끈 채로 둠 · 고른 것 「기본 끄자 회사에도 써야되니.」 · 추천과 갈림 · 근거: 「회사에도 써야되니」
-- (묻지 않음) 작업 방식을 공용 규칙으로 · 상황: 화면 결정이 끝나고 핸드오프하던 때 · 선택지 없음 · 고른 것 「이걸 공용룰에 축척해서 앞으로는 이런식으로 작업할수 있도록 하면 될것같은데.」 · 추천과 —
-Claude decided (on the user's rule "outside basis = go ahead", reported without objection, sources in ui-rules): asking and nearby PCs stay two lists · direct / relay in the edit dialog · address field greyed, not hidden · language on the settings page, at once · create = start · tree grouped by PC · gear at the right end · no Save in settings (changes the user's 2026-12-12 choice, told twice) · "Same network" on with the switch (changes 2026-12-07, told) · dimming 50%. "기본 끄자" was read as: the switch and the relay start off, "Same network" follows the switch — told, no answer.
-Open: 22 Korean PC-link lines not approved (R26 shortens many of them anyway) · T-226 load re-run · T-205 as its own topic · whether an app-wide failure notifier becomes a topic · another session or this topic applies the waiting row in `~/.claude/references/global-feedback.md` (2026-12-27).
+- 채팅 화면을 입력창 분리와 안 바뀐 메시지 건너뛰기부터 고칠지 · 상황: 글자를 칠 때마다 대화 전체 마크다운을 다시 해석, 얼마나 느린지는 미측정, 수정이 작고 되돌릴 수 있음 · 선택지 고침 ★ / 안 함 · 고른 것 「ㅇㅇ 애초에 잘못만들었네?」 · 추천과 같음 · 근거(Claude): 대화가 길수록 무거워지고 수정이 작음
+- 작업 폴더 · 상황: wt3는 플러그인 작업이 master에 합쳐졌고 미커밋이 없음 · 선택지 wt3 ★ · 고른 것 「아 맞다 wt3이 비어있었구나. (…) 그럼 거기서 리팩토리 진행하면 되는건가?」 · 추천과 같음 · 근거(Claude): 비어 있는 폴더
+- 작업을 이어 갈 곳 · 상황: 조사와 진단은 이 세션에 있고 wt3는 플러그인 작업이 master에 합쳐져 비어 있음, 새 브랜치라 되돌릴 수 있음 · 선택지 이 세션이 wt3 폴더로 작업 ★ / wt3 새 세션에 핸드오프 · 고른 것 「그럼 그쪽 핸드오프 준비해줘 실행하게.」 · 추천과 갈림
+- (묻지 않음) 고칠 항목을 다루는 방식 · 상황: 성능 · 버그 · 리팩토링 후보를 한꺼번에 목록으로 냈음 · 선택지 없음 · 고른 것 「일단 먼저 고칠거 먼저 얘기해봐. 하나씩」 · 추천과 —
+- (지적) 「야야 포커스가 다르잖아. 트레킹을 보라는게 아니라 너가 조사해서 나온 것 중에 퍼포먼스나 급하게 수정해야될거, 그리고 리팩토링 할 수 있는거 추리라고 했잖아.」 → 트래킹 항목을 빼고 조사에서 나온 것만으로 목록을 다시 추림
+Claude decided:
+- Per-frame updates and hidden-tab drawing wait for the second measurement — they change when things are drawn (told to the user, no objection).
+- Performance fixes and file splitting go on separate branches, so a fault can be traced to one of them.
+- The two survey documents were committed on this branch, because S76 rests on them; they had been uncommitted in the main folder.
+Open — the user has not decided these; raise them one at a time after the chat view (main's proposed order):
+- Clicking the already focused slot sends the layout to every window again (audit #3).
+- An agent that exits by itself stays watched, so its saved session id could be overwritten (audit #5; not reproduced).
+- Splitting `dispatch` in `connection_core.rs` (1,046 lines), on its own branch.
+- The rest of the audit: output batching, Nagle, kill order, `agents.json` rewrites.
 
 ## Stop conditions
-- A master merge · turning a connection method on at work · load runs · a screen change with no outside basis.
+- Merging to master: the user's approval each time. Push needs none.
+- Load made on purpose (many agents, output floods, CPU pressure): the user's approval first. Typing in one long chat to measure is not that.
+- If the "before" measurement shows no noticeable delay, report it and ask before going on.
 
 ## Reference paths
-- docs/reference/ui-rules.md · docs/reference/ui-conventions.md (C19 – C22) · docs/process/S37-multi-daemon/ui-all-chrome-style.html
-- docs/research/settings-page-visual-structure-2026-12-27.md · dialog-look-and-approval-2026-12-27.md · ui-behaviour-basis-2026-12-27.md
-- docs/tracking.md (T-291, T-297 – T-303) · docs/unverified-tests.md
+- `docs/process/S76-chat-rerender/README.md` — scope and ADRs
+- `docs/refactoring/performance-audit-2026-12-22.md` (re-check section) · `docs/refactoring/performance-audit-2026-12-22/perf-C-frontend.md` F1 – F4 · `cross-review.md` claims 1 – 2
