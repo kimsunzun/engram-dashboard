@@ -1732,6 +1732,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "http",
+ "iroh",
  "netdev 0.45.1",
  "reqwest 0.12.28",
  "ring",

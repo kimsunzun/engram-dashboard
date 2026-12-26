@@ -18,6 +18,7 @@ use crate::link::peer::testing::{
 use crate::link::peer::wire::DuplicateKind;
 
 mod mail;
+mod soak;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 

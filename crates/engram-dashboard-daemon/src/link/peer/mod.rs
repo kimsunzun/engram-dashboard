@@ -26,6 +26,8 @@ pub(crate) mod mail;
 pub(crate) mod nearby;
 pub(crate) mod os;
 pub(crate) mod runtime;
+#[cfg(test)]
+pub(crate) mod soak_kit;
 pub(crate) mod store;
 #[cfg(test)]
 pub(crate) mod testing;

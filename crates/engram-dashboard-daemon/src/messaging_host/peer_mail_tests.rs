@@ -13,6 +13,8 @@ use crate::link::peer::directory::DirectoryBell;
 use crate::link::peer::runtime::Host;
 use crate::link::peer::testing::{entry, test_pc, TempDir};
 
+mod soak;
+
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Agents of one PC, faked: who is live, who is asleep, and what reached them. Injection can be held at a gate.

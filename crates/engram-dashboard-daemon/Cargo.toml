@@ -260,3 +260,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # `tests/launch_kits_live.rs` finds the codex terminal command line by the working folder as the launch spells it — the
 #   asset library canonicalizes it with this crate (`folder.rs` `StdFolderOps::canonical`), so the test does the same.
 dunce = "1.0"
+# THROWAWAY (soak): raw streams a broken PC would write.
+iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
