@@ -12,7 +12,8 @@ use engram_dashboard_base::sync;
 use tauri::{AppHandle, LogicalSize, Manager, Window};
 
 use crate::layout::WindowTabsPayload;
-use crate::state::placement::{self, MonitorArea};
+use crate::state::landing::{self, MonitorArea};
+use crate::state::placement;
 
 #[derive(Default)]
 pub(crate) struct ChromeState(Mutex<book::ChromeBook>);
@@ -152,13 +153,13 @@ fn frame_state(window: &Window) -> book::FrameState {
 }
 
 impl book::MinWindow for Window {
-    // Normal place = physical outer position · logical inner size (`state::placement` head). Work area = that of the monitor the window sits on (a hidden window uses the nearest) · scale = that window's scale (what unfolds a logical width to physical — as tao's size setter). Outer width − inner width = the invisible resize border that remains even with the OS frame removed (tao 0.35.3 `calculate_insets_for_dpi`).
+    // Normal place = physical outer position · logical inner size (`state::landing` head). Work area = that of the monitor the window sits on (a hidden window uses the nearest) · scale = that window's scale (what unfolds a logical width to physical — as tao's size setter). Outer width − inner width = the invisible resize border that remains even with the OS frame removed (tao 0.35.3 `calculate_insets_for_dpi`).
     fn widen_to(&self, min_w: u32) -> Result<bool, String> {
         let scale = self.scale_factor().map_err(|e| e.to_string())?;
         let at = self.outer_position().map_err(|e| e.to_string())?;
         let inner = self.inner_size().map_err(|e| e.to_string())?;
         let outer = self.outer_size().map_err(|e| e.to_string())?;
-        let bounds = placement::saved_bounds(at.x, at.y, inner.width, inner.height, scale)
+        let bounds = landing::saved_bounds(at.x, at.y, inner.width, inner.height, scale)
             .ok_or_else(|| {
                 format!("window size read as an unusable value ({inner:?} · scale {scale})")
             })?;
@@ -175,7 +176,7 @@ impl book::MinWindow for Window {
             scale,
         };
         let frame = f64::from(outer.width.saturating_sub(inner.width));
-        let fitted = placement::fit_min_width(bounds, f64::from(min_w), area, frame);
+        let fitted = landing::fit_min_width(bounds, f64::from(min_w), area, frame);
         if fitted == bounds {
             return Ok(false);
         }

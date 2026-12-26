@@ -333,7 +333,8 @@ mod tests {
 
     use super::super::endpoint::LocalEndpointSource;
     use super::super::wire::ShellWire;
-    use crate::discovery::{DataLayout, PidLiveness};
+    use crate::data_layout::DataLayout;
+    use crate::discovery::PidLiveness;
 
     const TOKEN_A: &str = "aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000";
     const TOKEN_B: &str = "bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111";

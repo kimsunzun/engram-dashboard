@@ -4,6 +4,7 @@ pub mod app_exit;
 mod chrome;
 pub mod commands;
 pub mod daemon_client;
+pub mod data_layout;
 pub mod discovery;
 mod file_hooks;
 mod first_paint;
@@ -19,10 +20,12 @@ pub mod settings;
 mod sign_in;
 pub mod spare;
 pub mod state;
-// The shell's part of tab drop — the one drop command after a drag ends · window facts (ADR-0296).
+// The shell's part of tab drop — the one drop command after a drag ends (ADR-0296).
 pub mod tab_drop;
 pub mod theme;
 mod tray;
+// The parts of a UI build that do not make a window — usage marks, titles, subscription resync, restore ports.
+mod ui_build;
 mod ui_host;
 // The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
 mod ui_language;
@@ -32,6 +35,8 @@ mod ui_windows;
 // ADR-0155: the shell-side leg of commands owned by the webview (registration proxy + the last hop of the two-stage delivery).
 pub mod view_commands;
 mod webview_env;
+// What a webview is told about its own window — the window facts (ADR-0296) and its role.
+pub mod window_facts;
 
 // ADR-0029: the app is the daemon's resident client shell (window/tray/local control commands + daemon discovery); the daemon hosts the agents.
 use tauri::Manager;
@@ -180,7 +185,7 @@ pub fn run() {
 
     // ── Screen state (TRD S21-storage §6) — the boot-stage plugin · user setup · exit see the same instance ──
     let layout = crate::layout::LayoutState::new();
-    let labels = std::sync::Arc::new(crate::commands::popout::PopupCounter::default());
+    let labels = std::sync::Arc::new(crate::layout::labels::PopupCounter::default());
     let state_session = std::sync::Arc::new(crate::state::boot_plugin::StateSession::default());
     let restore = std::sync::Arc::new(crate::state::restore::RestoreService::new());
     // The single path that answers the crash copy (TRD S21-storage §6-7) — humans (the Tauri wrapper) and LLMs (the bus) see the same instance.
@@ -194,11 +199,11 @@ pub fn run() {
     // ── Shell settings load — before the boot stage plugin, which reads the UI language (ADR-0373) ──
     // ★Only reads here★: loading creates or changes no files or folders; writes open after setup's `enable_writes`. The single-instance gate decides inside build, so changing the disk here would let a second instance that is about to exit change it too.
     let settings = std::sync::Arc::new(crate::settings::SettingsService::load_from_dir(
-        &crate::discovery::DataLayout::resolve().shell_config_dir(),
+        &crate::discovery::resolve_data_layout().shell_config_dir(),
     ));
     // Read-only too, for the same reason; writes open after setup's `enable_writes`.
     let keybindings = std::sync::Arc::new(crate::keybindings::KeybindingsService::load_from_dir(
-        &crate::discovery::DataLayout::resolve().shell_config_dir(),
+        &crate::discovery::resolve_data_layout().shell_config_dir(),
     ));
 
     let mut builder = tauri::Builder::default();
@@ -260,7 +265,9 @@ pub fn run() {
     )));
     // The tab drop ledger and the window facts last emitted per window (ADR-0296), for the same reason (ADR-0102): the webview's `window_frame` pull on mount and the first position record see them. (TRD S21-slot-docking §3-4 · §3-8)
     builder = builder.manage(std::sync::Arc::new(crate::tab_drop::DropBook::default()));
-    builder = builder.manage(std::sync::Arc::new(crate::tab_drop::FrameBook::default()));
+    builder = builder.manage(std::sync::Arc::new(
+        crate::window_facts::FrameBook::default(),
+    ));
     // The OS title version last applied per window — must exist before any tab notice arrives (titles arriving while it is absent are passed over unapplied). (TRD S26-window-chrome §4-4)
     builder = builder.manage(crate::chrome::ChromeState::default());
 
@@ -281,7 +288,10 @@ pub fn run() {
 
     // ── Webview environment (TRD S21-storage §4) — all code that creates windows gets folders · arguments from this instance ──
     // ★Managed in the builder (same reason as LayoutState above — ADR-0102)★ — it must exist before the invoke that creates a popout.
-    let webview_env = std::sync::Arc::new(crate::webview_env::WebviewEnv::resolve());
+    let webview_env = std::sync::Arc::new(crate::webview_env::WebviewEnv::new(
+        crate::discovery::resolve_data_layout().webview_dir(),
+        crate::discovery::webview_dir::fs_check,
+    ));
     let setup_webview_env = webview_env.clone();
     builder = builder.manage(webview_env);
 
@@ -332,11 +342,11 @@ pub fn run() {
             // ADR-0455: reconcile steps 1–2 inline, before the tray and any window — no tray click, render or invoke can race them.
             app.manage(crate::sign_in::start(
                 app.handle(),
-                &crate::discovery::DataLayout::resolve().shell_config_dir(),
+                &crate::discovery::resolve_data_layout().shell_config_dir(),
             ));
             // ADR-0456: the first-hide notice flag, read once before any window can hide.
             app.manage(tray::notices::Notices::load(
-                &crate::discovery::DataLayout::resolve().shell_state_dir(),
+                &crate::discovery::resolve_data_layout().shell_state_dir(),
             ));
 
             // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
@@ -390,7 +400,7 @@ pub fn run() {
                             app: app.handle().clone(),
                         }),
                         std::sync::Arc::new(crate::layout::preset_drafts::DirDisk::new(
-                            crate::discovery::DataLayout::resolve()
+                            crate::discovery::resolve_data_layout()
                                 .shell_state_dir()
                                 .join("drafts"),
                         )),
@@ -471,7 +481,7 @@ pub fn run() {
                     if let Some(client) =
                         app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>()
                     {
-                        crate::ui_host::mark_model_windows(&setup_layout, &client, false);
+                        crate::ui_build::mark_model_windows(&setup_layout, &client, false);
                     }
                 }
             }
@@ -514,7 +524,7 @@ pub fn run() {
                             window.app_handle(),
                             crate::ui_windows::AskedBy::Person,
                         );
-                    } else if crate::commands::popout::is_popup_label(label) {
+                    } else if crate::layout::labels::is_popup_label(label) {
                         // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main branch above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 1 line (the main branch above). (TRD S21-slot-docking 5.8th edition §1-2)
                         let app = window.app_handle();
                         // If one is missing (extreme init failure), skip — same as the `Destroyed` branch below.
@@ -537,7 +547,7 @@ pub fn run() {
                     crate::chrome::forget(window.app_handle(), &label);
                     // Main too: a main destroyed by Close windows before its first paint would leave its hold armed.
                     crate::first_paint::cancel_hold(window.app_handle(), &label);
-                    if crate::commands::popout::is_popup_label(&label) {
+                    if crate::layout::labels::is_popup_label(&label) {
                         let app = window.app_handle();
                         crate::state::placement::forget_deferred_maximize(app, &label);
                         crate::commands::tab_drop::forget_window_frame(app, &label);
@@ -801,7 +811,7 @@ mod tests {
             .find("crate::commands::launch_block::on_window_destroyed(")
             .expect("the block window cleanup is called");
         let popup_gate = arm
-            .find("if crate::commands::popout::is_popup_label(")
+            .find("if crate::layout::labels::is_popup_label(")
             .expect("the pop-out gate");
         let popup_end = popup_gate
             + arm[popup_gate..]

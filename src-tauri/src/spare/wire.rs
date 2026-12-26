@@ -1,5 +1,5 @@
 //! Spare window webview ↔ shell wire (TRD S21-slot-docking §3-9) — ts-rs bakes it into `src-tauri/bindings/`.
-//! The answer of the window role query `window_role` and the shell → webview event [`EVT_SPARE_ADOPTED`] are here.
+//! The shell → webview event [`EVT_SPARE_ADOPTED`] is here; the answer of the window role query `window_role` is [`crate::window_facts::WindowRoleReply`].
 
 use ts_rs::TS;
 
@@ -14,63 +14,10 @@ pub struct SpareAdopted {
     pub generation: u32,
 }
 
-/// Current role of the calling window (the answer of `window_role`).
-///
-/// - `model`: a window of the tab model — drawn normally.
-/// - `spare`: a window of the spare window pool (hidden spare window) — drawn in waiting mode (empty frame · 0-tab self-close off · no drag-in retry ·
-///   measurement reports as they are). The change to normal mode after that is announced by `spare:adopted`.
-/// - `unknown`: in neither the tab model nor the pool (a popout the model deleted first on a close request · a prewarmed window that the shell removes from the pool and closes because it could not set up listening for `spare:adopted`
-///   (`adoptable: false`), etc.).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum WindowRole {
-    Model,
-    Spare,
-    Unknown,
-}
-
-/// The answer of `window_role`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, TS)]
-#[ts(export)]
-pub struct WindowRoleReply {
-    pub role: WindowRole,
-    /// If it is `model` and a window waiting to be shown after adoption, that adoption number (I26 — a page that missed `spare:adopted` announces first paint with this number).
-    /// Otherwise `null`.
-    pub generation: Option<u32>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    // Words the webview (`spareMode.ts`) reads — if only one side changes, the spare window is silently drawn in normal mode.
-    #[test]
-    fn the_role_reply_carries_snake_case_words_and_the_adoption_number() {
-        for (role, word) in [
-            (WindowRole::Model, "model"),
-            (WindowRole::Spare, "spare"),
-            (WindowRole::Unknown, "unknown"),
-        ] {
-            assert_eq!(
-                serde_json::to_value(WindowRoleReply {
-                    role,
-                    generation: None
-                })
-                .unwrap(),
-                json!({ "role": word, "generation": null })
-            );
-        }
-        assert_eq!(
-            serde_json::to_value(WindowRoleReply {
-                role: WindowRole::Model,
-                generation: Some(3)
-            })
-            .unwrap(),
-            json!({ "role": "model", "generation": 3 })
-        );
-    }
 
     // The webview echoes this number in the first-paint notification — if the name is off, the adopted window is shown only by the deadline.
     #[test]

@@ -9,6 +9,7 @@ pub mod drag_size;
 // Find-and-focus: the per-slot recency record and the shared chooser (Reference Graph · Library · Agent Presets · `slot.focusLast`).
 pub mod find_focus;
 pub mod geometry;
+pub mod labels;
 // The library screens' view state (per number · shared toggles · agent preset headers) — in `ViewManager`, saved in `state.json`.
 pub mod library_view;
 pub mod manager;

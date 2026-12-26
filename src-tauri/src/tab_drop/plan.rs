@@ -39,7 +39,7 @@ pub struct InputNow {
     pub scale: f64,
 }
 
-/// The frame of the source window (the dragged tab's window) — `insets` = window frame (CSS px, computed as `window:frame` [`super::frame_insets`]) · `scale` = that window's scale factor. The new window's frame is taken to equal the source window's (popouts and main have the same frame).
+/// The frame of the source window (the dragged tab's window) — `insets` = window frame (CSS px, computed as `window:frame` [`crate::window_facts::frame_insets`]) · `scale` = that window's scale factor. The new window's frame is taken to equal the source window's (popouts and main have the same frame).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceFrame {
     pub insets: Insets,

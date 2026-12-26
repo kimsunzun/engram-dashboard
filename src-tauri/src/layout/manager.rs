@@ -120,7 +120,7 @@ pub struct SlotPx {
     pub content: RectF64,
 }
 
-/// The window's last normal (neither minimized nor maximized) position. `x`·`y` = physical outer position (`outer_position` as is), `w`·`h` = logical inner size (`inner_size` divided by the window's scale); restore places it with the same pair (why the position is not logical: the `state::placement` head; TRD S21-storage §6-3).
+/// The window's last normal (neither minimized nor maximized) position. `x`·`y` = physical outer position (`outer_position` as is), `w`·`h` = logical inner size (`inner_size` divided by the window's scale); restore places it with the same pair (why the position is not logical: the `state::landing` head; TRD S21-storage §6-3).
 ///
 /// The four values are always finite and `w` · `h` > 0 — only [`Self::new`] creates it. Non-finite floats go out to JSON as `null`, and a window of size 0 is not visible even when restored.
 #[derive(Debug, Clone, Copy, PartialEq)]

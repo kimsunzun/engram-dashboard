@@ -26,7 +26,6 @@ use engram_dashboard_transport::testing::{
 };
 use engram_dashboard_transport::{Address, Frame, Peer, PeerId, PeerState, Policy, Registry};
 
-use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
     ViewCommandPort,
@@ -51,6 +50,7 @@ use engram_dashboard_lib::layout::commands::{
     CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
+use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::library_view::{
     AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibraryViewNotice,
     ViewStateEvents, SCREEN_COMMANDS,
@@ -72,7 +72,7 @@ use engram_dashboard_lib::settings::{
 };
 use engram_dashboard_lib::state::boot_plugin::StateSession;
 use engram_dashboard_lib::state::convert::to_persisted;
-use engram_dashboard_lib::state::placement::{Landing, MonitorArea};
+use engram_dashboard_lib::state::landing::{Landing, MonitorArea};
 use engram_dashboard_lib::state::restore::{
     CrashCopy, CrashCopyStatus, RestoreCoordinator, RestorePorts, RestoreService, RestoreWindows,
     StateFileStatus, SubscriptionSource,

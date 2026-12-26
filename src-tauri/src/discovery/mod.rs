@@ -8,7 +8,7 @@
 //! The real implementations of the traits (PID decision · WMI launch · process tree stop) merely call functions of the OS-layer crate `platform` —
 //! this module's production code has no OS branches (ADR-0266).
 //!
-//! The data folder root, the `daemon.json` location and `logs\` are copies of the daemon's authority ([`layout`]). The shell's stop path is [`crate::daemon_client::shutdown`].
+//! The data folder root ([`layout`]), the `daemon.json` location and `logs\` ([`crate::data_layout`]) are copies of the daemon's authority. The shell's stop path is [`crate::daemon_client::shutdown`].
 //!
 //! ## Security
 //! `daemon.json` carries no token (ADR-0395): the shell token is in this account's owner-only `daemon-token.<account>` ([`read_token`]),
@@ -29,10 +29,14 @@ use engram_dashboard_protocol::{DaemonInfo, Secret, PROTOCOL_VERSION};
 pub mod layout;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod webview_dir;
 
-pub use layout::{default_data_dir, DataLayout};
+pub use layout::{default_data_dir, resolve_data_layout};
 
-use layout::{data_dir_env_override, DAEMON_FILE};
+use layout::data_dir_env_override;
+
+use crate::daemon_client::VolumeRefusal;
+use crate::data_layout::{DataLayout, DAEMON_FILE};
 
 /// The lock held by every shell lib test that changes `ENGRAM_DATA_DIR` or picks a path from its value. The environment is process-global, so two locks would not block each other.
 // ADR-0282
@@ -195,18 +199,6 @@ impl DiscoveryError {
             _ => None,
         }
     }
-}
-
-/// Why the data folder's drive refused Engram before a spawn (ADR-0399) — the typed cause the shell band shows, translated where shown
-///   (ADR-0372 · ADR-0373).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum VolumeRefusal {
-    /// The drive does not store file ACLs (FAT, exFAT).
-    Unprotected,
-    /// Whether the drive stores file ACLs could not be read.
-    Unreadable,
 }
 
 /// A failed daemon start as `daemon_start` rejects it (the frontend reads it — `src/api/daemonControl.ts`). `refusal` = the

@@ -26,7 +26,6 @@ use engram_dashboard_command::ErrorCode;
 use engram_dashboard_lib::layout::SpawnChoice;
 use uuid::Uuid;
 
-use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
 use engram_dashboard_lib::commands::reference_graph::open_refusal;
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
@@ -37,6 +36,7 @@ use engram_dashboard_lib::layout::apply::{
 use engram_dashboard_lib::layout::bands::{attach_share, PointCss, SizeCss};
 use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
 use engram_dashboard_lib::layout::geometry::{Insets, PxRect};
+use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
 use engram_dashboard_lib::layout::rows::{LayoutRow, RowFilter, SlotKind};
 use engram_dashboard_lib::layout::target::{
@@ -899,7 +899,7 @@ fn create_window_on_a_poisoned_lock_withdraws_the_window_it_opened() {
     }
 }
 
-// Passes through the real `PopupCounter`: the prefix pairs with the capabilities/popup.json glob (another label skips the Destroyed cleanup gate and leaks routing · subscriptions · Channels), and monotonicity prevents a closed-label re-build error. `popout.rs` has its own unit test of this contract; this one measures a different layer (through the service).
+// Passes through the real `PopupCounter`: the prefix pairs with the capabilities/popup.json glob (another label skips the Destroyed cleanup gate and leaks routing · subscriptions · Channels), and monotonicity prevents a closed-label re-build error. `layout/labels.rs` has its own unit test of this contract; this one measures a different layer (through the service).
 #[test]
 fn create_window_issues_monotonic_popup_labels_from_real_counter() {
     let w = World::new();
@@ -4048,7 +4048,7 @@ fn reads_observe_writes_immediately() {
 
 // ── dock_tab (TRD S21-slot-docking §3-3) ──────────────────────
 //
-// Not measured here: a new window's place straddling no monitor going to the default place (Tauri window port → `lib_unit` test of `resolve_place` in `state::placement`); the new window closed before attaching with a tombstone, and a window closing during the reuse move (model part of the close request → `commands::popout` tests in `lib_unit`).
+// Not measured here: a new window's place straddling no monitor going to the default place (Tauri window port → `lib_unit` test of `resolve_place` in `state::landing`); the new window closed before attaching with a tombstone, and a window closing during the reuse move (model part of the close request → `commands::popout` tests in `lib_unit`).
 
 // ADR-0057 ①–④ — the ownership pair matches on both sides · one owner window per View · the active one is a tab of that window · main tabs ≥ 1.
 fn assert_invariants(w: &World) {

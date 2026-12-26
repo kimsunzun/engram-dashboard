@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 use super::boot_plugin::{report_restore_warning, ResolveResult, StateSession};
 use super::convert::{RestoreWarning, Restored};
-use super::placement::{land, Fallback, Landing, MonitorArea};
+use super::landing::{land, Fallback, Landing, MonitorArea};
 use super::schema::{StateFile, WindowKind};
 use crate::layout::manager::WindowLabel;
 use crate::layout::{
@@ -1734,7 +1734,7 @@ mod tests {
         }
     }
 
-    // Issues monotonically in the form without run marker (`slot-popup-<n>`) so tests can write the expected label literally; the real `PopupCounter` form and that (length, characters) order is issue order are measured by the `commands::popout` tests.
+    // Issues monotonically in the form without run marker (`slot-popup-<n>`) so tests can write the expected label literally; the real `PopupCounter` form and that (length, characters) order is issue order are measured by the `layout::labels` tests.
     #[derive(Default)]
     struct SeqLabels(std::sync::atomic::AtomicU64);
 

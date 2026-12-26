@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use engram_dashboard_base::sync;
 use tauri::{AppHandle, Manager};
 
-use crate::commands::popout::is_popup_label;
 use crate::commands::spare::is_spare_window;
 use crate::commands::window_ctl::TauriOps;
 use crate::daemon_client::DaemonClient;
+use crate::layout::labels::is_popup_label;
 use crate::layout::window_ctl::{self, Activation, HideOrigin, WindowOps};
 use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
 use crate::spare::pool::TrayShow;
@@ -1041,7 +1041,7 @@ mod tests {
     // An issued label carries a run marker — the order is decided by the sequence number after it (even if the marker is only digits).
     #[test]
     fn ui_windows_orders_issued_popouts_by_their_trailing_number() {
-        use crate::commands::popout::popup_label;
+        use crate::layout::labels::popup_label;
         let (ten, two) = (popup_label(10), popup_label(2));
         let labels = [ten.as_str(), "main", two.as_str()];
         assert_eq!(ui_windows(labels), [two.as_str(), ten.as_str(), "main"]);

@@ -97,7 +97,7 @@ fn runtime_status(data_dir: &Path) -> serde_json::Value {
     use std::net::TcpStream;
     use tokio_tungstenite::tungstenite::{self, Message};
 
-    let layout = engram_dashboard_lib::discovery::DataLayout::new(data_dir);
+    let layout = engram_dashboard_lib::data_layout::DataLayout::new(data_dir);
     let info = engram_dashboard_protocol::DaemonInfo::parse(
         &std::fs::read(layout.daemon_file()).expect("daemon.json"),
     )
@@ -227,7 +227,7 @@ enum RecordAt {
 /// Copies a root-level record (a pre-ADR-0264 daemon's) to this app's location once it names a live pid.
 fn adopt_root_record(data_dir: &Path, timeout: Duration) {
     let root = data_dir.join("daemon.json");
-    let target = engram_dashboard_lib::discovery::DataLayout::new(data_dir).daemon_file();
+    let target = engram_dashboard_lib::data_layout::DataLayout::new(data_dir).daemon_file();
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let live = std::fs::read(&root).ok().filter(|bytes| {
@@ -521,7 +521,7 @@ fn diag_send_with_close_mode(mode: &str) -> bool {
     let mut guard = Guard { child };
 
     let daemon_pid = wait_published(&data_dir, Duration::from_secs(15)).expect("published");
-    let layout = engram_dashboard_lib::discovery::DataLayout::new(&data_dir);
+    let layout = engram_dashboard_lib::data_layout::DataLayout::new(&data_dir);
     let info =
         engram_dashboard_protocol::DaemonInfo::parse(&std::fs::read(layout.daemon_file()).unwrap())
             .unwrap();

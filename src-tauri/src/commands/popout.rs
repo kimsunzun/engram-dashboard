@@ -1,60 +1,27 @@
-//! Slot popup detach (`move_slot_to_window`) invoke shell + runtime window label · build · destroy (= the apply service's OS window port and label issuing port adapter, `crate::layout::apply`) — tab-owning model (ADR-0057).
+//! Runtime window build · destroy (= the apply service's OS window port adapter, `crate::layout::apply`) and the cleanup of a window that goes — tab-owning model (ADR-0057). Labels = `crate::layout::labels`.
 //!
-//! §5 LLM control surface: a human right-click (`slot.popout` of the frontend registry → `viewStore.moveSlotToWindow` invoke) and the LLM (`slot.popout` of the bus) land on the same apply service — no MOVE logic is in this file (`apply::move_slot_to_window`); what remains is translation into the Tauri world (window build · destroy · existence check, label · tab name issuing, window cleanup).
-//! The two paths join only in the backend: before the invoke the frontend clears the slot's render mode override (`clearRenderMode` in `src/store/viewStore.ts`), the bus path has no such step, so a dead slot id's override remains in the webview. `slot.close` · `slot.assignAgent` · `layout.setSlotContent` have the same gap. Resolving it belongs to a follow-up that lifts webview-owned state into the backend — do not imitate it here (the shell holds no such state).
+//! §5 LLM control surface: a human path and the LLM's bus verb land on the same apply service — no layout logic is in this file; what remains is translation into the Tauri world (window build · destroy · existence check, window cleanup).
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindow,
+    AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use uuid::Uuid;
 
-use crate::commands::layout::{resolve_window, RouterSubs, TauriEvents};
 use crate::daemon_client::DaemonClient;
 use crate::first_paint::NewWindowShow;
+use crate::layout::labels::POPUP_LABEL_PREFIX;
 use crate::layout::tab_name::window_title;
 use crate::layout::{
-    apply, LabelSource, LayoutState, MoveFailed, MoveStep, SlotMove, SpareClaim, WindowHost,
-    WindowPlace, MAIN_WINDOW_LABEL,
+    LayoutState, MoveFailed, MoveStep, SpareClaim, WindowHost, WindowPlace, MAIN_WINDOW_LABEL,
 };
 use crate::output_router::{DropCause, OutputRouter};
 use crate::spare::pool::Opening;
-use crate::state::placement::{self, Fallback};
+use crate::state::landing::{resolve_place, usable_size, Fallback, MonitorArea};
+use crate::state::placement;
 use crate::webview_env::{Backdrop, WebviewEnv};
-
-// Popup/runtime window label prefix. Paired with the `"slot-popup-*"` glob of capabilities/popup.json · usage-links.json (change them together). Covers create_window too (ADR-0057/G8): the Destroyed cleanup gate `is_popup_label` is reused, and with another label cleanup is skipped → routing/subscription/Channel leak.
-const POPUP_LABEL_PREFIX: &str = "slot-popup-";
-
-// Run marker — 8 lowercase hex characters drawn once per process (TRD S26-window-chrome §4-5 · main decision M8). The sequence number restarts from 1 each run, so without the marker a bus caller holding a previous run's label would pick a different window of this run. A same-marker collision with a previous run (2⁻³²) is accepted.
-fn run_marker() -> &'static str {
-    static RUN: OnceLock<String> = OnceLock::new();
-    RUN.get_or_init(|| Uuid::new_v4().simple().to_string()[..8].to_string())
-}
-
-pub fn popup_label(n: u64) -> String {
-    format!("{POPUP_LABEL_PREFIX}{}-{n}", run_marker())
-}
-
-// Monotonic counter issuing popup/runtime window labels, app-level shared (app.manage). No-reuse invariant: `fetch_add` only increases and is not rolled back when a window closes (avoids a closed-label re-build error).
-#[derive(Default)]
-pub struct PopupCounter(pub AtomicU64);
-
-impl PopupCounter {
-    // ADR-0302 — window state command (no reuse of pop-out labels)
-    fn next_label(&self) -> String {
-        popup_label(self.0.fetch_add(1, Ordering::Relaxed) + 1)
-    }
-}
-
-impl LabelSource for PopupCounter {
-    fn next_label(&self) -> String {
-        PopupCounter::next_label(self)
-    }
-}
 
 pub(crate) struct TauriWindowHost<'a> {
     pub app: &'a AppHandle,
@@ -241,11 +208,11 @@ fn place_claimed(
 fn spare_spot(
     label: &str,
     at: Option<&WindowPlace>,
-    monitors: &[placement::MonitorArea],
+    monitors: &[MonitorArea],
     scale: f64,
 ) -> ((i32, i32), (f64, f64)) {
     let landed = at.and_then(|at| {
-        placement::resolve_place(
+        resolve_place(
             label,
             at,
             POPOUT_DEFAULT_SIZE,
@@ -257,17 +224,13 @@ fn spare_spot(
         return ((landing.x, landing.y), (bounds.w(), bounds.h()));
     }
     let size = at
-        .and_then(|at| placement::usable_size(at.size))
+        .and_then(|at| usable_size(at.size))
         .unwrap_or(POPOUT_DEFAULT_SIZE);
     let (x, y) = cascade_position(label);
     (
         ((x * scale).round() as i32, (y * scale).round() as i32),
         size,
     )
-}
-
-pub fn is_popup_label(label: &str) -> bool {
-    label.starts_with(POPUP_LABEL_PREFIX)
 }
 
 // URL key = `?window=<label>` (ADR-0057/§3-3): the popup page draws "this window's active tab", authoritative in the backend `windows[label].active`.
@@ -286,7 +249,7 @@ fn cascade_position(label: &str) -> (f64, f64) {
     (140.0 + step * 72.0, 110.0 + step * 60.0)
 }
 
-// Build a runtime window with WebviewWindowBuilder (call only outside the lock — deadlock). The webview environment is attached by the common finish (`WebviewEnv::finish`) — omitted, a ghost window (ADR-0054).
+// Build a runtime window with WebviewWindowBuilder (call only outside the lock — deadlock). The webview environment is attached by the common finish (`commands::caption_style::finish`) — omitted, a ghost window (ADR-0054).
 // `at` = the first place for the builder; `None` = the label sequence's staircase place · default size. Placing a saved place exactly is the caller's job after building (`state::placement`): tao unfolds the builder's logical position with the scale of the first fitting monitor in enumeration order (tao 0.35 `platform_impl/windows/window.rs` `init`), so mixed scales can land it on another monitor.
 // Built hidden — showing is the caller's job: after place · maximize it is shown at first paint (`first_paint::hold_window`), or after runtime restore acceptance puts it in the model and decides to show (`first_paint::reveal_held` · TRD S21-storage §6-7 ② ④).
 pub(crate) fn build_runtime_window(
@@ -318,7 +281,7 @@ fn open_runtime_window_at(
         Some(_) => placement::monitors(app),
         None => Vec::new(),
     };
-    match placement::resolve_place(
+    match resolve_place(
         label,
         at,
         POPOUT_DEFAULT_SIZE,
@@ -347,7 +310,7 @@ fn open_runtime_window_at(
             crate::first_paint::hold_built(&window, activate, opened);
         }
         None => {
-            let (w, h) = placement::usable_size(at.size).unwrap_or(POPOUT_DEFAULT_SIZE);
+            let (w, h) = usable_size(at.size).unwrap_or(POPOUT_DEFAULT_SIZE);
             let (x, y) = cascade_position(label);
             let window = build_window(
                 app,
@@ -400,7 +363,8 @@ pub(crate) fn build_runtime_webview<'a>(
     let env = app.try_state::<Arc<WebviewEnv>>().ok_or_else(|| {
         "runtime window creation failed: webview environment is not registered".to_owned()
     })?;
-    let finished = env.finish(
+    let finished = crate::commands::caption_style::finish(
+        &env,
         WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into())),
         Backdrop::for_window(app, label),
     );
@@ -462,36 +426,6 @@ pub(crate) fn try_destroy_window(app: &AppHandle, label: &str) -> Result<(), Str
             Ok(())
         }
     }
-}
-
-// MOVE a slot to a new tab of another window — logic · lock discipline · rollback are owned by the apply service. `async fn` required: avoids a WebviewWindowBuilder deadlock (a new-window target is built in the service's phase B).
-#[tauri::command]
-pub async fn move_slot_to_window(
-    app: AppHandle,
-    state: State<'_, LayoutState>,
-    router: State<'_, Arc<OutputRouter>>,
-    counter: State<'_, Arc<PopupCounter>>,
-    client: State<'_, Arc<DaemonClient>>,
-    view_id: Uuid,
-    slot_id: Uuid,
-    to_window: Option<String>,
-) -> Result<SlotMove, String> {
-    let to_window = to_window
-        .map(|window| resolve_window(&state, &window))
-        .transpose()?;
-    apply::move_slot_to_window(
-        &state,
-        &RouterSubs {
-            router: &router,
-            client: &client,
-        },
-        &TauriEvents { app: &app },
-        &TauriWindowHost { app: &app },
-        &**counter,
-        view_id,
-        slot_id,
-        to_window,
-    )
 }
 
 // Window Destroyed cleanup (lifetime/leak critical — multi-tab, G1). When a popup/runtime window closes (titlebar close · forced destroy · destroy via close_tab/close_window · Close windows), the lib.rs Destroyed arm calls this. For a titlebar close the close request ([`close_requested_popup_window`]) already cleared the model, so only the recompute · releasing the closing window's number · detaching the Channel remain here; the number is released by this — the caller does not release it separately (TRD S26-window-chrome §4-1).
@@ -607,6 +541,7 @@ pub(crate) fn drop_window_in_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::labels::popup_label;
     use crate::ui_host::{ui_gate, UiPhase};
 
     // ADR-0447: with no UI the pool is never asked — its claim would start a spare build (a WebView).
@@ -661,59 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn popup_counter_monotonic_never_reuses() {
-        let c = PopupCounter::default();
-        let a = c.next_label();
-        let b = c.next_label();
-        assert_eq!(a, popup_label(1));
-        assert_eq!(b, popup_label(2));
-        assert_ne!(a, b, "labels must not be reused — monotonic increase");
-    }
-
-    // TRD S26-window-chrome §4-5 · §10-1 — `slot-popup-<lowercase hex 8>-<n>` (8 lowercase hex digits) · the marker is one per run even with several issuers.
-    #[test]
-    fn popup_labels_carry_one_run_marker_per_process() {
-        let a = PopupCounter::default().next_label();
-        let b = PopupCounter::default().next_label();
-        assert_eq!(
-            a, b,
-            "the first label of the two issuers is the same — one marker per process"
-        );
-        let (run, n) = a
-            .strip_prefix(POPUP_LABEL_PREFIX)
-            .and_then(|rest| rest.split_once('-'))
-            .expect("prefix · marker · sequence number");
-        assert_eq!(n, "1");
-        assert_eq!(run.len(), 8, "{a}");
-        assert!(
-            run.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "lowercase hex: {a}"
-        );
-        assert_eq!(run, run_marker());
-    }
-
-    // Boot · runtime restore line pop-outs up by (length, characters) order to recover issue order (`state::placement` · `state::restore`) — with the run marker attached that is still issue order, including when the digit count grows (9 → 10).
-    #[test]
-    fn popup_labels_sorted_by_length_then_text_come_back_in_issue_order() {
-        let c = PopupCounter::default();
-        let issued: Vec<String> = (0..12).map(|_| c.next_label()).collect();
-        let mut sorted = issued.clone();
-        sorted.reverse();
-        sorted.sort_by_key(|label| (label.len(), label.clone()));
-        assert_eq!(sorted, issued);
-    }
-
-    #[test]
-    fn is_popup_label_matches_prefix_only() {
-        assert!(is_popup_label(&popup_label(1)));
-        assert!(is_popup_label("slot-popup-1"));
-        assert!(is_popup_label("slot-popup-42"));
-        assert!(!is_popup_label("main"));
-        assert!(!is_popup_label("x-slot-popup-1"));
-    }
-
-    #[test]
     fn window_url_uses_window_key() {
         // ADR-0057
         assert_eq!(
@@ -733,7 +615,7 @@ mod tests {
 
     // ── place of an entrusted prewarmed window (TRD S21-slot-docking §3-9 「`open_at` (handed-over label)」 · I18) ──
 
-    const SCREEN: placement::MonitorArea = placement::MonitorArea {
+    const SCREEN: MonitorArea = MonitorArea {
         x: 0,
         y: 0,
         w: 1920,
@@ -793,13 +675,17 @@ mod close_request_tests {
     use std::sync::Mutex;
 
     use tokio::runtime::Handle;
+    use uuid::Uuid;
 
     use super::*;
+    use crate::commands::layout::RouterSubs;
     use crate::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
+    use crate::layout::labels::{popup_label, PopupCounter};
     use crate::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
     use crate::layout::{
-        tree, DockDest, DockRequest, LayoutError, LayoutEvents, SlotContent, SubscriptionSync,
-        ViewManager, ViewSnapshot, WindowBounds, WindowPlacement, WindowTabsPayload,
+        apply, tree, DockDest, DockRequest, LayoutError, LayoutEvents, SlotContent,
+        SubscriptionSync, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement,
+        WindowTabsPayload,
     };
 
     const POPUP: &str = "slot-popup-7";

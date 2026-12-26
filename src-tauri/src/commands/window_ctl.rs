@@ -114,7 +114,7 @@ impl WindowControl for TauriWindowControl {
 
     // Pop-out labels only — main is always in the model, and any other label is not built by the shell. Prewarm pool windows are excluded: they wait hidden for the next new window, so closing one or recording a wish on it would carry over to the taken-in window.
     fn is_unmodeled(&self, label: &str) -> bool {
-        crate::commands::popout::is_popup_label(label)
+        crate::layout::labels::is_popup_label(label)
             && self.app.get_webview_window(label).is_some()
             && !crate::commands::spare::is_spare_window(&self.app, label)
     }

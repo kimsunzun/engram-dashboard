@@ -17,8 +17,8 @@ use super::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use super::usage_interest::InterestAction;
 use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageInterest};
 use crate::commands::layout::OwnedSubs;
-use crate::commands::popout::PopupCounter;
 use crate::layout::commands::{make_table, LayoutPorts, CATALOG_VERSION};
+use crate::layout::labels::PopupCounter;
 use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, OsWindowState, ShowAll, UnloadAll, WindowAction, WindowControl,
 };

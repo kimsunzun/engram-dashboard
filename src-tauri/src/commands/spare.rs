@@ -7,13 +7,14 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
-use crate::commands::popout::PopupCounter;
 use crate::layout::apply;
+use crate::layout::labels::PopupCounter;
 use crate::layout::{LayoutState, SpareClaim};
 pub(crate) use crate::spare::elapsed_ms;
 use crate::spare::pool::Opening;
-use crate::spare::wire::{SpareAdopted, WindowRoleReply, EVT_SPARE_ADOPTED};
+use crate::spare::wire::{SpareAdopted, EVT_SPARE_ADOPTED};
 use crate::spare::{CommitPort, SpareState};
+use crate::window_facts::WindowRoleReply;
 
 /// The calling window's current role (synchronous) — `invoke('window_role', { adoptable })`. The webview sets up listening for `spare:adopted` at mount, then asks; `spare` → draw in waiting mode (TRD §3-9). `adoptable` = that listening was set up — a pool window with `false` is taken out of the pool, closed and `unknown` (I28). A window waiting to be shown after adoption also carries its adoption number (I26). Wiring inside the webview, so not in the bus command table.
 // ADR-0299

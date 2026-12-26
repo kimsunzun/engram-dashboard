@@ -42,8 +42,9 @@ use super::wire::{ShellIn, ShellWire};
 use super::{DaemonKey, HandleToken};
 use crate::daemon_client::events::DaemonEvents;
 use crate::daemon_client::protocol_state;
-use crate::daemon_client::{AgentNamesSink, Band, ConnectionState, ConnectionStatus};
-use crate::discovery::VolumeRefusal;
+use crate::daemon_client::{
+    AgentNamesSink, Band, ConnectionState, ConnectionStatus, VolumeRefusal,
+};
 
 /// One routed result, in the order the driver applies them.
 #[cfg_attr(test, derive(Debug))]

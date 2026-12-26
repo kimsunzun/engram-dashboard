@@ -13,12 +13,12 @@ use pool::{
     ClaimStep, CommitDecision, Gone, Listen, Measure, NoBuild, Opening, SpareMeasures, SparePool,
     TrayShow,
 };
-use wire::{WindowRole, WindowRoleReply};
 
 use crate::layout::manager::WindowLabel;
 use crate::layout::{
     apply, LabelSource, LayoutError, LayoutState, SpareClaim, UiMetrics, ViewManager,
 };
+use crate::window_facts::{WindowRole, WindowRoleReply};
 
 /// Upper bound on waiting for a prewarmed window being built (I2) — beyond it, build a new one. The window being built holds the main thread so even a new build queues behind it, hence more generous than one build (≈160 ms). A judgment, not a measurement.
 pub const BUILD_WAIT: Duration = Duration::from_secs(1);

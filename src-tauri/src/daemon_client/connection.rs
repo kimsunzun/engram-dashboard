@@ -66,10 +66,9 @@ use super::replay_events::{
 };
 use super::replay_flight::{encode_marker_frame, ReplayFlightSet};
 use super::{
-    AgentNamesSink, ConnectionStatus, SharedUsageInterest, CHANNEL_GONE, NOT_CONNECTED,
-    NO_REQUEST_ID, REPLAY_UNSENT,
+    AgentNamesSink, ConnectionStatus, SharedUsageInterest, VolumeRefusal, CHANNEL_GONE,
+    NOT_CONNECTED, NO_REQUEST_ID, REPLAY_UNSENT,
 };
-use crate::discovery::VolumeRefusal;
 use crate::output_channel::{send_to_windows, WindowChannelRegistry};
 use crate::output_router::{OutputRouter, WindowLabel};
 

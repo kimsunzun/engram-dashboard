@@ -13,17 +13,19 @@ use engram_dashboard_protocol::{
     SpawnDelivery,
 };
 
-use crate::commands::popout::{PopupCounter, TauriWindowHost};
+use crate::commands::popout::TauriWindowHost;
 use crate::commands::settings::TauriSettingsEvents;
 use crate::commands::window_ctl::TauriWindowControl;
 use crate::daemon_client::protocol_state::CommandFailure;
 use crate::daemon_client::DaemonClient;
 use crate::layout::apply;
+use crate::layout::labels::PopupCounter;
 use crate::layout::window_arg;
 use crate::layout::{
-    AgentSpawner, LayoutEvents, LayoutState, MoveFailed, NewWindow, SlotContent, SpareClaim,
-    SpawnChoice, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync,
-    UiMetrics, ViewManager, ViewSnapshot, WindowHost, WindowPlace, WindowTabsPayload,
+    AgentSpawner, LayoutEvents, LayoutState, MoveFailed, NewWindow, SlotContent, SlotMove,
+    SpareClaim, SpawnChoice, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied,
+    SubscriptionSync, UiMetrics, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
+    WindowTabsPayload,
 };
 use crate::output_router::{OutputRouter, SubscriptionDelta};
 use crate::settings::SettingsService;
@@ -811,6 +813,38 @@ pub fn resolve_spatial(
         .map(|window| resolve_window(&state, &window))
         .transpose()?;
     apply::resolve_spatial(&state, &token, window.as_deref(), view_id)
+}
+
+// §5 LLM control surface: a human right-click (`slot.popout` of the frontend registry → `viewStore.moveSlotToWindow` invoke) and the LLM (`slot.popout` of the bus) land on the same apply service — no MOVE logic is in this file (`apply::move_slot_to_window`).
+// The two paths join only in the backend: before the invoke the frontend clears the slot's render mode override (`clearRenderMode` in `src/store/viewStore.ts`), the bus path has no such step, so a dead slot id's override remains in the webview. `slot.close` · `slot.assignAgent` · `layout.setSlotContent` have the same gap. Resolving it belongs to a follow-up that lifts webview-owned state into the backend — do not imitate it here (the shell holds no such state).
+// MOVE a slot to a new tab of another window — logic · lock discipline · rollback are owned by the apply service. `async fn` required: avoids a WebviewWindowBuilder deadlock (a new-window target is built in the service's phase B).
+#[tauri::command]
+pub async fn move_slot_to_window(
+    app: AppHandle,
+    state: State<'_, LayoutState>,
+    router: State<'_, Arc<OutputRouter>>,
+    counter: State<'_, Arc<PopupCounter>>,
+    client: State<'_, Arc<DaemonClient>>,
+    view_id: Uuid,
+    slot_id: Uuid,
+    to_window: Option<String>,
+) -> Result<SlotMove, String> {
+    let to_window = to_window
+        .map(|window| resolve_window(&state, &window))
+        .transpose()?;
+    apply::move_slot_to_window(
+        &state,
+        &RouterSubs {
+            router: &router,
+            client: &client,
+        },
+        &TauriEvents { app: &app },
+        &TauriWindowHost { app: &app },
+        &**counter,
+        view_id,
+        slot_id,
+        to_window,
+    )
 }
 
 #[cfg(test)]

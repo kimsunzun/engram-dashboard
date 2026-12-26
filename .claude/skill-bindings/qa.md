@@ -19,7 +19,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 | Shell change that alters a Tauri command · IPC response format | affected set | on · GUI |
 | Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | affected set | on · GUI |
 | claude · codex lane paths ("Local lanes") | affected set + that lane | per row |
-| `src-tauri/src/discovery/**` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` · `src-tauri/src/daemon_client/start.rs` · `src-tauri/src/daemon_client/control.rs` · `src-tauri/src/app_exit.rs` | affected set + shell real-daemon lane | per row |
+| `src-tauri/src/discovery/**` · `src-tauri/src/data_layout.rs` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` · `src-tauri/src/daemon_client/start.rs` · `src-tauri/src/daemon_client/control.rs` · `src-tauri/src/app_exit.rs` | affected set + shell real-daemon lane | per row |
 | `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | affected set + real host runtime lane | off |
 | Anything else | affected set | off |
 | Cannot decide what a change reaches | affected set + full CI run | per row |

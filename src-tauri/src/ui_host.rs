@@ -24,6 +24,7 @@ use crate::output_router::{AgentKey, OutputRouter};
 use crate::state::placement::MainWindowFailed;
 use crate::state::restore::RestoreCoordinator;
 use crate::theme::ThemeControl;
+use crate::ui_build::{self, mark_model_windows};
 use crate::webview_env::WebviewEnv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -97,6 +98,12 @@ pub(crate) fn built_gate(phase: UiPhase) -> Result<(), &'static str> {
         UiPhase::Building => Err(UI_OPENING),
         UiPhase::Absent | UiPhase::Unloading | UiPhase::Failed => Err(UI_NOT_OPEN),
     }
+}
+
+/// Whether `phase` is a built UI for the daemon's approval route (`daemon_client::peer_watch`).
+// ADR-0468 decision 1
+fn ui_built(phase: UiPhase) -> bool {
+    phase == UiPhase::Built
 }
 
 /// What a request found when it ran: the phase before its own transition, or `Exiting` (the exiting flag was set — every request does nothing).
@@ -642,23 +649,6 @@ pub(crate) fn is_unloading(app: &AppHandle) -> bool {
     managed(app).is_some_and(|ui| ui.core.phase() == UiPhase::Unloading)
 }
 
-/// Sets every model window's usage-interest visibility mark — a window with no OS window counts as visible (`daemon_client::usage_interest` header), so a `--hidden` boot marks them hidden or the usage subscription would stay on with no UI.
-// ADR-0443 decision 2
-pub(crate) fn mark_model_windows(layout: &LayoutState, client: &DaemonClient, visible: bool) {
-    match layout.0.lock() {
-        Ok(mgr) => {
-            for label in mgr.windows.keys() {
-                client.usage_window_visibility(label, visible, &mgr);
-            }
-        }
-        Err(_) => tracing::error!(
-            module = "ui_host",
-            visible,
-            "the layout lock is poisoned, so the usage-interest marks were not set"
-        ),
-    }
-}
-
 /// Empties the router, then sends Unsubscribe for every agent it held — router first, as `commands::popout::drop_window_in_model` does, so a replay request taken in between finds no target. Call under the layout lock (`OutputRouter::rebuild`'s contract).
 fn unroute(router: &OutputRouter, mut unsubscribe: impl FnMut(AgentKey)) {
     for agent in router.clear() {
@@ -731,58 +721,32 @@ impl UiBuildSteps for TauriBuildSteps<'_> {
         )
     }
 
-    // Apply the OS title once to each built window, after ⑨ removed the popouts it could not open from the model. Without it the title stays at the build-time "Engram" until the next tab change. (TRD S26-window-chrome §4-4 ③)
     fn sync_titles(&self) {
-        if let Err(e) = crate::layout::apply::sync_titles(
-            &self.0.layout,
-            &crate::commands::layout::TauriEvents { app: &self.0.app },
-        ) {
-            tracing::warn!("could not apply the window titles after boot (applied on the next tab change): {e}");
-        }
+        ui_build::sync_titles(&self.0.app, &self.0.layout);
     }
 
-    // The boot-stage plugin runs before the client and could not call it, and it must follow ⑨ (popout removal). Without it, agent output of restored slots goes to no window until the next layout change.
     fn resync_subscriptions(&self) {
         let inputs = self.0;
         if let Some(client) = &inputs.client {
-            match inputs.layout.0.lock() {
-                Ok(mgr) => crate::layout::SubscriptionSync::resync(
-                    &crate::commands::layout::RouterSubs {
-                        router: &inputs.router,
-                        client,
-                    },
-                    &mgr,
-                ),
-                Err(_) => {
-                    tracing::error!("the layout lock is poisoned, so the post-boot subscription recompute could not run")
-                }
-            }
+            ui_build::resync_subscriptions(&inputs.layout, &inputs.router, client);
         }
     }
 
-    // Restore coordinator ports (TRD S21-storage §6-7). They hold only an `AppHandle`, so a rebuild after Close windows keeps the first ones (ADR-0460).
     fn attach_restore_ports(&self) {
         let inputs = self.0;
-        if inputs.restore.ports_attached() {
-            return;
-        }
-        inputs.restore.attach(crate::state::restore::RestorePorts {
-            windows: Arc::new(crate::state::placement::TauriRestoreWindows::new(
+        ui_build::attach_restore_ports(
+            &inputs.app,
+            &inputs.restore,
+            Arc::new(crate::state::placement::TauriRestoreWindows::new(
                 inputs.app.clone(),
             )),
-            events: Arc::new(crate::commands::layout::OwnedEvents {
-                app: inputs.app.clone(),
-            }),
-            subs: Arc::new(crate::commands::layout::AppSubscriptions {
-                app: inputs.app.clone(),
-            }),
-            themes: inputs.themes.clone(),
-        });
+            &inputs.themes,
+        );
     }
 
     fn phase_changed(&self, phase: UiPhase) {
         if let Some(client) = &self.0.client {
-            client.peer_ui_phase_changed(phase);
+            client.peer_ui_phase_changed(ui_built(phase));
         }
     }
 
@@ -962,6 +926,20 @@ mod tests {
         );
         sync::lock(&host.core.state).phase = UiPhase::Built;
         assert_eq!(host.require_ui(), Ok(()));
+    }
+
+    // ADR-0468 decision 1
+    #[test]
+    fn only_the_built_phase_is_a_built_ui() {
+        for (phase, built) in [
+            (UiPhase::Absent, false),
+            (UiPhase::Building, false),
+            (UiPhase::Built, true),
+            (UiPhase::Unloading, false),
+            (UiPhase::Failed, false),
+        ] {
+            assert_eq!(ui_built(phase), built, "{phase:?}");
+        }
     }
 
     // The daemon's and the CLI's unknown-command clauses and the shell's `window.showAll` declaration name the same command (`tests/layout_commands.rs` pins the declaration).

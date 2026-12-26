@@ -28,7 +28,7 @@ use engram_dashboard_protocol::{AgentCommand, AgentEvent};
 use serde_json::Value;
 
 use crate::daemon_client::protocol_state::CommandFailure;
-use crate::state::placement::MonitorArea;
+use crate::state::landing::MonitorArea;
 
 /// The label prefix of every block window — the `Destroyed` arm and the close invoke recognise a block window by it, and
 /// `capabilities/launch-blocked.json` grants these windows their IPC by the same glob (change them together).

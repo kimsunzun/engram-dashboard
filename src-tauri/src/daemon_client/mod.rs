@@ -131,6 +131,18 @@ pub enum Band {
     Volume { unreadable: bool },
 }
 
+/// Why the data folder's drive refused Engram before a spawn (ADR-0399) — the typed cause the shell band shows, translated where shown
+///   (ADR-0372 · ADR-0373).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VolumeRefusal {
+    /// The drive does not store file ACLs (FAT, exFAT).
+    Unprotected,
+    /// Whether the drive stores file ACLs could not be read.
+    Unreadable,
+}
+
 /// The shared handle to one shell's usage interest ([`UsageInterest`]) — held by the connection driver, the side that changes the interest (layout recompute · hide · shrink timer) and the webview pull (TRD S21 usage-limit-slot §1-7).
 /// Lock order = `ViewManager → this lock`. A nudge ([`DaemonClient::nudge_usage_interest`]) issued inside this lock only sends to the actor (non-blocking); the driver takes the ViewManager lock ([`AgentNamesSink`]) holding no lock, so there is no reverse order. Inside this lock run only [`UsageInterest`] methods, that nudge and the driver's usage-subscribe queueing (queued here on purpose so read order = queue order; `Peer::notify_in` is a non-blocking leaf and the peer is looked up before the lock); emits happen after release (ADR-0006).
 /// Poison is recovered from: a panic leaving the state half-fixed costs a subscription out of step or a missed delivery target that the next recompute · snapshot reconciliation · new socket repairs, whereas propagating the poison would kill the connection task and stop output and commands.
@@ -547,6 +559,15 @@ impl DaemonClient {
         self.link.ensure().await
     }
 
+    pub fn ensure_in_background(self: &Arc<Self>) {
+        let client = self.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = client.ensure().await {
+                tracing::info!(error = %e, "attaching to the daemon did not succeed — the link retries in the background");
+            }
+        });
+    }
+
     /// Explicit close (wsTransport `close()`) — no reconnect. Returns at once; every window learns `down` through routing. Contract: `LinkClient::close`.
     pub fn close(&self) {
         self.link.close();
@@ -665,9 +686,9 @@ impl DaemonClient {
 
     /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under
     ///   the peer-watch lock, so two wants reach the driver in the order they were decided.
-    pub(crate) fn peer_ui_phase_changed(&self, phase: crate::ui_host::UiPhase) {
+    pub(crate) fn peer_ui_phase_changed(&self, ui_built: bool) {
         let mut watch = sync::lock(&self.peer);
-        if let Some(want) = watch.phase_changed(phase) {
+        if let Some(want) = watch.phase_changed(ui_built) {
             self.link.set_peer_want(want);
         }
     }

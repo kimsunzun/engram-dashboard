@@ -20,8 +20,8 @@ use engram_dashboard_transport::{
 use super::handshake::loggable;
 use super::wire::{json_class, ShellWire};
 use crate::daemon_client::shutdown::StopReason;
-use crate::discovery::layout::DAEMON_FILE;
-use crate::discovery::{check_acceptable, AcceptCheck, DataLayout, PidLiveness};
+use crate::data_layout::{DataLayout, DAEMON_FILE};
+use crate::discovery::{check_acceptable, AcceptCheck, PidLiveness};
 
 /// The daemon one stop flight aims at — its dial target, credential, protocol version and process identity, all from one `daemon.json` read (and the token read after it). `Debug` shows no token ([`Secret`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

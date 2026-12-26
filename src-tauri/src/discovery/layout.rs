@@ -1,9 +1,10 @@
-//! Data folder — root finding · the shell-side layout ([`DataLayout`]).
-//! The root rule · the `daemon.json` place · `logs\` are copies of the daemon's `data_dir` — the shell has no production dependency on the daemon crate, so it keeps its own, and a same-path test binds whether the two copies yield the same path (ADR-0271 decision 4). The canonical explanation of the rule is the daemon's; changing it changes both copies in the same change.
-//! The shell folder names (`shell\…` · `webview\`) are canonical here and a disk contract — changed, the data of existing folders is left unread; no code moves it over (ADR-0264 — old data is discarded).
+//! Data folder — root finding (the layout below the root = [`DataLayout`]).
+//! The root rule is a copy of the daemon's `data_dir` — the shell has no production dependency on the daemon crate, so it keeps its own, and a same-path test binds whether the two copies yield the same path (ADR-0271 decision 4). The canonical explanation of the rule is the daemon's; changing it changes both copies in the same change.
 // ADR-0271 · ADR-0282 · ADR-0264
 
 use std::path::{Path, PathBuf};
+
+use crate::data_layout::DataLayout;
 
 const DATA_DIR_ENV: &str = "ENGRAM_DATA_DIR";
 
@@ -13,18 +14,6 @@ const DATA_DIR_ENV: &str = "ENGRAM_DATA_DIR";
 const LOCAL_DATA_DIR: &str = ".engram-dev";
 
 const RELEASE_DATA_DIR: &str = "data";
-
-/// Connection and lock file name — the daemon writes it, the shell and scripts read it (ADR-0135: lock file = connection file).
-pub(crate) const DAEMON_FILE: &str = "daemon.json";
-
-const DAEMON_DIR: &str = "daemon";
-const SHELL_DIR: &str = "shell";
-const CONFIG_DIR: &str = "config";
-const STATE_DIR: &str = "state";
-/// Disposable contents: the lock + connection file · the per-account shell-token file · the spawn attachment files carrying agent tokens · the temp folder.
-const RUN_DIR: &str = "run";
-const WEBVIEW_DIR: &str = "webview";
-const LOGS_DIR: &str = "logs";
 
 /// The data directory of the engram process — a copy of the daemon's `data_dir::default_data_dir` (priority · branch explanation is on `default_data_root` there).
 pub fn default_data_dir() -> PathBuf {
@@ -60,6 +49,11 @@ pub fn default_data_dir() -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(RELEASE_DATA_DIR)
     }
+}
+
+/// The shell-side layout of this process's data folder ([`default_data_dir`]).
+pub fn resolve_data_layout() -> DataLayout {
+    DataLayout::new(default_data_dir())
 }
 
 /// If the `ENGRAM_DATA_DIR` override is active, that path; an empty value is unset. Single source: more than one place asks "is the override on" (e.g. the precheck of `ensure_daemon`), and diverging decisions would look at a folder the daemon does not use.
@@ -106,89 +100,12 @@ fn is_workspace_root(dir: &Path) -> bool {
     }
 }
 
-/// The shell-side layout of one data folder (`root`) — only computes paths, never looks at the disk. The daemon folder is known only by the `daemon.json` place (a copy); the rest is the daemon's `data_dir::DataLayout` (ADR-0271 decision 4), and the shell does not create the daemon folder.
-// ADR-0264 · ADR-0271
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataLayout {
-    root: PathBuf,
-}
-
-impl DataLayout {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    pub fn resolve() -> Self {
-        Self::new(default_data_dir())
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The daemon's lock and connection file — the record clients read is published only here.
-    pub fn daemon_file(&self) -> PathBuf {
-        self.root.join(DAEMON_DIR).join(RUN_DIR).join(DAEMON_FILE)
-    }
-
-    /// `account`'s shell-token file next to [`Self::daemon_file`] — the name is protocol's, shared with the daemon (ADR-0395).
-    pub fn token_file(&self, account: &str) -> PathBuf {
-        self.root
-            .join(DAEMON_DIR)
-            .join(RUN_DIR)
-            .join(engram_dashboard_protocol::token_file_name(account))
-    }
-
-    pub fn shell_config_dir(&self) -> PathBuf {
-        self.root.join(SHELL_DIR).join(CONFIG_DIR)
-    }
-
-    pub fn shell_state_dir(&self) -> PathBuf {
-        self.root.join(SHELL_DIR).join(STATE_DIR)
-    }
-
-    pub fn shell_run_dir(&self) -> PathBuf {
-        self.root.join(SHELL_DIR).join(RUN_DIR)
-    }
-
-    pub fn webview_dir(&self) -> PathBuf {
-        self.root.join(WEBVIEW_DIR)
-    }
-
-    /// ADR-0264
-    pub fn logs_dir(&self) -> PathBuf {
-        self.root.join(LOGS_DIR)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
 
     use engram_dashboard_daemon::data_dir as daemon;
-
-    #[test]
-    fn every_shell_path_hangs_off_the_root_in_its_component_and_kind() {
-        let root = PathBuf::from("R");
-        let l = DataLayout::new(&root);
-        assert_eq!(l.root(), root.as_path());
-        assert_eq!(
-            l.daemon_file(),
-            root.join("daemon").join("run").join("daemon.json")
-        );
-        assert_eq!(
-            l.token_file("S-1-5-21-9"),
-            root.join("daemon")
-                .join("run")
-                .join("daemon-token.S-1-5-21-9")
-        );
-        assert_eq!(l.shell_config_dir(), root.join("shell").join("config"));
-        assert_eq!(l.shell_state_dir(), root.join("shell").join("state"));
-        assert_eq!(l.shell_run_dir(), root.join("shell").join("run"));
-        assert_eq!(l.webview_dir(), root.join("webview"));
-        assert_eq!(l.logs_dir(), root.join("logs"));
-    }
 
     // ── same path as the daemon source of truth (ADR-0271 decision 4) ─────────────────────────────────────────
     // Relies on the shell → (dev) daemon edge (kept — ADR-0286); on the day it is removed, this test's place is decided again. It always runs as debug, so the release-branch body of the root rule cannot be compared (only the helper `release_data_dir` is measured), and it cannot catch a copy omitting one walk-up marker — this repository's root has both markers (the marker test exists only in the daemon).

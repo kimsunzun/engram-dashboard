@@ -1,4 +1,4 @@
-//! Two tab-drop invoke shells (`tab_drop` · `window_frame`) and their Tauri adapter — reading input after a drag ends (platform) · window getters · emitting events (`tab_drop:done` · `window:frame`). Processing · decision · ledger are `crate::tab_drop`. `window:frame` is pushed not only for place recording but on that window's focus event too ([`push_window_focus`]), carrying the front-window field (`focused`) and the caption look (`caption` — platform `caption_style`) (TRD S26-window-chrome §6-5).
+//! Two tab-drop invoke shells (`tab_drop` · `window_frame`) and their Tauri adapter — reading input after a drag ends (platform) · window getters · emitting events (`tab_drop:done` · `window:frame`). Processing · decision · ledger are `crate::tab_drop`; the window facts are `crate::window_facts`. `window:frame` is pushed not only for place recording but on that window's focus event too ([`push_window_focus`]), carrying the front-window field (`focused`) and the caption look (`caption` — platform `caption_style`) (TRD S26-window-chrome §6-5).
 //! Both are wiring inside the webview, not in the bus command table: a drop is the end of a mouse release with a branch reading input state, which the LLM must not imitate. The LLM command for the same action is T-65 `tab.dock` on the same `layout::apply::dock_tab`.
 // ADR-0296
 // TRD S21-slot-docking §3
@@ -9,17 +9,15 @@ use engram_dashboard_platform::{input, window as os};
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::commands::layout::{RouterSubs, TauriEvents};
-use crate::commands::popout::{PopupCounter, TauriWindowHost};
+use crate::commands::popout::TauriWindowHost;
 use crate::daemon_client::DaemonClient;
+use crate::layout::labels::PopupCounter;
 use crate::layout::{LayoutState, WindowAttrs};
 use crate::output_router::OutputRouter;
 use crate::tab_drop::plan::{InputNow, PhysPoint, TopAt};
-use crate::tab_drop::wire::{
-    CaptionChrome, DropTo, TabDrop, TabDropDone, TabDropReply, WindowFrame,
-};
-use crate::tab_drop::{
-    self, Arrival, DropBook, DropPorts, DropShell, FrameBook, FrameGeom, FrameSeen,
-};
+use crate::tab_drop::wire::{DropTo, TabDrop, TabDropDone, TabDropReply};
+use crate::tab_drop::{self, Arrival, DropBook, DropPorts, DropShell};
+use crate::window_facts::{self, CaptionChrome, FrameBook, FrameGeom, FrameSeen, WindowFrame};
 
 pub const EVT_TAB_DROP_DONE: &str = "tab_drop:done";
 pub const EVT_WINDOW_FRAME: &str = "window:frame";
@@ -81,7 +79,7 @@ pub async fn tab_drop(
     ))
 }
 
-/// The calling window's window facts (synchronous) — `invoke('window_frame')`. The webview pulls once at mount; later changes are pushed by `window:frame`. Restore size · maximize = model values · frame = counted by the getters now (rule = `tab_drop::pull_frame`) · front window = the current OS foreground-window decision. A window not in the tab model → `Err`.
+/// The calling window's window facts (synchronous) — `invoke('window_frame')`. The webview pulls once at mount; later changes are pushed by `window:frame`. Restore size · maximize = model values · frame = counted by the getters now (rule = `window_facts::pull_frame`) · front window = the current OS foreground-window decision. A window not in the tab model → `Err`.
 // TRD S21-slot-docking §3-8 · TRD S26-window-chrome §6-5
 #[tauri::command]
 pub fn window_frame(
@@ -104,10 +102,10 @@ pub fn window_frame(
         focused: crate::commands::window_ctl::is_foreground(&window),
         caption: caption_chrome(),
     };
-    Ok(tab_drop::pull_frame(&frames, label, seen))
+    Ok(window_facts::pull_frame(&frames, label, seen))
 }
 
-/// Called after the place-recording path (`state::placement::record`) wrote to the model — emits `window:frame` to that window only when its window facts changed (rule = `tab_drop::push_frame`). Front window = the current OS foreground-window decision. Call without holding any lock — it calls the getters.
+/// Called after the place-recording path (`state::placement::record`) wrote to the model — emits `window:frame` to that window only when its window facts changed (rule = `window_facts::push_frame`). Front window = the current OS foreground-window decision. Call without holding any lock — it calls the getters.
 // TRD S21-slot-docking §3-8
 pub(crate) fn push_window_frame(window: &Window, minimized: bool, attrs: WindowAttrs) {
     let focused = crate::commands::window_ctl::is_foreground(window);
@@ -153,7 +151,7 @@ fn push(window: &Window, minimized: bool, attrs: WindowAttrs, focused: bool) {
         focused,
         caption: caption_chrome(),
     };
-    tab_drop::push_frame(&frames, label, seen, |frame| {
+    window_facts::push_frame(&frames, label, seen, |frame| {
         if let Err(e) = app.emit_to(label, EVT_WINDOW_FRAME, frame) {
             tracing::warn!(
                 module = "dock",

@@ -25,7 +25,6 @@ use super::restore::{
 };
 use super::saver::{self, CloseFlag, RequestOutcome, SaveOutcome, SaverClock, SaverHandle};
 use super::schema::Screen;
-use crate::discovery::DataLayout;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
 use crate::ui_text::Lang;
@@ -79,7 +78,7 @@ impl RestoreNotifier for TauriRestoreNotifier {
 
 impl Boot {
     fn run(self) {
-        let paths = DataLayout::resolve();
+        let paths = crate::discovery::resolve_data_layout();
         // ⓪ Writes to a different file from the daemon (`app-*.log`) — two processes sharing one file mix lines. The folder is the same data folder as the daemon, so a startup failure's two logs gather in one place.
         let log_file = logging::init_logging_with_file(&paths.logs_dir(), logging::LogKind::App);
         // If the primary folder is unusable the log path can fall under `%TEMP%`, so apart from the return value nothing tells where it writes (same reason as "decide the data folder" in the daemon's `run()`).
@@ -443,11 +442,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::commands::popout::{popup_label, PopupCounter};
+    use crate::layout::labels::{popup_label, PopupCounter};
     use crate::layout::{LayoutEvents, TabName, ViewSnapshot, WindowBounds, WindowTabsPayload};
     use crate::state::codec;
+    use crate::state::landing::{Landing, MonitorArea};
     use crate::state::lock::LOCK_FILE;
-    use crate::state::placement::{Landing, MonitorArea};
     use crate::state::restore::{
         AnswerEnd, RestoreCoordinator, RestorePorts, RestoreStatusView, RestoreWindows,
         SubscriptionSource,

@@ -1,5 +1,8 @@
 pub mod agent;
 pub mod autostart;
+// The one finish of every window the PC builds — webview environment, then caption styling.
+pub(crate) mod caption_style;
+pub mod daemon_link;
 pub mod discovery;
 pub mod first_paint;
 // ADR-0528: `keybindings_get` · `keybindings_write` and the `keybindings:changed` notification.
@@ -37,6 +40,7 @@ pub mod window_ctl;
 
 pub use agent::*;
 pub use autostart::*;
+pub use daemon_link::*;
 pub use discovery::*;
 pub use first_paint::*;
 pub use keybindings::*;

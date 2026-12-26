@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::daemon_client::start::{SpawnOptions, StartOrigin};
-use crate::daemon_client::{ConnectionStatus, DaemonClient};
+use crate::daemon_client::DaemonClient;
 use crate::discovery::{self, StartFailure};
 
 /// The daemon's address as handed to the WebView by `discover_daemon` · `daemon_start` · `read_daemon_info`.
@@ -119,31 +119,6 @@ pub fn daemon_status() -> Result<DaemonStatusDto, String> {
 pub fn read_daemon_info() -> Result<Option<DaemonInfoDto>, String> {
     let data_dir = discovery::default_data_dir();
     Ok(discovery::read_live_daemon(&data_dir).map(DaemonInfoDto::from))
-}
-
-// T7c: the TauriTransport.start() entry point — attach-only (ADR-0442: no window path starts the daemon; `daemon_start` is the explicit start).
-#[tauri::command]
-pub async fn daemon_connect(client: tauri::State<'_, Arc<DaemonClient>>) -> Result<(), String> {
-    client.connect().await.map_err(|e| e.to_string())
-}
-
-// T7c: the TauriTransport.ensureReady() entry point (attach-only, no-spawn) — the frontend calls it with invoke (corresponds to WsTransport.ensureReady()).
-#[tauri::command]
-pub async fn daemon_ensure(
-    client: tauri::State<'_, std::sync::Arc<crate::daemon_client::DaemonClient>>,
-) -> Result<(), String> {
-    client.ensure().await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn daemon_close(client: tauri::State<'_, std::sync::Arc<crate::daemon_client::DaemonClient>>) {
-    client.close();
-}
-
-// Reload self-heal pull (Fix-D). The Rust DaemonClient emits `daemon-connection-state` only on status changes — connect()/ensure() on an already connected link answers Ok with no emit (the driver's routing emits on changes only). So after a webview reload (TauriTransport recreated, _state='down') the new window cannot learn "already connected", cannot register its output Channel, and replay/live are cut off (a per-window blind spot); the frontend self-heal pulls this command once after registering its listeners. It returns the `daemon-connection-state` payload itself (`ConnectionStatus`), so the frontend feeds it through the event handler's path.
-#[tauri::command]
-pub fn daemon_connection_state(client: tauri::State<'_, Arc<DaemonClient>>) -> ConnectionStatus {
-    client.status()
 }
 
 #[cfg(test)]

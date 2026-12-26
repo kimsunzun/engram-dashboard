@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use engram_dashboard_command::{CommandDecl, CommandTable, OwnerLookup, OwnerToken};
 
 use crate::commands::layout::RouterSubs;
-use crate::commands::popout::{close_requested_popup_window, drop_window_in_model, PopupCounter};
+use crate::commands::popout::{close_requested_popup_window, drop_window_in_model};
 use crate::daemon_client::inbound::{BoxedTask, InboundReceiver, TaskSpawner, ViewCommandPort};
 use crate::daemon_client::link::endpoint::{Current, Endpoint};
 use crate::daemon_client::link::route::{AUTH_REFUSED, VERSION_REFUSED};
@@ -46,6 +46,7 @@ use crate::daemon_client::{Band, ConnectionState, ConnectionStatus, DaemonClient
 use crate::discovery::tests::FakeVolume;
 use crate::discovery::{check_data_dir_volume, DiscoveryError, LaunchGate};
 use crate::layout::commands::CATALOG_VERSION;
+use crate::layout::labels::PopupCounter;
 use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;
 use crate::output_router::DropCause;
@@ -2249,8 +2250,7 @@ async fn the_peer_want_goes_out_on_change_and_on_every_connection() {
 async fn a_built_ui_subscribes_and_every_new_connection_hears_it_again() {
     let h = Harness::new(live());
     let endpoint = h.connected().await;
-    h.client
-        .peer_ui_phase_changed(crate::ui_host::UiPhase::Built);
+    h.client.peer_ui_phase_changed(true);
     assert_eq!(
         label(&h.command(&endpoint).await),
         "peer:true",
@@ -3448,7 +3448,7 @@ async fn within<F: std::future::Future>(what: &str, wait: F) -> F::Output {
 /// Writes what a daemon publishes into `dir`, in its order — this account's token file, then the endpoint record (ADR-0395); this test
 ///   process's pid stands for a live daemon, and its listener (this process too) passes the real account check.
 fn write_daemon_record(dir: &std::path::Path, port: u16, token: &str) {
-    let layout = crate::discovery::DataLayout::new(dir);
+    let layout = crate::data_layout::DataLayout::new(dir);
     let path = layout.daemon_file();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let account = engram_dashboard_platform::account::current_account_id().expect("account");

@@ -120,7 +120,7 @@ pub trait LayoutEvents: Send + Sync {
 
 /// Where the window port places a window (a new window · the window to move in docking).
 ///
-/// - `pos` = **physical** outer top-left (the unit of `outer_position`; a logical position points at two monitors with one value when scales differ — `state::placement` head). `None` = no position picked.
+/// - `pos` = **physical** outer top-left (the unit of `outer_position`; a logical position points at two monitors with one value when scales differ — `state::landing` head). `None` = no position picked.
 /// - `size` = **logical** inner size. `None` = no size picked. (TRD S21-slot-docking §3-3 · §3-5)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowPlace {
@@ -1998,7 +1998,7 @@ pub struct DockOutcome {
 /// - `NewWindow` (new window): open the window first outside the lock, then redo the same decision and attach.
 /// - `NewWindow` (reuse): move the source window outside the lock (no model change); it neither re-decides nor reverts.
 ///
-/// ★Do not call `NewWindow` from the main thread or inside a synchronous command★: the new window build deadlocks (same reason `commands::popout::move_slot_to_window` is async). `Seam` · `TabBar` open no window and can be called from any thread (an emptied source window is only closed). (TRD S21-slot-docking §3-2 ④; TRD S21-slot-docking §3-2 ④ · §3-3)
+/// ★Do not call `NewWindow` from the main thread or inside a synchronous command★: the new window build deadlocks (same reason `commands::layout::move_slot_to_window` is async). `Seam` · `TabBar` open no window and can be called from any thread (an emptied source window is only closed). (TRD S21-slot-docking §3-2 ④; TRD S21-slot-docking §3-2 ④ · §3-3)
 pub fn dock_tab(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,

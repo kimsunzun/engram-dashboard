@@ -19,7 +19,7 @@ use crate::launch_block::{
 };
 use crate::layout::MAIN_WINDOW_LABEL;
 use crate::output_channel::WindowChannelRegistry;
-use crate::state::placement::MonitorArea;
+use crate::state::landing::MonitorArea;
 
 // ── Daemon reads ───────────────────────────────────────────────────────────────────────────
 

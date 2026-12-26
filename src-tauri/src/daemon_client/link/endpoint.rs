@@ -18,8 +18,8 @@ use engram_dashboard_transport::{Address, SocketEnds};
 use super::account::{verify_server, Accounts, CheckFailure, OsAccounts};
 use super::wire::json_class;
 use super::DaemonKey;
-use crate::discovery::layout::DAEMON_FILE;
-use crate::discovery::{check_acceptable, AcceptCheck, DataLayout, PidLiveness, RealLiveness};
+use crate::data_layout::{DataLayout, DAEMON_FILE};
+use crate::discovery::{check_acceptable, AcceptCheck, PidLiveness, RealLiveness};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {

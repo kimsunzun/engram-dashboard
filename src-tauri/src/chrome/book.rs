@@ -273,7 +273,7 @@ pub(crate) fn report_min(
 }
 
 pub(crate) trait MinWindow {
-    /// If the normal size is narrower than `min_w` (logical px), widen it to that width and pull it into the work area (`state::placement::fit_min_width`). `Ok(true)` = moved · `Ok(false)` = nothing to widen.
+    /// If the normal size is narrower than `min_w` (logical px), widen it to that width and pull it into the work area (`state::landing::fit_min_width`). `Ok(true)` = moved · `Ok(false)` = nothing to widen.
     fn widen_to(&self, min_w: u32) -> Result<bool, String>;
     /// Apply the OS minimum size — `min` = the logical inner px the web reported; keeping the inner size from shrinking below it is the real implementation's job ([`os_min_size`]).
     fn apply_min_size(&self, min: MinSize) -> Result<(), String>;

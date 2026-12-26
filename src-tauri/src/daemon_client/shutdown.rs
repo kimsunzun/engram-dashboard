@@ -620,15 +620,6 @@ impl DaemonClient {
             StopOutcome::Timeout
         })
     }
-
-    pub fn ensure_in_background(self: &Arc<Self>) {
-        let client = self.clone();
-        self.rt.spawn(async move {
-            if let Err(e) = client.ensure().await {
-                tracing::info!(error = %e, "attaching to the daemon did not succeed — the link retries in the background");
-            }
-        });
-    }
 }
 
 #[cfg(test)]
