@@ -10,20 +10,20 @@ The phone and tablet client of the user's own daemon. Status: design talk with t
 - Order: system structure, then UI, then the work.
 - PC-only code (windows, tray, starting the daemon) is split off as modules.
 - What outside extensions may do is limited; settle the inside first.
+- Tabs belong to each device; tabs made on the PC do not show on the phone (2026-12-27): 「pc에서 만든 탭은 폰에 안보여도됨. 어차피 저장도 공유못하잖아」.
 
 ## Proposed, not decided
 
 - One project built for PC, Android and iOS (Tauri's default layout), instead of a separate phone project.
 - Shell code splits three ways: a shared crate (daemon link, tab and split rules), PC-only modules, mobile-only modules. Cut at the traits that exist today: `Dialer`, `EndpointSource`, `DaemonEnsure`, `WindowHost` / `WindowControl`.
-- Slot content is shared; only the frame around the slots is made for the phone. Splits of one tab become pages on a phone; a tablet keeps the splits.
+- Slot content is shared; only the frame around the slots is made for the phone. On a phone each slot added to a tab is one page; a tablet keeps the splits. No layout map on the phone: it only made sense for tabs split on the PC.
 - First piece of work: the daemon publishes working / your turn / failed. It needs no phone and no iroh check.
 
 ## Open
 
-- Do tabs made on the PC show on the phone, or does each device keep its own? (asked 2026-12-24, no answer yet; proposed: its own)
 - How a phone is registered with a PC and what it may do (T-183, T-11).
 - Does `src-tauri` build for Android at all? Not tried. Korean input in the terminal and chat speed in the phone WebView: not measured.
-- The two-PC check of S37 (iroh) is still the user's to run.
+- The two-PC check of S37 (iroh) was run at home 2026-12-26/27: PC to PC works, also over a phone hotspot; the checks left are in `docs/unverified-tests.md` on the S69 branch. It covers daemon to daemon only; a phone client's own connection (T-183) does not exist yet.
 
 ## Documents
 
