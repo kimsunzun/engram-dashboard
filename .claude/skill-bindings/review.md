@@ -14,7 +14,7 @@
 
 Give every reviewer the same bundle.
 
-- **Design principles** = `CLAUDE.md` 「Design principles」 · **runtime invariants** = `docs/architecture.md`. Pick and give the items that apply to the touched code.
+- **Design principles** = `CLAUDE.md` 「Design principles」 · **runtime invariants** = the I1… index in `docs/architecture.md` and the comments it points to. Pick and give the items that apply to the touched code.
 - **Decisions on the touched code** = extract anchors with `rg -n "ADR-\d{4}" <changed files>` and give the ADRs they point to (`docs/decisions/`) along with them.
 - **Command handlers do not panic; they fail with a `CommandError` value** — a panic outside the contained places (agent pump · input writer) ends the process. (ADR-0292 · ADR-0293)
 - **Do not add new global handles** — LLM control rides on the daemon bus and `__engramCmd`. Check = `rg "\)\.__ENGRAM_|\)\.__engram" src/ -g '!*.test.*'` — in the results `__engramCmd` is the official surface and the rest are gaps. If lines increased compared with before the change, flag it.

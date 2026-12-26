@@ -4,6 +4,7 @@
 // ADR-0429: it renders in the window's top layer (a portal to the document body) at its natural size, kept inside the boundary, and capped at the
 //   boundary size — a box the user can point at scrolls inside; a tooltip takes no pointer, so it is clipped instead (ADR-0431) and its content
 //   must say what it left out. The cap and the full height count the border only when the caller's look sets `box-sizing: border-box`.
+// ADR-0498: every new popup is placed through this layer. Not on it yet: the usage popup (`UsageSlot.tsx` `placePopup`).
 // A descendant marked `data-autofocus` takes the focus once, when the box is first shown — React's `autoFocus` runs while the box is still
 //   hidden for measuring, and a hidden element takes no focus.
 // A box goes with its tab: while the tab it was opened in is not shown (`tabShown.ts`) it is not drawn, and a popup that is to close
@@ -32,8 +33,8 @@ export interface FloatingLayerProps extends HTMLAttributes<HTMLDivElement> {
   /** Takes no pointer and is clipped at the cap instead of scrolling. */
   tooltip?: boolean
   /**
-   * false = rendered where the caller is, not in the top layer — only for `SlotContextMenu`, which predates ADR-0429 and keeps its place
-   * inside the slot until it is audited (`docs/architecture.md` frontend rules).
+   * false = rendered where the caller is, not in the top layer — only for `SlotContextMenu`, which predates ADR-0429 and stays inside the
+   * slot until its audit (T-280). No new use: a popup opened from a slot never renders inside the slot's DOM.
    */
   portal?: boolean
   /** Called after the box was first placed (shown, so it can take the focus from here on) and each time its place changes. */

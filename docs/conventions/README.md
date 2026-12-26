@@ -4,7 +4,7 @@ The shared rules of this repository. Read the file for what you are touching bef
 
 | You are touching | Read |
 |---|---|
-| Any dialog or popup | `settings-ui-conventions.md` rules 7, 11, 12 (asks before leaving, one at a time, a press outside does nothing) · `ui-rules.md` R7, R15, R16 |
+| Any dialog or popup | `settings-ui-conventions.md` rules 7, 11, 12 (asks before leaving, one at a time, a press outside does nothing) · `ui-rules.md` R7, R15, R16, R18–R23 |
 | A settings page | `settings-ui-conventions.md` |
 | A control that waits for the daemon, on any screen | `settings-ui-conventions.md` rule 6 (shared piece `src/components/ui/daemonWait.tsx`) |
 | A notice band | `ui-rules.md` R14 (shared piece `src/components/layout/NoticeBand.tsx`) |

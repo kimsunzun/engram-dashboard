@@ -33,9 +33,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 
 | Folder/file | What it is |
 |---|---|
-| `architecture.md` | The map: processes, crates, how they connect, runtime invariants. No per-topic docs beside it — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「Reference」). |
-| `reference/structure/` | Five topics written before 2026-12-02, being folded into code comments and `architecture.md`, then deleted. |
-
+| `architecture.md` | The map: processes, crates, how they connect, which folder to open, and an index of the runtime invariants. No per-topic docs beside it — a promise other code relies on is written as a comment right above the code that would break it (`../.claude/skill-bindings/implement.md` 「Reference」). |
 ### Conventions — rules to follow
 
 | Folder/file | What it is |
@@ -93,4 +91,4 @@ Do not maintain this in duplicate in this file (to prevent rot). Single sources:
 
 ## Moved folders
 
-Records keep the paths of their time. `docs/handbook/` is now `docs/workflow/` · `docs/testing-strategy.md` is `docs/workflow/testing-strategy.md` · the `*-conventions.md` files and `ui-rules.md` moved from `docs/reference/` to `docs/conventions/` (all 2026-12-25) · `docs/reference/architecture.md` is `docs/architecture.md` (2026-12-27).
+Records keep the paths of their time. `docs/handbook/` is now `docs/workflow/` · `docs/testing-strategy.md` is `docs/workflow/testing-strategy.md` · the `*-conventions.md` files and `ui-rules.md` moved from `docs/reference/` to `docs/conventions/` (all 2026-12-25) · `docs/reference/architecture.md` is `docs/architecture.md`; `docs/reference/structure/` was folded into code comments and deleted (2026-12-27).

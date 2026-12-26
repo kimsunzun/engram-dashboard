@@ -12,8 +12,9 @@
 //! - An optional hook ([`OnRecorded`]) runs on the listener after each birth went in (the ACP kill on arrival).
 //! - Each listener round runs inside `panic::contain` (ADR-0475 decision 17); a caught panic latches the port as a failed take does.
 //!
-//! ★The record lock and the fence lock are leaves★ — while held: fields, `Vec`, `Arc` clone and take-out only; no OS call, handle
-//!   close (the last drop of an `Arc<Birth>`), logging or other lock. Never held together. A poisoned lock is used as it is.
+//! ★The record lock and the fence lock are leaves★ — while held: fields, `Vec`, `Arc` clone and take-out only, plus a monotonic
+//!   clock read under the fence lock; no other OS call, handle close (the last drop of an `Arc<Birth>`), logging or other lock. Never
+//!   held together. A poisoned lock is used as it is.
 // ADR-0262
 // ADR-0475
 

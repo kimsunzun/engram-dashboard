@@ -94,7 +94,8 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings
       onClose={onClose}
       markerPrefix="slot-menu"
       menuRef={ref}
-      // Predates ADR-0429 and keeps its place inside the slot until it is audited (`docs/architecture.md` frontend rules).
+      // ADR-0429: a popup opened from a slot renders in the window's top layer, never inside the slot's DOM. This menu predates the rule and
+      //   stays in the slot until its audit (T-280) — do not copy `portal={false}`.
       portal={false}
     />
   )

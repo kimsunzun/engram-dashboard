@@ -37,7 +37,8 @@ use engram_dashboard_plugin_host::HarnessRegistry;
 use crate::conn_port::FrameFanout;
 use crate::data_dir::{install_root_of, DataLayout, RELEASE_BUILD};
 
-/// The host lock's name in the install folder.
+/// The host lock's name in the install folder (`scripts/build-release.ps1` `$HostLockName`).
+// ADR-0469
 pub const HOST_LOCK_FILE: &str = "runtime.lock.toml";
 
 /// The release's built-in runtime bundle folder in the install folder (`scripts/build-release.ps1` `$RuntimeDirName`).
@@ -62,7 +63,8 @@ pub const PREFETCH_ENV: &str = "ENGRAM_RUNTIME_PREFETCH";
 pub const TEST_LOCK_ENV: &str = "ENGRAM_RUNTIME_TEST_LOCK";
 
 /// The bytes a `runtime-fixtures` daemon exe holds and a plain one does not: a test that launches a separately built daemon
-/// finds them in the file before it runs it (`src-tauri/tests/stop_smoke.rs`). A `const`: a build that never reads it
+/// finds them in the file before it runs it (`src-tauri/tests/stop_smoke.rs`), and `scripts/build-release.ps1` reads this
+/// value from this file and refuses to package a daemon that holds it. A `const`: a build that never reads it
 /// (every build without the feature) emits no copy.
 pub const FIXTURE_MARKER: &str =
     "engram-runtime-fixtures-marker:5d0e7a1c-93b2-4f6e-b8aa-2c41d7f09e63";

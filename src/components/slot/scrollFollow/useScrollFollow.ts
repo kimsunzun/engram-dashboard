@@ -1,5 +1,5 @@
 // ADR-0242: DOM wiring for scroll-follow — measures inputs on the viewport node (scroll · wheel · key · size change), feeds the pure core (`followCore.ts`), and writes the returned position to `scrollTop`. Both slots (RichSlot · DomSlot) use the same hook; a slot only plugs `viewportRef` into ScrollArea and calls `pin()` on clear · send.
-// ★`viewportRef` · `pin` · `unpin` are the same function for the mount lifetime★ — state and node live outside render, so a slot's subscription effect never holds an old function; ★do not put them in its deps (`[viewId, agentId]`)★ (a shifting handle identity would resubscribe → replay — `docs/architecture.md` "Frontend rules").
+// ★`viewportRef` · `pin` · `unpin` are the same function for the mount lifetime★ — state and node live outside render, so a slot's subscription effect never holds an old function; ★do not put them in its deps★: those are the subscription key alone, `[viewId, agentId]` (ADR-0046 · ADR-0164 decision 8), and any other value that shifts resubscribes — the slot clears and asks for the full replay again.
 // ★Listeners attach to the viewport only — no global listeners★ (ADR-0242 — why `use-stick-to-bottom` was rejected).
 // Observation surface = `data-scroll-follow="pinned" | "free"` on the viewport (written directly, not through React state).
 

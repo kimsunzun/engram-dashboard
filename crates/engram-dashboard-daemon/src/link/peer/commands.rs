@@ -1389,6 +1389,8 @@ impl AppPeerState {
 
 impl crate::peer_state::PeerStateSource for AppPeerState {
     fn state(&self) -> PeerState {
+        // ADR-0389 d3: `list` directly, never `PeerCommands::call` — `call` makes this PC's identity on first need, and a push to the app
+        //   must not (the shell's `daemon_client::peer_cache` relies on it, so app start makes no ID).
         match list(
             &self.approvals,
             PeerListArgs {

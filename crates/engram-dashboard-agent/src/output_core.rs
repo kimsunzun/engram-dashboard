@@ -582,7 +582,8 @@ impl OutputCore {
 
     /// Terminal transition — called once by the pump after it leaves the loop; the finalize exactly-once gate absorbs duplicate calls.
     ///
-    /// The terminal notification emitter is the pump (= here) alone; the reason→AgentStatus mapping is the impl-spec table. ★The remaining
+    /// The terminal notification emitter is the pump (= here) alone — except a link whose pump thread could not start, which calls this
+    ///   itself (`acp/link.rs` `start`); the reason→AgentStatus mapping is the impl-spec table. ★The remaining
     ///   list items' `Dropped{AgentEnded}` go out before the terminal transition (ADR-0231)★ — subscribers see the terminal after the list
     ///   is closed.
     pub fn finish(&self, reason: TerminalReason) {
@@ -699,8 +700,7 @@ impl OutputCore {
     ///   normal kill path calls transport.shutdown() only after the manager completes
     /// enter_exiting() (only then does the pump wake and finish), so Exiting completes before terminal. The inversion window is only a
     ///   natural process exit overlapping kill — existing S9 behavior (manager.kill_agent's Exiting vs drain.transition's terminal). The
-    ///   frontend decides terminal by agent-list-updated (the list), not status_changed
-    /// (`docs/architecture.md` 「runtime invariants」 I4), so a late Exiting does not stick.
+    ///   frontend decides terminal by agent-list-updated (the list), not status_changed, so a late Exiting does not stick.
     pub fn enter_exiting(&self) -> bool {
         // If termination has already been handled, do not write Exiting (fast path — the real status field protection is the lock span below).
         if self.finalized.load(Ordering::Acquire) {

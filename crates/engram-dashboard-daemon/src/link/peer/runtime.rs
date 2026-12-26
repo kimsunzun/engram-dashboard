@@ -41,11 +41,11 @@
 //!   leaves the trusted list.
 //! - Lock order: the store lock before the verdict gate's write side, then the published state and the copies (a removal; a verdict holds
 //!   the gate's read side over the trust check, the link book and the mail kernel's lock); the publisher before the routes; the link book
-//!   before the copies (the rows); the store lock before the entry tokens; the refused-knock list before a read of the published state
-//!   (trust re-checked where a knock row or an ignore changes — nothing takes the knock list while holding the published state); the
-//!   knock list otherwise, the nearby list, the addresses book, the endpoint view, the network ring limiter, the in-flight counts, the
-//!   receive and overdue queues and the resync state are each taken alone and briefly (the handshake and the accept gate take theirs on
-//!   transport tasks). The host's checks of directory rows run before
+//!   before the copies (the rows); the store lock before the entry tokens; the addresses file's write lock before the addresses book. ★The
+//!   published state is innermost★: trust is read again under the refused-knock list, the link book, the copies, the publisher and the
+//!   addresses book, and nothing takes a lock while holding the published state. The knock list and the addresses book otherwise, the
+//!   nearby list, the endpoint view, the network ring limiter, the in-flight counts, the receive and overdue queues and the resync state
+//!   are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's checks of directory rows run before
 //!   the copies' lock is taken — again under it when this PC's agent ids changed in between.
 //!
 //! Not here: who may call which operation and asking a human (approvals), `peer.*` commands, and what mail means to the agents (the
@@ -359,6 +359,8 @@ struct Want {
     lan: bool,
 }
 
+/// The actor's mailbox. What comes from an endpoint or its links carries that endpoint's `epoch` — the actor drops a message of another
+///   epoch, so a late event of a closed endpoint never touches the running one.
 enum Msg {
     /// The published state changed.
     Changed,
@@ -1492,7 +1494,7 @@ fn log_start(published: &Published, dev: bool) {
     tracing::info!(pcs, "peer link started — endpoint off: {why}");
 }
 
-/// Clears the key and list temp files a crashed write left and logs what happened.
+/// Clears the key, list and last-addresses temp files a crashed write left and logs what happened.
 // ADR-0291 R12
 fn sweep(store: &PeerStore) {
     match store.sweep_temps() {
@@ -1728,6 +1730,9 @@ struct Retry {
     backoff: Duration,
 }
 
+/// The actor task's state (module head). ★It awaits only its endpoint's own calls (bind, event subscription, address read, close) and the
+///   links' closing within [`FLUSH`] — never a request to another PC★: revocations, redials ([`REDIAL_WAIT`]) and a stop
+///   ([`STOP_DEADLINE`]) wait in its mailbox meanwhile.
 struct Actor {
     core: Arc<Core>,
     rx: mpsc::UnboundedReceiver<Msg>,

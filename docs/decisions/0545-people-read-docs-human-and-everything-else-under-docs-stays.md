@@ -1,7 +1,7 @@
 # ADR-0545: People read docs/human and everything else under docs stays agent-facing
 
 - Status: Accepted (2026-12-24, basis: user decision 2026-12-24)
-- Related: Amends ADR-0435 (decision 1 path docs/reference/architecture.html) · ADR-0034 (document architecture) · ADR-0197 (per-topic structure docs, written for the user) · S74 (`docs/process/S74-human-docs/`) · `docs/research/human-docs-folder-naming-2026-12-24.md` · `docs/research/docs-folder-naming-2026-12-25.md` · `docs/research/living-reference-dual-audience-structure-2026-11-14.md`
+- Related: Amends ADR-0435 (decision 1 path docs/reference/architecture.html) · ADR-0034 (document architecture) · S74 (`docs/process/S74-human-docs/`) · `docs/research/human-docs-folder-naming-2026-12-24.md` · `docs/research/docs-folder-naming-2026-12-25.md` · `docs/research/living-reference-dual-audience-structure-2026-11-14.md` · Amends ADR-0197 (per-topic docs in reference/structure)
 
 ## Context
 `docs/` holds about 1,050 files, nearly all dense English markdown that agents read. The user reads pictures: 「인간이 보는건 그림이 대부분이어서 이미지로 샥 훓어볼수 있는 느낌?」. The only maintained page for people was `docs/reference/architecture.html`; 31 more HTML pages lay in the work folders with no list.
@@ -14,7 +14,7 @@
 5. **A page is redrawn when the user asks**, not with every code change. It names the commit and paths it was drawn from (`drawn-at` · `drawn-from`), and `node scripts/human-docs-stale.mjs` lists the pages whose sources changed since.
 6. **The overview page moves to `docs/human/architecture.html`.** GitHub Pages still publishes that one page only, at the same address (ADR-0435).
 7. **The 31 pages from past work stay in their folders**; `docs/human/index.html` lists them as records of their time.
-8. **Agent-facing folders are named after what they hold** (2026-12-25): `conventions/` = shared rules, split out of `reference/`; `workflow/` = how work is done, formerly `handbook/`; `reference/` goes away (2026-12-27): `architecture.md` lies directly under `docs/`, the capability table of the agent CLIs is back in `research/`, and the per-topic `structure/` docs are folded into code comments and `architecture.md`, then deleted. `conventions/README.md` says which rule file to read for what is being touched.
+8. **Agent-facing folders are named after what they hold** (2026-12-25): `conventions/` = shared rules, split out of `reference/`; `workflow/` = how work is done, formerly `handbook/`; `reference/` goes away (2026-12-27): `architecture.md` lies directly under `docs/`, the capability table of the agent CLIs is back in `research/`, and the per-topic `structure/` docs were folded into code comments and deleted. `architecture.md` is an outline — processes, connections, which folder to open, and a one-line index of the invariants whose full text stands at the code (user: 「결국 아키텍처는 너가 볼거니깐 그냥 흐름만 알수 있도록.」). `conventions/README.md` says which rule file to read for what is being touched.
 
 ## Rejected alternatives
 - `docs/guide/` — "guide" usually names a how-to manual and does not say who reads it (Vite `docs/guide/`); rejected directly by the user (「guide 라고 하면 햇깔리잖아」).

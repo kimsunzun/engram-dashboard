@@ -44,7 +44,9 @@ pub(crate) const MAX_OVERDUE_RUNNING: usize = 4;
 /// `ReplyOverdue` reports of one PC waiting (each request id once) — past it a report is dropped with a warning. A legitimate burst is
 ///   one report per overdue request in one sweep of the other PC.
 pub(crate) const MAX_OVERDUE_WAITING: usize = 256;
-/// The `Mail` request's transport deadline — the registry's request timeout, and the age past which an inbound frame is dropped.
+/// The `Mail` request's transport deadline — the registry's request timeout, and the age past which an inbound frame is dropped. The
+///   kernel's overdue grace is built on the same value (`ledger::REMOTE_TRANSPORT_DEADLINE`, pinned equal in the mail host's tests).
+// ADR-0388, ADR-0404
 pub(crate) const MAIL_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The daemon's side of mail and the directory, as the peer link calls it. ★Blocking calls★ — the link runs them on the blocking pool.

@@ -39,11 +39,11 @@ Sections:
 ## Reference
 
 - Convention docs (`docs/conventions/` — logging · LLM commands · debugging · failure reporting) are outside the 「Place」 rule below — they are documents that state rules to follow, not current behavior, and are not per-topic structure docs.
-- Place = `docs/architecture.md` only — connections between crates · runtime invariants (I1…). Do not create per-topic docs (`structure/`).
+- Place = `docs/architecture.md` only — an outline: connections between processes and crates · which folder to open · a one-line index of the runtime invariants (I1…), each pointing at the comment that states it in full. Do not create per-topic docs (`structure/`).
 - The only reader is AI agents (coders · reviewers). It is for work, not for the record. Agents read code quickly, so do not write what shows when the code is opened (structure · files · flow · constant values).
 - **Write a promise that other code relies on in the comment directly above the code that would break it** — on the function · type · constant to be edited, in 1~2 lines with the rule and the opposite place (file · symbol · ADR). If both sides are places to edit, on both sides. A missing comment is the defect (2026-12-02 A/B measurement: a rule written at the place being edited was kept even without docs, while a rule found only in another file · an ADR was missed).
 - A crate's `lib.rs` head comment · promise comments are current-behavior docs — fix them in the same commit as the change that made them wrong.
-- `architecture.md` holds only connections between crates · processes and invariants. A rule inside one crate goes in that code's comment. For 「why」, link the ADR. Do not write dates · history · line numbers.
+- `architecture.md` changes only when a process, a crate, a connection or a folder's job changes, or an invariant is added, dropped or moved. Every rule and detail goes in the code's comment. For 「why」, link the ADR. Do not write dates · history · line numbers.
 - Picture pages for people (`docs/human/`) are drawn or redrawn only when the user requests it, from the current code (`architecture.md` only tells where to look) — rules = `docs/README.md` 「For people」.
 
 ## User-facing HTML — only on request

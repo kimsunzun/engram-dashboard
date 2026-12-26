@@ -15,7 +15,7 @@
 //!   3. Asleep (profile exists, not in the roster) — enqueue and mark `pending`; it waits for the re-appearance flush. There is no wake (spec §8 v2).
 //! Mailbox overflow in any branch is `failed` + `MAILBOX_FULL` for that recipient only (spec §5 partial progress).
 //!
-//! ★One decision-source snapshot per send (ADR-0111 decision 2, ADR-0116)★: two physical lookups (session snapshot + profile list); re-taking it
+//! ★One decision-source snapshot per send (ADR-0111 decision 2, ADR-0116)★: one `addressing_sources` call (sessions + profile list + the listed PCs); re-taking it
 //! per recipient would bring back half-decisions. The profile-list race is bounded and accepted (spec §5); TTL and delete cleanup collect the residue.
 //!
 //! ★Ordering guarantee (ADR-0125, load-bearing)★: a recipient sees **enqueue order** — no seat reservation, no "is anything ahead of me" joining
@@ -133,6 +133,8 @@ pub enum SendStatus {
 }
 
 /// Per-recipient failure code (spec §6 row code — a **different axis** from the send-level bounce code).
+/// ★A new code★: list it in `ALL` (else a stored one cannot be read back) and decide its reply class in `reply_disposition` — unlisted there, a
+/// reply failing with it silently leaves the replier's contract open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailCode {
     /// ★A name in neither the roster nor the profiles★ (ADR-0116 decision 1). An asleep session is `pending`, not this; a live peer with no structured output
@@ -412,7 +414,7 @@ struct RemoteWiring {
 /// fix → whole bounce. `INVALID_SEND_ARGS` and `BODY_TOO_LARGE` are bounced by the entrance before reaching the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendReject {
-    /// An `@address` other than `@all` (or an `@` rule violation) → `GROUP_NOT_FOUND`; a whole bounce even with a mixed `to` (no half-success).
+    /// An `@address` other than `@all` / `@here` (or an `@` rule violation) → `GROUP_NOT_FOUND`; a whole bounce even with a mixed `to` (no half-success).
     GroupNotFound { name: String },
     /// The final recipient set (expansion ∪ explicit) is empty → `GROUP_EMPTY` (ADR-0114 decision 3); e.g. `["@all"]` with the sender as sole survivor.
     GroupEmpty,
@@ -501,7 +503,7 @@ pub trait DeliveryPort: Send + Sync {
     fn is_agent_live(&self, id: PeerId) -> bool;
 }
 
-/// ★The entrance decision source snapshot★ (spec §5, ADR-0116) — the output of `DeliveryPort::addressing_sources`. Both fields are facts at one moment and
+/// ★The entrance decision source snapshot★ (spec §5, ADR-0116) — the output of `DeliveryPort::addressing_sources`. `roster` and `dormant` are facts at one moment and
 /// must be consistent: `dormant` = profiles with no session in `roster` (empty intersection); the adapter guarantees it, the service assumes it.
 #[derive(Debug, Default, Clone)]
 pub struct AddressingSources {
@@ -583,7 +585,7 @@ struct MessagingState {
 /// ★Shared★: built as an `Arc<MessagingService>` at daemon boot; ingress (handle_send), the flush observer and the sweep task share one instance (lib.rs run()).
 pub struct MessagingService {
     state: Mutex<MessagingState>,
-    /// `@`address resolution source (ADR-0104 decision 1, ADR-0112 decision 1). v1 has only the stateless built-in `@all`, so it is an out-of-lock field (groups.rs header).
+    /// `@`address resolution source (ADR-0104 decision 1, ADR-0112 decision 1). It has only the stateless built-ins `@all` / `@here`, so it is an out-of-lock field (groups.rs header).
     groups: BuiltinGroups,
     port: Arc<dyn DeliveryPort>,
     registry: Arc<dyn ControlPlanePort>,
@@ -2225,6 +2227,9 @@ impl MessagingService {
         let st = self.state.lock().expect("messaging state poisoned");
         let mut items: Vec<OpenItemView> = Vec::new();
         // ① My undelivered items — by sender id (`from_id`); a daemon notice row has a nil `from_id`, so no agent catches it.
+        //   Local `Pending` only: a remote row's outcome is reported once, in the answer or by a notice (`seal_remote_answer`), so it is not
+        //   outstanding here; `message_state` still shows it (as `pending`).
+        // ADR-0393
         for r in st.ledger.all_records() {
             if r.from_id == me_id && r.status == DeliveryStatus::Pending {
                 items.push(OpenItemView {
@@ -2322,6 +2327,8 @@ impl MessagingService {
     /// ignored (logged).
     /// ★One final call per mail★ (`msg_id` to `node`): every tag of that mail still unsettled after `rows` is settled `Unconfirmed` here, so a
     ///   verdict that leaves a tag out cannot strand it.
+    /// ★Never injects here while a flush trigger is wired★: the daemon calls this holding the peer link's verdict gate (daemon `link/peer/runtime.rs`
+    ///   `Core::verdict_gate`, ADR-0390 decision 4), so an inline injection would hold `peer.remove` behind an agent's stdin.
     // ADR-0393
     pub fn handle_remote_verdict(&self, msg_id: &str, node: NodeRef, rows: &[RemoteRowVerdict]) {
         let now = Instant::now();
@@ -3226,7 +3233,7 @@ struct Addressing {
 /// decision is the caller's (`admission`).
 /// ★Row order is deterministic (pinned by tests — spec §5)★: explicit tokens in written order, then `@`expansion results in name lexicographic order; dedup keeps the first appearance (explicit
 /// precede expansion, so an overlapping recipient's position follows its explicit one).
-/// ★`@`address error = whole send-level bounce (ADR-0114 decision 3)★: `@name` other than `@all` or a rule violation → `GROUP_NOT_FOUND`; an empty final set → `GROUP_EMPTY` (judged on
+/// ★`@`address error = whole send-level bounce (ADR-0114 decision 3)★: `@name` other than `@all` / `@here` or a rule violation → `GROUP_NOT_FOUND`; an empty final set → `GROUP_EMPTY` (judged on
 /// expansion ∪ explicit, not per element).
 /// ★Sender exclusion in expansion (spec §4 — the spec is canonical, ADR-0111 decision 4 has no such wording)★: omit it and the sender receives its own broadcast. A direct-target self-send is delivered
 /// (exclusion applies only to expansion), so `["@all", "<own-name>"]` sends 1 row to oneself.
