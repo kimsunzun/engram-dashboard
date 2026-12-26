@@ -36,4 +36,4 @@ The phone and tablet client of the user's own daemon. Status: design talk with t
 - `../../research/mobile-client-survey-2026-12-13.md` — framework, iroh, notifications, distribution.
 - `../../research/mobile-usage-patterns-2026-12-22.md` — how other tools use the phone. Its section on Engram was read before S52 merged.
 - `../../research/mobile-ui-sharing-2026-12-24.md` — which UI layers ten products share.
-- Two more pages stay uncommitted in `.claude/explain/` of the worktree `engram-dashboard-wt-mobile` because they embed other products' store screenshots: `2026-12-22-mobile-usage.html`, `2026-12-24-mobile-slots.html` (slots and tabs on a phone).
+- Three more pages stay uncommitted in `.claude/explain/` of the worktree `engram-dashboard-wt-mobile` because they embed other products' store screenshots: `2026-12-22-mobile-usage.html`, `2026-12-24-mobile-slots.html` (slots and tabs on a phone; older than the proposals), `2026-12-27-mobile-ui-proposals.html` (other apps beside our proposal, 13 items).
