@@ -590,7 +590,7 @@ impl CommandDeliveries {
     /// Opens one round trip — ★[`deliver`] calls it **first of all**★. The reply comes to the seat returned.
     /// ★Open before doing anything★ — opening after writing the envelope lets a quick owner's outcome arrive before the seat and get nothing, and if another stage of `route` makes the answer that answer goes out without going through the table at all (module header rule 1).
     /// ★Do not overwrite an already taken key★: overwriting quietly erases the earlier round trip's seat and that caller hangs until the deadline. The meaning of each branch is [`Seat`].
-    /// `local` = **does the daemon answer this name by itself** ([`LocalCommands::owns`]). The reason it must be decided when the seat is born is [`Pending::local`].
+    /// `local` = **does the daemon answer this name by itself** ([`LocalCommands::claim`]). The reason it must be decided when the seat is born is [`Pending::local`].
     /// `class` = the name's declared deadline class — the seat is sized from it here, when it opens
     /// ([`CommandDeliveries::seat_span`]).
     fn open(
@@ -705,7 +705,7 @@ impl CommandDeliveries {
     /// not because the packet is wrong but because this daemon's **state** is so (the same vocabulary as the roster's cap refusal).
     /// ★The seat's `local` marker is not turned on here★ — it is decided when the seat is **born** ([`Pending::local`]). What this function counts is a **resource** (running bodies) and what the marker says is **identity** (who answers).
     /// ★The `Err` returned is logged before it comes★ — hitting the global cap is an operational event and without a log the only witness is **the refused caller**
-    /// (logging convention "no silent swallow"). After one hit it stays quiet until the count drops below the cap — logging per refusal would let the other side decide the log size.
+    /// (logging convention "no silent swallow"). At most one line per [`CEILING_WARN_INTERVAL`] while the cap holds — logging per refusal would let the other side decide the log size.
     fn reserve_local_slot(
         &self,
         name: &str,
@@ -1126,7 +1126,7 @@ impl Caller {
     }
 }
 
-/// **Stage 1** of the 3-stage delivery — commands this daemon answers by itself (`agent.*`).
+/// **Stage 1** of the 3-stage delivery — commands this daemon answers by itself (its own table — `control::commands`).
 /// ★Why injected (ADR-0012)★: the real thing is a table holding `AgentManager` so real processes · disk come with it. The harness measuring the delivery rules cannot drag that in so it is cut by a port — so this file's tests measure the stage 1 branch without a table
 /// (or with a fake table).
 /// ★The implementation must read the table **at call time**★: the table exists only after the manager is assembled but this port is loaded into the connection factory before that (the daemon `lib.rs` assembly order). Catching the assembly-time value would freeze it
@@ -1297,7 +1297,7 @@ type LocalJoin = Result<
 /// everything else is held. This shape errs **toward the safe side** even when verbs grow or a code's meaning changes.
 ///
 /// - **`Read` is released** — running it again does not change state, and holding it would let a common lookup block that number.
-/// - **The failures to release are three = `INVALID_ARGUMENT`·`NOT_FOUND`·`CONFLICT`.** Today across the five verbs these three are all rejections **before touching** the roster (empty value · targeting failure · structural refusal · the store's decision refusal — agent side
+/// - **The failures to release are three = `INVALID_ARGUMENT`·`NOT_FOUND`·`CONFLICT`.** A `Write` verb may answer these three only when nothing was applied (agent `store_command_error` · the head of agent `library_commands.rs`; for the roster verbs agent side
 ///   `a_rejection_from_the_mutating_verbs_leaves_the_roster_untouched` pins that fact). Releasing these three keeps a caller who fixed a typo and resent with the same number from getting `ALREADY_APPLIED` for a "command that never ran".
 ///   ★One exception — a decision refusal of waking (`target` of `agent.spawn`)★: a registration rewriting that entry with the same value can be refused after it was saved (ADR-0291 §3-9 partial success) — a retry gives the same result so releasing is fine.
 ///   A launch refusal of create-and-launch leaves the created agent so it comes out as `INTERNAL`, not `CONFLICT` (agent `create_and_start`).
@@ -2223,7 +2223,7 @@ impl CommandBus {
         //   **an event to look at rather than everyday noise**, and the sibling gate (the mail refusal) sits in the same place. By contrast what the success line here adds is **only the one fact that it ended**, and that is recovered after the fact — the operation
         //   itself (a tab was created · a window was closed) is the evidence and a state lookup confirms it. So not being printed at the default level is not a loss. A failure is warn again: "it was rejected" leaves no trace on screen so the log is the only evidence.
         //   ★As a result one relay has one warn line★ — raising success would make two lines and then "an event to look at" and "normal completion" cannot be told apart in this channel. Do not raise it for that reason.
-        // ★This is **an intentional departure from the logging convention's level table**★ (`docs/reference/logging-conventions.md` — normal lifecycle event = info). What its §15 forbids is raising the level of a normal notice on the ground that
+        // ★This is **an intentional departure from the logging convention's level table**★ (`docs/conventions/logging-conventions.md` — normal lifecycle event = info). What its §15 forbids is raising the level of a normal notice on the ground that
         //   "the default filter hides it", and the reason above is not that but **a record of attribution that cannot be recovered**. Writing that exception into that document has not been done yet (open — out of this round's scope).
         match &reply.outcome {
             Ok(_) => tracing::info!(

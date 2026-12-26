@@ -65,7 +65,7 @@ function LayoutLeaf({
 
   // ★Split frame and border (ADR-0227)★: outer frame = the shell rectangle as is + overflow:hidden, no border; position/size rules are computed by `.engram-slot-frame` in index.css from these four custom properties (including rounding).
   //   A border on the frame would exceed the allotted width in a 0–1px area and overlap its neighbour — inner elements are clipped by the frame.
-  //   ★Do not apply transform or contain★ — SlotContextMenu is position:fixed, so an ancestor's transform breaks its coordinate system.
+  //   ★Do not apply transform or contain★ — SlotContextMenu and the usage popup (`UsageSlot.tsx`) are position:fixed in here, so an ancestor's transform breaks their coordinate system.
   const frameStyle: CSSProperties & Record<`--${string}`, number> = {
     '--x0': rect.x0,
     '--y0': rect.y0,

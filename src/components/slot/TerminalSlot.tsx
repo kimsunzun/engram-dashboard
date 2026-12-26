@@ -288,7 +288,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
 
     return () => {
       cancelled = true
-      // Inside unsubscribe it also does the transport cleanup (#13133 delete onmessage) + backend subscription release.
+      // ADR-0046: detaches this view's callback only — the window's output Channel stays (`tauriTransport.ts`) and no wire Unsubscribe is sent from here.
       sub?.unsubscribe()
     }
     // ★The incarnation (epoch) is not in this trigger★: clearing the screen is onReset alone. Mixed in here, every span where the value wavers (re-spawn, daemon restart) would replace the whole subscription, so **before the replay arrives** the terminal.reset() above erases the screen (the daemon ring is already gone — no recovery),

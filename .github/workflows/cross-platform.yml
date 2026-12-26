@@ -4,7 +4,7 @@
 # This workflow builds and tests it on Linux and macOS so the porting work can be sized and tracked.
 # It is a probe, not a gate:
 #   - Trigger = `workflow_dispatch` only. It does not run on push, so it never delays the merge check, which reads
-#     `ci.yml` runs only (`docs/handbook/branch-commit.md` 「Integration」).
+#     `ci.yml` runs only (`docs/workflow/branch-commit.md` 「Integration」).
 #   - Red is the expected state until Linux and macOS are ported. Nobody merges on its result.
 # Run it: `gh workflow run cross-platform.yml --ref <branch>` (or the Actions tab → "Run workflow").
 # When both OSes are green and stay green, move these jobs into `ci.yml` as a real gate and retire this file (ADR-0397).

@@ -52,7 +52,7 @@ const ERROR_LOCK_VIOLATION: i32 = 33;
 ///   ([`is_sharing_violation`]); reads, writes, renames and deletes by others are not blocked (the lock is advisory). After locking,
 ///   the descriptor must still be the file at `path` (same device and inode); if the path was replaced or deleted in between, it
 ///   closes and tries again, then fails with an `Io` error. A new file is created `0600` and an existing one is set to `0600`
-///   when its permission bits differ (callers keep the control token in it — Windows protects it by the folder's ACL); on macOS an
+///   when its permission bits differ (the daemon's `daemon.json`; its token is in a file of its own — ADR-0395); on macOS an
 ///   extended ACL on it (inherited from the folder, say) is removed too, as macOS checks ACL entries before the mode bits. A
 ///   symbolic link at `path` (`O_NOFOLLOW` — `ELOOP`) and a file with other hard links are refused with an `Io` error before
 ///   anything is changed or written — callers write through the returned descriptor, which would rewrite and narrow someone else's
@@ -71,7 +71,7 @@ pub fn open_deny_write(path: &Path) -> io::Result<File> {
         .share_mode(FILE_SHARE_READ)
         .open(path)
 }
-// ADR-0430: flock on the record file itself; never unlinked; owner-only because it holds the control token.
+// ADR-0430: flock on the record file itself; never unlinked; owner-only.
 #[cfg(unix)]
 pub fn open_deny_write(path: &Path) -> io::Result<File> {
     use std::os::fd::AsRawFd;
@@ -895,7 +895,7 @@ mod tests {
         drop(reacquire(&path, "opens again once released"));
     }
 
-    // ADR-0430: the lock file holds the control token, so it is owner-only — created so, and narrowed when an existing file is
+    // ADR-0430: the lock file is owner-only — created so, and narrowed when an existing file is
     //   wider or narrower.
     #[cfg(unix)]
     #[test]

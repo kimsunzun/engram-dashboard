@@ -1,4 +1,4 @@
-// The one way a control waits for the daemon (`docs/reference/settings-ui-conventions.md` rule 6 — app-wide): `useDaemonWait()` holds
+// The one way a control waits for the daemon (`docs/conventions/settings-ui-conventions.md` rule 6 — app-wide): `useDaemonWait()` holds
 //   one lock group's wait — every control that must not act while one of them waits shares the group's hook, nothing else is held — and
 //   `WaitButton` is a button built on it. `run` while the group waits returns `{ busy }` and calls nothing.
 // ★The piece has no deadline of its own★: each RPC carries its client deadline (`PEER_COMMAND_DEADLINE_MS`, `agentClient.peerCommand`),
@@ -11,7 +11,7 @@
 // ADR-0519: ★a refusal is logged once, here★ — when it comes, by every run (`[<tag>] refused: …`, the tag the rejection carries); the
 //   unmount log adds only what was not logged (a late success or no answer).
 // ★After unmount nothing is shown★: the label timer clears and the run leaves its `WaitScope`; the outcome, when it comes, is only logged —
-//   an accepted exception to `docs/reference/failure-reporting-conventions.md` rule a, recorded there. `WaitButton` likewise never hands an
+//   an accepted exception to `docs/conventions/failure-reporting-conventions.md` rule a, recorded there. `WaitButton` likewise never hands an
 //   outcome to `onOutcome` once it has unmounted. The one opt-in exception is [`DaemonWaitOptions.shownWhile`]: a control whose outcome
 //   is shown by something above it (a list row the push can remove) keeps its run in the scope, and the outcome is logged only if that
 //   too is gone.

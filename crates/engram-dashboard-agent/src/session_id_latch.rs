@@ -3,9 +3,9 @@
 //! Calls the commit port once at the first moment **both** inputs have happened (order irrelevant).
 //! - [`SessionIdLatch::offer`] — this incarnation's session id became known (backend · path hand it over via [`SessionIdLatch::offer_sink`]).
 //! - [`SessionIdLatch::note_submission`] — this incarnation's first user turn is **right before going out**.
-//!   ★Exception: the mode where the path carries the turn (codex JSON)★ — the session does not count it; the path calls
-//!   [`SessionIdLatch::first_turn_sink`] when the peer **first echoes** the user message, so that mode commits **after** the first turn (a
-//!   death between send and echo persists nothing and the next activation is a new conversation — accepted).
+//!   ★Exception: the mode where the path carries the turn (the ACP chat link)★ — the session does not count it; the link calls
+//!   [`SessionIdLatch::first_turn_sink`] on the first-turn evidence the harness declares (`acp::FirstTurnEvidence`), so that mode commits
+//!   **after** the first turn (a death before that evidence persists nothing and the next activation is a new conversation — accepted).
 //!
 //! If the incarnation ends without a submission the port is never called — 「a stored id exists ⟺ there is a conversation to resume」.
 //!
@@ -18,7 +18,7 @@
 //!   finishes and its turn would go out before persistence. Every submission before settled takes the mutex and queues behind the commit.
 //! - The only external call under the latch mutex is the commit port (logs after release). Lock order = `latch → the port's expected field →
 //!   profiles → store-state field`; a caller taking the latch holds no other lock.
-//! - ★No `catch_unwind`★: every caller is outside the containment marker (the codex reader's first-turn call turns it off), so in
+//! - ★No `catch_unwind`★: every caller is outside the containment marker (the ACP link calls its ports `uncontained`), so in
 //!   production the hook ends a port panic and a catch would be unreachable (ADR-0292). Without the hook the mutex is poisoned and the
 //!   next call takes the poisoned guard (`sync::lock`), sees `committed`, and passes without calling the port.
 //!
@@ -80,10 +80,10 @@ impl SessionIdLatch {
     /// The first-turn port for the mode where the path carries the turn — calling it is [`SessionIdLatch::note_submission`].
     ///
     /// The session does not count submissions there: counting a first input that can still be withdrawn with ✕ would persist an id with no
-    ///   conversation. The path calls this at the echo of the peer's first user message.
+    ///   conversation. The ACP link calls this on the harness's first-turn evidence (`acp/turn.rs`).
     /// The argument (whether the instructions were delivered — [`FirstTurnSink`]) does not change the commit; the first
     ///   call's value is kept ([`Self::first_turn_delivered`]).
-    // ADR-0226 · ADR-0231 · ADR-0233: the id is persisted when it becomes real (the conversation has a turn = the first echo).
+    // ADR-0226 · ADR-0231 · ADR-0233: the id is persisted when it becomes real (the conversation has a turn).
     pub(crate) fn first_turn_sink(self: &Arc<Self>) -> FirstTurnSink {
         let latch = Arc::clone(self);
         Arc::new(move |delivered: bool| {
@@ -129,7 +129,7 @@ impl SessionIdLatch {
 
     /// Call it **right before** the first turn goes out. If the id is already received it commits on the spot and returns after the commit
     /// returns — the caller must send the turn **after** this returns for 「persist before the first turn」.
-    /// ★The path-carries-the-turn mode calls it **after** the first echo ([`Self::first_turn_sink`])★ and has no 「persist before the first
+    /// ★The path-carries-the-turn mode calls it **after** the first-turn evidence ([`Self::first_turn_sink`])★ and has no 「persist before the first
     ///   turn」.
     pub(crate) fn note_submission(&self) {
         if self.settled.load(Ordering::Acquire) {

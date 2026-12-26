@@ -4,8 +4,8 @@
 //!   the link starts are the callers' — this object only refuses what its state forbids.
 //!
 //! Invariants:
-//! - A key is created only on first need ([`PeerStore::ensure_identity`], which [`PeerStore::add`] and [`PeerStore::set_network`] call;
-//!   the other list writes need a ready state and so a key already) or by an explicit human choice ([`PeerStore::regenerate`],
+//! - A key is created only on first need ([`PeerStore::ensure_identity`], which [`PeerStore::add`], [`PeerStore::set_network`] and
+//!   [`PeerStore::patch_network`] call; the other list writes need a ready state and so a key already) or by an explicit human choice ([`PeerStore::regenerate`],
 //!   [`PeerStore::start_fresh`], [`PeerStore::adopt`]) — never on load, never over a key that exists without a backup, never while the
 //!   trusted list names PCs without a key, never while the list file cannot be read or was written by a newer Engram (that refusal wins
 //!   over the adopt-or-fresh question).

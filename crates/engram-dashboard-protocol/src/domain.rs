@@ -376,6 +376,8 @@ pub struct AgentProfile {
     pub backend_session_id: Option<String>,
     #[ts(type = "string[]")]
     pub old_session_ids: Vec<String>,
+    // ADR-0163: the live marker, and `0` is an ordinary value of it — only the profile file writes a fixed `0` (agent `profile.rs`
+    //   `AgentProfile::epoch`); do not carry that skip or placeholder to the wire.
     pub epoch: u32,
     pub auto_restore: bool,
     pub restart_policy: RestartPolicy,

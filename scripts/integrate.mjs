@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // scripts/integrate.mjs — merges a branch into master after one full CI run, without a checkout (ADR-0544). What it is for and when to use
-//   which command: `docs/handbook/branch-commit.md` "Integration".
+//   which command: `docs/workflow/branch-commit.md` "Integration".
 //
 //   node scripts/integrate.mjs start [<branch>]          starts the full run of the branch (default: the current one) and prints its id
 //   node scripts/integrate.mjs status <run id>           exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell
