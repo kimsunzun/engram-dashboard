@@ -35,4 +35,5 @@ The phone app shows the PC app's screens for the daemons on the user's PCs, from
 - **Invariant:** no phone frame reaches a handler without an admission, and the admission's mark is read before every start of work.
 - **A registered phone equals the PC account**, as the PC app does (ADR-0395): it can start any program there. That is why adding stays with the person at the PC and removal bites at once.
 - **A launch that still prepares is accepted work:** when its adapter is not installed yet it goes on after the phone was removed, like an agent that already runs. It stands in the agent list and can be stopped.
+- **One exception to ADR-0266 decision 1:** the function that hands Android's JVM context to iroh's name lookup stands in the transport crate's `iroh.rs` under `target_os = "android"`. It is iroh's own function, and iroh types do not leave that module (ADR-0388), so the platform crate cannot hold it.
 - Versions must be equal, as between app and daemon; a phone and a PC updated at different times cannot talk until both are (tracked).
