@@ -285,8 +285,10 @@ registerSlotMenu('agent_list', [
     children: [
       { commandId: 'agentlist.createJson', group: 'content', order: 10 },
       { commandId: 'agentlist.createTerminal', group: 'content', order: 20 },
+      // harness-word-gate-begin create-menu
       { commandId: 'agentlist.createCodex', group: 'content', order: 30 },
       { commandId: 'agentlist.createCodexJson', group: 'content', order: 40 },
+      // harness-word-gate-end create-menu
     ],
   },
 ])

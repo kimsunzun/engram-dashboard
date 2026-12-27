@@ -72,7 +72,9 @@ export function omissionOf(notices: readonly LaunchNoticeRow[]): (section: Draft
   const folders = new Map<string, string>()
   for (const notice of omissionNotices(notices)) {
     const text = launchNoticeText(notice)
+    // harness-word-gate-begin omission-branch
     if (notice.code === CODEX_TERMINAL_OMITTED) {
+      // harness-word-gate-end omission-branch
       for (const path of strings(notice.args, 'instructions')) instructions.set(path, text)
       for (const path of strings(notice.args, 'skill_paths')) skills.set(path, text)
     } else {

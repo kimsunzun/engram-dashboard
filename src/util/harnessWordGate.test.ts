@@ -118,19 +118,22 @@ describe('harness-word gate — what counts', () => {
 })
 
 describe('harness-word gate — the exception list', () => {
-  it('only the reasons the TRD allows, each with its own stage', () => {
+  it('only the reasons the TRD allows, each with its own stage, and no line number', () => {
     const { entries, errors } = parseExceptions(
       [
         '# a comment',
         'src/a.ts · display-table · permanent',
+        'src/b.ts@x · usage-chain · T-263',
         'src/b.ts:3-4 · usage-chain · T-263',
+        'src/b.ts:3 · usage-chain · T-263',
         'src/c.ts · convenience · permanent',
         'src/d.ts · native-harness · S52.6',
         'src/e.ts display-table permanent',
       ].join('\n'),
     )
-    expect(entries.map((e) => e.target)).toEqual(['src/a.ts', 'src/b.ts:3-4'])
-    expect(errors).toHaveLength(3)
+    expect(entries.map((e) => e.target)).toEqual(['src/a.ts', 'src/b.ts@x'])
+    expect(errors).toHaveLength(5)
+    expect(errors.filter((e) => e.includes('a line number is refused'))).toHaveLength(2)
   })
 
   it('a symbol entry covers its item — a Rust fn to its closing brace, a TS key to its comma, a registration to its call', () => {
@@ -148,7 +151,7 @@ describe('harness-word gate — the exception list', () => {
       'src/a.ts': "const a = 'claude'\nconst b = 'codex'",
       'src/b.ts': 'const c = 1',
     }
-    const list = ['src/a.ts:1 · usage-chain · T-263', 'src/b.ts · display-table · permanent'].join('\n')
+    const list = ['src/a.ts@a · usage-chain · T-263', 'src/b.ts · display-table · permanent'].join('\n')
     const { uncovered, covered, stale, errors } = gate(Object.keys(files), (rel) => files[rel], list)
     expect(errors).toEqual([])
     expect(covered.map((h) => h.line)).toEqual([1])
@@ -344,7 +347,7 @@ describe('harness-word gate — a test-support module counts unless only test co
 })
 
 describe('harness-word gate — entries and their resolution', () => {
-  it('the most specific covering entry owns a line — lines over a file over a folder', () => {
+  it('the most specific covering entry owns a line — a symbol over a file over a folder', () => {
     const files: Record<string, string> = {
       'src/n/a.rs': 'const A: &str = "claude";\nconst B: &str = "codex";',
       'src/n/b.rs': 'const C: &str = "claude";',
@@ -353,7 +356,7 @@ describe('harness-word gate — entries and their resolution', () => {
     const list = [
       'src/n/ · native-harness · S52.5',
       'src/n/a.rs · native-harness · S52.5',
-      'src/n/a.rs:2 · native-harness · S52.5',
+      'src/n/a.rs@B · native-harness · S52.5',
       'src/n/b.rs · display-table · permanent',
     ].join('\n')
     const { covered, stale, errors } = gate(Object.keys(files), (rel) => files[rel], list)
@@ -361,7 +364,7 @@ describe('harness-word gate — entries and their resolution', () => {
     expect(stale).toEqual([])
     expect(covered.map((h) => `${h.file}:${h.line} ${h.entry.target}`)).toEqual([
       'src/n/a.rs:1 src/n/a.rs',
-      'src/n/a.rs:2 src/n/a.rs:2',
+      'src/n/a.rs:2 src/n/a.rs@B',
       'src/n/b.rs:1 src/n/b.rs',
       'src/n/c.rs:1 src/n/',
     ])
@@ -410,8 +413,134 @@ describe('harness-word gate — entries and their resolution', () => {
       if (rel in files) return files[rel]
       throw new Error(`EACCES: ${rel}`)
     }
-    const { errors } = gate(Object.keys(files), read, 'src/gone.ts@thing · usage-chain · T-263\nsrc/a.ts:1 · usage-chain · T-263')
+    const { errors } = gate(Object.keys(files), read, 'src/gone.ts@thing · usage-chain · T-263\nsrc/a.ts@a · usage-chain · T-263')
     expect(errors).toEqual(['exception list line 1: cannot read src/gone.ts: EACCES: src/gone.ts'])
+  })
+})
+
+describe('harness-word gate — a key entry and a block entry name lines without counting them', () => {
+  const ui = [
+    'const ui = {',
+    '  launch: {',
+    "    before: 'x',",
+    "    codexOmitted: 'Codex a',",
+    '    codexLong:',
+    "      'a codex text',",
+    "    after: 'x',",
+    '  },',
+    '  other: {',
+    "    codexOmitted: 'y',",
+    '  },',
+    '}',
+  ]
+  const uiList = ['launch>codexOmitted', 'launch>codexLong', 'other>codexOmitted'].map((k) => `src/ui.ts@${k} · launch-notice · S52.5`).join('\n')
+  const cases = [
+    'switch (code) {',
+    "  case 'plain':",
+    '    return 0',
+    '  // harness-word-gate-begin codex-cases',
+    "  case 'codex-a':",
+    '    return 1',
+    '  // harness-word-gate-end codex-cases',
+    '  default:',
+    '    return 2',
+    '}',
+  ]
+  const caseList = 'src/cases.ts@block codex-cases · launch-notice · S52.5'
+  /** The gate over one file; `at` · `line` = a line put in before the line `at` (1-based). */
+  const run = (rel: string, lines: string[], list: string, at = 0, line = '') => {
+    const text = (at ? [...lines.slice(0, at - 1), line, ...lines.slice(at - 1)] : lines).join('\n')
+    return gate([rel], () => text, list)
+  }
+  const CLEAN = { uncovered: [], stale: [], errors: [] }
+
+  it('a key entry covers that key of that item to its comma, a text on the next line included', () => {
+    expect(symbolRange('src/ui.ts', ui.join('\n'), 'launch>codexOmitted')).toEqual([4, 4])
+    expect(symbolRange('src/ui.ts', ui.join('\n'), 'launch>codexLong')).toEqual([5, 6])
+    expect(symbolRange('src/ui.ts', ui.join('\n'), 'other>codexOmitted')).toEqual([10, 10])
+  })
+
+  it('a key entry finds its key in a registration, a function and a Rust item, whichever declaration of the name holds it', () => {
+    const ts = [
+      'interface Store {',
+      '  setSlot: (id: string) => void',
+      '}',
+      'const store = {',
+      '  setSlot: (id) => {',
+      "    invoke('set_slot', {",
+      '      showClaude: id,',
+      '    })',
+      '  },',
+      '}',
+      'register({',
+      "  id: 'agent.create',",
+      '  run: async () => make(HARNESS.claude),',
+      '})',
+    ].join('\n')
+    expect(symbolRange('x.ts', ts, 'setSlot>showClaude')).toEqual([7, 7])
+    expect(symbolRange('x.ts', ts, 'agent.create>run')).toEqual([13, 13])
+    const rs = ['enum Content {', '    Usage {', '        show_claude: bool,', '        show_codex: bool,', '    },', '}'].join('\n')
+    expect(symbolRange('x.rs', rs, 'enum Content>show_codex')).toEqual([4, 4])
+  })
+
+  it('a key that is missing, held twice, or only text of a string or comment names nothing', () => {
+    const twice = ['const t = {', '  a: {', "    codex: '1',", '  },', '  b: {', "    codex: '2',", '  },', '}'].join('\n')
+    expect(symbolRange('x.ts', twice, 't>missing')).toBeNull()
+    expect(symbolRange('x.ts', twice, 't>codex')).toBeNull()
+    expect(symbolRange('x.ts', twice, 'b>codex')).toEqual([6, 6])
+    expect(symbolRange('x.ts', ['const t = {', '  /*', '  codex: 1,', '  */', '}'].join('\n'), 't>codex')).toBeNull()
+  })
+
+  it('a word on the line before or after a key is caught, and a line added above it changes nothing', () => {
+    expect(run('src/ui.ts', ui, uiList)).toMatchObject(CLEAN)
+    expect(run('src/ui.ts', ui, uiList, 1, '// a new line')).toMatchObject(CLEAN)
+    expect(run('src/ui.ts', ui, uiList, 3, "    added: 'x',")).toMatchObject(CLEAN)
+    for (const at of [4, 5, 7]) {
+      expect(run('src/ui.ts', ui, uiList, at, "    planted: 'claude',").uncovered.map((h) => h.line), String(at)).toEqual([at])
+    }
+  })
+
+  it('a word on the line before or after a block is caught, and a line added above it changes nothing', () => {
+    expect(run('src/cases.ts', cases, caseList)).toMatchObject(CLEAN)
+    expect(run('src/cases.ts', cases, caseList, 1, '// a new line')).toMatchObject(CLEAN)
+    for (const at of [4, 8]) {
+      expect(run('src/cases.ts', cases, caseList, at, "  log('claude')").uncovered.map((h) => h.line), String(at)).toEqual([at])
+    }
+  })
+
+  it('a block is read from Rust and CSS comments too, with CRLF line ends', () => {
+    const rs = ['match c {', '    // harness-word-gate-begin usage', '    "claude" => 1,', '    // harness-word-gate-end usage', '}'].join('\r\n')
+    expect(symbolRange('x.rs', rs, 'block usage')).toEqual([3, 3])
+    const css = ['/* harness-word-gate-begin colors */', ':root { --codex: red; }', '/* harness-word-gate-end colors */'].join('\r\n')
+    expect(symbolRange('x.css', css, 'block colors')).toEqual([2, 2])
+  })
+
+  it('a block without its end, its begin or its own name, or marked twice, names nothing', () => {
+    const begin = '// harness-word-gate-begin b'
+    const end = '// harness-word-gate-end b'
+    const word = "const a = 'codex'"
+    expect(symbolRange('x.ts', [begin, word, end].join('\n'), 'block b')).toEqual([2, 2])
+    for (const lines of [
+      [begin, word],
+      [word, end],
+      [end, word, begin],
+      [begin, word, '// harness-word-gate-end c'],
+      [begin, word, end, begin, word, end],
+      ['const s = `', begin, word, end, '`'],
+      ['// the marker harness-word-gate-begin b opens a block', word, end],
+    ]) {
+      expect(symbolRange('x.ts', lines.join('\n'), 'block b'), lines.join(' | ')).toBeNull()
+    }
+  })
+
+  it('a key or block entry whose lines hold no harness word fails as stale, one that names nothing as an error', () => {
+    const list = ['src/ui.ts@launch>before · launch-notice · S52.5', 'src/ui.ts@launch>gone · launch-notice · S52.5'].join('\n')
+    const keys = run('src/ui.ts', ui, `${uiList}\n${list}`)
+    expect(keys.stale.map((e) => e.target)).toEqual(['src/ui.ts@launch>before'])
+    expect(keys.errors).toHaveLength(1)
+    const empty = ['// harness-word-gate-begin none', 'const a = 1', '// harness-word-gate-end none']
+    expect(run('src/a.ts', empty, 'src/a.ts@block none · launch-notice · S52.5').stale).toHaveLength(1)
+    expect(run('src/a.ts', empty, 'src/a.ts@block other · launch-notice · S52.5').errors).toHaveLength(1)
   })
 })
 
@@ -451,7 +580,7 @@ describe('harness-word gate — the command line', () => {
       writeFileSync(join(root, 'scripts', 'harness-word-gate.txt'), text)
     }
     expect(run([], root)).toBe(2)
-    list('src/a.ts:1 · usage-chain · T-263')
+    list('src/a.ts@a · usage-chain · T-263')
     expect(run([], root)).toBe(0)
     list('')
     expect(run([], root)).toBe(1)
@@ -549,7 +678,7 @@ describe('harness-word gate — test-module entries name the files that exist on
       [
         'src-tauri/src/client/live.rs · test-module · permanent',
         'src-tauri/src/x.ts · test-module · permanent',
-        'src-tauri/src/client/tests.rs:1 · test-module · permanent',
+        'src-tauri/src/client/tests.rs@A · test-module · permanent',
       ].join('\n'),
     )
     expect(errors).toHaveLength(3)
