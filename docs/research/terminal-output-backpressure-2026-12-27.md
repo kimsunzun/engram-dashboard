@@ -6,6 +6,8 @@ Our side: `handle_subscribe` is in `crates/engram-dashboard-daemon/src/connectio
 
 ## Conclusion
 
+xterm.js guide (https://xtermjs.org/docs/guides/flowcontrol/, read 2026-12-27): "to keep the emulator snappy for keystrokes under fast input HIGH should not be greater than 500K"; the figure is about xterm's own write buffer, not a socket.
+
 The smallest version found in a product is the Paradev (formerly superset-sh/superset) PTY daemon. It hosts coding agents and has our shape: a daemon, one socket shared by all terminals, a desktop app behind it. It had our failure too: one flooding terminal filled the outbound cap, the shared socket was destroyed, and every terminal blipped. The fix ([Paradev#5747](https://github.com/ParadevAI/Paradev/issues/5747)) pauses the PTY when the connection's own unsent bytes pass 1 MiB and resumes on drain or connection drop. It needs no acks and no protocol change: +79 production lines including comments. Seven weeks later a 30 s limit on the pause was added (+51 lines, [Paradev#7145](https://github.com/ParadevAI/Paradev/issues/7145)).
 
 The same product had earlier built the VS Code style ack scheme ([Paradev#4896](https://github.com/ParadevAI/Paradev/issues/4896), 2026-05-24) and removed it nine days later ([Paradev#5031](https://github.com/ParadevAI/Paradev/issues/5031), 2026-06-02), because missing acks left terminals paused forever.
