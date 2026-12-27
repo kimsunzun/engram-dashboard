@@ -8792,6 +8792,61 @@ mod tests {
         manager.kill_agent(second.id).ok();
     }
 
+    /// Every agent's viewer is behind for good, so each pump sleeps at its gate when the shutdown arrives.
+    // ADR-0562
+    #[cfg(windows)]
+    #[test]
+    fn shutdown_all_ends_several_paused_agents_and_leaves_no_process() {
+        use crate::transport::pty::paused_by_a_viewer::on_windows::assert_all_end;
+        use crate::transport::pty::paused_by_a_viewer::{Stage, Viewer, GUARD};
+        use engram_dashboard_base::testing::wait_until;
+
+        let manager = Arc::new(bare_manager());
+        let stages: Vec<Stage> = (0..3).map(|_| Stage::new()).collect();
+        let (mut children, mut sessions) = (Vec::new(), Vec::new());
+        for stage in &stages {
+            let child = stage.child("spew");
+            let profile = AgentProfile::new(
+                "raw".into(),
+                AgentLaunch::Program {
+                    program: child.program,
+                    args: child.args,
+                },
+                child.cwd,
+                child.env,
+                false,
+            );
+            let started = manager
+                .spawn_agent(&profile, SpawnMode::Fresh)
+                .expect("spawn")
+                .into_started()
+                .expect("this call actually launches (not a duplicate request)");
+            let (viewer, paused) = Viewer::new(64 * 1024);
+            manager.subscribe(started.id, viewer).expect("subscribe");
+            paused.recv_timeout(GUARD).expect("the agent never paused");
+            children.push(stage.pin("spew"));
+            sessions.push(manager.get_session(started.id).expect("on the roster"));
+        }
+
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let stopping = manager.clone();
+        std::thread::spawn(move || {
+            stopping.shutdown_all();
+            let _ = done_tx.send(());
+        });
+        done.recv_timeout(GUARD)
+            .expect("the shutdown hangs on a paused agent");
+        // Only the pump announces this end, and no viewer ever caught up: every one of them was let go by the stop.
+        for session in &sessions {
+            assert!(
+                wait_until(GUARD, || matches!(session.status(), AgentStatus::Killed)),
+                "{:?}",
+                session.status()
+            );
+        }
+        assert_all_end(&children);
+    }
+
     /// Confirms with a real process that the real spawn path really takes `ensure_registered` (the unit test above is not looking at dead code). Two `cmd.exe` are launched briefly and killed.
     #[cfg(windows)]
     #[test]

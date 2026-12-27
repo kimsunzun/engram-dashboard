@@ -10,9 +10,10 @@ The app has one link to the daemon and all agents' output shares its outgoing qu
 1. **When an agent's unsent output passes a mark, the daemon stops reading that agent's terminal until it has gone out.** The pipe fills and the program waits in its own write. Other agents and the link go on. [User]
 2. **"Unsent" is counted when the frame has been written to the link**, per subscription, in bytes and in frames. The screen does not acknowledge what it drew. [User, on the survey]
 3. **The wait stands only in the terminal's reader thread.** `OutputSink::send` still never blocks. The gate and the backlog are leaf locks. [Claude]
-4. **Nothing holds an agent that nobody receives**: no subscription, a closed link, a stop and the child's own end each release it. An app that does not read is cut by the existing write deadline (about 20 s). [User: the three parts; the mechanism is Claude's]
+4. **Nothing holds an agent that nobody receives**: no subscription, a closed link and a stop each release it. So does the child's own end on Windows, where closing the terminal needs a reader; elsewhere the agent stays `Running` until the viewer has caught up, then ends with its last output and code. An app that does not read is cut by the existing write deadline (about 20 s). [User: the three parts; the mechanism is Claude's]
 5. **Terminal agents only.** Chat agents write little and are read differently; they stay as they are. [Claude's proposal, shown to the user]
 6. **The outgoing queue grows from 4,608 to 82,480 frames** (16 agents, each a full replay and its live share, plus 512), so that replays of several shown agents do not close the link by themselves. Closing on a full queue stays as the last resort. [Claude]
+7. **On Windows the rest of the group is ended before the terminal is closed at a natural exit** (amends ADR-0434 decision 3). A descendant that writes without end kept `ClosePseudoConsole` from returning although the pump read (3 of 26 runs without a pause, 21 of 41 after one; 0 of 120 per test since). The Job ended the same processes moments later before, so who survives does not change; they no longer get the console's close event first. Processes outside the Job (T-53) are not reached. [Claude]
 
 ## Rejected alternatives
 - **Keep closing the link** — hits every agent and loops through the replay. Grounds: measured (above).
@@ -29,4 +30,5 @@ The app has one link to the daemon and all agents' output shares its outgoing qu
 - A program that writes asynchronously keeps its output in its own memory while paused.
 - What the webview has taken and not drawn is not counted; the live test measures it.
 - A viewer that is slow but keeps reading holds the agent at its speed. Whether that needs a limit is open and matters once phones attach.
+- On Windows a paused terminal takes 683 resizes, then the next one waits for the viewer or a stop (measured). Accepted: the view sends a size only once it has stood for 50 ms, so that many inside one pause take over 34 s. A resize therefore never runs on an async worker, where it could hold up the writer that ends the pause.
 - A count must end in the drop of its permit; a count kept anywhere else can leave an agent paused for good.
