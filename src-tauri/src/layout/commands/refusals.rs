@@ -118,7 +118,7 @@ fn id_miss(error: LocateError) -> CommandError {
     not_applied(detail)
 }
 
-/// Carries the apply service's failure text as is — the branch of verbs taking ids (see the module header).
+/// Carries the apply service's failure text as is — the branch of verbs taking ids (see the header of `commands.rs`).
 pub(super) fn not_applied(detail: String) -> CommandError {
     CommandError::of(ErrorCode::Conflict, detail)
 }

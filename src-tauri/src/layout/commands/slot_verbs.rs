@@ -90,6 +90,8 @@ pub(super) fn verb_resolve_spatial(
 }
 
 // ── Widened area verbs — area = slot_id (+view_id) | slot_of | at (+window) ── (TRD S28 §7)
+// Argument check without a lock, then resolve and change the target inside one lock, rows taken there too (rule: `pick.rs` head).
+// ADR-0307
 
 pub(super) fn verb_slot_focus(
     ports: &LayoutPorts,

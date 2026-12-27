@@ -74,6 +74,9 @@ fn library_row(mgr: &crate::layout::ViewManager, number: u8) -> LibraryViewRow {
     }
 }
 
+// ── Library view state ──
+// ADR-0428
+
 /// One library view-state write under the layout lock; its notices go out after the lock is released. Answers that number's row.
 fn library_write(
     ports: &LayoutPorts,

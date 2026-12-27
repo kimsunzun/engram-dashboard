@@ -56,6 +56,9 @@ pub(super) fn verb_tab_list(
     })
 }
 
+// The verbs below take a target: argument check without a lock, then resolve and change it inside one lock, rows taken there too (rule: `pick.rs` head).
+// ADR-0307
+
 pub(super) fn verb_tab_move(
     ports: &LayoutPorts,
     args: TabMoveArgs,

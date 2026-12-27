@@ -53,7 +53,7 @@ pub(super) fn share_arg(share: f64) -> Result<f64, CommandError> {
     )))
 }
 
-// ── Argument checks ────────────────────────────────────────────────────────────────
+// ── Texts · numbers · ids ────────────────────────────────────────────────────────────────
 
 /// ★A whitespace-only value is bounced, not folded into absence★: an unset shell variable expanding to an empty argument (`--window "$UNSET"`) is realistic, and folding it into "not given" would let one typo touch another window (as `agent.*` does on the agent side).
 pub(super) fn text<'a>(field: &str, given: &'a str) -> Result<&'a str, CommandError> {

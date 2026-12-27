@@ -72,7 +72,7 @@ fn show_blocked_error(refusal: ShowRefusal) -> CommandError {
     }
 }
 
-// ── Unique slots · find-and-focus · library view state (ADR-0428) ──
+// ── Unique slots · find-and-focus (ADR-0428) ──
 
 /// The area picked by slot_id (+ view_id) | slot_of | at (+ window), or `None` when none of the three is given.
 fn optional_pick(

@@ -5,6 +5,8 @@ use super::{LayoutGetArgs, LayoutGetOk, LayoutPorts, LayoutRow, SlotKind};
 use crate::layout::apply;
 use crate::layout::rows::{self, RowFilter};
 
+// ADR-0307: the rows an answer carries are read in the lock that builds the outcome (rule: `pick.rs` head).
+
 pub(super) fn verb_layout_get(
     ports: &LayoutPorts,
     args: LayoutGetArgs,
