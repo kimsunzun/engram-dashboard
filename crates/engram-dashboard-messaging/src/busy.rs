@@ -48,7 +48,7 @@ pub const BUSY_MAX_TURN: Duration = Duration::from_secs(30 * 60);
 /// ★Idle gate lookup seam (ADR-0012)★ — the only door through which MessagingService asks "can this recipient receive mail now"; the
 ///   service calls only `busy_reason` (delivery decision = `is_some()`, hint = that value).
 /// ★Contract★: a pure query — no side effects, no blocking (short locks only); must not take the messaging lock — `drain_queue`
-///   (`service.rs`) calls it **while holding** that lock.
+///   (`service/drain.rs`) calls it **while holding** that lock.
 pub trait BusyGate: Send + Sync {
     fn is_busy(&self, id: PeerId, epoch: u32) -> bool;
 

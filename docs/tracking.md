@@ -703,7 +703,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** Re-discussion trigger = a change that brings even one failure point into that path.
 - **Rationale:** ADR-0142 decision 2
 - **Follow-up — clear this axis (2026-10-29 · S29 · ADR-0309):** The mail key became an id, so the occasion for this axis (two name queues converging on one session) no longer arises — `in_flight_targets` · `deferred_by_target` · `FlightSettle.targets` and the id set of `deferred_flush` have lost their use, and the tests that covered that axis were deleted in S29, leaving code without tests. Clearing it closes this item too. To clear it, amending ADR-0142 comes first (TRD `process/S29-mail-id-keys/trd.md` §3 · §7 Q2).
-- **S60 finding (2026-12-10) — the axis is not dead; keep it:** the target axis guards the drain tail window, from the last per-item settle to `release_targets` (messaging `service.rs`). The "clear this axis" follow-up above is withdrawn; the backstop question stands (S60 TRD §1).
+- **S60 finding (2026-12-10) — the axis is not dead; keep it:** the target axis guards the drain tail window, from the last per-item settle to `release_targets` (messaging `service/drain.rs`). The "clear this axis" follow-up above is withdrawn; the backstop question stands (S60 TRD §1).
 
 ### T-31. When someone else delivers first, my send reply comes out as "pending"
 - **Status:** Deferred (pre-existing — no letter is lost, only the reply wording is wrong).
