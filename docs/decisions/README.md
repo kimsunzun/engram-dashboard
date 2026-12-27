@@ -598,3 +598,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0554](0554-a-phone-keeps-asking-after-not-added-and-access-off-refusals.md) | A phone keeps asking after not-added and access-off refusals, each refusal has its own code and rule | Accepted |
 | [0555](0555-a-phone-never-changes-a-terminals-size-it-follows-the-pcs.md) | A phone never changes a terminal's size, it follows the PC's and scrolls sideways | Proposed |
 | [0556](0556-the-android-project-is-kept-in-the-repository-and-built-by-a.md) | The Android project is kept in the repository and built by a script around the Tauri CLI | Accepted |
+| [0557](0557-a-phone-restores-its-screen-without-asking-unless-starts.md) | A phone restores its screen without asking unless starts fail in a row | Accepted |
