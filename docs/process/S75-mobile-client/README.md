@@ -17,6 +17,7 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 - Registering a phone and approving another PC happen on the PC only: 「ㅇㅇ 맞긴한데」.
 - For now the phone opens with the PC's screens and connects from the settings the way PCs do (paste the ID, press Add on the PC); no QR yet: 「첫 페이지는 그냥 pc 같이 뜨고, iorh 옵션? 에서 그냥 똑같이 연결하면되나? 일단은?」.
 - Phone or tablet by size: 「니말대로 해상도 기준? 으로 나누는건 맞는데」.
+- Everything that can be built now is built, provisionally where a choice is open; the rework comes afterwards in one go and is mostly UI (2026-12-28): 「일단 할수있는건 임시로하고, 나중에 한꺼번에 리팩토링 하는 방향으로 하자. 어차피 리펙토링은 UI 위주일테니 기본기능은 다 얹으면 될것같음.」 Where a screen has several forms (`.claude/explain/2026-12-27-phone-link-and-touch-mocks.html`), the one closest to the PC app is built.
 - Data use on a mobile network is dealt with later: 「이건 리펙토링 가능한 부분이면 이후에 수정하면 될듯」.
 
 ## Proposed, not decided
@@ -28,7 +29,7 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 
 ## Open
 
-- **How a phone is registered and proves who it is: not decided** (user 2026-12-28: 「인증이 어떻게 해야될지 결정이 안됐는데?」). What is built follows the way PCs link (ADR-0552 decision 4: paste the ID, press Add on the PC) and is provisional; its basis was the user's 「그냥 똑같이 연결하면되나? 일단은?」, a question, not a decision. No registration screen is built before this is settled.
+- **How a phone is registered and proves who it is: not decided** (user 2026-12-28: 「인증이 어떻게 해야될지 결정이 안됐는데?」). What is built follows the way PCs link (ADR-0552 decision 4: paste the ID, press Add on the PC) and is provisional; its basis was the user's 「그냥 똑같이 연결하면되나? 일단은?」, a question, not a decision. It is built all the same, screens included, and changed later (user 2026-12-28, see Direction).
 - The first screen of the phone (`ui-proposals.md` 2 and 3) and how it treats several PCs (3a).
 - Data use on a mobile network (stage 4). Today (master 642cc870, read in code): hidden tabs keep receiving (ADR-0056), a view that attaches again asks for the whole replay (ring of 2 MB / 4096 events), although `Subscribe` already takes `after_seq`; nothing on the shell link is compressed as far as a search of the crates shows. The user decided on 2026-09-25 that dropping the subscription of a hidden view is designed with the mobile client (T-151).
 - Korean input in the terminal and chat speed in the phone WebView: not measured.
