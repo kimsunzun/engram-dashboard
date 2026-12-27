@@ -262,7 +262,7 @@ impl From<Vec<AgentProfile>> for StoredProfiles {
 }
 
 /// The persistent profile of one agent — the unit stored in the profile file (`persistence::PROFILES_FILE`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentProfile {
     /// Immutable key. This id stays for life even as processes and sessions change (the frontend subscription key).
     pub id: AgentId,
@@ -767,6 +767,13 @@ impl ProfileRegistry {
         }
     }
 
+    /// Saves the roster with no change of its own (the usual hierarchy repair before a save still applies) — `Err` leaves memory and dirty as they were. For a launch that will change the roster only when no
+    /// caller is left to refuse it (`AgentManager::enter_pending`).
+    // ADR-0291 R17 (E3)
+    pub(crate) fn try_save(&self) -> Result<(), StoreError> {
+        self.try_mutate(|_| ())
+    }
+
     // ADR-0291 R17
     fn try_mutate<R>(&self, f: impl FnOnce(&mut ProfileMap) -> R) -> Result<R, StoreError> {
         let mut guard = self.lock();
@@ -953,6 +960,8 @@ impl ProfileRegistry {
 
     /// Same merge but **does not create a missing id** — if present, updates and `true`; if absent, no-op and `false`.
     ///
+    /// ★The answer is presence, not change★: an entry the merge leaves as it was still answers `true` and is not saved. Answering "changed"
+    ///   would make the caller read every launch with nothing to save as a deletion.
     /// ★Prevents **resurrection** of a deleted profile★: with lookup and write separate, a deletion slipping in between is ignored and the
     ///   profile returns and even launches its child process. One critical section
     /// closes it (same shape as `reparent` · `epoch_for_spawn`). ★Do not swallow `false`★ — the caller must read it as 「deleted in the
@@ -961,31 +970,39 @@ impl ProfileRegistry {
     ///   new-registration branch; telling them apart needs a 「this existed」 signal
     /// `spawn_agent`'s signature lacks.
     pub fn update_preserving_hierarchy(&self, profile: AgentProfile) -> bool {
-        self.mutate_if(|m| merge_if_present(m, profile))
+        let mut present = false;
+        self.mutate_if(|m| {
+            present = m.contains_key(&profile.id);
+            present && merge_preserving_live(m, profile)
+        });
+        present
     }
 
     /// The entry with a caller — the same as [`ProfileRegistry::update_preserving_hierarchy`] and commits only if the save succeeds.
-    /// `Ok(false)` means exactly that it was deleted in the meantime.
+    /// `Ok(false)` means exactly that it was deleted in the meantime. `Err` needs something to save: an unchanged entry is `Ok(true)` even
+    /// when the store refuses.
+    // ADR-0291 R17 (E3)
     pub fn try_update_preserving_hierarchy(
         &self,
         profile: AgentProfile,
     ) -> Result<bool, StoreError> {
-        self.try_mutate_if(|m| merge_if_present(m, profile))
+        let mut present = false;
+        self.try_mutate_if(|m| {
+            present = m.contains_key(&profile.id);
+            present && merge_preserving_live(m, profile)
+        })?;
+        Ok(present)
     }
-}
-
-fn merge_if_present(m: &mut ProfileMap, profile: AgentProfile) -> bool {
-    if !m.contains_key(&profile.id) {
-        return false;
-    }
-    merge_preserving_live(m, profile);
-    true
 }
 
 /// The merge body of the `upsert_preserving_hierarchy` family — with a live entry, guards **the fields whose author is the runtime**.
 ///
 /// ★This function is the canonical preservation list★ (rule: who writes that field; the grounds sit next to each line).
-fn merge_preserving_live(m: &mut HashMap<AgentId, AgentProfile>, mut profile: AgentProfile) {
+/// `true` = the map changed; `false` = the live entry already equals the merged value.
+fn merge_preserving_live(
+    m: &mut HashMap<AgentId, AgentProfile>,
+    mut profile: AgentProfile,
+) -> bool {
     if let Some(live) = m.get(&profile.id) {
         profile.parent_id = live.parent_id;
         profile.display_name = live.display_name.clone();
@@ -1018,8 +1035,12 @@ fn merge_preserving_live(m: &mut HashMap<AgentId, AgentProfile>, mut profile: Ag
         // ADR-0341: the launch writes it (`record_notice_fingerprint`) — a stale spawn copy would re-show notices.
         profile.notice_fingerprint = live.notice_fingerprint.clone();
         profile.cwd = live.cwd.clone();
+        if *live == profile {
+            return false;
+        }
     }
     m.insert(profile.id, profile);
+    true
 }
 
 impl ProfileRegistry {
@@ -1081,8 +1102,19 @@ impl ProfileRegistry {
         self.try_mutate(|m| reparent_one_level(m, &self.kept, child_id, parent_id))
     }
 
+    /// Edits one entry — `true` = the id is present, whether or not `f` changed anything. Saves only when `f` changed the entry (or dirty).
     pub fn update_with(&self, id: AgentId, f: impl FnOnce(&mut AgentProfile)) -> bool {
-        self.mutate(|m| update_present(m, id, f))
+        let mut present = false;
+        self.mutate_if(|m| {
+            let Some(live) = m.get_mut(&id) else {
+                return false;
+            };
+            present = true;
+            let before = live.clone();
+            f(live);
+            *live != before
+        });
+        present
     }
 
     /// The entry with a caller (commits only if the save succeeds).
@@ -4360,6 +4392,92 @@ mod tests {
         store.set(Outcome::Saves);
         assert!(!reg.try_update_preserving_hierarchy(vanished).unwrap());
         assert!(!reg.is_dirty());
+        assert!(!store.disk(id).unwrap().auto_restore);
+    }
+
+    /// The registration of a launch whose copy equals the roster: present, nothing to save — so a store that refuses is not asked.
+    #[test]
+    fn an_unchanged_registration_answers_present_without_a_save() {
+        for failure in FAILURES {
+            let (reg, store, id) = scripted();
+            let copy = reg.get(id).unwrap();
+            let before = store.attempts();
+            store.set(failure);
+
+            assert!(
+                reg.try_update_preserving_hierarchy(copy.clone()).unwrap(),
+                "{failure:?}: present, not changed"
+            );
+            assert!(
+                reg.update_preserving_hierarchy(copy.clone()),
+                "{failure:?}: the internal entry answers presence too"
+            );
+            assert_eq!(store.attempts(), before, "{failure:?}: nothing to save");
+            assert!(!reg.is_dirty(), "{failure:?}");
+
+            let mut absent = copy;
+            absent.id = Uuid::new_v4();
+            assert!(!reg.try_update_preserving_hierarchy(absent.clone()).unwrap());
+            assert!(!reg.update_preserving_hierarchy(absent));
+            assert_eq!(store.attempts(), before, "{failure:?}: an absent id either");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_registration_saves_once_while_dirty_and_a_changed_one_saves_once() {
+        let (reg, store, id) = scripted();
+        store.set(Outcome::FailsIo);
+        reg.update_with(id, |p| p.auto_restore = false);
+        let copy = reg.get(id).unwrap();
+        let failed = store.attempts();
+
+        assert!(
+            reg.try_update_preserving_hierarchy(copy.clone()).unwrap(),
+            "the failure of the retry is not this request's"
+        );
+        assert_eq!(
+            store.attempts(),
+            failed + 1,
+            "the pending change is retried"
+        );
+        assert!(reg.is_dirty());
+
+        store.set(Outcome::Saves);
+        assert!(reg.try_update_preserving_hierarchy(copy.clone()).unwrap());
+        assert_eq!(store.attempts(), failed + 2);
+        assert!(!reg.is_dirty());
+        assert!(!store.disk(id).unwrap().auto_restore);
+        assert!(reg.try_update_preserving_hierarchy(copy.clone()).unwrap());
+        assert_eq!(store.attempts(), failed + 2, "clean again, nothing to save");
+
+        let mut moved = copy;
+        moved.env = vec![("MOVED".into(), "1".into())];
+        assert!(reg.try_update_preserving_hierarchy(moved.clone()).unwrap());
+        assert_eq!(store.attempts(), failed + 3);
+        assert_eq!(store.disk(id).unwrap().env, moved.env);
+    }
+
+    #[test]
+    fn update_with_saves_only_what_it_changed() {
+        let (reg, store, id) = scripted();
+        let live = reg.epoch_for_spawn(id).unwrap();
+        let before = store.attempts();
+
+        assert!(reg.update_with(id, |p| p.auto_restore = true));
+        assert!(reg.update_with(id, |p| {
+            if p.epoch == live.wrapping_add(1) {
+                p.auto_restore = false;
+            }
+        }));
+        assert!(!reg.update_with(Uuid::new_v4(), |p| p.auto_restore = false));
+        assert_eq!(
+            store.attempts(),
+            before,
+            "an equal value, a stale incarnation and an absent id have nothing to save"
+        );
+
+        assert!(reg.update_with(id, |p| p.auto_restore = false));
+        assert_eq!(store.attempts(), before + 1);
         assert!(!store.disk(id).unwrap().auto_restore);
     }
 

@@ -51,8 +51,8 @@ use super::dock::{DockAnchor, DockSide};
 use super::find_focus::{Candidate, Identity, Wanted};
 use super::library_view::{self, ViewNews, ViewRefused, ViewStateEvents};
 use super::manager::{
-    CloseTabOutcome, DockError, DockMove, DockTo, Docked, FocusPolicy, NewWindowPlan, ViewId,
-    ViewManager, WindowLabel, WindowTabsSnapshot, MAIN_WINDOW_LABEL,
+    CloseTabOutcome, DockError, DockMove, DockTo, Docked, FocusPolicy, NewWindowPlan,
+    SlotFocusOutcome, ViewId, ViewManager, WindowLabel, WindowTabsSnapshot, MAIN_WINDOW_LABEL,
 };
 use super::reference_graph::{self as graph_viewers, GraphViewerOpened};
 use super::rows::{self, LayoutRow, RowFilter};
@@ -616,6 +616,7 @@ pub fn close_slot(
 }
 
 // ★Routing unchanged → no re-sync (so no `SubscriptionSync`)★: moving focus does not change which slot sees which agent (= output routing).
+// The slot that already has the focus notifies nothing (as `set_split_ratio` for `Unchanged`).
 // ADR-0066
 pub fn focus_slot(
     state: &LayoutState,
@@ -625,15 +626,24 @@ pub fn focus_slot(
 ) -> Result<(), String> {
     let (layout, tabs) = {
         let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        mgr.set_focused_slot(view_id, slot_id)
-            .map_err(|e| e.to_string())?;
-        let layout = mgr.snapshot(view_id).ok();
-        // ★Do not drop the tab notification★: the visible name of an auto-named tab is decided by the focus slot, so moving focus changes the tab bar name and the OS window title. (TRD S26-window-chrome §4-2 · §2-4 ②)
-        let tabs = owner_tabs(&mgr, view_id);
-        (layout, tabs)
+        match mgr
+            .set_focused_slot(view_id, slot_id)
+            .map_err(|e| e.to_string())?
+        {
+            SlotFocusOutcome::Applied => focus_notice(&mgr, view_id),
+            SlotFocusOutcome::Unchanged => (None, None),
+        }
     };
     notify(events, layout, tabs);
     Ok(())
+}
+
+// What a focus that moved announces. ★Do not drop the tab notification★: the visible name of an auto-named tab is decided by the focus slot, so moving focus changes the tab bar name and the OS window title. (TRD S26-window-chrome §4-2 · §2-4 ②)
+fn focus_notice(
+    mgr: &ViewManager,
+    view_id: Uuid,
+) -> (Option<ViewSnapshot>, Option<WindowTabsPayload>) {
+    (mgr.snapshot(view_id).ok(), owner_tabs(mgr, view_id))
 }
 
 // Where a person's divider drag (Tauri `set_split_ratio`) and the LLM's `split.setRatio` land together.
@@ -2606,10 +2616,10 @@ fn locate_slot(mgr: &ViewManager, target: &Target) -> Result<(Located, Uuid), Ta
     Ok((at, slot))
 }
 
-// One area write of tab `at.view` inside the very lock that resolved one target: re-sync (if `subs` exists), that tab's layout, that window's tab list and that tab's layout rows are in the same lock; the notification is outside the lock (same order as the id edition).
+// One area write of tab `at.view` inside the very lock that resolved one target: re-sync, that tab's layout, that window's tab list and that tab's layout rows are in the same lock; the notification is outside the lock (same order as the id edition).
 fn slot_write_at<T>(
     state: &LayoutState,
-    subs: Option<&dyn SubscriptionSync>,
+    subs: &dyn SubscriptionSync,
     events: &dyn LayoutEvents,
     target: &Target,
     act: impl FnOnce(&mut ViewManager, &Located, Uuid) -> Result<T, TargetError>,
@@ -2620,9 +2630,7 @@ fn slot_write_at<T>(
         let out = act(&mut mgr, &at, slot)?;
         let layout = mgr.snapshot(at.view).ok();
         let tabs = owner_tabs(&mgr, at.view);
-        if let Some(subs) = subs {
-            subs.resync(&mgr);
-        }
+        subs.resync(&mgr);
         let rows = rows::rows_of_views(&mgr, &[at.view]);
         (Wrote { at, out, rows }, layout, tabs)
     };
@@ -2630,16 +2638,25 @@ fn slot_write_at<T>(
     Ok(wrote)
 }
 
-/// The target edition of [`focus_slot`] (rows = that tab's areas, with the focus area changed).
+/// The target edition of [`focus_slot`] (rows = that tab's areas with the focus on the target, also when it was there already and nothing is notified).
 // ADR-0066 · ADR-0307
 pub fn focus_slot_at(
     state: &LayoutState,
     events: &dyn LayoutEvents,
     target: &Target,
 ) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, None, events, target, |mgr, at, slot| {
-        mgr.set_focused_slot(at.view, slot).map_err(applied)
-    })
+    let (wrote, (layout, tabs)) = {
+        let mut mgr = lock_for(state)?;
+        let (at, slot) = locate_slot(&mgr, target)?;
+        let notice = match mgr.set_focused_slot(at.view, slot).map_err(applied)? {
+            SlotFocusOutcome::Applied => focus_notice(&mgr, at.view),
+            SlotFocusOutcome::Unchanged => (None, None),
+        };
+        let rows = rows::rows_of_views(&mgr, &[at.view]);
+        (Wrote { at, out: (), rows }, notice)
+    };
+    notify(events, layout, tabs);
+    Ok(wrote)
 }
 
 /// The target edition of [`close_slot`] (rows = that tab's remaining areas).
@@ -2649,7 +2666,7 @@ pub fn close_slot_at(
     events: &dyn LayoutEvents,
     target: &Target,
 ) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, Some(subs), events, target, |mgr, at, slot| {
+    slot_write_at(state, subs, events, target, |mgr, at, slot| {
         mgr.close_slot(at.view, slot).map_err(applied)
     })
 }
@@ -2662,7 +2679,7 @@ pub fn split_slot_at(
     target: &Target,
     dir: SplitDir,
 ) -> Result<Wrote<Uuid>, TargetError> {
-    slot_write_at(state, Some(subs), events, target, |mgr, at, slot| {
+    slot_write_at(state, subs, events, target, |mgr, at, slot| {
         mgr.split_slot(at.view, slot, dir).map_err(applied)
     })
 }
@@ -2675,7 +2692,7 @@ pub fn assign_agent_at(
     target: &Target,
     agent_id: String,
 ) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, Some(subs), events, target, |mgr, at, slot| {
+    slot_write_at(state, subs, events, target, |mgr, at, slot| {
         mgr.assign_agent(at.view, slot, agent_id).map_err(applied)
     })
 }
@@ -2689,7 +2706,7 @@ pub fn set_slot_content_at(
     content: SlotContent,
 ) -> Result<Wrote<()>, TargetError> {
     content.check_write().map_err(TargetError::Apply)?;
-    slot_write_at(state, Some(subs), events, target, |mgr, at, slot| {
+    slot_write_at(state, subs, events, target, |mgr, at, slot| {
         mgr.set_slot_content(at.view, slot, content)
             .map_err(applied)
     })
@@ -2704,7 +2721,7 @@ pub fn set_usage_slot_at(
     show_claude: Option<bool>,
     show_codex: Option<bool>,
 ) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, Some(subs), events, target, |mgr, at, slot| {
+    slot_write_at(state, subs, events, target, |mgr, at, slot| {
         let (claude_now, codex_now) = match mgr.slot_content(at.view, slot).map_err(applied)? {
             SlotContent::Usage {
                 show_claude,

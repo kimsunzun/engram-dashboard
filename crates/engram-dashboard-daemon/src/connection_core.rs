@@ -2704,6 +2704,10 @@ pub fn agent_list_event(manager: &Arc<AgentManager>) -> AgentEvent {
 mod tests {
     use super::*;
     use crate::conn_port as frame_port;
+    use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
+    use engram_dashboard_agent::harness_lookup::{
+        HarnessHandle, HarnessListing, HarnessUnavailable,
+    };
     use engram_dashboard_protocol::{CommandListEntry, RequestId};
     use std::sync::atomic::AtomicU8;
     use std::sync::Mutex as StdMutex;
@@ -3133,7 +3137,14 @@ mod tests {
         watch::Receiver<bool>,
         Arc<crate::test_doubles::RecordingFanout>,
     ) {
-        test_core_on_stores(deliveries, locals, Arc::default(), None, Vec::new())
+        test_core_on_stores(
+            deliveries,
+            locals,
+            Arc::default(),
+            None,
+            Vec::new(),
+            Arc::new(StandInHarnesses),
+        )
     }
 
     /// The store switch of [`test_core_refusable`] — accept · refuse on load (new version) · write failure; a failure leaves nothing either way.
@@ -3156,6 +3167,7 @@ mod tests {
             refusing.clone(),
             None,
             Vec::new(),
+            Arc::new(WithCannotResume),
         );
         (core, fanout, refusing)
     }
@@ -3171,6 +3183,7 @@ mod tests {
             Arc::default(),
             Some(kits),
             Vec::new(),
+            Arc::new(StandInHarnesses),
         );
         (core, fanout)
     }
@@ -3185,6 +3198,7 @@ mod tests {
             Arc::default(),
             None,
             kept,
+            Arc::new(StandInHarnesses),
         );
         (core, fanout)
     }
@@ -3197,6 +3211,7 @@ mod tests {
         refusing: Arc<AtomicU8>,
         kits: Option<Arc<dyn engram_dashboard_agent::launch::LaunchKitSource>>,
         kept: Vec<engram_dashboard_agent::profile::KeptAgent>,
+        harnesses: Arc<dyn HarnessLookup>,
     ) -> (
         ConnectionCore,
         watch::Receiver<bool>,
@@ -3249,9 +3264,8 @@ mod tests {
             TrackerConfig::default(),
             Arc::new(|_aid, _sid| {}),
         ));
-        let mut manager = AgentManager::new(status_sink, profiles, tracker).with_harnesses(
-            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
-        );
+        let mut manager =
+            AgentManager::new(status_sink, profiles, tracker).with_harnesses(harnesses);
         if let Some(kits) = kits {
             manager = manager.with_launch_ports(engram_dashboard_agent::launch::LaunchPorts {
                 kits,
@@ -7678,6 +7692,92 @@ mod tests {
         profile
     }
 
+    /// Resumes nothing it stored but takes the control channel, so a launch of an agent with a stored id starts Fresh and has that id to
+    ///   clear. ★No process can start★: it refuses to build a command.
+    struct CannotResume;
+    impl CannotResume {
+        const ID: &'static str = "cannot-resume";
+    }
+    impl engram_dashboard_agent::backend::AgentHarness for CannotResume {
+        fn assigns_session_id(&self, _: &CoreSpawnCommand) -> bool {
+            false
+        }
+        fn can_resume_stored_session(&self, _: &CoreSpawnCommand) -> bool {
+            false
+        }
+        fn supports_control_channel(&self) -> bool {
+            true
+        }
+        fn accepts_mcp_config(&self, _: &CoreSpawnCommand) -> bool {
+            false
+        }
+        fn build_spec(
+            &self,
+            _: &CoreSpawnCommand,
+            _: SpawnMode,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
+            _: std::path::PathBuf,
+            _: Vec<(String, String)>,
+            _: Option<engram_dashboard_agent::types::ControlEndpoint>,
+            _: &engram_dashboard_agent::launch::LaunchArtifacts,
+            _: &engram_dashboard_agent::backend::CallCtx,
+        ) -> Result<
+            engram_dashboard_agent::types::CommandSpec,
+            engram_dashboard_agent::backend::HarnessCallError,
+        > {
+            Err(engram_dashboard_agent::backend::HarnessCallError::Refused(
+                "launches nothing".into(),
+            ))
+        }
+        fn capabilities(
+            &self,
+            command: &CoreSpawnCommand,
+        ) -> engram_dashboard_agent::types::BackendCaps {
+            engram_dashboard_agent::backend::stand_in::STAND_INS[0].capabilities(command)
+        }
+    }
+
+    /// The stand-ins and [`CannotResume`].
+    struct WithCannotResume;
+    impl HarnessLookup for WithCannotResume {
+        fn get(
+            &self,
+            id: &str,
+            ctx: &engram_dashboard_agent::backend::CallCtx,
+        ) -> Result<HarnessHandle, HarnessUnavailable> {
+            if id == CannotResume::ID {
+                return Ok(HarnessHandle::new(id, Arc::new(CannotResume)));
+            }
+            StandInHarnesses.get(id, ctx)
+        }
+        fn known(&self, id: &str) -> Result<(), HarnessUnavailable> {
+            if id == CannotResume::ID {
+                return Ok(());
+            }
+            StandInHarnesses.known(id)
+        }
+        fn list(&self) -> Vec<HarnessListing> {
+            StandInHarnesses.list()
+        }
+    }
+
+    /// A profile whose launch has something to save: WS launches the roster's own copy, so its registration never does, and a harness that
+    /// resumes would keep the stored id. A store that refuses stops this one where the id is cleared.
+    // ADR-0291 R17 (E3)
+    fn profile_with_a_session_to_clear(name: &str) -> CoreProfile {
+        let mut profile = CoreProfile::new(
+            format!("{name}-raw"),
+            CoreSpawnCommand::harness(CannotResume::ID, CoreAgentOutputFormat::Terminal, vec![]),
+            std::env::temp_dir(),
+            vec![],
+            false,
+        );
+        profile.display_name = Some(name.to_string());
+        profile.backend_session_id = Some(uuid::Uuid::new_v4().into());
+        profile
+    }
+
     /// A `DeleteProfile` the store did not accept answers an error and emits neither the cleanup hook nor a broadcast (D3) — cleaning up a
     ///   profile that was not deleted breaks live messaging (ADR-0116 decision 3). The hook not having run shows as the parked mail
     ///   remaining; the control (saved: the same request cleans that mail) shows the observation is not vacuous.
@@ -7894,7 +7994,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
         let mock = MockOutboundSink::new(tx);
         let session = ConnectionSession::new(1);
-        let profile = unlaunchable_profile("waker");
+        let profile = profile_with_a_session_to_clear("waker");
         core.manager
             .try_create_agent(profile.clone())
             .expect("registered when saved");
@@ -7931,6 +8031,13 @@ mod tests {
                 .and_then(|p| p.last_failure),
             Some(CoreFailureKind::Other)
         );
+        assert_eq!(
+            core.manager
+                .agent_snapshot(profile.id)
+                .and_then(|p| p.backend_session_id),
+            profile.backend_session_id,
+            "the stored id was not cleared"
+        );
     }
 
     /// WS `Spawn{profile_id}` is also `CONFLICT` on a store refusal with nothing coming up — same activation entrance, so same answer · notification as `SpawnProfile`.
@@ -7942,7 +8049,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
         let mock = MockOutboundSink::new(tx);
         let session = ConnectionSession::new(1);
-        let profile = unlaunchable_profile("fresh-waker");
+        let profile = profile_with_a_session_to_clear("fresh-waker");
         core.manager
             .try_create_agent(profile.clone())
             .expect("registered when saved");
@@ -7973,6 +8080,13 @@ mod tests {
             fanout.texts().len(),
             before + 1,
             "pushed once regardless of the outcome"
+        );
+        assert_eq!(
+            core.manager
+                .agent_snapshot(profile.id)
+                .and_then(|p| p.backend_session_id),
+            profile.backend_session_id,
+            "the stored id was not cleared"
         );
     }
 
@@ -8731,6 +8845,7 @@ mod tests {
                 Arc::default(),
                 Some(Arc::new(NoticingKits(notices.clone()))),
                 Vec::new(),
+                Arc::new(StandInHarnesses),
             );
             let stored = core
                 .manager
