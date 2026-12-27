@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // ADR-0441 · ADR-0448: harness ids stay out of the code outside the places that exist for them — the harness-word gate.
 //   Prints `file:line: text` for every non-comment occurrence of `claude` or `codex` (any letter case) that no entry of the
-//   exception list covers, and every entry that covers nothing; exits 1 if there is any (0 = clean, 2 = usage, I/O or list error).
+//   exception list covers, and every entry that covers nothing; exits 1 if there is any (0 = clean, 2 = usage, I/O or list error, or a block marker no entry names).
 //
 // Usage: node scripts/harness-word-gate.mjs [--all]
 //   --all  prints every occurrence in scope with the reason of the entry that covers it (or [none]) — the raw run the list is built from.
@@ -20,11 +20,13 @@
 //
 // The exception list (`scripts/harness-word-gate.txt`): one entry per line, `<target> · <reason> · <until>`; `#` starts a comment.
 //   <target> = `<path>` (the whole file — only for a file that exists for the reason; a path ending in `/` = a folder that does),
-//   `<path>:<from>-<to>` or `<path>:<line>` (lines, inclusive), or `<path>@<symbol>` (the item that declares <symbol>, from its
-//   declaring line to the end of the item — see `symbolRange`); where entries overlap, the most specific owns the line (lines or a
-//   symbol, then a file, then the longest folder). <reason> = a key of REASONS, <until> = its stage. An entry that covers
-//   no occurrence fails the gate too, so the list cannot outlive the code it excuses — except a test-module entry, which the
-//   declaration check above keeps honest instead.
+//   `<path>@<symbol>` (the item that declares <symbol>, from its declaring line to the end of the item), `<path>@<symbol>><key>` (the
+//   one `<key>:` inside that item, e.g. a text of the UI table), or `<path>@block <name>` (the lines between the comment lines
+//   `harness-word-gate-begin <name>` and `harness-word-gate-end <name>` of the file — for lines no symbol names) — see
+//   `symbolRange`. A line number is refused: it slides onto other code when a line is added above it. Where entries overlap, the most
+//   specific owns the line (a symbol, key or block, then a file, then the longest folder). <reason> = a key of REASONS, <until> = its
+//   stage. An entry that covers no occurrence fails the gate too, so the list cannot outlive the code it excuses — except a
+//   test-module entry, which the declaration check above keeps honest instead. A block marker that no entry names is an error.
 //
 // The rules live in `isOutOfScope` · `classify` · `rustTestSpans` · `testOnlyModules` · `scanText` · `parseExceptions` · `symbolRange` ·
 //   `covers`; the test (`src/util/harnessWordGate.test.ts`) exercises them. Node standard library only — no dependencies.
@@ -527,7 +529,7 @@ export function scanFiles(files, read, testMods = new Map()) {
 
 // ── Exceptions ────────────────────────────────────────────────────────────────────────────────────────
 
-/** Parses the exception list. Returns `{ entries: [{ target, path, from?, to?, symbol?, reason, until, lineNo }], errors }`. */
+/** Parses the exception list. Returns `{ entries: [{ target, path, symbol?, reason, until, lineNo }], errors }`. */
 export function parseExceptions(text) {
   const entries = []
   const errors = []
@@ -549,17 +551,15 @@ export function parseExceptions(text) {
       errors.push(`exception list line ${at}: reason '${reason}' ends at '${REASONS.get(reason).join("' or '")}', not '${until}'`)
       return
     }
-    const range = /^(.+?):(\d+)(?:-(\d+))?$/.exec(target)
-    const sym = /^(.+?)@((?:[a-z]+ )?[\w.$-]+)$/.exec(target)
-    if (range) {
-      const from = Number(range[2])
-      const to = Number(range[3] ?? range[2])
-      if (to < from) errors.push(`exception list line ${at}: empty range ${target}`)
-      else entries.push({ target, path: range[1], from, to, reason, until, lineNo: at })
-    } else if (sym) entries.push({ target, path: sym[1], symbol: sym[2], reason, until, lineNo: at })
+    if (/:\d+(?:-\d+)?$/.test(target)) {
+      errors.push(`exception list line ${at}: a line number is refused — name the item (<path>@<symbol>, <path>@<symbol>><key> or <path>@block <name>): ${target}`)
+      return
+    }
+    const sym = /^(.+?)@((?:[a-z]+ )?[\w.$-]+(?:>[\w$]+)?)$/.exec(target)
+    if (sym) entries.push({ target, path: sym[1], symbol: sym[2], reason, until, lineNo: at })
     else entries.push({ target, path: target, reason, until, lineNo: at })
     const last = entries[entries.length - 1]
-    if (reason === 'test-module' && last?.lineNo === at && (last.from !== undefined || last.symbol !== undefined || !last.path.endsWith('.rs'))) {
+    if (reason === 'test-module' && (last.symbol !== undefined || !last.path.endsWith('.rs'))) {
       entries.pop()
       errors.push(`exception list line ${at}: a test-module entry names one .rs file: ${target}`)
     }
@@ -589,15 +589,12 @@ function decodeEscapes(s) {
 const escapeRe = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')
 
 /**
- * The 1-based line range of the first item in `text` that declares `symbol` (`<keyword> <name>` picks the declaration with that keyword,
- * e.g. `impl Foo`) — a Rust/TS declaration (`fn` · `const` · `static` ·
- * `struct` · `enum` · `type` · `trait` · `impl` · `mod` · `interface` · `function` · `let` · `class`), an object key `<symbol>:` at the
- * start of a line, or a command registration `id: '<symbol>'` (the whole `register({ … })` call). The range runs from the declaring
- * line to the end of the item: Rust — the brace block it opens, else its `;`; TS — the line where the brackets it opens close and
- * the code does not continue (an object key ends at its `,`). `null` = no line declares it.
+ * The items in `text` that declare `symbol` (`<keyword> <name>` picks the declarations with that keyword, e.g. `impl Foo`), in order — a
+ * Rust/TS declaration (`fn` · `const` · `static` · `struct` · `enum` · `type` · `trait` · `impl` · `mod` · `interface` · `function` ·
+ * `let` · `class`), an object key `<symbol>:` at the start of a line, or a command registration `id: '<symbol>'` (the whole
+ * `register({ … })` call). `pos` = where the item starts, `keyForm` = it is an object key.
  */
-export function symbolRange(rel, text, symbol) {
-  const kind = classify(rel, text) ?? new Uint8Array(text.length)
+function* declarations(rel, text, kind, symbol) {
   const [kw, name] = symbol.includes(' ') ? symbol.split(' ') : [null, symbol]
   const s = escapeRe(name)
   const re = kw
@@ -607,23 +604,25 @@ export function symbolRange(rel, text, symbol) {
         'gm',
       )
   let m
-  let pos = -1
   while ((m = re.exec(text)) !== null) {
-    const p = m.index + (m[0].length - m[0].trimStart().length)
+    let pos = m.index + (m[0].length - m[0].trimStart().length)
     // A declaration is code: its first word and the name after it (text inside a string or a comment declares nothing).
     const nameAt = m[0].lastIndexOf(name) + m.index
-    if (kind[p] !== 0 || (!/\bid:/.test(m[0]) && kind[nameAt] !== 0)) continue
-    pos = p
-    break
+    if (kind[pos] !== 0 || (!/\bid:/.test(m[0]) && kind[nameAt] !== 0)) continue
+    const keyForm = !kw && /^\s*[\w$.-]+\s*:/.test(m[0]) && !/\bid:/.test(m[0])
+    if (/\bid:\s*'/.test(m[0])) {
+      const call = text.lastIndexOf('register(', pos)
+      if (call !== -1) pos = call
+    }
+    yield { pos, keyForm }
   }
-  if (pos === -1) return null
-  const keyForm = !kw && /^\s*[\w$.-]+\s*:/.test(m[0]) && !/\bid:/.test(m[0])
-  if (/\bid:\s*'/.test(m[0])) {
-    const call = text.lastIndexOf('register(', pos)
-    if (call !== -1) pos = call
-  }
-  const from = text.slice(0, pos).split('\n').length
-  const lineAt = (k) => text.slice(0, k + 1).split('\n').length
+}
+
+/**
+ * The offset of the last character of the item that starts at `pos`: Rust — the end of the brace block it opens, else its `;`; TS — the end
+ * of the line where the brackets it opens close and the code does not continue. A key (`keyForm`) ends at its `,`.
+ */
+function itemEnd(rel, text, kind, { pos, keyForm }) {
   const rust = rel.endsWith('.rs')
   const code = (k) => kind[k] !== COMMENT && kind[k] !== STRING
   // TS has no statement terminator here: a line that ends at depth 0 ends the item unless its last code character continues it.
@@ -639,22 +638,68 @@ export function symbolRange(rel, text, symbol) {
     if (c === '{' || c === '(' || c === '[') depth++
     else if (c === '}' || c === ')' || c === ']') {
       depth--
-      if (depth < 0) return [from, lineAt(k - 1)]
-      if (rust && depth === 0 && c === '}') return [from, lineAt(k)]
-    } else if (depth === 0 && c === ';') return [from, lineAt(k)]
-    else if (depth === 0 && c === ',' && keyForm) return [from, lineAt(k)]
-    else if (!rust && depth === 0 && c === '\n' && !continues(k)) return [from, lineAt(k - 1)]
+      if (depth < 0) return k - 1
+      if (rust && depth === 0 && c === '}') return k
+    } else if (depth === 0 && c === ';') return k
+    else if (depth === 0 && c === ',' && keyForm) return k
+    else if (!rust && depth === 0 && c === '\n' && !continues(k)) return k - 1
   }
-  return [from, text.split('\n').length]
+  return text.length - 1
 }
 
-/** How specific an entry is: lines or a symbol, then a file, then a folder (a longer folder path first). */
-const specificity = (e) => (e.from !== undefined || e.symbol !== undefined ? 3 : e.path.endsWith('/') ? 1 + e.path.length / 1e6 : 2)
+// A block marker is a whole comment line (Rust/TS `//`, CSS `/* */`, TOML `#`); prose that names a marker marks nothing.
+const BLOCK_MARK = /^[ \t]*(?:\/\/|\/\*|#)[ \t]*(harness-word-gate-(begin|end))[ \t]+([\w-]+)[ \t]*(?:\*\/)?[ \t]*\r?$/gm
+
+/** The block markers of `text` (classes `kind`), in order: `[{ edge: 'begin' | 'end', name, line }]` (1-based). */
+const blockMarks = (text, kind) =>
+  [...text.matchAll(BLOCK_MARK)]
+    .filter((m) => kind[m.index + m[0].indexOf(m[1])] === COMMENT)
+    .map((m) => ({ edge: m[2], name: m[3], line: text.slice(0, m.index).split('\n').length }))
+
+/** The lines between the begin and the end marker of the block `name`; `null` = not exactly one begin with exactly one end after it. */
+function blockRange(text, kind, name) {
+  const marks = blockMarks(text, kind).filter((m) => m.name === name)
+  if (marks.map((m) => m.edge).join() !== 'begin,end') return null
+  return [marks[0].line + 1, marks[1].line - 1]
+}
+
+/**
+ * The 1-based line range (inclusive) that the `<symbol>` part of an entry names in `text`, `null` = nothing:
+ * - `<symbol>` — the first item that declares it (see `declarations` · `itemEnd`);
+ * - `<symbol>><key>` — the one `<key>:` at the start of a line inside an item that declares <symbol>, to its `,`. More than one = `null`:
+ *   the entry would not say which it excuses;
+ * - `block <name>` — see `blockRange`.
+ */
+export function symbolRange(rel, text, symbol) {
+  const kind = classify(rel, text) ?? new Uint8Array(text.length)
+  if (symbol.startsWith('block ')) return blockRange(text, kind, symbol.slice('block '.length))
+  const lines = (item) => [text.slice(0, item.pos).split('\n').length, text.slice(0, itemEnd(rel, text, kind, item) + 1).split('\n').length]
+  const [parent, key] = symbol.split('>')
+  if (key === undefined) {
+    const first = declarations(rel, text, kind, symbol).next()
+    return first.done ? null : lines(first.value)
+  }
+  const keys = new Set()
+  const keyLine = new RegExp('^[ \\t]*(?=' + escapeRe(key) + '\\s*:(?!:))', 'gm')
+  for (const item of declarations(rel, text, kind, parent)) {
+    const end = itemEnd(rel, text, kind, item)
+    keyLine.lastIndex = item.pos + 1
+    let m
+    while ((m = keyLine.exec(text)) !== null && m.index <= end) {
+      const pos = m.index + m[0].length
+      if (kind[pos] === 0) keys.add(pos)
+      keyLine.lastIndex = pos + 1
+    }
+  }
+  return keys.size === 1 ? lines({ pos: [...keys][0], keyForm: true }) : null
+}
+
+/** How specific an entry is: a symbol, key or block, then a file, then a folder (a longer folder path first). */
+const specificity = (e) => (e.symbol !== undefined ? 3 : e.path.endsWith('/') ? 1 + e.path.length / 1e6 : 2)
 
 /** True when `entry` covers occurrence line `line` of `file` (a symbol entry by its resolved `range`, `null` = covers nothing). */
 export function covers(entry, file, line) {
   if (entry.path.endsWith('/') ? !file.startsWith(entry.path) : entry.path !== file) return false
-  if (entry.from !== undefined) return line >= entry.from && line <= entry.to
   if (entry.symbol !== undefined) return entry.range !== null && line >= entry.range[0] && line <= entry.range[1]
   return true
 }
@@ -673,7 +718,22 @@ export function gate(files, read, listText) {
       continue
     }
     e.range = symbolRange(e.path, text, e.symbol)
-    if (e.range === null) errors.push(`exception list line ${e.lineNo}: no item declares '${e.symbol}' in ${e.path}`)
+    if (e.range !== null) continue
+    const block = /^block (.+)$/.exec(e.symbol)?.[1]
+    errors.push(
+      block
+        ? `exception list line ${e.lineNo}: block '${block}' needs exactly one comment line 'harness-word-gate-begin ${block}' and one later 'harness-word-gate-end ${block}' in ${e.path}`
+        : `exception list line ${e.lineNo}: '${e.symbol}' names no item, or more than one key, in ${e.path}`,
+    )
+  }
+  // A marker no entry names excuses nothing, but reads as if it did.
+  for (const rel of files) {
+    if (isOutOfScope(rel)) continue
+    const text = read(rel)
+    if (!text.includes('harness-word-gate-')) continue
+    const listed = (name) => entries.some((e) => e.path === rel && e.symbol === `block ${name}`)
+    for (const m of blockMarks(text, classify(rel, text) ?? []))
+      if (!listed(m.name)) errors.push(`${rel}:${m.line}: no entry of the exception list names the block '${m.name}' — add '${rel}@block ${m.name}' or remove the marker`)
   }
   const testMods = new Map()
   const hits = scanFiles(files, read, testMods)
@@ -696,7 +756,7 @@ export function gate(files, read, listText) {
   const uncovered = []
   const covered = []
   for (const h of hits) {
-    // The most specific covering entry owns the line — a line entry inside a whole-file entry gives that line its own reason and stage.
+    // The most specific covering entry owns the line — a symbol entry inside a whole-file entry gives its lines their own reason and stage.
     const e = entries.filter((en) => covers(en, h.file, h.line)).reduce((best, en) => (best && specificity(best) >= specificity(en) ? best : en), null)
     if (e) {
       used.add(e)

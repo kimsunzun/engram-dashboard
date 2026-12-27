@@ -46,16 +46,6 @@ pub fn cwd_basename(cwd: &str) -> String {
     base.to_string()
 }
 
-/// ★Canonical display name for an agent with a profile (ADR-0101)★ — display_name (override) as is if present, otherwise the cwd basename.
-///   The **pure core of the chain shared by manager (agent_info) and daemon (sender_display_name)**, 1:1 with the frontend tree rule
-///   `display_name ?? basename(cwd)`; the id-prefix fallback for a missing profile (ad-hoc) is attached by each caller.
-pub fn resolve_display_name(display_name: Option<&str>, cwd: &str) -> String {
-    match display_name {
-        Some(n) => n.to_string(),
-        None => cwd_basename(cwd),
-    }
-}
-
 /// ★Canonical name when the profile is missing (ad-hoc / DeleteProfile on a live session) (ADR-0101)★ — the session cwd basename without
 ///   an override, degrading to the first 8 chars of the id only when the cwd yields a placeholder/empty value. A shared core so manager
 ///   and reaper use the **same fallback**. The cwd basename is tried first because the frontend tree draws even a profile-less live
@@ -132,27 +122,6 @@ mod tests {
     fn unc_share_derives_last_segment() {
         assert_eq!(cwd_basename("\\\\server\\share"), "share");
         assert_eq!(cwd_basename("\\\\server\\share\\"), "share");
-    }
-
-    // ── resolve_display_name (canonical name chain — the frontend tree `display_name ?? basename(cwd)`) ──
-
-    #[test]
-    fn resolve_prefers_display_name_override() {
-        assert_eq!(
-            resolve_display_name(Some("ABC"), "C:\\work\\Filter Library"),
-            "ABC"
-        );
-    }
-
-    #[test]
-    fn resolve_falls_back_to_cwd_basename_when_no_override() {
-        assert_eq!(resolve_display_name(None, "C:\\work\\engram"), "engram");
-        assert_eq!(resolve_display_name(None, "/home/me/project"), "project");
-    }
-
-    #[test]
-    fn resolve_empty_cwd_falls_back_to_placeholder() {
-        assert_eq!(resolve_display_name(None, ""), PATH_NAME_PLACEHOLDER);
     }
 
     // ── canonical_name_or_id_fallback (missing-profile fallback — core shared by manager · reaper, ADR-0101) ──

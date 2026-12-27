@@ -145,6 +145,7 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
       return t('launch.acpInstructionsDeferred')
     case 'acp-resumed-without-history':
       return t('launch.acpResumedWithoutHistory')
+    // harness-word-gate-begin notice-cases
     // ADR-0337
     case 'codex-terminal-omitted': {
       const instructions = texts(args, 'instructions')
@@ -189,6 +190,7 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
     }
     // ADR-0420
     case 'codex-hooks-untrusted':
+      // harness-word-gate-end notice-cases
       return hooksUntrusted(args)
     // ADR-0364
     case 'folder-listing-partial': {
@@ -374,6 +376,7 @@ function reasonOf(row: ProblemRow): string {
     // ADR-0420
     case 'hooks-not-loaded':
       return t('launch.hooksNotLoaded')
+    // harness-word-gate-begin refusal-cases
     // ADR-0420
     case 'codex-passthrough-hooks': {
       const arg = text(args, 'arg')
@@ -413,6 +416,7 @@ function reasonOf(row: ProblemRow): string {
       return t('launch.codexSkillDescriptionEmpty')
     case 'codex-working-folder-unsafe':
       return t('launch.codexWorkingFolderUnsafe')
+    // harness-word-gate-end refusal-cases
     default:
       return t('launch.blockUnknown', { code: escapeControls(row.code) })
   }

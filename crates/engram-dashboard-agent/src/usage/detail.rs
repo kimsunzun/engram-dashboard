@@ -28,14 +28,13 @@ pub struct UsageDetail {
 }
 
 /// One piece of upstream original text — [`UpstreamText::new`] masks token shapes, replaces characters not to be shown as is (control
-/// characters · bidirectional / zero-width format characters — the same decision as `usage::text`'s display field) with a blank or U+FFFD,
+/// characters · bidirectional / zero-width format characters — `usage/text.rs`) with a blank or U+FFFD,
 ///   then truncates to 200 characters.
 ///
 /// ★`Debug` prints only the character count and there is no `Display`★ — a log printing it with `{:?}` · `{}` leaks nothing. The only way out is
 ///   [`UpstreamText::as_str`]. Do not add a `Display` · `Serialize` · `Debug` that emits the original.
 /// ★Only the token shape is masked★ — account identifiers · paths may remain.
-/// ★Replacing instead of dropping is intended★ — the display field drops such values whole, but the original-text field must stay
-///   traceable by the user.
+/// ★Replacing instead of dropping is intended★ — the original-text field must stay traceable by the user.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UpstreamText(String);
 
