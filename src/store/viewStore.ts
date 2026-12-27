@@ -42,7 +42,7 @@ export const MAIN_WINDOW_LABEL = 'main'
 /** Display fields to write on a usage slot — missing fields are kept by the shell at that slot's current value (`setUsageSlot`). */
 export type UsageShows = Partial<Pick<Extract<SlotContent, { type: 'usage' }>, 'show_claude' | 'show_codex'>>
 
-/** window:tabs-updated / list_tabs payload — mirror of `WindowTabsPayload` in layout/apply.rs. The field names are the wire contract (ADR-0057). */
+/** window:tabs-updated / list_tabs payload — mirror of `WindowTabsPayload` in layout/apply/ports.rs. The field names are the wire contract (ADR-0057). */
 export interface WindowTabsPayload {
   label: string
   /** The persistent identity of that window — main = `main`, popout = UUID. */
@@ -56,7 +56,7 @@ export interface WindowTabsPayload {
   version: number
 }
 
-/** The answer of `move_slot_to_window` — mirror of `SlotMove` in layout/apply.rs. `tab` = the tab created in the window moved to. */
+/** The answer of `move_slot_to_window` — mirror of `SlotMove` in layout/apply/slot_move.rs. `tab` = the tab created in the window moved to. */
 export type SlotMove = NewWindow & { tab: string }
 
 /** Tab state of one window (frontend mirror). version = global monotonic (for discarding stale emits). `windowId` · `number` = as in the payload. */

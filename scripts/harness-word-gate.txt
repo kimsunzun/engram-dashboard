@@ -58,8 +58,8 @@ src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-263
 src-tauri/src/state/convert.rs:170-175 · usage-chain · T-263
 src-tauri/src/state/convert.rs:757-762 · usage-chain · T-263
 src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
-src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-263
-src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-263
+src-tauri/src/layout/apply/slots.rs@set_usage_slot · usage-chain · T-263
+src-tauri/src/layout/apply/slots.rs@set_usage_slot_at · usage-chain · T-263
 src-tauri/src/layout/commands.rs:741-742 · usage-chain · T-263
 src-tauri/src/layout/commands.rs:2896-2897 · usage-chain · T-263
 src-tauri/src/layout/commands.rs:2908-2910 · usage-chain · T-263
