@@ -4561,7 +4561,9 @@ fn the_old_adapter_ending_as_a_restart_begins_ends_the_agent_without_a_restart()
     ));
     assert_eq!(restarts_done(&h), 0, "the restart never started");
     assert_eq!(h.sent("initialize").len(), 1);
-    assert!(tree_gone(&h));
+    // ADR-0199: the link does not end or wait for the tree of an adapter that exits by itself (unless its output stays open); its console host leaves a few
+    //   milliseconds after it (Windows).
+    assert!(wait_until(GUARD, || tree_gone(&h)));
 }
 
 #[test]
