@@ -16,12 +16,15 @@ where
 {
     Arc::new(Offloaded {
         run: Arc::new(run),
+        strip_nulls: false,
         _types: std::marker::PhantomData,
     })
 }
 
 struct Offloaded<F, A, O> {
     run: Arc<F>,
+    /// Answers without `null` fields ([`without_nulls`]) — on for [`targeted_handler`] only.
+    strip_nulls: bool,
     _types: std::marker::PhantomData<fn(A) -> O>,
 }
 
@@ -33,11 +36,18 @@ where
 {
     fn call(&self, args: serde_json::Value) -> CommandFuture {
         let run = Arc::clone(&self.run);
+        let strip_nulls = self.strip_nulls;
         Box::pin(async move {
             let parsed: A = serde_json::from_value(args)
                 .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
             let ok = off_thread(move || run(parsed)).await?;
-            serde_json::to_value(ok).map_err(|e| CommandError::internal(e.to_string()))
+            let answer =
+                serde_json::to_value(ok).map_err(|e| CommandError::internal(e.to_string()))?;
+            Ok(if strip_nulls {
+                without_nulls(answer)
+            } else {
+                answer
+            })
         })
     }
 }
@@ -70,37 +80,12 @@ where
     A: serde::de::DeserializeOwned + Send + 'static,
     O: serde::Serialize + Send + 'static,
 {
-    Arc::new(Targeted {
-        ports: Arc::clone(ports),
-        run: Arc::new(run),
+    let ports = Arc::clone(ports);
+    Arc::new(Offloaded {
+        run: Arc::new(move |args: A| run(&ports, args)),
+        strip_nulls: true,
         _types: std::marker::PhantomData,
     })
-}
-
-struct Targeted<F, A, O> {
-    ports: Arc<LayoutPorts>,
-    run: Arc<F>,
-    _types: std::marker::PhantomData<fn(A) -> O>,
-}
-
-impl<F, A, O> CommandHandler for Targeted<F, A, O>
-where
-    F: Fn(&LayoutPorts, A) -> Result<O, CommandError> + Send + Sync + 'static,
-    A: serde::de::DeserializeOwned + Send + 'static,
-    O: serde::Serialize + Send + 'static,
-{
-    fn call(&self, args: serde_json::Value) -> CommandFuture {
-        let ports = Arc::clone(&self.ports);
-        let run = Arc::clone(&self.run);
-        Box::pin(async move {
-            let parsed: A = serde_json::from_value(args)
-                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
-            let ok = off_thread(move || run(&ports, parsed)).await?;
-            serde_json::to_value(ok)
-                .map(without_nulls)
-                .map_err(|e| CommandError::internal(e.to_string()))
-        })
-    }
 }
 
 /// Removes the `null` fields of an object (full depth) so answers of target-taking commands do not carry optional fields (a row's four ids, an unknown display name) as `null` (rule §4 — size). Those fields are not required in the declaration schema, so omitting them is within the contract.
