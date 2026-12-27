@@ -15,7 +15,7 @@
 //!   the only temp files touched are base `write_atomic`'s own (made create-new, a taken name never opened — ADR-0486),
 //!   the bundle record's temps in `.trash`, which `trash.rs` makes, publishes and prunes through this store, and a
 //!   move's own volume probe and
-//!   staging folders (`ops.rs` — made create-new, removed or trashed only by the call that made them).
+//!   staging folders (`ops/staging.rs` — made create-new, removed or trashed only by the call that made them).
 //! - **Per-folder listing sequence**: a scan draws `seq()` before every step of the walk; the number drawn
 //!   before the step that yields folder D precedes every read of D's entries and is `listed_at[D]` (ADR-0324 decision
 //!   5 · TRD S25 step-7 premise 47). A file of a scanned folder that the listing lacks was observed absent at that
