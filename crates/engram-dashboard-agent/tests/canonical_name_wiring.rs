@@ -3,7 +3,7 @@
 //! ★Why a separate file (mutation probe D9-b)★: `src/name.rs`'s derivation tests call the helpers **directly**, so they stay green even if
 //!   production **stops using** them. These three mutations in `manager::resolve_canonical_name` still passed every existing agent and
 //!   daemon suite:
-//!   ① `profile.cwd` instead of `session.cwd` ② `resolve_display_name` instead of the guarded `canonical_name_or_id_fallback`
+//!   ① `profile.cwd` instead of `session.cwd` ② a plain `display_name ?? basename(cwd)` instead of the guarded `canonical_name_or_id_fallback`
 //!   ③ skipping derivation and returning the stored `AgentProfile.name`. ③ is the very bug ADR-0101 fixed (stored name = often the full
 //!   cwd string as the routing address → tree display ≠ routing address).
 //!
@@ -175,7 +175,7 @@ fn a_relative_cwd_derives_the_name_from_the_canonicalized_session_cwd() {
 
 #[test]
 fn a_blank_display_name_override_is_ignored_by_the_production_path() {
-    // ★Catching mutation ② (canonical_name_or_id_fallback → resolve_display_name)★: the latter uses an empty/whitespace-only override **as
+    // ★Catching mutation ② (canonical_name_or_id_fallback → `display_name ?? basename(cwd)`)★: the latter uses an empty/whitespace-only override **as
     //   the name as is** — a whitespace address cannot be pointed at and draws an empty tree entry. The production path must use the
     //   guarded helper.
     let (manager, profiles) = make_manager("blankoverride");

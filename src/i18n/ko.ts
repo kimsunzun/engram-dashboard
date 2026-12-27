@@ -934,7 +934,6 @@ export const ko = {
     cardLabel: '{name} 세부 정보',
     closeCard: '닫기',
     showInGraph: '참조 그래프에서 보기',
-    graphFailed: '참조 그래프에서 {name}을(를) 보여 주지 못했습니다: {why}',
     revealFailed: '라이브러리에서 {name}을(를) 보여 주지 못했습니다: {why}',
     noLibrarySlot: '이 편집기는 라이브러리 슬롯 안에 있지 않습니다',
     folderFailed: '폴더 미리보기를 읽지 못했습니다: {why}',

@@ -1,6 +1,6 @@
-//! Tools a usage parser uses on upstream values — ports of the agent crate's `usage/{text,detail,normalize}.rs` and of
-//! base `logging::mask_secrets`, so a parsed answer carries the same display fields, upstream texts and window values as
-//! the native parser gave. The host may mask an upstream text again; masking, replacing and truncating are idempotent.
+//! Tools a usage parser uses on upstream values. The upstream-text rule is also the host's (the agent crate's
+//! `usage/{detail,text}.rs`, with base `logging::mask_secrets`), which may apply it to an upstream text again; masking,
+//! replacing and truncating are idempotent.
 // ADR-0255
 
 /// Character bound of one upstream text.

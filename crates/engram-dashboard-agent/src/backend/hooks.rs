@@ -1,9 +1,7 @@
-//! Hook components, backend-neutral — the hook component a launch plan carries ([`HookRef`]), the placeholder rewrite
-//! of its definition ([`rewrite`]) and the path rule that guards it ([`path_rule`]), which the launch check calls
-//! too, so a hook the rewrite would refuse is refused on its entry before any launch.
-//!
-//! A harness translation calls [`rewrite`] for each hook component it carries (the built-in harnesses' translations are
-//! the built-in plugin's).
+//! Hook components, backend-neutral — the hook component a launch plan carries ([`HookRef`]) and the path rule
+//! ([`path_rule`]) the launch check calls, so a hook whose placeholder rewrite would be refused is refused on its entry
+//! before any launch. The rewrite itself is the harness translation's (the built-in plugin's `hooks.rs`, which holds its
+//! own copy of the rule).
 // ADR-0420
 
 use std::ops::Range;
@@ -20,9 +18,9 @@ use crate::launch::Reason;
 // ADR-0420
 pub const HOOK_PATH_UNSAFE: &str = "hook-path-unsafe";
 
-/// The placeholder, braced — replaced wherever it appears.
+/// The placeholder, braced — read wherever it appears.
 const BRACED: &str = "${CLAUDE_PLUGIN_ROOT}";
-/// The placeholder, unbraced — replaced only when the next character cannot continue a variable name.
+/// The placeholder, unbraced — read only when the next character cannot continue a variable name.
 const UNBRACED: &str = "$CLAUDE_PLUGIN_ROOT";
 
 /// One hook component to carry — a library folder holding `hooks.json`.
@@ -34,22 +32,6 @@ pub struct HookRef {
     pub dir: PathBuf,
     /// The `hooks` object of its `hooks.json`, as read — placeholders not rewritten.
     pub definition: Map<String, Value>,
-}
-
-/// `hook`'s definition with `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` replaced, in every string value at any
-/// depth (object keys stay), by the hook folder as forward-slash text (`D:/Library/hooks/notify` — the spelling claude
-/// itself substitutes on Windows). Every other text stays as written: `$CLAUDE_PLUGIN_DATA` (not supported) and
-/// `$CLAUDE_PROJECT_DIR` included. `Err` = [`path_rule`]'s refusal — an unsafe folder path is never written into a
-/// command.
-// ADR-0420
-pub fn rewrite(hook: &HookRef) -> Result<Map<String, Value>, Reason> {
-    path_rule(&hook.path, &hook.dir, &hook.definition)?;
-    let root = forward_slash_text(&hook.dir);
-    Ok(hook
-        .definition
-        .iter()
-        .map(|(key, value)| (key.clone(), rewritten(value, &root)))
-        .collect())
 }
 
 /// The path rule of the placeholder: when a string value of `definition` uses it, the folder `dir` (forward-slash
@@ -132,31 +114,6 @@ fn uses_placeholder(value: &Value) -> bool {
     }
 }
 
-fn rewritten(value: &Value, root: &str) -> Value {
-    match value {
-        Value::String(text) => {
-            let mut out = String::with_capacity(text.len());
-            let mut rest = text.as_str();
-            while let Some(found) = next_placeholder(rest) {
-                out.push_str(&rest[..found.start]);
-                out.push_str(root);
-                rest = &rest[found.end..];
-            }
-            out.push_str(rest);
-            Value::String(out)
-        }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| rewritten(item, root)).collect())
-        }
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| (key.clone(), rewritten(value, root)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,62 +125,43 @@ mod tests {
         }
     }
 
-    fn hook(dir: &str, value: Value) -> HookRef {
-        HookRef {
-            path: "team/hooks/notify".to_string(),
-            dir: PathBuf::from(dir),
-            definition: definition(value),
-        }
-    }
-
     /// One handler running `command` on `Stop`.
     fn running(command: &str) -> Value {
         json!({ "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] })
     }
 
-    /// The folder used where the path rule is not under test — a plain absolute path on every OS.
-    const FOLDER: &str = "/lib/hooks/notify";
+    /// A folder the rule refuses whenever the placeholder is used.
+    const UNSAFE: &str = "/lib/notify$$";
 
-    /// Both spellings are replaced in every string value, at any depth, by the folder with forward slashes; keys,
-    /// non-string values and every other variable stay as written.
+    /// Both spellings are found in every string value, at any depth; an object key is not one.
     #[test]
-    fn both_placeholder_spellings_become_the_hook_folder_in_every_string_value() {
-        let written = json!({
-            "PreToolUse": [{
-                "matcher": "${CLAUDE_PLUGIN_ROOT}",
-                "hooks": [{
-                    "type": "command",
-                    "command": "node \"${CLAUDE_PLUGIN_ROOT}/guard.js\" $CLAUDE_PLUGIN_ROOT/x $CLAUDE_PLUGIN_ROOT",
-                    "timeout": 30,
-                    "async": false,
-                    "args": ["$CLAUDE_PLUGIN_ROOT/a", null],
-                }],
-            }],
-            "${CLAUDE_PLUGIN_ROOT}": [],
-        });
-        let rewritten = rewrite(&hook(FOLDER, written)).unwrap();
+    fn both_placeholder_spellings_are_found_in_every_string_value() {
+        for value in [
+            running("node \"${CLAUDE_PLUGIN_ROOT}/x.js\""),
+            running("$CLAUDE_PLUGIN_ROOT/x"),
+            running("echo $CLAUDE_PLUGIN_ROOTS $CLAUDE_PLUGIN_ROOT"),
+            running("$CLAUDE_PLUGIN_ROOT-x"),
+            json!({ "PreToolUse": [{ "matcher": "${CLAUDE_PLUGIN_ROOT}" }] }),
+            json!({ "PreToolUse": [{ "hooks": [{ "args": [null, "$CLAUDE_PLUGIN_ROOT/a"] }] }] }),
+        ] {
+            assert!(
+                path_rule("h", Path::new(UNSAFE), &definition(value.clone())).is_err(),
+                "{value}"
+            );
+        }
         assert_eq!(
-            Value::Object(rewritten),
-            json!({
-                "PreToolUse": [{
-                    "matcher": FOLDER,
-                    "hooks": [{
-                        "type": "command",
-                        "command": format!("node \"{FOLDER}/guard.js\" {FOLDER}/x {FOLDER}"),
-                        "timeout": 30,
-                        "async": false,
-                        "args": [format!("{FOLDER}/a"), null],
-                    }],
-                }],
-                "${CLAUDE_PLUGIN_ROOT}": [],
-            })
+            path_rule(
+                "h",
+                Path::new(UNSAFE),
+                &definition(json!({ "${CLAUDE_PLUGIN_ROOT}": [] }))
+            ),
+            Ok(())
         );
     }
 
-    /// An unbraced placeholder followed by a name character is another variable; other variables, a lone `$` and a
-    /// definition without the placeholder come back unchanged.
+    /// An unbraced placeholder followed by a name character is another variable, and no other variable or lone `$` is it.
     #[test]
-    fn other_variables_and_longer_names_stay_as_written() {
+    fn other_variables_and_longer_names_are_not_the_placeholder() {
         for command in [
             "$CLAUDE_PLUGIN_ROOTS/x",
             "$CLAUDE_PLUGIN_ROOT_2/x",
@@ -234,29 +172,10 @@ mod tests {
             "echo $ $$ ${x}",
         ] {
             assert_eq!(
-                Value::Object(rewrite(&hook(FOLDER, running(command))).unwrap()),
-                running(command),
+                path_rule("h", Path::new(UNSAFE), &definition(running(command))),
+                Ok(()),
                 "{command}"
             );
-        }
-        assert_eq!(
-            Value::Object(rewrite(&hook(FOLDER, running("$CLAUDE_PLUGIN_ROOT-x"))).unwrap()),
-            running(&format!("{FOLDER}-x"))
-        );
-    }
-
-    /// On Windows the folder's `\` become `/` in the replacement; elsewhere a `\` in the folder is refused.
-    #[test]
-    fn the_replacement_uses_forward_slashes_on_windows_and_a_backslash_is_refused_elsewhere() {
-        let spelled = r"D:\Library\hooks\notify";
-        let found = rewrite(&hook(spelled, running("node ${CLAUDE_PLUGIN_ROOT}/x.js")));
-        if windows_paths() {
-            assert_eq!(
-                Value::Object(found.unwrap()),
-                running("node D:/Library/hooks/notify/x.js")
-            );
-        } else {
-            assert_eq!(found.unwrap_err().code, HOOK_PATH_UNSAFE);
         }
     }
 
@@ -353,27 +272,6 @@ mod tests {
                 Ok(()),
                 "{folder}"
             );
-            assert_eq!(
-                rewrite(&HookRef {
-                    path: "h".to_string(),
-                    dir: PathBuf::from(folder),
-                    definition: plain.clone(),
-                }),
-                Ok(plain.clone()),
-                "{folder}"
-            );
         }
-    }
-
-    /// The rewrite itself refuses an unsafe folder path — it never writes it into a command.
-    #[test]
-    fn the_rewrite_refuses_an_unsafe_folder_path() {
-        let refused =
-            rewrite(&hook("/lib/notify$$", running("$CLAUDE_PLUGIN_ROOT/x.js"))).unwrap_err();
-        assert_eq!(refused.code, HOOK_PATH_UNSAFE);
-        assert_eq!(
-            refused.args,
-            json!({ "hook": "team/hooks/notify", "path": "/lib/notify$$" })
-        );
     }
 }

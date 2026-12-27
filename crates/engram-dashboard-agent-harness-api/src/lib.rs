@@ -22,8 +22,6 @@ pub const API_VERSION: &str = "0.1.0";
 /// The name of the custom section that carries [`API_VERSION`] in a plugin module.
 pub const API_VERSION_SECTION: &str = "engram:api-version";
 
-pub type HarnessId = String;
-pub type FnName = String;
 /// Environment pairs (name, value), in order.
 pub type EnvList = Vec<(String, String)>;
 

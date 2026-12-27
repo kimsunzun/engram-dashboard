@@ -468,7 +468,7 @@ impl AgentProfile {
     /// cannot find its owner.
     ///
     /// ★Same rule as a live session = `canonical_name_or_id_fallback` (+ the canonicalized cwd)★ — what `manager::resolve_canonical_name`
-    ///   uses. `name::resolve_display_name` is **not** it (it takes an empty/whitespace
+    ///   uses. A plain `display_name ?? basename(cwd)` is **not** it (it takes an empty/whitespace
     /// override as the name and does not degrade to the id on a placeholder basename).
     /// The cwd must have the live session's spelling too: the spawn's session.cwd is the launch's working folder
     ///   (`LaunchKitSource::working_folder` — the `dunce` canonical path, or the cwd as given when that has no answer), while the
@@ -845,7 +845,7 @@ impl ProfileRegistry {
         self.lock().map.values().cloned().collect()
     }
 
-    /// The stored profile as it is — for write-back paths; an outbound view reads [`Self::get_presented`].
+    /// The stored profile as it is — for write-back paths; an outbound view reads [`Self::list_presented`].
     pub fn get(&self, id: AgentId) -> Option<AgentProfile> {
         self.lock().map.get(&id).cloned()
     }
@@ -854,12 +854,6 @@ impl ProfileRegistry {
     // ADR-0485
     pub fn list_presented(&self) -> Vec<AgentProfile> {
         self.list().into_iter().map(|p| self.present(p)).collect()
-    }
-
-    /// [`Self::get`] as every outbound view shows it ([`Self::present`]).
-    // ADR-0485
-    pub fn get_presented(&self, id: AgentId) -> Option<AgentProfile> {
-        self.get(id).map(|p| self.present(p))
     }
 
     /// The one projection for outbound use: a stored `parent_id` that names a kept agent becomes `None`, so no view carries a parent it
@@ -2064,7 +2058,7 @@ mod tests {
     fn canonical_name_when_live_mirrors_the_live_session_rule() {
         // ★The relative path is the core★: `PathBuf::from(".")` is raw (basename `"."`) while a live session uses the basename of the
         //   canonicalized absolute path — the two must match
-        //   (`resolve_display_name(None, ".")` gives `"."` and silently diverges).
+        //   (`cwd_basename(".")` gives `"."` and silently diverges).
         let p = sample(); // cwd = "."
         let expected = {
             let abs = dunce::canonicalize(".").expect("the cwd exists");
@@ -2085,7 +2079,7 @@ mod tests {
         assert_eq!(
             blank.canonical_name_when_live(),
             expected,
-            "a whitespace-only override is ignored (same as the live session rule — resolve_display_name lacks this guard)"
+            "a whitespace-only override is ignored (same as the live session rule)"
         );
     }
 
@@ -2889,7 +2883,6 @@ mod tests {
             Some(hidden),
             "the raw read is the stored link"
         );
-        assert_eq!(reg.get_presented(cid).unwrap().parent_id, None);
         let presented = reg.list_presented();
         assert_eq!(
             presented.iter().find(|p| p.id == cid).unwrap().parent_id,
