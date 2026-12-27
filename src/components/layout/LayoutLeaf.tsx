@@ -17,6 +17,8 @@ import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
 import SettingsSlot from '../../slots/settings/SettingsSlot'
 import LibrarySlot from '../../slots/library/LibrarySlot'
 import AgentPresetsSlot from '../../slots/agent-presets/AgentPresetsSlot'
+import { NoPcAdded } from '../../slots/settings/phoneLink/NoPcAdded'
+import { hasNoPc, usePhoneLinkStore } from '../../store/phoneLinkStore'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
 import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
@@ -148,7 +150,10 @@ const SlotBody = memo(function SlotBody({
   //   (a stopped slot without memory brings up no slot component and draws only the veil — verdict below).
   //   ★It holds only the render mode (ADR-0149 decision 5)★ — no epoch, neither here nor in slot props: the incarnation was removed from the slot's resubscribe trigger (clearing is the subscription's onReset alone).
   //   ★Known limitation★: in the absence span there is no mode derivation, so setRenderMode/clearRenderMode are silently ineffective (the call looks successful).
-  const lastMountRef = useRef<{ agentId: string; mode: RenderMode } | null>(null)
+  //   ★It is of one daemon (ADR-0554)★ — a phone given another PC keeps no view of the first one's agent.
+  const lastMountRef = useRef<{ agentId: string; mode: RenderMode; daemon: number } | null>(null)
+  const daemon = useAgentStore(s => s.daemon) ?? 0
+  const noPc = usePhoneLinkStore(hasNoPc)
 
   // The slot frame base metrics (TRD §2d) are measured from this leaf's border element — shell area content = frame − this border width. Sent once per webview.
   const borderRef = useRef<HTMLDivElement>(null)
@@ -166,13 +171,13 @@ const SlotBody = memo(function SlotBody({
   // deps are primitives only — the agent object's identity changes on every store update (the written values are the same).
   useEffect(() => {
     if (agent != null && mode != null) {
-      lastMountRef.current = { agentId: agent.id, mode }
+      lastMountRef.current = { agentId: agent.id, mode, daemon }
       return
     }
     if (lastMountRef.current != null && lastMountRef.current.agentId !== slotAgentId) {
       lastMountRef.current = null
     }
-  }, [agent?.id, mode, slotAgentId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [agent?.id, mode, slotAgentId, daemon]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ★Mount a concrete renderer only after caps arrive (ADR-0041 replay ownership)★: the daemon replay fires exactly once from the slot-assign delta (keyed (window,agent)) and not again on a component swap (TerminalSlot→RichSlot).
   //   Showing TerminalSlot before caps and swapping to RichSlot after would mount RichSlot empty and lose the pre-swap bytes forever. So before caps (=AgentInfo) only a neutral placeholder shows (connecting / absence veil / no target below)
@@ -181,7 +186,7 @@ const SlotBody = memo(function SlotBody({
   const capsReady = slotAgentId != null && agent != null
   // ★The memory is valid only for the same agent★ — void when the assignment changes (an old mode must not draw a new agent); the actual discard is the effect above (this verdict alone would let it revive on re-assignment).
   const kept =
-    lastMountRef.current != null && lastMountRef.current.agentId === slotAgentId
+    lastMountRef.current != null && lastMountRef.current.agentId === slotAgentId && lastMountRef.current.daemon === daemon
       ? lastMountRef.current
       : null
   const renderAs = mode ?? kept?.mode
@@ -256,7 +261,9 @@ const SlotBody = memo(function SlotBody({
         resetKey={`${node.id}:${node.content.type}:${slotAgentId ?? ''}:${renderAs ?? ''}`}
       >
         {node.content.type === 'agent' ? (
-          agentSlot === 'connecting' ? (
+          agentSlot === 'connecting' ? noPc ? (
+            <NoPcAdded />
+          ) : (
             <span className="engram-status-text">{t('agent.connecting')}</span>
           ) : agentSlot === 'stopped' ? (
             // Do not bring up the slot component — no mount memory of that agent (never mounted, or dropped on re-assignment), so nothing to subscribe to or keep. Restart/restore, popout/slot-id remount and A→B→A re-assignment all come here.
@@ -292,14 +299,15 @@ const SlotBody = memo(function SlotBody({
           // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
           <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
         ) : node.content.type === 'reference_graph' ? (
-          <ReferenceGraphSlot slotId={node.id} />
+          <ReferenceGraphSlot key={daemon} slotId={node.id} />
         ) : node.content.type === 'settings' ? (
           // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
           <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
         ) : node.content.type === 'library' ? (
-          <LibrarySlot slotId={node.id} number={node.content.number} />
+          <LibrarySlot key={daemon} slotId={node.id} number={node.content.number} />
         ) : node.content.type === 'agent_presets' ? (
           <AgentPresetsSlot
+            key={daemon}
             slotId={node.id}
             agentId={node.content.agent_id}
             title={t('slot.presetsTitle', { agent: presetsAgentName(node.content.agent_id, agents, profiles) })}
@@ -319,6 +327,8 @@ const SlotBody = memo(function SlotBody({
           >
             <FileQuestionMark className="size-10 text-muted" />
           </span>
+        ) : noPc ? (
+          <NoPcAdded />
         ) : (
           // ★Pure picture (ADR-0143)★: the target is the slot container. A handler, tabIndex or role on the icon would overlap the container's left-click so the menu opens twice, and revive a menu path that cannot be left by keyboard.
           //   pointer-events is cut so a click on the icon also reaches the slot — inline rather than a utility class because this cut is a behavior contract (a class rule cannot override it, and it is verified as a computed value even without Tailwind).

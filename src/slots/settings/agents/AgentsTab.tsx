@@ -14,6 +14,7 @@ import { useDaemonWait, type Refusal } from '../../../components/ui/daemonWait'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
+import { useAgentStore } from '../../../store/agentStore'
 
 /** The line of a reset that was refused — in the row and in the leave prompt. */
 const failureLine = (refusal: Refusal): string => t('settings.resetFailed', { error: refusal.detail })
@@ -32,6 +33,7 @@ export default function AgentsTab() {
       }),
     [],
   )
+  const daemon = useAgentStore(s => s.daemon)
   const noneHidden = hidden === ''
   const reset = () => {
     setRefusal(null)
@@ -43,7 +45,7 @@ export default function AgentsTab() {
   return (
     <SettingsPage testId="settings-agents">
       <SettingsGroup title={t('settings.newAgents')}>
-        <NewAgentPresetPicker />
+        <NewAgentPresetPicker key={daemon} />
       </SettingsGroup>
       <SettingsGroup title={t('settings.confirmations')}>
         <SettingsRow

@@ -1,0 +1,249 @@
+// The phones on the PC connection page (ADR-0552 · ADR-0553) — the tab with its real dialogs over the real peer store and the real `phones.*` commands; only
+// the daemon call is a fake. Measures: a phone's request apart from the PCs' and what its [Add] and [Ignore] send, the step that lets it in, the switch with
+// what holds it back, the list with Rename… and Remove…, the relay line, and that PCs' parts do not take a link kept up for phones as theirs.
+
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
+
+const client = vi.hoisted(() => ({
+  peerCommand: vi.fn(async (_name: string, _args: Record<string, unknown>) => ({}) as unknown),
+}))
+vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
+
+import '../../../commands/peerCommands' // side-effect: peers.* and phones.* registration
+import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
+import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { SettingsPanelHost } from '../SettingsPanelHost'
+import PcConnectionTab from './PcConnectionTab'
+import { groupId } from './peerUi'
+import { advance, click, daemon, isOff, push, state, type } from './testing/dialogFixtures'
+
+const PHONE = 'd'.repeat(56) + '77777777'
+const OTHER = 'c'.repeat(56) + '4e0a4e0a'
+const NOW = Date.UTC(2026, 11, 28, 12, 0, 0)
+
+type Phone = NonNullable<PeerState['phones']>[number]
+const phone = (over: Partial<Phone> = {}): Phone => ({ id: PHONE, name: 'Pixel 9', connected: false, last_connected_ms: null, ...over })
+const asks = (id: string, kind?: string): PeerState['knocks'][number] => ({ ...(kind && { kind }), id, name: null, count: 1, last_at_ms: NOW })
+const sent = (name: string) => daemon.sent(client.peerCommand, name)
+const el = (id: string) => screen.getByTestId(id)
+const isOn = (id: string) => el(id).getAttribute('aria-checked') === 'true'
+
+async function mount(s: PeerState) {
+  daemon.listed = s
+  render(
+    <SettingsPanelHost slotId="s1">
+      <PcConnectionTab />
+    </SettingsPanelHost>,
+  )
+  await act(async () => {})
+}
+/** A dialog that follows another act takes no press in its first second. */
+const pastGuard = () => advance(MODAL_GUARD_MS)
+async function menu(item: string) {
+  await click(within(document.querySelector<HTMLElement>(`[data-phone="${PHONE}"]`)!).getByTestId('phone-more'))
+  await click(document.querySelector<HTMLElement>(`[data-phone-menu-item="${item}"]`)!)
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  client.peerCommand.mockReset()
+  daemon.install(client.peerCommand)
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+describe('a phone that asks', () => {
+  it('stands in a section of its own under the PCs that ask; one without a kind is a PC', async () => {
+    await mount(state({ knocks: [asks(PHONE, 'phone'), asks(OTHER)] }))
+    expect(el('phone-knocks').querySelectorAll('[data-knock]')).toHaveLength(1)
+    expect(el('phone-knocks').querySelector(`[data-knock="${PHONE}"]`)?.textContent).toContain('Phone')
+    expect(el('pc-knocks').querySelectorAll('[data-knock]')).toHaveLength(1)
+    expect(el('pc-knocks').querySelector(`[data-knock="${OTHER}"]`)).not.toBeNull()
+    push(state({ knocks: [asks(PHONE, 'phone')] }))
+    expect(screen.queryByTestId('pc-knocks')).toBeNull()
+  })
+
+  it('[Add] shows the whole ID and sends phone.add with the name — never peer.add', async () => {
+    await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await click(el('phone-knock-add'))
+    expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
+    expect(el('phone-add-id').textContent).toBe(groupId(PHONE))
+    type(el('phone-add-name'), ' Galaxy S24 ')
+    await pastGuard()
+    await click(el('phone-add-submit'))
+    expect(sent('phone.add')).toEqual([{ id: PHONE, name: 'Galaxy S24' }])
+    expect(sent('peer.add')).toEqual([])
+    expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
+  })
+
+  it('an empty name is the ID end; a name the daemon refuses is not sent', async () => {
+    await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await click(el('phone-knock-add'))
+    await pastGuard()
+    type(el('phone-add-name'), 'me@home')
+    expect(isOff(el('phone-add-submit'))).toBe(true)
+    type(el('phone-add-name'), '')
+    await click(el('phone-add-submit'))
+    expect(sent('phone.add')).toEqual([{ id: PHONE, name: '77777777' }])
+  })
+
+  it('a refusal shows in the dialog and keeps the name; after no answer the list that has the phone closes it', async () => {
+    daemon.answers['phone.add'] = () => {
+      throw new BusCommandError({ code: 'CONFLICT', message: 'it is on the list as a PC' })
+    }
+    await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await click(el('phone-knock-add'))
+    await pastGuard()
+    type(el('phone-add-name'), 'mine')
+    await click(el('phone-add-submit'))
+    expect(within(el('phone-add-overlay')).getByRole('status').textContent).toBe('Couldn’t add the phone. it is on the list as a PC')
+    expect((el('phone-add-name') as HTMLInputElement).value).toBe('mine')
+
+    daemon.answers['phone.add'] = () => {
+      throw new CommandDeadlineError('phone.add', 10_000)
+    }
+    await click(el('phone-add-submit'))
+    expect(within(el('phone-add-overlay')).getByRole('status').textContent).toContain('Engram did not answer in time.')
+    push(state({ phones: [phone()] }))
+    expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
+  })
+
+  it('[Ignore] sends phone.ignore', async () => {
+    await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await click(el('phone-knock-ignore'))
+    expect(sent('phone.ignore')).toEqual([{ id: PHONE }])
+    expect(sent('peer.ignore')).toEqual([])
+  })
+})
+
+describe('the switch', () => {
+  const off = (over: Partial<PeerState> = {}) => {
+    const s = state({ endpoint: 'off', ...over })
+    return { ...s, network: { ...s.network!, enabled: false, lan: false } }
+  }
+
+  it("is off for a daemon that says nothing, and sends phone.setAccess — the PCs' switch stays as it is", async () => {
+    await mount(off())
+    expect(isOn('phone-access')).toBe(false)
+    await click(el('phone-access'))
+    expect(sent('phone.setAccess')).toEqual([{ enabled: true }])
+    push(state({ phone_access: true }))
+    expect(isOn('phone-access')).toBe(true)
+    await click(el('phone-access'))
+    expect(sent('phone.setAccess')).toEqual([{ enabled: true }, { enabled: false }])
+    expect(sent('peer.setNetwork')).toEqual([])
+  })
+
+  // ADR-0548 decision 3: it starts the same endpoint, so it does not start it with a value the screen shows as wrong.
+  it('stays off while a value of a method that is on was refused, and names the field', async () => {
+    daemon.answers['peer.setNetwork'] = () => {
+      throw new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'relay: not a URL' })
+    }
+    const s = off()
+    await mount({ ...s, network: { ...s.network!, relay_on: true } })
+    type(el('pc-relay-value'), 'nonsense')
+    await click(el('phone-access'))
+    expect(sent('phone.setAccess')).toEqual([])
+    expect(isOn('phone-access')).toBe(false)
+    expect(el('phone-access-row-error').textContent).toBe('Correct “Relay server” under Connection methods first.')
+  })
+
+  it('switched off for this run only, it says that it was not saved', async () => {
+    daemon.answers['phone.setAccess'] = () => ({ access: false, saved: false, message: '' })
+    await mount(state({ phone_access: true }))
+    await click(el('phone-access'))
+    expect(el('phone-access-not-saved').textContent).toContain('Could not save the setting.')
+  })
+
+  it('an endpoint that does not run is said at the switch that is on', async () => {
+    const s = state({ phone_access: true, endpoint: 'error', endpoint_error: 'port in use' })
+    await mount({ ...s, network: { ...s.network!, enabled: false } })
+    expect(el('phone-access-row-error').textContent).toBe('Connection error: port in use')
+    expect(screen.queryByTestId('pc-switch-row-error')).toBeNull()
+  })
+})
+
+describe('the list', () => {
+  it('says connected, when it last was, or neither', async () => {
+    const day = 86_400_000
+    await mount(
+      state({
+        phones: [phone({ connected: true, last_connected_ms: NOW }), phone({ id: OTHER, name: 'Tab', last_connected_ms: NOW - 3 * day }), phone({ id: 'f'.repeat(64), name: 'New' })],
+      }),
+    )
+    const rows = [...document.querySelectorAll('[data-phone]')].map(row => row.querySelector('[data-online]')?.textContent)
+    expect(rows).toEqual(['Connected', 'Disconnected · Last connected 3 days ago', 'Disconnected'])
+    push(state())
+    expect(el('phones').textContent).toContain('No phones added yet.')
+  })
+
+  it('Rename… sends the new name once it is another one', async () => {
+    await mount(state({ phones: [phone()] }))
+    await menu('rename')
+    await pastGuard()
+    expect(isOff(el('phone-rename-save'))).toBe(true)
+    type(el('phone-rename-name'), 'old phone')
+    await click(el('phone-rename-save'))
+    expect(sent('phone.rename')).toEqual([{ id: PHONE, new_name: 'old phone' }])
+    expect(screen.queryByTestId('phone-rename-overlay')).toBeNull()
+  })
+
+  it('a phone removed elsewhere leaves the rename dialog with a way out only', async () => {
+    await mount(state({ phones: [phone()] }))
+    await menu('rename')
+    push(state())
+    expect(el('phone-rename-gone').textContent).toBe('That phone is no longer in the list.')
+    expect(screen.queryByTestId('phone-rename-save')).toBeNull()
+    expect(document.activeElement).toBe(el('phone-rename-close'))
+  })
+
+  it('Remove… asks once, with the whole ID, and sends phone.remove', async () => {
+    await mount(state({ phones: [phone()] }))
+    await menu('remove')
+    expect(screen.getByRole('alertdialog').textContent).toContain('Remove the phone “Pixel 9”?')
+    expect(el('phone-remove-id').textContent).toBe(groupId(PHONE))
+    expect(sent('phone.remove')).toEqual([])
+    await pastGuard()
+    await click(el('phone-remove-confirm'))
+    expect(sent('phone.remove')).toEqual([{ id: PHONE }])
+    expect(sent('peer.remove')).toEqual([])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('removed for this run only: the line says it may be back', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    daemon.answers['phone.remove'] = () => ({ saved: false })
+    await mount(state({ phones: [phone()] }))
+    await menu('remove')
+    await pastGuard()
+    await click(el('phone-remove-confirm'))
+    push(state())
+    expect(el('phones-line').textContent).toContain('The phone may be listed again after the daemon restarts.')
+    vi.restoreAllMocks()
+  })
+})
+
+describe('beside the PCs', () => {
+  it('the relay line shows while phones may connect and the relay is off', async () => {
+    await mount(state())
+    expect(screen.queryByTestId('phone-relay-hint')).toBeNull()
+    push(state({ phone_access: true }))
+    expect(el('phone-relay-hint').textContent).toBe('Away from this network, phones need the relay server turned on.')
+    const s = state({ phone_access: true })
+    push({ ...s, network: { ...s.network!, relay_on: true } })
+    expect(screen.queryByTestId('phone-relay-hint')).toBeNull()
+  })
+
+  it('a link that runs for phones alone is not one for PCs: the hint to turn that on stays', async () => {
+    const s = state({ phone_access: true })
+    await mount({ ...s, network: { ...s.network!, enabled: false } })
+    expect(el('pc-turn-on-hint')).toBeTruthy()
+    push(s)
+    expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
+  })
+})

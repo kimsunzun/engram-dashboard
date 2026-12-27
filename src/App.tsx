@@ -4,7 +4,9 @@ import { installUiSettings } from './theme/uiSettings'
 import AppLayout from './components/layout/AppLayout'
 import PopoutPage from './pages/PopoutPage'
 import { initEventBus } from './store/eventBus'
-import { agentClient, attachDaemonAtBoot } from './api/clientFactory'
+import { agentClient, attachDaemonAtBoot, waitForTransportInit } from './api/clientFactory'
+import { isPhone } from './device/phone'
+import { installPhoneLink } from './store/phoneLinkStore'
 import { retryAsync } from './util/retryInvoke'
 import { useAgentStore } from './store/agentStore'
 // ADR-0055/0064: a single import of the command + slot menu contribution registration manifest — at boot every register(...)·
@@ -54,12 +56,18 @@ function App() {
   // ADR-0053: see the import comment above. The same disposer discipline (prevents HMR duplicates).
   useEffect(() => installNativeScrollActivity(), [])
 
+  useEffect(() => (isPhone() ? installPhoneLink() : undefined), [])
+
   useEffect(() => {
     // ADR-0442: a window's boot only attaches — the app process starts the daemon at launch (setting `daemon.startOnLaunch`), and no
     // window starts it on its own (a window that did revived a daemon the user had stopped). The attach is awaited first so the pulls below
     // find the link already tried.
     void (async () => {
-      await attachDaemonAtBoot()
+      const attached = attachDaemonAtBoot()
+      // A phone's tabs are its own: they must not wait for a PC that is off, whose first try ends after 20 s. What the pulls miss then comes with the
+      //   first connection (`eventBus` resync).
+      if (isPhone()) await waitForTransportInit()
+      else await attached
       void initEventBus()
       // ADR-0102: the boot pull is wrapped in retries.
       // Right after the daemon connects, IPC can be momentarily not ready, so a one-shot failure would turn straight into a blank.

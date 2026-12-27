@@ -61,6 +61,9 @@ interface PeerStoreState {
    * flight then is not kept (`drops`).
    */
   dropRequests(): void
+  /** The link stands for another daemon: its PCs, phones and requests go, and nothing still being read of it is kept. */
+  // ADR-0554
+  daemonReplaced(): void
 }
 
 function byId({ pcs }: PeerAgents): ReadonlyMap<string, PeerAgentsPc> {
@@ -126,6 +129,11 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
     } catch (e) {
       console.warn('[peerStore] getCachedPeerState failed:', e)
     }
+  },
+
+  daemonReplaced: () => {
+    taken = ++sent
+    set(s => ({ state: null, readFailed: false, drops: s.drops + 1, listedPcs: [], agentsByPc: new Map() }))
   },
 
   dropRequests: () => {

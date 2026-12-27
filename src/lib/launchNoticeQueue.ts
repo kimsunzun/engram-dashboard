@@ -113,6 +113,13 @@ export function dismissLaunchNotice(agentId: string): void {
   useLaunchNoticeQueue.setState({ entries })
 }
 
+/** Takes every set, shown or waiting, off: they are about agents of a daemon this window no longer talks to. */
+// ADR-0554
+export function dropLaunchNotices(): void {
+  forgetGone([])
+  useLaunchNoticeQueue.setState({ pending: [], entries: [] })
+}
+
 /** Counts a mounted popup stack and shows what waited for one; the returned function uncounts it. */
 export function mountLaunchNoticeHost(): () => void {
   useLaunchNoticeQueue.setState((state) => ({ hosts: state.hosts + 1 }))

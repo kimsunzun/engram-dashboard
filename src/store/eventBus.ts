@@ -3,6 +3,7 @@
 import { agentClient } from '../api/clientFactory'
 import { list as cmdList, run as cmdRun } from '../commands/registry'
 import { useAgentStore } from './agentStore'
+import { dropDaemonCopies } from './daemonReplaced'
 import { useHarnessStore } from './harnessStore'
 import { useRuntimeStore } from './runtimeStore'
 import { usePeerStore } from './peerStore'
@@ -105,6 +106,8 @@ export function initEventBus(): Promise<void> {
           useAgentStore.getState().setAgents(agents)
         }),
       )
+
+      unlistenFns.push(agentClient.onDaemonReplaced(dropDaemonCopies))
 
       unlistenFns.push(
         agentClient.onStatusChanged((id, status, epoch) => {

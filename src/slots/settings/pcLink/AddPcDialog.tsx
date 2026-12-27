@@ -47,7 +47,7 @@ import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, peerCall, SendButton, Sentence, type Notice } from './peerUi'
+import { groupId, NoticeLine, pcsMayLink, peerCall, SendButton, Sentence, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in
@@ -167,7 +167,7 @@ export function AddPcDialog({
   const idField = useRef<HTMLTextAreaElement>(null)
   const parsed = parsePeerId(idText)
   const direct = state.network?.direct === true
-  const up = state.endpoint === 'up'
+  const up = pcsMayLink(state)
   const formError =
     idText.trim() === ''
       ? null
@@ -236,10 +236,10 @@ export function AddPcDialog({
       onClose()
       return
     }
-    if ((phase === 'connecting' || phase === 'noResponse') && state.endpoint !== 'up') {
+    if ((phase === 'connecting' || phase === 'noResponse') && !up) {
       setRefusal(undefined)
       setPhase('down')
-    } else if (phase === 'down' && state.endpoint === 'up' && pc !== undefined) {
+    } else if (phase === 'down' && up && pc !== undefined) {
       setRound(n => n + 1)
       setPhase('connecting')
     }
@@ -250,7 +250,7 @@ export function AddPcDialog({
     const id = submittedNow.current
     if (id === null || parsed !== id || (phase !== 'form' && phase !== 'adding')) return
     if (!state.pcs.some(pc => pc.id === id)) return
-    if (latest.current.endpoint !== 'up') {
+    if (!pcsMayLink(latest.current)) {
       onClose()
     } else {
       // An earlier no-answer line is answered by the push.
@@ -304,7 +304,7 @@ export function AddPcDialog({
       return
     }
     const entry = entryOf(result.ok)
-    if (latest.current.endpoint !== 'up') {
+    if (!pcsMayLink(latest.current)) {
       onClose()
       return
     }

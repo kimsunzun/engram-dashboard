@@ -4,7 +4,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { setLanguage } from '../i18n'
 import { ko } from '../i18n/ko'
-import { bandText, bandView } from './connectionBand'
+import type { Band } from '../../src-tauri/bindings/Band'
+import type { PhoneLinkState } from '../../src-tauri/bindings/PhoneLinkState'
+import { PHONE_ID, phoneState } from '../slots/settings/phoneLink/testing/phoneLinkState'
+import type { ConnectionState } from './agentClient'
+import { bandText, bandView, phoneBandView, shownBand } from './connectionBand'
 
 const HEAD = 'Could not connect to the daemon.'
 const REFUSED = 'The daemon refused authentication from this app.'
@@ -74,5 +78,60 @@ describe('the volume band', () => {
     expect(bandText(view!)).toBe(`${HEAD} ${en}`)
     setLanguage('ko')
     expect(bandText(view!)).toBe(`${ko.connection.head} ${ko.connection[key]}`)
+  })
+})
+
+// ADR-0554: a phone's page words its own link, never the daemon's; what each answer of the PC means there = table 5.1 of the phone link's design.
+describe('phoneBandView', () => {
+  const PLAIN: Band = { kind: 'not_connected', refused: false }
+  const says = (state: ConnectionState, band: Band | null, link: Partial<PhoneLinkState> = {}) => {
+    const view = phoneBandView(state, band, phoneState(link))
+    return view === null ? null : [view.kind, bandText(view)]
+  }
+
+  it.each<[string, ConnectionState, Band | null, Partial<PhoneLinkState>, [string, string] | null]>([
+    ['connected', 'connected', null, {}, null],
+    ['no PC', 'down', { kind: 'no_pc_added' }, { pc: null }, ['no_pc_added', 'No PC added yet.']],
+    ['the first try', 'down', null, {}, ['connecting', 'Connecting to desk…']],
+    ['two tries failed', 'down', PLAIN, { failed_tries: 2 }, ['connecting', 'Connecting to desk…']],
+    ['a lost link', 'reconnecting', null, {}, ['reconnecting', 'Reconnecting…']],
+    ['a lost link, two tries failed', 'reconnecting', PLAIN, { failed_tries: 2 }, ['reconnecting', 'Reconnecting…']],
+    ['three tries failed', 'reconnecting', PLAIN, { failed_tries: 3 }, ['unreachable', 'Could not connect to desk. Check that the PC is on and Engram is running.']],
+    ['refused without a word about this phone', 'down', { kind: 'not_connected', refused: true }, {}, ['unreachable', 'Could not connect to desk. Check that the PC is on and Engram is running.']],
+    ['no network', 'reconnecting', PLAIN, { online: false, failed_tries: 9 }, ['offline', 'No internet connection.']],
+    ['no network while the link still reads as up', 'connected', null, { online: false }, ['offline', 'No internet connection.']],
+    ['Android has not said yet', 'down', null, { online: null }, ['connecting', 'Connecting to desk…']],
+    ['removed', 'down', { kind: 'not_added', removed: true }, {}, ['not_added', 'This phone was removed on the PC.']],
+    ['access off', 'down', { kind: 'access_off' }, {}, ['access_off', 'Phone access is turned off on the PC.']],
+    ['access off without a network', 'down', { kind: 'access_off' }, { online: false }, ['offline', 'No internet connection.']],
+    ['removed without a network', 'down', { kind: 'not_added', removed: true }, { online: false }, ['not_added', 'This phone was removed on the PC.']],
+    ['the phone is older', 'down', { kind: 'other_version', older: 'app' }, {}, ['other_version', 'Update Engram on this phone to connect.']],
+    ['the PC is older', 'down', { kind: 'other_version', older: 'pc' }, {}, ['other_version', 'Update Engram on the PC to connect.']],
+  ])('%s', (_name, state, band, link, expected) => {
+    expect(says(state, band, link)).toEqual(expected)
+  })
+
+  it('waiting to be added says how, with the ID to look for', () => {
+    const [kind, text] = says('down', { kind: 'not_added', removed: false })!
+    expect(kind).toBe('not_added')
+    expect(text).toMatch(/^Waiting for the PC to add this phone\. On the PC, open Settings › PC connection, turn on “Allow phones to connect”/)
+    expect(text.endsWith(PHONE_ID)).toBe(true)
+  })
+
+  it('an endpoint that failed is the phone\'s own trouble, with its reason', () => {
+    expect(says('down', PLAIN, { endpoint: 'failed', endpoint_error: 'no key', failed_tries: 5 })).toEqual([
+      'link_failed',
+      'The connection could not be started on this phone. no key',
+    ])
+  })
+
+  it('never speaks of a daemon', () => {
+    const bands: (Band | null)[] = [null, PLAIN, { kind: 'not_connected', refused: true }, { kind: 'not_added', removed: false }, { kind: 'access_off' }, { kind: 'other_version', older: null }]
+    for (const band of bands) expect(says('down', band)![1]).not.toMatch(/daemon/i)
+  })
+
+  it('a PC has no such side and keeps its own words', () => {
+    expect(shownBand('down', PLAIN, 'why', null)).toEqual(bandView(PLAIN, 'why'))
+    expect(shownBand('down', PLAIN, 'why', phoneState())?.kind).toBe('connecting')
   })
 })

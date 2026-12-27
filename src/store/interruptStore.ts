@@ -21,6 +21,9 @@ export interface InterruptState {
    * Clear the wait. With `request`, clear only if what is held now is that request — so a late old request's refusal does not erase the wait of the new one. Omitted → clear whoever's it is (turn end). Not waiting → nothing.
    */
   end(agentId: string, request?: Promise<void>): void
+  /** The link stands for another daemon: no turn of the old one ends here any more. */
+  // ADR-0554
+  daemonReplaced(): void
 }
 
 // Agent ids also come from outside (the LLM) — reading with a bare index would read a prototype name like `'constructor'` as an entry.
@@ -63,6 +66,7 @@ export const useInterruptStore = create<InterruptState>((set, get) => ({
     if ((own(get().views, agentId) ?? 0) === 0) return
     set(s => ({ pending: { ...s.pending, [agentId]: request } }))
   },
+  daemonReplaced: () => set({ pending: {} }),
   end: (agentId, request) => {
     const current = own(get().pending, agentId)
     if (current === undefined || (request !== undefined && current !== request)) return
