@@ -1,7 +1,7 @@
 # ADR-0553: What a phone may not do is one table in the daemon, and commands, answers and questions stay with the PC app
 
 - Status: Accepted (2026-12-27, basis: user decision 2026-12-27 (registering and approving on the PC only) + the network commands, names, answers and questions are the main session's judgment, reviewed deep by two model families)
-- Related: ADR-0552 · ADR-0150 (registry of command owners) · ADR-0307 (every feature has an LLM path) · ADR-0394 (who approves trust changes) · ADR-0451 (stopping the daemon) · ADR-0096 · `docs/process/S75-mobile-client/trd-phone-link.md` section 4
+- Related: ADR-0552 · ADR-0150 (registry of command owners) · ADR-0307 (every feature has an LLM path) · ADR-0394 (who approves trust changes) · ADR-0451 (stopping the daemon) · ADR-0096 · `docs/process/S75-mobile-client/trd-phone-link.md` section 4 · Amends ADR-0154 (decision on the seat fields)
 
 ## Context
 
