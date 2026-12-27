@@ -104,11 +104,13 @@ pub(super) fn verb_new_program(
         ("name", name, Blank::OrOmit),
         ("program", Some(program), Blank::NeedsValue),
     ])?;
-    let profile = new_profile(
+    let mut profile = new_profile(
         cwd,
         name.map(str::to_string),
         AgentLaunch::program(program, args.args.unwrap_or_default()),
     );
+    // As `NewAgentPreset::apply_to` leaves a program: a new profile starts with the Default slot on.
+    profile.default_preset = false;
     let stored = register(host, profile)?;
     notify.roster_changed();
     Ok(AgentNewProgramOk {

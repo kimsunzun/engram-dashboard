@@ -1226,7 +1226,7 @@ mod birth_tests {
 
     use tracing::Level;
 
-    use crate::log_capture::{Capture, Line};
+    use crate::log_capture::{capture, Line};
     use crate::transport::process_group::MemberKill;
 
     /// How long the test waits for the listener thread — over that, it is hung.
@@ -1558,7 +1558,7 @@ mod birth_tests {
             move |body| {
                 push(&calls, Call::Spawn);
                 let handle = thread::Builder::new().spawn(move || {
-                    tracing::subscriber::with_default(Capture(lines), body);
+                    capture(lines, body);
                     let _ = done.send(());
                 })?;
                 *slot.lock().unwrap() = Some(handle);
@@ -1579,7 +1579,7 @@ mod birth_tests {
             &self,
             spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
         ) -> Result<(), ()> {
-            tracing::subscriber::with_default(Capture(Arc::clone(&self.lines)), || {
+            capture(Arc::clone(&self.lines), || {
                 self.watch.ensure_with(
                     &self.group,
                     &self.recorder,

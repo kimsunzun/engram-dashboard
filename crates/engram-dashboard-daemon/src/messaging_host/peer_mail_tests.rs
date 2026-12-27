@@ -195,6 +195,9 @@ async fn pair(x: &Daemon, name: &str, y: &Daemon, back: &str) {
         online(x, &y.id) == Online::Online && online(y, &x.id) == Online::Online
     })
     .await;
+    // Online shows as soon as the actor noted the link; the routes mail is sent on follow at the head of its next loop.
+    x.link.settled().await;
+    y.link.settled().await;
 }
 
 fn online(d: &Daemon, pc: &PcId) -> Online {

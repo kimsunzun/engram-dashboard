@@ -53,7 +53,7 @@ pub use fanout::{
 pub(crate) use lanes::{
     command_request_id, dispatch_order, inbound_lane, DispatchOrder, InboundLane, SATURATED_REFUSAL,
 };
-pub(crate) use log_text::{sanitize_for_log, sanitize_within};
+pub(crate) use log_text::sanitize_for_log;
 pub use multiview::MultiViewState;
 use replies::reply;
 pub use session::ConnectionSession;

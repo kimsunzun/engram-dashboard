@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -29,7 +30,7 @@ use engram_dashboard_agent::runtime::npm::{
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
 use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_base::time::{Clock, ManualClock, SystemClock};
-use engram_dashboard_platform::process::pid_alive;
+use engram_dashboard_platform::process::{pid_alive, process_creation_time, terminate_if_same};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
@@ -1218,30 +1219,51 @@ fn npm_output_never_reaches_the_reason_or_the_log_but_its_error_code_does() {
     assert_eq!(reason, "npm cache add failed (exit 1); codes: ENOTCACHED");
 }
 
-/// Ends `pid` and its descendants — Windows `taskkill /PID <pid> /F /T`, without waiting; elsewhere nothing. Test cleanup only
-///   (the platform crate dropped its `kill_tree` — no production caller was left).
-fn kill_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F", "/T"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-    #[cfg(not(windows))]
-    let _ = pid;
+/// Ends, when dropped, every process the pid file listed that still runs — whatever the test's outcome. ★The start times are read by a
+///   thread as the pids appear, not at the drop★: by then the install may have ended a listed process and the OS given its pid to
+///   another one. Each one alone, not its descendants: the listed grandchildren start none, and a tree walked by parent pids also
+///   reaches unrelated processes.
+struct EndListed {
+    stop: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<Vec<(u32, u64)>>>,
 }
 
-/// Ends, when dropped, every process the pid file lists that still runs — whatever the test's outcome.
-struct EndListed(PathBuf);
+impl EndListed {
+    /// Watches `pid_file`, which need not exist yet. A pid whose process is gone when it is read has nothing to end.
+    fn watch(pid_file: PathBuf) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let watcher = std::thread::spawn(move || {
+            let mut read = 0;
+            let mut listed = Vec::new();
+            loop {
+                let last = stopping.load(Ordering::Acquire);
+                let pids = read_pids(&pid_file).unwrap_or_default();
+                for &pid in pids.iter().skip(read) {
+                    listed.extend(process_creation_time(pid).map(|start| (pid, start)));
+                }
+                read = read.max(pids.len());
+                if last {
+                    return listed;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Self {
+            stop,
+            watcher: Some(watcher),
+        }
+    }
+}
 
 impl Drop for EndListed {
     fn drop(&mut self) {
-        for pid in read_pids(&self.0).unwrap_or_default() {
-            if pid_alive(pid) {
-                kill_tree(pid);
-            }
+        self.stop.store(true, Ordering::Release);
+        let Some(Ok(listed)) = self.watcher.take().map(|watcher| watcher.join()) else {
+            return;
+        };
+        for (pid, start) in listed {
+            let _ = terminate_if_same(pid, start);
         }
     }
 }
@@ -1253,7 +1275,7 @@ impl Drop for EndListed {
 fn a_descendant_left_after_a_normal_exit_is_ended_before_the_phase_returns() {
     let mut fixture = Fixture::standard("left-descendant");
     let pid_file = fixture.scratch.0.join("grandchildren.txt");
-    let _end = EndListed(pid_file.clone());
+    let _end = EndListed::watch(pid_file.clone());
     fixture.fake_npm(&format!(
         "const fs = require('fs');\n\
          const grandchild = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {{}}, 1000)'], {{ stdio: 'ignore', detached: true }});\n\

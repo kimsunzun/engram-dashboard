@@ -11,6 +11,7 @@ import { pickFolder } from '../api/localOs'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
+import { leavesSlot } from './leavesSlot'
 import { register } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
@@ -29,6 +30,8 @@ function requireCoords(
   return { viewId, slotId }
 }
 
+// ADR-0512: every command here that replaces the slot's content declares `leaves`, though no menu offers it on a slot that can hold edits —
+//   a person's own key row can run it there.
 // ── empty slot fill-ops ────────────────────────────────────────────────────────
 
 register({
@@ -38,6 +41,7 @@ register({
   requires: SLOT_COORDS,
   // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
   placesContent: true,
+  leaves: leavesSlot,
   // ADR-0063: setSlotContent → invoke(set_slot_content) → reflected by emit.
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.agentList')
@@ -52,6 +56,7 @@ register({
   requires: SLOT_COORDS,
   // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
   placesContent: true,
+  leaves: leavesSlot,
   // Placed with both vendors on — turning one off is done by the popup's 「Show in slot」 row through `usageSlot.toggle*` (ADR-0258).
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.usage')
@@ -68,6 +73,7 @@ register({
   requires: SLOT_COORDS,
   // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
   placesContent: true,
+  leaves: leavesSlot,
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.referenceGraph')
     return useViewStore.getState().setSlotContent(viewId, slotId, { type: 'reference_graph' })
@@ -75,7 +81,7 @@ register({
 })
 
 // ADR-0428: "Library n" — the shell's `libraryView.open` (the LLM's bus command too): shows the area already holding that number, or
-//   puts the number into the right-clicked area.
+//   puts the number into the right-clicked area. The leave question comes either way: which one it will be is the shell's to know.
 const LIBRARY_NUMBERS = [1, 2, 3, 4] as const
 for (const number of LIBRARY_NUMBERS) {
   const id = `slot.fill.library${number}`
@@ -86,6 +92,7 @@ for (const number of LIBRARY_NUMBERS) {
     requires: SLOT_COORDS,
     // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
     placesContent: true,
+    leaves: leavesSlot,
     run: async args => {
       const { viewId, slotId } = requireCoords(args, id)
       await runLibraryScreenCommand('libraryView.open', { number, view_id: viewId, slot_id: slotId })
@@ -100,6 +107,7 @@ register({
   requires: SLOT_COORDS,
   // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
   placesContent: true,
+  leaves: leavesSlot,
   // ★spawn + assign to this slot★ (ADR-0011 + ADR-0035): spawnAgent is daemon authority, assignAgent is layout authority
   //   invoke — the two authorities are separate. async — passes the Promise on so the caller (cdp/menu) can await it.
   run: async args => {
@@ -131,6 +139,7 @@ register({
   //   — focus-steal blocked at the source). Here it only opens the popup at those coordinates; the actual placement (assign_agent) is passed by the popup's
   //   on-select to viewStore.assignAgent (§5 single control surface — no separate placement state). Opening the popup itself
   //   does not touch focused_slot_id (right-click focus invariant).
+  // ADR-0512: no `leaves` — opening takes no panel away; the picker asks at the choice.
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.assignRunningAgent')
     useMonitoringPickerStore.getState().open(viewId, slotId)

@@ -1813,7 +1813,7 @@ impl Drop for Staging {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_capture::Capture;
+    use crate::log_capture::capture;
     use engram_dashboard_base::time::SystemClock;
     use tracing::Level;
 
@@ -1871,7 +1871,7 @@ mod tests {
 
     fn captured(run: impl FnOnce()) -> Vec<(Level, String)> {
         let lines = Arc::new(Mutex::new(Vec::new()));
-        tracing::subscriber::with_default(Capture(lines.clone()), run);
+        capture(lines.clone(), run);
         let lines = lines.lock().unwrap();
         lines
             .iter()

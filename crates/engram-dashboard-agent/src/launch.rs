@@ -186,9 +186,9 @@ pub struct LaunchPlan {
     /// (the backend loads each folder itself). Empty in a Noop plan.
     // ADR-0341
     pub folders: Vec<PathBuf>,
-    /// Extra skill roots that codex JSON appends to its skill roots as they are (the folder entries' `.agents/skills`
-    /// and `.codex/skills` that exist). Roots, not named skills — they join neither [`LaunchPlan::skills`] nor the
-    /// conflict check. Only the codex harness reads them. Empty in a Noop plan.
+    /// Skill roots inside the folder entries (`.agents/skills` and `.codex/skills`, where they exist), which codex chat puts
+    /// after its own in [`LaunchArtifacts::skill_roots`]. Roots, not named skills — they join neither [`LaunchPlan::skills`]
+    /// nor the conflict check. Only the codex harness reads them. Empty in a Noop plan.
     // ADR-0341
     pub extra_skill_roots: Vec<PathBuf>,
     /// What the check read of the plan's sources, for [`LaunchKitSource::prepare`] to tell a changed source
@@ -207,11 +207,12 @@ pub struct LaunchKit {
     pub instructions_file: Option<PathBuf>,
     /// Skills to carry — absolute folders.
     pub skills: Vec<SkillRef>,
-    /// The hash of the merged instructions — codex JSON resume compares it with the last applied value. `None` = no instructions to carry.
+    /// The hash of the merged instructions — a chat launch compares it with [`LaunchKit::last_applied_instructions_hash`]
+    /// ([`LaunchArtifacts::instructions_changed`]). `None` = no instructions to carry.
     pub instructions_hash: Option<String>,
     /// The hash of the instructions the agent's conversation last received
     /// ([`AgentProfile::last_applied_instructions_hash`]). [`LaunchKitSource::prepare`] leaves it `None`; the manager
-    /// fills it from the registry re-read right after `prepare`. Read by the harness's translation (the resume context).
+    /// fills it from the registry re-read right after `prepare`. Read by the harness's chat translation.
     // ADR-0337
     pub last_applied_instructions_hash: Option<String>,
 }
@@ -402,7 +403,7 @@ pub const CODEX_TERMINAL_OMITTED: &str = "codex-terminal-omitted";
 // ADR-0341
 pub const CODEX_TERMINAL_FOLDER_OMITTED: &str = "codex-terminal-folder-omitted";
 
-/// Notice code: skills of one name sit in several skill roots of a codex JSON agent, so `$name` selects none of them.
+/// Notice code: skills of one name sit in several skill roots of a codex chat agent, so `$name` selects none of them.
 /// `args` = `{name, paths: [...]}`.
 // ADR-0341
 // ADR-0355
@@ -422,17 +423,15 @@ pub const CODEX_HOOKS_LEFT_OFF: &str = "codex-hooks-left-off";
 // ADR-0420
 pub const CODEX_RAW_HOOKS_TRUSTED: &str = "codex-raw-hooks-trusted";
 
-/// Run notice code: after a codex JSON thread opened, `hooks/list {threadId}` did not show Engram's hooks as written —
-/// raised by the codex transport's post-open check, delivered on every launch it occurs (outside the notice
-/// fingerprint — ADR-0341 decision 5 as amended by ADR-0420). One notice per `why`. `args` = `{why, hooks}`:
-/// - `not-listed` — a written handler's key is not listed (codex skipped it, e.g. a matcher that is not a valid
-///   regex, or numbers what it received differently); `untrusted` — listed, but its trust status is not `trusted`
-///   (the hash codex computes differs from Engram's); `disabled` — listed with `enabled: false`. `hooks` = the hook
-///   components' library paths and settings assets the handlers came from, each once.
-/// - `foreign` — a `sessionFlags` hook listed trusted and enabled that Engram did not write; `hooks` = its keys.
-/// - `unchecked` — `hooks/list` failed (an older codex without the method, a timeout); `hooks` as for `untrusted`,
-///   plus `error` (the failure text).
+/// Run notice code: codex's `hooks/list` does not show Engram's hooks as written. ★Nothing raises it★ — codex chat runs over
+/// ACP, which gives no channel to `hooks/list`; only the wording is kept, here and in the app. One notice per `why`.
+/// `args` = `{why, hooks}`:
+/// - `not-listed` — a written handler's key is not listed; `untrusted` — listed, but not as trusted; `disabled` — listed
+///   as turned off. `hooks` = the hook components' library paths and settings assets the handlers came from, each once.
+/// - `foreign` — a session hook listed trusted and enabled that Engram did not write; `hooks` = its keys.
+/// - `unchecked` — `hooks/list` failed; `hooks` as for `untrusted`, plus `error` (the failure text).
 // ADR-0420
+// ADR-0475 decision 20
 pub const CODEX_HOOKS_UNTRUSTED: &str = "codex-hooks-untrusted";
 
 /// Notice code: a folder entry's listing stopped at [`FOLDER_LISTING_CAP`] entries, so only part of the folder was
@@ -1353,9 +1352,10 @@ pub struct LaunchArtifacts {
     pub real: bool,
     pub args: Vec<String>,
     pub instructions_file: Option<PathBuf>,
-    /// The skill roots. claude: the plugin folder (inside the volatile folder). codex JSON: the extra skill roots in
-    /// order — the junction root inside the volatile folder (only with ≥ 1 skill), then the plan's
-    /// [`LaunchPlan::extra_skill_roots`] (outside it).
+    /// The skill roots. claude: the plugin folder (inside the volatile folder). codex chat: the link root inside the
+    /// volatile folder (only with ≥ 1 skill), then the plan's [`LaunchPlan::extra_skill_roots`] (outside it) — the codex
+    /// chat launch refuses any.
+    // ADR-0475 decision 3
     pub skill_roots: Vec<PathBuf>,
     /// The merged backend settings file (inside the volatile folder). `None` = no raw settings and no hook component to
     /// load.
@@ -1370,35 +1370,38 @@ pub struct LaunchArtifacts {
     // ADR-0341
     pub env: Vec<(String, String)>,
     /// codex: the arguments the preset raw settings add (`-c`, `key=value`, …) minus their hooks lines (each leaves
-    /// with its `-c` — the hook assembly consumes every one, written or not), in plan order, exactly as placed on the
-    /// line — after the pass-through, before the MCP attachment. Both modes.
+    /// with its `-c` — the hook assembly consumes every one, written or not), in plan order. Terminal: placed on the
+    /// line exactly so, after the pass-through and before the MCP attachment. Chat: each `key=value` becomes an entry of
+    /// the adapter's `CODEX_CONFIG`.
     // ADR-0337
     // ADR-0420
     pub config_args: Vec<String>,
     /// codex terminal: the hook lines (`-c`, `hooks.<Event>=[…]`, …, `-c`, `hooks.state={…}`), placed right after
-    /// [`LaunchArtifacts::config_args`]. Empty = no hook output on the line (and always in JSON mode).
+    /// [`LaunchArtifacts::config_args`]. Empty = no hook output on the line (and always in chat).
     // ADR-0420
     pub hook_args: Vec<String>,
-    /// codex JSON: the thread config's `hooks` object (events and `state`), sent as `config: {"hooks": …}` on
-    /// `thread/start` and on every `thread/resume`. `None` = no hook output (and always in terminal mode) — then no
-    /// `config` is sent at all, never an empty `hooks`.
+    /// codex chat: the `hooks` object (events and `state`) the launch puts into the adapter's `CODEX_CONFIG`. `None` = no
+    /// hook output (and always in terminal mode) — then no `hooks` key is set, never an empty one.
     // ADR-0420
+    // ADR-0475 decision 20
     pub hook_config: Option<Value>,
-    /// codex: one trust entry per handler the hook assembly wrote, in write order (both modes). JSON mode's post-open
-    /// check expects each listed trusted and enabled; terminal mode carries them only for the record (it has no RPC).
+    /// codex: one trust entry per handler the hook assembly wrote, in write order (both modes) — only a record. What makes
+    /// codex trust them is the `state` in [`LaunchArtifacts::hook_args`] or [`LaunchArtifacts::hook_config`]; nothing
+    /// compares these entries with what codex loaded.
     // ADR-0420
     pub hook_trust: Vec<HookTrust>,
     /// codex terminal: the `developer_instructions='…'` value built from the merged instructions file, placed last.
     /// `None` = no priming on the line.
     // ADR-0337
     pub instructions_override: Option<String>,
-    /// codex JSON: the merged instructions text (read from [`LaunchKit::instructions_file`]). `None` = none or blank.
-    /// The harness's chat launch hands it to the agent.
+    /// Chat: the merged instructions text (read from [`LaunchKit::instructions_file`]), sent as the ACP session's system
+    /// prompt. `None` = none or blank (and always in terminal mode).
     // ADR-0337
+    // ADR-0475 decision 3
     pub instructions_text: Option<String>,
-    /// codex JSON: there is instructions text ([`LaunchArtifacts::instructions_text`] is `Some`), and the kit's
-    /// instructions hash is set and differs from [`LaunchKit::last_applied_instructions_hash`] — a resume then tells the
-    /// conversation the instructions changed. Never `true` without text.
+    /// Chat: there is instructions text ([`LaunchArtifacts::instructions_text`] is `Some`), and the kit's instructions hash
+    /// is set and differs from [`LaunchKit::last_applied_instructions_hash`] — a reopened chat then raises
+    /// [`ACP_INSTRUCTIONS_DEFERRED`]. Never `true` without text.
     // ADR-0337
     pub instructions_changed: bool,
 }
@@ -1412,7 +1415,7 @@ pub struct HookTrust {
     /// `sha256:<hex>` — codex's hash of the handler as written.
     pub hash: String,
     /// What the handler came from — a hook component's library path or a settings asset's path; empty when the
-    /// caller gave no origin. What a post-open verdict names.
+    /// caller gave no origin.
     pub from: String,
 }
 
@@ -2919,7 +2922,7 @@ mod tests {
         }
     }
 
-    /// The post-open run notice has one sentence per `why`; `unchecked` carries the error; another `why` falls back.
+    /// The codex hooks-not-as-written notice has one sentence per `why`; `unchecked` carries the error; another `why` falls back.
     // ADR-0420
     #[test]
     fn the_codex_hooks_untrusted_code_has_a_sentence_per_why() {

@@ -80,12 +80,16 @@ interface Harness {
   resize(): void
   /** Number currently observing the canvas. */
   watching(): number
+  /** Opens or closes a modal of this window (announces the change). */
+  setModal(open: boolean): void
 }
 
 function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}): Harness {
   const local = createLocalDrag()
   const sends: TabDrop[] = []
   const watchers = new Set<() => void>()
+  const modalWatchers = new Set<() => void>()
+  let modal = false
   const state: State = {
     app: APP,
     shown: 'T',
@@ -116,6 +120,14 @@ function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}
         watchers.delete(entry)
       }
     },
+    modalOpen: () => modal,
+    watchModal: cb => {
+      const entry = (): void => cb()
+      modalWatchers.add(entry)
+      return () => {
+        modalWatchers.delete(entry)
+      }
+    },
     ...extra,
   }
   return {
@@ -128,6 +140,10 @@ function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}
       for (const cb of [...watchers]) cb()
     },
     watching: () => watchers.size,
+    setModal: open => {
+      modal = open
+      for (const cb of [...modalWatchers]) cb()
+    },
   }
 }
 
@@ -217,6 +233,55 @@ describe('receiving — only our drag', () => {
     h.ctl.dragEnter(e)
     expect(e.calls).toEqual([])
     expect(h.ctl.getGuide()).toBeNull()
+  })
+})
+
+// T-293: the canvas is behind the modal.
+describe('a modal open in this window — nothing is accepted', () => {
+  it('our drag is not touched while one is open — neither blocked, cut nor drawn, and a drop sends nothing', () => {
+    const h = harness()
+    h.setModal(true)
+    const events = [ev(OUTER_LEFT), ev(OUTER_LEFT), ev(OUTER_LEFT), ev(OUTER_LEFT)]
+    h.ctl.dragEnter(events[0])
+    h.ctl.dragOver(events[1])
+    h.ctl.drop(events[2])
+    h.ctl.dragLeave(events[3])
+    for (const e of events) expect(e.calls).toEqual([])
+    expect(h.ctl.getGuide()).toBeNull()
+    expect(h.sends).toEqual([])
+    // Closed again, the next dragenter is ours as usual.
+    h.setModal(false)
+    enter(h, OUTER_LEFT)
+    expect(h.ctl.getGuide()?.preview).toBeTruthy()
+  })
+
+  it('one that opens during a drag ends the open guide and its watches; a later dragover · drop does nothing', () => {
+    const h = harness()
+    enter(h, OUTER_LEFT)
+    expect(h.ctl.getGuide()?.preview).toBeTruthy()
+    h.setModal(true)
+    expect(h.ctl.getGuide()).toBeNull()
+    expect(h.watching()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    over(h, OUTER_LEFT)
+    h.ctl.drop(ev(OUTER_LEFT))
+    expect(h.ctl.getGuide()).toBeNull()
+    expect(h.sends).toEqual([])
+  })
+
+  it('one that opens during a drag clears another window\'s vertical line and, in the source window, its tab bar verdict', () => {
+    const h = harness()
+    enter(h, STRIP)
+    expect(h.local.getTargetMarker()).not.toBeNull()
+    h.setModal(true)
+    expect(h.local.getTargetMarker()).toBeNull()
+
+    const source = harness({ geometry: () => otherStrip(['T', 'X']) })
+    source.local.setOutgoing({ drag: DRAG, window: 'main', view: 'X', grabOffset: 80 })
+    enter(source, STRIP)
+    expect(source.local.getSourceStrip()).not.toBeNull()
+    source.setModal(true)
+    expect(source.local.getSourceStrip()).toBeNull()
   })
 })
 

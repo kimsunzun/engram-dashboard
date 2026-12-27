@@ -54,19 +54,21 @@ function publishOpen(): void {
   for (const listener of openListeners) listener()
 }
 
-function subscribeOpen(listener: () => void): () => void {
+/** Calls `listener` when a modal of this window opens or closes. */
+export function subscribeModalOpen(listener: () => void): () => void {
   openListeners.add(listener)
   return () => openListeners.delete(listener)
 }
 
-function modalOpen(): boolean {
+/** Whether a modal is open in this window now. */
+export function modalOpen(): boolean {
   return stack.length > 0
 }
 
 /** Whether a modal is open in this window — everything outside the modals is then under one: inert, but for the live title row. */
 // ADR-0503 d3: a launch-notice popup under an open modal does not count as displayed (`LaunchNoticePopup.tsx`).
 export function useModalOpen(): boolean {
-  return useSyncExternalStore(subscribeOpen, modalOpen)
+  return useSyncExternalStore(subscribeModalOpen, modalOpen)
 }
 
 /** Whether a modal is open in this window now, or one closed less than `withinMs` ago. */

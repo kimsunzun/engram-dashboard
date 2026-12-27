@@ -732,7 +732,13 @@ function GraphView({ slotId }: { slotId: string }) {
           elementsSelectable={false}
           edgesFocusable={false}
           zoomOnDoubleClick={false}
+          // Every key of React Flow's own is off: it listens on the whole window, so with a modifier held it would take keys typed in
+          //   any input (T-281). Dragging pans and the wheel zooms without them.
           deleteKeyCode={null}
+          selectionKeyCode={null}
+          multiSelectionKeyCode={null}
+          panActivationKeyCode={null}
+          zoomActivationKeyCode={null}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
           ariaLabelConfig={ariaLabels}

@@ -13,7 +13,7 @@ static PANIC_HOOK: Mutex<()> = Mutex::new(());
 ///   hook as the original, or another's panic output would leak into a quiet span; the lock covers the whole swap span.
 /// ★Inside the span, panic output from **unrelated threads** also disappears★ (the hook is process-global), so keep the span narrow around
 ///   the intended panic. Not silencing by thread is intentional — the intended panic may occur on a thread
-/// the body launched (the codex writer · tokio blocking pool).
+/// the body launched (e.g. the tokio blocking pool).
 /// ★A panic that leaks out of `body` is not an intended one★ — its message is revived, printed and rethrown with **the same payload**, so
 ///   it looks like an ordinary test failure.
 pub fn with_quiet_panic_hook<T>(body: impl FnOnce() -> T) -> T {
