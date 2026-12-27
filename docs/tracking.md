@@ -12,6 +12,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-328 | The claude adapter opens 317 small files at every start: about 8 – 9 s the first time on a hard disk (measured 2026-12-27); one bundled file, as the codex adapter is, would avoid it | Bug | Not started — low once the 30 s limit (T-300, S78) is merged |
 | T-327 | Mail to a linked PC under a name it is not listed by is refused without naming the PCs that are listed, so the agent cannot correct the address (two-PC check 2026-12-27) | Bug | Not started — low |
 | T-314 | The daemon log grows by one WARN line per refused PC-link mail: 54,500 lines (11.9 MB) in a 19 s burst (PC-link soak 2026-12-27) | Bug | Not started — low |
 | T-313 | Mails handed over back to back to one agent on another PC can arrive out of order (PC-link soak 2026-12-27); a send that waits for its answer keeps the order | Bug | Not started — low, needs a decision whether order is promised |
@@ -640,6 +641,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-328. The claude adapter opens 317 small files at every start
+- **Status:** not started · found 2026-12-27 while looking for the cause of T-300.
+- **Why:** a first open costs about 25 ms on the second PC's hard disk. The 30 s limit lets the start succeed; it stays slow.
+- **Idea:** ship the adapter as one bundled file. Not checked: whether its license, dynamic imports and version updates allow it.
+- **Evidence:** `docs/process/S37-multi-daemon/cold-first-start.md`.
 
 ### T-327. A wrong PC name in a mail address is refused without the names that would work
 - **Status:** not started · found 2026-12-27 on two real PCs (release build of c7977225).
