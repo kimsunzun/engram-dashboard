@@ -373,8 +373,8 @@ export function readLaunchBlocked(raw: unknown): LaunchBlocked | null {
 
 /**
  * A command that was handed on for sending and then got no reply — ★the daemon may have applied it★. Raised when the connection drops while
- * the command waits (`ProtocolClient`), when its reply holds no outcome (`ProtocolClient`), when the shell reports it sent with no reply
- * (`TauriTransport.send`), and past a caller's deadline ([`CommandDeadlineError`]). `message` keeps the text those paths always gave.
+ * the command waits (`ProtocolClient`), when its reply holds no outcome (`ProtocolClient`), when the shell reports it sent with no reply —
+ * the link dropped or its wait ran out — (`TauriTransport.send`), and past a caller's deadline ([`CommandDeadlineError`]). `message` keeps the text those paths always gave.
  */
 export class OutcomeUnknownError extends Error {
   private readonly bare: boolean

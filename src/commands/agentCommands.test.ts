@@ -67,6 +67,15 @@ describe('agent.spawn routing', () => {
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/x', 'claude', 'Terminal')
   })
 
+  it("harness.list's mode words are taken: chat is StreamJson, in any letter case", () => {
+    run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'chat' })
+    run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'Chat' })
+    expect(clientMock.spawnAgent.mock.calls).toEqual([
+      ['C:/x', 'claude', 'StreamJson'],
+      ['C:/x', 'claude', 'StreamJson'],
+    ])
+  })
+
   // ADR-0448: no creation door picks the harness — no default here, as on the bus `agent.spawn --cwd`.
   it('no harness, a blank one or a non-string → throw, nothing sent', () => {
     expect(() => run('agent.spawn', { cwd: 'C:/x' })).toThrow(/harness is required/)
@@ -76,7 +85,7 @@ describe('agent.spawn routing', () => {
   })
 
   it('an invalid mode → throw, nothing sent', () => {
-    expect(() => run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'chat' })).toThrow(/agent\.spawn: invalid mode: chat/)
+    expect(() => run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'json' })).toThrow(/agent\.spawn: invalid mode: json/)
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
   })
 

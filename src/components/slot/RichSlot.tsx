@@ -37,6 +37,7 @@ import { REPIN_ON_SEND, useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
 import { LoadingPanel } from '../ui/LoadingPanel'
 import { basename } from '../../util/basename'
+import { isNoAnswer } from '../../lib/refusalCode'
 import { t } from '../../i18n'
 
 interface RichSlotProps {
@@ -311,6 +312,9 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           setAwaiting(false)
           // An earlier successful send's response may be on its way — do not revert to the first-run screen.
           if (!sendOkRef.current) setHasSent(false)
+          // A refused send never reached the agent, so its text goes back unless something else was typed meanwhile. After an unknown
+          //   outcome it does not: the agent may have it, and a second Enter would send it twice — sending again is the person's choice.
+          if (!isNoAnswer(err)) setInput((now) => (now === '' ? input : now))
         }
         throw err // Whichever send it was — its write failed or was not confirmed (a dropped connection rejects a write whose answer was lost).
       })
@@ -461,8 +465,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            // T-281 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
-            //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
+            // T-281 (docs/tracking.md): shield against a React Flow with its default keys, which listens on the whole window and takes Shift+Space typed
+            //   in an input. The reference graph turns those keys off (`ReferenceGraphSlot.tsx`). The keymap's window capture listener runs before this, so rows on this input are unaffected.
             onKeyDown={(e) => e.stopPropagation()}
             // Priority = ended > empty state > bottom. Disabled is wider than this; the text speaks only of exit — "ended" for disconnect/subscription stop would assert something in a span
             //   where the decision wavers (same reason the curtain has no text, SlotUnavailableVeil header).

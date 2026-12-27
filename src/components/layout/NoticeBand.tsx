@@ -11,7 +11,7 @@ interface Props {
   severity: 'danger' | 'warning'
   role: 'alert' | 'status'
   /** The band's own button; `busy` = its action runs, the button is off. */
-  action?: { label: string; busy: boolean; onClick: () => void }
+  action?: { label: ReactNode; busy: boolean; onClick: () => void }
   /** Accessible name of ✕. */
   dismissLabel: string
   onDismiss: () => void

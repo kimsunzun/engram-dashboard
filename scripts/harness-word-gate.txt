@@ -9,8 +9,8 @@ src/harness-display/ · display-table · permanent
 src/components/slot/richBranding.css · display-table · permanent
 src/styles/theme.css:5-7 · display-table · permanent
 # The default preset's one-line description names the settings it ships (`defaults/settings/default.yaml` holds a claude field).
-src/i18n/en.ts:1145 · display-table · permanent
-src/i18n/ko.ts:1069 · display-table · permanent
+src/i18n/en.ts:1152 · display-table · permanent
+src/i18n/ko.ts:1074 · display-table · permanent
 
 # ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
 src/commands/agentCommands.ts:232 · legacy-command-id · permanent
@@ -43,10 +43,10 @@ src/lib/launchText.ts:149-191 · launch-notice · S52.5
 src/lib/launchText.ts:378-415 · launch-notice · S52.5
 src/components/preset/agentTarget.ts:51-56 · launch-notice · S52.5
 src/components/preset/agentTarget.ts:75 · launch-notice · S52.5
-src/i18n/en.ts:597-612 · launch-notice · S52.5
-src/i18n/en.ts:666-684 · launch-notice · S52.5
-src/i18n/ko.ts:531-546 · launch-notice · S52.5
-src/i18n/ko.ts:600-616 · launch-notice · S52.5
+src/i18n/en.ts:604-619 · launch-notice · S52.5
+src/i18n/en.ts:673-691 · launch-notice · S52.5
+src/i18n/ko.ts:536-551 · launch-notice · S52.5
+src/i18n/ko.ts:605-621 · launch-notice · S52.5
 
 # ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
 crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263
@@ -60,15 +60,15 @@ src-tauri/src/state/convert.rs:757-762 · usage-chain · T-263
 src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-263
-src-tauri/src/layout/commands.rs:741-742 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2896-2897 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2908-2910 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:3067-3068 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4196-4197 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4205-4206 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4210 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4259-4260 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4280 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:744-745 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2902-2903 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2914-2916 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:3073-3074 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4202-4203 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4211-4212 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4216 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4265-4266 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4286 · usage-chain · T-263
 src/api/types.ts@AgentBackendKind · usage-chain · T-263
 src/commands/usageCommands.ts · usage-chain · T-263
 src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263

@@ -13,7 +13,7 @@ import { ReactFlow } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
-import { INPUT_LOCKED_REFUSAL, type OutputChunk, type ReplayLiveInfo, type ViewPhase } from '../../api/agentClient'
+import { INPUT_LOCKED_REFUSAL, OutcomeUnknownError, type OutputChunk, type ReplayLiveInfo, type ViewPhase } from '../../api/agentClient'
 import { t } from '../../i18n'
 import '../../commands/chatCommands' // side-effect register — measures whether the tool-bundle command reaches the mounted slot.
 import '../../commands/agentCommands' // side-effect register — carries the interrupt command all the way to the path that sets 「interrupting」 (ADR-0244).
@@ -748,6 +748,50 @@ describe('RichSlot(live) — ADR-0145 empty-state suppression follows the fact o
     expect(emptyState()).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(warn).toHaveBeenCalled()
+  })
+
+  // T-282 (1)
+  it('a refused send puts the typed text back into the box; one whose outcome is unknown leaves it empty', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.writeStdin = vi.fn(async () => {
+      throw 'daemon disconnected — command not sent (safe to resend)'
+    })
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireEvent.change(textarea(), { target: { value: 'hello\nthere ' } })
+    fireEvent.keyDown(textarea(), { key: 'Enter' })
+    expect(textarea().value).toBe('')
+    await flush()
+    expect(textarea().value).toBe('hello\nthere ')
+
+    clientMock.writeStdin = vi.fn(async () => {
+      throw new OutcomeUnknownError('connection lost')
+    })
+    fireEvent.keyDown(textarea(), { key: 'Enter' })
+    await flush()
+    expect(clientMock.writeStdin).toHaveBeenCalledTimes(1)
+    expect(textarea().value).toBe('')
+  })
+
+  it('a refused send leaves the box as it is when it holds newer text or a later send went out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const refusals: Array<(e: unknown) => void> = []
+    clientMock.writeStdin = vi.fn(() => new Promise<void>((_, reject) => refusals.push(reject)))
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    const sendText = (value: string) => {
+      fireEvent.change(textarea(), { target: { value } })
+      fireEvent.keyDown(textarea(), { key: 'Enter' })
+    }
+    sendText('first')
+    sendText('second')
+    refusals[0](new Error('write failed'))
+    await flush()
+    expect(textarea().value).toBe('')
+    fireEvent.change(textarea(), { target: { value: 'newer' } })
+    refusals[1](new Error('write failed'))
+    await flush()
+    expect(textarea().value).toBe('newer')
   })
 
   it('if there was a successful send, it does not return to the empty state even if a later send fails', async () => {

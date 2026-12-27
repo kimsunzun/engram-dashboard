@@ -33,6 +33,17 @@ import { decodeOutputFrame, decodeReplayMarker } from './wsFrame'
 export const SHELL_SENT_OUTCOME_UNKNOWN =
   'daemon disconnected — command sent, no reply received (outcome unknown; do not blindly retry side-effecting commands)'
 
+/**
+ * The start of the shell's rejection of a command the daemon did not answer within the shell's wait while the link stayed up; the seconds
+ * follow. The same declared text contract, with `reply_timeout_text` in that file (pinned by the same test).
+ */
+const SHELL_REPLY_TIMEOUT_START = 'daemon reply timeout — the connection is alive but the daemon sent no reply (over '
+
+/** Whether a rejection of the shell's `forward_daemon_command` is one of its two texts that leave the outcome unknown. */
+function isShellOutcomeUnknown(e: unknown): e is string {
+  return typeof e === 'string' && (e === SHELL_SENT_OUTCOME_UNKNOWN || e.startsWith(SHELL_REPLY_TIMEOUT_START))
+}
+
 // Field names of the two usage payloads the shell gives the webview — no ts bindings (elements are protocol types), so matched by hand. Canonical =
 //   `src-tauri/src/commands/usage.rs` `UsageSnapshotReply` · `src-tauri/src/daemon_client/events.rs` `UsageLimitsUpdatedPayload`. A renamed field silently becomes `undefined` here.
 interface ShellUsageSnapshotReply {
@@ -511,7 +522,7 @@ export class TauriTransport implements Transport {
         }
       },
       (e: unknown) => {
-        throw e === SHELL_SENT_OUTCOME_UNKNOWN ? new OutcomeUnknownError(e, { bare: true }) : e
+        throw isShellOutcomeUnknown(e) ? new OutcomeUnknownError(e, { bare: true }) : e
       },
     )
   }

@@ -28,6 +28,7 @@ import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { setLanguage, t } from '../../i18n'
+import { SHOW_AFTER_MS } from '../ui/daemonWait'
 import { MODAL_GUARD_MS } from '../ui/Modal'
 import { useModalLayer } from '../ui/modalStack'
 import type { AnswerReply } from '../../../src-tauri/bindings/AnswerReply'
@@ -376,7 +377,8 @@ describe('RestoreModal — answer and closing', () => {
     expect(dialog()).toBeNull()
   })
 
-  it('while an answer is processing both buttons are disabled and a second answer is not made', async () => {
+  it('while an answer is processing both buttons are disabled and a second answer is not made; after a second the pressed one says so', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
     const { f } = mount(view('awaiting'))
     await settle()
     pastGuard()
@@ -388,7 +390,9 @@ describe('RestoreModal — answer and closing', () => {
     await settle()
     expect(acceptBtn().disabled).toBe(true)
     expect(rejectBtn().disabled).toBe(true)
-    expect(screen.getByText(t('restore.working'))).not.toBeNull()
+    act(() => void vi.advanceTimersByTime(SHOW_AFTER_MS))
+    expect((screen.getByRole('button', { name: 'Restoring…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(rejectBtn().disabled).toBe(true)
     expect(f.answerArgs).toEqual([true])
 
     gate.resolve({ restored_windows: 0, durable: true })

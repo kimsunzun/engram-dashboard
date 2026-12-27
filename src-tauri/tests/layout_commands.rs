@@ -1065,7 +1065,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 39: `libraryView.reveal` declares CONFLICT `library-locked` (ADR-0524).
     // 40: `agent.spawnInto` gained `mode` and its `backend` became `harness` (ADR-0441 · ADR-0448); its answer gained
     //   `runtime` (ADR-0475).
-    assert_eq!(CATALOG_VERSION, 40);
+    // 41: `agent.spawnInto`'s `mode` also takes `Chat` (T-290).
+    assert_eq!(CATALOG_VERSION, 41);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -5297,16 +5298,17 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
 }
 
 /// The shell settles the cwd spelling before it sends (the daemon's creation body settles it again — `new_profile`), so
-/// it is measured here at the shell's side by base `normalize_spelling`; the backend word and its mode go as typed — the
-/// daemon folds and checks the id (ADR-0441).
+/// it is measured here at the shell's side by base `normalize_spelling`; the backend word goes as typed — the daemon folds
+/// and checks the id (ADR-0441) — and the mode goes in its wire name, `harness.list`'s words included (T-290).
 #[tokio::test]
 async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
-    for (word, mode) in [
-        ("codex", None),
-        ("Codex", Some("Terminal")),
-        ("CODEX", Some("StreamJson")),
-        ("Claude", None),
-        ("CLAUDE", None),
+    for (word, mode, wire_mode) in [
+        ("codex", None, None),
+        ("Codex", Some("Terminal"), Some("Terminal")),
+        ("CODEX", Some("StreamJson"), Some("StreamJson")),
+        ("Claude", Some("terminal"), Some("Terminal")),
+        ("CLAUDE", Some("chat"), Some("StreamJson")),
+        ("claude", None, None),
     ] {
         let (mut world, ports) = World::build();
         let receiver = InboundReceiver::new(
@@ -5341,7 +5343,7 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
         );
         let want = SpawnChoice {
             harness: word.to_string(),
-            mode: mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
+            mode: wire_mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
         };
         assert_eq!(backend, Some(want), "{word}: not forwarded as typed");
         answer

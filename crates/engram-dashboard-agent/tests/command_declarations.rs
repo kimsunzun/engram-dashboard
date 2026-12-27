@@ -306,7 +306,7 @@ fn the_preset_section_words_are_documented_and_the_preview_mode_is_a_closed_voca
     }
     assert_eq!(
         schema("preset.previewFolder")["properties"]["mode"]["anyOf"][0]["enum"],
-        json!(["Terminal", "StreamJson"])
+        json!(["Terminal", "StreamJson", "Chat"])
     );
 }
 
@@ -333,14 +333,14 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 10 now — the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
-/// `library.status`'s `writable` and the detail reads (ADR-0492); in the same unreleased generation the `harness`
+/// The generation is 11 now — the mode arguments also take `Chat` (T-290). In 10: the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
+/// `library.status`'s `writable` and the detail reads (ADR-0492); in the same generation the `harness`
 /// fields carry harness ids, `agent.spawn` gained `harness` · `mode`, `agent.newProgram` was added and the
 /// `harness.list` row grew (ADR-0441), and `runtime.status` joined (ADR-0469). It is bumped by hand when a declaration
 /// changes, so the value is pinned here.
 #[test]
-fn the_catalog_generation_is_10() {
-    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 10);
+fn the_catalog_generation_is_11() {
+    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 11);
 }
 
 /// The detail reads (ADR-0492) — the skill listing and its preview came into catalog 10, `Read` and ordinary; `library.read`
@@ -1046,7 +1046,7 @@ fn the_create_verb_advertises_its_required_fields_and_closed_vocabularies() {
             .map(|value| value.as_str().expect("string").to_string())
             .collect()
     };
-    assert_eq!(vocabulary("mode"), vec!["Terminal", "StreamJson"]);
+    assert_eq!(vocabulary("mode"), vec!["Terminal", "StreamJson", "Chat"]);
     // ADR-0441: `harness` is a harness id — an open string the registry checks (an unknown id is refused naming the ids that
     //   work), so the schema advertises no closed list that could fall behind the registry.
     assert!(vocabulary("harness").is_empty(), "{schema}");

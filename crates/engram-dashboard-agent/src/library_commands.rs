@@ -1773,7 +1773,7 @@ fn verb_preview_folder(
         ("harness", harness, Blank::OrOmit),
     ])?;
     library
-        .preview_folder(unquote(&args.folder), harness, args.mode)
+        .preview_folder(unquote(&args.folder), harness, args.mode.map(Into::into))
         .map_err(|refusal| refusal_error("preset.previewFolder", refusal))
 }
 

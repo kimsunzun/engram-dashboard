@@ -1,6 +1,8 @@
 // The name prompt of "Add folder…" and "Rename…" on a mount: one name field (required — no name is derived from the folder, PRD R9),
 //   the folder it is for when there is one, Cancel and the acting button. A failure shows in the prompt and keeps it open (failure
 //   reporting rule a); while the command is on its way nothing dismisses it.
+// ★One dialog at a time★ (ADR-0518 decision 2): while a question of the command is open the host passes `away` — the prompt is off the
+//   screen and keeps the typed name, and is back for the answer: cancelled, still running, or failed.
 
 import { useId, useRef, useState } from 'react'
 
@@ -14,6 +16,8 @@ export interface MountNamePromptProps {
   folder?: string
   initialName: string
   confirmLabel: string
+  /** Not drawn: another dialog of this submit is open (head). */
+  away: boolean
   /**
    * Runs the command with the typed name (trimmed). Resolves `true` = done, the prompt closes; `false` = stays open (the person
    * cancelled a step inside). Rejects with the line to show.
@@ -31,7 +35,7 @@ const BUTTON = {
   fontSize: 12,
 } as const
 
-export function MountNamePrompt({ testId, title, folder, initialName, confirmLabel, onSubmit, onClose }: MountNamePromptProps) {
+export function MountNamePrompt({ testId, title, folder, initialName, confirmLabel, away, onSubmit, onClose }: MountNamePromptProps) {
   const titleId = useId()
   const inputId = useId()
   const field = useRef<HTMLInputElement>(null)
@@ -55,6 +59,7 @@ export function MountNamePrompt({ testId, title, folder, initialName, confirmLab
     if (done) onClose()
   }
 
+  if (away) return null
   return (
     <Modal
       testId={`${testId}-overlay`}

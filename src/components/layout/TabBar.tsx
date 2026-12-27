@@ -26,7 +26,7 @@ import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
 import { fireAndForget, reportClickFailure } from '../../commands/dispatch'
 import { t } from '../../i18n'
-import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
+import { useKeyLabels, usePlaceChain, withKey, type PlaceTarget } from '../../keymap/labels'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
@@ -58,11 +58,6 @@ interface TabBarProps {
   unsaved?: ReadonlySet<string>
   /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
   keybindings?: KeybindingsClient
-}
-
-/** A button's tooltip with the key that runs its command here — `Title (Ctrl+T)` (VS Code), the title alone with none. */
-function withKey(title: string, key: string | null): string {
-  return key === null ? title : `${title} (${key})`
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -414,8 +409,8 @@ export default function TabBar({
                     // Calling select() from an inline callback ref here would rerun on every render and break typing (FIX 1).
                     ref={inputRef}
                     onChange={e => setDraft(e.target.value)}
-                    // T-281 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
-                    //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
+                    // T-281 (docs/tracking.md): shield against a React Flow with its default keys, which listens on the whole window and takes Shift+Space typed
+                    //   in an input. The reference graph turns those keys off (`ReferenceGraphSlot.tsx`). The keymap's window capture listener runs before this, so rows on this input are unaffected.
                     onKeyDown={e => e.stopPropagation()}
                     onBlur={() => commitByLeaving(tab)}
                     style={{

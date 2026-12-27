@@ -120,6 +120,11 @@ export const ko = {
     cancelReservedFailed: '삭제 실패: {err}', // Same vocabulary as rowCancelReserved ('삭제'). // hangul-ok
     renameFailed: '이름 변경 실패: {err}', // ADR-0061 enrichment.
     reparentFailed: '이동 실패: {err}', // ADR-0072 tree hierarchy — drag reparenting.
+    activateMayFinish: '활성화가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    killMayFinish: '종료가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    cancelReservedMayFinish: '삭제가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    renameMayFinish: '이름 변경이 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    reparentMayFinish: '이동이 아직 끝날 수 있습니다 — 트리를 확인하세요.',
     rename: '에이전트 이름 변경', // §5 LLM control — RenameProfile.
     cancelQueuedInput: '대기 입력을 목록에서 빼기', // ADR-0231 — the same command as the list ✕.
     interrupt: '응답 중단',
@@ -149,8 +154,7 @@ export const ko = {
     loadFailed: '참조 그래프를 불러오지 못했습니다: {err}',
     refreshFailed: '새로고침 실패: {err}',
     minimap: '그래프 개요',
-    nodeDescription:
-      'Enter 키 또는 스페이스바를 눌러 노드를 선택합니다. 그런 다음 화살표 키로 노드를 이동할 수 있습니다. Delete 키를 눌러 노드를 제거하고 Esc 키를 눌러 취소합니다.',
+    nodeDescription: 'Enter 키를 눌러 노드를 선택합니다. 스페이스바 또는 Shift+Enter 키를 누르면 그 노드와 연결된 항목만 표시합니다.',
     edgeDescription:
       'Enter 키 또는 스페이스바를 눌러 연결선을 선택합니다. 그런 다음 Delete 키를 눌러 연결선을 제거하거나 Esc 키를 눌러 취소할 수 있습니다.',
     mountMissing: '마운트 없음',
@@ -307,7 +311,8 @@ export const ko = {
     // `durable:false` — this run saves nothing, so a refusal cannot delete the copy. Several causes (unreadable `state.json` · one saved by a newer version · copy not made), so no file name.
     rejectWarningNotSaving:
       '이번 실행은 화면 상태를 저장하지 않습니다. 「새로 시작」을 골라도 저장된 이전 화면은 그대로 남고, 다음 실행 때 다시 묻습니다.',
-    working: '처리 중…',
+    accepting: '복원하는 중…',
+    rejecting: '시작하는 중…',
     // Error kinds are not told apart — the shell's error string is not a contract that carries the kind.
     answerFailed: '답을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
     stateFileUnreadable:
@@ -725,10 +730,10 @@ export const ko = {
     name: '이름',
     renameTitle: '{name} 이름 바꾸기',
     renameConfirm: '이름 바꾸기',
-    removeTitle: "'{name}'을(를) 라이브러리에서 제거할까요?",
+    removeTitle: '「{name}」를 라이브러리에서 제거할까요?',
     removeBody: '파일은 삭제되지 않습니다.',
     removeConfirm: '제거',
-    planTitle: "'{from}'의 이름을 '{to}'(으)로 바꿀까요?",
+    planTitle: '「{from}」의 이름을 「{to}」로 바꿀까요?',
     planChanged: '그 사이 라이브러리가 바뀌어 새로 만든 계획입니다.',
     planFiles: '아래 프리셋 파일을 새 이름으로 고쳐 씁니다. 파일 전체를 다시 쓰므로 주석과 따옴표 모양은 유지되지 않습니다:',
     planGit: '(git 작업 트리 안)',
@@ -853,10 +858,9 @@ export const ko = {
     usedBy: '에이전트 {n}개에서 참조 중',
     usedByOne: '에이전트 1개에서 참조 중',
     unsaved: '저장하지 않은 변경',
-    undo: '실행 취소 (Ctrl+Z)',
-    redo: '다시 실행 (Ctrl+Shift+Z)',
+    undo: '실행 취소',
+    redo: '다시 실행',
     save: '저장',
-    saveTooltip: '저장 (Ctrl+S)',
     lock: '이 프리셋 고정',
     lockFailed: '고정을 바꾸지 못했습니다: {why}',
     unlockFailed: '이 프리셋이 사라졌지만 고정을 풀지 못했습니다: {why}',
@@ -870,6 +874,7 @@ export const ko = {
     whyNotFound: '프리셋이 더 이상 없습니다(옮겨졌거나 이름이 바뀌었거나 삭제됨)',
     whyLibraryUnavailable: '라이브러리 폴더를 읽을 수 없습니다',
     whyGenerationStale: '이 프리셋을 읽은 뒤 라이브러리 폴더가 바뀌었습니다',
+    whyRevMismatch: '저장하는 동안 파일이 바뀌었습니다 — 다시 저장하세요',
     whyOther: '거부됨 ({code})',
     loading: '불러오는 중…',
     add: '{section}에 추가',

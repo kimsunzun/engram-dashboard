@@ -572,6 +572,19 @@ describe('TauriTransport reply plane (③-a, HIGH-2)', () => {
   })
 
   it.each([
+    ['the shared wait', 30],
+    ['a launch wait', 150],
+  ])('send → the shell\'s reply timeout (%s) becomes OutcomeUnknownError with the same text: the command went out', async (_label, seconds) => {
+    const text = rustReplyTimeoutText(seconds)
+    const t = new TauriTransport()
+    await t.start()
+    h.state.forwardRejection = text
+    const e: unknown = await (t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } }) as Promise<void>).catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(OutcomeUnknownError)
+    expect(String(e)).toBe(text)
+  })
+
+  it.each([
     ['not sent on disconnect', 'UNSENT_ON_DISCONNECT'],
     ['not connected', 'NOT_CONNECTED'],
   ])('send → the shell\'s %s rejection stays as it came (nothing was sent)', async (_label, constName) => {
@@ -592,6 +605,13 @@ function rustStr(name: string): string {
   const m = new RegExp(`const ${name}: &str =\\s*"([^"]*)";`).exec(linkErrorsSource + daemonClientSource)
   if (!m) throw new Error(`${name} not found in the shell source`)
   return m[1]
+}
+
+/** `reply_timeout_text` of the shell's link error texts with its seconds filled in. */
+function rustReplyTimeoutText(seconds: number): string {
+  const m = /fn reply_timeout_text\([^)]*\) -> String \{\s*format!\(\s*"([^"]*)\{\}([^"]*)",/.exec(linkErrorsSource)
+  if (!m) throw new Error('reply_timeout_text not found in the shell source')
+  return `${m[1]}${seconds}${m[2]}`
 }
 
 describe('TauriTransport output plane (③-b, HIGH-1)', () => {

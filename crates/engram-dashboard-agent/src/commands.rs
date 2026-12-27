@@ -62,6 +62,8 @@ use crate::usage::UsageVendorKey;
 // A new name must not be spelled like one a shell or webview registers (`src-tauri/src/layout/commands.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
+    // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for
+    //   `StreamJson` (T-290).
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
     //   an unknown id keeps the old refusal wording), `agent.spawn` gained it (required with `cwd` — ADR-0448) and the mode
     //   for `cwd`, `agent.newProgram` was added, and `harness.list` rows gained `source` · `selectable` · `selectable_why`
@@ -116,7 +118,7 @@ declare_commands! {
     // v3: the `backend` of `agent.new` went from optional → required — a breaking change removing the silent claude default (reason: that
     //   field's doc). This number is diagnostic; the receiving side does not refuse by it
     //   (the RegisterCommands branch of `connection_core`).
-    catalog_version: 10;
+    catalog_version: 11;
 
     /// One row of the roster. `state` = `live` | `sleeping` | `preparing` (waiting for its runtime adapter before it starts — not
     /// live: mail waits, input is refused).
@@ -199,6 +201,15 @@ declare_commands! {
     enum AgentOutputFormat {
         Terminal,
         StreamJson,
+    }
+
+    /// A mode as an argument takes it — `Terminal` | `StreamJson`, and `Chat`, the word `harness.list` lists in `modes` for
+    /// `StreamJson`. Answers and the stored launch carry `StreamJson` only.
+    // ADR-0194
+    enum AgentModeWord {
+        Terminal,
+        StreamJson,
+        Chat,
     }
 
     /// The two fields of a pending-cancel entry — the registry's reduced state as is (both are needed to re-reduce later events on top of the snapshot).
@@ -1168,8 +1179,8 @@ declare_commands! {
         name: Option<String>,
         /// With `cwd`: the harness id to create (as `agent.new`'s `harness`). ★Required with `cwd`★ — there is no default.
         harness: Option<String>,
-        /// With `cwd`: `Terminal` | `StreamJson`. Unspecified = the harness's default (built-ins: `StreamJson`).
-        mode: Option<AgentOutputFormat>,
+        /// With `cwd`: `Terminal` | `StreamJson` (`Chat` = the same). Unspecified = the harness's default (built-ins: `StreamJson`).
+        mode: Option<AgentModeWord>,
         /// With `cwd` only (INVALID_ARGUMENT with `target`): exactly the presets to attach, judged as
         /// `agent.attachPreset` judges them — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing.
         /// Unspecified = "Preset attached to new agents".
@@ -1206,8 +1217,8 @@ declare_commands! {
     "agent.new" => args AgentNewArgs {
         cwd: String,
         name: Option<String>,
-        /// Unspecified = the harness's default (built-ins: StreamJson).
-        mode: Option<AgentOutputFormat>,
+        /// `Terminal` | `StreamJson` (`Chat` = the same). Unspecified = the harness's default (built-ins: StreamJson).
+        mode: Option<AgentModeWord>,
         /// Which agent harness to run — its id (`harness.list`; any case). ★**Required. Unspecified is rejected**★ (2026-09-08).
         ///
         /// Unspecified used to mean `Claude`. Since there came to be two harnesses, that silent default folds **not choosing**
@@ -2389,7 +2400,7 @@ declare_commands! {
     "preset.previewFolder" => args PresetPreviewFolderArgs {
         folder: String,
         harness: Option<String>,
-        mode: Option<AgentOutputFormat>,
+        mode: Option<AgentModeWord>,
     } -> ok PresetPreviewFolderOk {
         path: Option<String>,
         refused: Option<PreviewRefusalRow>,
@@ -3114,11 +3125,22 @@ pub fn create_mode(
     }
 }
 
+/// `harness.list`'s word for the chat mode is another word for `StreamJson`, whose name stays in answers and on disk.
+// ADR-0194
+impl From<AgentModeWord> for AgentOutputFormat {
+    fn from(word: AgentModeWord) -> Self {
+        match word {
+            AgentModeWord::Terminal => Self::Terminal,
+            AgentModeWord::StreamJson | AgentModeWord::Chat => Self::StreamJson,
+        }
+    }
+}
+
 /// Declaration vocabulary → core vocabulary; unspecified stays unspecified (the harness's default is [`create_mode`]'s). Values outside
 /// the vocabulary are rejected by deserialization as `INVALID_ARGUMENT` before reaching here (no silent fallback — the same discipline
 /// as the frontend's `coerceOutputFormat`).
-fn output_format(given: Option<AgentOutputFormat>) -> Option<CoreAgentOutputFormat> {
-    given.map(|given| match given {
+fn output_format(given: Option<AgentModeWord>) -> Option<CoreAgentOutputFormat> {
+    given.map(|given| match given.into() {
         AgentOutputFormat::Terminal => CoreAgentOutputFormat::Terminal,
         AgentOutputFormat::StreamJson => CoreAgentOutputFormat::StreamJson,
     })
@@ -4076,11 +4098,13 @@ fn verb_new_program(
         ("name", name, Blank::OrOmit),
         ("program", Some(program), Blank::NeedsValue),
     ])?;
-    let profile = new_profile(
+    let mut profile = new_profile(
         cwd,
         name.map(str::to_string),
         AgentLaunch::program(program, args.args.unwrap_or_default()),
     );
+    // As `NewAgentPreset::apply_to` leaves a program: a new profile starts with the Default slot on.
+    profile.default_preset = false;
     let stored = register(host, profile)?;
     notify.roster_changed();
     Ok(AgentNewProgramOk {
@@ -6696,6 +6720,10 @@ mod tests {
             stored.command,
             AgentLaunch::program("cmd.exe", vec!["/k".into(), "echo hi".into()])
         );
+        assert!(
+            !stored.default_preset && stored.presets.is_empty(),
+            "a program reads no presets — none is stored, as the window's create stores none"
+        );
         assert_eq!(stored.cwd, PathBuf::from("C:/work/p"));
         assert_eq!(*notify.calls.lock().unwrap(), 1);
 
@@ -9103,10 +9131,11 @@ mod tests {
     #[test]
     fn the_declared_vocabularies_are_pinned_to_the_core_ones() {
         // ── Output format: declaration variants ↔ core variants are one-to-one, down to the wire notation ──
-        fn declared_output_format(core: CoreAgentOutputFormat) -> AgentOutputFormat {
+        // A core variant's own word; `Chat` is the one extra word an argument takes (T-290).
+        fn declared_output_format(core: CoreAgentOutputFormat) -> AgentModeWord {
             match core {
-                CoreAgentOutputFormat::Terminal => AgentOutputFormat::Terminal,
-                CoreAgentOutputFormat::StreamJson => AgentOutputFormat::StreamJson,
+                CoreAgentOutputFormat::Terminal => AgentModeWord::Terminal,
+                CoreAgentOutputFormat::StreamJson => AgentModeWord::StreamJson,
             }
         }
         let formats = advertised("mode");
@@ -9116,9 +9145,21 @@ mod tests {
         );
         for word in &formats {
             let spelled = serde_json::Value::String(word.clone());
+            if word == "Chat" {
+                let declared: AgentModeWord =
+                    serde_json::from_value(spelled).expect("the declaration reads its own word");
+                assert_eq!(
+                    output_format(Some(declared)),
+                    Some(CoreAgentOutputFormat::StreamJson)
+                );
+                continue;
+            }
             // The same word must be read **on both sides** — if only one side reads it, that place is exactly the point of divergence.
-            let declared: AgentOutputFormat = serde_json::from_value(spelled.clone())
+            let declared: AgentModeWord = serde_json::from_value(spelled.clone())
                 .expect("the declaration vocabulary reads the advertisement");
+            let answered: AgentOutputFormat = serde_json::from_value(spelled.clone())
+                .expect("the answer vocabulary reads the same word");
+            assert_eq!(AgentOutputFormat::from(declared.clone()), answered);
             let core: CoreAgentOutputFormat =
                 serde_json::from_value(spelled).expect("the core vocabulary reads the same word");
             assert_eq!(
@@ -9165,6 +9206,9 @@ mod tests {
             for (spelled, expected) in [
                 ("Terminal", CoreAgentOutputFormat::Terminal),
                 ("StreamJson", CoreAgentOutputFormat::StreamJson),
+                // The words `harness.list` answers in `modes`.
+                ("terminal", CoreAgentOutputFormat::Terminal),
+                ("chat", CoreAgentOutputFormat::StreamJson),
             ] {
                 let host = FakeHost::new();
                 let (table, _notify) = wiring(&host);

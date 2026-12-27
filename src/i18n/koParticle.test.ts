@@ -118,6 +118,8 @@ describe('applyParticles', () => {
       'libraryList.restoreDefaultFailed',
       'libraryMount.notFound',
       'libraryMount.planAlready',
+      'libraryMount.planTitle',
+      'libraryMount.removeTitle',
       'libraryMount.unusable',
       'pcLink.nameHint',
       'pcLink.removeTitle',
@@ -144,6 +146,8 @@ describe('t() in Korean', () => {
     setLanguage('ko')
     expect(t('pcLink.nameHint', { name })).toBe(`다른 PC에 「${name}」${direction} 표시됩니다`)
     expect(t('pcLink.removeTitle', { name })).toBe(`「${name}」${object} 제거하시겠습니까?`)
+    expect(t('libraryMount.removeTitle', { name })).toBe(`「${name}」${object} 라이브러리에서 제거할까요?`)
+    expect(t('libraryMount.planTitle', { from: 'team', to: name })).toBe(`「team」의 이름을 「${name}」${direction} 바꿀까요?`)
   })
 
   it('a value given as a {word} token for a later fill takes the pair form, which the fill picks again', () => {
