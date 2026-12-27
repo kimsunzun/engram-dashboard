@@ -314,6 +314,9 @@ struct NoWindows;
 const NO_OS_WINDOW: &str = "this test has no OS window";
 
 impl WindowHost for NoWindows {
+    fn can_open(&self) -> bool {
+        true
+    }
     fn open(&self, _label: &str) -> Result<(), String> {
         Err(NO_OS_WINDOW.to_string())
     }
@@ -531,6 +534,9 @@ pub(crate) fn active_slot(state: &LayoutState, window: &str) -> (uuid::Uuid, uui
 pub(crate) struct OpenWindows;
 
 impl WindowHost for OpenWindows {
+    fn can_open(&self) -> bool {
+        true
+    }
     fn open(&self, _label: &str) -> Result<(), String> {
         Ok(())
     }

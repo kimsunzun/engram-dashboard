@@ -23,7 +23,7 @@
 //! - **A save goes out on one daemon connection:** the daemon-id check, the check read of a viewless draft and `preset.save` are
 //!   bound to the connection generation the id was read on; a reconnect between them refuses the save before anything is sent.
 //! - **Persistence:** a dirty entry is written about [`CHECKPOINT_DELAY`] after its last change, at most
-//!   [`CHECKPOINT_MAX_INTERVAL`] after its first unwritten change, and at quit; its file goes when it turns clean. **A draft's
+//!   [`CHECKPOINT_MAX_INTERVAL`] after its first unwritten change, at quit and when a phone's app is suspended; its file goes when it turns clean. **A draft's
 //!   earlier file (from before a re-key, or found under an old name) is removed only once its own file holds its `rev` or it is
 //!   clean.** A failed write keeps the draft and is tried again at the next change or after the maximum interval; `unwritten` is
 //!   derived from the dirty drafts whose last write failed. A daemon's files are read when its id is first asked for — again on
@@ -2000,7 +2000,7 @@ impl PresetDrafts {
             .min()
     }
 
-    /// Writes the drafts whose write is due (`everything` = all of them, at quit), then removes the files no draft needs: a clean
+    /// Writes the drafts whose write is due (`everything` = all of them, at quit or when a phone's app is suspended), then removes the files no draft needs: a clean
     /// draft's own file, a draft's earlier files once its own holds its `rev`, and orphans. Answers the dirty drafts whose own file
     /// does not hold their `rev` afterwards.
     pub fn checkpoint(&self, everything: bool) -> Vec<DraftAddress> {
@@ -2018,7 +2018,7 @@ impl PresetDrafts {
         }
         let _io = sync::lock(&self.io);
         let now = self.now();
-        // At quit every draft the disk lags behind is taken, whether or not its checkpoint is scheduled.
+        // With `everything`, each draft the disk lags behind is taken, whether or not its checkpoint is scheduled.
         let due = |at: Option<Instant>| everything || at.is_some_and(|at| at <= now);
 
         // Writes.

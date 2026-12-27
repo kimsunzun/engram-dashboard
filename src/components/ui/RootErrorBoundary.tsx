@@ -9,6 +9,7 @@
 
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+import { reportStart } from '../../device/startReport'
 import { t } from '../../i18n'
 
 interface RootErrorBoundaryProps {
@@ -32,6 +33,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
       error,
       info.componentStack,
     )
+    reportStart('error_page')
   }
 
   private redraw = (): void => {

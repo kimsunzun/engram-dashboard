@@ -17,6 +17,7 @@ use crate::tab_drop::{self, DropBook, DropPorts};
 use crate::window_facts::{WindowFrame, WindowRoleReply};
 
 use super::answers::{status_of, DaemonStatusDto, FRAME, NO_POINTER, ROLE};
+use super::starts::{PageShows, Starts};
 use super::window::OneWindow;
 
 // ── The daemon ───────────────────────────────────────────────────────────────────────────────
@@ -61,6 +62,13 @@ pub(crate) fn report_window_min_width() {}
 /// The window is shown from the start; nothing waits for its first paint.
 #[tauri::command]
 pub(crate) fn webview_painted() {}
+
+/// What main shows after a start or a redraw — it decides whether this start settles.
+// ADR-0557
+#[tauri::command]
+pub(crate) fn report_start(starts: State<'_, Arc<Starts>>, shows: PageShows) {
+    starts.page_shows(shows);
+}
 
 // ── The window ───────────────────────────────────────────────────────────────────────────────
 

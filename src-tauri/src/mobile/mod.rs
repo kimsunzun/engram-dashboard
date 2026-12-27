@@ -16,5 +16,7 @@ mod no_link;
 // The phone's `run()` — plugins, start-up, the one window, events.
 #[cfg(not(test))]
 pub(crate) mod run;
+// Whether a start settled, and the count of those that did not.
+pub(crate) mod starts;
 // The window ports of an app with one window.
 mod window;

@@ -38,8 +38,8 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 | Design | Status |
 |---|---|
 | `trd-structure.md` - stage 1: PC-only shell code moves to `pc/` | Implemented |
-| `trd-port.md` - stage 2: the PC screens on Android | reviewed; Q1 in (the app starts), Q2 being built |
-| `trd-phone-link.md` - stage 3: the phone's link to the PC | reviewed; L2a and L1 in, L3 in review (branch `v0.5.0/feat/mobile-client-daemon`) |
+| `trd-port.md` - stage 2: the PC screens on Android | reviewed; Q1 and Q2 in (starts, one window, restore); Q3 (touch layer) after S79 is in master |
+| `trd-phone-link.md` - stage 3: the phone's link to the PC | reviewed; daemon side L1, L2a, L3 in; L4 (the phone's shell) committed, review found fixes; L5 (page) after S79 (branch `v0.5.0/feat/mobile-client-daemon`) |
 
 - `android-spike.md` — what stopped the shell on Android and what works (2026-12-27).
 - `../../research/mobile-port-and-link-conventions-2026-12-27.md` — how other products do what stages 2 and 3 need.

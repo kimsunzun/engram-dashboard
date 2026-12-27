@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::launch_block::{BlockView, BlockWindowHost, OpenBlockWindow, PortFuture};
-use crate::layout::apply::{MoveFailed, MoveStep, WindowPlace};
+use crate::layout::apply::{MoveFailed, MoveStep, WindowPlace, ONE_WINDOW};
 use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
@@ -13,9 +13,6 @@ use crate::layout::window_ctl::{
 use crate::layout::{SpareClaim, WindowBounds, WindowHost, MAIN_WINDOW_LABEL};
 use crate::state::landing::{Landing, MonitorArea};
 use crate::state::restore::RestoreWindows;
-
-/// The refusal of everything that needs a second window.
-pub(super) const ONE_WINDOW: &str = "Engram has one window on a phone; no other window can open";
 
 /// Whether the app is on screen — from `Resumed` until `Suspended`. On at the start: the window is built while the app comes up.
 pub(super) struct Shown(AtomicBool);
@@ -39,6 +36,10 @@ impl Shown {
 pub(super) struct OneWindow;
 
 impl WindowHost for OneWindow {
+    fn can_open(&self) -> bool {
+        false
+    }
+
     fn open(&self, _label: &str) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
@@ -182,6 +183,7 @@ mod tests {
             pos: None,
             size: None,
         };
+        assert!(!OneWindow.can_open());
         assert_eq!(OneWindow.open("slot-popup-1"), Err(ONE_WINDOW.to_owned()));
         assert_eq!(
             OneWindow.open_at("slot-popup-1", &place, true),

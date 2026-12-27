@@ -1,5 +1,6 @@
 //! The phone's run ([`run`]): what differs from the shared start-up (`crate::shell`) — where the data folder is, the one window, and its shown state.
 //! - The whole start-up runs in the setup of the first plugin: the data folder is known from Tauri's path API only, which needs an app handle, and no window exists yet (ADR-0102).
+//! - The system may end the app any time after `Suspended`, without a word: what is not on disk is written there (ADR-0557). It comes about 0.7 s after the app left the screen (`ProcessLifecycleOwner` waits that long): an app ended inside that time loses its last change.
 //! - No exit is prevented here. Back never reaches the shell: the activity sends itself to the background (`MainActivity.kt`).
 // ADR-0551
 
@@ -8,8 +9,11 @@ use std::sync::{Arc, OnceLock};
 
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry};
 
+use super::answers::DEVICE_SCRIPT;
+use super::starts::Starts;
 use super::window::{NoBlockWindows, OneWindow, OneWindowRestore, PhoneWindow, Shown};
 use crate::data_layout::DataLayout;
+use crate::layout::preset_drafts::PresetDrafts;
 use crate::layout::MAIN_WINDOW_LABEL;
 use crate::shell::{ConnectParts, Connected, Shell};
 use crate::shell_surface::ShellSurface;
@@ -18,16 +22,36 @@ use crate::webview_env::{Backdrop, WebviewEnv};
 /// The name of the plugin whose setup runs the start-up.
 const START_PLUGIN_NAME: &str = "engram-phone-start";
 
-/// A phone has no title bar text and no tray.
-struct NoSurface;
+/// A phone has no title bar text and no tray; what follows the status here is the count of starts, which waits for the restore question.
+struct PhoneSurface {
+    starts: Arc<Starts>,
+}
 
-impl ShellSurface for NoSurface {}
+impl ShellSurface for PhoneSurface {
+    fn status_changed(&self) {
+        self.starts.question_changed();
+    }
+}
 
 /// What the start-up made that the window, the events and the exit go on with.
 struct Started {
     shell: Shell,
     connected: Connected,
     webview_env: Arc<WebviewEnv>,
+    starts: Arc<Starts>,
+}
+
+impl Started {
+    /// Everything stays open: the app may as well come back.
+    // ADR-0557 decision 4
+    fn suspended(&self, app: &AppHandle) {
+        self.shell.session.save_now();
+        if let Some(drafts) = app.try_state::<Arc<PresetDrafts>>() {
+            // A draft that could not be written is logged there and written again later.
+            drafts.checkpoint(true);
+        }
+        self.starts.set_suspended(true);
+    }
 }
 
 /// The write check of the data folder; the folder itself is made when it is missing.
@@ -43,9 +67,20 @@ fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
     let paths = DataLayout::new(&root);
     // Android decides where its WebView keeps data and ignores a folder given to it, so there is nothing to check.
     let webview_env = Arc::new(WebviewEnv::new(paths.webview_dir(), |_| Ok(())));
+    let state_dir = paths.shell_state_dir();
     let shell = Shell::load(paths);
-    shell.manage(app.clone(), webview_env.clone(), Arc::new(NoSurface));
-    shell.boot(app, unwritable);
+    let restore = shell.restore_coordinator.clone();
+    let starts = Arc::new(Starts::new(&state_dir, move || restore.question_open()));
+    let surface = PhoneSurface {
+        starts: starts.clone(),
+    };
+    shell.manage(app.clone(), webview_env.clone(), Arc::new(surface));
+    app.manage(starts.clone());
+    let writable = unwritable.is_none();
+    let counting = starts.clone();
+    shell.boot(app, unwritable, Box::new(move || counting.begin(writable)));
+    let settling = starts.clone();
+    tauri::async_runtime::spawn(async move { settling.settle_in_time().await });
     let connected = shell.connect(
         app,
         ConnectParts {
@@ -68,6 +103,7 @@ fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
         shell,
         connected,
         webview_env,
+        starts,
     })
 }
 
@@ -77,6 +113,7 @@ fn open_window(app: &AppHandle, started: &Started) -> Result<(), Box<dyn std::er
         shell,
         connected,
         webview_env,
+        starts: _,
     } = started;
     let config = app
         .config()
@@ -89,6 +126,7 @@ fn open_window(app: &AppHandle, started: &Started) -> Result<(), Box<dyn std::er
     // ADR-0054
     webview_env
         .finish(builder, Backdrop::for_window(app, MAIN_WINDOW_LABEL))
+        .initialization_script(DEVICE_SCRIPT)
         .build()?;
     if let Some(client) = &connected.client {
         crate::ui_build::resync_subscriptions(&shell.layout, &connected.router, client);
@@ -124,6 +162,7 @@ pub(crate) fn run() {
         })
         .build();
     let setup_started = started.clone();
+    let window_started = started.clone();
     tauri::Builder::default()
         .plugin(start_plugin)
         .plugin(tauri_plugin_opener::init())
@@ -133,9 +172,19 @@ pub(crate) fn run() {
             let started = setup_started.get().ok_or("the start-up did not run")?;
             open_window(app.handle(), started)
         })
-        .on_window_event(move |_, event| match event {
-            WindowEvent::Resumed => shown.set(true),
-            WindowEvent::Suspended => shown.set(false),
+        .on_window_event(move |window, event| match event {
+            WindowEvent::Resumed => {
+                shown.set(true);
+                if let Some(started) = window_started.get() {
+                    started.starts.set_suspended(false);
+                }
+            }
+            WindowEvent::Suspended => {
+                shown.set(false);
+                if let Some(started) = window_started.get() {
+                    started.suspended(window.app_handle());
+                }
+            }
             _ => {}
         })
         // The invokes a phone has beside the shared ones. What only a PC has is absent, and the page has to treat that.
@@ -147,6 +196,7 @@ pub(crate) fn run() {
             super::invokes::report_ui_metrics,
             super::invokes::report_window_min_width,
             super::invokes::webview_painted,
+            super::invokes::report_start,
             super::invokes::window_role,
             super::invokes::window_frame,
             super::invokes::tab_drop,

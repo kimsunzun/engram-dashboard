@@ -4,6 +4,8 @@
 
 use tauri::Manager;
 
+use crate::state::boot::UncleanEnd;
+
 /// The process exit code of a start that could not create the main window (setup ⑧).
 const STARTUP_FAILED_EXIT_CODE: i32 = 1;
 
@@ -91,7 +93,8 @@ fn boot_plugin(
         .setup(move |app, _api| {
             surface.attach(app.clone());
             // An unwritable folder shows here as the daemon that cannot start (ADR-0134 decision 4).
-            shell.boot(app, None);
+            // ADR-0557 decision 5: a PC run that left no mark ended abnormally.
+            shell.boot(app, None, Box::new(|| UncleanEnd::Ask));
             Ok(())
         })
         .build()

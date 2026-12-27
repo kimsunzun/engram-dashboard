@@ -14,7 +14,8 @@ use engram_dashboard_base::{logging, sync};
 use tauri::{AppHandle, Emitter};
 
 use super::boot::{
-    self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, CRASH_COPY_FILE, STATE_FILE,
+    self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, UncleanEnd, CRASH_COPY_FILE,
+    STATE_FILE,
 };
 use super::convert::{to_persisted, RestoreWarning, StateRevision};
 use super::lock::{self, StateLock};
@@ -40,6 +41,9 @@ pub struct Boot {
     pub settings: Arc<SettingsService>,
     /// Why the data folder cannot be written, when the runner checked it and it cannot: the stage reads what is there and writes nothing beside the log.
     pub unwritable: Option<String>,
+    /// The runner's rule for a state without a clean-exit mark — called once, with the log up and before the state is read.
+    // ADR-0557
+    pub unclean_end: Box<dyn Fn() -> UncleanEnd>,
 }
 
 /// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and tells the shell surface. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
@@ -98,10 +102,10 @@ impl Boot {
         let mut plan = match &self.unwritable {
             None => {
                 self.session.hold_lock(lock::acquire(run_dir));
-                boot::prepare(&files)
+                boot::prepare(&files, (self.unclean_end)())
             }
             // No lock: its file is a write, too, and this run has no last write another start would have to wait for.
-            Some(reason) => boot::prepare_unwritable(&files, reason),
+            Some(reason) => boot::prepare_unwritable(&files, reason, (self.unclean_end)()),
         };
 
         let mut model = match &plan.model {
@@ -379,6 +383,24 @@ impl StateSession {
         }
     }
 
+    /// Writes the screen's unsaved changes at once and goes on as before — no mark, the recorder keeps running. For an app that the system may end from here on without a word. Waits for the write until the deadline ([`saver::REPLY_DEADLINE`]); call it holding no lock. With no recorder (guard · not started · ended) there is nothing to write.
+    // ADR-0557
+    pub fn save_now(&self) {
+        let saver = self.cell().saver.clone();
+        let Some(saver) = saver else {
+            return;
+        };
+        match saver.save_now(saver::REPLY_DEADLINE) {
+            // A failed write is logged by the recorder, which makes it again.
+            RequestOutcome::Done(_) => {}
+            outcome @ (RequestOutcome::TimedOut | RequestOutcome::SaverGone) => tracing::warn!(
+                module = "state",
+                ?outcome,
+                "save_now got no answer; screen state may not be on disk"
+            ),
+        }
+    }
+
     /// `RunEvent::Exit` — waits for the normal shutdown write (`Final`) until the deadline ([`saver::REPLY_DEADLINE`]) and then releases the shell run lock (§6-6); with no recorder (guard · could not start) it only releases the lock (N7). A second call does nothing. Called on the main thread, waiting holding no lock: the recorder takes the layout lock to snapshot (`saver::SnapshotSource`).
     pub fn shutdown(&self) {
         let (saver, lock) = {
@@ -514,6 +536,7 @@ mod tests {
                 &temp_dir("settings").join("absent"),
             )),
             unwritable: None,
+            unclean_end: Box::new(|| UncleanEnd::Ask),
         };
         (boot, session)
     }
@@ -1203,6 +1226,69 @@ mod tests {
         );
     }
 
+    // ADR-0557
+    #[test]
+    fn save_now_puts_the_screen_on_disk_without_a_mark_and_the_session_goes_on() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let layout = LayoutState::new();
+        let (boot, session) = boot(&layout);
+        boot.run_steps(&run_dir, &state_dir);
+        session.start_saver();
+        let rename = |name: &str| {
+            let view = main_view(&layout);
+            layout
+                .0
+                .lock()
+                .unwrap()
+                .rename_tab(view, name.into())
+                .unwrap();
+            to_persisted(&layout.0.lock().unwrap())
+        };
+
+        let first = rename("Before the pause");
+        session.save_now();
+        let written = read_state(&state_dir);
+        assert_eq!(written.windows, first);
+        assert!(!written.clean_exit);
+        assert!(!lock_is_free(&run_dir), "the session is still open");
+
+        let second = rename("After the pause");
+        session.save_now();
+        assert_eq!(read_state(&state_dir).windows, second);
+        let third = rename("At the end");
+        session.shutdown();
+        let written = read_state(&state_dir);
+        assert_eq!(written.windows, third);
+        assert!(written.clean_exit);
+
+        session.save_now();
+        assert!(read_state(&state_dir).clean_exit, "nothing after the end");
+    }
+
+    #[test]
+    fn save_now_writes_nothing_in_a_run_that_does_not_save() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let layout = LayoutState::new();
+        let (mut boot, session) = boot(&layout);
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+        session.start_saver();
+        let view = main_view(&layout);
+        layout
+            .0
+            .lock()
+            .unwrap()
+            .rename_tab(view, "Lost".into())
+            .unwrap();
+
+        session.save_now();
+
+        assert!(!state_dir.join(STATE_FILE).exists());
+        session.shutdown();
+    }
+
     #[test]
     fn resolving_without_a_saver_is_not_durable() {
         let session = StateSession::default();
@@ -1444,18 +1530,14 @@ mod tests {
         fn window_tabs_updated(&self, _tabs: &WindowTabsPayload) {}
     }
 
-    #[test]
-    fn an_accepted_crash_copy_is_restored_and_sticks_to_disk() {
-        let run_dir = temp_dir("run");
-        let state_dir = temp_dir("state");
-        let (raw, saved_tab) = previous_run(false, None);
-        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
-
-        let layout = LayoutState::new();
-        let (boot, session) = boot(&layout);
+    fn coordinator(
+        boot: &Boot,
+        session: &Arc<StateSession>,
+        state_dir: &Path,
+    ) -> RestoreCoordinator {
         let coordinator = RestoreCoordinator::new(
             boot.restore.clone(),
-            layout.clone(),
+            boot.layout.clone(),
             session.clone(),
             boot.labels.clone(),
         );
@@ -1469,11 +1551,24 @@ mod tests {
                     Arc::new(crate::settings::SettingsService::load_from_dir(
                         &state_dir.join("no-settings"),
                     )),
-                    layout.clone(),
+                    boot.layout.clone(),
                 )),
                 Arc::new(NoThemeWindows),
             ),
         });
+        coordinator
+    }
+
+    #[test]
+    fn an_accepted_crash_copy_is_restored_and_sticks_to_disk() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, saved_tab) = previous_run(false, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+
+        let layout = LayoutState::new();
+        let (boot, session) = boot(&layout);
+        let coordinator = coordinator(&boot, &session, &state_dir);
         boot.run_steps(&run_dir, &state_dir);
         session.start_saver();
 
@@ -1504,5 +1599,194 @@ mod tests {
         );
         session.shutdown();
         assert!(lock_is_free(&run_dir));
+    }
+
+    // ── a phone's starts — the boot decision with the count of starts (ADR-0557), each run ended by a kill ──
+
+    use crate::mobile_in_tests::starts::{PageShows, Starts, SETTLE_AFTER};
+
+    struct TellsStarts(Arc<Starts>);
+
+    impl RestoreNotifier for TellsStarts {
+        fn changed(&self, _status: CrashCopyStatus) {
+            self.0.question_changed();
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Shows(PageShows),
+        Suspend,
+        Resume,
+        Wait(Duration),
+        Answer(bool),
+    }
+
+    /// One start: whether it asks, whether it shows the tab of the first run right away, and what happens until the kill.
+    type Start = (bool, bool, &'static [Step]);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_asks_only_after_three_starts_in_a_row_that_did_not_settle() {
+        use PageShows::{ErrorPage, Tabs, TabsNotLoaded};
+        use Step::*;
+        const SECOND: Duration = Duration::from_secs(1);
+        const SETTLED: &[Step] = &[Shows(Tabs), Wait(SETTLE_AFTER)];
+        const ASKS: Start = (true, false, &[]);
+        const RESTORES: Start = (false, true, &[]);
+        const KILLED: Start = (false, true, &[Shows(Tabs), Wait(SECOND)]);
+        const LEFT_EARLY: Start = (false, true, &[Suspend]);
+        const NOT_LOADED: Start = (
+            false,
+            true,
+            &[Shows(TabsNotLoaded), Wait(SETTLE_AFTER), Suspend],
+        );
+        const BROKE: Start = (
+            false,
+            true,
+            &[
+                Shows(Tabs),
+                Wait(SECOND),
+                Shows(ErrorPage),
+                Wait(SETTLE_AFTER),
+                Suspend,
+            ],
+        );
+        const EMPTY: Start = (false, false, &[]);
+        let table: &[(&str, &[Start])] = &[
+            (
+                "settled every time",
+                &[(false, true, SETTLED), (false, true, SETTLED), RESTORES],
+            ),
+            (
+                "killed twice, then a good start",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    (false, true, SETTLED),
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    ASKS,
+                ],
+            ),
+            (
+                "killed one second after the tabs",
+                &[KILLED, KILLED, KILLED, ASKS],
+            ),
+            (
+                "suspended one second after the tabs",
+                &[
+                    (false, true, &[Shows(Tabs), Wait(SECOND), Suspend]),
+                    (false, true, &[Shows(Tabs), Wait(SECOND), Suspend, Resume]),
+                    (false, true, &[Shows(Tabs), Suspend]),
+                    RESTORES,
+                ],
+            ),
+            (
+                "suspended before the tabs",
+                &[LEFT_EARLY, LEFT_EARLY, LEFT_EARLY, ASKS],
+            ),
+            (
+                "tabs not loaded",
+                &[NOT_LOADED, NOT_LOADED, NOT_LOADED, ASKS],
+            ),
+            ("error page after the tabs", &[BROKE, BROKE, BROKE, ASKS]),
+            (
+                "answered Yes",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    (
+                        true,
+                        false,
+                        &[Shows(Tabs), Answer(true), Wait(SETTLE_AFTER)],
+                    ),
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    ASKS,
+                ],
+            ),
+            (
+                "answered No",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    (
+                        true,
+                        false,
+                        &[Shows(Tabs), Answer(false), Wait(SETTLE_AFTER)],
+                    ),
+                    EMPTY,
+                    EMPTY,
+                    EMPTY,
+                    ASKS,
+                ],
+            ),
+            (
+                "never answered: the copy keeps asking and the start does not settle",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    (true, false, &[Shows(Tabs), Wait(SETTLE_AFTER), Suspend]),
+                    (true, false, &[Shows(Tabs), Wait(SETTLE_AFTER), Suspend]),
+                    (true, false, &[Shows(Tabs), Answer(true), Suspend]),
+                    RESTORES,
+                ],
+            ),
+        ];
+        for (name, starts) in table {
+            let (run_dir, state_dir) = (temp_dir("run"), temp_dir("state"));
+            let (raw, first_tab) = previous_run(false, None);
+            std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+            for (i, (asks, shows_first_tab, steps)) in starts.iter().enumerate() {
+                let layout = LayoutState::new();
+                let (mut boot, session) = boot(&layout);
+                let coordinator = Arc::new(coordinator(&boot, &session, &state_dir));
+                let question = coordinator.clone();
+                let starts = Arc::new(Starts::new(&state_dir, move || question.question_open()));
+                boot.restore
+                    .set_notifier(Arc::new(TellsStarts(starts.clone())));
+                let counting = starts.clone();
+                boot.unclean_end = Box::new(move || counting.begin(true));
+                boot.run_steps(&run_dir, &state_dir);
+                session.start_saver();
+                let settling = tokio::spawn({
+                    let starts = starts.clone();
+                    async move { starts.settle_in_time().await }
+                });
+
+                let at = format!("{name}, start {}", i + 1);
+                assert_eq!(coordinator.question_open(), *asks, "{at}: asks");
+                assert_eq!(
+                    layout.0.lock().unwrap().views.contains_key(&first_tab),
+                    *shows_first_tab,
+                    "{at}: the saved screen"
+                );
+                for step in *steps {
+                    match *step {
+                        Shows(shows) => starts.page_shows(shows),
+                        Suspend => {
+                            session.save_now();
+                            starts.set_suspended(true);
+                        }
+                        Resume => starts.set_suspended(false),
+                        // One tick more, so that what is due at the end has run.
+                        Wait(time) => tokio::time::sleep(time + Duration::from_millis(1)).await,
+                        Answer(accept) => {
+                            assert!(coordinator.answer(accept).expect("answer").durable, "{at}");
+                        }
+                    }
+                }
+
+                // The kill: nothing is written, the lock goes with the process. The notifier is a cycle that would keep the session.
+                boot.restore.set_notifier(Arc::new(Notices::default()));
+                settling.abort();
+                let _ = settling.await;
+            }
+        }
     }
 }

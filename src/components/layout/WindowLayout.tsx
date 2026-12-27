@@ -18,6 +18,7 @@ import { fireAndForget } from '../../commands/dispatch'
 import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
+import { reportStart } from '../../device/startReport'
 import {
   getCanvasReport,
   observeCanvasSize,
@@ -181,7 +182,8 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   // The notice comes after the title row's minimum window size report (`titleRow/minSizeReport.ts`) finishes, so the window is widened before the shell shows it (TRD S26-window-chrome §7-7). The wait has an upper bound; if deps change while waiting, that notice is discarded — an old adoption number going out after the new one is sent once more.
   // ADR-0299
   const activeLaidOut = useViewStore(s => active === null || selectView(s, active) !== null)
-  const firstScreen = bootFailed || (!framed && tabs !== undefined && activeLaidOut)
+  const tabsShown = !framed && tabs !== undefined && activeLaidOut
+  const firstScreen = bootFailed || tabsShown
   useEffect(() => {
     if (!firstScreen) return
     let current = true
@@ -192,6 +194,12 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       current = false
     }
   }, [firstScreen, adoption])
+
+  // ADR-0557
+  useEffect(() => {
+    if (tabsShown) reportStart('tabs')
+    else if (bootFailed) reportStart('tabs_not_loaded')
+  }, [tabsShown, bootFailed])
 
   // ── keep-alive: fill the cache with the layouts of all this window's tabs (hidden tabs stay rendered, ADR-0056) ───────────
   // layout:updated is already reflected in the cache by the eventBus global subscription (per-view version guard), so here only "tabs never received yet" get an initial pull.
@@ -214,12 +222,16 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
         .catch(err => {
           if (err instanceof RetryCancelledError) return
           console.error(`[WindowLayout] get_view(${tabId}) final failure (retries exhausted):`, err)
+          // ADR-0557: the visible tab stays without a layout, though tabs were shown before it (a restored screen).
+          // The layout can have come by its event meanwhile.
+          const { windows, layouts } = useViewStore.getState()
+          if (!cancelled && windows[label]?.active === tabId && !layouts[tabId]) reportStart('tabs_not_loaded')
         })
     }
     return () => {
       cancelled = true
     }
-  }, [tabIdsKey, applyLayoutUpdated])
+  }, [label, tabIdsKey, applyLayoutUpdated])
 
   // ── 0-tab self-close = ★defensive idempotent fallback★ (S4-F3, §5-2/G2) ─────────────────────────────────
   // ★This path is dead in the normal flow★: when a popup's last tab is closed, the shell close_tab classifies it as WindowClosed and *directly destroys* the OS window (`layout/apply.rs` `close_tab` — the WindowClosed branch sets the emit to (None,None), so window:tabs-updated{tabs:[]} is never sent to the frontend).

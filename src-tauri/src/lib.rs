@@ -27,7 +27,7 @@ pub mod pc;
 pub mod settings;
 // The start-up a PC and a phone share, as phases (ADR-0551).
 mod shell;
-// What shared code tells the parts only a PC has — window titles and the tray (ADR-0551).
+// What shared code tells the side it runs on — window titles, the tray, a changed state (ADR-0551).
 mod shell_surface;
 pub mod state;
 // The shell's part of tab drop — the one drop command after a drag ends (ADR-0296).

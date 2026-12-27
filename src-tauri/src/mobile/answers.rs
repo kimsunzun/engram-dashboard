@@ -38,6 +38,13 @@ pub(super) const FRAME: WindowFrame = WindowFrame {
     },
 };
 
+/// Plants `data-device="phone"` on `<html>` before the page's own scripts run — for what the page cannot measure: that it cannot open a window and has invokes only a phone has. Same form as the theme's start script (`webview_env`).
+// ADR-0551
+pub(super) const DEVICE_SCRIPT: &str = "(function(){\
+     var r=document.documentElement;if(r){r.dataset.device='phone';return;}\
+     new MutationObserver(function(_,o){var e=document.documentElement;if(e){e.dataset.device='phone';o.disconnect();}})\
+     .observe(document,{childList:true});})();";
+
 /// No cursor and no key to read: a drop onto the tab bar or a split applies, and every form of "a new window" ends without one (`tab_drop::plan::decide`).
 pub(super) const NO_POINTER: InputNow = InputNow {
     cursor: None,
@@ -69,6 +76,18 @@ mod tests {
             serde_json::to_value(status_of(ConnectionState::Down)).unwrap(),
             json!({ "alive": false, "pid": null, "port": null })
         );
+    }
+
+    // The other end is `src/device/startReport.ts`.
+    #[test]
+    fn the_device_script_plants_the_word_the_page_reads() {
+        assert_eq!(
+            DEVICE_SCRIPT.matches(".dataset.device='phone';").count(),
+            2,
+            "both when the root element exists and when it attaches"
+        );
+        assert!(include_str!("../../../src/device/startReport.ts")
+            .contains("document.documentElement.dataset.device === 'phone'"));
     }
 
     #[test]

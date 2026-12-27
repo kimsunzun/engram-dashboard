@@ -174,6 +174,10 @@ impl Windows {
 }
 
 impl WindowHost for Windows {
+    fn can_open(&self) -> bool {
+        true
+    }
+
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
     fn open(&self, label: &str) -> Result<(), String> {
         self.ui()?;

@@ -54,6 +54,8 @@ CDP_PORT=9333 node scripts/cdp.mjs eval "window.__engramCmd.run('connection.stat
 ```
 
 - The page of a debug app also opens in `chrome://inspect`.
+- An app ended before its tabs were on screen for 10 s with no question open counts as a start that failed (`shell/state/unsettled-starts`); after three in a row the next one asks before it restores the tabs (ADR-0557, ADR-0561). Pressing Home first, with the tabs on screen, does not count.
+- State and preset drafts are written about 0.7 s after the app left the screen (Android's own delay); an app ended inside that time loses its last change.
 - A Rust panic ends the app; its reason is the last line in the log.
 
 ## The emulator

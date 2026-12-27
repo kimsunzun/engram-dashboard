@@ -164,8 +164,11 @@ pub struct SpareClaim {
 ///
 /// Pop-out releases the lock once between the window check and the model mutation. No debris remains if the user closes the target window in that gap because a popout's close request first removes the window from the model and tombstones the label in one lock (`pc::windows::popout::close_requested_popup_window`; `window.close` of a window outside the model does the same — `window_ctl::close`). An existing-window target then fails at phase C's `insert_tab_into`, a new-window target at `attach_view_as_new_window`, and both roll back (the slot to move stays at the source). That premise (a popout's close request is not reverted) and its check command are in the `CloseRequested` handler of `pc::run`.
 ///
-/// ★No default body for `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`) · `require_ui`★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop position · size · activation · prewarm windows · the no-UI refusal. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
+/// ★No default body for `can_open` · `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`) · `require_ui`★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop the one-window answer · position · size · activation · prewarm windows · the no-UI refusal. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
 pub trait WindowHost: Send + Sync {
+    /// Whether this app can have another window at all — the same answer for the whole run. Where it is false, `open` · `open_at` always refuse and `claim_spare` is `None`. Code that needs a new window asks this before it changes the model ([`new_window_label`]).
+    // ADR-0558
+    fn can_open(&self) -> bool;
     fn open(&self, label: &str) -> Result<(), String>;
     /// Like [`Self::open`] but picks position · activation. `at.pos` absent or overlapping no monitor → the label's default position; `at.size` absent → the default popout size. `activate = false` = create without taking focus. `Err` = the window could not be created, or its picked position could not be applied and the window was reaped; either way no window is up and the caller ends without changing the model.
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String>;
@@ -185,6 +188,9 @@ pub trait WindowHost: Send + Sync {
     // ADR-0447
     fn require_ui(&self) -> Result<(), String>;
 }
+
+/// The refusal of everything that needs a second window where [`WindowHost::can_open`] is false.
+pub const ONE_WINDOW: &str = "Engram has one window on a phone; no other window can open";
 
 /// The new window label issuing port. ★Monotonic★: reusing a closed label makes a window of that label impossible to create again. Split from `WindowHost` because paths that only close windows (`close_tab` · `close_window`) should not depend on the issuer.
 ///
@@ -314,18 +320,22 @@ pub(crate) fn announce<'a>(
 
 // ── The handover part of the four new-window places ─────────────
 //
-// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_settings_popout`) ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
+// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_settings_popout`) take the label here before they change the model, so a host that opens no window refuses them with nothing changed (ADR-0558). They ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
 // ADR-0299
 
-// The new window's label: the handed-over prewarm window's if any, otherwise a new one from the issuer. (TRD S21-slot-docking §3-9)
+// The new window's label: the handed-over prewarm window's if any, otherwise a new one from the issuer (TRD S21-slot-docking §3-9). `Err` = this host opens no window.
 fn new_window_label(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
-) -> (WindowLabel, Option<SpareClaim>) {
-    match host.claim_spare() {
+) -> Result<(WindowLabel, Option<SpareClaim>), String> {
+    // ADR-0558
+    if !host.can_open() {
+        return Err(ONE_WINDOW.to_owned());
+    }
+    Ok(match host.claim_spare() {
         Some(claim) => (claim.label.clone(), Some(claim)),
         None => (labels.next_label(), None),
-    }
+    })
 }
 
 // The opened window could not be put into the model: a handed-over prewarm window is taken back and a newly built window is closed. ★Do not reap the handed-over window with `close`★: it always closes, discarding a sound prewarm window and forcing a rebuild (take back only with the claim ticket). (TRD §3-9 I27)
@@ -428,7 +438,7 @@ pub fn create_window(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
 ) -> Result<NewWindow, String> {
-    let (label, claim) = new_window_label(host, labels);
+    let (label, claim) = new_window_label(host, labels)?;
     host.open(&label)?;
 
     let inserted = state
@@ -1227,10 +1237,10 @@ pub enum OpenSettingsError {
 /// - ★One settings slot★: the first one found (window number order, so main first → tab order → tree preorder) is reused — its tab
 ///   set (`None` keeps the one it shows), its layout tab made the visible one, its window brought forward (`WindowAction::Raise`,
 ///   which never takes the foreground from another app). Only when there is none does a new pop-out open with one tab holding one
-///   settings slot (`None` = [`SettingsTabId::DEFAULT`]).
+///   settings slot (`None` = [`SettingsTabId::DEFAULT`]); a host that opens no window gets that tab in main instead.
 /// - If another call made a settings slot while this one was building its window, the insert lock finds it: that slot is shown
 ///   and this call's new window goes back (`withdraw_new_window`) — two calls of this function never open two settings slots.
-// ADR-0462 · ADR-0447
+// ADR-0462 · ADR-0447 · ADR-0558
 pub fn open_settings(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -1245,14 +1255,21 @@ pub fn open_settings(
         .transpose()
         .map_err(OpenSettingsError::UnknownTab)?;
     host.require_ui().map_err(OpenSettingsError::NotApplied)?;
-    let reused = {
+    let can_open = host.can_open();
+    let in_a_window = {
         let mut mgr = settings_lock(state)?;
         match settings_slot(&mgr) {
             Some(place) => Some(show_settings(&mut mgr, subs, place, tab)?),
-            None => None,
+            None if can_open => None,
+            None => {
+                let view = mgr
+                    .create_tab(MAIN_WINDOW_LABEL, None)
+                    .map_err(settings_not_applied)?;
+                Some(fill_settings(&mut mgr, subs, MAIN_WINDOW_LABEL, view, tab)?)
+            }
         }
     };
-    if let Some(shown) = reused {
+    if let Some(shown) = in_a_window {
         notify(events, shown.layout, shown.tabs);
         return bring_settings_forward(control, shown.opened);
     }
@@ -1335,6 +1352,38 @@ fn show_settings(
     })
 }
 
+// Under the lock: puts the settings slot into `view`, the new and empty tab of window `label`.
+fn fill_settings(
+    mgr: &mut ViewManager,
+    subs: &dyn SubscriptionSync,
+    label: &str,
+    view: ViewId,
+    tab: Option<SettingsTabId>,
+) -> Result<ShownSettings, OpenSettingsError> {
+    let not_applied = settings_not_applied;
+    let slot = tree::first_slot_id(&mgr.snapshot(view).map_err(not_applied)?.layout);
+    let content = SlotContent::Settings {
+        tab: tab.unwrap_or(SettingsTabId::DEFAULT).id().to_string(),
+    };
+    mgr.set_slot_content(view, slot, content)
+        .map_err(not_applied)?;
+    subs.resync(mgr);
+    let window = NewWindow::in_model(mgr, label)
+        .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;
+    Ok(ShownSettings {
+        opened: SettingsOpened {
+            window,
+            view,
+            slot,
+            reused: false,
+            pending: false,
+            rows: rows::rows_of_views(mgr, &[view]),
+        },
+        layout: mgr.snapshot(view).ok(),
+        tabs: tabs_payload(mgr, label),
+    })
+}
+
 fn bring_settings_forward(
     control: &dyn WindowControl,
     opened: SettingsOpened,
@@ -1362,38 +1411,14 @@ fn open_settings_popout(
     control: &dyn WindowControl,
     tab: Option<SettingsTabId>,
 ) -> Result<SettingsOpened, OpenSettingsError> {
-    let (label, claim) = new_window_label(host, labels);
+    let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
     host.open(&label).map_err(OpenSettingsError::NotApplied)?;
     let inserted = settings_lock(state).and_then(|mut mgr| {
         if let Some(place) = settings_slot(&mgr) {
             return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, false));
         }
-        let not_applied = settings_not_applied;
-        let view = mgr.create_window(&label).map_err(not_applied)?;
-        let slot = tree::first_slot_id(&mgr.snapshot(view).map_err(not_applied)?.layout);
-        let content = SlotContent::Settings {
-            tab: tab.unwrap_or(SettingsTabId::DEFAULT).id().to_string(),
-        };
-        mgr.set_slot_content(view, slot, content)
-            .map_err(not_applied)?;
-        subs.resync(&mgr);
-        let window = NewWindow::in_model(&mgr, &label)
-            .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;
-        Ok((
-            ShownSettings {
-                opened: SettingsOpened {
-                    window,
-                    view,
-                    slot,
-                    reused: false,
-                    pending: false,
-                    rows: rows::rows_of_views(&mgr, &[view]),
-                },
-                layout: mgr.snapshot(view).ok(),
-                tabs: tabs_payload(&mgr, &label),
-            },
-            true,
-        ))
+        let view = mgr.create_window(&label).map_err(settings_not_applied)?;
+        fill_settings(&mut mgr, subs, &label, view, tab).map(|shown| (shown, true))
     });
     match inserted {
         Err(e) => {
@@ -1786,7 +1811,7 @@ fn move_slot<T>(
     let is_new_window = to_window.is_none();
     let (target_label, claim) = match to_window {
         Some(label) => (label, None),
-        None => new_window_label(host, labels),
+        None => new_window_label(host, labels).map_err(TargetError::Apply)?,
     };
 
     // ── phase A (lock): source content → temporary View (not yet in any window's tabs — prevents an orphan) ──────────
@@ -2305,7 +2330,7 @@ fn open_new_window<E: From<DockError> + Display>(
     place: &WindowPlace,
     recheck: impl FnOnce(&ViewManager, ViewId, Option<&str>) -> Result<(), E>,
 ) -> Result<DockOutcome, E> {
-    let (label, claim) = new_window_label(host, labels);
+    let (label, claim) = new_window_label(host, labels).map_err(DockError::WindowOpen)?;
     if let Err(e) = host.open_at(&label, place, ask.focus == FocusPolicy::Reveal) {
         tracing::warn!(label = %label, "could not open the docking new window — model unchanged: {e}");
         return Err(DockError::WindowOpen(e).into());

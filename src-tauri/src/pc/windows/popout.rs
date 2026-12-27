@@ -29,6 +29,11 @@ pub(crate) struct TauriWindowHost<'a> {
 
 // ADR-0447: `open` · `open_at` · `move_window` · `claim_spare` ask `ui_host::require_ui` before anything else — with no UI a command would open a pop-out with no main, or load a spare WebView.
 impl WindowHost for TauriWindowHost<'_> {
+    // ADR-0558
+    fn can_open(&self) -> bool {
+        true
+    }
+
     fn open(&self, label: &str) -> Result<(), String> {
         crate::pc::windows::ui_host::require_ui(self.app)?;
         open_new_window(self.app, label, None, true)
@@ -88,6 +93,10 @@ pub(crate) struct OwnedWindowHost {
 }
 
 impl WindowHost for OwnedWindowHost {
+    fn can_open(&self) -> bool {
+        TauriWindowHost { app: &self.app }.can_open()
+    }
+
     fn open(&self, label: &str) -> Result<(), String> {
         TauriWindowHost { app: &self.app }.open(label)
     }
@@ -935,6 +944,9 @@ mod close_request_tests {
 
     // A new window · a reuse move is the same gap — it is closed right after opening or moving.
     impl WindowHost for ClosingHost<'_> {
+        fn can_open(&self) -> bool {
+            true
+        }
         // Must come before entering the model: all four new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
         fn open(&self, label: &str) -> Result<(), String> {
             let mgr = self

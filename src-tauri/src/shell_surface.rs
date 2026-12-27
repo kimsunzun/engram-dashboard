@@ -1,4 +1,4 @@
-//! What shared code tells the parts of the shell only a PC has: OS window titles and the tray ([`ShellSurface`]). Shared code names
+//! What shared code tells the side it runs on: OS window titles and the tray on a PC, a change of its state on a phone ([`ShellSurface`]). Shared code names
 //! only the trait; the implementation is plugged in at start.
 // ADR-0551
 

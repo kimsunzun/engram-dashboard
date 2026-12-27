@@ -1495,6 +1495,10 @@ mod tests {
     }
 
     impl WindowHost for Host {
+        fn can_open(&self) -> bool {
+            true
+        }
+
         fn open(&self, _label: &str) -> Result<(), String> {
             unreachable!("this test does not open windows")
         }
@@ -1681,6 +1685,10 @@ mod tests {
     }
 
     impl WindowHost for ClosesOnOpen<'_> {
+        fn can_open(&self) -> bool {
+            true
+        }
+
         fn open(&self, label: &str) -> Result<(), String> {
             self.host.open_os(label);
             assert_eq!(

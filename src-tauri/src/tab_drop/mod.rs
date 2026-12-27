@@ -599,6 +599,10 @@ mod tests {
     }
 
     impl WindowHost for Rig {
+        fn can_open(&self) -> bool {
+            true
+        }
+
         fn open(&self, _label: &str) -> Result<(), String> {
             Ok(())
         }

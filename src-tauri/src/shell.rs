@@ -20,6 +20,7 @@ use crate::layout::{LayoutState, WindowHost};
 use crate::output_router::OutputRouter;
 use crate::settings::SettingsService;
 use crate::shell_surface::ShellSurface;
+use crate::state::boot::UncleanEnd;
 use crate::state::boot_plugin::{Boot, StateSession};
 use crate::state::restore::{RestoreCoordinator, RestoreService, StateFileStatus};
 use crate::theme::{EffectiveThemes, ThemeControl};
@@ -59,7 +60,7 @@ pub(crate) struct Shell {
     paths: DataLayout,
     pub(crate) layout: LayoutState,
     labels: Arc<PopupCounter>,
-    session: Arc<StateSession>,
+    pub(crate) session: Arc<StateSession>,
     restore: Arc<RestoreService>,
     /// The single path that answers the crash copy (TRD S21-storage §6-7) — humans (the Tauri wrapper) and LLMs (the bus) see the same instance.
     pub(crate) restore_coordinator: Arc<RestoreCoordinator>,
@@ -160,8 +161,13 @@ impl Shell {
             .register(self.launch_reasons.clone())
     }
 
-    /// The boot stage (TRD S21-storage §6-5 ⓪–⑥): log init, shell run lock, state file decision and model fill. Call it once, past the single-instance gate and before any window (canonical = the head of `state::boot_plugin`). `unwritable` = why the runner found the data folder unwritable ([`Boot::unwritable`]).
-    pub(crate) fn boot(&self, app: &AppHandle, unwritable: Option<String>) {
+    /// The boot stage (TRD S21-storage §6-5 ⓪–⑥): log init, shell run lock, state file decision and model fill. Call it once, past the single-instance gate and before any window (canonical = the head of `state::boot_plugin`). `unwritable` = why the runner found the data folder unwritable ([`Boot::unwritable`]); `unclean_end` = its rule for a state without a clean-exit mark ([`Boot::unclean_end`]).
+    pub(crate) fn boot(
+        &self,
+        app: &AppHandle,
+        unwritable: Option<String>,
+        unclean_end: Box<dyn Fn() -> UncleanEnd>,
+    ) {
         Boot {
             layout: self.layout.clone(),
             labels: self.labels.clone(),
@@ -169,6 +175,7 @@ impl Shell {
             restore: self.restore.clone(),
             settings: self.settings.clone(),
             unwritable,
+            unclean_end,
         }
         .start(app, self.paths.clone());
     }
