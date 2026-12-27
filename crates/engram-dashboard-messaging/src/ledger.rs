@@ -323,7 +323,7 @@ pub struct MessageRecord {
     pub msg_id: String,
     /// Sender name — snapshot at send time (WYSIWYA — ADR-0101).
     pub from: String,
-    /// Sender agent id. A daemon notice (`<notice>`) is nil (service `daemon_identity`).
+    /// Sender agent id. A daemon notice (`<notice>`) is nil (service/notices.rs `daemon_identity`).
     pub from_id: PeerId,
     /// Recipient name — snapshot at send time. For a failure row where the recipient was not found, it is the spelling the sender wrote.
     pub to: String,
@@ -416,7 +416,7 @@ struct RequestEntry {
     provisional: bool,
     /// ★Contract key of the victim this reservation marked for retirement (F1)★ — `Some((msg_id, recipient_id))`. ★Why remember it★: an
     ///   unsettled reservation must be reclaimable by the periodic
-    /// sweep (RAII Drop does nothing if `try_lock` fails — `service::Reservation` header), which must know whom it marked; the caller's
+    /// sweep (RAII Drop does nothing if `try_lock` fails — `service::contracts::Reservation` header), which must know whom it marked; the caller's
     ///   `RetiredContract` is lost with the reservation.
     marked_victim: Option<(String, PeerId)>,
     /// ★Owner liveness token of this reservation (R1)★ — `Some(weak)` = a guard is attached, `None` = never attached. The sweep's reclaim
@@ -545,7 +545,7 @@ pub struct RetiredContract {
 }
 
 /// ★Reservation liveness token (R1 — replaces the time threshold with a **liveness decision**)★. The strong side is held by the
-///   `service::Reservation` guard; the ledger sees only a `Weak`:
+///   `service::contracts::Reservation` guard; the ledger sees only a `Weak`:
 /// upgrade succeeds while the guard lives and fails once it is destroyed unsettled.
 /// ★Why liveness, not time (load-bearing)★: a reservation spans "decide under lock → inject outside lock → settle under lock", and
 ///   **injection is unbounded** (a child's stdin can block forever
@@ -594,7 +594,7 @@ pub enum OpenOutcome {
     /// ★Caller obligation (round-5, load-bearing)★: the mark is provisional — call exactly one of ① `commit_open` on acceptance (remove
     ///   the victim + clear the mark; log instrumentation then)
     /// ② `rollback_open` on every other exit (clear the mark + remove the provisional contract). ★Structural guarantee owner of ② = Drop
-    ///   of `service::Reservation` (RAII)★ (ADR-0108 decision 3):
+    ///   of `service::contracts::Reservation` (RAII)★ (ADR-0108 decision 3):
     /// unsettled → debug blows up, release attempts rollback with an error log (a plain `Option<Option<_>>` had nobody to catch a
     ///   forgotten branch).
     OpenedAfterMarking(RetiredContract),
@@ -1474,7 +1474,7 @@ impl Ledger {
     /// the residue ends by TTL, spec §5). ★Match by `sender_id`, not the name (ADR-0309 decision 6)★: `sender` is the send-time display
     ///   name, so by name a pre-rename contract is missed and a same-name agent's
     /// contract closed; the trigger gate (no live session for that profile) is decided by the caller with the same id
-    ///   (`service::handle_profile_deleted`).
+    ///   (service/notices.rs `handle_profile_deleted`).
     // ADR-0116, ADR-0118, ADR-0309
     pub fn fail_open_requests_from(&mut self, sender_id: PeerId) -> RequesterCleanup {
         let mut out = RequesterCleanup::default();
@@ -1568,7 +1568,7 @@ impl Ledger {
     ///   - A retirement-marked contract can never be due (structural): victim eligibility `notified || reply_by.is_none()` and due
     ///   eligibility `!notified && reply_by.is_some()` are **disjoint**, so a mark check would be a dead branch.
     ///   - ★Provisional contracts are explicitly skipped (round-6 I2, load-bearing)★: the window spans reservation to the settlement of
-    ///   that recipient's outcome (service.rs `PendingContract`; commit moves after
+    ///   that recipient's outcome (service/contracts.rs `PendingContract`; commit moves after
     ///     the outcome) and includes the child stdin `write_all`, which under pipe backpressure can block indefinitely (`stdio.rs`). A
     ///   1-minute-deadline request could be swept inside the window and a notice
     ///     sent, then the send bounced — the sender would hold an overrun notice for a request that officially never existed, and a notice
@@ -1664,7 +1664,7 @@ impl Ledger {
 
     /// Test-only (H2) — **number of contracts carrying a retirement mark**. Marks leave `occupies_slot()`, so a non-zero remainder
     ///   permanently shrinks the cap denominator (observes a forgotten settlement —
-    ///   `service::Reservation` header). Counts only "is a mark left", not "who" (no duplicated victim logic).
+    ///   `service::contracts::Reservation` header). Counts only "is a mark left", not "who" (no duplicated victim logic).
     #[cfg(any(test, feature = "test-harness"))]
     pub fn marked_retirement_count_for_test(&self) -> usize {
         self.requests
