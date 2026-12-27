@@ -11,6 +11,8 @@ pub(crate) mod chrome;
 pub mod commands;
 pub mod daemon;
 pub mod discovery;
+// The PC's `run()` — plugins, launch modes, window events, exit.
+pub(crate) mod run;
 // Start at sign-in — one per-install `Run` value (ADR-0455).
 pub(crate) mod sign_in;
 pub mod spare;

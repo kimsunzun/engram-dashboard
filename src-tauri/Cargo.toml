@@ -57,10 +57,8 @@ tauri = { version = "2", features = ["tray-icon", "image-ico"] }
 tauri-plugin-opener = "2"
 # Native folder picker dialog (an OS window outside the webview) — the shell's invoke `os_pick_folder` calls it through the Rust API
 #   (`pc/commands/local_os.rs`, ADR-0492), so the webview is granted no dialog permission. The command-refusal box also uses this plugin's
-#   Rust API (the registration line in `src/lib.rs`).
+#   Rust API (the registration line in `src/pc/run.rs`).
 tauri-plugin-dialog = "2"
-# single-instance: ADR-0029 (daemon-only) — the app is a global single instance as the daemon client (plugin always registered).
-tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1.8", features = ["v4", "serde"] }
 # S14 ViewManager: mirrors the layout types to the frontend (ts-rs). ★Exported only from inside src-tauri, not from the
@@ -109,7 +107,6 @@ engram-dashboard-platform = { path = "../crates/engram-dashboard-platform" }
 engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["ws"] }
 # ★No direct `tungstenite` here★ — the stop client runs on the transport (`pc::daemon::link_stop` · TRD S21
 #   trd-3-2-u5 §3-5). Wall = CI `shell gate 6` (no `tungstenite` among this package's direct normal dependencies).
-tauri-plugin-autostart = "2"
 
 # T1 (S14 module ①): to add DaemonClient (async WS client) + OutputRouter (arc-swap),
 #   restores the async/WS deps removed in ADR-0029. Versions aligned with the daemon crate (ADR-0036).
@@ -122,7 +119,17 @@ serde_json = { version = "1", features = ["raw_value"] }
 # OutputRouter hot-path lock-free snapshot (spike §2 FIX-F6). Not in the daemon, so the latest stable 1.x.
 arc-swap = "1"
 
+# Both crates are empty on a phone; only `src/pc/` uses them.
+# ADR-0551
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# single-instance: ADR-0029 (daemon-only) — the app is a global single instance as the daemon client (plugin always registered).
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+
 [dev-dependencies]
+# `tests/pc_boundary.rs` reads this package's sources as syntax (ADR-0551). `span-locations` = the line numbers in its findings.
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 # The daemon crate for tests only (ADR-0286 — the release graph has no daemon): the data-folder same-path test and the
 #   write-check race test (`discovery`) call the daemon's canonical `data_dir` through this edge, `layout_commands`
 #   reads the daemon's command delivery deadline, and `tests/stop_smoke.rs` reads the runtime store's fixture marker and

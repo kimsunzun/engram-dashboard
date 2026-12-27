@@ -237,7 +237,7 @@ impl AgentSpawner for OwnedSpawner {
     }
 }
 
-/// The bundle of ports the layout command table holds — made once by the assembly part (`lib.rs` setup). It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance managed in the builder (else the two paths see different values · push orders · in-progress markers), and `windows` · `control` are the two window ports managed in setup.
+/// The bundle of ports the layout command table holds — made once by `shell::Shell::connect`. It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance `Shell::manage` registered (else the two paths see different values · push orders · in-progress markers), and `windows` · `control` are the two window ports it manages.
 #[allow(clippy::too_many_arguments)]
 pub fn command_ports(
     app: AppHandle,
@@ -540,7 +540,7 @@ pub async fn open_settings(
     control: State<'_, Arc<dyn WindowControl>>,
     tab: Option<String>,
 ) -> Result<SettingsShown, String> {
-    // ADR-0292: `try_state`, not `state` — the daemon client is managed only when its runtime builds (`lib.rs` setup), and a
+    // ADR-0292: `try_state`, not `state` — the daemon client is managed only when its runtime builds (`Shell::connect`), and a
     //   panic in this command would end the shell.
     let (Some(state), Some(router), Some(client), Some(counter)) = (
         app.try_state::<LayoutState>(),

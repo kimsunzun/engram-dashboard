@@ -1,6 +1,6 @@
-//! Run lifetime of screen state — the boot stage plugin (TRD S21-storage §6-5 ⓪–⑥) · starting the recorder (⑦) · attaching the answer to disk (§6-7 ⑤) · normal shutdown (§6-6). The field the four share is [`StateSession`]; the recorder's snapshot source is [`LiveSource`].
-//! - Register the plugin ([`init`]) right after the single-instance plugin: plugin setup runs inside `build()` in registration order and the single-instance plugin ends the second instance there (§6-5 facts ① · ③); only after that may the disk be changed, and the settings window (main) is created later, so the model a window first pulls is the decided one.
-//! - setup does not return `Err` — with `Err` the build stops and the app does not come up (N7 · D8); failures are logged and it continues.
+//! Run lifetime of screen state — the boot stage (TRD S21-storage §6-5 ⓪–⑥) · starting the recorder (⑦) · attaching the answer to disk (§6-7 ⑤) · normal shutdown (§6-6). The field the four share is [`StateSession`]; the recorder's snapshot source is [`LiveSource`].
+//! - The PC runs the stage ([`Boot::start`]) in the setup of a plugin (`pc::run`) registered right after the single-instance plugin: plugin setup runs inside `build()` in registration order and the single-instance plugin ends the second instance there (§6-5 facts ① · ③); only after that may the disk be changed, and the settings window (main) is created later, so the model a window first pulls is the decided one.
+//! - The stage does not return `Err` — a plugin setup that did would stop the build and the app would not come up (N7 · D8); failures are logged and it continues.
 //! - The restore service state is decided in one place, ⑥ (I5): no window exists yet, so every window's first `restore_status` pull sees the decided value. Decided in the user setup, one would have to keep by hand that it precedes the window-creating step (⑧ — `pc::windows::placement::restore_windows`).
 //! - The shell run lock is released explicitly by [`StateSession::shutdown`]: when the event loop ends it calls `process::exit` at once (tao `platform_impl/windows/event_loop.rs` `run`), dropping neither managed state nor this field — relying on that would release the lock only when the OS withdraws the handle and a waiting new instance would block that much longer (`Drop` in `lock.rs`).
 
@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::file::Claim;
 use engram_dashboard_base::time::SystemClock;
 use engram_dashboard_base::{logging, sync};
-use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::{AppHandle, Emitter, Wry};
+use tauri::{AppHandle, Emitter};
 
 use super::boot::{
     self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, CRASH_COPY_FILE, STATE_FILE,
@@ -30,9 +29,7 @@ use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
 use crate::ui_text::Lang;
 
-const PLUGIN_NAME: &str = "engram-state-boot";
-
-/// What the boot stage fills — the same instances managed in the builder, so they exist before the first invoke (ADR-0102).
+/// What the boot stage fills — the same instances `Shell::manage` registers, so they exist before the first invoke (ADR-0102).
 pub struct Boot {
     pub layout: LayoutState,
     /// Must be the same issuer as runtime popouts so labels do not overlap (§6-3).
@@ -41,23 +38,6 @@ pub struct Boot {
     pub restore: Arc<RestoreService>,
     /// The loaded settings — the boot model takes the effective `ui.language` before anything reads a name from it.
     pub settings: Arc<SettingsService>,
-}
-
-/// `paths` = the data folder of this run. `first` runs before anything else in the plugin's setup — the first moment an `AppHandle` exists past the single-instance gate.
-pub fn init(
-    boot: Boot,
-    paths: DataLayout,
-    first: impl FnOnce(&AppHandle) + Send + 'static,
-) -> TauriPlugin<Wry> {
-    PluginBuilder::new(PLUGIN_NAME)
-        .setup(move |app, _api| {
-            first(app);
-            boot.restore
-                .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
-            boot.run(paths);
-            Ok(())
-        })
-        .build()
 }
 
 /// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and tells the shell surface. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
@@ -84,6 +64,13 @@ impl RestoreNotifier for TauriRestoreNotifier {
 }
 
 impl Boot {
+    /// `paths` = the data folder of this run.
+    pub(crate) fn start(self, app: &AppHandle, paths: DataLayout) {
+        self.restore
+            .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
+        self.run(paths);
+    }
+
     fn run(self, paths: DataLayout) {
         // ⓪ Writes to a different file from the daemon (`app-*.log`) — two processes sharing one file mix lines. The folder is the same data folder as the daemon, so a startup failure's two logs gather in one place.
         let log_file = logging::init_logging_with_file(&paths.logs_dir(), logging::LogKind::App);

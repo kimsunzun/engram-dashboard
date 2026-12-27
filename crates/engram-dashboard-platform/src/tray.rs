@@ -27,6 +27,15 @@ pub const fn icon_click() -> IconClick {
     {
         IconClick::MenuOnly
     }
+    // A phone has no tray icon to click.
+    #[cfg(target_os = "android")]
+    {
+        IconClick::MenuOnly
+    }
+    #[cfg(target_os = "ios")]
+    {
+        IconClick::MenuOnly
+    }
 }
 
 #[cfg(test)]
@@ -38,7 +47,7 @@ mod tests {
         let decided = match std::env::consts::OS {
             "windows" => IconClick::LeftOpensWindow,
             "macos" => IconClick::OpensMenu,
-            "linux" => IconClick::MenuOnly,
+            "linux" | "android" | "ios" => IconClick::MenuOnly,
             other => panic!("no decided tray click for {other}"),
         };
         assert_eq!(icon_click(), decided);

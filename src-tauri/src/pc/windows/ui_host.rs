@@ -412,7 +412,7 @@ impl UiHost {
         ui_gate(self.core.phase()).map_err(str::to_owned)
     }
 
-    /// Tauri's empty-store exit request (`code: None`, prevented in `lib.rs`), on the main thread: while `Unloading` the UI becomes `Absent` ([`UiCore::windows_gone`]) and a remembered show starts the rebuild; the tray re-renders. Tauri raises it after the last window's `Destroyed` handlers ran, so main's label is free again for the rebuild.
+    /// Tauri's empty-store exit request (`code: None`, prevented in `pc::run`), on the main thread: while `Unloading` the UI becomes `Absent` ([`UiCore::windows_gone`]) and a remembered show starts the rebuild; the tray re-renders. Tauri raises it after the last window's `Destroyed` handlers ran, so main's label is free again for the rebuild.
     // ADR-0460 decision 4
     pub(crate) fn windows_gone(self: &Arc<Self>) {
         // No inputs = setup never handed them over, so no build ran and the phase cannot be `Unloading`.

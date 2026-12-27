@@ -37,7 +37,7 @@ pub(crate) fn value_name(id: &str) -> String {
 
 /// The data our values carry — the exe quoted, then the tray-only launch argument.
 pub(crate) fn value_data(exe: &str) -> String {
-    format!("\"{exe}\" {}", crate::HIDDEN_ARG)
+    format!("\"{exe}\" {}", crate::pc::run::HIDDEN_ARG)
 }
 
 /// The exe a `REG_SZ` value starts. Quoted data must be exactly `"<exe>" --hidden`; unquoted data is the text before a
@@ -47,7 +47,7 @@ fn data_exe(data: &ValueData) -> Option<PathBuf> {
     let ValueData::Text(data) = data else {
         return None;
     };
-    let hidden = crate::HIDDEN_ARG;
+    let hidden = crate::pc::run::HIDDEN_ARG;
     let exe = match data.strip_prefix('"') {
         Some(quoted) => {
             let (exe, rest) = quoted.split_once('"')?;

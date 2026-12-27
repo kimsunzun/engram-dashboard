@@ -7,7 +7,7 @@
 //!   `agent.spawnInto`) never passes through it, so it never writes or raises anything here — its refusal stays an error
 //!   reply (failure-reporting rule b, ADR-0446).
 //! - **Who clears them**: the same carrier, when a later screen launch of that agent starts or is refused for another reason;
-//!   and the `lib.rs` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
+//!   and the `shell` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
 //!   dropped, not kept ([`LaunchBlockedReasons::observe`]).
 //! - **Nothing opens by itself**: a refused launch only records; a window opens only on an explicit show request.
 //! - **At most one window per agent**: the show requests of one agent run one at a time ([`LaunchBlocks::show`]), so a
@@ -171,7 +171,7 @@ impl LaunchBlockedReasons {
     }
 
     /// Drops the reasons of every agent in `started` — the agents the daemon's live list shows running, whoever started them
-    /// (the `lib.rs` agent-list port calls it): a start by an LLM or the CLI also ends what the last screen launch met.
+    /// (the `shell` agent-list port calls it): a start by an LLM or the CLI also ends what the last screen launch met.
     pub fn forget_started<'a>(&self, started: impl IntoIterator<Item = &'a str>) {
         let mut state = sync::lock(&self.state);
         state.clears += 1;

@@ -71,6 +71,7 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 | Node and adapter install | the agent crate's `runtime/` · daemon `runtime_wiring.rs` · release bundle = `scripts/build-release.ps1` |
 | Presets and library | `crates/engram-dashboard-asset-library/` · screens = `src/slots/library/` · `src/slots/agent-presets/` · `src/slots/reference-graph/` |
 | Daemon boot and shutdown order | `crates/engram-dashboard-daemon/src/lib.rs` `run` |
+| Shell start-up · what only a PC or only a phone has | phases both share = `src-tauri/src/shell.rs` · the PC's run = `src-tauri/src/pc/run.rs` · PC-only code = `src-tauri/src/pc/` · phone-only code = `src-tauri/src/mobile/` (a stub until S75 stage 2) — shared code names neither folder (ADR-0551) |
 | Shell ↔ daemon link | daemon `link/` → `conn_port.rs` → `agent_conn.rs` · `connection_core.rs` · shell `src-tauri/src/daemon_client/` · finding, launching and stopping the daemon = `src-tauri/src/pc/discovery/` · `src-tauri/src/pc/daemon/` |
 | Message types between shell and daemon | `crates/engram-dashboard-protocol/` |
 | Reconnect, keepalive, queues, handshake | `crates/engram-dashboard-transport/` |

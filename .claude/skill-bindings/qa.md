@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 | frontend | `npm test` · `npx tsc --noEmit` |
 
 - `build-plugins` writes the wasm modules the daemon and plugin-host tests load — without them those tests fail.
-- One shell target alone = `cargo test -p engram-dashboard --test <target>` (`layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit`). Never `--lib` or `--all-targets` (ADR-0174).
+- One shell target alone = `cargo test -p engram-dashboard --test <target>` (`layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit` · `stop_smoke` · `pc_boundary`). Never `--lib` or `--all-targets` (ADR-0174).
 - Small-fix check = `cargo build` · `npx tsc --noEmit`.
 - Add `-- --test-threads=4` only to crates with tests that launch real child processes (platform · agent · daemon · cli).
 - `npx tsc --noEmit` prints nothing when it passes — decide only by `__EXIT=0`.

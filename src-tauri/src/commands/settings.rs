@@ -108,7 +108,7 @@ pub fn settings_schema(
         .map_err(|e| e.to_string())
 }
 
-/// A handle attaching the Tauri window side to the shell's single effective theme — held by the command table · settings notification · restore coordinator · boot. `themes` = the very instance `lib.rs` managed in the builder (a different one would diverge the two pushes' order locks).
+/// A handle attaching the Tauri window side to the shell's single effective theme — held by the command table · settings notification · restore coordinator · boot. `themes` = the very instance `Shell::manage` registered (a different one would diverge the two pushes' order locks).
 pub fn theme_control(app: AppHandle, themes: Arc<EffectiveThemes>) -> ThemeControl {
     ThemeControl::new(themes, Arc::new(TauriThemeWindows { app }))
 }
@@ -173,7 +173,7 @@ impl SettingsEvents for TauriSettingsEvents {
             self.app.try_state::<Arc<SettingsService>>(),
             self.app.try_state::<LayoutState>(),
         ) else {
-            // All three are managed in the builder (`lib.rs`) — reaching here means that registration is gone.
+            // All three are managed before any window (`Shell::manage`) — reaching here means that registration is gone.
             tracing::error!(
                 module = "settings",
                 "no language hook, settings or layout state — the new UI language was not applied to the shell text"

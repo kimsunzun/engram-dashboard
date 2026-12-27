@@ -153,7 +153,7 @@ jobs:
         run: |
           cargo test --locked -p engram-dashboard --bins \
             --test layout_apply --test layout_commands --test daemon_client_pending --test daemon_client_replay \
-            --test lib_unit --test stop_smoke
+            --test lib_unit --test stop_smoke --test pc_boundary
 
       # The step above only writes the bindings again; a difference from the committed ones is caught here. The frontend job's tsc reads the
       #   committed files, on another runner. The same gate stands in `rust-crates` for the protocol and agent bindings; both compare all three

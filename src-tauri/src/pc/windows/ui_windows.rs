@@ -990,7 +990,7 @@ mod tests {
         }
         feeds.sort();
         let expected = [
-            ("lib.rs", 1),
+            ("pc/run.rs", 1),
             ("pc/windows/first_paint.rs", 1),
             ("pc/windows/placement.rs", 3),
             ("pc/windows/ui_windows.rs", 2),

@@ -26,7 +26,7 @@ pub(crate) trait RefusalNotice: Send + Sync {
 /// Production adapter — shows an OS message box with the Rust API of tauri-plugin-dialog.
 /// - Use only `show`, never `blocking_show`: `show` hands the window to the main thread and a separately launched thread bears the wait (`show_message_dialog` of plugin 2.7.1 `desktop.rs`); `blocking_show` stalls the calling thread until the box closes — the socket if it is the connection task, the app if the main thread.
 /// - Kind = `Error` (user decision 2026-10-07 「show a strong warning」).
-/// - `dialog()` panics without plugin state (`Manager::state`), and a shell panic ends the app via the hook (ADR-0292); `lib.rs` registers the plugin unconditionally in the builder so production does not reach it — removing that registration turns this box into a panic.
+/// - `dialog()` panics without plugin state (`Manager::state`), and a shell panic ends the app via the hook (ADR-0292); `pc::run` registers the plugin unconditionally in the builder so production does not reach it — removing that registration turns this box into a panic.
 /// - Failure is swallowed — the plugin already discards the `Err` of the main-thread delegation (same function).
 /// The field is not `pub` for the same reason as [`super::events::TauriEmitter`].
 pub(crate) struct TauriRefusalBox(pub(super) tauri::AppHandle);

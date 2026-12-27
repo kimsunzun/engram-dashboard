@@ -190,7 +190,7 @@ fn init_logging_and_panic_hook(layout: &DataLayout) -> Option<PathBuf> {
     log_file
 }
 
-// ── AgentManager wiring (mirror of src-tauri lib.rs setup) ───────────────────────────────
+// ── AgentManager wiring ───────────────────────────────
 
 /// The daemon wiring the assembly carries as one lump — ties `AgentManager` with the very connection registry its status sink fans out to.
 ///

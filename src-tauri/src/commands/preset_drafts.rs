@@ -245,7 +245,7 @@ impl DraftEvents for TauriDraftEvents {
     }
 }
 
-/// The `Destroyed` arm's part (`lib.rs`): a gone window's views go with it.
+/// The `Destroyed` arm's part (`pc::run`): a gone window's views go with it.
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
     if let Some(drafts) = app.try_state::<Arc<PresetDrafts>>() {
         drafts.window_destroyed(label);

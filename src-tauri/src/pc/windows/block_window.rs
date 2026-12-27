@@ -192,7 +192,7 @@ fn raise_on_main(app: &AppHandle, label: &str, focus: bool) -> bool {
     true
 }
 
-/// The `Destroyed` arm's part (`lib.rs`): a gone block window leaves the ledger, so the next show of its agent opens anew, and
+/// The `Destroyed` arm's part (`pc::run`): a gone block window leaves the ledger, so the next show of its agent opens anew, and
 /// its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs' cleanup
 /// withdraws theirs).
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {

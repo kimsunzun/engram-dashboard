@@ -337,7 +337,7 @@ pub(crate) fn toggle_start_on_launch(app: &AppHandle) {
             app.try_state::<Arc<SettingsService>>(),
             app.try_state::<Arc<EffectiveThemes>>(),
         ) else {
-            // Both are managed in the builder (`lib.rs`) — reaching here means that registration is gone.
+            // Both are managed in the builder (`Shell::manage`) — reaching here means that registration is gone.
             tracing::error!(
                 "[tray] no settings service or theme state — the start-on-launch toggle is skipped"
             );
