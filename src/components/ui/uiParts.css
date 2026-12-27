@@ -676,8 +676,12 @@
     background: var(--ui-fill);
     text-decoration: underline;
   }
-  :root[data-theme='e-ink'] .ui-chip[aria-disabled='true'] {
+  /* An icon button has no line until it is unavailable, and an icon cannot be italic. */
+  :root[data-theme='e-ink'] :is(.ui-icon-button, .ui-chip)[aria-disabled='true'] {
     border-color: currentColor;
+  }
+  :root[data-theme='e-ink'] .ui-settings-tab:disabled {
+    font-style: italic;
   }
   /* The white line around what is black on a black row. */
   :root[data-theme='e-ink'] :is(.ui-button[data-kind='main'], .ui-switch, .ui-checkbox > input) {

@@ -146,6 +146,21 @@ describe('SearchList — one search over the library', () => {
     expect(onEscape).toHaveBeenCalledTimes(1)
   })
 
+  it('the clear button empties the field and hands it the focus; Esc on that button calls onEscape', async () => {
+    rows = [row('team/alpha')]
+    const onEscape = vi.fn()
+    await mount({ onEscape })
+    await type('a')
+    const field = screen.getByRole('searchbox') as HTMLInputElement
+    const clear = screen.getByRole('button', { name: 'Clear search' })
+    clear.focus()
+    fireEvent.keyDown(clear, { key: 'Escape' })
+    expect(onEscape).toHaveBeenCalledTimes(1)
+    fireEvent.click(clear)
+    expect(field.value).toBe('')
+    expect(document.activeElement).toBe(field)
+  })
+
   it('while a typed term waits for its search, the last results are dimmed and neither a click nor Enter picks them', async () => {
     rows = [row('team/alpha'), row('team/beta')]
     const onPick = await mount()

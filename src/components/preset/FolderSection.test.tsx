@@ -117,7 +117,13 @@ describe('FolderSection add form', () => {
     await flush()
     expect(dispatch).not.toHaveBeenCalled()
     expect(screen.getByRole('alert').textContent).toBe('Not added — folder D:\\gone: folder not found or not a folder')
-    expect(input()).toBeTruthy()
+    // The reason is the field's own error line.
+    expect(input().getAttribute('aria-invalid')).toBe('true')
+    expect(input().getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id)
+    // It is about the text sent, not about the next one.
+    fireEvent.change(input(), { target: { value: 'D:/gon' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(input().getAttribute('aria-invalid')).toBeNull()
   })
 
   it('words each preset.add folder refusal code by the launch wording', () => {
@@ -138,6 +144,40 @@ describe('FolderSection add form', () => {
     expect(screen.getByRole('status').textContent).toBe('Already in this preset: D:/docs')
   })
 
+  it("a refusal of a text edited since it was sent is not the field's error", async () => {
+    const pending = deferred<PresetPreviewFolderOk>()
+    daemon.busCommand.mockReturnValueOnce(pending.promise)
+    mountSection()
+    fireEvent.click(plus())
+    typeAndSubmit('D:/gone')
+    fireEvent.change(input(), { target: { value: 'D:/other' } })
+    pending.resolve(refused('D:/gone', 'folder-not-found'))
+    await flush()
+    expect(screen.getByRole('alert').textContent).toContain('D:\\gone')
+    expect(input().getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it("an answer with neither a path nor a refusal adds nothing and says so, not as the field's error", async () => {
+    daemon.busCommand.mockResolvedValue({ ...accepted('D:/a'), path: null })
+    const dispatch = mountSection()
+    fireEvent.click(plus())
+    typeAndSubmit('D:/a')
+    await flush()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert').textContent).toMatch(/^The folder could not be checked: ./)
+    expect(input().getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it('a picker that did not open says so on a line of its own', async () => {
+    os.pickFolder.mockRejectedValueOnce(new Error('no dialog'))
+    mountSection()
+    fireEvent.click(plus())
+    fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
+    await flush()
+    expect(screen.getByRole('alert').textContent).toContain('no dialog')
+    expect(input().getAttribute('aria-invalid')).toBeNull()
+  })
+
   it('a failed check shows why and adds nothing', async () => {
     daemon.busCommand.mockRejectedValue(new Error('link down'))
     const dispatch = mountSection()
@@ -146,6 +186,8 @@ describe('FolderSection add form', () => {
     await flush()
     expect(dispatch).not.toHaveBeenCalled()
     expect(screen.getByRole('alert').textContent).toBe('The folder could not be checked: link down')
+    // Nothing is known to be wrong with the text in the field.
+    expect(input().getAttribute('aria-invalid')).toBeNull()
   })
 
   it('applies only the answer of the last check sent', async () => {
@@ -206,8 +248,7 @@ describe('FolderSection add form', () => {
     const add = screen.getByRole('button', { name: 'Add' })
     add.focus()
     fireEvent.click(add)
-    // The Add button is disabled while checking; the webview would drop its focus to <body>, out of the form's Esc.
-    expect((add as HTMLButtonElement).disabled).toBe(true)
+    expect(add.getAttribute('aria-disabled')).toBe('true')
     expect(document.activeElement).toBe(input())
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Folder path' })).toBeNull()

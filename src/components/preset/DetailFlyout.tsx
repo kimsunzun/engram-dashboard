@@ -39,8 +39,9 @@ import { escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { displayOsPath } from '../../lib/osPath'
 import ContextMenu, { type ContextMenuPlace } from '../ui/ContextMenu'
-import FloatingLayer from '../ui/FloatingLayer'
+import { IconButton } from '../ui/Button'
 import type { Rect } from '../ui/floatingPlacement'
+import { PopupSurface } from '../ui/PopupSurface'
 import { useTabShown } from '../ui/tabShown'
 import { failureWhy } from '../../slots/library/detail/detailWords'
 import { ItemDetail, type ItemDetailLinks } from '../../slots/library/detail/LibraryDetailPane'
@@ -192,7 +193,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
   if (rect === null) return null
   const name = row.section === 'folders' ? displayOsPath(row.path) : lastPart(row.path)
   return (
-    <FloatingLayer
+    <PopupSurface
       ref={setRef}
       anchor={{ kind: 'fullHeight', side, rect, area: rect }}
       gap={0}
@@ -203,18 +204,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
       // ADR-0526: the keymap's `presetEditor` area marker (`src/keymap/areas.ts`).
       {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
       className="focus:outline-none"
-      style={{
-        width: CARD_WIDTH_PX,
-        boxSizing: 'border-box',
-        padding: '6px 8px',
-        background: 'var(--surface-elevated)',
-        border: '1px solid var(--elevated-border)',
-        borderRadius: '4px',
-        boxShadow: 'var(--menu-shadow)',
-        zIndex: 900,
-        fontFamily: 'var(--font-ui)',
-        fontSize: '12px',
-      }}
+      style={{ width: CARD_WIDTH_PX, padding: '10px 12px', zIndex: 900 }}
       onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
         const delta = stepOf(e.nativeEvent)
         if (delta === null) return
@@ -222,25 +212,18 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
         onStep(delta)
       }}
     >
-      <button
-        type="button"
-        aria-label={t('presetEditorB.closeCard')}
-        title={t('presetEditorB.closeCard')}
-        className="absolute rounded px-0.5 hover:bg-[var(--row-hover-bg)]"
-        style={{ top: 6, right: 6 }}
-        onClick={onClose}
-      >
-        <X size={14} aria-hidden="true" />
-      </button>
+      <IconButton small label={t('presetEditorB.closeCard')} className="absolute top-2 right-2" onClick={onClose}>
+        <X aria-hidden="true" />
+      </IconButton>
       {/* Room for × beside the header. */}
-      <div className="h-full min-h-0" style={{ paddingRight: 20 }}>
+      <div className="h-full min-h-0 [&_[data-detail-header]]:pr-7">
         {row.section === 'folders' ? (
           <FolderPreview folder={row.path} />
         ) : (
           <ItemDetail path={row.path} status={status} links={links} />
         )}
       </div>
-    </FloatingLayer>
+    </PopupSurface>
   )
 }
 

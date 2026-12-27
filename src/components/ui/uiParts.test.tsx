@@ -280,6 +280,36 @@ describe('e-ink — black and white only', () => {
     expect(colours(value(el, 'box-shadow')).some(c => c !== surface)).toBe(true)
   })
 
+  // What the eye gets: a border only where it has a colour, italic only where the part draws text of its own.
+  const seen = (el: Element, text: boolean) => {
+    const edge = value(el, 'border-color')
+    return [
+      value(el, 'background'),
+      value(el, 'opacity') ?? '1',
+      value(el, 'color'),
+      edge === undefined || edge === 'transparent' ? 'no line' : `${value(el, 'border-style') ?? 'solid'} ${edge}`,
+      text ? (value(el, 'font-style') ?? 'normal') : '',
+    ]
+  }
+  it.each(
+    PRESSABLE.flatMap(([what, node]) => [false, true].map(inRow => ({ what, node, inRow, text: !['icon button', 'switch', 'checkbox'].includes(what) }))),
+  )('an unavailable $what does not look available (in a selected row: $inRow)', ({ node, inRow, text }) => {
+    const off = seen(draw('e-ink', cloneElement(node, { disabled: true } as object), inRow).el, text)
+    expect(off).not.toEqual(seen(draw('e-ink', node, inRow).el, text))
+  })
+
+  it('nor does an unavailable settings tab', () => {
+    const tab = (disabled: boolean) =>
+      seen(
+        draw(
+          'e-ink',
+          <SettingsTabs label="s" tabs={[{ id: 'a', title: 'A', disabled }]} selected={undefined} onSelect={nothing} tabId={id => id} panelId="p" />,
+        ).el,
+        true,
+      )
+    expect(tab(true)).not.toEqual(tab(false))
+  })
+
   it.each([false, true])('a switch and a checkbox tell on from off (in a selected row: %s)', inRow => {
     const parts = (on: boolean) => [
       draw('e-ink', <Switch checked={on} aria-label="a" onChange={nothing} />, inRow).el,
