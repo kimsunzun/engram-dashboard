@@ -12,4 +12,6 @@ Built what the 2026-12-27 session decided: one look for the whole app, taken fro
 |---|---|
 | `trd.md` | Implemented |
 
+`final-report.html` = the report for the user, in Korean, with before / after pictures in three themes (`final-report/`).
+
 `ui-inventory.md` = what the UI code held before the change (2026-12-27), with the file list of each piece.
