@@ -376,8 +376,8 @@ impl TargetProcess for CountedKills {
     }
 }
 
-/// The daemon client's side of a quit on one data folder: the two calls [`stop_before_exit`] makes, on the parts the real client
-///   gives them — the launch admission with the folder's record and the OS, and the stop flight. The real client itself needs an app
+/// The daemon client's side of a quit on one data folder: the two calls [`stop_before_exit`] makes, on the parts `LocalDaemon`
+///   gives them — the launch admission with the folder's record and the OS, and the stop flight. `LocalDaemon` itself needs an app
 ///   handle, so two things of it are not in this run: its single flight around the stop, and its own `end_unpublished` with the ports it
 ///   holds for it (this one calls the admission directly, on ports made here).
 struct QuitSide {

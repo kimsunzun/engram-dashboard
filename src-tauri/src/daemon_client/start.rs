@@ -1,5 +1,5 @@
 //! The one daemon start (ADR-0442) and its launch admission (ADR-0445).
-//! - Every start goes through [`DaemonClient::start`]: the launch start at app start (origin `Launch`), the tray item (`Tray`) and an
+//! - Every start goes through [`LocalDaemon::start`]: the launch start at app start (origin `Launch`), the tray item (`Tray`) and an
 //!   explicit request — invoke `daemon_start`, which the band 「Reconnect」, the LLM `connection.reconnect` and cdp
 //!   `__ENGRAM_DAEMON__.start()` call (`Request`). No other path spawns: the link and every window path only attach.
 //! - A start needs a [`StartToken`] (no ensure without one). A caller on a non-async thread (setup, the tray menu handler) takes it on
@@ -14,7 +14,7 @@
 //!   platform launch call passes it too: refused once closed, counted while in flight, and the spawned identity kept until
 //!   `daemon.json` names it (read when the search ends), the link connects to it (the daemon its dial resolved —
 //!   `connection::Ports::attached`, settled before that connection shows `Connected`), or the process is gone. Quit closes it, waits
-//!   for the calls in flight and ends a spawned daemon `daemon.json` does not name ([`DaemonClient::end_unpublished_for_quit`]).
+//!   for the calls in flight and ends a spawned daemon `daemon.json` does not name ([`LocalDaemon::end_unpublished_for_quit`]).
 //! - The failure cause of a start goes to the routing actor (the only `ConnectionStatus` writer) as steps sent under the
 //!   serialization: "start began" clears the previous cause, "start failed" sets this one. A start refused before its search writes
 //!   neither; one the launch call refused (Quit closed the admission during its search) writes no cause. Every search also answers
@@ -37,9 +37,10 @@ use tokio::sync::watch;
 
 use super::connection::{AttachedSink, StartSteps};
 use super::link::stop::{DaemonFileReader, RecordRead, RecordReader};
+use super::local::LocalDaemon;
 use super::op::{DaemonOps, OpState};
 use super::shutdown::{OsProcess, TargetProcess};
-use super::{DaemonClient, CLIENT_THREAD_NAME};
+use super::CLIENT_THREAD_NAME;
 use crate::discovery::{DiscoveryError, LaunchGate};
 
 /// Who asked for a start (logged; the flow is the same for all).
@@ -53,8 +54,8 @@ pub enum StartOrigin {
     Request,
 }
 
-/// The right to run one start ([`DaemonClient::start`]) — while one lives, [`super::op::DaemonOp::Starting`] shows. Taken with
-///   [`DaemonClient::start_token`]; dropping it ends its part of `Starting`.
+/// The right to run one start ([`LocalDaemon::start`]) — while one lives, [`super::op::DaemonOp::Starting`] shows. Taken with
+///   [`LocalDaemon::start_token`]; dropping it ends its part of `Starting`.
 pub struct StartToken {
     ops: Arc<DaemonOps>,
 }
@@ -440,7 +441,7 @@ impl LaunchGate for LaunchAdmission {
 /// The start side of one client: the serialization, the token count and the admission.
 pub(crate) struct Starter {
     ports: StartPorts,
-    /// Shared with the blocking search that holds it ([`DaemonClient::start`]).
+    /// Shared with the blocking search that holds it ([`LocalDaemon::start`]).
     serial: Arc<tokio::sync::Mutex<()>>,
     ops: Arc<DaemonOps>,
     admission: Arc<LaunchAdmission>,
@@ -505,7 +506,7 @@ pub(crate) fn inert_ports() -> StartPorts {
     }
 }
 
-impl DaemonClient {
+impl LocalDaemon {
     /// A start token — take it on the thread that dispatches the start, so [`super::op::DaemonOp::Starting`] shows before the worker runs.
     pub fn start_token(&self) -> StartToken {
         StartToken::new(&self.starter.ops)
@@ -516,7 +517,7 @@ impl DaemonClient {
         self.starter.ops.subscribe()
     }
 
-    /// Quit's half before its `Exit` stop: [`LaunchAdmission::end_unpublished`] on this client's record and process table. Blocks
+    /// Quit's half before its `Exit` stop: [`LaunchAdmission::end_unpublished`] on this daemon's record and process table. Blocks
     ///   while a launch call is in flight — call it off the async runtimes (`quit_app`, on the main thread).
     // ADR-0445
     pub fn end_unpublished_for_quit(&self) {
@@ -541,7 +542,7 @@ impl DaemonClient {
         origin: StartOrigin,
         options: SpawnOptions,
     ) -> Result<DaemonInfo, DiscoveryError> {
-        let closes = self.link.close_epoch();
+        let closes = self.client.link.close_epoch();
         let found = self.search(&token, origin, options).await;
         drop(token);
         let info = found?;
@@ -566,7 +567,7 @@ impl DaemonClient {
 
     /// The launch start (origin `Launch`) for a caller off the async runtimes (setup's worker) — waits until it answered. Never on a
     ///   client runtime thread. Contract: [`Self::launch_start`].
-    pub fn launch_start_blocking(self: &Arc<Self>, token: StartToken) {
+    pub fn launch_start_blocking(&self, token: StartToken) {
         debug_assert_ne!(
             std::thread::current().name(),
             Some(CLIENT_THREAD_NAME),
@@ -579,8 +580,8 @@ impl DaemonClient {
     ///   admission closed (each search checks it first); `token` is held through all of them. A daemon found → attached; every attempt
     ///   failed → the link attaches in the background (it keeps retrying). Either way the boot band hold ends once it answered — after
     ///   the failure's cause.
-    pub(crate) async fn launch_start(self: &Arc<Self>, token: StartToken) {
-        let closes = self.link.close_epoch();
+    pub(crate) async fn launch_start(&self, token: StartToken) {
+        let closes = self.client.link.close_epoch();
         let mut gaps = LAUNCH_RETRY_GAPS.iter();
         let found = loop {
             match self
@@ -590,7 +591,7 @@ impl DaemonClient {
                 Ok(info) => break Ok(info),
                 Err(DiscoveryError::LaunchClosed) => break Err(DiscoveryError::LaunchClosed),
                 Err(e) => match gaps.next() {
-                    Some(gap) => self.link.clock().sleep(*gap).await,
+                    Some(gap) => self.client.link.clock().sleep(*gap).await,
                     None => {
                         tracing::warn!("start: launch start failed — attaching in the background");
                         break Err(e);
@@ -603,15 +604,19 @@ impl DaemonClient {
             Ok(info) => self.attach_found(closes, &info).await,
             // The app is quitting — nothing to attach for.
             Err(DiscoveryError::LaunchClosed) => {}
-            Err(_) => self.ensure_in_background(),
+            Err(_) => self.client.ensure_in_background(),
         }
-        self.link.end_boot_start_hold("the launch start answered");
+        self.client
+            .link
+            .end_boot_start_hold("the launch start answered");
     }
 
     /// Setting `daemon.startOnLaunch` off: no launch start — the boot band hold ends now and the link attaches to a daemon left running.
-    pub fn attach_at_launch(self: &Arc<Self>) {
-        self.link.end_boot_start_hold("start on launch is off");
-        self.ensure_in_background();
+    pub fn attach_at_launch(&self) {
+        self.client
+            .link
+            .end_boot_start_hold("start on launch is off");
+        self.client.ensure_in_background();
     }
 
     /// The search of one start, serialized process-wide, with its cause steps to the routing actor. Refused without a search once
@@ -630,9 +635,9 @@ impl DaemonClient {
             return Err(DiscoveryError::LaunchClosed);
         }
         tracing::info!(?origin, "start: searching for the daemon");
-        let steps = self.link.start_steps();
+        let steps = self.client.link.start_steps();
         // ADR-0399: the start's place in the start-attempt order — a later start or a close wins over this one's volume answer.
-        let attempt = self.link.begin_start_attempt();
+        let attempt = self.client.link.begin_start_attempt();
         steps.began();
         let ports = self.starter.ports.clone();
         let admission = self.starter.admission.clone();
@@ -670,13 +675,13 @@ impl DaemonClient {
             let failed = Err(DiscoveryError::Io(format!(
                 "the daemon search task failed: {e}"
             )));
-            report(origin, &failed, &self.link.start_steps());
+            report(origin, &failed, &self.client.link.start_steps());
             failed
         })
     }
 
     async fn attach_found(&self, closes: u64, info: &DaemonInfo) {
-        if let Err(e) = self.link.attach_found(closes, info.clone()).await {
+        if let Err(e) = self.client.link.attach_found(closes, info.clone()).await {
             tracing::info!(error = %e, "start: attach did not succeed — the link retries in the background");
         }
     }

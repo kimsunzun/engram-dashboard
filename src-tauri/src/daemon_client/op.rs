@@ -48,7 +48,7 @@ pub struct StartFound {
     pub at: Instant,
 }
 
-/// One value of the [`DaemonClient::daemon_op`](super::DaemonClient::daemon_op) watch.
+/// One value of the [`LocalDaemon::daemon_op`](super::local::LocalDaemon::daemon_op) watch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpState {
     pub op: DaemonOp,

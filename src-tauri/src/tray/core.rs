@@ -2,7 +2,7 @@
 // hangul-ok-begin
 //! Purity invariant: zero tauri/discovery imports — only slices/enums (CLAUDE.md 「코어 격리」).
 // hangul-ok-end
-//! Seams of the Launcher/DaemonProbe kind are deliberately absent — in the integrated app the tray handler calls the daemon client directly (ADR-0026). There is no QuitTray in the menu because tray = app integration makes it meaningless (ADR-0026).
+//! Seams of the Launcher/DaemonProbe kind are deliberately absent — in the integrated app the tray handler calls `LocalDaemon` directly (ADR-0026). There is no QuitTray in the menu because tray = app integration makes it meaningless (ADR-0026).
 //! The menu (ADR-0444 · ADR-0460): one window item — 「Hide main window」 while main is shown, else 「Open main window」 (the same show as
 //!   the icon's left click where that opens the window — ADR-0541) — and 「Close windows」 (unload the UI), one daemon item whose
 //!   label and enabled state follow [`daemon_item`], two check items, 「Quit」 — every item's text, enabled state and mark come from [`item_views`].

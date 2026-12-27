@@ -73,7 +73,7 @@ struct RuntimeChangedPayload<'a> {
     snapshot: &'a RuntimeSnapshot,
 }
 
-/// Production adapter — pushes to all webviews through the real `AppHandle`. Every `Err` from `emit` is swallowed (trait contract above). It owns the handle because the connection task is `'static` and lives across reconnects. The field is deliberately not `pub`: the only assembler is the production constructor (`super::DaemonClient::new_real_with_owned_runtime`, same parent module) — opened outward, a path would appear taking the `AppHandle` back out of this type and it would stop being a seam and become an `AppHandle` carrier.
+/// Production adapter — pushes to all webviews through the real `AppHandle`. Every `Err` from `emit` is swallowed (trait contract above). It owns the handle because the connection task is `'static` and lives across reconnects. The field is deliberately not `pub`: the only assembler is the production constructor (`super::DaemonClient::new_real_with_owned_runtime`, in the parent module) — opened outward, a path would appear taking the `AppHandle` back out of this type and it would stop being a seam and become an `AppHandle` carrier.
 pub(crate) struct TauriEmitter(pub(super) tauri::AppHandle);
 
 impl DaemonEvents for TauriEmitter {

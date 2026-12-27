@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager};
 
+use crate::commands::preset_drafts::HeldQuit;
 use crate::daemon_client::control::DaemonControl;
+use crate::daemon_client::local::LocalDaemon;
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
-use crate::daemon_client::DaemonClient;
 use crate::ui_host::UiHost;
 
 /// A quit confirmation is open, or the quit it confirmed is under way or held for drafts — a further Quit click starts no second quit.
@@ -36,11 +37,20 @@ pub(crate) fn rearm_flag(asking: &AtomicBool) {
     asking.store(false, Ordering::Release);
 }
 
+/// The two halves the preset drafts end a held quit with (`commands::preset_drafts::HeldQuit`).
+pub(crate) fn held_quit(app: &AppHandle) -> HeldQuit {
+    let app = app.clone();
+    HeldQuit {
+        go_on: Arc::new(move || quit_app(&app)),
+        rearm: Arc::new(rearm),
+    }
+}
+
 // Quit the whole app — write the preset drafts (a failed write or a save in flight holds the quit here, ADR-0338 decision 10 — `commands::preset_drafts::quit_held_by_drafts`), set the UI exiting flag, end the daemon, then exit whatever the outcome (ADR-0026 · ADR-0445): close the launch admission, wait for a launch call in flight (no cutoff), end a spawned daemon that has not published, then stop the one `daemon.json` names, whoever started it, on the one stop path's `Exit` plan — at most 4 s on this thread, with the identity-checked kill at its bound on Windows (unix never kills; a daemon that does not stop outlives the app there — ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is nothing to end, only the exit (R10).
 // ADR-0451: only a person quits — the tray 「Quit」 item leads here; no command and no invoke.
 pub(crate) fn quit_app(app: &AppHandle) {
     let ui = app.try_state::<Arc<UiHost>>();
-    let client = app.try_state::<Arc<DaemonClient>>();
+    let daemon = app.try_state::<Arc<LocalDaemon>>();
     let quit = quit_in_order(
         || crate::commands::preset_drafts::quit_held_by_drafts(app),
         hold,
@@ -49,9 +59,9 @@ pub(crate) fn quit_app(app: &AppHandle) {
                 ui.mark_exiting();
             }
         },
-        client
+        daemon
             .as_ref()
-            .map(|client| client.inner() as &dyn DaemonControl),
+            .map(|daemon| daemon.inner().as_ref() as &dyn DaemonControl),
     );
     if quit.is_ok() {
         app.exit(0);
@@ -110,23 +120,24 @@ mod tests {
     use crate::daemon_client::test_support::FakeControl;
     use crate::discovery::{DiscoveryError, LaunchGate};
 
-    // R10: without a client quit skips the stop; with one it stops through the real client from a blocking thread (an unconnected client finds no daemon to stop). The plan it picks is `quit_stops_on_the_exit_plan`'s.
-    // ADR-0445: the real client's launch admission is open before the quit and closed after it.
+    // R10: without a client quit skips the stop; with one it stops through the real `LocalDaemon` from a blocking thread (an unconnected one finds no daemon to stop). The plan it picks is `quit_stops_on_the_exit_plan`'s.
+    // ADR-0445: its launch admission is open before the quit and closed after it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quit_stops_through_the_client_and_skips_without_one() {
         assert_eq!(stop_before_exit(None), None);
-        let client = Arc::new(DaemonClient::unconnected(tokio::runtime::Handle::current()));
-        let admitted = client.launch_admission().launch(&mut || Ok(None));
+        let daemon = Arc::new(LocalDaemon::unconnected(tokio::runtime::Handle::current()));
+        let admitted = daemon.launch_admission().launch(&mut || Ok(None));
         assert!(matches!(admitted, Ok(None)), "{admitted:?}");
 
-        let quitting = client.clone();
-        let outcome = tokio::task::spawn_blocking(move || stop_before_exit(Some(&quitting)))
-            .await
-            .unwrap();
+        let quitting = daemon.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || stop_before_exit(Some(quitting.as_ref())))
+                .await
+                .unwrap();
         assert_eq!(outcome, Some(StopOutcome::NoTarget));
 
         let mut launched = false;
-        let refused = client.launch_admission().launch(&mut || {
+        let refused = daemon.launch_admission().launch(&mut || {
             launched = true;
             Ok(None)
         });

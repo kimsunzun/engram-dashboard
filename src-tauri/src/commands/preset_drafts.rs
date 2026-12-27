@@ -151,8 +151,49 @@ pub(crate) async fn follow_daemon_identity(drafts: Arc<PresetDrafts>, client: Ar
 
 // ── Events ────────────────────────────────────────────────────────────────────────────────────
 
+/// Both halves of a held quit's end — what the app does once the hold is over. The quit itself is the app's, handed in where
+/// [`TauriDraftEvents`] is built.
+// ADR-0551
+pub(crate) struct HeldQuit {
+    /// Runs the quit again — on the main thread, after the hold was taken.
+    pub(crate) go_on: Arc<dyn Fn() + Send + Sync>,
+    /// Lets the next Quit click ask again — the quit could not be posted; without it every later click would be ignored.
+    pub(crate) rearm: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl HeldQuit {
+    /// Hold `hold` ended: `post` hands a job to the main thread, where the quit runs again only if `take` still gets the hold.
+    fn resume<E: std::fmt::Display>(
+        &self,
+        hold: u64,
+        post: impl FnOnce(Box<dyn FnOnce() + Send>) -> Result<(), E>,
+        take: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        let go_on = Arc::clone(&self.go_on);
+        let posted = post(Box::new(move || {
+            if take() {
+                go_on();
+            } else {
+                tracing::info!(
+                    module = "preset_drafts",
+                    hold,
+                    "held quit cancelled before it went on"
+                );
+            }
+        }));
+        if let Err(e) = posted {
+            tracing::error!(
+                module = "preset_drafts",
+                "held quit could not reach the main thread; not quitting: {e}"
+            );
+            (self.rearm)();
+        }
+    }
+}
+
 pub(crate) struct TauriDraftEvents {
     pub(crate) app: AppHandle,
+    pub(crate) held_quit: HeldQuit,
 }
 
 impl DraftEvents for TauriDraftEvents {
@@ -193,27 +234,14 @@ impl DraftEvents for TauriDraftEvents {
             "quit hold ended; the quit runs again"
         );
         let app = self.app.clone();
-        let posted = self.app.run_on_main_thread(move || {
-            let go_on = app
-                .try_state::<Arc<PresetDrafts>>()
-                .is_some_and(|drafts| drafts.take_resume(hold));
-            if go_on {
-                crate::app_exit::quit_app(&app);
-            } else {
-                tracing::info!(
-                    module = "preset_drafts",
-                    hold,
-                    "held quit cancelled before it went on"
-                );
-            }
-        });
-        if let Err(e) = posted {
-            tracing::error!(
-                module = "preset_drafts",
-                "held quit could not reach the main thread; not quitting: {e}"
-            );
-            crate::app_exit::rearm();
-        }
+        self.held_quit.resume(
+            hold,
+            |job| self.app.run_on_main_thread(job),
+            move || {
+                app.try_state::<Arc<PresetDrafts>>()
+                    .is_some_and(|drafts| drafts.take_resume(hold))
+            },
+        );
     }
 }
 
@@ -416,4 +444,63 @@ pub fn draft_quit_cancel(drafts: State<'_, Arc<PresetDrafts>>, hold: u64) -> boo
         tracing::info!(module = "preset_drafts", hold, "held quit cancelled");
     }
     cancelled
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use engram_dashboard_base::sync;
+
+    use super::*;
+
+    type Log = Arc<Mutex<Vec<&'static str>>>;
+
+    fn note(log: &Log, call: &'static str) -> impl Fn() + Send + Sync + 'static {
+        let log = log.clone();
+        move || sync::lock(&log).push(call)
+    }
+
+    fn held_quit(log: &Log) -> HeldQuit {
+        HeldQuit {
+            go_on: Arc::new(note(log, "go_on")),
+            rearm: Arc::new(note(log, "rearm")),
+        }
+    }
+
+    /// The hold's take, answering `taken`.
+    fn take(log: &Log, taken: bool) -> impl FnOnce() -> bool + Send + 'static {
+        let noted = note(log, "take");
+        move || {
+            noted();
+            taken
+        }
+    }
+
+    // ADR-0338 decision 10
+    #[test]
+    fn a_held_quit_goes_on_in_the_posted_job_and_only_with_its_hold_taken() {
+        for (taken, expected) in [(true, vec!["take", "go_on"]), (false, vec!["take"])] {
+            let log = Log::default();
+            let mut posted = None;
+            held_quit(&log).resume(
+                1,
+                |job| {
+                    posted = Some(job);
+                    Ok::<(), String>(())
+                },
+                take(&log, taken),
+            );
+            assert!(sync::lock(&log).is_empty(), "nothing before the job runs");
+            posted.expect("a posted job")();
+            assert_eq!(*sync::lock(&log), expected);
+        }
+    }
+
+    #[test]
+    fn a_held_quit_that_cannot_be_posted_lets_quit_ask_again() {
+        let log = Log::default();
+        held_quit(&log).resume(1, |_job| Err("the event loop is gone"), take(&log, true));
+        assert_eq!(*sync::lock(&log), ["rearm"]);
+    }
 }

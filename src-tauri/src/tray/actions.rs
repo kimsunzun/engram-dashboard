@@ -199,7 +199,7 @@ impl OpWatch {
     ///   value (an operation starting or ending changes the daemon item).
     // ADR-0444 decision 8: the push comes before this watch's own render of the same value, so that render reads the liveness the
     //   value produced. Another render (posted earlier, run between the start's `Idle` and this `Alive`) reads the find from the
-    //   client's watch instead (`core::shown_alive`).
+    //   `daemon_op` watch instead (`core::shown_alive`).
     // The found daemon goes before a stop end of the same value: a stop of that daemon then wins (it is the later fact, or the daemon
     //   was dying when found), and a stop of another daemon is ignored while the found one shows alive (`Liveness::stopped`).
     pub(crate) fn steps(&mut self, state: OpState) -> Vec<WatchStep> {

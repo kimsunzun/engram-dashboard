@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::daemon_client::local::LocalDaemon;
 use crate::daemon_client::start::{SpawnOptions, StartOrigin};
-use crate::daemon_client::DaemonClient;
 use crate::discovery::{self, StartFailure};
 
 /// The daemon's address as handed to the WebView by `discover_daemon` · `daemon_start` · `read_daemon_info`.
@@ -54,11 +54,11 @@ pub struct DaemonStatusDto {
 // ADR-0442: an explicit start request (origin `Request`) — the shell's one start: attach (return its connection info) if a daemon runs, else spawn it, serialized with every other start and through the launch admission; `console=true` spawns with a console window (debug logs visible), `timeout_ms` bounds the wait for a new daemon (default 5 s, at most 60 s). Callers: the band 「Reconnect」, the LLM in-page `connection.reconnect`, cdp `__ENGRAM_DAEMON__.start()` (all `DaemonControl.start`). No window path starts the daemon on its own; the reconnect loop never calls this. Rejects with [`StartFailure`] — the typed volume refusal (ADR-0399) and the English text.
 #[tauri::command]
 pub async fn daemon_start(
-    client: tauri::State<'_, Arc<DaemonClient>>,
+    daemon: tauri::State<'_, Arc<LocalDaemon>>,
     timeout_ms: Option<u64>,
     console: Option<bool>,
 ) -> Result<DaemonInfoDto, StartFailure> {
-    request_start(client.inner(), timeout_ms, console).await
+    request_start(daemon.inner(), timeout_ms, console).await
 }
 
 /// The longest wait for a new daemon's record a `daemon_start` request may ask for — a longer one is cut to it. The start holds the
@@ -84,16 +84,16 @@ fn request_timeout(timeout_ms: Option<u64>) -> Duration {
 
 /// The body of `daemon_start`: the token is taken on entry.
 async fn request_start(
-    client: &DaemonClient,
+    daemon: &LocalDaemon,
     timeout_ms: Option<u64>,
     console: Option<bool>,
 ) -> Result<DaemonInfoDto, StartFailure> {
-    let token = client.start_token();
+    let token = daemon.start_token();
     let options = SpawnOptions {
         console: console.unwrap_or(false),
         timeout: request_timeout(timeout_ms),
     };
-    client
+    daemon
         .start(token, StartOrigin::Request, options)
         .await
         .map(DaemonInfoDto::from)
@@ -148,7 +148,7 @@ mod tests {
     fn the_three_commands_return_the_tokenless_dto() {
         let _: fn() -> Result<DaemonInfoDto, String> = discover_daemon;
         // `daemon_start` answers what `request_start` answers.
-        fn returns_dto<'a, Fut>(_: fn(&'a DaemonClient, Option<u64>, Option<bool>) -> Fut)
+        fn returns_dto<'a, Fut>(_: fn(&'a LocalDaemon, Option<u64>, Option<bool>) -> Fut)
         where
             Fut: std::future::Future<Output = Result<DaemonInfoDto, StartFailure>>,
         {

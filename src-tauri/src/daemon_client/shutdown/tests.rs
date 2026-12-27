@@ -17,7 +17,7 @@ use crate::daemon_client::link::stop::RecordRead;
 use crate::daemon_client::link::DaemonKey;
 use crate::daemon_client::refusal::NoRefusalNotice;
 use crate::daemon_client::test_support::{status_lines, RecordingEvents};
-use crate::daemon_client::{Band, ConnectionState, ConnectionStatus};
+use crate::daemon_client::{Band, ConnectionState, ConnectionStatus, DaemonClient};
 use crate::discovery::tests::{info, FakeLiveness};
 
 const PID: u32 = 1001;
@@ -172,6 +172,8 @@ struct Stage {
     target: Arc<Target>,
     source: Arc<LinkSource>,
     events: Arc<RecordingEvents>,
+    daemon: Arc<LocalDaemon>,
+    /// [`Self::daemon`]'s client.
     client: Arc<DaemonClient>,
 }
 
@@ -225,7 +227,7 @@ impl Stage {
             )),
             None => daemons.dialer(),
         };
-        let client = Arc::new(DaemonClient::new_on_link_with_stop(
+        let daemon = Arc::new(LocalDaemon::new_on_link(
             Handle::current(),
             link_net.dialer(),
             source.clone(),
@@ -240,6 +242,7 @@ impl Stage {
                 dialer,
                 account_refusals,
             },
+            crate::daemon_client::start::inert_ports(),
         ));
         Self {
             clock,
@@ -250,7 +253,8 @@ impl Stage {
             target,
             source,
             events,
-            client,
+            client: daemon.client().clone(),
+            daemon,
         }
     }
 
@@ -259,9 +263,9 @@ impl Stage {
         status_lines(&self.events.seen())
     }
 
-    /// A stop flight straight on the client's stopper (the production callers go through `stop_daemon_blocking`), its start taken when the task runs.
+    /// A stop flight straight on the daemon's stopper (the production callers go through `stop_daemon_blocking`), its start taken when the task runs.
     fn stop_with_reason(&self, plan: StopPlan) -> JoinHandle<StopResult> {
-        let stopper = self.client.stopper.clone();
+        let stopper = self.daemon.stopper.clone();
         tokio::spawn(async move {
             let started = stopper.clock().now();
             stopper.stop(plan, StopOrigin::Tray, started).await
@@ -669,7 +673,7 @@ async fn a_flight_measures_its_deadlines_from_the_instant_its_caller_asked() {
     let asked = s.clock.now();
     s.clock.advance(Duration::from_secs(5));
     let task = {
-        let stopper = s.client.stopper.clone();
+        let stopper = s.daemon.stopper.clone();
         tokio::spawn(async move {
             stopper
                 .stop(StopPlan::User, StopOrigin::Tray, asked)
@@ -852,7 +856,7 @@ async fn stopping_shows_for_the_flight_and_its_end_carries_the_outcome_and_the_f
         our_daemon(),
         record(2002, 99, PROTOCOL_VERSION),
     ]));
-    let op = s.client.daemon_op();
+    let op = s.daemon.daemon_op();
     let first = s.stop(StopPlan::User);
     let daemon = s.daemon().await;
     assert_eq!(op.borrow().op, DaemonOp::Stopping);
@@ -887,7 +891,7 @@ async fn stopping_ends_on_expiry_and_on_no_target_with_the_next_sequence() {
     let record = Record::new([our_daemon()]);
     let (entered, release) = record.hold_next();
     let s = Stage::new(record);
-    let op = s.client.daemon_op();
+    let op = s.daemon.daemon_op();
     let task = s.stop(StopPlan::User);
     wait_for("the read started", || entered.try_recv().is_ok()).await;
     assert_eq!(op.borrow().op, DaemonOp::Stopping);
@@ -976,7 +980,7 @@ async fn a_request_past_its_flight_deadline_starts_nothing() {
     let asked = s.clock.now();
     s.clock.advance(StopPlan::User.flight_bound());
     let outcome = s
-        .client
+        .daemon
         .stopper
         .stop(StopPlan::User, StopOrigin::Tray, asked)
         .await;
@@ -996,14 +1000,14 @@ async fn the_blocking_wrapper_measures_the_flight_from_its_call() {
     let s = Stage::new(Record::new([our_daemon()]));
     // The stop task starts 5 s after the call.
     let clock = s.clock.clone();
-    s.client
+    s.daemon
         .stopper
         .blocking_start_taken
         .arm(move || clock.advance(Duration::from_secs(5)));
     let task = {
-        let client = s.client.clone();
+        let daemon = s.daemon.clone();
         tokio::task::spawn_blocking(move || {
-            client.stop_daemon_blocking(StopPlan::User, StopOrigin::Tray)
+            daemon.stop_daemon_blocking(StopPlan::User, StopOrigin::Tray)
         })
     };
     let _daemon = s.daemon().await;
@@ -1025,10 +1029,10 @@ async fn the_blocking_wrapper_gives_up_at_the_flight_bound() {
     let (_entered, release) = record.hold_next();
     // The manual clock never moves here, so only the wrapper's own bound can end the wait.
     let s = Stage::new(record);
-    let client = s.client.clone();
+    let daemon = s.daemon.clone();
     let started = std::time::Instant::now();
     let outcome = tokio::task::spawn_blocking(move || {
-        client.stop_daemon_blocking(StopPlan::Exit, StopOrigin::AppExit)
+        daemon.stop_daemon_blocking(StopPlan::Exit, StopOrigin::AppExit)
     })
     .await
     .unwrap();
@@ -1046,10 +1050,10 @@ async fn the_blocking_wrapper_gives_up_at_the_flight_bound() {
 #[tokio::test]
 async fn the_blocking_wrapper_refuses_a_client_runtime_thread() {
     let s = Stage::new(Record::new([RecordRead::Absent]));
-    let client = s.client.clone();
+    let daemon = s.daemon.clone();
     let on_client_thread = std::thread::Builder::new()
         .name(CLIENT_THREAD_NAME.to_owned())
-        .spawn(move || client.stop_daemon_blocking(StopPlan::Exit, StopOrigin::AppExit))
+        .spawn(move || daemon.stop_daemon_blocking(StopPlan::Exit, StopOrigin::AppExit))
         .unwrap()
         .join();
     assert!(on_client_thread.is_err(), "the debug assertion stops it");

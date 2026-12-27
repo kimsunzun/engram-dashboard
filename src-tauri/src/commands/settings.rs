@@ -17,7 +17,6 @@ use crate::settings::{
     SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot,
 };
 use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, UiTheme};
-use crate::tray::TauriTrayText;
 use crate::ui_language::LanguageHook;
 use crate::webview_env;
 
@@ -185,7 +184,7 @@ impl SettingsEvents for TauriSettingsEvents {
             &settings,
             &layout,
             &TauriEvents { app: &self.app },
-            &TauriTrayText(&self.app),
+            &*crate::shell_surface::of(&self.app),
         );
         // ADR-0372: the daemon's dialogs follow too. No client (its runtime failed) = no daemon to tell.
         if let Some(client) = self
@@ -198,6 +197,6 @@ impl SettingsEvents for TauriSettingsEvents {
 
     // ADR-0444 decision 6: the tray check follows every writer; the render reads the effective value itself.
     fn daemon_start_on_launch_changed(&self) {
-        crate::tray::post_render(&self.app);
+        crate::shell_surface::of(&self.app).status_changed();
     }
 }

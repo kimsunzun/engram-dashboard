@@ -1,5 +1,5 @@
 //! Tauri adapter of the window chrome — holds [`book::ChromeBook`] under a leaf lock and applies it to the OS window (TRD S26-window-chrome §2-2 · §4-4 · §5-1 · §7-7): the OS window title · the web-reported minimum window size (OS minimum size · widen-and-pull-in once on opening).
-//! The title's source of truth is the tab notification payload (`title` · `version` of `layout::apply::WindowTabsPayload`); the notification port's Tauri implementation (`commands::layout::TauriEvents`) calls [`push_title`] after the emit — notifications are outside the layout lock, so several threads may see their order reversed; one main-thread line + the ledger's version comparison discards an old version.
+//! The title's source of truth is the tab notification payload (`title` · `version` of `layout::apply::WindowTabsPayload`); the notification port's Tauri implementation (`commands::layout::TauriEvents`) hands it to the shell surface after the emit, and the PC's (`crate::desktop_surface`) calls [`push_title`] — notifications are outside the layout lock, so several threads may see their order reversed; one main-thread line + the ledger's version comparison discards an old version.
 //! The minimum size's source of truth is the web (policy constants live in the screen — precedent ADR-0227). Reports (invoke `report_window_min_width` → [`report_min_size`]) · the opening mark ([`mark_opening`]) · the lift before a new place ([`lift_min`]) · size changes ([`on_resized`]) all look at the ledger and apply inside a single main-thread job — what is applied and when is in the `book` head.
 
 mod book;
@@ -18,7 +18,7 @@ use crate::state::placement;
 #[derive(Default)]
 pub(crate) struct ChromeState(Mutex<book::ChromeBook>);
 
-/// Hand the job applying the title of tab notification `tabs` to that OS window to the main thread without waiting. Called on the main thread it runs on the spot (tauri-runtime-wry 2.11.3 `send_user_message`) — do not call it holding any lock.
+/// Hand the job applying the title of tab notification `tabs` to that OS window to the main thread without waiting. ★Do not call it holding any lock★: on the main thread the job runs on the spot and takes the title ledger (contract = `crate::shell_surface::ShellSurface`).
 pub(crate) fn push_title(app: &AppHandle, tabs: &WindowTabsPayload) {
     let handle = app.clone();
     let label = tabs.label.clone();

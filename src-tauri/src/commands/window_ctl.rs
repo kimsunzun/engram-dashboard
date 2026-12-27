@@ -8,18 +8,17 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager, WebviewWindow, Window};
+use tauri::{AppHandle, Manager, State, WebviewWindow, Window};
 use ts_rs::TS;
 
 use crate::commands::layout::RouterSubs;
-use crate::commands::popout::TauriWindowHost;
 use crate::daemon_client::DaemonClient;
 use crate::layout::window_arg;
 use crate::layout::window_ctl::{
     self, Activation, Applied, CloseOutcome, HideOrigin, NoAnswer, OsWindowState, ShowAll,
     UnloadAll, WindowAction, WindowControl, WindowOps,
 };
-use crate::layout::{LayoutState, SubscriptionSync, ViewManager, MAIN_WINDOW_LABEL};
+use crate::layout::{LayoutState, SubscriptionSync, ViewManager, WindowHost, MAIN_WINDOW_LABEL};
 use crate::output_router::OutputRouter;
 use crate::ui_host::{RequestFound, UiPhase};
 use crate::ui_windows::AskedBy;
@@ -524,14 +523,19 @@ impl From<CloseOutcome> for WindowCloseResult {
 #[tauri::command]
 pub async fn window_control(
     app: AppHandle,
+    host: State<'_, Arc<dyn WindowHost>>,
+    port: State<'_, Arc<dyn WindowControl>>,
     window: String,
     action: WindowControlAction,
     if_empty: Option<bool>,
     origin: Option<HideOrigin>,
 ) -> Result<WindowControlOutcome, String> {
+    let (host, port) = (host.inner().clone(), port.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
         control(
             &app,
+            &*host,
+            &*port,
             &window,
             action,
             if_empty.unwrap_or(false),
@@ -546,6 +550,8 @@ pub async fn window_control(
 
 fn control(
     app: &AppHandle,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
     window: &str,
     action: WindowControlAction,
     if_empty: bool,
@@ -558,9 +564,8 @@ fn control(
     let state = app
         .try_state::<LayoutState>()
         .ok_or_else(|| "layout state is not registered".to_owned())?;
-    let control = TauriWindowControl::new(app.clone());
     let act = |action| {
-        window_ctl::act(&state, &control, window, action)
+        window_ctl::act(&state, control, window, action)
             .map(WindowControlOutcome::from)
             .map_err(|e| e.to_string())
     };
@@ -582,13 +587,12 @@ fn control(
             })
         }
         WindowControlAction::Close => {
-            let host = TauriWindowHost { app };
             // main close (= hide all windows) and `if_empty` close (`close_if_empty` takes no subscription port) do not recount subscriptions — they run even without a daemon client.
             let no_subs = if_empty
                 || window_ctl::resolve(&state, window)
                     .is_ok_and(|label| label == MAIN_WINDOW_LABEL);
             let outcome = if no_subs {
-                window_ctl::close(&state, &NoSubs, &host, &control, window, if_empty, origin)
+                window_ctl::close(&state, &NoSubs, host, control, window, if_empty, origin)
             } else {
                 let router = app
                     .try_state::<Arc<OutputRouter>>()
@@ -602,8 +606,8 @@ fn control(
                         router: &router,
                         client: &client,
                     },
-                    &host,
-                    &control,
+                    host,
+                    control,
                     window,
                     if_empty,
                     origin,

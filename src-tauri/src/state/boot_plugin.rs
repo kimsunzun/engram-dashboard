@@ -42,9 +42,11 @@ pub struct Boot {
     pub settings: Arc<SettingsService>,
 }
 
-pub fn init(boot: Boot) -> TauriPlugin<Wry> {
+/// `first` runs before anything else in the plugin's setup — the first moment an `AppHandle` exists past the single-instance gate.
+pub fn init(boot: Boot, first: impl FnOnce(&AppHandle) + Send + 'static) -> TauriPlugin<Wry> {
     PluginBuilder::new(PLUGIN_NAME)
         .setup(move |app, _api| {
+            first(app);
             boot.restore
                 .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
             boot.run();
@@ -53,7 +55,7 @@ pub fn init(boot: Boot) -> TauriPlugin<Wry> {
         .build()
 }
 
-/// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and re-renders the tray. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
+/// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and tells the shell surface. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
 struct TauriRestoreNotifier {
     app: AppHandle,
 }
@@ -72,7 +74,7 @@ impl RestoreNotifier for TauriRestoreNotifier {
             );
         }
         // ADR-0460 decision 5: the tray greys out Close windows while the crash-copy question is open.
-        crate::tray::post_render(&self.app);
+        crate::shell_surface::of(&self.app).status_changed();
     }
 }
 

@@ -82,6 +82,54 @@ impl WindowHost for TauriWindowHost<'_> {
     }
 }
 
+/// The window host the shell manages (`lib.rs` setup) — [`TauriWindowHost`] on an `AppHandle` of its own, since managed state holds no borrow.
+pub(crate) struct OwnedWindowHost {
+    pub(crate) app: AppHandle,
+}
+
+impl WindowHost for OwnedWindowHost {
+    fn open(&self, label: &str) -> Result<(), String> {
+        TauriWindowHost { app: &self.app }.open(label)
+    }
+
+    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+        TauriWindowHost { app: &self.app }.open_at(label, at, activate)
+    }
+
+    fn close(&self, label: &str) {
+        TauriWindowHost { app: &self.app }.close(label);
+    }
+
+    fn is_open(&self, label: &str) -> bool {
+        TauriWindowHost { app: &self.app }.is_open(label)
+    }
+
+    fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
+        TauriWindowHost { app: &self.app }.move_window(label, at)
+    }
+
+    fn record_placement(&self, label: &str) {
+        TauriWindowHost { app: &self.app }.record_placement(label);
+    }
+
+    // ADR-0299
+    fn claim_spare(&self) -> Option<SpareClaim> {
+        TauriWindowHost { app: &self.app }.claim_spare()
+    }
+
+    fn committed(&self, claim: &SpareClaim) {
+        TauriWindowHost { app: &self.app }.committed(claim);
+    }
+
+    fn release_spare(&self, claim: &SpareClaim) {
+        TauriWindowHost { app: &self.app }.release_spare(claim);
+    }
+
+    fn require_ui(&self) -> Result<(), String> {
+        TauriWindowHost { app: &self.app }.require_ui()
+    }
+}
+
 // ADR-0447: decided before the pool is asked — `spare::claim` starts a spare build when the pool is empty, which would load a WebView with no UI.
 fn claim_with_ui(
     ui: Result<(), String>,

@@ -27,16 +27,15 @@ use actions::{LivenessState, TRAY_ID};
 use core::{DaemonItem, DaemonRequest, MenuAction, MenuView, UiView, WindowRequest};
 
 use crate::daemon_client::control::DaemonControl;
+use crate::daemon_client::local::LocalDaemon;
 use crate::daemon_client::op::DaemonOp;
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::start::{StartOrigin, StartToken};
-use crate::daemon_client::DaemonClient;
 use crate::discovery::DiscoveryError;
 use crate::layout::window_ctl::Activation;
 use crate::settings::SettingsService;
 use crate::state::restore::RestoreCoordinator;
 use crate::ui_host::UiPhase;
-use crate::ui_language::TrayMenuText;
 use crate::ui_text::Lang;
 use crate::ui_windows::{self, AskedBy};
 
@@ -136,9 +135,9 @@ fn current_view(
         .try_state::<LivenessState>()
         .map_or((None, 0), |liveness| liveness.alive_and_applied_find());
     let (op, found) =
-        app.try_state::<Arc<DaemonClient>>()
-            .map_or((DaemonOp::Idle, None), |client| {
-                let state = *client.daemon_op().borrow();
+        app.try_state::<Arc<LocalDaemon>>()
+            .map_or((DaemonOp::Idle, None), |daemon| {
+                let state = *daemon.daemon_op().borrow();
                 (state.op, state.last_found.map(|found| found.seq))
             });
     let sign_in = crate::sign_in::autostart::autostart_enabled(app);
@@ -215,19 +214,15 @@ pub(crate) fn post_render(app: &AppHandle) {
 
 /// The tray side of a `ui.language` change — posts the render in `lang` to the main thread and returns without waiting, so the settings reply is not held by a busy main thread. Main-thread posts run first in, first out, so they land in the hook's order.
 // ADR-0444 decision 4: ADR-0373's relabel step is the render, so a language change keeps every item's state.
-pub(crate) struct TauriTrayText<'a>(pub &'a AppHandle);
-
-impl TrayMenuText for TauriTrayText<'_> {
-    fn relabel(&self, lang: Lang) {
-        let app = self.0.clone();
-        let posted = self.0.run_on_main_thread(move || render(&app, lang));
-        if let Err(e) = posted {
-            tracing::warn!(
-                module = "tray",
-                lang = lang.code(),
-                "could not post the menu relabel to the main thread: {e}"
-            );
-        }
+pub(crate) fn post_render_in(app: &AppHandle, lang: Lang) {
+    let handle = app.clone();
+    let posted = app.run_on_main_thread(move || render(&handle, lang));
+    if let Err(e) = posted {
+        tracing::warn!(
+            module = "tray",
+            lang = lang.code(),
+            "could not post the menu relabel to the main thread: {e}"
+        );
     }
 }
 
@@ -360,14 +355,14 @@ pub fn spawn_daemon_observer(app: &AppHandle) {
 
 /// Applies each stop flight's end and each daemon a start found to the tray's liveness (ADR-0444), whatever the origin (tray, quit,
 ///   the launch start, a request), and renders the menu for every change (a start or stop beginning or
-///   ending): a thread waits on the client's `daemon_op` watch and runs [`actions::OpWatch::steps`] for each value it reads, the
+///   ending): a thread waits on the `daemon_op` watch and runs [`actions::OpWatch::steps`] for each value it reads, the
 ///   value present when it starts included. Spawned once in setup after [`build_tray`]; with no client there is no operation to
 ///   follow.
 pub fn spawn_daemon_op_watch(app: &AppHandle) {
-    let Some(client) = app.try_state::<Arc<DaemonClient>>() else {
+    let Some(daemon) = app.try_state::<Arc<LocalDaemon>>() else {
         return;
     };
-    let mut op = client.daemon_op();
+    let mut op = daemon.daemon_op();
     let app = app.clone();
     std::thread::Builder::new()
         .name("engram-daemon-op".into())
@@ -378,7 +373,7 @@ pub fn spawn_daemon_op_watch(app: &AppHandle) {
                 for step in watch.steps(state) {
                     actions::run_watch_step(&app, step);
                 }
-                // Ends with the client's watch (never in production — the client lives as long as the app).
+                // Ends with the watch (never in production — the managed `LocalDaemon` lives as long as the app).
                 if tauri::async_runtime::block_on(op.changed()).is_err() {
                     break;
                 }
@@ -422,36 +417,36 @@ fn click_window_item(app: &AppHandle) {
     }
 }
 
-/// A click on the daemon item — acts on the item last rendered ([`core::daemon_click`]); the operation in flight is read from the client's watch, no probe.
+/// A click on the daemon item — acts on the item last rendered ([`core::daemon_click`]); the operation in flight is read from the `daemon_op` watch, no probe.
 fn click_daemon_item(app: &AppHandle) {
     let rendered = app
         .try_state::<TrayItems>()
         .map(|items| sync::lock(&items.rendered).daemon);
-    let client = app
-        .try_state::<Arc<DaemonClient>>()
-        .map(|client| client.inner().clone());
-    let op = client
+    let local = app
+        .try_state::<Arc<LocalDaemon>>()
+        .map(|daemon| daemon.inner().clone());
+    let op = local
         .as_ref()
-        .map_or(DaemonOp::Idle, |client| client.daemon_op().borrow().op);
+        .map_or(DaemonOp::Idle, |daemon| daemon.daemon_op().borrow().op);
     match rendered.and_then(|item| core::daemon_click(item, op)) {
-        Some(request) => spawn_daemon_action(app, client, request),
+        Some(request) => spawn_daemon_action(app, local, request),
         None => tracing::info!(?rendered, ?op, "[tray] daemon item click ignored"),
     }
 }
 
-fn spawn_daemon_action(app: &AppHandle, client: Option<Arc<DaemonClient>>, request: DaemonRequest) {
+fn spawn_daemon_action(app: &AppHandle, local: Option<Arc<LocalDaemon>>, request: DaemonRequest) {
     let app = app.clone();
     // ADR-0442: taken here on the main thread, so the start shows as starting before the worker runs.
     let token = match request {
-        DaemonRequest::Start => client.as_ref().map(|client| client.start_token()),
+        DaemonRequest::Start => local.as_ref().map(|daemon| daemon.start_token()),
         DaemonRequest::Stop => None,
     };
     // A worker panic is not guarded (intentional): in the production shell the hook turns a panic in the closure below into a shell exit (ADR-0292), so an RAII drop guard (SignalOnDrop) to revive the icon update has no place. In a test build without the hook a panic before set/refresh only misses that click's icon update, and the next on/off click's probe recovers the state.
     tauri::async_runtime::spawn_blocking(move || {
-        let tray_client = client.as_ref().map(|client| client as &dyn DaemonControl);
+        let tray_client = local.as_deref().map(|daemon| daemon as &dyn DaemonControl);
         match request {
             DaemonRequest::Start => {
-                let failed = start_daemon(tray_client, || launch_daemon(client.as_deref(), token));
+                let failed = start_daemon(tray_client, || launch_daemon(local.as_deref(), token));
                 actions::refresh_tray_icon(&app);
                 // ADR-0444 decision 7: after the start returned — its token and the start serialization are released, so a box
                 //   left open holds neither.
@@ -504,15 +499,15 @@ fn start_daemon(
 
 /// The one start, origin `Tray` (ADR-0442) — blocks up to the start's bound. Never spawn the daemon directly with `std::process::Command` (ADR-0024 C1): the start spawns only through the platform's detached launch (WMI `Win32_Process.Create` on Windows), as a child of WmiPrvSE that does not inherit the app Job (KILL_ON_JOB_CLOSE); a direct spawn would kill the daemon with the app on exit.
 fn launch_daemon(
-    client: Option<&DaemonClient>,
+    local: Option<&LocalDaemon>,
     token: Option<StartToken>,
 ) -> Result<DaemonInfo, TrayStartError> {
-    let (Some(client), Some(token)) = (client, token) else {
+    let (Some(daemon), Some(token)) = (local, token) else {
         return Err(TrayStartError::Failed(
             "no daemon client — the daemon is not started".to_owned(),
         ));
     };
-    client
+    daemon
         .start_blocking(token, StartOrigin::Tray)
         .map_err(|e| match e {
             DiscoveryError::LaunchClosed => TrayStartError::Closed,
@@ -520,7 +515,7 @@ fn launch_daemon(
         })
 }
 
-/// Tray 「Stop daemon」 (R10) — the `User` plan; `None` = no client, the stop is skipped with a warn (the caller probes the icon). Its end reaches the icon through the client's op watch ([`spawn_daemon_op_watch`] — ADR-0444), whatever the outcome.
+/// Tray 「Stop daemon」 (R10) — the `User` plan; `None` = no client, the stop is skipped with a warn (the caller probes the icon). Its end reaches the icon through the op watch ([`spawn_daemon_op_watch`] — ADR-0444), whatever the outcome.
 fn stop_daemon(client: Option<&dyn DaemonControl>) -> Option<StopOutcome> {
     let Some(client) = client else {
         tracing::warn!("[tray] no daemon client — the daemon stop is skipped");

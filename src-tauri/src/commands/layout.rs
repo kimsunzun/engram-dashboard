@@ -1,4 +1,4 @@
-//! Layout invoke shell + the Tauri adapters of its ports — §5 LLM control surface (ADR-0035/0057). No logic in this file: every `#[tauri::command]` is a thin shell calling the transport-neutral apply service (`crate::layout::apply`), where lock discipline · order · validation live (ADR-0081 decision 3 — a human click and a relayed LLM call land on the same function). What remains is 4 kinds of translation into the Tauri world (notification emit (+ OS window title — `crate::chrome`) · subscription resync · OS window · daemon spawn), the window label of measurement reports (from the injected `Window`), and unpacking the window argument (same resolver as the bus — [`resolve_window`]).
+//! Layout invoke shell + the Tauri adapters of its ports — §5 LLM control surface (ADR-0035/0057). No logic in this file: every `#[tauri::command]` is a thin shell calling the transport-neutral apply service (`crate::layout::apply`), where lock discipline · order · validation live (ADR-0081 decision 3 — a human click and a relayed LLM call land on the same function). What remains is 3 kinds of translation into the Tauri world (notification emit (+ OS window title — `crate::shell_surface`) · subscription resync · daemon spawn; the window host and control arrive as state), the window label of measurement reports (from the injected `Window`), and unpacking the window argument (same resolver as the bus — [`resolve_window`]).
 //! Event: per-window `window:tabs-updated` (ADR-0057); `view:closed` is retired end to end (§5-2/G2); `layout:updated` (view snapshot) is kept.
 
 use std::future::Future;
@@ -13,19 +13,17 @@ use engram_dashboard_protocol::{
     SpawnDelivery,
 };
 
-use crate::commands::popout::TauriWindowHost;
 use crate::commands::settings::TauriSettingsEvents;
-use crate::commands::window_ctl::TauriWindowControl;
 use crate::daemon_client::protocol_state::CommandFailure;
 use crate::daemon_client::DaemonClient;
 use crate::layout::apply;
 use crate::layout::labels::PopupCounter;
 use crate::layout::window_arg;
+use crate::layout::window_ctl::WindowControl;
 use crate::layout::{
-    AgentSpawner, LayoutEvents, LayoutState, MoveFailed, NewWindow, SlotContent, SlotMove,
-    SpareClaim, SpawnChoice, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied,
-    SubscriptionSync, UiMetrics, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
-    WindowTabsPayload,
+    AgentSpawner, LayoutEvents, LayoutState, NewWindow, SlotContent, SlotMove, SpawnChoice,
+    SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync, UiMetrics,
+    ViewManager, ViewSnapshot, WindowHost, WindowTabsPayload,
 };
 use crate::output_router::{OutputRouter, SubscriptionDelta};
 use crate::settings::SettingsService;
@@ -75,7 +73,7 @@ impl LayoutEvents for TauriEvents<'_> {
     // The title in the payload is also applied to the OS window — the web does not read that field (TRD S26-window-chrome §4-4).
     fn window_tabs_updated(&self, tabs: &WindowTabsPayload) {
         emit_window_tabs(self.app, tabs);
-        crate::chrome::push_title(self.app, tabs);
+        crate::shell_surface::of(self.app).tabs_changed(tabs);
         crate::commands::library_view::publish_selection(self.app);
     }
 }
@@ -169,7 +167,7 @@ impl AgentSpawner for DaemonSpawner<'_> {
 }
 
 // ── Owning adapters held by the command table ──────────────────────────────────────────────
-// Reuses the same implementation as the four adapters above: the table's handlers must be `'static`, so they cannot hold borrowed references, yet writing the emit · window build · spawn logic twice would diverge the human path and the LLM path again (the very 2 code paths ADR-0081 decision 3 meant to eliminate). So the owning type lends its own to the implementation above — one copy of the logic.
+// Reuses the same implementation as the three adapters above: the table's handlers must be `'static`, so they cannot hold borrowed references, yet writing the emit · subscription resync · spawn logic twice would diverge the human path and the LLM path again (the very 2 code paths ADR-0081 decision 3 meant to eliminate). So the owning type lends its own to the implementation above — one copy of the logic.
 
 pub(crate) struct OwnedEvents {
     pub(crate) app: AppHandle,
@@ -217,53 +215,6 @@ impl crate::state::restore::SubscriptionSource for AppSubscriptions {
     }
 }
 
-struct OwnedWindowHost {
-    app: AppHandle,
-}
-
-impl WindowHost for OwnedWindowHost {
-    fn open(&self, label: &str) -> Result<(), String> {
-        TauriWindowHost { app: &self.app }.open(label)
-    }
-
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
-        TauriWindowHost { app: &self.app }.open_at(label, at, activate)
-    }
-
-    fn close(&self, label: &str) {
-        TauriWindowHost { app: &self.app }.close(label);
-    }
-
-    fn is_open(&self, label: &str) -> bool {
-        TauriWindowHost { app: &self.app }.is_open(label)
-    }
-
-    fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
-        TauriWindowHost { app: &self.app }.move_window(label, at)
-    }
-
-    fn record_placement(&self, label: &str) {
-        TauriWindowHost { app: &self.app }.record_placement(label);
-    }
-
-    // ADR-0299
-    fn claim_spare(&self) -> Option<SpareClaim> {
-        TauriWindowHost { app: &self.app }.claim_spare()
-    }
-
-    fn committed(&self, claim: &SpareClaim) {
-        TauriWindowHost { app: &self.app }.committed(claim);
-    }
-
-    fn release_spare(&self, claim: &SpareClaim) {
-        TauriWindowHost { app: &self.app }.release_spare(claim);
-    }
-
-    fn require_ui(&self) -> Result<(), String> {
-        TauriWindowHost { app: &self.app }.require_ui()
-    }
-}
-
 /// The bus table's spawner (`agent.spawnInto`) — its answer carries the notices to the caller, so the reply records them.
 pub(crate) struct OwnedSpawner {
     pub(crate) client: Arc<DaemonClient>,
@@ -287,7 +238,7 @@ impl AgentSpawner for OwnedSpawner {
     }
 }
 
-/// The bundle of ports the layout command table holds — made once by the assembly part (`lib.rs` setup). It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance managed in the builder (else the two paths see different values · push orders · in-progress markers).
+/// The bundle of ports the layout command table holds — made once by the assembly part (`lib.rs` setup). It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance managed in the builder (else the two paths see different values · push orders · in-progress markers), and `windows` · `control` are the two window ports managed in setup.
 #[allow(clippy::too_many_arguments)]
 pub fn command_ports(
     app: AppHandle,
@@ -299,6 +250,8 @@ pub fn command_ports(
     themes: ThemeControl,
     restore: Arc<RestoreCoordinator>,
     launch_blocks: Arc<crate::launch_block::LaunchBlocks>,
+    windows: Arc<dyn WindowHost>,
+    control: Arc<dyn WindowControl>,
 ) -> crate::layout::commands::LayoutPorts {
     crate::layout::commands::LayoutPorts {
         state,
@@ -307,10 +260,10 @@ pub fn command_ports(
             client: Arc::clone(&client),
         }),
         events: Arc::new(OwnedEvents { app: app.clone() }),
-        windows: Arc::new(OwnedWindowHost { app: app.clone() }),
+        windows,
         labels,
         spawner: Arc::new(OwnedSpawner { client }),
-        control: Arc::new(TauriWindowControl::new(app.clone())),
+        control,
         themes: themes.clone(),
         settings,
         settings_events: Arc::new(TauriSettingsEvents::new(app.clone(), themes)),
@@ -352,6 +305,7 @@ pub async fn create_window(
     router: State<'_, Arc<OutputRouter>>,
     counter: State<'_, Arc<PopupCounter>>,
     client: State<'_, Arc<DaemonClient>>,
+    host: State<'_, Arc<dyn WindowHost>>,
 ) -> Result<NewWindow, String> {
     apply::create_window(
         &state,
@@ -360,7 +314,7 @@ pub async fn create_window(
             client: &client,
         },
         &TauriEvents { app: &app },
-        &TauriWindowHost { app: &app },
+        &**host,
         &**counter,
     )
 }
@@ -419,6 +373,7 @@ pub async fn close_tab(
     state: State<'_, LayoutState>,
     router: State<'_, Arc<OutputRouter>>,
     client: State<'_, Arc<DaemonClient>>,
+    host: State<'_, Arc<dyn WindowHost>>,
     window: String,
     view: Uuid,
 ) -> Result<(), String> {
@@ -430,7 +385,7 @@ pub async fn close_tab(
             client: &client,
         },
         &TauriEvents { app: &app },
-        &TauriWindowHost { app: &app },
+        &**host,
         &window,
         view,
     )
@@ -580,7 +535,12 @@ pub struct SettingsShown {
 /// ⚙ → `apply::open_settings` — the same function as the bus `settings.open` (ADR-0462). On the blocking pool: it may build a
 /// window (an `async fn` alone still runs the build on a runtime worker — the `window_control` reason) and waits for the raise job.
 #[tauri::command]
-pub async fn open_settings(app: AppHandle, tab: Option<String>) -> Result<SettingsShown, String> {
+pub async fn open_settings(
+    app: AppHandle,
+    host: State<'_, Arc<dyn WindowHost>>,
+    control: State<'_, Arc<dyn WindowControl>>,
+    tab: Option<String>,
+) -> Result<SettingsShown, String> {
     // ADR-0292: `try_state`, not `state` — the daemon client is managed only when its runtime builds (`lib.rs` setup), and a
     //   panic in this command would end the shell.
     let (Some(state), Some(router), Some(client), Some(counter)) = (
@@ -600,6 +560,7 @@ pub async fn open_settings(app: AppHandle, tab: Option<String>) -> Result<Settin
         client.inner().clone(),
         counter.inner().clone(),
     );
+    let (host, control) = (host.inner().clone(), control.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
         let opened = apply::open_settings(
             &state,
@@ -608,9 +569,9 @@ pub async fn open_settings(app: AppHandle, tab: Option<String>) -> Result<Settin
                 client: &client,
             },
             &TauriEvents { app: &app },
-            &TauriWindowHost { app: &app },
+            &*host,
             &*counter,
-            &TauriWindowControl::new(app.clone()),
+            &*control,
             tab.as_deref(),
         )
         .map_err(|e| e.to_string())?;
@@ -825,6 +786,7 @@ pub async fn move_slot_to_window(
     router: State<'_, Arc<OutputRouter>>,
     counter: State<'_, Arc<PopupCounter>>,
     client: State<'_, Arc<DaemonClient>>,
+    host: State<'_, Arc<dyn WindowHost>>,
     view_id: Uuid,
     slot_id: Uuid,
     to_window: Option<String>,
@@ -839,7 +801,7 @@ pub async fn move_slot_to_window(
             client: &client,
         },
         &TauriEvents { app: &app },
-        &TauriWindowHost { app: &app },
+        &**host,
         &**counter,
         view_id,
         slot_id,
@@ -912,6 +874,24 @@ mod tests {
                 "notices_changed": true,
             })
         );
+    }
+
+    /// A tab notice goes to the page first, then to the shell surface (the OS window title), then the library selection follows.
+    // ADR-0551
+    #[test]
+    fn a_tab_notice_is_emitted_before_the_shell_surface_gets_its_title() {
+        let item = squashed_item("impl LayoutEvents for TauriEvents");
+        let body = &item[item.find("fnwindow_tabs_updated").expect("the notice")..];
+        let at = |call: &str| {
+            body.find(call)
+                .unwrap_or_else(|| panic!("{call} not found: {body}"))
+        };
+        let (event, title, selection) = (
+            at("emit_window_tabs(self.app,tabs);"),
+            at("shell_surface::of(self.app).tabs_changed(tabs);"),
+            at("publish_selection(self.app);"),
+        );
+        assert!(event < title && title < selection, "{body}");
     }
 
     /// ★Each spawner asks for its own delivery mode★ — the bus spawner's reply records the notices (its caller reads

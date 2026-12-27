@@ -338,7 +338,7 @@ fn ensure_with(
                 dead_candidate = Some(info);
             }
             AcceptCheck::VersionMismatch { daemon } => {
-                // Do not cover a live daemon with a spawn; fail clearly (restart policy is the DaemonClient's).
+                // Do not cover a live daemon with a spawn; fail clearly (restart policy is `LocalDaemon`'s).
                 return Err(DiscoveryError::VersionMismatch {
                     daemon,
                     expected: PROTOCOL_VERSION,

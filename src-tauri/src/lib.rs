@@ -5,6 +5,8 @@ mod chrome;
 pub mod commands;
 pub mod daemon_client;
 pub mod data_layout;
+// The PC's shell surface — window titles and the tray (ADR-0551).
+mod desktop_surface;
 pub mod discovery;
 mod file_hooks;
 mod first_paint;
@@ -16,6 +18,8 @@ pub mod layout;
 pub mod output_channel;
 pub mod output_router;
 pub mod settings;
+// What shared code tells the parts only a PC has — window titles and the tray (ADR-0551).
+mod shell_surface;
 // Start at sign-in — one per-install `Run` value (ADR-0455).
 mod sign_in;
 pub mod spare;
@@ -207,6 +211,11 @@ pub fn run() {
     ));
 
     let mut builder = tauri::Builder::default();
+    // Managed before any plugin; it gets the app handle first thing in the boot plugin's setup.
+    // ADR-0551
+    let surface = std::sync::Arc::new(crate::desktop_surface::DesktopSurface::new());
+    let boot_surface = surface.clone();
+    builder = builder.manage(surface as std::sync::Arc<dyn crate::shell_surface::ShellSurface>);
     // The single-instance plugin is registered first (plugin convention), always (ADR-0029).
     // ★"Global single" = the bundle identifier★: the plugin names the Windows mutex `{identifier}-sim` (tauri-plugin-single-instance 2.4.2 `platform_impl/windows.rs:67`), so two builds sharing the identifier kill each other. The dev build splits the identifier through the `src-tauri/tauri.dev.conf.json` overlay and coexists with the release. ★Do not unify the two identifiers★.
     // A second run without `--hidden` is a person running the app again — the same show as a tray click (`on_relaunch`). (TRD S26-window-chrome §6-2)
@@ -228,6 +237,7 @@ pub fn run() {
             restore: restore.clone(),
             settings: settings.clone(),
         },
+        move |app| boot_surface.attach(app.clone()),
     ));
     builder = builder.plugin(tauri_plugin_opener::init());
     // Native folder picker — the shell's invoke `os_pick_folder` (`commands/local_os.rs`, ADR-0492) calls it through the Rust API; the webview holds no dialog permission.
@@ -364,20 +374,36 @@ pub fn run() {
             ));
             app.manage(view_commands.clone());
 
-            // ── DaemonClient (single authority of the daemon WS connection) registration ──────────
-            // A client owning a dedicated multithreaded runtime (setup is outside a tokio context — `DaemonClient::new_real_with_owned_runtime`).
-            // Only the cmd plane is wired here; the launch start (or attach) runs after the tray below — windows only attach (ADR-0442).
-            match crate::daemon_client::DaemonClient::new_real_with_owned_runtime(
-                router.clone(),
-                registry.clone(),
-                app.handle().clone(),
-                std::sync::Arc::new(LayoutAgentNames {
-                    layout: setup_layout.clone(),
+            // ── The two window ports — invokes take them as state, the command table as arguments ──
+            // Managed before the first window and with or without a daemon client: the drawn caption buttons work without a daemon.
+            // ADR-0551
+            let windows: std::sync::Arc<dyn crate::layout::WindowHost> =
+                std::sync::Arc::new(crate::commands::popout::OwnedWindowHost {
                     app: app.handle().clone(),
-                }),
-            ) {
-                Ok(client) => {
-                    let client = std::sync::Arc::new(client);
+                });
+            let window_control: std::sync::Arc<dyn crate::layout::window_ctl::WindowControl> =
+                std::sync::Arc::new(crate::commands::window_ctl::TauriWindowControl::new(
+                    app.handle().clone(),
+                ));
+            app.manage(windows.clone());
+            app.manage(window_control.clone());
+
+            // ── DaemonClient (single authority of the daemon WS connection) registration ──────────
+            // A client owning a dedicated multithreaded runtime (setup is outside a tokio context — `daemon_client::client_runtime`), and around it the start and stop of this machine's daemon (`LocalDaemon`, ADR-0551), whose boot hold is on before any window exists.
+            // Only the cmd plane is wired here; the launch start (or attach) runs after the tray below — windows only attach (ADR-0442).
+            match crate::daemon_client::client_runtime() {
+                Ok(rt) => {
+                    let local = crate::daemon_client::local::LocalDaemon::new_real(
+                        rt,
+                        router.clone(),
+                        registry.clone(),
+                        app.handle().clone(),
+                        std::sync::Arc::new(LayoutAgentNames {
+                            layout: setup_layout.clone(),
+                            app: app.handle().clone(),
+                        }),
+                    );
+                    let client = local.client().clone();
                     // The launch-block windows — one instance for the bus table, the webview invokes and the `Destroyed` arm; its reasons
                     //   store is the one `forward_daemon_command` writes.
                     let launch_blocks = std::sync::Arc::new(crate::launch_block::LaunchBlocks::new(
@@ -398,6 +424,7 @@ pub fn run() {
                         }),
                         std::sync::Arc::new(crate::commands::preset_drafts::TauriDraftEvents {
                             app: app.handle().clone(),
+                            held_quit: crate::app_exit::held_quit(app.handle()),
                         }),
                         std::sync::Arc::new(crate::layout::preset_drafts::DirDisk::new(
                             crate::discovery::resolve_data_layout()
@@ -430,6 +457,8 @@ pub fn run() {
                                     theme_control.clone(),
                                     setup_restore.clone(),
                                     launch_blocks,
+                                    windows,
+                                    window_control,
                                 ),
                             ),
                             crate::layout::commands::CATALOG_VERSION,
@@ -444,6 +473,7 @@ pub fn run() {
                     //   (`ui_language_changed`).
                     client.set_ui_language(crate::ui_text::Lang::from_settings(&settings).code());
                     app.manage(client);
+                    app.manage(std::sync::Arc::new(local));
                 }
                 Err(e) => {
                     tracing::warn!("failed to create the DaemonClient runtime (no daemon commands, app continues): {e}")
@@ -496,18 +526,20 @@ pub fn run() {
             tray::spawn_daemon_op_watch(&app.handle().clone());
 
             // ADR-0442: the app process starts the daemon at launch in every launch mode when `daemon.startOnLaunch` is on — the token is taken here on the main thread, the start runs on a worker and refreshes the tray icon when it answered; off → it only attaches to a daemon left running. After the command table (the first `LinkUp` registers the shell commands) and after the tray.
-            if let Some(client) = app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>() {
-                let client = client.inner().clone();
+            if let Some(daemon) =
+                app.try_state::<std::sync::Arc<crate::daemon_client::local::LocalDaemon>>()
+            {
+                let daemon = daemon.inner().clone();
                 match launch_daemon_plan(settings.starts_daemon_on_launch()) {
                     LaunchDaemon::Start => {
-                        let token = client.start_token();
+                        let token = daemon.start_token();
                         let app = app.handle().clone();
                         tauri::async_runtime::spawn_blocking(move || {
-                            client.launch_start_blocking(token);
+                            daemon.launch_start_blocking(token);
                             crate::tray::actions::refresh_tray_icon(&app);
                         });
                     }
-                    LaunchDaemon::AttachOnly => client.attach_at_launch(),
+                    LaunchDaemon::AttachOnly => daemon.attach_at_launch(),
                 }
             }
             Ok(())
