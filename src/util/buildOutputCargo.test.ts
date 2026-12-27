@@ -1,7 +1,7 @@
 // ADR-0543: the runner `scripts/build-output/run-cargo.mjs` — what reaches its caller (output, exit code, end) and when it records or
 //   starts a cleaning. A real child process runs it over a fake cargo that plays the lines and the exit code a test gives it.
 // Placement exception = the same as `devConfigOverlay.test.ts` (the target is in `scripts/`, and vitest only collects `src/**`).
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 declare function require(id: string): {
   join(...parts: string[]): string
@@ -36,6 +36,7 @@ const SCRIPTS = join(process.cwd(), 'scripts')
 // Real: on macOS the temporary folder is a link, and a child process reports its working directory without it.
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'build-output-')))
 const HANG_GUARD = 60_000
+vi.setConfig({ testTimeout: HANG_GUARD }) // no test here measures time; a cold start of powershell.exe alone can pass the default 5 s
 
 // Plays the file SCENARIO: writes its own arguments, starts the `grandchild` and waits until it is up, prints `out` and `err`, exits
 //   with `code`. `thenBreak` = a file the runner writes: once it is there, a folder takes its place before the exit.
