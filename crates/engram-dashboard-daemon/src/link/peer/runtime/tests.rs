@@ -671,9 +671,16 @@ fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
         config.lan,
         Some(LanConfig {
             service_name: LAN_SERVICE.to_string(),
-            name: "home".to_string()
+            name: "home".to_string(),
+            announce: true,
         })
     );
+
+    let kept = on_this_machine(config);
+    assert!(kept.loopback_only);
+    assert_eq!(kept.relay, adapter::Helper::Disabled);
+    assert_eq!(kept.address_lookup, adapter::Helper::Disabled);
+    assert_eq!(kept.lan, None);
 }
 
 /// ADR-0464 decision 3: the typed address only with External direct on; the last addresses with Same network or External direct on.

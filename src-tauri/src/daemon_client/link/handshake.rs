@@ -1,6 +1,6 @@
-//! The shell side of the daemon handshake as a transport [`Handshake`] (TRD S21 trd-3 §6-2 U2 · §3-0 ⑤ · D20 ①). Two steps: `start` sends the Auth frame, the daemon's `Hello` ends the handshake. An `Error` frame before `Hello` ends the handshake as a terminal refusal (`HANDSHAKE_REJECTED` — no retry, no budget): a net-era daemon closed without a close code after it (the current one sends a code), which the transport would read as "could not connect" and retry without limit — the Error frame ends the handshake either way, and no refusal is retried on the local path (ADR-0346). Which refusal it was (token · version · other) is never read from the daemon's text — the text is only logged, masked. Anything else arriving before `Hello` is dropped.
+//! The shell side of the daemon handshake as a transport [`Handshake`] (TRD S21 trd-3 §6-2 U2 · §3-0 ⑤ · D20 ①). Two steps: `start` sends the Auth frame, the daemon's `Hello` ends the handshake. ★An `Error` frame before `Hello` does not end it★: the daemon closes right after with a code, and that code says which refusal it was (`TransportEvent::refusal`) — ended here, every refusal would read as the same one. The frame's text is only logged, masked, and never read for a decision (ADR-0342). A daemon that closes without a code after it reads as "could not connect". Anything else arriving before `Hello` is dropped.
 //! The credential comes from a [`CredentialSlot`] that the same registration's dialer fills on every dial (`link::dialer`) — one attempt's dial and handshake run in that order on one supervisor task, so the credential read for an attempt reaches its Auth frame. The slot also carries the daemon that attempt dialed; the handshake's `Hello` queues it as connected — the transport turns that `Done` into the next `Connected` in the same step, so the queue is in the order of the registration's `Connected` events (ADR-0445).
-// ADR-0310 · ADR-0346
+// ADR-0310 · ADR-0346 · ADR-0554
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -134,20 +134,15 @@ impl Handshake for ShellHandshake {
             }
             Ok(AgentEvent::Error { message, .. }) => {
                 match self.loggable(&message) {
-                    Some(detail) => tracing::warn!(
-                        %detail,
-                        "the daemon refused the handshake — not retrying"
-                    ),
+                    Some(detail) => {
+                        tracing::warn!(%detail, "the daemon refused the handshake")
+                    }
                     None => tracing::warn!(
                         detail_bytes = message.len(),
-                        "the daemon refused the handshake — not retrying (its text carries the token and is not logged)"
+                        "the daemon refused the handshake (its text carries the token and is not logged)"
                     ),
                 }
-                HandshakeStep::Reject {
-                    kind: RejectKind::Terminal,
-                    last: None,
-                    reason: "the shell gives up after the daemon's refusal".into(),
-                }
+                HandshakeStep::Await
             }
             Ok(_) | Err(_) => HandshakeStep::Await,
         }
@@ -225,21 +220,17 @@ mod tests {
     }
 
     #[test]
-    fn an_error_frame_is_a_terminal_refusal_whose_reason_quotes_nothing_the_daemon_sent() {
+    fn an_error_frame_leaves_the_refusal_to_the_close_code_that_follows() {
         let error = text(&AgentEvent::Error {
             request_id: None,
             message: "auth failed".into(),
             launch_blocked: None,
             created_agent_id: None,
         });
-        match handshake_with(TOKEN).on_frame(&error) {
-            HandshakeStep::Reject {
-                kind: RejectKind::Terminal,
-                last: None,
-                reason,
-            } => assert!(!reason.contains("auth failed"), "{reason}"),
-            other => panic!("expected a terminal refusal, got {other:?}"),
-        }
+        assert!(matches!(
+            handshake_with(TOKEN).on_frame(&error),
+            HandshakeStep::Await
+        ));
     }
 
     #[test]

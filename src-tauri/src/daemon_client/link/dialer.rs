@@ -675,12 +675,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_frame_gives_up_rejected_without_spending_budget() {
+    async fn an_error_frame_waits_for_the_close_code_and_a_terminal_one_gives_up_without_budget() {
         let source = ScriptedSource::new([live(5123, TOKEN_A)]);
         let mut h = Harness::start(source.clone());
         let (endpoint, _) = h.next_link().await;
 
         endpoint.push(daemon_error());
+        wait_for("the frame is read", || endpoint.unread() == 0).await;
+        settle().await;
+        assert_eq!(h.state(), PeerState::Handshaking);
+        endpoint.reject(Close::new(CloseCode::HANDSHAKE_REJECTED, "auth"));
         assert_gave_up_rejected_after_one_dial(&mut h, &source).await;
     }
 
@@ -695,14 +699,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_frame_before_a_4006_close_gives_up_instead_of_retrying() {
-        let source = ScriptedSource::new([live(5123, TOKEN_A), live(5123, TOKEN_B)]);
+    async fn an_error_frame_leaves_the_kind_of_the_refusal_to_the_close_code() {
+        let source = ScriptedSource::new([live(5123, TOKEN_A)]);
         let mut h = Harness::start(source.clone());
         let (endpoint, _) = h.next_link().await;
 
         endpoint.push(daemon_error());
         endpoint.reject(Close::new(CloseCode::HANDSHAKE_RETRYABLE, "stale token"));
-        assert_gave_up_rejected_after_one_dial(&mut h, &source).await;
+        // Whether that one is asked again is the driver's (`connection`).
+        wait_for("backoff", || h.state() == PeerState::Backoff).await;
+        assert!(matches!(
+            h.connect_failures().as_slice(),
+            [ConnectFailure::Rejected {
+                code: CloseCode::HANDSHAKE_RETRYABLE,
+                ..
+            }]
+        ));
     }
 
     #[tokio::test]

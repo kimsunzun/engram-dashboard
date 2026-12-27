@@ -191,6 +191,8 @@ pub struct LanConfig {
     /// boundary; empty = no name announced — a name announced before goes with the next publish (`iroh-mdns-address-lookup` 0.6.1 rebuilds the record on
     /// every update and writes the name only when there is one).
     pub name: String,
+    /// Whether this node tells the LAN it is there. `false` = it only looks others up: a node that takes no links has nothing to be found for.
+    pub announce: bool,
 }
 
 /// The most bytes of [`LanConfig::name`] that go out — iroh's cap on the data it carries beside a record (`UserData::MAX_LENGTH`).
@@ -249,7 +251,7 @@ pub struct IrohConfig {
     /// ★[`Helper::Disabled`] = no lookup server★ — nothing goes to a pkarr or DNS server, so beyond the LAN a peer is reached only through the relay map
     /// and the direct addresses a dial gives. mDNS ([`IrohConfig::lan`]) is not part of this setting.
     pub address_lookup: Helper,
-    /// Announce and discover nodes on the LAN by mDNS (`iroh-mdns-address-lookup`); `None` = off. ★It announces this node's id, LAN addresses and
+    /// Announce and discover nodes on the LAN by mDNS (`iroh-mdns-address-lookup`); `None` = off. ★With [`LanConfig::announce`] it announces this node's id, LAN addresses and
     /// [`LanConfig::name`] to the whole LAN★.
     pub lan: Option<LanConfig>,
 }
@@ -297,6 +299,11 @@ impl fmt::Debug for IrohAcceptPolicy {
             .field("max_pending", &self.max_pending)
             .finish_non_exhaustive()
     }
+}
+
+/// A new random secret key, from the OS generator ([`IrohConfig::secret_key`]).
+pub fn generate_secret_key() -> [u8; 32] {
+    SecretKey::generate().to_bytes()
 }
 
 /// The 32-byte public half of `secret_key` — the node id an endpoint built from that key gets ([`IrohEndpoint::id`]), without building
@@ -398,6 +405,7 @@ impl IrohEndpoint {
         Self::bind_with(config, accept, clock, |lan, id| {
             let mdns = MdnsAddressLookup::builder()
                 .service_name(lan.service_name.clone())
+                .advertise(lan.announce)
                 .build(id)
                 .map_err(|e| LinkError::new(format!("iroh mDNS: {}", chain(&e))))?;
             Ok(Box::new(mdns))
@@ -687,6 +695,9 @@ fn builder(config: &IrohConfig, relay: RelayMode) -> Result<Builder, LinkError> 
         ))
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
+        // Off on Android: a network driver may refuse batched sends (EIO; the emulator's Wi-Fi does). noq-udp then stops batching on that socket, but iroh 1.4.1 reads the
+        //   batch limit once per connection (`Transports::create_sender`), so the connection that met it batches on and sends nothing more (measured 2026-12-27).
+        .enable_segmentation_offload(!cfg!(target_os = "android"))
         .build();
     Ok(builder
         .secret_key(SecretKey::from_bytes(&config.secret_key))
@@ -2242,6 +2253,7 @@ mod tests {
             lan: Some(LanConfig {
                 service_name: "engram-test".into(),
                 name: name.into(),
+                announce: true,
             }),
             ..loopback(seed)
         }

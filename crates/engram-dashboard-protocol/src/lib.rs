@@ -30,6 +30,8 @@ mod ids;
 mod messages;
 // ADR-0394: the peer state the app shows (the PC connection tab, the approval popup).
 mod peer;
+// ADR-0389 · ADR-0552: the ID of a PC or a phone and its text forms.
+pub mod peer_id;
 // ADR-0231: placeholder for the seq of an output event that could not be carried — the daemon sink and the shell relay share one set.
 mod placeholder;
 mod secret;

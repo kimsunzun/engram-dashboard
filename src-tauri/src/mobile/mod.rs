@@ -11,8 +11,8 @@ mod answers;
 // The invokes a phone answers in its own way.
 #[cfg(not(test))]
 mod invokes;
-// The link of a phone that knows no PC yet.
-mod no_link;
+// The link to the PC (ADR-0552).
+mod link;
 // The phone's `run()` — plugins, start-up, the one window, events.
 #[cfg(not(test))]
 pub(crate) mod run;

@@ -189,12 +189,26 @@ const DIAL_PREFIX: &str = "peer:";
 // ADR-0465
 const LAN_SERVICE: &str = "engram-peer";
 
+/// `1` = the peer link of this dev daemon stays on this machine: bound to 127.0.0.1, with no relay, no lookup server and no announcement, whatever its settings say. For an
+/// emulator on the same PC, which reaches its loopback. ★Read in debug builds only★ — a release build has neither the name nor the way.
+#[cfg(debug_assertions)]
+const ENV_LOOPBACK: &str = "ENGRAM_DEV_PEER_LOOPBACK";
+
+fn loopback_asked() -> bool {
+    #[cfg(debug_assertions)]
+    let asked = std::env::var_os(ENV_LOOPBACK).is_some_and(|value| value == "1");
+    #[cfg(not(debug_assertions))]
+    let asked = false;
+    asked
+}
+
 /// How the endpoint binds, and what this machine is called.
 #[derive(Debug, Clone)]
 pub(crate) struct LinkSettings {
     /// The dev build's default port (data root `.engram-dev`) instead of release's.
     pub(crate) dev: bool,
-    /// Bind 127.0.0.1 only — in-process tests (nothing leaves the machine, no firewall prompt).
+    /// Bind 127.0.0.1 only and contact nothing outside — in-process tests and a dev daemon that asks for it ([`loopback_asked`]): nothing leaves the machine, no
+    ///   firewall prompt.
     pub(crate) loopback_only: bool,
     /// The OS computer name, read once at start — the LAN name's default ([`lan_name`]); `None` = unknown.
     pub(crate) computer_name: Option<String>,
@@ -212,7 +226,7 @@ impl LinkSettings {
         };
         Self {
             dev: Self::dev_build(),
-            loopback_only: false,
+            loopback_only: loopback_asked(),
             computer_name,
         }
     }
@@ -2038,7 +2052,18 @@ fn iroh_config(
         lan: want.lan.then(|| LanConfig {
             service_name: LAN_SERVICE.to_string(),
             name: name.to_string(),
+            announce: true,
         }),
+    }
+}
+
+/// `config` without what reaches past this machine — a loopback bind alone does not stop mDNS or the helper servers.
+fn on_this_machine(config: IrohConfig) -> IrohConfig {
+    IrohConfig {
+        relay: adapter::Helper::Disabled,
+        address_lookup: adapter::Helper::Disabled,
+        lan: None,
+        ..config
     }
 }
 
@@ -2750,6 +2775,11 @@ impl Actor {
             &name,
             offered_protocols(published.pcs_may_link()),
         );
+        let config = if self.core.settings.loopback_only {
+            on_this_machine(config)
+        } else {
+            config
+        };
         let accept = IrohAcceptPolicy {
             accept_if: {
                 let (gate, endpoint) = (self.core.clone(), want.clone());

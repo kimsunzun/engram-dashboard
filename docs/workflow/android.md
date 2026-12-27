@@ -70,6 +70,17 @@ E=$(cygpath -u "$ANDROID_HOME/emulator"); PATH="$E/lib64:$E/lib64/qt/lib:$E/lib6
 - `emulator -accel-check` can say that Hyper-V has to be off. It does not: the Windows hypervisor is used.
 - Booted = `adb -s emulator-5580 shell getprop sys.boot_completed` prints 1. Off = `adb -s emulator-5580 emu kill`.
 
+## A PC for the emulator
+
+The emulator reaches the loopback of this PC as `10.0.2.2`. A debug daemon keeps its peer link on this machine when `ENGRAM_DEV_PEER_LOOPBACK=1` is set at its start: bound to 127.0.0.1, no relay, no lookup server, no announcement, whatever its settings say (`link/peer/runtime.rs`; a release build does not read it). Give it a data folder of its own.
+
+1. Start `target/debug/engram-dashboard-daemon.exe` through `scripts/launch-detached.ps1` with `-EnvVars 'ENGRAM_DATA_DIR=<folder>','ENGRAM_DEV_PEER_LOOPBACK=1'`.
+2. As the PC's app, on that daemon: `peer.setNetwork {"direct": true, "port": "47199"}`, then `phone.setAccess {"enabled": true}`. Look that the port is bound on 127.0.0.1 only: `Get-NetUDPEndpoint -OwningProcess <pid>`.
+3. On the phone, until its settings page is there: `node scripts/cdp.mjs eval "window.__TAURI__.core.invoke('phone_link_set_pc', { id: '<PC ID>', name: 'pc', address: '10.0.2.2:47199' })"`. The state is `phone_link_state`.
+4. As the PC's app: `phone.add {"id": "<phone ID>", "name": "emulator"}`. An agent, so `engram.exe` too, is refused here (ADR-0553).
+
+Adding a PC turns Same network on in the app, and the emulator hands multicast on to the PC's network. Where that must not happen, close the way inside the emulator first (`adb root`, then an `iptables` rule on `OUTPUT` that lets only `10.0.2.0/24` through).
+
 ## What is not here
 
-Signing for release and publishing are not decided. The app knows no PC yet and says "No PC added yet." (S75 stage 3 brings the link).
+Signing for release and publishing are not decided.

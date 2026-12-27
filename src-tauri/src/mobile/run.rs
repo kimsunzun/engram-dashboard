@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use tauri::plugin::PluginApi;
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry};
 
 use super::window::{NoBlockWindows, OneWindow, OneWindowRestore, PhoneWindow, Shown};
@@ -36,20 +37,26 @@ fn check_writable(root: &Path) -> std::io::Result<()> {
     engram_dashboard_base::writable::probe_write_in(root)
 }
 
-fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
+fn start(
+    app: &AppHandle,
+    api: &PluginApi<Wry, ()>,
+    shown: Arc<Shown>,
+) -> Result<Started, Box<dyn std::error::Error>> {
     // Nothing falls back to another folder: an app that saves somewhere else, or nowhere, without a word is worse than one that does not start.
     let root = app.path().app_data_dir()?;
     let unwritable = check_writable(&root).err().map(|e| e.to_string());
     let paths = DataLayout::new(&root);
+    let link_dir = paths.shell_state_dir();
     // Android decides where its WebView keeps data and ignores a folder given to it, so there is nothing to check.
     let webview_env = Arc::new(WebviewEnv::new(paths.webview_dir(), |_| Ok(())));
     let shell = Shell::load(paths);
     shell.manage(app.clone(), webview_env.clone(), Arc::new(NoSurface));
     shell.boot(app, unwritable);
+    let phone_link = super::link::start(app, api, &link_dir)?;
     let connected = shell.connect(
         app,
         ConnectParts {
-            link: |_: &tokio::runtime::Handle, _| super::no_link::parts(),
+            link: |rt: &tokio::runtime::Handle, _| phone_link.parts(rt),
             windows: Arc::new(OneWindow),
             window_control: Arc::new(PhoneWindow { shown }),
             block_windows: Arc::new(NoBlockWindows),
@@ -63,6 +70,7 @@ fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
     if let Some(client) = &connected.client {
         // ADR-0372
         client.set_ui_language(crate::ui_text::Lang::from_settings(&shell.settings).code());
+        phone_link.attach(client.clone());
     }
     Ok(Started {
         shell,
@@ -116,8 +124,8 @@ pub(crate) fn run() {
     let plugin_shown = shown.clone();
     let plugin_started = started.clone();
     let start_plugin = tauri::plugin::Builder::<Wry>::new(START_PLUGIN_NAME)
-        .setup(move |app, _api| {
-            let made = start(app, plugin_shown)?;
+        .setup(move |app, api| {
+            let made = start(app, &api, plugin_shown)?;
             // A plugin's setup runs once.
             let _ = plugin_started.set(made);
             Ok(())
@@ -133,10 +141,14 @@ pub(crate) fn run() {
             let started = setup_started.get().ok_or("the start-up did not run")?;
             open_window(app.handle(), started)
         })
-        .on_window_event(move |_, event| match event {
-            WindowEvent::Resumed => shown.set(true),
-            WindowEvent::Suspended => shown.set(false),
-            _ => {}
+        .on_window_event(move |window, event| {
+            let in_front = match event {
+                WindowEvent::Resumed => true,
+                WindowEvent::Suspended => false,
+                _ => return,
+            };
+            shown.set(in_front);
+            super::link::front(window, in_front);
         })
         // The invokes a phone has beside the shared ones. What only a PC has is absent, and the page has to treat that.
         // ADR-0551
@@ -151,6 +163,12 @@ pub(crate) fn run() {
             super::invokes::window_frame,
             super::invokes::tab_drop,
             super::background::app_to_background,
+            super::link::invokes::phone_link_state,
+            super::link::invokes::phone_link_set_pc,
+            super::link::invokes::phone_link_remove_pc,
+            super::link::invokes::phone_link_ask_again,
+            super::link::invokes::phone_link_set_methods,
+            super::link::invokes::phone_link_new_id,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

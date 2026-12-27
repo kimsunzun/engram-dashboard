@@ -67,7 +67,7 @@ impl RecordingEvents {
 
 const STATUS_TAG: &str = "status:";
 
-/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop` · `other_account` · `account_unverified` · `no_pc_added` · `unprotected_volume` · `volume_unreadable` — then `:<cause>` when a start failure cause rides along.
+/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop` · `other_account` · `account_unverified` · `no_pc_added` · `not_added` · `removed` · `access_off` · `other_version` · `unprotected_volume` · `volume_unreadable` — then `:<cause>` when a start failure cause rides along.
 pub(crate) fn status_line(status: &ConnectionStatus) -> String {
     let word = serde_json::to_value(status.state).expect("a state word");
     let band = match status.band {
@@ -79,6 +79,10 @@ pub(crate) fn status_line(status: &ConnectionStatus) -> String {
         Some(Band::Account { unverified: false }) => "other_account",
         Some(Band::Account { unverified: true }) => "account_unverified",
         Some(Band::NoPcAdded) => "no_pc_added",
+        Some(Band::NotAdded { removed: false }) => "not_added",
+        Some(Band::NotAdded { removed: true }) => "removed",
+        Some(Band::AccessOff) => "access_off",
+        Some(Band::OtherVersion { .. }) => "other_version",
         Some(Band::Volume { unreadable: false }) => "unprotected_volume",
         Some(Band::Volume { unreadable: true }) => "volume_unreadable",
     };
@@ -126,6 +130,10 @@ impl DaemonEvents for RecordingEvents {
                 hook();
             }
         }
+    }
+
+    fn daemon_replaced(&self) {
+        self.record("daemon_replaced".to_string());
     }
 
     fn agent_list_updated(&self, agents: &[AgentInfo]) {

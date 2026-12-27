@@ -16,8 +16,8 @@ use engram_dashboard_protocol::{
 };
 use engram_dashboard_transport::testing::{ManualClock, MemoryEndpoint, MemoryNetwork};
 use engram_dashboard_transport::{
-    Arrival, Clock, Close, CloseCode, DialFailure, DisconnectCause, Frame, GaveUpReason, LinkRx,
-    LinkTx, PeerState, QueueFullPolicy,
+    Arrival, Clock, Close, CloseCode, DialFailure, DisconnectCause, Frame, GaveUpReason,
+    LinkRefusal, LinkRx, LinkTx, PeerState, QueueFullPolicy,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::task::JoinHandle;
@@ -26,6 +26,7 @@ use engram_dashboard_command::{CommandDecl, CommandTable, OwnerLookup, OwnerToke
 
 use crate::commands::layout::RouterSubs;
 use crate::daemon_client::inbound::{BoxedTask, InboundReceiver, TaskSpawner, ViewCommandPort};
+use crate::daemon_client::link::after_refusal::{AfterRefusal, NextTry, RefusalRule};
 use crate::daemon_client::link::endpoint::{Current, Endpoint};
 use crate::daemon_client::link::route::{AUTH_REFUSED, VERSION_REFUSED};
 use crate::daemon_client::refusal::RecordingRefusals;
@@ -161,13 +162,21 @@ impl Harness {
 
     /// A client whose link dials through `dialer`, given the harness's network.
     fn with_dialer(now: Current, dialer: impl FnOnce(&MemoryNetwork) -> Arc<dyn Dialer>) -> Self {
+        Self::with(now, dialer, LinkRules::local())
+    }
+
+    fn with(
+        now: Current,
+        dialer: impl FnOnce(&MemoryNetwork) -> Arc<dyn Dialer>,
+        rules: LinkRules,
+    ) -> Self {
         let net = MemoryNetwork::new();
         let clock = ManualClock::new();
         let record = Record::new(now);
         let events = Arc::new(RecordingEvents::default());
         let refusals = Arc::new(RecordingRefusals::new());
         let dialer = dialer(&net);
-        let daemon = Arc::new(LocalDaemon::new_on_link(
+        let daemon = Arc::new(LocalDaemon::new_with_rules(
             Handle::current(),
             dialer.clone(),
             record.clone(),
@@ -177,6 +186,7 @@ impl Harness {
             refusals.clone(),
             crate::pc::daemon::shutdown::inert_ports(dialer),
             crate::pc::daemon::start::inert_ports(),
+            rules,
         ));
         Self {
             net,
@@ -479,14 +489,13 @@ async fn a_daemon_error_in_the_handshake_stops_for_good_without_a_second_dial() 
     let h = Harness::new(live());
     let task = h.ensure();
     let (endpoint, _) = h.next_link().await;
-    // A net-era daemon's refusal: an `Error` frame and a close without a code (the current daemon adds a code; this is the stricter case).
     endpoint.push(text(&AgentEvent::Error {
         request_id: None,
         message: "auth failed".into(),
         launch_blocked: None,
         created_agent_id: None,
     }));
-    endpoint.close();
+    endpoint.reject(LinkRefusal::NotAccepted.close());
     let err = joined("ensure", task).await.expect_err("refused");
     assert!(
         matches!(&err, HandshakeError::AuthRejected(text) if !text.is_empty() && !text.contains("auth failed")),
@@ -912,6 +921,7 @@ impl Bench {
                 usage: SharedUsageInterest::default(),
                 peer_cache: Arc::new(crate::daemon_client::peer_cache::PeerStateCache::default()),
                 attached: Arc::new(NoAttached),
+                rules: LinkRules::local(),
             },
         );
         Self {
@@ -2393,6 +2403,7 @@ struct CacheAtEmit {
 
 impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
     fn connection_status(&self, _: &crate::daemon_client::ConnectionStatus) {}
+    fn daemon_replaced(&self) {}
     fn agent_list_updated(&self, _: &[engram_dashboard_protocol::AgentInfo]) {}
     fn status_changed(
         &self,
@@ -4046,6 +4057,7 @@ fn idle_client() -> Idle {
         Handle::current(),
         None,
         Arc::new(NoAttachedSink),
+        LinkRules::local(),
         Arc::new(RecordingEvents::default()),
         Arc::new(crate::daemon_client::NoAgentNames),
         Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
@@ -4092,6 +4104,10 @@ fn kinds(cmds: &[DriverCmd]) -> Vec<&'static str> {
             DriverCmd::StartBegan => "StartBegan",
             DriverCmd::StartFailed { .. } => "StartFailed",
             DriverCmd::StopReAdded => "StopReAdded",
+            DriverCmd::Hidden => "Hidden",
+            DriverCmd::InFront { .. } => "InFront",
+            DriverCmd::NetworkChanged => "NetworkChanged",
+            DriverCmd::Forget => "Forget",
             DriverCmd::CurrentHandle { .. } => "CurrentHandle",
             DriverCmd::BootStartHeld { .. } => "BootStartHeld",
         })
@@ -4735,6 +4751,7 @@ async fn a_refusal_tells_the_token_from_the_version_in_the_band_and_in_the_answe
         launch_blocked: None,
         created_agent_id: None,
     }));
+    endpoint.reject(LinkRefusal::NotAccepted.close());
     assert_eq!(
         joined("connect", task).await,
         Err(HandshakeError::AuthRejected(AUTH_REFUSED.to_owned()))
@@ -6943,4 +6960,271 @@ async fn a_forwarded_bus_reply_carries_its_socket_marker() {
     let reply = &value["CommandReply"];
     assert_eq!(reply["socket_epoch"], socket, "{value}");
     assert_eq!(reply["reply"]["outcome"]["Ok"]["revision"], 3, "{value}");
+}
+
+// ── refusals that ask again, the front, another daemon ───────────────────────────────────────────
+// ADR-0554
+
+const EAGER: Duration = Duration::from_secs(4);
+const EAGER_FOR: Duration = Duration::from_secs(60);
+const SLOW: Duration = Duration::from_secs(50);
+
+/// Not added: every [`EAGER`], after [`EAGER_FOR`] every [`SLOW`] · version: on a return · a code that is no refusal: goes on · the rest: never.
+struct ByCode;
+
+impl RefusalRule for ByCode {
+    fn after(&self, refusal: Option<LinkRefusal>, asking_for: Duration) -> AfterRefusal {
+        let (band, next) = match refusal {
+            Some(LinkRefusal::NotAdded) => (
+                Band::NotAdded { removed: false },
+                NextTry::After(if asking_for < EAGER_FOR { EAGER } else { SLOW }),
+            ),
+            Some(LinkRefusal::Version { .. }) => {
+                (Band::OtherVersion { older: None }, NextTry::OnReturn)
+            }
+            None => (Band::NotConnected { refused: false }, NextTry::After(SLOW)),
+            Some(_) => (Band::NotConnected { refused: true }, NextTry::Never),
+        };
+        AfterRefusal { band, next }
+    }
+}
+
+impl Harness {
+    fn asking() -> Self {
+        Self::with(
+            live(),
+            MemoryNetwork::dialer,
+            LinkRules {
+                refusals: Arc::new(ByCode),
+                policy: link_policy(),
+            },
+        )
+    }
+
+    /// Everything sent to the actor before is done, and what it did to the peer had time to land.
+    async fn settled(&self) {
+        self.boot_start_held().await;
+        settle().await;
+    }
+
+    async fn dials(&self, n: usize) {
+        wait_for(&format!("dial {n}"), || self.net.dials() == n).await;
+        self.settled().await;
+        assert_eq!(self.net.dials(), n);
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_the_rule_asks_again_is_dialed_after_its_wait_and_slower_later() {
+    let h = Harness::asking();
+    h.net.refuse(LinkRefusal::NotAdded.close());
+    assert!(matches!(
+        joined("ensure", h.ensure()).await,
+        Err(HandshakeError::AuthRejected(_))
+    ));
+    let tries = EAGER_FOR.as_secs() / EAGER.as_secs();
+    for n in 1..=tries as usize {
+        h.dials(n).await;
+        wait_for("the next try is armed", || h.clock.sleeper_due_in(EAGER)).await;
+        h.clock.advance(EAGER);
+    }
+    h.dials(tries as usize + 1).await;
+    wait_for("the slow step", || h.clock.sleeper_due_in(SLOW)).await;
+    assert_eq!(h.statuses(), ["status:down:not_added"], "shown once");
+
+    // Added on the other side: the next try gets through, and nothing is left to ask.
+    h.net.allow();
+    h.clock.advance(SLOW);
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("connected", || {
+        h.client.state() == ConnectionState::Connected
+    })
+    .await;
+    assert_eq!(h.client.status().band, None);
+    h.settled().await;
+    assert!(!h.clock.sleeper_due_in(SLOW) && !h.clock.sleeper_due_in(EAGER));
+}
+
+#[tokio::test]
+async fn a_refused_link_is_asked_only_in_front_and_at_once_on_a_return() {
+    let h = Harness::asking();
+    h.net.refuse(LinkRefusal::NotAdded.close());
+    assert!(joined("ensure", h.ensure()).await.is_err());
+    wait_for("the next try is armed", || h.clock.sleeper_due_in(EAGER)).await;
+    h.client.app_hidden();
+    h.client.network_changed();
+    h.settled().await;
+    for _ in 0..10 {
+        h.clock.advance(SLOW);
+        settle().await;
+    }
+    h.dials(1).await;
+
+    h.client.app_in_front(Duration::ZERO);
+    h.dials(2).await;
+    wait_for("and goes on asking", || h.clock.sleeper_due_in(SLOW)).await;
+}
+
+#[tokio::test]
+async fn a_refusal_that_waits_for_a_return_gets_one_try_and_a_final_one_none() {
+    for (refusal, tries) in [
+        (LinkRefusal::Version { number: Some(1) }, 3),
+        (LinkRefusal::NotAccepted, 1),
+    ] {
+        let h = Harness::asking();
+        h.net.refuse(refusal.close());
+        assert!(joined("ensure", h.ensure()).await.is_err());
+        h.dials(1).await;
+        assert_eq!(h.clock.sleepers(), 0, "{refusal:?} arms no timer");
+        h.client.app_hidden();
+        h.client.app_in_front(Duration::ZERO);
+        h.dials(if tries == 1 { 1 } else { 2 }).await;
+        h.client.network_changed();
+        h.dials(tries).await;
+    }
+}
+
+#[tokio::test]
+async fn a_close_code_the_rule_does_not_stop_at_goes_on_with_the_backoff() {
+    let h = Harness::asking();
+    let task = h.ensure();
+    let (endpoint, _) = h.next_link().await;
+    endpoint.reject(Close::new(CloseCode::PROTOCOL_ERROR, "a bad start"));
+    assert!(joined("ensure", task).await.is_err());
+    wait_for("the backoff", || h.peer_state() == Some(PeerState::Backoff)).await;
+    h.advance_until("the next dial", || h.net.dials() == 2)
+        .await;
+}
+
+#[tokio::test]
+async fn a_changed_network_or_a_return_ends_the_backoff() {
+    let h = Harness::asking();
+    h.net.fail_forever();
+    assert!(joined("ensure", h.ensure()).await.is_err());
+    for (n, wake) in [
+        (2, DaemonClient::network_changed as fn(&DaemonClient)),
+        (3, |client: &DaemonClient| {
+            client.app_hidden();
+            client.app_in_front(Duration::ZERO);
+        }),
+    ] {
+        wait_for("the backoff", || h.peer_state() == Some(PeerState::Backoff)).await;
+        wake(&h.client);
+        h.dials(n).await;
+    }
+}
+
+#[tokio::test]
+async fn a_live_link_survives_a_short_absence_and_is_replaced_after_a_long_one() {
+    let h = Harness::asking();
+    let first = h.connected().await;
+    h.client.network_changed();
+    h.client.app_hidden();
+    h.client.app_in_front(LINK_IDLE_LIMIT);
+    h.dials(1).await;
+    assert_eq!(h.client.state(), ConnectionState::Connected);
+
+    // The other end is gone without a word, so the close of the old link has nobody to take it: it is given up at the write deadline.
+    first.stall_writes(true);
+    h.client.app_hidden();
+    h.client
+        .app_in_front(LINK_IDLE_LIMIT + Duration::from_millis(1));
+    let deadline = link_policy().write_deadline;
+    wait_for("the close waits", || h.clock.sleeper_due_in(deadline)).await;
+    assert_eq!(h.net.dials(), 1);
+    h.clock.advance(deadline);
+    let (second, _) = h.next_link().await;
+    second.push(hello());
+    wait_for("connected again", || {
+        h.states() == ["state:connected", "state:reconnecting", "state:connected"]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn leaving_a_daemon_fails_what_waits_and_the_next_connect_reaches_the_new_one() {
+    let h = Harness::asking();
+    let endpoint = h.connected().await;
+    let client = h.client.clone();
+    let waiting = tokio::spawn(async move {
+        client
+            .send_command(AgentCommand::ListAgents {
+                request_id: RequestId::new(),
+            })
+            .await
+    });
+    h.written(&endpoint).await;
+
+    h.client.leave_daemon();
+    let late = h
+        .client
+        .send_command(AgentCommand::ListAgents {
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert_eq!(late.expect_err("left"), NOT_CONNECTED);
+    assert!(joined("the waiting request", waiting).await.is_err());
+    wait_for("the pages are told", || {
+        h.events.seen().last().map(String::as_str) == Some("daemon_replaced")
+    })
+    .await;
+    assert_eq!(h.client.status(), ConnectionStatus::DOWN);
+    for _ in 0..5 {
+        h.clock.advance(Duration::from_secs(60));
+        settle().await;
+    }
+    assert_eq!(h.net.dials(), 1, "nothing dials the daemon that was left");
+
+    let task = h.ensure();
+    let (next, _) = h.next_link().await;
+    next.push(hello());
+    joined("ensure", task).await.expect("the new daemon");
+    assert_eq!(
+        h.events.seen().last().map(String::as_str),
+        Some("status:connected:none")
+    );
+}
+
+#[tokio::test]
+async fn nothing_of_a_daemon_that_was_left_reaches_the_pages_after_they_were_told() {
+    let mut b = Bench::new();
+    let old = b.add();
+    let connected = bench_connected(&b, Generation(1));
+    bench_route(&mut b, old, connected);
+    let list = || {
+        ShellIn::Event(AgentEvent::AgentListUpdated {
+            agents: vec![wire_agent(AgentId::new_v4(), "of the old daemon")],
+        })
+    };
+    let agent = AgentId::new_v4();
+    b.driver.subs.insert(agent, SubState::default());
+
+    b.driver.close();
+    b.driver.forget_daemon();
+    let told = b.events.seen();
+    assert_eq!(
+        told,
+        [
+            "status:connected:none",
+            "status:down:none",
+            "daemon_replaced"
+        ]
+    );
+    assert!(b.driver.open.is_none() && b.driver.subs.is_empty());
+
+    let tail = bench_message(&b, Generation(1), list());
+    bench_route(&mut b, old, tail);
+    let new = b.add();
+    let tail = bench_message(&b, Generation(1), list());
+    bench_route(&mut b, old, tail);
+    assert_eq!(b.events.seen(), told);
+    let connected = bench_connected(&b, Generation(2));
+    bench_route(&mut b, new, connected);
+    let first = bench_message(&b, Generation(2), list());
+    bench_route(&mut b, new, first);
+    assert!(
+        b.events.seen().len() > told.len(),
+        "the new daemon's is shown"
+    );
 }
