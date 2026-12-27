@@ -153,7 +153,7 @@
 //! before the ticket the same way and placed in the hold by the no-replace rename — into its own folder as ` - Copy` —,
 //! a staging that does not take its place into the trash, the copy walked into the catalog after the hold) — each one
 //! `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
-//! are in its header.
+//! are in its header and in those of the files in `ops/`.
 //!
 //! ## Detail reads
 //!
