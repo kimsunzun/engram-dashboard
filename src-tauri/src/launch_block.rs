@@ -397,6 +397,27 @@ impl From<ShowRefusal> for ShowBlockedRefusal {
     }
 }
 
+impl ShowBlockedRefusal {
+    pub fn invalid(message: String) -> Self {
+        Self {
+            code: "INVALID_ARGUMENT".to_owned(),
+            message,
+            args: None,
+        }
+    }
+}
+
+/// The agent a webview asks about, spelled as the daemon spells ids.
+pub fn asked_agent(agent_id: &str) -> Result<String, ShowBlockedRefusal> {
+    uuid::Uuid::parse_str(agent_id.trim())
+        .map(|agent| agent.to_string())
+        .map_err(|_| {
+            ShowBlockedRefusal::invalid(format!(
+                "agent_id must be an agent id (a UUID), got {agent_id:?}"
+            ))
+        })
+}
+
 impl From<Shown> for ShowBlockedAnswer {
     fn from(shown: Shown) -> Self {
         Self {
@@ -476,16 +497,7 @@ impl LaunchBlocks {
         let _turn = turn.lock().await;
         let open = sync::lock(&self.ledger).entries.contains_key(agent);
         let held = if open { None } else { self.reasons.held(agent) };
-        let reasons = match held {
-            Some(held) => held,
-            None => {
-                self.source
-                    .launch_blocks(agent)
-                    .await
-                    .map_err(ShowRefusal::Source)?
-                    .reasons
-            }
-        };
+        let reasons = self.or_dry_run(agent, held).await?;
         if reasons.is_empty() {
             if let Some((label, view)) = self.replace_view(agent, None, &reasons) {
                 self.host.refresh(&label, &view);
@@ -529,6 +541,46 @@ impl LaunchBlocks {
             self.forget_window(&label);
         }
         self.open(agent, attached.name, reasons, anchor, focus)
+    }
+
+    /// The decision of [`Self::show`] for an app with one window, whose page shows the reasons in a dialog of its own: [`BlockedShown::Opened`]
+    /// = there is something to show and the caller shows it. No window is asked for and the ledger stays as it is.
+    // ADR-0551
+    pub async fn show_in_page(&self, agent: &str) -> Result<Shown, ShowRefusal> {
+        let reasons = self.or_dry_run(agent, self.reasons.held(agent)).await?;
+        let shown = if reasons.is_empty() {
+            BlockedShown::NotBlocked
+        } else {
+            let attached = self
+                .source
+                .attachments(agent)
+                .await
+                .map_err(ShowRefusal::Source)?;
+            // PRD R61 · SD20, as in `show`.
+            if attached.presets.is_empty() {
+                BlockedShown::NoWindow
+            } else {
+                BlockedShown::Opened
+            }
+        };
+        Ok(Shown { shown, reasons })
+    }
+
+    /// `held`, or what a start would be refused with now.
+    async fn or_dry_run(
+        &self,
+        agent: &str,
+        held: Option<Vec<Value>>,
+    ) -> Result<Vec<Value>, ShowRefusal> {
+        match held {
+            Some(held) => Ok(held),
+            None => Ok(self
+                .source
+                .launch_blocks(agent)
+                .await
+                .map_err(ShowRefusal::Source)?
+                .reasons),
+        }
     }
 
     /// Gives `agent`'s open window `reasons` (and `agent_name` when given) under a new revision — its label and new view, or
@@ -967,6 +1019,33 @@ mod tests {
         assert!(shown.reasons.is_empty());
         assert_eq!(w.asked(), vec!["launchBlocks a"]);
         assert!(w.opened().is_empty());
+    }
+
+    // ADR-0551: a phone's page shows them itself.
+    #[test]
+    fn asked_for_the_page_the_reasons_are_answered_and_no_window_is_touched() {
+        let w = world();
+        w.host.no_ui.store(true, Ordering::SeqCst);
+        w.attach("a");
+        w.hold("a", vec![row("yaml-syntax")]);
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("other")]);
+
+        // Twice: nothing is remembered as open, so the kept reasons are shown again.
+        for _ in 0..2 {
+            let shown = run(w.blocks.show_in_page("a")).unwrap();
+            assert_eq!(shown.shown, BlockedShown::Opened);
+            assert_eq!(shown.reasons, vec![row("yaml-syntax")]);
+        }
+        assert!(w.opened().is_empty());
+
+        w.attach("not-blocked");
+        let shown = run(w.blocks.show_in_page("not-blocked")).unwrap();
+        assert_eq!(shown.shown, BlockedShown::NotBlocked);
+
+        w.hold("no-preset", vec![row("working-folder-missing")]);
+        let shown = run(w.blocks.show_in_page("no-preset")).unwrap();
+        assert_eq!(shown.shown, BlockedShown::NoWindow);
+        assert_eq!(shown.reasons, vec![row("working-folder-missing")]);
     }
 
     // PRD R61 · SD20: an agent with no library preset (only the Default slot, or nothing) never gets the window.

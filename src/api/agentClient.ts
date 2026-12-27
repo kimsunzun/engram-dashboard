@@ -10,6 +10,7 @@ import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
+import type { HostFoldersArgs, HostFoldersOk } from './hostFolders'
 import type {
   HarnessListArgs,
   HarnessListOk,
@@ -210,6 +211,8 @@ export interface BusCommands {
   'agent.setWorkspace': { args: AgentSetWorkspaceArgs; ok: AgentSetWorkspaceOk }
   // ADR-0491: `agent.spawn` is not here — its bus answer records the launch notices as shown, and the shell link gives its
   //   envelope only the shared wait (`reply_deadline_of`).
+  // The folders of the daemon's PC, for the phone's folder picker (ADR-0553).
+  'host.folders': { args: HostFoldersArgs; ok: HostFoldersOk }
   // ADR-0441: the harness rows (`store/harnessStore.ts`).
   'harness.list': { args: HarnessListArgs; ok: HarnessListOk }
   // ADR-0469: the runtime store's progress — read through [`AgentClient.runtimeStatus`], which keeps the reply's socket marker.
@@ -530,6 +533,13 @@ export interface AgentClient {
     onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void,
     onReset?: ViewResetFn,
   ): Promise<OutputSubscription>
+
+  /**
+   * Asks for the whole output of a view again, as if nothing of it had been drawn: `onReset` comes right before it. For a view that draws the same bytes differently now (a
+   * terminal of another size). An unknown or detached view does nothing — a detached one gets everything when it attaches.
+   */
+  // ADR-0555
+  replayView(viewId: string): void
 
   /** Per-view replay state query (§5 LLM control surface — ADR-0046), to observe error exhaustion (3 failed re-requests), stuck buffering etc. null for an unknown viewId. */
   getViewOutputState(viewId: string): ViewOutputState | null

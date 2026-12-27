@@ -1046,6 +1046,13 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
+  replayView(viewId: string): void {
+    const st = this.subs.get(viewId)
+    if (st === undefined || st.phase === 'detached') return
+    // The same incarnation, but the cursor goes too: every frame of it has to be drawn again.
+    this.startBuffering(st, st.epoch, /*resetLadder*/ true, /*newSession*/ true)
+  }
+
   /** LLM control surface (§5) — per-view replay state query, to observe error exhaustion (3 failed re-requests) etc. and decide on restarting. */
   getViewOutputState(viewId: string): ViewOutputState | null {
     const st = this.subs.get(viewId)

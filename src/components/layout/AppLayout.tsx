@@ -8,6 +8,7 @@ import WindowLayout from './WindowLayout'
 import { restoreClient, type RestoreClient } from '../../api/restoreClient'
 import QuitHeldQuestion from '../preset/QuitHeldQuestion'
 import { isPhone } from '../../device/phone'
+import { PhoneDialogs } from '../../device/PhoneDialogs'
 import ApprovalPopup from '../../slots/settings/pcLink/ApprovalPopup'
 import { PhoneLinkDialogHost } from '../../slots/settings/phoneLink/PhoneLinkDialogHost'
 import { MAIN_WINDOW_LABEL } from '../../store/viewStore'
@@ -49,6 +50,7 @@ export default function AppLayout({ restore = restoreClient }: Props) {
       {awaiting && <RestoreModal status={status} onAnswer={restore.answer} />}
       <ApprovalPopup />
       {isPhone() && <PhoneLinkDialogHost />}
+      {isPhone() && <PhoneDialogs />}
       {/* ADR-0338 decision 10: the quit held for drafts that could not be written asks here, in main. */}
       <QuitHeldQuestion />
     </>

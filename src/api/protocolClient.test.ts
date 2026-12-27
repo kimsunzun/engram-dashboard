@@ -1088,6 +1088,40 @@ describe('roster attach — continuing the same incarnation vs rebuilding for a 
     expect(got).toEqual([0, 1, 2, 0, 1, 2])
   })
 
+  // ADR-0555: the terminal of a phone took another size.
+  it('replayView draws the whole output of the same incarnation again, cleared only when it is here', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const order: string[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => order.push(`chunk:${chunk.seq}`), undefined, () => order.push('reset'))
+    t.output(AGENT, 1, 0)
+    t.output(AGENT, 1, 1)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(order).toEqual(['chunk:0', 'chunk:1'])
+
+    c.replayView(V1)
+    expect(t.replayCalls.length).toBe(2)
+    await Promise.resolve()
+    expect(order).toEqual(['chunk:0', 'chunk:1'])
+    for (const seq of [0, 1, 2]) t.output(AGENT, 1, seq)
+    t.marker(AGENT, 1, t.replayCalls[1].gen)
+    expect(order).toEqual(['chunk:0', 'chunk:1', 'reset', 'chunk:0', 'chunk:1', 'chunk:2'])
+    t.output(AGENT, 1, 3)
+    expect(order[order.length - 1]).toBe('chunk:3')
+  })
+
+  it('replayView asks nothing for an unknown view or one that is detached', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    await c.subscribeOutput(V1, AGENT, () => {})
+    t.setState('reconnecting')
+    const asked = t.replayCalls.length
+    c.replayView(V1)
+    c.replayView('no-such-view')
+    expect(t.replayCalls.length).toBe(asked)
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+  })
+
   // ★Why clearing must not happen at request time★: right after a daemon restart the attach goes out but the replay is refused; had the screen been cleared then, the slot would stay empty forever.
   it('when the attached replay fails, it does not ask to clear the screen (the previous incarnation\'s screen stays)', async () => {
     vi.useFakeTimers()

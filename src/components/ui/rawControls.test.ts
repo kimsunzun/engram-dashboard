@@ -50,6 +50,10 @@ const ALLOWED: Record<string, Allowed> = {
     controls: ['button'],
     why: 'the whole usage display is the press area; it has no look of a button',
   },
+  'device/FolderPickerDialog.tsx': {
+    controls: [BARE, BARE],
+    why: 'the folders to open and the way up: rows of a list, as in the agent monitoring picker',
+  },
   'slots/library/list/ListTable.tsx': {
     controls: [BARE],
     why: 'a column head that sorts: it fills its cell of the table and takes the head row\'s colour',

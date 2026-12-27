@@ -95,6 +95,8 @@ const termState = vi.hoisted(() => ({
   dispose: vi.fn(),
   reset: vi.fn(),
   write: vi.fn(),
+  resize: vi.fn(),
+  cursorY: 0,
   // Input handler capture — to observe input blocking when absent (ADR-0148), data must actually be fed in.
   onDataCb: null as ((data: string) => void) | null,
   options: null as unknown,
@@ -104,8 +106,15 @@ const termState = vi.hoisted(() => ({
 }))
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
-    constructor(options?: unknown) {
+    constructor(options?: { cols?: number; rows?: number }) {
       termState.options = options
+      this.cols = options?.cols ?? 80
+      this.rows = options?.rows ?? 24
+    }
+    resize = (cols: number, rows: number) => {
+      termState.resize(cols, rows)
+      this.cols = cols
+      this.rows = rows
     }
     loadAddon = termState.loadAddon
     // xterm's DOM: `.xterm` holding the helper textarea, whose key listeners (capture phase, as in xterm 6.0.0
@@ -129,15 +138,27 @@ vi.mock('@xterm/xterm', () => ({
       termState.keyHandler = handler
     }
     reset = termState.reset
-    write = termState.write
+    write = (data: unknown, parsed?: () => void) => {
+      termState.write(data)
+      parsed?.()
+    }
+    buffer = {
+      active: {
+        baseY: 0,
+        viewportY: 0,
+        get cursorY() {
+          return termState.cursorY
+        },
+      },
+    }
     refresh = termState.refresh
     onData = (cb: (data: string) => void) => {
       termState.onDataCb = cb
       return { dispose: vi.fn() }
     }
     dispose = termState.dispose
-    cols = 80
-    rows = 24
+    cols: number
+    rows: number
   },
 }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
@@ -145,6 +166,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 // ── agentClient stub — observe output subscription unsubscribe. ──────────────────────────────────────
 const captured = vi.hoisted(() => ({
   onChunk: null as ((c: OutputChunk) => void) | null,
+  onState: null as ((state: string) => void) | null,
   unsubscribe: null as ReturnType<typeof vi.fn> | null,
 }))
 // Connection state surface — real-like subscribers (one notification on registration); the test drives transitions to reproduce the connection-only absence (agent still alive in the registry).
@@ -155,8 +177,9 @@ const conn = vi.hoisted(() => ({
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
     subscribeOutput: vi.fn(
-      async (_viewId: string, _agentId: string, onChunk: (c: OutputChunk) => void) => {
+      async (_viewId: string, _agentId: string, onChunk: (c: OutputChunk) => void, onState: (state: string) => void) => {
         captured.onChunk = onChunk
+        captured.onState = onState
         const unsubscribe = vi.fn()
         captured.unsubscribe = unsubscribe
         return { unsubscribe }
@@ -164,6 +187,7 @@ vi.mock('../../api/clientFactory', () => ({
     ),
     writeStdin: vi.fn(async () => undefined),
     resizePty: vi.fn(async () => undefined),
+    replayView: vi.fn(),
     get connectionState() {
       return conn.state
     },
@@ -183,6 +207,7 @@ vi.mock('../../store/agentStore', () => ({
 }))
 
 // ── Test subject ────────────────────────────────────────────────────────────────────
+import { agentClient } from '../../api/clientFactory'
 import TerminalSlot from './TerminalSlot'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
@@ -629,5 +654,91 @@ describe('TerminalSlot — keymap pre-key hook (ADR-0505)', () => {
     expect(termState.keyResults).toEqual([true])
     expect(e.defaultPrevented).toBe(false)
     expect(runs).toHaveLength(0)
+  })
+})
+
+describe('TerminalSlot — on a phone (ADR-0555)', () => {
+  const listed = (cols: number, rows: number) => {
+    agentStoreState.agents = [{ id: AGENT, name: 'one', cwd: '', status: { type: 'Running' }, cols, rows, epoch: 1 }]
+    agentStoreState.agentsLoaded = true
+  }
+  beforeEach(() => {
+    document.documentElement.dataset.device = 'phone'
+  })
+  afterEach(() => {
+    delete document.documentElement.dataset.device
+  })
+
+  it('is built at the listed size, fits nothing and sends no size', async () => {
+    listed(132, 43)
+    render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    await flushSubscribe()
+    fireVisibility(true)
+    fireResize(400, 300)
+
+    expect(termState.options).toMatchObject({ cols: 132, rows: 43 })
+    expect(fitState.fit).not.toHaveBeenCalled()
+    expect(agentClient.resizePty).not.toHaveBeenCalled()
+    expect(agentClient.replayView).not.toHaveBeenCalled()
+  })
+
+  it('a new size in the list is taken over and the output asked for again, once', async () => {
+    listed(80, 24)
+    const { rerender } = render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    await flushSubscribe()
+
+    listed(120, 40)
+    rerender(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    expect(termState.resize.mock.calls).toEqual([[120, 40]])
+    expect(vi.mocked(agentClient.replayView).mock.calls).toEqual([['v1']])
+
+    listed(120, 40)
+    rerender(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    expect(agentClient.replayView).toHaveBeenCalledTimes(1)
+  })
+
+  it('the size that was not known at the start is taken over when the list comes', async () => {
+    const { rerender } = render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    await flushSubscribe()
+    expect(termState.resize).not.toHaveBeenCalled()
+    listed(100, 30)
+    rerender(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    expect(termState.resize.mock.calls).toEqual([[100, 30]])
+    expect(agentClient.replayView).toHaveBeenCalledTimes(1)
+  })
+
+  it('a slot lower than the terminal stands as far up as the cursor stays in view, after the replay and after the keyboard', async () => {
+    listed(80, 50)
+    const heights = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(500) // 10 px a row
+    const slot = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200)
+    try {
+      render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+      await flushSubscribe()
+      const scroller = document.querySelector('[data-terminal-scroller]') as HTMLElement
+      termState.cursorY = 29
+      act(() => captured.onState?.('live'))
+      // Row 30 and three more end at 330.
+      expect(scroller.scrollTop).toBe(130)
+      termState.cursorY = 4
+      const visible = vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+      fireResize(400, 200)
+      visible.mockRestore()
+      expect(scroller.scrollTop).toBe(0)
+    } finally {
+      heights.mockRestore()
+      slot.mockRestore()
+      termState.cursorY = 0
+    }
+  })
+
+  it('on a PC a listed size changes nothing', async () => {
+    delete document.documentElement.dataset.device
+    listed(80, 24)
+    const { rerender } = render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    await flushSubscribe()
+    listed(120, 40)
+    rerender(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    expect(termState.resize).not.toHaveBeenCalled()
+    expect(agentClient.replayView).not.toHaveBeenCalled()
   })
 })

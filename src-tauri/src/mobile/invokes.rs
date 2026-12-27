@@ -9,6 +9,7 @@ use tauri::{AppHandle, State, Window};
 use crate::commands::layout::{RouterSubs, TauriEvents};
 use crate::commands::tab_drop::TauriDropShell;
 use crate::daemon_client::DaemonClient;
+use crate::launch_block::{asked_agent, LaunchBlocks, ShowBlockedAnswer, ShowBlockedRefusal};
 use crate::layout::labels::PopupCounter;
 use crate::layout::{apply, LayoutState, UiMetrics};
 use crate::output_router::OutputRouter;
@@ -36,6 +37,21 @@ pub(crate) async fn daemon_start(
 #[tauri::command]
 pub(crate) fn daemon_status(client: State<'_, Arc<DaemonClient>>) -> DaemonStatusDto {
     status_of(client.status().state)
+}
+
+// ── A refused start ──────────────────────────────────────────────────────────────────────────
+
+/// The PC's `show_launch_blocked` without a window of its own: `Opened` tells the page to show the reasons in its dialog. The PC's `anchor` is not read.
+#[tauri::command]
+pub(crate) async fn show_launch_blocked(
+    blocks: State<'_, Arc<LaunchBlocks>>,
+    agent_id: String,
+) -> Result<ShowBlockedAnswer, ShowBlockedRefusal> {
+    blocks
+        .show_in_page(&asked_agent(&agent_id)?)
+        .await
+        .map(ShowBlockedAnswer::from)
+        .map_err(ShowBlockedRefusal::from)
 }
 
 // ── What the page measures ───────────────────────────────────────────────────────────────────
