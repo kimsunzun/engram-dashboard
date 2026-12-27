@@ -54,6 +54,7 @@ base · platform · command · messaging · transport · protocol · agent-harne
 - **Starting and waking:** a chat launch whose adapter is not installed yet waits as "preparing" while the runtime store installs Node and the adapter. Waking an agent resumes its stored conversation and never falls back to a new one.
 - **Commands:** declared next to the code that runs them, delivered the same way at every hop — own table, then a registered owner, then an error. The user's calls come over the shell's connection; agents call through `engram.exe` on the daemon's local HTTP (`/control/*`); MCP carries mail only (ADR-0132).
 - **Mail between agents:** MCP or CLI → daemon ingress → messaging kernel (addresses, waiting, order, reply contracts) → the agent's session, at once or when it goes idle.
+- **A phone** (being built, S75) is a client of the daemon like the app: the same messages, served by the same connection server through a door of its own (`link/client/`), over the endpoint the peer link owns. A registered phone may do what the app does except what one table refuses (`phone/rights.rs` — ADR-0553), and removing it cuts its link and drops what it sent and has not begun; what it started goes on, a launch that still prepares included (`phone/admission.rs` — ADR-0552). Command names, approval questions and terminal sizes stay with the PC.
 - **Other PCs:** the peer link carries mail and each PC's agent directory between the same user's daemons, nothing else (ADR-0390). An agent can only ask for a change that widens trust, and a person approves it; removing a PC runs at once (ADR-0394).
 - **Windows and layout:** the shell is the authority for windows, tabs, slots, settings and drafts; pages mirror it.
 
@@ -73,6 +74,7 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 | Shell ↔ daemon link | daemon `link/` → `conn_port.rs` → `agent_conn.rs` · `connection_core.rs` · shell `src-tauri/src/daemon_client/` · finding, launching and stopping the daemon = `src-tauri/src/pc/discovery/` · `src-tauri/src/pc/daemon/` |
 | Message types between shell and daemon | `crates/engram-dashboard-protocol/` |
 | Reconnect, keepalive, queues, handshake | `crates/engram-dashboard-transport/` |
+| A phone's link, its rights, its removal | daemon `link/client/` · `phone/` |
 | Links to other PCs | daemon `link/peer/` · `peer_state.rs` · screen = `src/slots/settings/pcLink/` |
 | Command bus | `crates/engram-dashboard-command/` · daemon `command_roster.rs` · `command_delivery.rs` · `control/` |
 | Mail | `crates/engram-dashboard-messaging/` · daemon `messaging_host.rs` · `control/ingress.rs` |
@@ -104,3 +106,4 @@ An index, not the text: read the comment before touching the area. If the code d
 | I12 | Every change to what the library answers signals viewers through one port, or through the agent and profile lists; nothing watches folders or polls. | asset-library lib.rs `ChangedPort` · gate.rs header |
 | I13 | Harnesses are reached only through a port the agent crate defines; built-in ids are reserved, and untrusted plugins never run. | agent harness_lookup.rs `HarnessLookup` · daemon harnesses.rs `RESERVED_IDS`, `scan_folders` |
 | I14 | Node and adapters run only at the pinned version, from the user's override copy or the data folder's store; a release copies built-ins from its bundle and never downloads them. | agent runtime/store.rs header · daemon data_dir.rs `RELEASE_BUILD` |
+| I15 | Every connection carries who it is (this PC's app, or a phone with its admission) down to the body it starts; no body starts for a phone after its admission is cut — an agent it started, or one that still prepares, goes on — and it may run only what the rights table lets it. | daemon conn_port.rs `ConnOrigin` · phone/admission.rs header · phone/rights.rs header |

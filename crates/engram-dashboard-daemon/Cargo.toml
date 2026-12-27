@@ -242,6 +242,8 @@ engram-dashboard-messaging = { path = "../engram-dashboard-messaging", features 
 engram-dashboard-command = { path = "../engram-dashboard-command", features = ["test-support"] }
 # Same family (feature-only redeclaration) — conditional waiting in tests (`engram_dashboard_base::testing::wait_until`) · test clock `time::ManualClock` (command_delivery · connection_core tests).
 engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }
+# Same family (feature-only redeclaration) — a path that is not Unicode (`engram_dashboard_platform::testing::non_utf8_path`, host_folders tests).
+engram-dashboard-platform = { path = "../engram-dashboard-platform", features = ["test-support"] }
 # ADR-0469: `tests/runtime_status.rs` builds the pinned files its local server serves — a Node.js archive (a zip on Windows, a
 #   tar.gz elsewhere), an npm tarball, their SHA-256 / sha512 pins. The same versions the agent crate links: no new package.
 zip = { version = "9.9", default-features = false, features = ["deflate"] }

@@ -29,8 +29,8 @@ use tokio::sync::watch;
 use crate::command_delivery::{CommandDeliveries, LocalCommands};
 use crate::command_roster::CommandRoster;
 use crate::conn_port::{
-    ConnFlow, ConnId, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameFanout, FrameSink,
-    Saturated,
+    ConnFlow, ConnId, ConnOrigin, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameFanout,
+    FrameSink, Saturated,
 };
 use crate::connection_core::{
     agent_list_event, broadcast_lease_changed, command_request_id, dispatch_order, event_json,
@@ -38,6 +38,8 @@ use crate::connection_core::{
     DispatchFlow, DispatchOrder, InboundLane, MultiViewState, Outbound,
     OutboundSink as CoreOutboundSink, SinkError as CoreSinkError, StopLatch, SATURATED_REFUSAL,
 };
+use crate::phone::admission::AdmissionBook;
+use crate::phone::size_notice::PhoneSizeNotice;
 use crate::usage_service::book::wire_vendor;
 use crate::usage_service::watch::{UsageEncoder, UsageFrame, UsageOutlet};
 use crate::usage_service::UsageService;
@@ -275,8 +277,18 @@ impl ConnectionHandler for AgentConnection {
             if let Some(text) = event_json(&hello_event(env!("CARGO_PKG_VERSION").into())) {
                 let _ = frames.send(Frame::Text(text)).await;
             }
-            if let Some(text) = event_json(&agent_list_event(self.core.manager())) {
-                let _ = frames.send(Frame::Text(text)).await;
+            match &self.session.origin {
+                ConnOrigin::App => {
+                    if let Some(text) = event_json(&agent_list_event(self.core.manager())) {
+                        let _ = frames.send(Frame::Text(text)).await;
+                    }
+                }
+                // ADR-0555: its list takes a turn with the size notices, and is not sent once the phone was cut.
+                ConnOrigin::Phone(admission) => {
+                    self.core
+                        .size_notice()
+                        .greet(conn_id, frames.clone(), admission);
+                }
             }
             // Registered after the greeting: the greeting is queued before the attach, and a failed greeting closes the connection and `on_disconnect`
             //   removes the entry. Still before any command — the network layer spawns the read task only after this call returns (`link/server.rs`),
@@ -444,6 +456,7 @@ impl ConnectionHandler for AgentConnection {
         self.core.usage().detach(conn_id);
         // The peer-state entry with its frame outlet; questions this connection showed go to the dialog (ADR-0394).
         self.core.peer_state().detach(conn_id);
+        self.core.size_notice().detach(conn_id);
 
         // ── reap the command round trips this connection issued (ADR-0154) ───────────────────────
         // After the roster cleanup: reversed, a released round trip replying while this connection is still in the roster writes a frame to a dead outlet (harmless, causality blurs).
@@ -480,7 +493,7 @@ impl ConnectionHandler for AgentConnection {
 
         // ── multi-viewer cleanup ──────────────────────────────────────────────────────
         // (a) viewport renegotiation — resize to the smallest of the remaining viewers (as tmux growing back after a detach).
-        //     Lock order: remove_conn_viewports returns only the negotiated value computed inside the multiview lock; manager.resize runs with the lock released (never call the core while holding the lock).
+        //     Lock order: remove_conn_viewports returns only the negotiated value computed inside the multiview lock; the resize runs with the lock released (never call the core while holding the lock).
         let owned: Vec<(AgentId, String)> = {
             let g = self
                 .session
@@ -492,7 +505,7 @@ impl ConnectionHandler for AgentConnection {
         if !owned.is_empty() {
             for (agent_id, negotiated) in self.core.multiview().remove_conn_viewports(&owned) {
                 if let Some((cols, rows)) = negotiated {
-                    let _ = manager.resize(agent_id, cols, rows);
+                    let _ = self.core.resize(agent_id, cols, rows);
                 }
                 // None = no viewers left → leave as is (keep the last size).
             }
@@ -502,6 +515,18 @@ impl ConnectionHandler for AgentConnection {
             broadcast_lease_changed(self.core.fanout(), agent_id, false);
         }
     }
+}
+
+// ADR-0555
+fn size_notice(
+    manager: &Arc<AgentManager>,
+    clock: Arc<dyn engram_dashboard_transport::Clock>,
+) -> Arc<PhoneSizeNotice> {
+    let manager = manager.clone();
+    PhoneSizeNotice::new(
+        clock,
+        Box::new(move || event_json(&agent_list_event(&manager))),
+    )
 }
 
 pub struct AgentConnections {
@@ -521,6 +546,7 @@ pub struct AgentConnections {
     locals: Arc<dyn LocalCommands>,
     usage: Arc<UsageService>,
     peer_state: Arc<crate::peer_state::PeerStateHub>,
+    size_notice: Arc<PhoneSizeNotice>,
     shutdown_tx: watch::Sender<bool>,
     stop: Arc<StopLatch>,
 }
@@ -539,7 +565,9 @@ impl AgentConnections {
         usage: Arc<UsageService>,
         peer_state: Arc<crate::peer_state::PeerStateHub>,
         shutdown_tx: watch::Sender<bool>,
+        phones: AdmissionBook,
     ) -> Self {
+        let size_notice = size_notice(&manager, Arc::new(engram_dashboard_transport::SystemClock));
         Self {
             manager,
             multiview,
@@ -551,16 +579,27 @@ impl AgentConnections {
             locals,
             usage,
             peer_state,
+            size_notice,
             shutdown_tx,
-            stop: Arc::default(),
+            stop: Arc::new(StopLatch::new(phones)),
         }
     }
 }
 
 impl AgentConnections {
+    /// Times the size notice by a clock the test moves.
+    #[cfg(test)]
+    pub(crate) fn with_size_clock(
+        mut self,
+        clock: Arc<dyn engram_dashboard_transport::Clock>,
+    ) -> Self {
+        self.size_notice = size_notice(&self.manager, clock);
+        self
+    }
+
     /// The body of `handler_for`, yielding the concrete type: tests checking cleanup order must hold the connection's lifetime state (`session`),
     /// which a `dyn ConnectionHandler` hides. The production path is only `handler_for`, so assembly does not diverge.
-    fn build(&self, conn_id: ConnId) -> Arc<AgentConnection> {
+    fn build(&self, conn_id: ConnId, origin: ConnOrigin) -> Arc<AgentConnection> {
         let core = Arc::new(ConnectionCore::new(
             self.manager.clone(),
             self.multiview.clone(),
@@ -572,19 +611,20 @@ impl AgentConnections {
             Arc::clone(&self.locals),
             Arc::clone(&self.usage),
             Arc::clone(&self.peer_state),
+            Arc::clone(&self.size_notice),
             self.shutdown_tx.clone(),
             Arc::clone(&self.stop),
         ));
         Arc::new(AgentConnection {
             core,
-            session: Arc::new(ConnectionSession::new(conn_id)),
+            session: Arc::new(ConnectionSession::of(conn_id, origin)),
         })
     }
 }
 
 impl ConnectionHandlerFactory for AgentConnections {
-    fn handler_for(&self, conn_id: ConnId) -> Arc<dyn ConnectionHandler> {
-        self.build(conn_id)
+    fn handler_for(&self, conn_id: ConnId, origin: ConnOrigin) -> Arc<dyn ConnectionHandler> {
+        self.build(conn_id, origin)
     }
 
     fn handshake_error_frame(&self, message: &str) -> Option<String> {
@@ -925,6 +965,7 @@ mod tests {
             usage,
             peer_state,
             shutdown_tx,
+            AdmissionBook::new(),
         )
     }
 
@@ -965,7 +1006,10 @@ mod tests {
     async fn a_stop_daemon_before_the_first_shutdown_signals_joins_it() {
         let factory = test_factory();
         let mut signal = factory.shutdown_tx.subscribe();
-        let (one, two) = (factory.build(1), factory.build(2));
+        let (one, two) = (
+            factory.build(1, ConnOrigin::App),
+            factory.build(2, ConnOrigin::App),
+        );
         let ((sink_one, mut rx_one), (sink_two, mut rx_two)) = (outlet(), outlet());
 
         let first = one
@@ -1002,7 +1046,10 @@ mod tests {
     async fn a_stop_daemon_after_the_shutdown_signalled_only_answers_and_closes() {
         let factory = test_factory();
         let mut signal = factory.shutdown_tx.subscribe();
-        let (one, two) = (factory.build(1), factory.build(2));
+        let (one, two) = (
+            factory.build(1, ConnOrigin::App),
+            factory.build(2, ConnOrigin::App),
+        );
         let ((sink_one, mut rx_one), (sink_two, mut rx_two)) = (outlet(), outlet());
 
         let first = one
@@ -1066,7 +1113,10 @@ mod tests {
             .expect("spawn")
             .into_started()
             .expect("this call really launches (not a duplicate request)");
-        let (one, two) = (factory.build(1), factory.build(2));
+        let (one, two) = (
+            factory.build(1, ConnOrigin::App),
+            factory.build(2, ConnOrigin::App),
+        );
         let ((sink_one, _rx_one), (sink_two, mut rx_two)) = (outlet(), outlet());
 
         let first = one
@@ -1144,7 +1194,7 @@ mod tests {
             crate::usage_service::fakes::idle_service(),
             hub.clone(),
         );
-        let conn = factory.handler_for(1);
+        let conn = factory.handler_for(1, ConnOrigin::App);
         let (tx, mut rx) = mpsc::channel::<Frame>(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
@@ -1186,7 +1236,7 @@ mod tests {
             crate::usage_service::fakes::idle_service(),
             hub.clone(),
         );
-        let conn = factory.handler_for(1);
+        let conn = factory.handler_for(1, ConnOrigin::App);
         let (tx, mut rx) = mpsc::channel::<Frame>(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
@@ -1244,7 +1294,7 @@ mod tests {
         use engram_dashboard_protocol::RequestId;
 
         let factory = test_factory();
-        let conn = factory.handler_for(1);
+        let conn = factory.handler_for(1, ConnOrigin::App);
         let (tx, mut rx) = mpsc::channel::<Frame>(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
@@ -1289,7 +1339,7 @@ mod tests {
         use engram_dashboard_protocol::RequestId;
 
         let factory = test_factory();
-        let conn = factory.handler_for(1);
+        let conn = factory.handler_for(1, ConnOrigin::App);
         let (tx, mut rx) = mpsc::channel::<Frame>(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
@@ -1316,7 +1366,7 @@ mod tests {
         use engram_dashboard_protocol::RequestId;
 
         let factory = test_factory();
-        let conn = factory.handler_for(1);
+        let conn = factory.handler_for(1, ConnOrigin::App);
         let (tx, mut rx) = mpsc::channel::<Frame>(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
@@ -1389,7 +1439,7 @@ mod tests {
         use engram_dashboard_protocol::RequestId;
 
         let factory = test_factory();
-        let conn = factory.handler_for(1);
+        let conn = factory.handler_for(1, ConnOrigin::App);
         // Capacity 1 — once one frame is put in beforehand, every later `try_send` fails.
         let (tx, _rx) = mpsc::channel::<Frame>(1);
         tx.try_send(Frame::Text("preempt".into()))
@@ -1414,8 +1464,8 @@ mod tests {
         use engram_dashboard_protocol::{OwnerToken, RequestId};
 
         let factory = test_factory();
-        let owner = factory.handler_for(1);
-        let onlooker = factory.handler_for(2);
+        let owner = factory.handler_for(1, ConnOrigin::App);
+        let onlooker = factory.handler_for(2, ConnOrigin::App);
         let (owner_tx, mut owner_rx) = mpsc::channel::<Frame>(8);
         let (onlooker_tx, mut onlooker_rx) = mpsc::channel::<Frame>(8);
         let owner_frames = frame_sink(owner_tx);
@@ -1514,8 +1564,8 @@ mod tests {
             deliveries.clone(),
             crate::usage_service::fakes::idle_service(),
         );
-        let owner = factory.handler_for(1);
-        let caller = factory.handler_for(2);
+        let owner = factory.handler_for(1, ConnOrigin::App);
+        let caller = factory.handler_for(2, ConnOrigin::App);
         let (owner_tx, mut owner_rx) = mpsc::channel::<Frame>(8);
         let (caller_tx, mut caller_rx) = mpsc::channel::<Frame>(8);
         let owner_frames = frame_sink(owner_tx);
@@ -1594,7 +1644,7 @@ mod tests {
             CommandDeliveries::new(),
             crate::usage_service::fakes::idle_service(),
         );
-        let conn = factory.build(1);
+        let conn = factory.build(1, ConnOrigin::App);
         let session = conn.session.clone();
         let (tx, _rx) = mpsc::channel::<Frame>(1);
         commands.attach(1, &frame_sink(tx));
@@ -1716,7 +1766,7 @@ mod tests {
 
         impl Conn {
             async fn open(rig: &Rig, id: ConnId) -> Self {
-                let handler = rig.factory.handler_for(id);
+                let handler = rig.factory.handler_for(id, ConnOrigin::App);
                 let (tx, rx) = mpsc::channel::<Frame>(64);
                 let frames = frame_sink(tx);
                 handler.on_connect(id, &frames).await;

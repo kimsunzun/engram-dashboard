@@ -1,4 +1,4 @@
-//! The daemon side of the shell handshake as a transport [`Handshake`] — one per accepted link.
+//! The daemon side of the handshake as a transport [`Handshake`] — one per accepted link: [`DaemonHandshake`] for this PC's app, [`PhoneHandshake`] for a phone (ADR-0552).
 //!
 //! The daemon waits for the client's first frame and decides it with [`AuthCheck`]: pass = the link goes live, refusal =
 //! the `Error` text frame the upper layer encodes (`ConnectionHandlerFactory::handshake_error_frame`) then a close. The
@@ -7,13 +7,14 @@
 //!
 //! A client the accept-time account check refused gets [`RefusedHandshake`] instead: the same `Error` frame and a terminal close, before
 //! its first frame is read — its token is never looked at (ADR-0395).
-// ADR-0310
+// ADR-0310, ADR-0552
 
 use std::sync::Arc;
 
 use engram_dashboard_transport::{Frame, Handshake, HandshakeStep};
 
-use super::auth::{AuthCheck, Refusal};
+use super::auth::{refuse_binary, AuthCheck, Refusal, VersionCheck};
+use super::client::refusal;
 use crate::conn_port::ConnectionHandlerFactory;
 
 pub(crate) struct DaemonHandshake {
@@ -37,15 +38,67 @@ impl DaemonHandshake {
     }
 
     fn reject(&self, refusal: Refusal) -> HandshakeStep {
-        HandshakeStep::Reject {
-            kind: refusal.kind,
-            // `None` = the upper layer could not encode the text — close with no body.
-            last: self
-                .handlers
-                .handshake_error_frame(&refusal.message)
-                .map(Frame::Text),
-            reason: refusal.message,
+        reject(self.handlers.as_ref(), refusal)
+    }
+}
+
+fn reject(handlers: &dyn ConnectionHandlerFactory, refusal: Refusal) -> HandshakeStep {
+    HandshakeStep::Reject {
+        kind: refusal.kind,
+        // `None` = the upper layer could not encode the text — close with no body.
+        last: handlers
+            .handshake_error_frame(&refusal.message)
+            .map(Frame::Text),
+        reason: refusal.message,
+    }
+}
+
+/// The handshake of a phone's link: the same first frame, of which only the version is checked — the transport proved the phone's key before the
+///   link was accepted. Only the phones' door makes it ([`super::server::Server::serve_phone`]).
+// ADR-0552
+pub(crate) struct PhoneHandshake {
+    version: VersionCheck,
+    handlers: Arc<dyn ConnectionHandlerFactory>,
+    /// Names the phone in the log lines.
+    phone: String,
+}
+
+impl PhoneHandshake {
+    pub(crate) fn new(
+        version: VersionCheck,
+        handlers: Arc<dyn ConnectionHandlerFactory>,
+        phone: String,
+    ) -> Self {
+        Self {
+            version,
+            handlers,
+            phone,
         }
+    }
+}
+
+impl Handshake for PhoneHandshake {
+    fn start(&self) -> HandshakeStep {
+        HandshakeStep::Await
+    }
+
+    fn on_frame(&self, frame: &Frame) -> HandshakeStep {
+        let refused = match frame {
+            Frame::Text(text) => match self.version.check_text(&self.phone, text) {
+                Ok(()) => return HandshakeStep::Done,
+                Err(refused) => refused,
+            },
+            Frame::Binary(_) => refuse_binary(&self.phone),
+            // The transport answers keepalives itself and never hands one here.
+            Frame::Keepalive => return HandshakeStep::Await,
+        };
+        reject(
+            self.handlers.as_ref(),
+            Refusal {
+                kind: refusal::FIRST_FRAME,
+                ..refused
+            },
+        )
     }
 }
 
@@ -89,7 +142,7 @@ impl Handshake for DaemonHandshake {
                 Ok(()) => HandshakeStep::Done,
                 Err(refusal) => self.reject(refusal),
             },
-            Frame::Binary(_) => self.reject(self.auth.refuse_binary(&self.peer)),
+            Frame::Binary(_) => self.reject(refuse_binary(&self.peer)),
             // The transport answers keepalives itself and never hands one here.
             Frame::Keepalive => HandshakeStep::Await,
         }
@@ -104,12 +157,12 @@ mod tests {
     use engram_dashboard_protocol::Secret;
     use engram_dashboard_transport::RejectKind;
 
-    use crate::conn_port::{ConnId, ConnectionHandler};
+    use crate::conn_port::{ConnId, ConnOrigin, ConnectionHandler};
 
     struct EchoFactory;
 
     impl ConnectionHandlerFactory for EchoFactory {
-        fn handler_for(&self, _conn_id: ConnId) -> Arc<dyn ConnectionHandler> {
+        fn handler_for(&self, _: ConnId, _: ConnOrigin) -> Arc<dyn ConnectionHandler> {
             unreachable!("the handshake never makes a handler")
         }
         fn handshake_error_frame(&self, message: &str) -> Option<String> {
