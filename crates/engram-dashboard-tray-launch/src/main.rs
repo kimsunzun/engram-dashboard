@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 /// File stem of the app exe. Copy of the shell package's `[[bin]] name` (`src-tauri/Cargo.toml`) — change both.
 const APP_STEM: &str = "engram-dashboard";
 
-/// The app's tray-only boot flag. Copy of `HIDDEN_ARG` in `src-tauri/src/lib.rs` — change both.
+/// The app's tray-only boot flag. Copy of `HIDDEN_ARG` in `src-tauri/src/pc/run.rs` — change both.
 const HIDDEN_ARG: &str = "--hidden";
 
 /// The app exe in the launcher's own folder — ADR-0100 co-location (every shipped exe sits in one folder).

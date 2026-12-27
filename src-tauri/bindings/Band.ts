@@ -4,4 +4,4 @@
  * The connection bands (TRD S21 trd-3-2-u5 §4-1 · ADR-0395 · ADR-0399). A reader that meets a `kind` it does not know treats it as
  * `not_connected` without a cause.
  */
-export type Band = { "kind": "not_connected", refused: boolean, } | { "kind": "version", can_stop: boolean, } | { "kind": "account", unverified: boolean, } | { "kind": "volume", unreadable: boolean, };
+export type Band = { "kind": "not_connected", refused: boolean, } | { "kind": "version", can_stop: boolean, } | { "kind": "account", unverified: boolean, } | { "kind": "no_pc_added" } | { "kind": "volume", unreadable: boolean, };

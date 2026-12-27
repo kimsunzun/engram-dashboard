@@ -34,7 +34,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - If a changed file contains `ts(export`, it is the "Rust source" row even when comment-only — that doc comment flows into the generated files (`bindings/*.ts`) and breaks the sync gate.
 - Scope definitions:
   - **Affected set** = what `node scripts/affected-tests.mjs` prints for the current change (ADR-0544): the tests of the changed crates and of those that read a changed file, a compile check of the crates that depend on them, the frontend checks. Run every printed line by split run, and put the script's output in the report. A line `cannot tell what reads …` = the last row of the table: also start a full CI run. It takes the whole branch since master; `--base <commit>` narrows it to what changed after a commit that already passed.
-  - **Full CI run** = the six jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
+  - **Full CI run** = the seven jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
 - Local order = affected set → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
 - If an unlabeled failure remains after triage, stop there — do not run the token lanes (claude · codex).
 
@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 | frontend | `npm test` · `npx tsc --noEmit` |
 
 - `build-plugins` writes the wasm modules the daemon and plugin-host tests load — without them those tests fail.
-- One shell target alone = `cargo test -p engram-dashboard --test <target>` (`layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit`). Never `--lib` or `--all-targets` (ADR-0174).
+- One shell target alone = `cargo test -p engram-dashboard --test <target>` (`layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit` · `stop_smoke` · `pc_boundary`). Never `--lib` or `--all-targets` (ADR-0174).
 - Small-fix check = `cargo build` · `npx tsc --noEmit`.
 - Add `-- --test-threads=4` only to crates with tests that launch real child processes (platform · agent · daemon · cli).
 - `npx tsc --noEmit` prints nothing when it passes — decide only by `__EXIT=0`.

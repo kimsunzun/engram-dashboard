@@ -1,6 +1,6 @@
-//! Run lifetime of screen state — the boot stage plugin (TRD S21-storage §6-5 ⓪–⑥) · starting the recorder (⑦) · attaching the answer to disk (§6-7 ⑤) · normal shutdown (§6-6). The field the four share is [`StateSession`]; the recorder's snapshot source is [`LiveSource`].
-//! - Register the plugin ([`init`]) right after the single-instance plugin: plugin setup runs inside `build()` in registration order and the single-instance plugin ends the second instance there (§6-5 facts ① · ③); only after that may the disk be changed, and the settings window (main) is created later, so the model a window first pulls is the decided one.
-//! - setup does not return `Err` — with `Err` the build stops and the app does not come up (N7 · D8); failures are logged and it continues.
+//! Run lifetime of screen state — the boot stage (TRD S21-storage §6-5 ⓪–⑥) · starting the recorder (⑦) · attaching the answer to disk (§6-7 ⑤) · normal shutdown (§6-6). The field the four share is [`StateSession`]; the recorder's snapshot source is [`LiveSource`].
+//! - The PC runs the stage ([`Boot::start`]) in the setup of a plugin (`pc::run`) registered right after the single-instance plugin: plugin setup runs inside `build()` in registration order and the single-instance plugin ends the second instance there (§6-5 facts ① · ③); only after that may the disk be changed, and the settings window (main) is created later, so the model a window first pulls is the decided one.
+//! - The stage does not return `Err` — a plugin setup that did would stop the build and the app would not come up (N7 · D8); failures are logged and it continues.
 //! - The restore service state is decided in one place, ⑥ (I5): no window exists yet, so every window's first `restore_status` pull sees the decided value. Decided in the user setup, one would have to keep by hand that it precedes the window-creating step (⑧ — `pc::windows::placement::restore_windows`).
 //! - The shell run lock is released explicitly by [`StateSession::shutdown`]: when the event loop ends it calls `process::exit` at once (tao `platform_impl/windows/event_loop.rs` `run`), dropping neither managed state nor this field — relying on that would release the lock only when the OS withdraws the handle and a waiting new instance would block that much longer (`Drop` in `lock.rs`).
 
@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::file::Claim;
 use engram_dashboard_base::time::SystemClock;
 use engram_dashboard_base::{logging, sync};
-use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::{AppHandle, Emitter, Wry};
+use tauri::{AppHandle, Emitter};
 
 use super::boot::{
     self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, CRASH_COPY_FILE, STATE_FILE,
@@ -30,9 +29,7 @@ use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
 use crate::ui_text::Lang;
 
-const PLUGIN_NAME: &str = "engram-state-boot";
-
-/// What the boot stage fills — the same instances managed in the builder, so they exist before the first invoke (ADR-0102).
+/// What the boot stage fills — the same instances `Shell::manage` registers, so they exist before the first invoke (ADR-0102).
 pub struct Boot {
     pub layout: LayoutState,
     /// Must be the same issuer as runtime popouts so labels do not overlap (§6-3).
@@ -41,23 +38,8 @@ pub struct Boot {
     pub restore: Arc<RestoreService>,
     /// The loaded settings — the boot model takes the effective `ui.language` before anything reads a name from it.
     pub settings: Arc<SettingsService>,
-}
-
-/// `paths` = the data folder of this run. `first` runs before anything else in the plugin's setup — the first moment an `AppHandle` exists past the single-instance gate.
-pub fn init(
-    boot: Boot,
-    paths: DataLayout,
-    first: impl FnOnce(&AppHandle) + Send + 'static,
-) -> TauriPlugin<Wry> {
-    PluginBuilder::new(PLUGIN_NAME)
-        .setup(move |app, _api| {
-            first(app);
-            boot.restore
-                .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
-            boot.run(paths);
-            Ok(())
-        })
-        .build()
+    /// Why the data folder cannot be written, when the runner checked it and it cannot: the stage reads what is there and writes nothing beside the log.
+    pub unwritable: Option<String>,
 }
 
 /// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and tells the shell surface. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
@@ -84,6 +66,13 @@ impl RestoreNotifier for TauriRestoreNotifier {
 }
 
 impl Boot {
+    /// `paths` = the data folder of this run.
+    pub(crate) fn start(self, app: &AppHandle, paths: DataLayout) {
+        self.restore
+            .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
+        self.run(paths);
+    }
+
     fn run(self, paths: DataLayout) {
         // ⓪ Writes to a different file from the daemon (`app-*.log`) — two processes sharing one file mix lines. The folder is the same data folder as the daemon, so a startup failure's two logs gather in one place.
         let log_file = logging::init_logging_with_file(&paths.logs_dir(), logging::LogKind::App);
@@ -93,14 +82,27 @@ impl Boot {
             log_file = ?log_file,
             "app log file decided"
         );
+        if let Some(reason) = &self.unwritable {
+            tracing::error!(
+                module = "state",
+                data_dir = %paths.root().display(),
+                %reason,
+                "data folder not writable; screen state, settings and keybindings are not saved"
+            );
+        }
         self.run_steps(&paths.shell_run_dir(), &paths.shell_state_dir());
     }
 
     fn run_steps(&self, run_dir: &Path, state_dir: &Path) {
-        self.session.hold_lock(lock::acquire(run_dir));
-
         let files = FsBootFiles::in_dir(state_dir);
-        let mut plan = boot::prepare(&files);
+        let mut plan = match &self.unwritable {
+            None => {
+                self.session.hold_lock(lock::acquire(run_dir));
+                boot::prepare(&files)
+            }
+            // No lock: its file is a write, too, and this run has no last write another start would have to wait for.
+            Some(reason) => boot::prepare_unwritable(&files, reason),
+        };
 
         let mut model = match &plan.model {
             BootModel::Default => ViewManager::new(),
@@ -181,6 +183,7 @@ fn state_file_status(plan: &BootPlan) -> StateFileStatus {
         Some(Guard::StateUnreadable(_)) => return StateFileStatus::Unreadable,
         // ADR-0291 R2
         Some(Guard::StateNewer { .. }) => return StateFileStatus::Newer,
+        Some(Guard::FolderUnwritable(_)) => return StateFileStatus::FolderUnwritable,
         Some(Guard::CrashCopyNotWritten(_)) | None => {}
     }
     match plan.state_aside {
@@ -510,6 +513,7 @@ mod tests {
             settings: Arc::new(SettingsService::load_from_dir(
                 &temp_dir("settings").join("absent"),
             )),
+            unwritable: None,
         };
         (boot, session)
     }
@@ -1142,6 +1146,61 @@ mod tests {
             "the writer the answer started records the normal exit"
         );
         assert!(lock_is_free(&run_dir));
+    }
+
+    // The file here is one a writable folder would restore and save over.
+    #[test]
+    fn an_unwritable_folder_has_its_own_status_and_starts_no_saver() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, saved_tab) = previous_run(true, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+
+        let layout = LayoutState::new();
+        let (mut boot, session) = boot(&layout);
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+
+        let status = boot.restore.status();
+        assert_eq!(status.state_file, StateFileStatus::FolderUnwritable);
+        assert_eq!(status.state_file.as_wire(), "folder_unwritable");
+        assert!(!status.saves);
+        assert!(session.cell().saver_start.is_none());
+        assert!(
+            layout.0.lock().unwrap().views.contains_key(&saved_tab),
+            "what could be read is still shown"
+        );
+        session.shutdown();
+    }
+
+    #[test]
+    fn an_unwritable_folder_gets_no_file_and_still_asks_about_an_unclean_exit() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, _) = previous_run(false, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+        let names = |dir: &Path| -> Vec<_> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+
+        let (mut boot, session) = boot(&LayoutState::new());
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+
+        let status = boot.restore.status();
+        assert_eq!(status.state_file, StateFileStatus::FolderUnwritable);
+        assert_eq!(status.crash_copy, CrashCopyStatus::Awaiting);
+        session.shutdown();
+        assert!(names(&run_dir).is_empty(), "no lock file");
+        assert_eq!(names(&state_dir), [STATE_FILE], "no crash copy");
+        assert_eq!(
+            std::fs::read_to_string(state_dir.join(STATE_FILE)).unwrap(),
+            raw,
+            "no run marker"
+        );
     }
 
     #[test]

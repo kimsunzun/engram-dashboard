@@ -1,6 +1,6 @@
 //! Where a daemon is and which credential it takes (TRD S21 trd-3 §3-6 — the seam that replaced the old `DaemonDiscovery`).
 //! - [`EndpointSource::current`] reads where the daemon is and never spawns one; every dial calls it (`link::dialer`). The link has no spawn path at all — only the one start does (`pc::daemon::start`, ADR-0442) — so no connect, reconnect or attach can wake a daemon by construction (ADR-0021).
-//! - `current` returns why there is no usable endpoint instead of `None`, because the dialer treats the reasons differently (D25 ① · D20 ①): only a sharing violation falls back to the last-known address, a version mismatch is a terminal refusal, everything else is one failed attempt.
+//! - `current` returns why there is no usable endpoint instead of `None`, because the dialer treats the reasons differently (D25 ① · D20 ①): only a sharing violation falls back to the last-known address, a version mismatch and "no PC added" are terminal, everything else is one failed attempt.
 //! - The credential is this account's token file, read after `daemon.json` (ADR-0395). A live record whose token file cannot be read is still
 //!   dialed — the account check on that connection ([`EndpointSource::verify_server`]) is what tells "another account's daemon" apart; the
 //!   dialer sends nothing and fails the attempt when the check passes but there is no credential.
@@ -30,6 +30,8 @@ pub enum Current {
     /// Another process holds the endpoint record without sharing it (virus scanner · indexer — Windows sharing violation). The owner that wrote it is likely still alive, so the last-known endpoint is worth one dial.
     Busy,
     Absent,
+    /// This device knows no PC it could connect to — a phone nobody added one to. Nothing changes that by waiting, so unlike [`Self::Absent`] it ends the attempts.
+    NoPcAdded,
     /// A record that cannot be used: empty · broken · a dead pid · access denied · any other read error. The text is a local diagnostic and quotes no file content.
     Unusable(String),
     /// A live daemon on another protocol version — dialing it can only be refused. `pid` / `start_time` = that daemon's identity from the record (`start_time` 0 = none).

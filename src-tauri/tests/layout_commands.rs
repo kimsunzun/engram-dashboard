@@ -4243,6 +4243,7 @@ async fn restore_status_carries_the_state_file_status_in_its_wire_spelling() {
         (StateFileStatus::Newer, "newer"),
         (StateFileStatus::CorruptCopiedAside, "corrupt_copied_aside"),
         (StateFileStatus::CorruptNotCopied, "corrupt_not_copied"),
+        (StateFileStatus::FolderUnwritable, "folder_unwritable"),
     ] {
         world.crash_copy_awaits_with(0, true, state_file);
         world.mail.clear();

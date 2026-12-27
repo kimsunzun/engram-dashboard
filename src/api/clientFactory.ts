@@ -51,15 +51,15 @@ export function getDaemonControl(): DaemonControl {
 
 /**
  * A window's boot: attach to the daemon the shell's link follows, and pull its status — never a start (ADR-0442: the app process starts the
- * daemon at launch; a window never starts it on its own). One attempt (`daemon_ensure`): with no daemon the shell's link keeps retrying and
- * its status reaches this window by event; a failure is logged and swallowed so it does not block boot.
+ * daemon at launch; a window never starts it on its own). One attempt (`daemon_ensure`): with no daemon the shell's link keeps retrying (not
+ * on a phone that no PC was added to) and its status reaches this window by event; a failure is logged and swallowed so it does not block boot.
  */
 export async function attachDaemonAtBoot(): Promise<void> {
   await waitForTransportInit()
   try {
     await transportInstance?.ensureReady()
   } catch (err) {
-    console.warn('[clientFactory] boot attach found no daemon — the shell keeps trying:', err)
+    console.warn('[clientFactory] boot attach found no daemon:', err)
   }
 }
 

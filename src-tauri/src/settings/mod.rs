@@ -187,7 +187,7 @@ impl State {
             Ok(())
         } else {
             Err(SettingsError::Internal(
-                "settings writes are not open yet (before shell setup)".to_string(),
+                "settings writes are not open (before shell setup, or the data folder cannot be written)".to_string(),
             ))
         }
     }
@@ -266,13 +266,15 @@ impl SettingsService {
         Self::load(Box::new(store::FsSettingsFiles::in_dir(config_dir)))
     }
 
-    /// After this `set` · `reset` write to disk; no way back. Call it after the logger is set up — the logs the load collected (an unusable file · collapsed values) are emitted here once, at the first call.
+    /// After this `set` · `reset` write to disk; no way back. Call it after the logger is set up — it also does [`Self::log_load`].
     pub fn enable_writes(&self) {
-        let notes = {
-            let mut state = self.lock_state();
-            state.writable = true;
-            std::mem::take(&mut state.load_notes)
-        };
+        self.lock_state().writable = true;
+        self.log_load();
+    }
+
+    /// Emits the logs the load collected (an unusable file · collapsed values), once; a later call has none left. For a run that never opens the writes.
+    pub fn log_load(&self) {
+        let notes = std::mem::take(&mut self.lock_state().load_notes);
         for note in &notes {
             note.emit(&self.origin);
         }

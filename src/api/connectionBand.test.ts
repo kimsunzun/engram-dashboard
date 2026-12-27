@@ -47,6 +47,12 @@ describe('bandView · bandText', () => {
     expect(bandText(view!)).toBe(`${HEAD} ${text}`)
   })
 
+  it('no PC added = its own sentence without the failure head, and no start cause', () => {
+    const view = bandView({ kind: 'no_pc_added' }, 'cannot write to the folder')
+    expect(view).toEqual({ kind: 'no_pc_added', cause: null })
+    expect(bandText(view!)).toBe('No PC added yet.')
+  })
+
   it('no band = no view, even with a start cause', () => {
     expect(bandView(null, 'cannot write to the folder')).toBeNull()
   })

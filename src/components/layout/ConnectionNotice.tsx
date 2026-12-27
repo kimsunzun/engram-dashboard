@@ -1,4 +1,4 @@
-// The connection band (TRD S36 §3-4 · ADR-0350 · ADR-0356 · ADR-0134 decision 4) — ① "not connected", ② "version mismatch", the account band (ADR-0395) or the volume band (ADR-0399).
+// The connection band (TRD S36 §3-4 · ADR-0350 · ADR-0356 · ADR-0134 decision 4) — ① "not connected", ② "version mismatch", the account band (ADR-0395), the volume band (ADR-0399) or, on a phone, "no PC added yet".
 // ★Why on screen★: a daemon that cannot start because the data folder is not writable reached nowhere in release — no daemon console, no WebView2 release devtools — so the user saw only a causeless 'down'.
 // ★The shell decides the band★: this renders `agentClient.connectionBand` as it comes; the start cause (`connectionError`, from the shell's status — ADR-0442) is only ①'s cause text and never raises a band on its own (`bandView`).
 // ★"Reconnect" only with `actions` — the main window★ (ADR-0345 · ADR-0356: no stop button on either band): it calls the existing `DaemonControl.start()` — an explicit start the shell runs (ADR-0442), same as the LLM `connection.reconnect` (`connectionCommands`) — no new control surface. Popouts and the spare show the text only. While start runs the button shows the busy label, disabled; afterwards the band follows the shell.
@@ -9,7 +9,7 @@
 import { useEffect, useState } from 'react'
 
 import { agentClient, getDaemonControl } from '../../api/clientFactory'
-import { bandView, causeText } from '../../api/connectionBand'
+import { bandView, causeText, headText } from '../../api/connectionBand'
 import { t } from '../../i18n'
 import NoticeBand from './NoticeBand'
 
@@ -49,20 +49,22 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
       .finally(() => setBusy(false))
   }
 
+  // Nothing failed and a reconnect has nothing to reach.
+  const isFailure = view.kind !== 'no_pc_added'
   return (
     <NoticeBand
-      severity="danger"
+      severity={isFailure ? 'danger' : 'warning'}
       role="alert"
       data-band={view.kind}
       action={
-        actions
+        actions && isFailure
           ? { label: busy ? t('connection.reconnecting') : t('connection.reconnect'), busy, onClick: reconnect }
           : undefined
       }
       dismissLabel={t('connection.dismiss')}
       onDismiss={() => setDismissed(key)}
     >
-      <span className="font-medium">{t('connection.head')}</span>
+      <span className="font-medium">{headText(view)}</span>
       {view.cause !== null && (
         <>
           {' '}

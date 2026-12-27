@@ -395,7 +395,12 @@ unsafe fn errno_location() -> *mut libc::c_int {
     libc::__errno_location()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "android")]
+unsafe fn errno_location() -> *mut libc::c_int {
+    libc::__errno()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 #[cfg(unix)]
 unsafe fn errno_location() -> *mut libc::c_int {
     libc::__error()

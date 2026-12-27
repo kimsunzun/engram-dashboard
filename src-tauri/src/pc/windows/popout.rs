@@ -82,7 +82,7 @@ impl WindowHost for TauriWindowHost<'_> {
     }
 }
 
-/// The window host the shell manages (`lib.rs` setup) — [`TauriWindowHost`] on an `AppHandle` of its own, since managed state holds no borrow.
+/// The window host the shell manages (handed over in the setup of `pc::run`) — [`TauriWindowHost`] on an `AppHandle` of its own, since managed state holds no borrow.
 pub(crate) struct OwnedWindowHost {
     pub(crate) app: AppHandle,
 }
@@ -456,7 +456,7 @@ fn keep_if_ui<W>(
     }
 }
 
-// The Destroyed event → the lib.rs Destroyed arm → `cleanup_popup_window` cleans the remainder. Window closed = backend single source (§5-2/G2): no separate `view:closed` goes to the frontend (double firing · reentry). The registry is not touched here (Destroyed→cleanup cleans it), so it is not an argument (F5).
+// The Destroyed event → the `pc::run` Destroyed arm → `cleanup_popup_window` cleans the remainder. Window closed = backend single source (§5-2/G2): no separate `view:closed` goes to the frontend (double firing · reentry). The registry is not touched here (Destroyed→cleanup cleans it), so it is not an argument (F5).
 pub fn destroy_window(app: &AppHandle, label: &str) {
     if let Err(e) = try_destroy_window(app, label) {
         tracing::warn!(
@@ -480,8 +480,8 @@ pub(crate) fn try_destroy_window(app: &AppHandle, label: &str) -> Result<(), Str
     }
 }
 
-// Window Destroyed cleanup (lifetime/leak critical — multi-tab, G1). When a popup/runtime window closes (titlebar close · forced destroy · destroy via close_tab/close_window · Close windows), the lib.rs Destroyed arm calls this. For a titlebar close the close request ([`close_requested_popup_window`]) already cleared the model, so only the recompute · releasing the closing window's number · detaching the Channel remain here; the number is released by this — the caller does not release it separately (TRD S26-window-chrome §4-1).
-// Not a command: called directly from the Rust event handler (on_window_event); instead of State it takes Arc references lib.rs already took with app.state. `unloading` = the UI phase is `Unloading` (`ui_host::is_unloading`), read by [`drop_window_in_model`] under its lock.
+// Window Destroyed cleanup (lifetime/leak critical — multi-tab, G1). When a popup/runtime window closes (titlebar close · forced destroy · destroy via close_tab/close_window · Close windows), the `pc::run` Destroyed arm calls this. For a titlebar close the close request ([`close_requested_popup_window`]) already cleared the model, so only the recompute · releasing the closing window's number · detaching the Channel remain here; the number is released by this — the caller does not release it separately (TRD S26-window-chrome §4-1).
+// Not a command: called directly from the Rust event handler (on_window_event); instead of State it takes Arc references that arm already took with app.state. `unloading` = the UI phase is `Unloading` (`ui_host::is_unloading`), read by [`drop_window_in_model`] under its lock.
 pub fn cleanup_popup_window(
     label: &str,
     state: &LayoutState,
@@ -490,7 +490,7 @@ pub fn cleanup_popup_window(
     client: &DaemonClient,
     unloading: impl FnOnce() -> bool,
 ) {
-    // main has no model part to drop (the model refuses to remove it); since Close windows it can be destroyed, and its per-window caches are the lib.rs arm's.
+    // main has no model part to drop (the model refuses to remove it); since Close windows it can be destroyed, and its per-window caches are the `pc::run` arm's.
     if label == MAIN_WINDOW_LABEL {
         return;
     }
@@ -516,7 +516,7 @@ pub fn cleanup_popup_window(
     );
 }
 
-/// A pop-out's close request (`CloseRequested` in `lib.rs`): does the model part of window cleanup now ([`drop_window_in_model`], tombstone included) without waiting for destruction. If the following `Destroyed` cleanup ([`cleanup_popup_window`]) repeats it, only the window number release changes. No-op for main (its close request is hide — the caller's branch).
+/// A pop-out's close request (`CloseRequested` in `pc::run`): does the model part of window cleanup now ([`drop_window_in_model`], tombstone included) without waiting for destruction. If the following `Destroyed` cleanup ([`cleanup_popup_window`]) repeats it, only the window number release changes. No-op for main (its close request is hide — the caller's branch).
 /// TRD S21-slot-docking edition 5.8 §1-2 「closing window」
 pub(crate) fn close_requested_popup_window(
     label: &str,
@@ -543,7 +543,7 @@ pub(crate) fn close_requested_popup_window(
 
 // The model's part of cleaning up a popout window — drop every tab View, remove its windows entry, recompute the routing table, send the subscription cleanup, recompute the usage interest and set the label tombstone, all under one lock. The close request and `Destroyed` both call it; the second changes nothing but freeing the closing window's number (a gone window gets only the recomputes; tombstones are a set). Answer = tabs removed from the model (0 if already gone) · `None` = not cleaned up (main · a poisoned lock). Stands without windows (`AppHandle`), so shell unit tests call it directly.
 // F1 — a real concurrency bug: computing the delta under the lock and sending `to_unsubscribe` after dropping it let another command (assign_agent/spawn/move) re-add the agent in between, and the stale 1→0 unsubscribe killed the live subscription just formed (breaks `output_router::rebuild`'s call contract — that comment is canonical; ADR-0006 has no "delta queued under the lock" clause). So the send is under the lock as in the apply service (`SubscriptionSync::resync`) and move_slot_to_window — unsubscribe only sends to the connection driver's actor (no await, no network, no other lock), so no deadlock.
-// Window number (TRD S26-window-chrome §4-1): a window the close request removed holds its number until its `Destroyed`, which releases it inside the same lock (immediately if still in the model). Do not move `Destroyed`'s number release out of this lock — removing the model window first under another lock would let a no-tombstone drop be seen in that gap and the removed tab count always be 0. Only the extreme case where this cannot be called (`lib.rs` has no state) releases the number via `layout::release_window_number`.
+// Window number (TRD S26-window-chrome §4-1): a window the close request removed holds its number until its `Destroyed`, which releases it inside the same lock (immediately if still in the model). Do not move `Destroyed`'s number release out of this lock — removing the model window first under another lock would let a no-tombstone drop be seen in that gap and the removed tab count always be 0. Only the extreme case where this cannot be called (`pc::run` finds no state) releases the number via `layout::release_window_number`.
 // Close windows (`unloading` true at a `Destroyed`): a pop-out still in the model — a closing one has already left it — is kept whole (entry, number, no tombstone, routes) and `Some(0)` is answered, so the rebuild reopens it from the in-memory model. `unloading` reads the UiHost lock (a leaf) under this lock — order layout → UiHost.
 pub(crate) fn drop_window_in_model(
     label: &str,
@@ -720,7 +720,7 @@ mod tests {
 }
 
 // ── Tests: the model's part of a popout close request (TRD S21-slot-docking edition 5.8 §1-2 「closing window」) — no windows ──
-// The routing table and subscription resync are production's (`OutputRouter` · `RouterSubs`); the client never connects, so an unsubscribe has nothing to go out on (how many go out is measured by the `daemon_client` suite). The window-event wiring in `lib.rs` is left to on-screen measurement.
+// The routing table and subscription resync are production's (`OutputRouter` · `RouterSubs`); the client never connects, so an unsubscribe has nothing to go out on (how many go out is measured by the `daemon_client` suite). The window-event wiring in `pc::run` is left to on-screen measurement.
 #[cfg(test)]
 mod close_request_tests {
     use std::collections::HashMap;
@@ -775,7 +775,7 @@ mod close_request_tests {
             close_requested_popup_window(label, &self.state, &self.router, &self.client);
         }
 
-        // The model part of the `Destroyed` cleanup of `lib.rs` (the branch where all state is present) — as in production, this one call also releases the window number.
+        // The model part of the `Destroyed` cleanup of `pc::run` (the branch where all state is present) — as in production, this one call also releases the window number.
         fn destroyed(&self, label: &str) -> Option<usize> {
             drop_window_in_model(
                 label,

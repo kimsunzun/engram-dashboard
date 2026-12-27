@@ -4706,7 +4706,7 @@ mod tests {
         assert_invariants(&mgr);
     }
 
-    // The `Destroyed` branch in `lib.rs` without the state to call the cleanup — only this one runs (TRD S26-window-chrome §4-1).
+    // The `Destroyed` branch in `pc/run.rs` without the state to call the cleanup — only this one runs (TRD S26-window-chrome §4-1).
     #[test]
     fn release_window_number_frees_a_closing_window_or_one_still_in_the_model() {
         let state = crate::layout::LayoutState::new();

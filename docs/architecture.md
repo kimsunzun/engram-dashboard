@@ -27,6 +27,7 @@ A map for someone who knows nothing yet: which processes and crates exist, how t
     └──▶ daemon control plane                             ╚══▶ [the same user's daemons on other PCs]
 ```
 
+- **The phone app** (Android; being built, S75) is one process: the same page and the same shell crate as the PC app, with one window, no tray and no daemon of its own. It has no link to a PC yet and says so.
 - The daemon runs the agents; the app only shows them, so agents outlive the app. One daemon per data folder.
 - The shell finds the daemon through `daemon.json` and proves itself with this OS account's token file. The local trust boundary is the OS account (ADR-0395).
 - Only the app process starts a daemon; the link itself only attaches and reconnects (ADR-0442).
@@ -71,6 +72,8 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 | Node and adapter install | the agent crate's `runtime/` · daemon `runtime_wiring.rs` · release bundle = `scripts/build-release.ps1` |
 | Presets and library | `crates/engram-dashboard-asset-library/` · screens = `src/slots/library/` · `src/slots/agent-presets/` · `src/slots/reference-graph/` |
 | Daemon boot and shutdown order | `crates/engram-dashboard-daemon/src/lib.rs` `run` |
+| Shell start-up · what only a PC or only a phone has | phases both share = `src-tauri/src/shell.rs` · the PC's run = `src-tauri/src/pc/run.rs` · PC-only code = `src-tauri/src/pc/` · the phone's run = `src-tauri/src/mobile/run.rs` · phone-only code = `src-tauri/src/mobile/` — shared code names neither folder (ADR-0551) |
+| The Android app around the shell | Gradle project, activity, icons = `src-tauri/gen/android/` · build = `scripts/build-android.mjs` · how to build, start and look inside = `workflow/android.md` |
 | Shell ↔ daemon link | daemon `link/` → `conn_port.rs` → `agent_conn.rs` · `connection_core.rs` · shell `src-tauri/src/daemon_client/` · finding, launching and stopping the daemon = `src-tauri/src/pc/discovery/` · `src-tauri/src/pc/daemon/` |
 | Message types between shell and daemon | `crates/engram-dashboard-protocol/` |
 | Reconnect, keepalive, queues, handshake | `crates/engram-dashboard-transport/` |

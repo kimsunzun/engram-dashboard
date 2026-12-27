@@ -65,7 +65,7 @@ async fn push_delta(
         removed = removed.len(),
         "webview command list update"
     );
-    // No client → end quietly: an app whose runtime creation failed (the Err branch in `lib.rs`) has no daemon command at all; the list is already in the bridge, so the next connection's registration packet carries it.
+    // No client → end quietly: an app whose runtime creation failed (the Err branch in `Shell::connect`) has no daemon command at all; the list is already in the bridge, so the next connection's registration packet carries it.
     let Some(client) = app
         .try_state::<Arc<DaemonClient>>()
         .map(|c| c.inner().clone())

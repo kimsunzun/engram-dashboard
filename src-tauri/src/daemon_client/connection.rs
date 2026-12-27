@@ -1,14 +1,14 @@
-//! The daemon connection driver on the transport crate. Every `DaemonClient` runs on it: production (`LocalDaemon::new_real`) on the ws dialer and the system clock; tests (`DaemonClient::new_on_link`) on a memory network and a manual clock.
+//! The daemon connection driver on the transport crate. Every `DaemonClient` runs on it: production (`shell::Shell::connect`) on the ws dialer and the system clock; tests (`DaemonClient::new_on_link`) on a memory network and a manual clock.
 //!
 //! One actor task per client owns the routing: the registry's dialer registrations, [`RouteState`] and the inbox pumps meet on it, and it is the only place that applies what [`route`] returns (connection state · frontend broadcasts · replay events · daemon command requests · usage snapshots · output frames). Callers' round trips run on the callers' tasks through a registry clone, never on the actor.
 //!
 //! - ★The actor never awaits anything that waits on an inbox★ (transport invariant 1, transitively — see `link::pump`): no `Peer::request`, no `Peer::close_after_flush` future, no `Registry::close_all`. Its awaits are its two channels and the replay deadline timer on the injected clock; it writes with `notify_in`, and the requests it makes (the registration, the `agent.list` ask) it only queues — the reply is awaited on another task.
 //! - ★Every add is one actor step★: `register` (a fresh dial address) + `adopt` + `Registry::add` + `spawn_pump`, with `adopt`'s output applied; a re-add of the key takes the same step. Every `Ended` gives its dial registration back, current or replaced handle.
 //! - ★Routing is the only source of connection state★: `close` removes the peer and shows nothing itself; the `Closed` that follows shows `Down`.
-//! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★No refusal is retried★: terminal ones stop in the transport (the dialer's version check · `ShellHandshake`), and a refusal the transport would retry (a refusal close code `RejectKind::of` reads as retryable: every one but 4001 and 4007 – 4009; 0 · 1000 · 1001 · 4000 are not refusals) stops here: the actor removes the peer when it routes that `ConnectFailed`. Best effort: the transport has already scheduled its next attempt, so an actor delayed past the first backoff lets one more dial out before the stop lands. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
+//! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★No refusal is retried★: terminal ones stop in the transport (the dialer's version check and its "no PC added" · `ShellHandshake`), and a refusal the transport would retry (a refusal close code `RejectKind::of` reads as retryable: every one but 4001 and 4007 – 4009; 0 · 1000 · 1001 · 4000 are not refusals) stops here: the actor removes the peer when it routes that `ConnectFailed`. Best effort: the transport has already scheduled its next attempt, so an actor delayed past the first backoff lets one more dial out before the stop lands. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
 //! - ★Every decision that a close must order runs on the actor★: "already connected" and "was this connect overtaken by a close" are answered there, in channel order after any earlier `Close`. A close bumps the close epoch at once; a connect / ensure carries the epoch it began under, and an add older than the last close builds nothing (a close during a start's daemon search wins over that start's attach — the start reads the epoch before its search, `pc::daemon::start`).
 //! - `connect` / `ensure` resolve on their handle's first answer: `Connected` (once shown: status watch and frontend event first — the frontend relies on that order), or its first failure; no live daemon (no or an unusable record) answers `NoLiveDaemon`. A connect that a re-add overtakes gets the new handle's answer; a close before the answer ends it with `ClosedBeforeHello`.
-//! - ★The boot hold★: production (`LocalDaemon::new_real`; a client alone has none) holds every band of a never-connected handle from its construction until the app's launch start answers (its last attempt failed, or the attach after it answered; with `daemon.startOnLaunch` off it ends in setup — `pc::daemon::start`), or any handle connects, or [`BOOT_START_CAP`] passes from construction. A window opened later is never held. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`). The volume band (a start refused for the data folder's drive, ADR-0399) is not held: it is a start's own answer (`link::route`).
+//! - ★The boot hold★: production (`LocalDaemon::on_link`; a client alone has none) holds every band of a never-connected handle from its construction until the app's launch start answers (its last attempt failed, or the attach after it answered; with `daemon.startOnLaunch` off it ends in setup — `pc::daemon::start`), or any handle connects, or [`BOOT_START_CAP`] passes from construction. A window opened later is never held. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`). The volume band (a start refused for the data folder's drive, ADR-0399) is not held: it is a start's own answer (`link::route`).
 //! - ★Subscribe · Unsubscribe · RequestReplay go through this one actor, in order, onto one peer queue★. A replay request checks the window routing when the actor takes it, so an `Unsubscribe` queued before it is written first and the check sees the routing that `Unsubscribe` came from; the `Subscribe` of a merged request is checked again when the one before it resolves.
 //! - ★Replay flights belong to the routed connection★ (`LinkUp` … `LinkDown`): every write goes out with `notify_in` on that connection only, and `LinkDown` clears the flights. A replay `Subscribe` that cannot be written, or an output frame too short to read, drops that connection (`Peer::drop_link_in`, back to the backoff); the actor clears its flights at once and handles none of its later output frames or driver events (its broadcasts and lifecycle events still pass).
 //! - ★A connection is opened by the actor before any caller writes on it★: on `LinkUp` the actor queues the usage subscribe, the command registration (`RegisterCommands`, every connect), the `agent.list` ask, the user's `SetUiLanguage` and, while the app's UI is built, `PeerSubscribe`, then publishes the generation as opened, with the close epoch of its handle. Callers bind their writes to the connection live when they were called and write only once it is published, never on "the peer is live" alone: a round trip that comes while that connection is live but not yet opened waits for the publish (bounded by the request timeout) and fails if the connection ends meanwhile — it never moves on to a later connection (ADR-0195); a fire-and-forget waits in the gate's pending list, which the actor writes out when that connection opens (older ones dropped). So a command sent while a connection opens goes out after that connection's on-open writes, and a publish older than a close the caller saw counts as closed, so `close()` followed by a write fails at once.
@@ -45,7 +45,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::events::DaemonEvents;
 use super::frame_relay::{relay_binary_frame, FrameRelay, UnknownTagLog};
 use super::inbound::{registration_command, InboundSlot};
-use super::link::dialer::{no_live_daemon_cause, LocalDaemonDialer};
+use super::link::dialer::{no_live_daemon_cause, LocalDaemonDialer, NO_PC_ADDED};
 use super::link::endpoint::{Endpoint, EndpointSource};
 use super::link::errors::{
     request_error_text, require_live, send_error_text, SEND_FAILED_PREFIX, UNSENT_ON_DISCONNECT,
@@ -83,6 +83,8 @@ pub enum HandshakeError {
     AuthRejected(String),
     /// A close came before `Hello`.
     ClosedBeforeHello,
+    /// No PC is added on this device, so there was nothing to dial.
+    NoPcAdded,
     /// The driver ended or a close overtook the call before its first answer.
     TaskGone,
 }
@@ -98,6 +100,7 @@ impl std::fmt::Display for HandshakeError {
             HandshakeError::ClosedBeforeHello => {
                 write!(f, "daemon websocket closed before handshake")
             }
+            HandshakeError::NoPcAdded => f.write_str(NO_PC_ADDED),
             HandshakeError::TaskGone => write!(f, "the connection task ended before the handshake"),
         }
     }
@@ -1302,6 +1305,9 @@ impl Driver {
             } => Err(HandshakeError::AuthRejected(
                 refusal_message(*code, false).to_owned(),
             )),
+            TransportEvent::Rejected { .. } if self.route.no_pc_added(&self.key, token) => {
+                Err(HandshakeError::NoPcAdded)
+            }
             TransportEvent::Rejected { code, .. } => {
                 let version = self.route.version_refusal(&self.key, token).is_some();
                 // ADR-0395: the shell's own refusal of the listener's OS account names that cause.

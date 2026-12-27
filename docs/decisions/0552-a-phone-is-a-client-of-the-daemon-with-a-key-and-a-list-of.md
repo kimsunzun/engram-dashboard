@@ -1,7 +1,7 @@
 # ADR-0552: A phone is a client of the daemon with a key and a list of its own over one shared iroh endpoint
 
 - Status: Accepted (2026-12-27, basis: user approval of the structure page 2026-12-27 + the user's order that stages 1 to 3 run without questions; the list shape, the switches and the door are the main session's judgment, reviewed deep by two model families)
-- Related: Amends ADR-0463 (decision 1 one switch means the endpoint runs) · Amends ADR-0390 (decision 1 the reserved control permission) · ADR-0388 (decision 2 reserved `engram/shell/1`) · ADR-0389 (identity = the node key) · ADR-0394 · ADR-0395 (trust boundary = the OS account) · ADR-0464 (unsigned file for last connected) · ADR-0506 (knock rows) · ADR-0551 · `docs/process/S75-mobile-client/trd-phone-link.md`
+- Related: Amends ADR-0463 (decision 1 one switch means the endpoint runs) · Amends ADR-0390 (decision 1 the reserved control permission) · ADR-0388 (decision 2 reserved `engram/shell/1`) · ADR-0389 (identity = the node key) · ADR-0394 · ADR-0395 (trust boundary = the OS account) · ADR-0464 (unsigned file for last connected) · ADR-0506 (knock rows) · ADR-0551 · `docs/process/S75-mobile-client/trd-phone-link.md` · Amends ADR-0266 (decision 1 for iroh on Android)
 
 ## Context
 
@@ -35,4 +35,5 @@ The phone app shows the PC app's screens for the daemons on the user's PCs, from
 - **Invariant:** no phone frame reaches a handler without an admission, and the admission's mark is read before every start of work.
 - **A registered phone equals the PC account**, as the PC app does (ADR-0395): it can start any program there. That is why adding stays with the person at the PC and removal bites at once.
 - **A launch that still prepares is accepted work:** when its adapter is not installed yet it goes on after the phone was removed, like an agent that already runs. It stands in the agent list and can be stopped.
+- **One exception to ADR-0266 decision 1:** the function that hands Android's JVM context to iroh's name lookup stands in the transport crate's `iroh.rs` under `target_os = "android"`. It is iroh's own function, and iroh types do not leave that module (ADR-0388), so the platform crate cannot hold it.
 - Versions must be equal, as between app and daemon; a phone and a PC updated at different times cannot talk until both are (tracked).

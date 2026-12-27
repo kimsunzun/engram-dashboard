@@ -33,6 +33,10 @@ Builds and tests are run the same way, outside the process tree through [`run-de
 
 `node scripts/integrate.mjs start` · `status` · `merge` — starts the full CI run of a branch and merges the commit it passed for, without a checkout. When to use which: [`docs/workflow/branch-commit.md`](../docs/workflow/branch-commit.md) "Integration".
 
+## The Android app
+
+`node scripts/build-android.mjs` builds it, `npm run android` also installs and starts it. What has to be installed, the emulator and the log: [`docs/workflow/android.md`](../docs/workflow/android.md).
+
 ## Cleaning of `target/debug`
 
 Cargo never removes output that no build uses any more. So the scripts run `cargo build`, `test` and `check` through [`build-output/cargo.mjs`](build-output/cargo.mjs) — same lines, same exit code, only the order between stdout and stderr lines can differ — which notes the folders each build used. Once a day per worktree, after such a command, a hidden background process deletes the other build folders of that worktree's own `target/debug` (ADR-0543).

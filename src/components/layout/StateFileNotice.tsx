@@ -26,6 +26,8 @@ function messageOf(stateFile: StateFileStatus | undefined, saves: boolean | unde
       return t('restore.stateFileCorruptCopiedAside')
     case 'corrupt_not_copied':
       return t('restore.stateFileCorruptNotCopied')
+    case 'folder_unwritable':
+      return t('phone.cannotSave')
     case 'ok':
       return saves === false ? t('restore.stateFileNotSaving') : null
     default:

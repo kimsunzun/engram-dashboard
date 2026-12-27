@@ -24,7 +24,7 @@ pub trait ShellSurface: Send + Sync {
     fn language_changed(&self, _lang: Lang) {}
 }
 
-/// This process's surface — managed in the builder, before any plugin, so every `AppHandle` finds it.
+/// This process's surface — registered by `Shell::manage`, before the boot stage and any window, so every caller finds it.
 pub(crate) fn of(app: &AppHandle) -> Arc<dyn ShellSurface> {
     app.state::<Arc<dyn ShellSurface>>().inner().clone()
 }

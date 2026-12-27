@@ -78,7 +78,7 @@ concurrency:
 
 # The workflow default is read-only. Job-level permissions **replace** the top level rather than inherit it, so
 # the value declared per job is all that job has. Current declarations:
-#   rust-* · gates · frontend · full-suite — no declaration → the top level as is, contents: read
+#   rust-* · android · gates · frontend · full-suite — no declaration → the top level as is, contents: read
 #   release-build               — **explicitly** declares contents: read (so it is visibly read-only)
 #   release-publish             — contents: write ★the only job in the whole workflow that holds a write token★
 # Widening this default to write gives the verification jobs and release-build a write token too — do not widen it.
@@ -104,10 +104,10 @@ jobs:
   #   A run over the whole workspace would merge every crate's features and hide a missing one.
   #   `scripts/ci-test-targets.mjs` (gates job) fails on a crate or test target that no job here names, on one named twice, and on a call
   #   in a form it cannot judge.
-  # ★When they run★ (the `if` of these four jobs and of `full-suite`): on every event except an ordinary branch push — a dispatch by
+  # ★When they run★ (the `if` of these four jobs, of `android` and of `full-suite`): on every event except an ordinary branch push — a dispatch by
   #   hand (the run before a master merge), a pull request, a push to master, a `v*` tag. A skipped job does not make a run red, so a green
   #   push run says nothing about the Rust tests; the verdict is the job `full-suite`.
-  # ★Caches★: one per job (`gates` has its own too), saved only on master — a branch can restore only its own and master's, and one set for
+  # ★Caches★: one per job (`android` and `gates` have their own too), saved only on master — a branch can restore only its own and master's, and one set for
   #   each branch would overflow the repository's 10 GB.
   # ★Debug info★: line tables only. The build output is less than half the size and a cold build about a quarter faster; panics and
   #   backtraces keep names and lines (with none at all they name wrong functions).
@@ -153,7 +153,7 @@ jobs:
         run: |
           cargo test --locked -p engram-dashboard --bins \
             --test layout_apply --test layout_commands --test daemon_client_pending --test daemon_client_replay \
-            --test lib_unit --test stop_smoke
+            --test lib_unit --test stop_smoke --test pc_boundary
 
       # The step above only writes the bindings again; a difference from the committed ones is caught here. The frontend job's tsc reads the
       #   committed files, on another runner. The same gate stands in `rust-crates` for the protocol and agent bindings; both compare all three
@@ -450,6 +450,55 @@ jobs:
             exit 1
           fi
           echo "PASS — bindings in sync"
+
+  # ── The shell compiles for Android (ADR-0556) ───────────────────────────────────
+  # The full run only, like the Rust jobs. It holds the phone's half of ADR-0551: the PC builds never compile `src-tauri/src/mobile/`, and shared
+  #   code that uses something Android does not have fails here. It builds no app.
+  # Linux, because nothing here runs what it compiles, and that runner is the faster one.
+  android:
+    name: android (shell check)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # The same one as `NDK_VERSION` in `scripts/build-android.mjs` (held by `src/util/buildAndroid.test.ts`).
+      PIN_ANDROID_NDK_VERSION: '27.2.12479018'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Why it is asserted = the same step of the gates job.
+      - name: Resolve and assert pinned toolchain
+        shell: bash
+        run: |
+          expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
+          actual=$(rustc --version | awk '{print $2}')
+          echo "pinned '$expected' · active '$actual'"
+          [ -n "$expected" ] && [ "$actual" = "$expected" ]
+
+      # C code in the dependencies is compiled by a check too, so it needs the NDK's compiler. 26 = the project's minSdk.
+      - name: Install the Android target and the pinned NDK
+        shell: bash
+        run: |
+          rustup target add aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$PIN_ANDROID_NDK_VERSION" > /dev/null
+          bin="$ANDROID_HOME/ndk/$PIN_ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android26-clang"
+          {
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang"
+            echo "CXX_aarch64_linux_android=$bin/aarch64-linux-android26-clang++"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: android
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: 'android gate 1: the shell library compiles for a phone'
+        shell: bash
+        run: cargo check --locked -p engram-dashboard --lib --target aarch64-linux-android
 
   # ── Format + isolation gates ───────────────────────────────────────────────────────
   # Runs on every event, like `frontend`. The cargo tree gates only resolve dependencies; the one compile is the runtime-bundle
@@ -1984,7 +2033,7 @@ jobs:
   full-suite:
     name: full suite
     if: always() && (github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref_type == 'tag')
-    needs: [rust-shell, rust-daemon, rust-plugin-host, rust-crates, gates, frontend]
+    needs: [rust-shell, rust-daemon, rust-plugin-host, rust-crates, android, gates, frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -2019,7 +2068,7 @@ jobs:
   release-build:
     name: release build (package + zip)
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '/')
-    needs: [rust-shell, rust-daemon, rust-plugin-host, rust-crates, gates, frontend]
+    needs: [rust-shell, rust-daemon, rust-plugin-host, rust-crates, android, gates, frontend]
     runs-on: windows-latest
     # The optimized build takes much longer than the debug test jobs. It uses no compile cache (below), so it runs cold every time.
     timeout-minutes: 90

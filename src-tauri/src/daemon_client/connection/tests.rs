@@ -16,8 +16,8 @@ use engram_dashboard_protocol::{
 };
 use engram_dashboard_transport::testing::{ManualClock, MemoryEndpoint, MemoryNetwork};
 use engram_dashboard_transport::{
-    Arrival, Close, CloseCode, DialFailure, DisconnectCause, Frame, GaveUpReason, LinkRx, LinkTx,
-    PeerState, QueueFullPolicy,
+    Arrival, Clock, Close, CloseCode, DialFailure, DisconnectCause, Frame, GaveUpReason, LinkRx,
+    LinkTx, PeerState, QueueFullPolicy,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::task::JoinHandle;
@@ -42,7 +42,7 @@ use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;
 use crate::output_router::DropCause;
 use crate::pc::daemon::link_stop::{RecordRead, RecordReader};
-use crate::pc::daemon::local::LocalDaemon;
+use crate::pc::daemon::local::{LocalDaemon, LocalLink};
 use crate::pc::daemon::op::DaemonOp;
 use crate::pc::daemon::shutdown::TargetProcess;
 use crate::pc::daemon::start::{
@@ -3599,19 +3599,20 @@ async fn round_trip(what: &str, client: &Arc<DaemonClient>, ws: &mut DaemonSocke
     );
 }
 
-/// Production's assembly on `dir` with `events` for its ports (`LocalDaemon::on_data_dir`).
+/// Production's assembly on `dir` with `events` for its ports: a client on the link of `LocalLink::parts` and the system clock, then `LocalDaemon::on_link`.
 fn on_data_dir(dir: &std::path::Path, events: &Arc<RecordingEvents>) -> LocalDaemon {
     let rt = Handle::current();
-    LocalDaemon::on_data_dir(&rt, dir, |clock, link| {
-        DaemonClient::new_on_link(
-            rt.clone(),
-            clock,
-            link,
-            events.clone(),
-            events.clone(),
-            Arc::new(RecordingRefusals::new()),
-        )
-    })
+    let clock: Arc<dyn Clock> = Arc::new(engram_dashboard_transport::SystemClock);
+    let (link, local) = LocalLink::parts(&rt, clock.clone(), dir);
+    let client = DaemonClient::new_on_link(
+        rt,
+        clock,
+        link,
+        events.clone(),
+        events.clone(),
+        Arc::new(RecordingRefusals::new()),
+    );
+    LocalDaemon::on_link(Arc::new(client), local)
 }
 
 // ADR-0551 · ADR-0445 — the admission the production link reports to is the one the start holds: a daemon spawned through it and not
@@ -3663,7 +3664,7 @@ async fn the_production_assembly_holds_its_bands_before_a_window_can_ask_for_an_
     wait_for("band ①", || daemon.client().status().band == BAND_ONE).await;
 }
 
-// Production's transport (`LocalDaemon::on_data_dir`: ws dialer · the folder's `daemon.json` and token file · the real
+// Production's transport (`LocalLink::parts`: ws dialer · the folder's `daemon.json` and token file · the real
 // listener account check · system clock) on a real socket: attach, one round trip, the daemon's link drops, and the retry
 // alone reaches a daemon on a new port and token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4400,7 +4401,7 @@ async fn a_popout_close_request_unsubscribes_once_and_the_later_destroyed_sends_
     );
 }
 
-// ── A destroy without a close request (a popout left in the model): the one model part `lib.rs`'s `Destroyed` cleanup calls does it all — subscription release · tombstone · usage interest shrink · window number release (TRD S26-window-chrome §4-1) ──
+// ── A destroy without a close request (a popout left in the model): the one model part `pc::run`'s `Destroyed` cleanup calls does it all — subscription release · tombstone · usage interest shrink · window number release (TRD S26-window-chrome §4-1) ──
 #[tokio::test(start_paused = true)]
 async fn a_destroyed_popout_still_in_the_model_is_cleaned_up_in_one_pass_and_frees_its_number() {
     let Idle {
@@ -4771,6 +4772,32 @@ async fn a_refusal_tells_the_token_from_the_version_in_the_band_and_in_the_answe
         "{:?}",
         h.client.status()
     );
+}
+
+// A phone nobody added a PC to: its own band and answer, and no attempt after the first.
+#[tokio::test]
+async fn no_pc_added_has_its_own_band_and_answer_and_is_not_retried() {
+    let h = Harness::new(Current::NoPcAdded);
+    assert_eq!(
+        joined("ensure", h.ensure()).await,
+        Err(HandshakeError::NoPcAdded)
+    );
+    wait_for("the band", || h.client.status().band.is_some()).await;
+    for _ in 0..10 {
+        h.clock.advance(Duration::from_secs(60));
+        settle().await;
+    }
+    assert_eq!(h.record.reads(), 1);
+    assert_eq!(h.net.dials(), 0);
+    assert_eq!(h.statuses(), ["status:down:no_pc_added"]);
+
+    // A PC was added: the next connect asks again.
+    h.record.set(live());
+    let task = h.ensure();
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("ensure", task).await.expect("the added PC answers");
+    wait_for("no band", || h.client.status().band.is_none()).await;
 }
 
 #[tokio::test]

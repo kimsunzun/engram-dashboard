@@ -45,7 +45,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 
 | Folder/file | What it is |
 |---|---|
-| `workflow/` | `branch-commit.md` (getting `S<n>` · integration procedure) · `testing-strategy.md` (test layers and where a new test goes) · `documentation-system.md` (development flow ↔ documents · invariants · automation map). |
+| `workflow/` | `branch-commit.md` (getting `S<n>` · integration procedure) · `testing-strategy.md` (test layers and where a new test goes) · `android.md` (building, starting and looking inside the Android app) · `documentation-system.md` (development flow ↔ documents · invariants · automation map). |
 
 ### To do — removed when done
 

@@ -2,6 +2,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { Band } from '../../src-tauri/bindings/Band'
+
 // ★vi.hoisted★: the vi.mock factory is hoisted above ordinary top-level variables, so state shared by the mock (listeners/captured channel/forward reply) and FakeChannel live in the hoisted block.
 const h = vi.hoisted(() => {
   type Listener = (e: { payload: unknown }) => void
@@ -419,6 +421,8 @@ describe('TauriTransport connection status DTO', () => {
     expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: false })
     emit('daemon-connection-state', status('down', { kind: 'volume', unreadable: true }))
     expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: true })
+    emit('daemon-connection-state', status('down', { kind: 'no_pc_added' }))
+    expect(t.connectionBand).toEqual({ kind: 'no_pc_added' })
     emit('daemon-connection-state', status('connected'))
     expect(t.connectionState).toBe('connected')
     expect(t.connectionBand).toBeNull()
@@ -437,6 +441,24 @@ describe('TauriTransport connection status DTO', () => {
     expect(seen).toEqual(['reconnecting', 'reconnecting'])
     emit('daemon-connection-state', status('reconnecting', { kind: 'not_connected', refused: true }))
     expect(seen).toEqual(['reconnecting', 'reconnecting', 'reconnecting'])
+  })
+
+  it.each<Band>([
+    { kind: 'not_connected', refused: true },
+    { kind: 'version', can_stop: true },
+    { kind: 'account', unverified: true },
+    { kind: 'volume', unreadable: true },
+    { kind: 'no_pc_added' },
+  ])('the same band again notifies nobody: $kind', async (band) => {
+    const t = new TauriTransport()
+    await t.start()
+    emit('daemon-connection-state', status('down', band))
+    const seen: string[] = []
+    t.onConnectionStateChange((s) => seen.push(s))
+    emit('daemon-connection-state', status('down', { ...band }))
+    expect(seen).toEqual(['down'])
+    emit('daemon-connection-state', status('down'))
+    expect(seen).toEqual(['down', 'down'])
   })
 
   it('reads an unknown band kind as band ① without a cause, with a warning', async () => {

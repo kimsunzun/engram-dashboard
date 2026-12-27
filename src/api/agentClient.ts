@@ -498,7 +498,7 @@ export interface AgentClient {
    * the app's launch start, the tray item or an explicit request (ADR-0442). Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
    * It rides the connection state surface because a daemon that cannot start (data folder not writable) is otherwise indistinguishable from a causeless timeout (ADR-0134; §5 one control surface).
    * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`),
-   * the account band (ADR-0395), the volume band (ADR-0399) and under band ① `refused`.
+   * the account band (ADR-0395), the volume band (ADR-0399), the no-PC band and under band ① `refused`.
    */
   readonly connectionError: string | null
   /**

@@ -36,6 +36,10 @@ cargo test -p engram-dashboard-platform --features snap-overlay -- window::snap 
   PYTHONIOENCODING=utf-8 py -c "import yaml; w=yaml.safe_load(open('.github/workflows/ci.yml',encoding='utf-8')); [print(j, '|', s['name']) for j in w['jobs'] if j.startswith('rust-') for s in w['jobs'][j]['steps'] if 'run' in s]"
   ```
 
+### Android job — `android`
+
+The check of the step `android gate 1`, with the compiler variables = the block under "Quick look" in `docs/workflow/android.md`. No NDK or Rust target on this PC = no-means PARTIAL.
+
 ### Generated-file sync (ts-rs)
 
 This is the local version of the step `Gate: ts-rs bindings are in sync with the wire contract`. Take this snapshot before running the Rust jobs:

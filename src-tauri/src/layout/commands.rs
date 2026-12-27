@@ -908,7 +908,7 @@ declare_commands! {
     /// screen — neither copied aside nor overwritten, and saves is false too) · corrupt_copied_aside · corrupt_not_copied (an unusable file (corrupt ·
     /// over the cap · not UTF-8), so it started with the default screen — corrupt_copied_aside copied it aside to state.json.corrupt and
     /// corrupt_not_copied could not copy it aside, so the original is overwritten without a backup. An existing state.json.corrupt was copied aside by an earlier start
-    /// and is not a backup of this original).
+    /// and is not a backup of this original) · folder_unwritable (a phone only: the data folder cannot be written, so this run saves no screen state, settings or keybindings).
     #[effect(Read)]
     #[since(11)]
     "restore.status" => args RestoreStatusArgs {} -> ok RestoreStatusOk {
@@ -1387,7 +1387,7 @@ pub struct LayoutPorts {
     pub launch_blocks: Arc<LaunchBlocks>,
 }
 
-/// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`lib.rs`).
+/// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`Shell::connect`).
 // ADR-0155
 pub fn make_table(ports: LayoutPorts) -> CommandTable {
     let ports = Arc::new(ports);

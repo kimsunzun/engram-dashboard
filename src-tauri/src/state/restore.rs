@@ -50,7 +50,7 @@ impl CrashCopyStatus {
 
 /// The `state_file` field of `restore.status` (TRD §6-5) — how this run's boot read `state.json`. Decided by boot step 6,
 /// unchanged throughout that run, and always a value regardless of the crash copy. The wire spelling is `"ok"` · `"unreadable"` ·
-/// `"newer"` · `"corrupt_copied_aside"` · `"corrupt_not_copied"`.
+/// `"newer"` · `"corrupt_copied_aside"` · `"corrupt_not_copied"` · `"folder_unwritable"`.
 ///
 /// - `Ok` = read, or the file did not exist. It is also this value when the copy could not be made and this run does not save (guard ii) — this field
 ///   carries only the `state.json` read. Whether this run saves is stated by [`RestoreStatusView::saves`], not by this field.
@@ -63,6 +63,7 @@ impl CrashCopyStatus {
 /// - `CorruptNotCopied` = an unusable file (corrupt · over the limit · not UTF-8) that could not be copied aside, and it started with the default screen —
 ///   the original is overwritten with no backup (D8). An existing `state.json.corrupt` was copied aside by an earlier start and is not
 ///   a backup of this original.
+/// - `FolderUnwritable` = the start found that the data folder cannot be written, whatever the file read: this run saves no screen state, settings or keybindings. Only a phone checks it.
 // ADR-0291 R2: a newer version is `Newer`, not the two corrupt values (it neither copies aside nor overwrites).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +75,7 @@ pub enum StateFileStatus {
     Newer,
     CorruptCopiedAside,
     CorruptNotCopied,
+    FolderUnwritable,
 }
 
 impl StateFileStatus {
@@ -84,6 +86,7 @@ impl StateFileStatus {
             StateFileStatus::Newer => "newer",
             StateFileStatus::CorruptCopiedAside => "corrupt_copied_aside",
             StateFileStatus::CorruptNotCopied => "corrupt_not_copied",
+            StateFileStatus::FolderUnwritable => "folder_unwritable",
         }
     }
 }
@@ -129,7 +132,8 @@ pub struct RestoreStatusView {
     /// Whether this run saves screen state — decided by the boot guard (TRD §6-5 ③). `true` = not a guard: it tries to start the recorder
     /// (starting · writing is not guaranteed to succeed — a run where the recorder could not be started at ⑦ is also `true`). `false` = a guard: this
     /// run saves no screen state at all and the next boot decides again — guard i (`state_file` is `Unreadable` ·
-    /// `Newer`) · guard ii (the crash copy that should have been made could not be — `state_file` is `Ok`).
+    /// `Newer`) · guard ii (the crash copy that should have been made could not be — `state_file` is `Ok`) — or the data folder cannot be
+    /// written (`FolderUnwritable`).
     pub saves: bool,
     pub state_file: StateFileStatus,
 }

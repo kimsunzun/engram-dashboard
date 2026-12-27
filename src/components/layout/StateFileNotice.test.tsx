@@ -1,4 +1,4 @@
-// StateFileNotice — the five `state_file` values · guard ⅱ (`saves:false` · `ok`) · close (user decision 2026-10-05 · 2026-10-06).
+// StateFileNotice — the `state_file` values · guard ⅱ (`saves:false` · `ok`) · close (user decision 2026-10-05 · 2026-10-06).
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -26,6 +26,7 @@ describe('StateFileNotice', () => {
     ['newer', false, t('restore.stateFileNewer')],
     ['corrupt_copied_aside', true, t('restore.stateFileCorruptCopiedAside')],
     ['corrupt_not_copied', true, t('restore.stateFileCorruptNotCopied')],
+    ['folder_unwritable', false, t('phone.cannotSave')],
   ])('%s shows that text', (stateFile, saves, text) => {
     render(<StateFileNotice stateFile={stateFile} saves={saves} />)
     expect(screen.getByRole('status').textContent).toContain(text)

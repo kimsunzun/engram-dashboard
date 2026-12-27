@@ -1,6 +1,6 @@
 # TRD - stage 1: the shell's PC-only code moves to `pc/` (S75)
 
-**Status:** reviewed · 2026-12-27 · canonical ADR: ADR-0551 (one shell crate for PC and phone, split by folder; amends 0266; touches 0102, 0541).
+**Status:** Implemented · 2026-12-27 · canonical ADR: ADR-0551 (one shell crate for PC and phone, split by folder; amends 0266; touches 0102, 0541).
 
 What to build is settled in `README.md` ("Direction from the user") and `structure.html` (approved 2026-12-27). No PRD of its own. This stage changes no behaviour of the PC app; it only decides where code lives and which way it points.
 

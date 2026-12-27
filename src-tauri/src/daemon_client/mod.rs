@@ -112,6 +112,8 @@ pub enum Band {
     /// The daemon's listener runs under another OS account, so this app sent nothing (ADR-0395); `unverified` = its account could not be
     /// read at all (the app and Engram not run the same way — elevated vs not).
     Account { unverified: bool },
+    /// This device has no PC to connect to yet, so nothing was dialed and nothing is retried.
+    NoPcAdded,
     /// The last daemon start was refused before a spawn: the data folder's drive does not store file ACLs (FAT / exFAT), or
     /// `unreadable` = whether it does could not be read (ADR-0399).
     Volume { unreadable: bool },
@@ -141,7 +143,7 @@ impl SharedUsageInterest {
     }
 }
 
-/// Port receiving agent names — the name part of the daemon's `AgentListUpdated` (the daemon's session list — live agents plus ended sessions not yet reaped) and the rows of the `agent.list` answers the driver asks for (every agent the daemon knows, live or not) — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`lib.rs`) calling `layout::apply::agent_names_updated` · `agent_roster_answered`; harness = discard (`NoAgentNames`) · recording type.
+/// Port receiving agent names — the name part of the daemon's `AgentListUpdated` (the daemon's session list — live agents plus ended sessions not yet reaped) and the rows of the `agent.list` answers the driver asks for (every agent the daemon knows, live or not) — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`shell.rs`) calling `layout::apply::agent_names_updated` · `agent_roster_answered`; harness = discard (`NoAgentNames`) · recording type.
 /// - Separate from `events::DaemonEvents` (its doc forbids widening): that port only notifies the frontend while this one edits shell state (the ledger inside the layout lock).
 /// - The driver calls it holding no lock: the real one takes the layout lock, inside which the usage interest lock is taken ([`SharedUsageInterest`]) — calling it under that lock is the reverse order.
 /// - Never blocks beyond the layout lock's short critical section and swallows failures: a failed ledger edit is no reason to roll the connection back, and the next list refills it.
@@ -378,7 +380,7 @@ impl DaemonClient {
     }
 
     /// The production constructor, over the parts of `link` and on `clock`. The client owns `rt` ([`client_runtime`]), which lives as long as the client (`_owned_rt`).
-    /// `router` and `registry` are the shared instances `setup` also hands the layout commands and `subscribe_output`.
+    /// `router` and `registry` are the shared instances `Shell::connect` also hands the layout commands and `subscribe_output`.
     pub(crate) fn new_real_with_owned_runtime(
         rt: tokio::runtime::Runtime,
         clock: Arc<dyn Clock>,
@@ -651,7 +653,7 @@ impl Drop for DaemonClient {
     fn drop(&mut self) {
         // The link driver ends with its `LinkClient` (dropped with the fields below).
         // Shut the dedicated runtime down here without blocking: the fields drop next, and a tokio `Runtime`'s default drop blocks until the workers stop and panics inside an async context — a panic inside `Drop` during unwinding aborts the process with no diagnostics. `shutdown_background` detaches the workers and returns at once in any context.
-        // Do not rest on "unreachable today": every test constructor has `_owned_rt: None` and the production client is never dropped (an `Arc` cycle: `lib.rs` bakes the client's own `Arc` into the command table installed by `install_command_table`) — that harmlessness is an accident, not structure (one more runtime-owning constructor, or breaking the cycle, ends it), so it is blocked by structure.
+        // Do not rest on "unreachable today": every test constructor has `_owned_rt: None` and the production client is never dropped (an `Arc` cycle: `shell.rs` bakes the client's own `Arc` into the command table installed by `install_command_table`) — that harmlessness is an accident, not structure (one more runtime-owning constructor, or breaking the cycle, ends it), so it is blocked by structure.
         // Shut down only when this is the last reference — a remaining `Arc` means another owner still uses that runtime.
         if let Some(rt) = self._owned_rt.take() {
             if let Ok(rt) = Arc::try_unwrap(rt) {

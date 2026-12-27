@@ -106,6 +106,15 @@ describe('ConnectionNotice — what the band says', () => {
     expect(text).not.toContain('folder problem')
   })
 
+  it('no PC added is its own sentence and offers no reconnect', () => {
+    render(<ConnectionNotice actions />)
+    emit('down', { kind: 'no_pc_added' }, 'folder problem')
+    const alert = screen.getByRole('alert')
+    expect(alert.getAttribute('data-band')).toBe('no_pc_added')
+    expect(alert.firstElementChild?.textContent).toBe('No PC added yet.')
+    expect(buttonNames()).toEqual(['Dismiss notice'])
+  })
+
   it('band ② shows the version text and never the start cause', () => {
     render(<ConnectionNotice />)
     emit('down', VERSION, 'folder problem')

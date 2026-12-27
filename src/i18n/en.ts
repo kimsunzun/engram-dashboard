@@ -1233,6 +1233,11 @@ export const en = {
     moreActions: 'More actions', // The ⋮ button at the end of a list row.
     clearSearch: 'Clear search',
   },
+  // The bands only a phone shows.
+  phone: {
+    noPcAdded: 'No PC added yet.',
+    cannotSave: 'Engram cannot save on this phone. Tabs are lost when the app closes, and settings cannot be changed.',
+  },
 } as const
 
 export type EnTable = typeof en
