@@ -6,6 +6,12 @@
   3. T-335 — daemon test `a_bare_name_on_two_pcs_is_ambiguous_with_name_at_pc_candidates`: a peer's directory copy did not come within 30 s, once in CI
 - For 2 and 3 the cause is found first (ADR-0038): no longer waits, no retries to make a test pass.
 
+## Result (2026-12-28)
+
+1. A bug of the view: fixed (`src/components/slot/terminalPlainText.ts`).
+2. A defect of the test: an adapter that exits by itself is reported without waiting for its tree (ADR-0199), and its console host leaves 4 – 7 ms later.
+3. A defect of the test: its fake added an agent without ringing the directory bell, which the daemon always does. No path was found, by reading, on which the product loses a directory copy for good.
+
 ## Documents
 
 - No TRD: bug fixes.
