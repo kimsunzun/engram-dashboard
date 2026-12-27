@@ -3654,17 +3654,9 @@ fn wake_existing(
     //   ADR-0291 E2 — this notification was excluded from 「side effects after a change only on `Ok`」).
     notify.roster_changed();
     let started = started.map_err(|e| match e {
-        PtyError::Store(error) => store_error(
-            "start",
-            &error,
-            store_command_error(
-                &error,
-                format!(
-                    "could not start agent '{token}': {}",
-                    store_error_reason(PROFILES_FILE, &error)
-                ),
-            ),
-        ),
+        PtyError::Store(error) => store_refusal("start", &error, |reason| {
+            format!("could not start agent '{token}': {reason}")
+        }),
         // A launch refused before any process is a `CONFLICT` so the daemon releases the request id
         //   (`command_delivery::retains_the_id`) — `INTERNAL` would hold it and swallow the fixed retry as
         //   `ALREADY_APPLIED` (TRD S25 §1-5 (ga) 1 ①).
@@ -4185,17 +4177,9 @@ fn create_error(e: PtyError, cwd: &str) -> CommandError {
             ErrorCode::Conflict,
             format!("could not register a new agent: {reason}"),
         ),
-        PtyError::Store(error) => store_error(
-            "register",
-            &error,
-            store_command_error(
-                &error,
-                format!(
-                    "could not register a new agent: {} — nothing was registered",
-                    store_error_reason(PROFILES_FILE, &error)
-                ),
-            ),
-        ),
+        PtyError::Store(error) => store_refusal("register", &error, |reason| {
+            format!("could not register a new agent: {reason} — nothing was registered")
+        }),
         other => CommandError::internal(format!("could not register a new agent: {other}")),
     }
 }
@@ -4216,17 +4200,9 @@ fn verb_rename(
     let outcome = host
         .rename_agent(id, Some(name.to_string()))
         .map_err(|e| match e {
-            PtyError::Store(error) => store_error(
-                "rename",
-                &error,
-                store_command_error(
-                    &error,
-                    format!(
-                        "could not rename '{token}': {} — the name was left as it is",
-                        store_error_reason(PROFILES_FILE, &error)
-                    ),
-                ),
-            ),
+            PtyError::Store(error) => store_refusal("rename", &error, |reason| {
+                format!("could not rename '{token}': {reason} — the name was left as it is")
+            }),
             other => CommandError::internal(format!("could not rename '{token}': {other}")),
         })?;
     // ★The four outcomes are not mashed★: the settled name · no change since it already holds that family · absent · name space exhausted.
@@ -4293,17 +4269,9 @@ fn verb_move(
     // ★A move the store did not accept is an error without notification★ — the hierarchy is unchanged, so there is no change to announce
     //   (ADR-0291 D3).
     let moved = host.reparent_agent(child.id, parent).map_err(|e| match e {
-        PtyError::Store(error) => store_error(
-            "move",
-            &error,
-            store_command_error(
-                &error,
-                format!(
-                    "could not move '{token}': {} — it was left where it was",
-                    store_error_reason(PROFILES_FILE, &error)
-                ),
-            ),
-        ),
+        PtyError::Store(error) => store_refusal("move", &error, |reason| {
+            format!("could not move '{token}': {reason} — it was left where it was")
+        }),
         other => CommandError::internal(format!("could not move '{token}': {other}")),
     })?;
     // ADR-0485: the two refusals the roster cannot explain — they come from agents this build does not show.
@@ -4671,6 +4639,18 @@ pub(crate) fn store_error(
         "the store did not accept it, so this request is returned as an error (command bus)"
     );
     failure
+}
+
+/// The caller error of a change the profile store did not accept: `text` words it around the reason ([`store_error_reason`]),
+/// [`store_command_error`] picks the code and [`store_error`] records it.
+// ADR-0291 R17
+pub(crate) fn store_refusal(
+    action: &'static str,
+    error: &StoreError,
+    text: impl FnOnce(&str) -> String,
+) -> CommandError {
+    let message = text(&store_error_reason(PROFILES_FILE, error));
+    store_error(action, error, store_command_error(error, message))
 }
 
 /// It is in the roster but there is no live session — only a live incarnation holds a waiting list.
@@ -8801,8 +8781,9 @@ mod tests {
 
     /// ★Through the bus with the real manager and a store that does not accept★ — the fake only imitates the `try_` versions, so whether the table really calls the manager's caller entry (an old version would stand in memory and be `Ok`) is measurable only with the real thing.
     ///   Decision refusal = `CONFLICT` · write failure = `INTERNAL`; either way roster unchanged · nothing launched · the only notification is the one after waking's activation (E2).
-    /// ★It launches no process★ — the launch stops at registration (①); a regression passing through would be a shell calling a nonexistent program, ending in failure.
-    // ADR-0291 R17 (D3 · E2)
+    /// Waking `alpha` has nothing to save, so the store does not refuse it: that wake fails only because its program does not exist.
+    /// ★No process starts★ — the creating launch stops at its registration, and the program `alpha` names is a nonexistent one.
+    // ADR-0291 R17 (D3 · E2 · E3)
     #[test]
     fn a_real_manager_behind_the_bus_changes_nothing_while_its_store_does_not_save() {
         use crate::profile::scripted_store::{Outcome, ScriptedStore, FAILURES};
@@ -8889,7 +8870,6 @@ mod tests {
                     "agent.spawn",
                     json!({ "harness": "claude", "cwd": "C:/bus-store/gamma" }),
                 ),
-                ("agent.spawn", json!({ "target": "alpha" })),
             ] {
                 let err = call(&table, name, args.clone())
                     .expect_err("an error if the store does not accept: {name} {args}");
@@ -8900,6 +8880,16 @@ mod tests {
                     err.message()
                 );
             }
+            let saves = store.attempts();
+            let err = call(&table, "agent.spawn", json!({ "target": "alpha" }))
+                .expect_err("its program does not exist");
+            assert_eq!(err.code(), ErrorCode::Internal, "{failure:?}");
+            assert!(
+                !err.message().contains(PROFILES_FILE),
+                "{failure:?}: a wake with nothing to save is not refused by the store: {}",
+                err.message()
+            );
+            assert_eq!(store.attempts(), saves, "{failure:?}: nothing to save");
 
             assert_eq!(roster(&manager), before, "{failure:?}: roster unchanged");
             assert!(
@@ -8915,8 +8905,8 @@ mod tests {
                 manager
                     .agent_snapshot(alpha.id)
                     .and_then(|p| p.last_failure),
-                Some(crate::failure::AgentFailureKind::Other),
-                "{failure:?}: recorded as 'other', not as a launch failure"
+                Some(crate::failure::AgentFailureKind::SpawnFailed),
+                "{failure:?}: recorded as the launch failure it is"
             );
         }
     }

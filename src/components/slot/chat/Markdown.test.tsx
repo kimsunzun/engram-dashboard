@@ -98,6 +98,39 @@ describe('Markdown zero-width defense (stripZeroWidth — fence collapse caused 
   })
 })
 
+describe('Markdown element identity', () => {
+  it('a code block keeps its DOM node when the text after it grows', () => {
+    const { container, rerender } = render(<Markdown markdown={MULTIBLOCK} />)
+    const pre = container.querySelector('pre')
+    const code = container.querySelector('pre code')
+    expect(code).not.toBeNull()
+
+    rerender(<Markdown markdown={`${MULTIBLOCK}\nmore text`} />)
+    expect(container.textContent).toContain('more text')
+    expect(container.querySelector('pre')).toBe(pre)
+    expect(container.querySelector('pre code')).toBe(code)
+  })
+})
+
+describe('Markdown trusted · untrusted split', () => {
+  const LINKED = 'See [the site](https://example.invalid/x)\n\n![a diagram](https://img.invalid/d.png)\n\n```js\n1\n```\n'
+
+  it('the same text draws a live link and image when trusted, and inert text when untrusted', () => {
+    const { container, rerender } = render(<Markdown markdown={LINKED} />)
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://example.invalid/x')
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('https://img.invalid/d.png')
+    expect(container.querySelector('[data-inert-link], [data-inert-image]')).toBeNull()
+
+    rerender(<Markdown markdown={LINKED} untrusted />)
+    expect(container.querySelector('a')).toBeNull()
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('[data-inert-link]')?.textContent).toBe('the site')
+    expect(container.querySelector('[data-inert-image]')?.textContent).toBe('a diagram')
+    // The code block and its copy button are drawn on both sides.
+    expect(container.querySelector('pre + button')).not.toBeNull()
+  })
+})
+
 describe('Markdown KaTeX math (remark-math + rehype-katex)', () => {
   it('the $$x^2$$ block math renders as a .katex element', () => {
     const { container } = render(<Markdown markdown={'$$x^2$$'} />)

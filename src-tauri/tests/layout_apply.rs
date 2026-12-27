@@ -38,7 +38,7 @@ use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
 use engram_dashboard_lib::layout::geometry::{Insets, PxRect};
 use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
-use engram_dashboard_lib::layout::rows::{LayoutRow, RowFilter, SlotKind};
+use engram_dashboard_lib::layout::rows::{rows_of_views, LayoutRow, RowFilter, SlotKind};
 use engram_dashboard_lib::layout::target::{
     self as target, LocateError, Located, Target, TargetBy,
 };
@@ -3439,7 +3439,7 @@ async fn every_notifying_write_notifies() {
     let added =
         apply::split_slot(&w.state, &w.subs, &w.ev, main, slot, SplitDir::LeftRight).unwrap();
     assert_notified(&w, "split_slot");
-    apply::focus_slot(&w.state, &w.ev, main, added).unwrap();
+    apply::focus_slot(&w.state, &w.ev, main, slot).unwrap();
     assert_notified(&w, "focus_slot");
     let split = w.snapshot(main).split_rects[0].split_id;
     let ratio = apply::set_split_ratio(&w.state, &w.ev, main, split, 0.3).unwrap();
@@ -3501,8 +3501,27 @@ fn writes_that_change_nothing_notify_nothing() {
     let (view, split) = w.split_view();
     let label = w.popup();
     let popup_tab = apply::list_tabs(&w.state, &label).unwrap().active;
+    let focused = w.snapshot(view).focused_slot_id.unwrap();
     w.ev.take_order();
+    let version = w.version();
 
+    apply::focus_slot(&w.state, &w.ev, view, focused).unwrap();
+    let wrote = apply::focus_slot_at(
+        &w.state,
+        &w.ev,
+        &Target::Slot {
+            view: None,
+            slot: focused,
+        },
+    )
+    .unwrap();
+    assert_eq!(wrote.at.slot, Some(focused));
+    assert_eq!(
+        wrote.rows.iter().map(|row| row.focused).collect::<Vec<_>>(),
+        [false, true],
+        "the answer keeps the tab's rows, with the split-off slot focused"
+    );
+    assert_eq!(w.version(), version, "an unchanged focus writes no state");
     apply::create_tab(&w.state, &w.subs, &w.ev, "no-such", None).unwrap_err();
     apply::rename_tab(&w.state, &w.ev, Uuid::new_v4(), "x".to_string()).unwrap_err();
     apply::focus_slot(&w.state, &w.ev, view, Uuid::new_v4()).unwrap_err();
@@ -6940,7 +6959,10 @@ fn layout_rows_list_every_slot_in_window_tab_tree_order_with_normalized_boxes() 
         [l, bottom]
     );
 
-    let picked = apply::layout_rows_of(&w.state, &[ptabs[0], main, Uuid::new_v4()]).unwrap();
+    let picked = rows_of_views(
+        &w.state.0.lock().unwrap(),
+        &[ptabs[0], main, Uuid::new_v4()],
+    );
     assert_eq!(
         picked.iter().map(|r| r.slot).collect::<Vec<_>>(),
         [l, r, top, bottom],
@@ -6978,7 +7000,7 @@ fn a_dock_outcomes_views_give_the_changed_tabs_rows() {
         [target_tab, tabs[0]],
         "target tab + the tab newly visible in the source window"
     );
-    let rows = apply::layout_rows_of(&w.state, &out.views).unwrap();
+    let rows = rows_of_views(&w.state.0.lock().unwrap(), &out.views);
     assert_eq!(
         rows.iter()
             .map(|r| (r.window.as_str(), r.slot))

@@ -104,7 +104,7 @@ pub struct QueuedWiring {
 /// What one list event left inside the replay lock — used by the steps after the lock is released (turn observation · 「became empty」 · fanout).
 struct ListStep {
     /// Lines that stood in the ring (in issue order) — through rewriting, one event can become two lines.
-    numbered: Vec<(u64, OutputEvent)>,
+    numbered: Vec<(u64, Arc<OutputEvent>)>,
     /// The slot for the original event to hand to the classifier. `None` = the original event was rewritten as a seal.
     classify_at: Option<usize>,
     /// This event emptied the registry — with that seq write 「became empty」 and ring the doorbell (outside the lock, after turn observation).
@@ -273,7 +273,7 @@ impl OutputCore {
             return;
         }
         // 1. Issue + push within **one** replay lock — this span is the actual form of 「cannot slip in」.
-        let numbered: Vec<(u64, OutputEvent)> = {
+        let numbered: Vec<(u64, Arc<OutputEvent>)> = {
             let mut replay = self.replay.lock().expect("replay poisoned");
             events
                 .into_iter()
@@ -281,6 +281,7 @@ impl OutputCore {
                     debug_assert_not_list_event(&event);
                     let seq = self.seq.fetch_add(1, Ordering::Relaxed);
                     let cost_bytes = estimate_cost_bytes(&event);
+                    let event = Arc::new(event);
                     replay.push(StoredOutput {
                         seq,
                         event: event.clone(),
@@ -297,7 +298,7 @@ impl OutputCore {
 
     /// Send several lines through the subscribers snapshot without a lock — dead sinks are reaped in one go
     /// the same way as [`Self::emit`]. The caller calls it after releasing the replay lock (ADR-0006).
-    fn fan_out(&self, numbered: &[(u64, OutputEvent)]) {
+    fn fan_out(&self, numbered: &[(u64, Arc<OutputEvent>)]) {
         if numbered.is_empty() {
             return;
         }
@@ -309,7 +310,7 @@ impl OutputCore {
         let mut dead = Vec::new();
         for sink in sinks {
             for (seq, event) in numbered {
-                let payload = match event {
+                let payload = match &**event {
                     OutputEvent::TerminalBytes(v) => OutputPayload::Bytes(v),
                     other => OutputPayload::Event(other),
                 };
@@ -355,6 +356,7 @@ impl OutputCore {
             other => other,
         };
         let cost_bytes = estimate_cost_bytes(&event);
+        let event = Arc::new(event);
 
         // 3~4. ★Issue seq + push to replay atomically inside the replay lock★ — a brief lock (lock order stage 1, ADR-0006). **Order
         //   matters (gap prevention)**: replay.push before fanout, so a subscribe slipping in between still receives this seq from replay
@@ -379,7 +381,7 @@ impl OutputCore {
 
         self.record_turn_signal(seq, &event);
 
-        let payload = match &event {
+        let payload = match &*event {
             OutputEvent::TerminalBytes(v) => OutputPayload::Bytes(v),
             other => OutputPayload::Event(other),
         };
@@ -476,7 +478,7 @@ impl OutputCore {
         for op in events {
             let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             registry.reduce(seq, &op);
-            let event = OutputEvent::QueuedInput(op);
+            let event = Arc::new(OutputEvent::QueuedInput(op));
             let cost_bytes = estimate_cost_bytes(&event);
             replay.push(StoredOutput {
                 seq,
@@ -664,7 +666,7 @@ impl OutputCore {
     /// For each open item issue · push · reduce `Dropped{AgentEnded}` and set the seal. The caller holds the replay lock (`finish` only).
     ///   Returns the lines that stood in the ring.
     // ADR-0231
-    fn synthesize_ended_and_seal(&self, replay: &mut Ring) -> Vec<(u64, OutputEvent)> {
+    fn synthesize_ended_and_seal(&self, replay: &mut Ring) -> Vec<(u64, Arc<OutputEvent>)> {
         let mut registry = self.queued_inputs.lock();
         let open: Vec<String> = registry.rows().iter().map(|row| row.id.clone()).collect();
         let mut numbered = Vec::with_capacity(open.len());
@@ -675,7 +677,7 @@ impl OutputCore {
             };
             let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             registry.reduce(seq, &op);
-            let event = OutputEvent::QueuedInput(op);
+            let event = Arc::new(OutputEvent::QueuedInput(op));
             let cost_bytes = estimate_cost_bytes(&event);
             replay.push(StoredOutput {
                 seq,
@@ -751,6 +753,9 @@ impl OutputCore {
     ///
     /// **Lock order rule 3 exception (LLD §10):** only the subscribe function takes both the subscribers→replay locks at once (always in
     ///   this order); emit must never hold both.
+    ///
+    /// ★The replay ends at the first refused frame★: a refusal means the sink is dead, so encoding the rest is wasted. The sink stays
+    ///   registered — the next emit reaps it, as it does a sink that dies live.
     pub fn subscribe(&self, sink: Arc<dyn OutputSink>) -> SinkId {
         let sink_id = sink.sink_id();
 
@@ -763,20 +768,7 @@ impl OutputCore {
         };
 
         // The snapshot's seq and the following live chunk's seq are not broken, so the frontend can dedup/sort by seq.
-        // It is a just-registered sink, so a send failure is unlikely → ignore (§7).
-        for stored in &snapshot {
-            let payload = match &stored.event {
-                OutputEvent::TerminalBytes(v) => OutputPayload::Bytes(v),
-                other => OutputPayload::Event(other),
-            };
-            let frame = OutputFrame {
-                agent_id: self.id,
-                epoch: self.epoch,
-                seq: stored.seq,
-                payload,
-            };
-            let _ = sink.send(frame);
-        }
+        self.send_replay(&*sink, &snapshot);
 
         drop(subscribers_guard);
 
@@ -797,6 +789,9 @@ impl OutputCore {
     ///   the sink**. The daemon queues the SubscribeAck first inside it, guaranteeing the "Ack→replay binary" FIFO order (invariant 2)
     ///   while filling the Ack from this single snapshot (no TOCTOU).
     ///   **No blocking inside on_ready** (called holding the subscribers lock — only non-blocking try_send).
+    ///
+    /// `SubscribeOutcome::replayed` is the count selected for the replay, fixed before `on_ready` — a sink that refuses a frame ends the
+    ///   replay there ([`Self::subscribe`]) and received fewer.
     pub fn subscribe_from(
         &self,
         sink: Arc<dyn OutputSink>,
@@ -860,8 +855,16 @@ impl OutputCore {
 
         on_ready(&outcome);
 
-        for stored in to_send {
-            let payload = match &stored.event {
+        self.send_replay(&*sink, to_send);
+        drop(subscribers_guard);
+
+        outcome
+    }
+
+    /// The replay loop of [`Self::subscribe`] and [`Self::subscribe_from`] — the caller holds the subscribers lock (C4).
+    fn send_replay(&self, sink: &dyn OutputSink, replay: &[StoredOutput]) {
+        for stored in replay {
+            let payload = match &*stored.event {
                 OutputEvent::TerminalBytes(v) => OutputPayload::Bytes(v),
                 other => OutputPayload::Event(other),
             };
@@ -871,11 +874,10 @@ impl OutputCore {
                 seq: stored.seq,
                 payload,
             };
-            let _ = sink.send(frame);
+            if sink.send(frame).is_err() {
+                break;
+            }
         }
-        drop(subscribers_guard);
-
-        outcome
     }
 
     pub fn unsubscribe(&self, sink_id: SinkId) {
@@ -897,11 +899,14 @@ impl OutputCore {
             .expect("replay poisoned")
             .snapshot()
             .into_iter()
-            .filter_map(|s| match s.event {
-                OutputEvent::TerminalBytes(data) => Some(OutputChunk { seq: s.seq, data }),
+            .filter_map(|s| match &*s.event {
+                OutputEvent::TerminalBytes(data) => Some(OutputChunk {
+                    seq: s.seq,
+                    data: data.clone(),
+                }),
                 // ★Silent-loss observation hook★: the subscribe_from replay path is payload-generic and delivers normally, so the two
                 //   restore paths are asymmetric and wiring B3 would make a silent loss; the drop is left observable as a warn.
-                ref other => {
+                other => {
                     // Log only the variant tag (payload content is not put in the log — avoids sensitive/large data).
                     let kind = match other {
                         OutputEvent::TerminalBytes(_) => "TerminalBytes", // Handled by the arm above — never reached
@@ -929,7 +934,7 @@ impl OutputCore {
 
     /// Return the **console bytes** this incarnation last emitted, up to `max_bytes` (counted from the end).
     ///
-    /// ★Not a sibling of `snapshot()` — do not use it instead★: `snapshot()` clones the whole ring (documented max 2MB) and warns for
+    /// ★Not a sibling of `snapshot()` — do not use it instead★: `snapshot()` copies every console chunk of the ring (documented max 2MB) and warns for
     ///   every non-console item; this getter's caller looks at a few lines of a dead session's exit text and should not pay that cost and
     ///   log flood.
     /// ★The cap is exact★: if the last chunk exceeds it, only the **end part** of that chunk is cut and kept. ★An empty result is normal★:
@@ -1073,7 +1078,8 @@ mod diagnostic_tests {
 #[derive(Debug, Clone)]
 pub struct StoredOutput {
     pub seq: u64,
-    pub event: OutputEvent,
+    /// Shared with the fanout and every ring snapshot, so none of them copies the payload.
+    pub event: Arc<OutputEvent>,
     /// Approximate size for the eviction byte budget (not the exact wire size — see estimate_cost_bytes below).
     pub cost_bytes: usize,
 }
@@ -1210,8 +1216,8 @@ impl Ring {
     /// From the back, collect only `TerminalBytes` up to `max_bytes` and return them in **chronological** order.
     ///
     /// ★The cap is hard★: a chunk straddling the boundary is cut and only its **end part** kept (a whole chunk would stop the cap being a
-    ///   cap). ★No clone★: only slices are collected and joined once at the end — the difference from copying the whole ring (`snapshot`)
-    ///   is why this exists.
+    ///   cap). ★No clone★: only slices are collected and joined once at the end — the difference from [`OutputCore::snapshot`], which copies
+    ///   every console chunk, is why this exists.
     // ADR-0172
     pub fn terminal_tail(&self, max_bytes: usize) -> Vec<u8> {
         let mut parts: Vec<&[u8]> = Vec::new();
@@ -1220,7 +1226,7 @@ impl Ring {
             if total >= max_bytes {
                 break;
             }
-            if let OutputEvent::TerminalBytes(data) = &item.event {
+            if let OutputEvent::TerminalBytes(data) = &*item.event {
                 let take = data.len().min(max_bytes - total);
                 parts.push(&data[data.len() - take..]);
                 total += take;
@@ -1230,8 +1236,8 @@ impl Ring {
         parts.concat()
     }
 
-    /// Clone and return the whole current buffer (seq ascending). The caller filters after_seq with partition_point.
-    /// An owned snapshot is needed so the caller (subscribe) can borrow it outside the lock (minimizing lock hold time).
+    /// The whole current buffer (seq ascending), sharing its events — no payload is copied. The caller filters after_seq with partition_point.
+    /// An owned list is needed so the caller (subscribe) can read it outside the lock (minimizing lock hold time).
     pub fn snapshot(&self) -> Vec<StoredOutput> {
         self.items.iter().cloned().collect()
     }
@@ -1247,6 +1253,7 @@ impl Default for Ring {
 mod tests {
     use super::*;
     use crate::types::ToolCategory;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     /// A mock OutputSink that collects received output in order as (seq, bytes, is_event).
@@ -1617,7 +1624,7 @@ mod tests {
             .unwrap()
             .snapshot()
             .iter()
-            .map(|s| match s.event {
+            .map(|s| match &*s.event {
                 OutputEvent::Error(_) => "Error",
                 OutputEvent::Structured { .. } => "Structured",
                 OutputEvent::MessageDone { .. } => "MessageDone",
@@ -1907,7 +1914,7 @@ mod tests {
         let seqs: Vec<u64> = stored
             .iter()
             .filter(
-                |c| matches!(&c.event, OutputEvent::Structured { kind, .. } if kind == "history"),
+                |c| matches!(&*c.event, OutputEvent::Structured { kind, .. } if kind == "history"),
             )
             .map(|c| c.seq)
             .collect();
@@ -2013,7 +2020,7 @@ mod tests {
         let cost_bytes = estimate_cost_bytes(&event);
         StoredOutput {
             seq,
-            event,
+            event: Arc::new(event),
             cost_bytes,
         }
     }
@@ -2088,8 +2095,8 @@ mod tests {
             snap.iter().map(|s| s.seq).collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
-        assert!(matches!(&snap[0].event, OutputEvent::TerminalBytes(v) if v == b"a"));
-        assert!(matches!(&snap[2].event, OutputEvent::Error(s) if s == "boom"));
+        assert!(matches!(&*snap[0].event, OutputEvent::TerminalBytes(v) if v == b"a"));
+        assert!(matches!(&*snap[2].event, OutputEvent::Error(s) if s == "boom"));
     }
 
     #[test]
@@ -2417,6 +2424,155 @@ mod tests {
         assert_eq!(out.replay_from, 0);
     }
 
+    /// Takes `accepts` frames, then refuses — `asked` counts every `send`.
+    struct RefusesAfter {
+        id: SinkId,
+        accepts: usize,
+        asked: AtomicUsize,
+    }
+    impl RefusesAfter {
+        fn new(accepts: usize) -> Arc<Self> {
+            Arc::new(Self {
+                id: uuid::Uuid::new_v4(),
+                accepts,
+                asked: AtomicUsize::new(0),
+            })
+        }
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+    impl OutputSink for RefusesAfter {
+        fn send(&self, _frame: OutputFrame<'_>) -> Result<(), crate::types::SinkError> {
+            if self.asked.fetch_add(1, Ordering::SeqCst) < self.accepts {
+                Ok(())
+            } else {
+                Err(crate::types::SinkError)
+            }
+        }
+        fn sink_id(&self) -> SinkId {
+            self.id
+        }
+    }
+
+    #[test]
+    fn a_replay_stops_at_the_first_refused_frame_and_the_next_emit_reaps_the_sink() {
+        let core = new_core(MockStatusSink::new());
+        for i in 0..5u8 {
+            core.emit(OutputEvent::TerminalBytes(vec![b'a' + i]));
+        }
+
+        let whole = RefusesAfter::new(2);
+        core.subscribe(whole.clone());
+        assert_eq!(whole.asked(), 3, "subscribe: two taken, one refused");
+
+        let ranged = RefusesAfter::new(2);
+        let out = core.subscribe_from(ranged.clone(), Some(0), true, |_| {});
+        assert_eq!(ranged.asked(), 3, "subscribe_from: two taken, one refused");
+        assert_eq!(out.replayed, 4, "the count selected, not the count taken");
+        assert_eq!(
+            core.subscribers.lock().unwrap().len(),
+            2,
+            "both still stand"
+        );
+
+        core.emit(OutputEvent::TerminalBytes(b"f".to_vec()));
+        assert_eq!((whole.asked(), ranged.asked()), (4, 4));
+        assert!(
+            core.subscribers.lock().unwrap().is_empty(),
+            "the next emit reaps them"
+        );
+    }
+
+    #[test]
+    fn ring_snapshots_share_the_events() {
+        let core = new_core(MockStatusSink::new());
+        core.emit(OutputEvent::TerminalBytes(b"raw".to_vec()));
+        core.emit_batch_without_turn_observation(vec![OutputEvent::Error("boom".into())]);
+
+        let (one, two) = {
+            let ring = core.replay.lock().unwrap();
+            (ring.snapshot(), ring.snapshot())
+        };
+        assert_eq!(one.len(), 2);
+        assert!(one
+            .iter()
+            .zip(&two)
+            .all(|(a, b)| Arc::ptr_eq(&a.event, &b.event)));
+    }
+
+    /// Holds its first frame until released — the replay is then standing in the middle.
+    struct HoldsFirst {
+        id: SinkId,
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        seqs: Mutex<Vec<u64>>,
+    }
+    impl OutputSink for HoldsFirst {
+        fn send(&self, frame: OutputFrame<'_>) -> Result<(), crate::types::SinkError> {
+            let entered = self.entered.lock().unwrap().take();
+            if let Some(entered) = entered {
+                entered.send(()).expect("the test waits");
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("released");
+            }
+            self.seqs.lock().unwrap().push(frame.seq);
+            Ok(())
+        }
+        fn sink_id(&self) -> SinkId {
+            self.id
+        }
+    }
+
+    /// C4: the subscribers lock is held for the whole replay, so an emit that starts in the middle of it arrives behind it.
+    #[test]
+    fn a_live_emit_during_a_replay_arrives_after_it() {
+        for ranged in [false, true] {
+            let core = Arc::new(new_core(MockStatusSink::new()));
+            for i in 0..3u8 {
+                core.emit(OutputEvent::TerminalBytes(vec![b'a' + i]));
+            }
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let sink = Arc::new(HoldsFirst {
+                id: uuid::Uuid::new_v4(),
+                entered: Mutex::new(Some(entered_tx)),
+                release: Mutex::new(release_rx),
+                seqs: Mutex::new(Vec::new()),
+            });
+            let subscriber = {
+                let (core, sink) = (core.clone(), sink.clone());
+                std::thread::spawn(move || {
+                    if ranged {
+                        core.subscribe_from(sink, None, true, |_| {});
+                    } else {
+                        core.subscribe(sink);
+                    }
+                })
+            };
+            entered_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the replay started");
+            let held = core.subscribers.try_lock().is_err();
+            let emitter = {
+                let core = core.clone();
+                std::thread::spawn(move || core.emit(OutputEvent::TerminalBytes(b"d".to_vec())))
+            };
+            release_tx.send(()).expect("the sink waits");
+            subscriber.join().expect("subscriber");
+            emitter.join().expect("emitter");
+
+            assert!(
+                held,
+                "ranged {ranged}: the replay holds the subscribers lock"
+            );
+            assert_eq!(*sink.seqs.lock().unwrap(), [0, 1, 2, 3], "ranged {ranged}");
+        }
+    }
+
     /// M-A fix verification: confirm the on_ready callback is (1) called **before** the replay send, (2) called exactly once,
     /// and (3) the outcome the callback receives is the same as the returned outcome (single-snapshot basis).
     #[test]
@@ -2735,8 +2891,8 @@ mod queued_tests {
     fn ring_ops(core: &OutputCore) -> Vec<(u64, QueuedInputEvent)> {
         ring(core)
             .into_iter()
-            .filter_map(|s| match s.event {
-                OutputEvent::QueuedInput(op) => Some((s.seq, op)),
+            .filter_map(|s| match &*s.event {
+                OutputEvent::QueuedInput(op) => Some((s.seq, op.clone())),
                 _ => None,
             })
             .collect()

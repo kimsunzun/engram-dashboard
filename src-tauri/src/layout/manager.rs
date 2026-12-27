@@ -102,6 +102,13 @@ pub struct SplitRatioResult {
     pub outcome: SplitRatioOutcome,
 }
 
+/// The result of `ViewManager::set_focused_slot` — `Unchanged` = that slot already had the focus, so nothing was written and the version stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotFocusOutcome {
+    Applied,
+    Unchanged,
+}
+
 // Defense line for reported metrics — not policy values; the actual border width · minimum area size are decided by the screen. (TRD §2d)
 const INSET_MAX_PX: f64 = 64.0;
 const MIN_PANE_PX_MAX: u32 = 1000;
@@ -1164,17 +1171,24 @@ impl ViewManager {
         Ok(tree::list_splits(&v.layout))
     }
 
-    // Sets `slot_id` in `view` as the focus (click-to-focus — ADR-0066 decision 1). ★Only when that slot exists in this View tree★ is `focused_slot_id` updated and version bumped; otherwise a no-op + SlotNotFound.
+    // Sets `slot_id` in `view` as the focus (click-to-focus — ADR-0066 decision 1). A slot that is not in this View tree is a no-op + SlotNotFound; the slot that already has the focus is `Unchanged`, and the version is not bumped, because the state saver writes `state.json` whenever the version moved.
     // ★Backend authority (ADR-0035/0066)★: the backend owns focused_slot_id and the frontend reflects it only through emit (layout:updated); no optimistic update.
     // ADR-0066
-    pub fn set_focused_slot(&mut self, view_id: Uuid, slot_id: Uuid) -> Result<(), LayoutError> {
+    pub fn set_focused_slot(
+        &mut self,
+        view_id: Uuid,
+        slot_id: Uuid,
+    ) -> Result<SlotFocusOutcome, LayoutError> {
         let v = self.view_mut(view_id)?;
         if !tree::contains_slot(&v.layout, slot_id) {
             return Err(LayoutError::SlotNotFound(slot_id));
         }
+        if v.focused_slot_id == Some(slot_id) {
+            return Ok(SlotFocusOutcome::Unchanged);
+        }
         v.focused_slot_id = Some(slot_id);
         self.bump_version();
-        Ok(())
+        Ok(SlotFocusOutcome::Applied)
     }
 
     /// Sets the tab name — text identical to the currently visible auto name still becomes a set name (it no longer follows the slot · agent name). Empty or whitespace-only names are `EmptyName` with no change. Other text is held as is without trimming (trimming is the boundary's job: human UI · bus adapter). (TRD S26-window-chrome §3-1)
@@ -2631,6 +2645,31 @@ mod tests {
             "focused_slot_id unchanged on failure"
         );
         assert_eq!(mgr.version, ver, "version unchanged on failure (no-op)");
+        assert_invariants(&mgr);
+    }
+
+    #[test]
+    fn set_focused_slot_on_the_focused_slot_is_unchanged_and_keeps_the_version() {
+        let mut mgr = ViewManager::new();
+        let view_id = main_active(&mgr);
+        let left = first_slot_of(&mgr, view_id);
+        mgr.split_slot(view_id, left, SplitDir::LeftRight).unwrap();
+        assert_eq!(
+            mgr.set_focused_slot(view_id, left).unwrap(),
+            SlotFocusOutcome::Applied
+        );
+        let ver = mgr.version;
+
+        assert_eq!(
+            mgr.set_focused_slot(view_id, left).unwrap(),
+            SlotFocusOutcome::Unchanged
+        );
+        assert_eq!(mgr.version, ver, "nothing was written");
+        assert_eq!(mgr.views.get(&view_id).unwrap().focused_slot_id, Some(left));
+        assert!(matches!(
+            mgr.set_focused_slot(view_id, Uuid::new_v4()).unwrap_err(),
+            LayoutError::SlotNotFound(_)
+        ));
         assert_invariants(&mgr);
     }
 

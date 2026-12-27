@@ -18,7 +18,7 @@
 //! its wire mirror is [`AgentSpawnCommand`].
 //!
 //! ## TS mapping of seq
-//! u64 seq is pinned to `#[ts(type="number")]` (ts-rs default is `bigint`) for consistency with the frontend (`PtyEvent.seq: number`) and
+//! u64 seq is pinned to `#[ts(type="number")]` (ts-rs default is `bigint`) for consistency with the frontend, which reads it as `number`, and
 //!   safety within the JSON number limit (2^53).
 //! The binary frame's seq is read with JS `DataView.getBigUint64`, so only the JSON path is number.
 
@@ -50,8 +50,8 @@ pub use domain::{
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk,
-    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, SpawnDelivery, StructuredEvent,
-    SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
+    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, RequestIdAt, SpawnDelivery,
+    StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
     PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,

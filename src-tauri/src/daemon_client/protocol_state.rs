@@ -8,7 +8,7 @@
 use std::fmt;
 
 use engram_dashboard_command::CommandEnvelope;
-use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, RequestId};
+use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, RequestId, RequestIdAt};
 use serde_json::value::RawValue;
 
 // ── Command field edge · request_id extraction (request/reply correlation) ──────────────────────────────
@@ -112,53 +112,17 @@ fn request_id_from_bus(id: engram_dashboard_command::RequestId) -> RequestId {
     RequestId(id.0)
 }
 
-/// Extracts the request_id a command carries. Side-effect commands (Spawn/Kill/…) have one; Subscribe/Unsubscribe/Resize have none (no daemon reply) → `None`. The handshake is a separate frame (`handshake::AuthFrame`), not here (ADR-0129 0-4).
+/// Extracts the request_id a command carries — which commands have one is [`AgentCommand::request_id_at`]'s list, shared with the daemon's refusal. The handshake is a separate frame (`handshake::AuthFrame`), not here (ADR-0129 0-4).
 /// Contract: the daemon client's pending matching (`send_command`) expects a reply, so only commands with a request_id are used; a `None` command has no key to match and would be a permanent pending, so the caller filters `None`. A `Command` with a broken envelope is also `None` (ADR-0272 decision 6); the webview's such packet is blocked by [`reseal_webview_command_slots`] first.
 pub fn command_request_id(cmd: &AgentCommand) -> Option<RequestId> {
-    match cmd {
-        AgentCommand::Spawn { request_id, .. }
-        | AgentCommand::Kill { request_id, .. }
-        | AgentCommand::Interrupt { request_id, .. }
-        | AgentCommand::WriteStdin { request_id, .. }
-        | AgentCommand::AcquireInput { request_id, .. }
-        | AgentCommand::ReleaseInput { request_id, .. }
-        | AgentCommand::ListAgents { request_id }
-        | AgentCommand::StopDaemon { request_id, .. }
-        | AgentCommand::SpawnByCwd { request_id, .. }
-        | AgentCommand::ListProfiles { request_id }
-        | AgentCommand::CreateProfile { request_id, .. }
-        | AgentCommand::DeleteProfile { request_id, .. }
-        | AgentCommand::SpawnProfile { request_id, .. }
-        | AgentCommand::SetProfileAutoRestore { request_id, .. }
-        // ADR-0061
-        | AgentCommand::RenameProfile { request_id, .. }
-        // ADR-0072
-        | AgentCommand::ReparentProfile { request_id, .. }
-        | AgentCommand::GetSnapshot { request_id, .. }
-        // ADR-0096
-        | AgentCommand::SetEnvelopeFormat { request_id, .. }
-        // Command bus registration wire (ADR-0155/0156) — all three wait for a reply (Ack for registration and diff, the dedicated `CommandList` for the query; `event_reply_request_id` below is its pair).
-        | AgentCommand::RegisterCommands { request_id, .. }
-        | AgentCommand::UpdateCommands { request_id, .. }
-        | AgentCommand::ListCommands { request_id }
-        // ADR-0231
-        | AgentCommand::ListQueuedInputs { request_id, .. }
-        | AgentCommand::CancelQueuedInput { request_id, .. }
-        | AgentCommand::RefreshUsageLimits { request_id, .. } => Some(*request_id),
-        // A command request is a correlation target — only the key sits inside the envelope (ADR-0155). `None` here would leave the shell unable to make a slot to wake, hanging to the deadline; it holds only as a pair with the `CommandReply` branch of `event_reply_request_id` below. The uuid is carried as is (`request_id_from_bus`).
+    match cmd.request_id_at() {
+        RequestIdAt::Own(request_id) => Some(request_id),
+        // ADR-0155: `None` here would leave the shell unable to make a slot to wake, hanging to the deadline — it holds only as a pair with the `CommandReply` branch of `event_reply_request_id` below.
         // ADR-0272 decisions 4 · 6: unpack the envelope and read the number — a broken envelope has no number.
-        AgentCommand::Command { envelope } => envelope_from_wire(envelope)
+        RequestIdAt::InEnvelope(envelope) => envelope_from_wire(envelope)
             .ok()
             .map(|envelope| request_id_from_bus(envelope.request_id)),
-        AgentCommand::Resize { .. }
-        | AgentCommand::Subscribe { .. }
-        | AgentCommand::Unsubscribe { .. }
-        | AgentCommand::UsageSubscribe { .. }
-        | AgentCommand::SetUiLanguage { .. }
-        // ADR-0394: a full replacement with no answer.
-        | AgentCommand::PeerSubscribe { .. }
-        // `CommandOutcome` is a reply I send, so `None`: its correlation key belongs to a request the daemon gave me, not my pending table — `Some` would create an empty pending slot at send that stays until the connection drops.
-        | AgentCommand::CommandOutcome { .. } => None,
+        RequestIdAt::Absent => None,
     }
 }
 
@@ -177,7 +141,7 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::QueuedInputs { request_id, .. }
         | AgentEvent::QueuedInputCancelReply { request_id, .. }
         | AgentEvent::Spawned { request_id, .. } => Some(*request_id),
-        // A command reply is a correlation target too — the pair of the `AgentCommand::Command` branch above (ADR-0155); `Some` on the request side with `None` here leaves the slot unreleased until the connection drops.
+        // A command reply is a correlation target too — the pair of the `RequestIdAt::InEnvelope` branch above (ADR-0155); `Some` on the request side with `None` here leaves the slot unreleased until the connection drops.
         // ADR-0272 decisions 4 · 6: unpack the reply and read the number — a broken reply has no number (`reply_from_wire`). Picking out just the number is rejected (the ADR's 「Rejected alternatives」 — partial parsing).
         AgentEvent::CommandReply { reply } => reply_from_wire(reply)
             .ok()

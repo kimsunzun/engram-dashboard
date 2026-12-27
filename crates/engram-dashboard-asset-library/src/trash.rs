@@ -27,7 +27,7 @@
 //! - **The record** ([`RECORD_NAME`], ADR-0409 decision 8): one dot-named JSON file per bundle naming its roots,
 //!   written create-new to a base temp name and published by a no-replace rename, never rewritten. Roots are read
 //!   filtered by existence — absent only when a no-follow check says a name on its path is missing or not a folder; a
-//!   record that does not parse, or names a root that is no valid library path, is [`RECORD_UNREADABLE`] and the
+//!   record that does not parse, or names a root that is no valid library path, is [`RecordRead::Unreadable`] and the
 //!   bundle's files and empty folders are its rows ([`fallback_rows`]).
 //! - **The shell** ([`prune_shell`]): when a root goes, the folders between it and the bundle that are now empty go,
 //!   bottom-up; the record (with any record temp left by a crash) and then the bundle folder go only when nothing else
@@ -108,10 +108,6 @@ pub const TRASH_UNUSABLE: &str = "trash-unusable";
 /// staging folder stays where it is and its path is answered.
 // ADR-0409 decision 14
 pub const TRASH_NOT_RESERVED: &str = "trash-not-reserved";
-
-/// The bundle code of a record that exists but does not parse or names a root that is no valid library path.
-// ADR-0409 decision 8
-pub const RECORD_UNREADABLE: &str = "record-unreadable";
 
 /// The record's name at a bundle's top — a dot name, so it never collides with a root (roots are library paths).
 // ADR-0409 decision 8
@@ -624,7 +620,7 @@ pub enum RecordRead {
     /// folders are its rows ([`fallback_rows`]).
     Missing,
     /// It exists but cannot be read, does not parse or names a root that is no valid library path
-    /// ([`RECORD_UNREADABLE`]): the bundle's files are its rows too.
+    /// ([`RowSource::Unreadable`]): the bundle's files are its rows too.
     Unreadable { why: String },
     /// The roots it names that still exist (a restored or removed root drops out), in record order.
     Roots(Vec<RootRow>),
@@ -905,7 +901,7 @@ pub enum RowSource {
     Record,
     /// No record: the files and empty folders found.
     NoRecord,
-    /// A record that cannot be read ([`RECORD_UNREADABLE`]): the files and empty folders found.
+    /// A record that cannot be read ([`RecordRead::Unreadable`]): the files and empty folders found.
     Unreadable { why: String },
     /// The bundle folder could not be checked (a stat on the way failed other than `NotFound`): no rows; `trouble` says
     /// why.
@@ -2990,7 +2986,7 @@ mod tests {
         assert_eq!(row.intended, Some(mp("rules/a.md")));
     }
 
-    // ADR-0409 decision 8: a record that does not parse, or names no library path, is `record-unreadable` and the bundle
+    // ADR-0409 decision 8: a record that does not parse, or names no library path, is `RowSource::Unreadable` and the bundle
     //   shows its files; the record and its temps at the top are no rows.
     #[test]
     fn an_unreadable_record_shows_the_files_found_and_says_so() {

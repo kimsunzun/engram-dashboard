@@ -661,10 +661,6 @@ pub struct Ledger {
     history: VecDeque<MessageRecord>,
     requests: Vec<RequestEntry>,
     capacity: usize,
-    /// ★Has an evict happened even once (D review B2 — lookup honesty)★. Not "how many were cut": that data is gone, so it honestly says
-    ///   only "it may have been truncated".
-    // review B2
-    evicted_any: bool,
     /// ★The remote store (ADR-0393)★ — live correlation of remote rows, independent of the history ring (bounds: `RemoteEntry`).
     remote: VecDeque<RemoteEntry>,
 }
@@ -687,7 +683,6 @@ impl Ledger {
             requests: Vec::new(),
             // capacity 0 would always evict at once — raised to 1 (defensive).
             capacity: capacity.max(1),
-            evicted_any: false,
             remote: VecDeque::new(),
         }
     }
@@ -756,8 +751,6 @@ impl Ledger {
             }
         }
         if evicted_now {
-            // Lookup honesty flag (B2) — once set never lowered (discarded data does not return).
-            self.evicted_any = true;
             self.purge_finished_without_history();
         }
     }
@@ -1641,10 +1634,6 @@ impl Ledger {
             .first()
             .is_some_and(|r| rows.len() < usize::from(r.expected_rows));
         (rows, truncated)
-    }
-
-    pub fn history_evicted(&self) -> bool {
-        self.evicted_any
     }
 
     /// All history records (oldest first) — observation/test snapshot for assertions that do not know msg_id (e.g. "did the notice stay in
