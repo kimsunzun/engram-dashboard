@@ -384,7 +384,7 @@ describe('RichSlot(live) — an Error mid-turn does not switch off "Wait"', () =
 // Core regression: the display gate is not "0 items" but "restore-complete signal ('live') + 0 items" — the view clears and subscribes on mount, so a session with history has 0 items before restore ends and
 //   0 items alone would flash the intro then flip to the conversation. The signal is the state callback of subscribeOutput.
 //
-// Observation surface: [data-rich-empty] · mascot [data-rich-mascot] · identity label only in the bottom layout [data-rich-label] · input box className (empty rounded-xl ↔ bottom flex-1).
+// Observation surface: [data-rich-empty] · mascot [data-rich-mascot] · identity label only in the bottom layout [data-rich-label] · input box className (empty max-w-[560px] ↔ bottom flex-1).
 
 /** Empty-state container (mascot + text). null = the existing (conversation) layout. */
 function emptyState(): HTMLElement | null {
@@ -434,7 +434,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
     expect(emptyState()).not.toBeNull()
     expect(mascot()).not.toBeNull()
     expect(screen.getByText('Claude Code')).toBeTruthy()
-    expect(textarea().className).toContain('rounded-xl')
+    expect(textarea().className).toContain('rounded-[var(--radius-card)]')
     // The mascot is pure decoration, so it is hidden from the accessibility tree (ADR-0146 invariant) — a screen reader does not read the dots.
     expect(mascot()?.getAttribute('aria-hidden')).toBe('true')
   })
@@ -563,6 +563,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
 
     expect(emptyState()).toBeNull()
     expect(textarea().className).toContain('flex-1')
+    expect(textarea().className).toContain('rounded-[var(--radius-card)]')
   })
 
   it('on the first send the empty state disappears at once and the input box returns to the bottom placement — the same element (no remount)', async () => {

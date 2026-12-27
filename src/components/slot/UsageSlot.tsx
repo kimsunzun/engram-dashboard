@@ -26,7 +26,11 @@ import {
   useUsageVendor,
   type UsageVendorEntry,
 } from '../../store/usageStore'
-import { ANCHOR_GAP, clampMenuPosition } from '../ui/floatingPlacement'
+import { IconButton, TextLink } from '../ui/Button'
+import { Checkbox } from '../ui/Field'
+import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN } from '../ui/floatingPlacement'
+import { PopupFrame } from '../ui/PopupSurface'
+import { ScrollArea } from '../ui/scroll-area'
 import VendorIcon from './VendorIcon'
 import {
   STALE_AFTER_SECS,
@@ -468,31 +472,21 @@ function RefreshIconButton({
   // ADR-0258: only the two below block a press — no time interval (the 429 that rapid presses could call is an accepted risk).
   // Blocked during a visible refusal — within the deadline ⟳ neither queries nor rotates (R24 · D11). A press while a query runs is discarded — only the rotation restarts from the beginning (ADR-0261).
   return (
-    <button
-      type="button"
+    <IconButton
       {...attrs}
-      aria-label={label}
-      title={label}
-      // ★`aria-disabled`, not `disabled`★ — when a focused ⟳ turns into a refusal, `disabled` drops focus to body (HTML focus fixup); keep focus and block only the press.
-      aria-disabled={blocked || undefined}
+      small
+      label={label}
+      // Blocked = `aria-disabled` (the shared part): a focused ⟳ that turns into a refusal keeps the focus and only the press is blocked.
+      disabled={blocked}
       aria-busy={busy || undefined}
       onClick={() => {
-        if (blocked) return
         if (!busy) onRefresh()
         setSpinning(true)
         setSpinRun(n => n + 1)
       }}
-      style={{
-        display: 'inline-flex',
-        marginRight,
-        padding: '2px',
-        border: '1px solid var(--border)',
-        borderRadius: '3px',
-        background: 'transparent',
-        color: 'inherit',
-        cursor: blocked ? 'default' : busy ? 'progress' : 'pointer',
-        opacity: blocked ? 0.4 : undefined,
-      }}
+      // 20 px: the small display's lines are this tight.
+      className="size-5"
+      style={{ marginRight, cursor: busy && !blocked ? 'progress' : undefined }}
     >
       <RefreshCw
         key={spinRun}
@@ -502,7 +496,7 @@ function RefreshIconButton({
           if (!busy) setSpinning(false)
         }}
       />
-    </button>
+    </IconButton>
   )
 }
 
@@ -785,6 +779,9 @@ function Bar({
   )
 }
 
+/** The dimmed look of the theme — faded, or italic on e-ink. */
+const DIMMED: CSSProperties = { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' }
+
 /**
  * Remaining % text. `bare` = stage 3 where only the number remains (no 「%」, expiry is a short phrase). An old value dims only the number — the age phrase is only in the popup (R32). ★No symbol is attached below 20% either★ — the cue outside color is the e-ink bar shape (R10 amended).
  */
@@ -823,7 +820,7 @@ function ValueText({
         ? { 'data-usage-stale': '', title: t('usage.stale', { minutes: String(STALE_AFTER_SECS / 60) }) }
         : {})}
       data-usage-level={measure ? undefined : r.level}
-      style={{ color: `var(--usage-${r.level})`, opacity: dim ? 0.5 : undefined }}
+      style={{ color: `var(--usage-${r.level})`, ...(dim ? DIMMED : {}) }}
     >
       {`${r.visible}${bare ? '' : '%'}`}
     </span>
@@ -835,7 +832,7 @@ function ValueText({
 /**
  * Opens downward first, flipping upward from the summary's top edge if it does not fit (flipping from the bottom edge would cover the summary). If neither fits, it falls back to the slot right-click menu's push, and ★then the popup may partly cover the summary★ (staying on screen comes first). Horizontally exactly that menu's rule (R7).
  */
-// ADR-0498 · ADR-0429: not yet on the shared placement — this popup stays in the slot's DOM with no height cap; a new popup uses `FloatingLayer`.
+// ADR-0498 · ADR-0429: not yet on the shared placement — this popup stays in the slot's DOM (it caps its own height); a new popup uses `FloatingLayer`.
 function placePopup(anchor: Anchor, w: number, h: number, vw: number, vh: number): { top: number; left: number } {
   const pushed = clampMenuPosition(anchor.left, anchor.bottom, w, h, vw, vh)
   const below = anchor.bottom + ANCHOR_GAP
@@ -862,6 +859,8 @@ const POPUP_SUBGRID: CSSProperties = { display: 'grid', gridTemplateColumns: 'su
 const POPUP_FULL_ROW: CSSProperties = { gridColumn: '1 / -1' }
 // Pin the window row height — a row with mixed fonts (Hangul fallback · Latin name) has a different content height per row, making row spacing uneven.
 const POPUP_WINDOW_ROW_HEIGHT = '1.5em'
+/** The popup's bar — 4px as in VS Code's usage popup (ADR-0546); `content-box` puts e-ink's border around the 4px, or a danger bar's 2px border would fill it. */
+const POPUP_BAR: CSSProperties = { gridColumn: 2, height: '4px', boxSizing: 'content-box', borderRadius: '4px' }
 
 // ADR-0259: the popup does not call a query — the per-company ⟳ is the only way to fetch anew inside it (the reason for no query on open = the summary button onClick).
 function UsagePopup({
@@ -940,7 +939,7 @@ function UsagePopup({
 
   const troubled = views.filter(v => v.line !== null)
   return (
-    <div
+    <PopupFrame
       ref={ref}
       role="dialog"
       aria-label={t('usage.popupLabel')}
@@ -954,42 +953,38 @@ function UsagePopup({
         left: pos?.left ?? 0,
         visibility: pos ? 'visible' : 'hidden',
         zIndex: 1000,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
         minWidth: '220px',
-        maxWidth: 'min(90vw, 32rem)',
-        padding: '8px 10px',
-        background: 'var(--surface-elevated)',
-        border: '1px solid var(--elevated-border)',
-        borderRadius: '4px',
-        boxShadow: 'var(--menu-shadow)',
-        color: 'var(--text)',
+        maxWidth: `min(calc(100vw - ${2 * FLOATING_MARGIN}px), 32rem)`,
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
         outline: 'none',
         cursor: 'default',
       }}
     >
-      {troubled.length > 0 && (
-        // The canonical place for the status sentence (R31 — touch has no hover). It is the same string as the badge.
-        <div data-usage-status-lines="" style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-          {troubled.map(view => (
-            <div key={view.vendor} data-usage-status-line={view.vendor} style={{ color: 'var(--usage-badge)' }}>
-              <span data-usage-status-text="">{view.line}</span>
+      {/* The cap counts the frame's two 1px lines. `overflowX`: the table does not wrap, and at the smallest window it can be wider than the frame. */}
+      <ScrollArea viewportStyle={{ maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN + 2}px)`, overflowX: 'auto' }}>
+        <div data-usage-popup-body="" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '8px 10px' }}>
+          {troubled.length > 0 && (
+            // The canonical place for the status sentence (R31 — touch has no hover). It is the same string as the badge.
+            <div data-usage-status-lines="" style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              {troubled.map(view => (
+                <div key={view.vendor} data-usage-status-line={view.vendor} style={{ color: 'var(--usage-badge)' }}>
+                  <span data-usage-status-text="">{view.line}</span>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+          {views.length > 0 && (
+            <div data-usage-popup-table="" style={POPUP_TABLE_STYLE}>
+              {views.map(view => (
+                <VendorDetail key={view.vendor} view={view} nowWall={nowWall} onRefresh={onRefresh} />
+              ))}
+            </div>
+          )}
+          <ShowToggles shown={shown} onToggle={onToggle} divided={views.length > 0} />
         </div>
-      )}
-      {views.length > 0 && (
-        <div data-usage-popup-table="" style={POPUP_TABLE_STYLE}>
-          {views.map(view => (
-            <VendorDetail key={view.vendor} view={view} nowWall={nowWall} onRefresh={onRefresh} />
-          ))}
-        </div>
-      )}
-      <ShowToggles shown={shown} onToggle={onToggle} divided={views.length > 0} />
-    </div>
+      </ScrollArea>
+    </PopupFrame>
   )
 }
 
@@ -1014,28 +1009,18 @@ function ShowToggles({
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
-        columnGap: '0.8em',
+        columnGap: '14px',
         rowGap: '2px',
-        ...(divided ? { borderTop: '1px solid var(--border)', paddingTop: '6px' } : {}),
+        ...(divided ? { borderTop: '1px solid var(--border)', paddingTop: '8px' } : {}),
       }}
     >
       <span id={headId} style={{ color: 'var(--text-muted)' }}>
         {t('usage.showOnSlot')}
       </span>
       {USAGE_VENDORS.map(vendor => (
-        <label
-          key={vendor}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3em', whiteSpace: 'nowrap', cursor: 'pointer' }}
-        >
-          <input
-            type="checkbox"
-            data-usage-show={vendor}
-            checked={shown[vendor]}
-            onChange={() => onToggle(vendor)}
-            style={{ margin: 0, cursor: 'pointer' }}
-          />
+        <Checkbox key={vendor} data-usage-show={vendor} checked={shown[vendor]} onChange={() => onToggle(vendor)}>
           {vendorName(vendor)}
-        </label>
+        </Checkbox>
       ))}
     </div>
   )
@@ -1115,25 +1100,15 @@ function VendorDetail({
         <PopupWindowRow key={row.key} view={view} row={row} nowWall={nowWall} />
       ))}
       <div style={POPUP_FULL_ROW}>
-        <button
-          type="button"
+        <TextLink
           data-usage-link={view.vendor}
           title={t('usage.linkTitle', { vendor: view.name, url })}
           onClick={() => {
             openUrl(url).catch((err: unknown) => console.warn(`[UsageSlot] openUrl(${url}) failed:`, err))
           }}
-          style={{
-            padding: 0,
-            border: 0,
-            background: 'transparent',
-            color: 'var(--accent)',
-            font: 'inherit',
-            cursor: 'pointer',
-            textDecoration: 'underline',
-          }}
         >
           {t('usage.link')}
-        </button>
+        </TextLink>
       </div>
     </section>
   )
@@ -1159,7 +1134,7 @@ function PopupWindowRow({ view, row, nowWall }: { view: VendorView; row: WindowV
       ) : (
         <>
           {r.kind === 'value' && (
-            <Bar view={view} label={row.label} r={r} meter measure={false} cell={{ gridColumn: 2 }} />
+            <Bar view={view} label={row.label} r={r} meter measure={false} cell={POPUP_BAR} />
           )}
           {/* The popup is not dimmed — staleness shows as the age in the company head turning amber (R32 · ADR-0259). */}
           <span style={{ gridColumn: 3, textAlign: 'right' }}>

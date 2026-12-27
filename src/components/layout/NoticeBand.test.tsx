@@ -90,13 +90,13 @@ describe('NoticeBand', () => {
       </NoticeBand>
     )
     const { rerender } = render(band(false))
-    const action = screen.getByRole('button', { name: 'Do it' }) as HTMLButtonElement
-    expect([action.disabled, action.getAttribute('aria-busy')]).toEqual([false, 'false'])
+    const action = screen.getByRole('button', { name: 'Do it' })
+    expect([action.getAttribute('aria-disabled'), action.getAttribute('aria-busy')]).toEqual([null, null])
     fireEvent.click(action)
     expect(onClick).toHaveBeenCalledTimes(1)
 
     rerender(band(true))
-    expect([action.disabled, action.getAttribute('aria-busy')]).toEqual([true, 'true'])
+    expect([action.getAttribute('aria-disabled'), action.getAttribute('aria-busy')]).toEqual(['true', 'true'])
     fireEvent.click(action)
     expect(onClick).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'close' }))

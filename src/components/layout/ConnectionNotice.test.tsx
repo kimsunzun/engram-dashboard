@@ -146,15 +146,17 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     emit('down', VERSION)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     expect(control.start).toHaveBeenCalledTimes(1)
-    const busy = screen.getByRole('button', { name: 'Reconnecting…' }) as HTMLButtonElement
-    expect(busy.disabled).toBe(true)
+    const busy = screen.getByRole('button', { name: 'Reconnecting…' })
+    expect(busy.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(busy)
+    expect(control.start).toHaveBeenCalledTimes(1)
     // The band stays while the start runs — the shell holds it.
     expect(screen.getByRole('alert').getAttribute('data-band')).toBe('version')
     await act(async () => {
       run.resolve(undefined)
       await run.promise
     })
-    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
   })
 
   it('the button comes back after a rejected start', async () => {
@@ -170,7 +172,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
       run.reject(boom)
       await run.promise.catch(() => undefined)
     })
-    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
     expect(warn).toHaveBeenCalledWith('[ConnectionNotice] reconnect failed:', boom)
     warn.mockRestore()
   })

@@ -76,5 +76,7 @@ describe('NoticeOverlay', () => {
     expect([...stack().children]).toEqual([screen.getByRole('alert'), screen.getByRole('status')])
     expect(stack().className).toMatch(/\bflex-col\b/)
     expect(stack().className).not.toMatch(/\bgap-/)
+    // Their lines alone set the bands apart — a shadow of its own would show on e-ink too.
+    expect(overlay().className).not.toContain('shadow')
   })
 })

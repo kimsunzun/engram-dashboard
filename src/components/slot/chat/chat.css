@@ -1,9 +1,58 @@
 /* Chat markdown style — our own stylesheet. Benchmark = the Claude Code VSCode extension look (first approximation,
    the user adjusts afterwards via screenshots). Tailwind preflight strips paragraph/heading/list markers so they are
-   re-declared here under the `.chat-markdown` scope. The values are a first approximation of the extension look.
-   Code highlight palette = the highlight.js theme imported below. */
+   re-declared here under the `.chat-markdown` scope. The values are a first approximation of the extension look. */
 
-@import 'highlight.js/styles/github-dark.css';
+/* Code colours, per theme (ADR-0546) — from highlight.js's two GitHub themes (`styles/github-dark.css` and `github.css`, by Hirse,
+   BSD-3-Clause): the same selectors and groups, the light one on light and e-ink as VS Code and GitHub switch with the theme. The files
+   themselves are not imported: they style bare `.hljs` classes, so only one could be on, and they paint a box of their own inside the block.
+   ★Some values are not theirs★, because theirs are under 4.5:1 on our block, plain or with the codex tint (`richBranding.css`):
+   dark — heading #1f6feb (here the constant colour, as in the light file), comment #8b949e;
+   light — built-in #e36209 (here GitHub's own colour for it today), keyword #d73a49, tag #22863a, comment #6a737d, added line #22863a. */
+:root[data-theme='dark'] { --code-text: #c9d1d9; --code-keyword: #ff7b72; --code-title: #d2a8ff; --code-constant: #79c0ff; --code-string: #a5d6ff; --code-builtin: #ffa657; --code-comment: #939ca5; --code-tag: #7ee787; --code-bullet: #f2cc60; --code-added: #aff5b4; --code-added-bg: #033a16; --code-removed: #ffdcd7; --code-removed-bg: #67060c; }
+:root:is([data-theme='light'], [data-theme='e-ink']) { --code-text: #24292e; --code-keyword: #cb3745; --code-title: #6f42c1; --code-constant: #005cc5; --code-string: #032f62; --code-builtin: #953800; --code-comment: #68707a; --code-tag: #207f37; --code-bullet: #735c0f; --code-added: #21843a; --code-added-bg: #f0fff4; --code-removed: #b31d28; --code-removed-bg: #ffeef0; }
+
+/* The block's own colour, and what sits inside a coloured part and goes back to it: `${…}` in a string, emphasis. */
+.chat-markdown :is(.hljs, .hljs-subst, .hljs-emphasis, .hljs-strong) {
+  color: var(--code-text);
+}
+.chat-markdown :is(.hljs-doctag, .hljs-keyword, .hljs-template-tag, .hljs-template-variable, .hljs-type, .hljs-variable.language_) {
+  color: var(--code-keyword);
+}
+.chat-markdown .hljs-title {
+  color: var(--code-title);
+}
+.chat-markdown :is(.hljs-attr, .hljs-attribute, .hljs-literal, .hljs-meta, .hljs-number, .hljs-operator, .hljs-variable, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-section) {
+  color: var(--code-constant);
+}
+.chat-markdown :is(.hljs-regexp, .hljs-string) {
+  color: var(--code-string);
+}
+.chat-markdown :is(.hljs-built_in, .hljs-symbol) {
+  color: var(--code-builtin);
+}
+.chat-markdown :is(.hljs-comment, .hljs-code, .hljs-formula) {
+  color: var(--code-comment);
+}
+.chat-markdown :is(.hljs-name, .hljs-quote, .hljs-selector-tag, .hljs-selector-pseudo) {
+  color: var(--code-tag);
+}
+.chat-markdown .hljs-bullet {
+  color: var(--code-bullet);
+}
+.chat-markdown .hljs-emphasis {
+  font-style: italic;
+}
+.chat-markdown :is(.hljs-strong, .hljs-section) {
+  font-weight: bold;
+}
+.chat-markdown .hljs-addition {
+  color: var(--code-added);
+  background: var(--code-added-bg);
+}
+.chat-markdown .hljs-deletion {
+  color: var(--code-removed);
+  background: var(--code-removed-bg);
+}
 
 /* ADR-0051: base font-size/line-height reference the chat style tokens (so the markdown body also reacts
    under LLM control). With no value it falls back to the earlier hard-coded (13px/1.45). The rest such as heading/code/table margin
@@ -77,7 +126,7 @@
 .chat-markdown pre {
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   padding: 12px;
   margin: 0.6em 0;
   overflow-x: auto;

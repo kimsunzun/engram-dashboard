@@ -8,8 +8,6 @@ import {
   AlertTriangle,
   Bot,
   Braces,
-  ChevronDown,
-  ChevronRight,
   CircleAlert,
   CircleHelp,
   CircleStop,
@@ -26,6 +24,7 @@ import {
   Wrench,
 } from 'lucide-react'
 
+import { DisclosureButton } from '@/components/ui/DisclosureButton'
 import { cn } from '@/lib/utils'
 import { PLACEHOLDER_ERROR_MESSAGE } from '../../api/wsFrame'
 import { t } from '../../i18n'
@@ -103,8 +102,6 @@ function shortArgs(argsJson: string): string {
 
 // ── Chat look primitives ────────────────────────────────────────────────────────────
 
-const HEADER_CLASSNAMES = 'flex items-center gap-2.5 mb-3'
-
 type LucideIcon = ComponentType<{ className?: string }>
 
 const CATEGORY_ICON: Record<Exclude<ToolCategory, 'Other'>, LucideIcon> = {
@@ -149,22 +146,12 @@ function errorMessageText(message: string): string {
   return message === PLACEHOLDER_ERROR_MESSAGE ? t('chat.droppedOutput') : message
 }
 
-/** Icons are size-3.5 (≈14px) to match our font scale. */
-function RowHeader({
-  icon: Icon,
-  title,
-  tone = 'default',
-}: {
-  icon: LucideIcon
-  title: ReactNode
-  tone?: 'default' | 'error'
-}) {
+/** The head of an error row. Icons are size-3.5 (≈14px) to match our font scale. */
+function ErrorHeader({ title }: { title: ReactNode }) {
   return (
-    <div className={HEADER_CLASSNAMES}>
-      <Icon className={cn('size-3.5 flex-none', tone === 'error' ? 'text-danger' : 'text-foreground')} />
-      <span className={cn('font-bold', tone === 'error' ? 'text-danger' : 'text-foreground')}>
-        {title}
-      </span>
+    <div className="mb-3 flex items-center gap-2.5 text-danger">
+      <AlertTriangle className="size-3.5 flex-none" />
+      <span className="font-bold">{title}</span>
     </div>
   )
 }
@@ -180,7 +167,7 @@ function RowHeader({
  */
 function InertCode({ code }: { code: string }) {
   return (
-    <pre className="overflow-x-auto rounded-xs border border-border bg-elevated px-2.5 py-2 text-xs">
+    <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-border bg-elevated px-2.5 py-2 text-xs">
       <code className="whitespace-pre-wrap break-words font-mono text-foreground">{code}</code>
     </pre>
   )
@@ -188,7 +175,9 @@ function InertCode({ code }: { code: string }) {
 
 // ADR-0241: the orange warning token of a decline row — we do not make a new token (e-ink neutralization is already in it · ADR-0173).
 const DECLINED_COLOR = 'var(--status-blocked)'
-const DECLINED_BOX_BORDER = 'color-mix(in srgb, var(--status-blocked) 60%, transparent)'
+
+/** What a row opens to — under its one line, behind the thin line that also ties a thought's text to its head. */
+const OPENED = 'mt-1.5 space-y-2 border-l border-border pl-3'
 
 /**
  * `data-tool-mark` on the line root — comes straight from the accumulator marker (not from the decision `toolCallVerdict`). Our refusal
@@ -201,6 +190,7 @@ function toolMarkAttr(mark: ToolResultMark | null): 'failed' | 'declined' | unde
 }
 
 /**
+ * One quiet line — icon, tool name, argument hint, badge — that opens to IN and OUT (ADR-0546; VS Code draws every tool call so).
  * IN/OUT is untrusted text, so it is rendered only with InertCode (a literal <pre>) — no markdown parsing (FIX 2).
  */
 function ToolItemRow({
@@ -227,76 +217,56 @@ function ToolItemRow({
   const Icon = toolIconOf(category, name)
   return (
     <div data-tool-mark={toolMarkAttr(mark)}>
-      {/* ADR-0241: the head of a decline row is the default tone — a call that did not run is not painted red. */}
-      <RowHeader icon={Icon} title={name} tone={isErr ? 'error' : 'default'} />
-      <div
-        className={cn(
-          'bg-elevated rounded-sm overflow-hidden border',
-          isErr ? 'border-danger/60' : !isDeclined && 'border-border',
+      {/* The accessible name is the tool alone, so a screen reader and a test find "which tool's detail this is"; the hint is only seen. */}
+      <DisclosureButton open={open} onClick={() => setOpen((o) => !o)} aria-label={name}>
+        {/* ADR-0241: a decline row keeps the quiet tone — a call that did not run is not painted red. */}
+        <Icon className={cn('size-3 flex-none', isErr && 'text-danger')} />
+        {/* In a narrow slot the hint gives way first (its shrink factor), then the name; the badge stays whole. */}
+        <span title={name} className={cn('min-w-0 truncate', isErr && 'text-danger')}>
+          {name}
+        </span>
+        <span className="min-w-0 shrink-[9999] truncate font-mono text-[0.923em]">{hint || t('chat.toolNoArgs')}</span>
+        {isErr && (
+          <span className="flex-none rounded border border-danger px-1.5 text-[10px] text-danger">
+            {t('chat.toolErrorBadge')}
+          </span>
         )}
-        style={isDeclined ? { borderColor: DECLINED_BOX_BORDER } : undefined}
-      >
-        {/* Puts the tool name in aria-label to make the accessible name match the header (the sub-header text is an argument hint and
-            has no tool name, so name is stated explicitly so screen readers/tests can identify "which tool's detail this is"). */}
-        <button
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-          aria-label={name}
-          className="flex w-full items-center gap-2 cursor-pointer select-none py-2 px-2.5 text-left text-muted"
-        >
-          {open ? (
-            <ChevronDown className="size-3.5 flex-none" />
-          ) : (
-            <ChevronRight className="size-3.5 flex-none" />
-          )}
-          {hint ? (
-            <span className="truncate font-mono text-xs">{hint}</span>
-          ) : (
-            <span className="truncate font-mono text-xs opacity-70">{t('chat.toolNoArgs')}</span>
-          )}
-          {isErr && (
-            <span className="ml-auto flex-none rounded border border-danger px-1.5 text-[10px] text-danger">
-              {t('chat.toolErrorBadge')}
-            </span>
-          )}
-          {isDeclined && (
-            <span
-              className="ml-auto flex-none rounded border px-1.5 text-[10px]"
-              style={{ color: DECLINED_COLOR, borderColor: DECLINED_COLOR }}
-            >
-              {t('chat.toolDeclined')}
-            </span>
-          )}
-        </button>
-        {reasonKey !== null && (
-          // ADR-0241: the reason line is inside this line's box — it is neither a new item nor a rail row (ADR-0051) · it shows even if the detail is collapsed.
-          <div data-tool-declined-reason={reasonKey} className="px-2.5 pb-2 text-xs text-muted">
-            {t(reasonKey)}
+        {isDeclined && (
+          <span
+            className="flex-none rounded border px-1.5 text-[10px]"
+            style={{ color: DECLINED_COLOR, borderColor: DECLINED_COLOR }}
+          >
+            {t('chat.toolDeclined')}
+          </span>
+        )}
+      </DisclosureButton>
+      {reasonKey !== null && (
+        // ADR-0241: the reason line belongs to this line — it is neither a new item nor a rail row (ADR-0051) · it shows even if the detail is collapsed.
+        <div data-tool-declined-reason={reasonKey} className="mt-1 pl-4 text-xs text-muted">
+          {t(reasonKey)}
+        </div>
+      )}
+      {open && (
+        <div className={OPENED}>
+          <div>
+            <div className="mb-1 text-[10px] uppercase tracking-wide text-muted">{t('chat.toolInput')}</div>
+            <InertCode code={pretty(argsJson)} />
           </div>
-        )}
-        {open && (
-          <div className="space-y-2 border-t border-border px-2.5 py-2">
+          {output !== null && (
             <div>
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-muted">{t('chat.toolInput')}</div>
-              <InertCode code={pretty(argsJson)} />
-            </div>
-            {output !== null && (
-              <div>
-                <div
-                  className={cn(
-                    'mb-1 text-[10px] uppercase tracking-wide',
-                    isErr ? 'text-danger' : 'text-muted',
-                  )}
-                >
-                  {t('chat.toolOutput')}
-                </div>
-                <InertCode code={output || t('common.emptyResult')} />
+              <div
+                className={cn(
+                  'mb-1 text-[10px] uppercase tracking-wide',
+                  isErr ? 'text-danger' : 'text-muted',
+                )}
+              >
+                {t('chat.toolOutput')}
               </div>
-            )}
-          </div>
-        )}
-      </div>
+              <InertCode code={output || t('common.emptyResult')} />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -369,23 +339,13 @@ function UnsupportedRow({ count }: { count: number }) {
 function GenericItemRow({ label, json }: { label: string; json: string }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className="bg-elevated rounded-sm overflow-hidden border border-border">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 cursor-pointer select-none py-2 px-2.5 text-left text-muted"
-      >
-        {open ? (
-          <ChevronDown className="size-3.5 flex-none" />
-        ) : (
-          <ChevronRight className="size-3.5 flex-none" />
-        )}
-        <Braces className="size-3.5 flex-none" />
-        <span className="truncate font-mono text-xs">{label}</span>
-      </button>
+    <div>
+      <DisclosureButton open={open} onClick={() => setOpen((o) => !o)}>
+        <Braces className="size-3 flex-none" />
+        <span className="truncate font-mono">{label}</span>
+      </DisclosureButton>
       {open && (
-        <div className="border-t border-border px-2.5 py-2">
+        <div className={OPENED}>
           <InertCode code={pretty(json)} />
         </div>
       )}
@@ -478,7 +438,7 @@ function renderItem(item: StructuredItem, runPos: RailRunPosition | null): React
         return (
           <ChatRow key={k}>
             <div
-              className="rounded-[0.75rem] border border-border bg-elevated whitespace-pre-line break-words text-foreground"
+              className="rounded-[var(--radius-control)] border border-border bg-elevated whitespace-pre-line break-words text-foreground"
               style={{
                 marginLeft: '0.75rem',
                 marginRight: '0.75rem',
@@ -527,7 +487,7 @@ function renderItem(item: StructuredItem, runPos: RailRunPosition | null): React
     case 'error':
       return (
         <ChatRow key={k} rail tone="error" runPos={pos}>
-          <RowHeader icon={AlertTriangle} title={t('chat.errorTitle')} tone="error" />
+          <ErrorHeader title={t('chat.errorTitle')} />
           <div className="text-danger whitespace-pre-wrap break-words">{errorMessageText(item.message)}</div>
         </ChatRow>
       )
@@ -591,8 +551,10 @@ export function StructuredTextView({
   return (
     // Scopes the chat root font/line-height to here only (the rest of the app, such as the tree and terminal slots, is unaffected).
     //   Pulling them out as CSS variables is for LLM control (ADR-0051).
+    // ★`contain-inline-size` keeps the conversation as wide as the slot★: the ScrollArea's `display: table` wrapper grows to the widest line that cannot
+    //   wrap (a tool line, a line of code), so in a narrow slot every row ran past the right edge, out of reach, badges with it.
     <div
-      className="flex flex-col pb-3 font-sans text-foreground"
+      className="flex flex-col pb-3 font-sans text-foreground contain-inline-size"
       style={{ fontSize: 'var(--chat-font-size)', lineHeight: 'var(--chat-line-height)' }}
     >
       {rows.map((row, i) =>

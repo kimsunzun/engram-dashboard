@@ -18,12 +18,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { X } from 'lucide-react'
 
 import type { BlockView } from '../../src-tauri/bindings/BlockView'
 import type { ProblemRow } from '../api/busTypes'
 import { attachDaemonAtBoot } from '../api/clientFactory'
 import PresetEditor from '../components/preset/PresetEditor'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../components/preset/ProblemList'
+import { IconButton } from '../components/ui/Button'
 import { t } from '../i18n'
 import { useLanguage } from '../i18n/react'
 import { blockReasonText } from '../lib/launchText'
@@ -44,6 +46,10 @@ export const LAUNCH_BLOCKED_ROUTE = '#/launch-blocked'
 const EVT_BLOCK_VIEW = 'launch-blocked:updated'
 const CMD_VIEW = 'launch_blocked_view'
 const CMD_CLOSE = 'close_launch_blocked'
+
+// The editor's problem list cuts a line at the window's width, and in this narrow window that hides the reason, which stands last.
+/** Lets the lines of `ProblemList` below it wrap (its `p` / `button` under `data-problem-list`). */
+const WHOLE_REASONS = '[&_[data-problem-list]_:is(p,button)]:whitespace-normal [&_[data-problem-list]_:is(p,button)]:wrap-anywhere'
 
 /** A row `blockReasonText` can read — the daemon's rows are outside data; anything else shows as the unknown-code line. */
 function rowOf(value: unknown): ProblemRow {
@@ -148,7 +154,7 @@ export default function LaunchBlockedPage() {
     <LibraryQueryProvider>
       <div
         ref={rootRef}
-        className="launch-blocked"
+        className={`launch-blocked ${WHOLE_REASONS}`}
         tabIndex={-1}
         style={{
           outline: 'none',
@@ -163,16 +169,10 @@ export default function LaunchBlockedPage() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <h1 style={{ fontSize: 14, margin: 0, flex: 1 }}>{t('launchBlocked.title')}</h1>
-          <button
-            type="button"
-            aria-label={t('launchBlocked.close')}
-            title={t('launchBlocked.close')}
-            onClick={close}
-            style={{ color: 'var(--text)' }}
-          >
-            ×
-          </button>
+          <h1 style={{ fontSize: 16, fontWeight: 600, margin: 0, flex: 1 }}>{t('launchBlocked.title')}</h1>
+          <IconButton small label={t('launchBlocked.close')} onClick={close}>
+            <X aria-hidden />
+          </IconButton>
         </div>
         {failed && view === null && <div role="alert">{t('launchBlocked.readFailed')}</div>}
         {view !== null && !attached && <ShellReasons reasons={view.reasons} />}

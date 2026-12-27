@@ -144,7 +144,7 @@ describe('a window under an open modal (ADR-0540)', () => {
     const modal = openModal()
     expect(usable()).toEqual(allowed(live))
     // The blocked parts by name — so an empty screen cannot pass for a blocked one.
-    const blocked = [screenId, 'notice-overlay', ...(state === 'ready' ? ['window-number', 'tab-canvas'] : []), ...(which === 'popout' ? ['caption-close'] : [])]
+    const blocked = [screenId, 'notice-overlay', ...(state === 'ready' ? ['tab-settings', 'window-number', 'tab-canvas'] : []), ...(which === 'popout' ? ['caption-close'] : [])]
     for (const id of blocked) for (const el of screen.getAllByTestId(id)) expect(el.closest('[inert]'), id).not.toBeNull()
     modal.unmount()
     expect(document.querySelectorAll('[inert]')).toHaveLength(0)

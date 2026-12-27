@@ -173,6 +173,16 @@ describe('LaunchNoticePopup — content and acknowledgement', () => {
     expect(document.activeElement).toBe(behind)
   })
 
+  // ui-rules R14, ADR-0546: the shared frame is its only edge; the severity is the icon's.
+  it('is drawn in the shared popup frame with a warning icon and no bar at its left', () => {
+    mount()
+    show('a1')
+    const popup = popupOf('a1')!
+    expect(popup.classList.contains('ui-popup-frame')).toBe(true)
+    expect([popup.style.borderLeft, popup.className.split(' ').filter((c) => c.startsWith('border'))]).toEqual(['', []])
+    expect(popup.querySelector('svg.lucide-triangle-alert')).not.toBeNull()
+  })
+
   it('reads the title in Korean under the same key', () => {
     setLanguage('ko')
     mount()
