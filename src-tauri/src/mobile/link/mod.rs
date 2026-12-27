@@ -411,6 +411,11 @@ impl PhoneLink {
         }
     }
 
+    /// A person asks now, so an endpoint that failed gets another try. Every change above does the same ([`PhoneEndpoint::apply`]).
+    pub(super) fn retry_failed_endpoint(&self) {
+        self.endpoint.retry_failed();
+    }
+
     /// The app came to the front (`true`) or left it.
     pub(crate) fn front(&self, in_front: bool) {
         self.front_at(in_front, SystemTime::now());

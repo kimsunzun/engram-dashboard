@@ -371,7 +371,7 @@ async fn a_phone_waits_to_be_added_works_is_removed_and_asks_only_when_told_to()
         assert!(phone.client.ensure().await.is_err());
     }
     // The person's own ask reaches the driver after all of them, so none of them dialed when only it did.
-    assert!(ask_the_pc(&phone.client).await.is_err());
+    assert!(ask_the_pc(&phone.link, &phone.client).await.is_err());
     assert_eq!(pc.asked(), asked + 1);
     assert_eq!(phone.band(), Some(Band::NotAdded { removed: true }));
 
@@ -427,20 +427,60 @@ async fn a_press_asks_the_pc_once_whatever_it_refused_before_and_answers_what_it
         pc.answers(Err(now));
         let text = refusal_message(now.close().code, false).to_owned();
         assert_eq!(
-            ask_the_pc(&phone.client).await,
+            ask_the_pc(&phone.link, &phone.client).await,
             Err(HandshakeError::AuthRejected(text).to_string()),
             "{refusal:?}"
         );
         assert_eq!(pc.asked(), asked + 1, "{refusal:?}: one press");
 
         pc.answers(Ok(()));
-        let client = phone.client.clone();
-        let press = tokio::spawn(async move { ask_the_pc(&client).await });
+        let (link, client) = (phone.link.clone(), phone.client.clone());
+        let press = tokio::spawn(async move { ask_the_pc(&link, &client).await });
         let _served = pc.serve().await;
         assert_eq!(press.await.unwrap(), Ok(()));
         // The page's `daemon_connect` after a good answer.
         assert_eq!(phone.client.connect().await, Ok(()));
         assert_eq!(pc.asked(), asked + 2, "{refusal:?}: a press let in");
+    }
+}
+
+// Everything a person can press while the endpoint has failed. A save that changes nothing asks nothing by itself: the link's own next try finds the new endpoint.
+#[tokio::test]
+async fn a_press_while_the_endpoint_has_failed_makes_it_again_and_asks_the_pc_once() {
+    for press in ["reconnect", "ask again", "the same PC saved"] {
+        let mut pc = Pc::new(1).await;
+        pc.answers(Err(LinkRefusal::AccessOff));
+        let clock = ManualClock::new();
+        let phone = Phone::on_clock(&clock);
+        phone.uses(&pc).await;
+        phone.shows(Band::AccessOff).await;
+        phone.link.endpoint.pretend_failed();
+        pc.answers(Ok(()));
+        let failed = phone.client.connect().await.expect_err("the control");
+        assert!(failed.to_string().contains("no socket"), "{failed}");
+        assert_eq!(pc.asked(), 1);
+
+        let (link, client) = (phone.link.clone(), phone.client.clone());
+        let pressed = match press {
+            "reconnect" => tokio::spawn(async move { ask_the_pc(&link, &client).await }),
+            "ask again" => tokio::task::spawn_blocking(move || link.ask_again()),
+            _ => {
+                phone.uses(&pc).await;
+                wait_for("the endpoint", || {
+                    phone.link.state().endpoint == PhoneEndpointWord::Up
+                })
+                .await;
+                assert_eq!(pc.asked(), 1, "{press}");
+                // Longer than the first step of the backoff, the only timer there is.
+                wait_for("the backoff", || clock.sleepers() > 0).await;
+                clock.advance(Duration::from_secs(1));
+                tokio::spawn(async { Ok(()) })
+            }
+        };
+        let _served = pc.serve().await;
+        assert_eq!(pressed.await.unwrap(), Ok(()), "{press}");
+        phone.connected().await;
+        assert_eq!(pc.asked(), 2, "{press}");
     }
 }
 
@@ -457,7 +497,7 @@ async fn a_press_after_ten_minutes_of_waiting_asks_once_and_the_slow_pace_stays(
     assert_eq!(pc.asked(), 2);
 
     clock.advance(SLOW / 2);
-    assert!(ask_the_pc(&phone.client).await.is_err());
+    assert!(ask_the_pc(&phone.link, &phone.client).await.is_err());
     wait_for("the next one, a whole wait after the press", || {
         clock.sleeper_due_in(SLOW)
     })

@@ -858,16 +858,22 @@ pub(super) mod tests {
             format!("{KEY_FILE}.corrupt.tmp{me}.2"),
             format!("{LINK_FILE}.tmp{me}.3"),
         ];
-        let others = format!("state.json.tmp{me}.4");
-        for name in left.iter().chain([&others]) {
+        let stays = [
+            format!("state.json.tmp{me}.4"),
+            format!("{KEY_FILE}.corrupt"),
+        ];
+        for name in left.iter().chain(&stays) {
             std::fs::write(dir.path().join(name), "half").unwrap();
         }
+        let key = std::fs::read(dir.path().join(KEY_FILE)).unwrap();
         Store::open(dir.path());
         for name in left {
             assert!(!dir.path().join(&name).exists(), "{name}");
         }
-        assert!(dir.path().join(others).exists());
-        assert!(dir.path().join(KEY_FILE).exists());
+        for name in stays {
+            assert!(dir.path().join(&name).exists(), "{name}");
+        }
+        assert_eq!(std::fs::read(dir.path().join(KEY_FILE)).unwrap(), key);
     }
 
     #[test]

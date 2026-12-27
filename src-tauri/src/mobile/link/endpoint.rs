@@ -132,7 +132,12 @@ impl PhoneEndpoint {
         if let Some(run) = sync::lock(&self.between).take() {
             run();
         }
-        // On what is wanted at this moment, never on a copy: a key or a method may have changed since the look above.
+        self.retry_failed();
+    }
+
+    /// Makes a failed endpoint once more; one that is up or being made is left alone. A dial that begins after this waits for the new one.
+    pub(super) fn retry_failed(&self) {
+        // On what is wanted at this moment, never on a copy from an earlier look: a key or a method may have changed since.
         self.slot.send_if_modified(|slot| {
             let failed = matches!(slot.state, State::Failed(_));
             if failed {
@@ -140,6 +145,13 @@ impl PhoneEndpoint {
             }
             failed
         });
+    }
+
+    /// As if the endpoint could not be made; the next try can.
+    #[cfg(test)]
+    pub(super) fn pretend_failed(&self) {
+        self.slot
+            .send_modify(|slot| slot.state = State::Failed("no socket".into()));
     }
 
     #[cfg(test)]
@@ -604,6 +616,8 @@ mod tests {
             ..wanted(1)
         };
         let endpoint = PhoneEndpoint::new(failed.clone());
+        endpoint.retry_failed();
+        assert_eq!(endpoint.slot.borrow().number, 0, "the first is being made");
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let running = tokio::spawn(endpoint.clone().run(clock, || {}));
         let is_failed = || matches!(endpoint.view(&failed), EndpointView::Failed(_));
@@ -617,6 +631,7 @@ mod tests {
             matches!(endpoint.view(&wanted(2)), EndpointView::Up { .. })
         })
         .await;
+        endpoint.retry_failed();
         assert_eq!(endpoint.slot.borrow().number, 1, "made once");
 
         endpoint.apply(failed.clone());

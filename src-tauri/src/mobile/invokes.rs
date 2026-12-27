@@ -17,14 +17,18 @@ use crate::tab_drop::{self, DropBook, DropPorts};
 use crate::window_facts::{WindowFrame, WindowRoleReply};
 
 use super::answers::{ask_the_pc, status_of, DaemonStatusDto, FRAME, NO_POINTER, ROLE};
+use super::link::PhoneLink;
 use super::window::OneWindow;
 
 // ── The daemon ───────────────────────────────────────────────────────────────────────────────
 
 /// The PC's explicit start; a phone starts no daemon, so it asks the PC to let it in. The PC's options (`timeout_ms`, `console`) are not read.
 #[tauri::command]
-pub(crate) async fn daemon_start(client: State<'_, Arc<DaemonClient>>) -> Result<(), String> {
-    ask_the_pc(&client).await
+pub(crate) async fn daemon_start(
+    link: State<'_, Arc<PhoneLink>>,
+    client: State<'_, Arc<DaemonClient>>,
+) -> Result<(), String> {
+    ask_the_pc(&link, &client).await
 }
 
 /// Alive = connected: from here nothing else of a daemon can be seen.
