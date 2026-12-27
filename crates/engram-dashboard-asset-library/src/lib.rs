@@ -112,7 +112,8 @@
 //! [`LibraryService::change_at`]: link admission, then the read of the file's current bytes, the operation, the write
 //! (skipped when nothing changed) and the per-item apply, all under the write lock; the folders an `add` names are
 //! stat'ed before it, outside every lock. A preset item carries `rev`, the SHA-256 of the bytes it was made from
-//! (ADR-0378), so `preset.get` reads no preset file. The rules are in the `edit.rs` header.
+//! (ADR-0378), so `preset.get` reads no preset file. The rules are in the `edit.rs` header and in those of the
+//! files in `edit/`.
 //!
 //! ## Agent-preset view and edits
 //!
