@@ -349,7 +349,7 @@ impl Mailbox {
     /// inflow was already capped on the park side.
     /// ★The bound is in-flight accounting, not "at most one batch" (F1)★: the drained batch is still in the denominator
     ///   (`take_in_flight`), so inflow k in the drain↔restore window is limited by `cap − (queue + in-flight)`,
-    /// and restore only moves slots from in-flight to the queue (settled in the same lock section — service/drain.rs `flush_for` failure
+    /// and restore only moves slots from in-flight to the queue (settled in the same lock section — service/drain.rs `drain_queue` failure
     ///   branch), so the sum does not grow and `queue + in_flight ≤ cap` holds. The returning batch
     /// is also already reduced: flush stamps `skipped` on items bound to a confirmed-dead incarnation (higher epoch of the same PeerId)
     ///   before restoring.

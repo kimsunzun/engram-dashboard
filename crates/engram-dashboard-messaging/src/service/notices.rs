@@ -1,7 +1,7 @@
 //! What the daemon does on its own occasion: the periodic sweep (expired items, abandoned reservations, overdue requests), the `<notice>` it sends, and the
 //! cleanup when a profile is deleted. The item a notice parks = `parking.rs`, its injection = `drain.rs`, the reservations the sweep reclaims =
 //! `contracts.rs` `Reservation`, the id check of an agent's send = `send.rs` `send_pipeline`, the notice of a late verdict or an overdue report from another
-//! PC = `remote.rs` (sent through `send_daemon_notice` here).
+//! PC = `remote.rs` (sent through `send_daemon_notice` here), a deletion that races a reply's acceptance = `send.rs` `ReplyClosing`.
 //! The single lock = `service.rs` header; nothing here injects while a flush trigger is wired (`deliver_notice`, `request_flush` in `service.rs`).
 // ADR-0103, ADR-0104, ADR-0116, ADR-0118, ADR-0309, ADR-0393
 

@@ -1809,7 +1809,7 @@ mod tests {
     }
 
     /// A cap fixture that forgot to commit stays entirely provisional and yields only `Full`; production always settles
-    ///   (`service::commit_contract`), so tests do the same.
+    ///   (`service/contracts.rs` `Reservation::commit`), so tests do the same.
     fn open_committed(
         l: &mut Ledger,
         id: &str,

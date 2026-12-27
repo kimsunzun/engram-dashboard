@@ -1,5 +1,5 @@
 //! The lookups an agent makes (`messages`: one message's rows, or the caller's outstanding items) and the reads the tests make of the state.
-//! Each takes the single lock for its read (`service.rs` header). The three-word status of a send's answer = `types.rs` `SendStatus`, the async
+//! Each takes the single lock (`service.rs` header), except `async_drains_done_for_test` (a leaf lock of its own); two test hooks also change the state. The three-word status of a send's answer = `types.rs` `SendStatus`, the async
 //! drains counted here = `drain.rs` `flush_for`.
 // ADR-0309, ADR-0393
 
