@@ -73,7 +73,7 @@ fn item_path(item: &Value) -> Option<&str> {
 /// The lists of `doc` after a structural reply — `None` = nothing changed. In each list: an object item equal to or under a
 /// `removed` path goes (judged on the path it had), every other object item's `path` follows `rows`, and a list that changed keeps
 /// only the first place of each path. Plain strings stay as they are.
-// The daemon's rule (asset-library `ops.rs` `moved_lists`): drop first, then re-point, first place kept in a touched list only.
+// The daemon's rule (asset-library `ops/reference_fix.rs` `moved_lists`): drop first, then re-point, first place kept in a touched list only.
 pub(crate) fn rewrite_lists(
     doc: &Map<String, Value>,
     rows: &[MapRow],

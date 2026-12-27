@@ -1061,8 +1061,8 @@ pub async fn run() -> Result<(), i32> {
 
     // 6.6) Maintenance sweep task (a long-lived tokio task for the daemon's lifetime).
     //    Period = 60s (internal choice): dense against the TTL (24h) so expiry is not delayed much, negligible load at a low message rate.
-    //    An async task without `spawn_blocking`: neither sweep does a blocking write to child stdin (injection is the flush lane's job — service.rs
-    //    `deliver_notice` comment), so abort takes effect at once.
+    //    An async task without `spawn_blocking`: neither sweep does a blocking write to child stdin (injection is the flush lane's job — messaging
+    //    service/notices.rs `deliver_notice` comment), so abort takes effect at once.
     //    Coupling: the overdue decision's resolution is this period — ingress's `MIN_REPLY_BY_SECS` (1 minute) pairs with it; change both together.
     //    It is also the receiving side's overdue sweep for other PCs' requests, which the kernel's overdue grace counts as 60 s
     //    (`RECEIVER_SWEEP_PERIOD`, ADR-0404 d2) — keep them equal.
