@@ -1012,7 +1012,6 @@ export const en = {
     cardLabel: 'Details of {name}',
     closeCard: 'Close',
     showInGraph: 'Show in reference graph',
-    graphFailed: '{name} could not be shown in the reference graph: {why}',
     revealFailed: '{name} could not be shown in the library: {why}',
     noLibrarySlot: 'this editor is not in a library slot',
     folderFailed: 'The folder preview could not be read: {why}',
