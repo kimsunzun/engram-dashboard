@@ -1,5 +1,5 @@
 //! Delete. Who refers to what goes = `referrers.rs`, the trash step = `trashing.rs`, the detach of references =
-//! `reference_fix.rs`.
+//! `reference_fix.rs`. The entrance rules, the hold's checks per item and the wait before the ticket = `ops.rs`.
 //!
 //! - **Delete** (ADR-0409 decisions 5–8): Referenced and no `yes` → one
 //!   [`DELETE_UNCONFIRMED`] for the call with the references and the two forms; `yes` keeps them (they read as not
@@ -31,10 +31,10 @@ use serde_json::json;
 use super::referrers::{classify, DeletePlan, Referrers, Target};
 use super::trashing::Trashing;
 use super::{
-    before_hold, deletable, nested, not_found_reason, reason, reason_of, DeleteAnswer, DeleteItem,
-    Outcome, Skip, TrashAddress, DELETE_UNCONFIRMED,
+    before_hold, catalog_spelling, deletable, nested, not_found_reason, reason, reason_of,
+    DeleteAnswer, DeleteItem, Outcome, Skip, TrashAddress, DELETE_UNCONFIRMED,
 };
-use crate::catalog::{key, Catalog};
+use crate::catalog::Catalog;
 use crate::launch::LIBRARY_READ_FAILED;
 use crate::mounts::{virtual_path, Mount, MountName, MountPath};
 use crate::path::LibPath;
@@ -65,30 +65,6 @@ pub(super) struct Deleted {
     pub(super) new_agent_preset: Option<NewAgentPreset>,
     /// The mount folders whose trash a step made or put a bundle in — their exclude line is checked after the hold.
     bundled: Vec<PathBuf>,
-}
-
-/// `path` spelled as the catalog spells it: its deepest leading part the catalog holds as an item or a folder takes the
-/// catalog's spelling, the names below it stay as given (as given throughout when the catalog holds no part of it).
-pub(super) fn catalog_spelling(catalog: &Catalog, path: &LibPath) -> LibPath {
-    let names: Vec<&str> = path.as_str().split('/').collect();
-    for n in (2..=names.len()).rev() {
-        let part =
-            LibPath::parse(&names[..n].join("/")).expect("a leading part of a library path is one");
-        let at = key(&part);
-        let held = catalog
-            .get(&at)
-            .map(|item| &item.path)
-            .or_else(|| catalog.folders().find(|folder| key(folder) == at));
-        if let Some(held) = held {
-            let rest = &names[n..];
-            let spelled = match rest.is_empty() {
-                true => held.as_str().to_owned(),
-                false => format!("{}/{}", held.as_str(), rest.join("/")),
-            };
-            return LibPath::parse(&spelled).expect("a re-spelled library path is one");
-        }
-    }
-    path.clone()
 }
 
 /// `Conflict` · [`DELETE_UNCONFIRMED`] with `plan`.
@@ -376,35 +352,6 @@ impl LibraryService {
             );
         }
         Ok(deleted)
-    }
-
-    /// The path a delete acts on and its disk path: `spelled` (the catalog's spelling of `given`) when it passes the link
-    /// admission too and the store's identities say both name one disk entry, else `given` (admitted by the caller as
-    /// `given_disk`). Two entries can share one catalog key (a case-sensitive folder on Windows, a volume whose case table
-    /// differs on rare characters), and a delete must act on the entry it was given. No identity (an error) keeps `given`.
-    /// Identities follow links, so two links to one target spelled apart read as one entry (not handled).
-    pub(super) fn same_entry_spelling(
-        &self,
-        mounts: &MountsNow,
-        given: &LibPath,
-        given_disk: PathBuf,
-        spelled: LibPath,
-    ) -> (LibPath, PathBuf) {
-        if spelled.as_str() == given.as_str() {
-            return (spelled, given_disk);
-        }
-        // ADR-0365: the link-following identity probe runs only on spellings the no-follow admission passed.
-        let Ok(spelled_disk) = self.admit(mounts, &spelled) else {
-            return (given.clone(), given_disk);
-        };
-        let same = matches!(
-            (self.store.identity(&given_disk), self.store.identity(&spelled_disk)),
-            (Ok(a), Ok(b)) if a == b
-        );
-        match same {
-            true => (spelled, spelled_disk),
-            false => (given.clone(), given_disk),
-        }
     }
 
     /// The hold's checks of one target before any disk step (header of `ops.rs`): its mount from the recorded state, the

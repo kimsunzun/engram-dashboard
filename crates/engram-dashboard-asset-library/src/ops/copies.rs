@@ -1,4 +1,5 @@
-//! Copy. The staging copy = `staging.rs`, a taken name = `placing.rs`.
+//! Copy. The staging copy and what a move across volumes does = `staging.rs`, how a move checks and places an item =
+//! `moves.rs`, `placing.rs`. The entrance rules, the hold's checks per item and the wait before the ticket = `ops.rs`.
 //!
 //! - **Copy** (ADR-0409 decisions 3, 12 and 14, M3, M14 · ADR-0416): every copy — one inside a mount too — goes the way
 //!   of a move across volumes, without a volume probe, a source compare or a reference fix. Before the ticket, per
@@ -437,6 +438,7 @@ impl LibraryService {
             walks,
             ..
         } = step;
+        // ADR-0409 decision 14: the trash lock is released before the catalog.
         let bundled = trashing.finish(&*self.store);
         self.follow_moves(catalog, mounts, hold, &moves, touched);
         Ok(Copies {

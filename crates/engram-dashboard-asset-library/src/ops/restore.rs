@@ -1,4 +1,4 @@
-//! Restore.
+//! Restore. The entrance rules, the hold's checks per item and the wait before the ticket = `ops.rs`.
 //!
 //! - **Restore** (ADR-0409 decisions 5, 6 and 9): per row `{mount, bundle, path}` — a bundle name that does not parse
 //!   as an id is foreign (`not-found`); the trash folder and the bundle are checked without following (a check that
@@ -13,6 +13,8 @@
 //!   shell is pruned after each row. The catalog gains each restored range by a folder-scoped walk after the hold —
 //!   from the topmost folder the restore made, so those folders are listed too (a scan classifies it — a restored
 //!   `SKILL.md` makes its folder a skill), before the answer.
+//! - The trash lock is taken once, before the rows, and held to the end of the hold's body (ADR-0409 decision 14 —
+//!   `trashing.rs`).
 // ADR-0365
 // ADR-0400 decisions 6 and 23
 // ADR-0409

@@ -1,5 +1,7 @@
 //! Move and rename: the judgement at the call and in the hold. Placing an item and a merge = `placing.rs`, an item crossing
 //! volumes = `staging.rs`, the catalog after it = `catalog_update.rs`, the references = `reference_fix.rs`.
+//! The entrance rules, the hold's checks per item and the wait before the ticket = `ops.rs`, the delete's
+//! `yes` / `detach_refs` / digest rule = `delete.rs`, its well-known lines = `referrers.rs`.
 //!
 //! - **Move and rename** (ADR-0409 decisions 2, 4 and 10, M3, M7, M8): a rename is a move to a new name in the same
 //!   folder. Before the ticket, per item: the entrance rules of `ops.rs` (the destination's mount too), a move into the
@@ -811,6 +813,7 @@ impl LibraryService {
             walks,
             ..
         } = step;
+        // ADR-0409 decision 14: the trash lock is released before the catalog and the references.
         let bundled = trashing.finish(&*self.store);
         self.follow_moves(catalog, mounts, hold, &moves, touched);
         // A skill or hook folder a merge was to leave went only when it is no such item now where the pairs put it (its

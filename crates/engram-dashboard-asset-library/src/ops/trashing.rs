@@ -1,6 +1,10 @@
-//! The trash step of a hold, shared by the operations that move entries into `.trash`.
+//! The trash step of a hold, shared by all that moves entries into `.trash`: a delete, an overwrite, the original of a move
+//! across volumes, a staging that does not take its place, and `defaults.rs`.
 //!
-//! - **Delete**: In the hold, per mount: `.trash` checked and
+//! - **The trash lock** (ADR-0409 decision 14): the operations take it once (a delete at its first item, a restore
+//!   (`restore.rs`) before its rows, a move or a copy at its first displaced entry, original or staging),
+//!   holding it to the end of their trash moves only (it is released before any preset file or agent is touched).
+//! - In the hold, per mount: `.trash` checked and
 //!   made without following once (unusable → every item there `trash-unusable`), one bundle id per operation (a taken id
 //!   in a later mount draws a new one there), each item moved by the store's no-replace trash step into
 //!   `.trash/<bundle>/<its path in the mount, as the catalog spells it when that is the same entry>`, each mount's record

@@ -1,5 +1,5 @@
 //! Who refers to what an operation takes away: its targets and the markers among them, the well-known lines, and the plan a
-//! refusal shows.
+//! refusal shows. When a plan is confirmed = `delete.rs`, what a move or rename takes away and its codes = `moves.rs`.
 //!
 //! - **Delete**: the plan names who refers to what goes — the preset files listing a deleted path
 //!   (a folder: anything inside it; a lone marker — a file the catalog holds as a skill's `SKILL.md` or a hook's

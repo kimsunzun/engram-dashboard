@@ -16,17 +16,12 @@
 //! - **The wait before the ticket** (ADR-0409 decision 14): delete, restore and copy always may touch `.trash`, a move
 //!   with `overwrite` or with an item crossing volumes; those run through [`LibraryService::change_held_at`] with the
 //!   waiting count — raised just before the ticket (after a move's probes and a move's or a copy's copies), lowered after
-//!   the hold or on any earlier exit — and take the trash lock once (a delete at its first item, a restore before its
-//!   per-mount loop, a move or a copy at its first displaced entry, original or staging), holding it to the end of their
-//!   trash moves only (it is released before any preset file or agent is touched).
+//!   the hold or on any earlier exit. The trash lock they take in the hold = `trashing.rs`.
 //!
 //! The rules of one operation stand at the head of the file whose code they govern: `delete.rs`, `moves.rs`, `copies.rs`,
 //! `restore.rs` — and, for a step that several operations share, `referrers.rs` (who refers to what goes), `placing.rs`
 //! (an item onto its name, a merge), `staging.rs` (a copy made before the ticket), `trashing.rs`, `catalog_update.rs`,
 //! `reference_fix.rs`, all in `ops/`.
-//!
-//! [`LibraryService`]: crate::LibraryService
-//! [`LibraryService::change_held_at`]: crate::LibraryService::change_held_at
 // ADR-0335
 // ADR-0365
 // ADR-0400 decision 6
@@ -53,7 +48,7 @@ use serde_json::{json, Value};
 pub use self::referrers::{DeletePlan, Role};
 use self::referrers::{Marker, Target};
 pub(crate) use self::trashing::Trashing;
-use crate::catalog::{key, within};
+use crate::catalog::{key, within, Catalog};
 use crate::edit::lib_path;
 use crate::format::read::ITEM_PATH_INVALID;
 use crate::gate::NOT_FOUND;
@@ -61,7 +56,7 @@ use crate::mounts::{admits_inside, virtual_path, Mount, MountPath};
 use crate::path::LibPath;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::rename::GitTree;
-use crate::{virtual_root_read_only, LibraryRefusal};
+use crate::{virtual_root_read_only, LibraryRefusal, LibraryService, MountsNow};
 
 /// The code of a delete whose items are referenced, refused for the whole call (`Conflict`; `args` = `{plan,
 /// plan_digest, forms}` — the referencing preset files and agents, and the two ways to go on: `yes` keeps the
@@ -189,8 +184,6 @@ pub struct DeleteItem {
 }
 
 /// The answer of [`LibraryService::delete`].
-///
-/// [`LibraryService::delete`]: crate::LibraryService::delete
 #[derive(Debug)]
 pub struct DeleteAnswer {
     /// In the order given.
@@ -219,8 +212,6 @@ pub struct RestoreItem {
 }
 
 /// The answer of [`LibraryService::restore`].
-///
-/// [`LibraryService::restore`]: crate::LibraryService::restore
 #[derive(Debug)]
 pub struct RestoreAnswer {
     /// In the order given.
@@ -264,9 +255,6 @@ pub struct MoveItem {
 }
 
 /// The answer of [`LibraryService::move_items`] and [`LibraryService::rename`].
-///
-/// [`LibraryService::move_items`]: crate::LibraryService::move_items
-/// [`LibraryService::rename`]: crate::LibraryService::rename
 #[derive(Debug)]
 pub struct MoveAnswer {
     /// In the order given.
@@ -313,8 +301,6 @@ pub struct CopyItem {
 }
 
 /// The answer of [`LibraryService::copy_items`].
-///
-/// [`LibraryService::copy_items`]: crate::LibraryService::copy_items
 #[derive(Debug)]
 pub struct CopyAnswer {
     /// In the order given.
@@ -347,8 +333,6 @@ fn before_hold() {
 /// `hooks.json`) leaving its folder carries which and that folder (from the catalog — ADR-0339 M110 · ADR-0420
 /// decision 14), a folder merging into one of its name the marker file of each skill or hook folder the merge would
 /// leave without it ([`LibraryService::plan_leaves`]).
-///
-/// [`LibraryService::plan_leaves`]: crate::LibraryService::plan_leaves
 #[derive(Clone, Debug)]
 struct Request {
     at: usize,
@@ -361,8 +345,6 @@ struct Request {
     stages: bool,
     /// A copy into its item's own folder ([`LibraryService::into_own_folder`], judged before the ticket): it takes a copy
     /// name.
-    ///
-    /// [`LibraryService::into_own_folder`]: crate::LibraryService::into_own_folder
     own_folder: bool,
 }
 
@@ -422,6 +404,61 @@ impl Side {
             disk: rest.to_path(&self.mount.folder),
             mount: self.mount.clone(),
             rest,
+        }
+    }
+}
+
+/// `path` spelled as the catalog spells it: its deepest leading part the catalog holds as an item or a folder takes the
+/// catalog's spelling, the names below it stay as given (as given throughout when the catalog holds no part of it).
+fn catalog_spelling(catalog: &Catalog, path: &LibPath) -> LibPath {
+    let names: Vec<&str> = path.as_str().split('/').collect();
+    for n in (2..=names.len()).rev() {
+        let part =
+            LibPath::parse(&names[..n].join("/")).expect("a leading part of a library path is one");
+        let at = key(&part);
+        let held = catalog
+            .get(&at)
+            .map(|item| &item.path)
+            .or_else(|| catalog.folders().find(|folder| key(folder) == at));
+        if let Some(held) = held {
+            let rest = &names[n..];
+            let spelled = match rest.is_empty() {
+                true => held.as_str().to_owned(),
+                false => format!("{}/{}", held.as_str(), rest.join("/")),
+            };
+            return LibPath::parse(&spelled).expect("a re-spelled library path is one");
+        }
+    }
+    path.clone()
+}
+
+impl LibraryService {
+    /// The path a delete acts on and its disk path: `spelled` (the catalog's spelling of `given`) when it passes the link
+    /// admission too and the store's identities say both name one disk entry, else `given` (admitted by the caller as
+    /// `given_disk`). Two entries can share one catalog key (a case-sensitive folder on Windows, a volume whose case table
+    /// differs on rare characters), and a delete must act on the entry it was given. No identity (an error) keeps `given`.
+    /// Identities follow links, so two links to one target spelled apart read as one entry (not handled).
+    fn same_entry_spelling(
+        &self,
+        mounts: &MountsNow,
+        given: &LibPath,
+        given_disk: PathBuf,
+        spelled: LibPath,
+    ) -> (LibPath, PathBuf) {
+        if spelled.as_str() == given.as_str() {
+            return (spelled, given_disk);
+        }
+        // ADR-0365: the link-following identity probe runs only on spellings the no-follow admission passed.
+        let Ok(spelled_disk) = self.admit(mounts, &spelled) else {
+            return (given.clone(), given_disk);
+        };
+        let same = matches!(
+            (self.store.identity(&given_disk), self.store.identity(&spelled_disk)),
+            (Ok(a), Ok(b)) if a == b
+        );
+        match same {
+            true => (spelled, spelled_disk),
+            false => (given.clone(), given_disk),
         }
     }
 }

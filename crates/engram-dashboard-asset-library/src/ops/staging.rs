@@ -1,5 +1,6 @@
 //! The items copied before the ticket — a move's across volumes, and every copy (`copies.rs`): the volume probe, the staging
-//! copy, and what becomes of a staging.
+//! copy, and what becomes of a staging. The lone-marker judgement = `moves.rs`, an item on one volume = `placing.rs`, the
+//! catalog and the references after it = `catalog_update.rs`, `reference_fix.rs`.
 //!
 //! - **Move across volumes** (ADR-0409 decisions 5 and 12–14, M13, M14 · ADR-0400 decision 25): before the plan, a
 //!   volume probe per (item's folder, destination folder) pair — none for a rename in its own folder — tells which
@@ -408,7 +409,7 @@ impl LibraryService {
         staged
     }
 
-    /// Where a staging copy of `path` reads it (module header): a library item admitted (ADR-0365) below its mount's
+    /// Where a staging copy of `path` reads it (header of `ops.rs`): a library item admitted (ADR-0365) below its mount's
     /// folder.
     pub(super) fn copy_source(
         &self,

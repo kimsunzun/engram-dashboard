@@ -1,4 +1,4 @@
-//! The catalog after an operation's disk step.
+//! The catalog after an operation's disk step. After a delete, a copy = `delete.rs`, `copies.rs`.
 //!
 //! - **Move and rename**: The catalog follows in the same hold: the displaced
 //!   ranges leave, each moved range is re-keyed by the path-key prefix mapper, what the catalog still holds in a

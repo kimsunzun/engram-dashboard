@@ -1,10 +1,11 @@
 //! Placing the items of a move, a rename or a copy in the hold: the checks of an item and its destination, a taken name, a
-//! merge.
+//! merge. The rules of `place_copy` and `taken_answer` ([`CROSSES_VOLUMES`](super::CROSSES_VOLUMES),
+//! [`COPY_MERGE_REFUSED`](super::COPY_MERGE_REFUSED)) = the heads of `staging.rs` and `copies.rs`.
 //!
 //! - **Move and rename**: A merge moves the marker last and keeps it (left with the marker's own code) when an entry
 //!   stayed behind, or it would take a keep-both name, or a hook's would land beside a `SKILL.md`, and the hold's plan
 //!   did not name it, unless it would stay anyway (it then answers its own reason) — such a marker is never numbered, a
-//!   name taken meanwhile keeps it;
+//!   name taken meanwhile keeps it.
 //! - **Move and rename**: In the hold, per item: both mounts
 //!   judged from the recorded state, the item and the destination admitted (ADR-0365), the item stat'ed without
 //!   following, the destination folder a real folder (never made — ADR-0335 decision 7), then one no-replace rename —
@@ -28,13 +29,12 @@ use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_platform::fs::PathKey;
 use serde_json::json;
 
-use super::delete::catalog_spelling;
 use super::reference_fix::Moves;
 use super::referrers::Marker;
 use super::trashing::Trashing;
 use super::{
-    not_found_reason, reason, reason_of, Moved, OnConflict, Outcome, Request, Side, Skip,
-    TrashAddress, KIND_MISMATCH, TARGET_MOUNT_CHANGED,
+    catalog_spelling, not_found_reason, reason, reason_of, Moved, OnConflict, Outcome, Request,
+    Side, Skip, TrashAddress, KIND_MISMATCH, TARGET_MOUNT_CHANGED,
 };
 use crate::catalog::{folder_marker, key, Catalog, ItemContent, ItemKind};
 use crate::create::NAME_EXISTS;
