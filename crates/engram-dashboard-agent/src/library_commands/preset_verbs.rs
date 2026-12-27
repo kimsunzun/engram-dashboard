@@ -1,6 +1,8 @@
 //! Handlers of the `preset.*` commands (`preset.harnessTags` is answered in `table.rs`) and the refusal of an entry that
 //! carries its tag under the old key. A refusal's code = `refusals.rs`, why a folder loses one layer of quotes and nothing
 //! else = `library_verbs.rs` `verb_add_mount`, what the port counts on (no harness with folders) = `port.rs`.
+//! What an answer is made of (no second body, nothing read back) = head of `library_commands.rs`.
+// ADR-0384
 
 use engram_dashboard_base::path::unquote;
 use engram_dashboard_command::CommandError;

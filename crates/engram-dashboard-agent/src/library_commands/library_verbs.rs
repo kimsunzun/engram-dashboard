@@ -1,5 +1,7 @@
 //! Handlers of the `library.*` commands on the mounts, the folders and the list, an item's detail, the reference graph,
 //! a new folder or file and a relink. The agents named in an answer = `answers.rs`, a refusal's code = `refusals.rs`.
+//! What an answer is made of (no second body, nothing read back) = head of `library_commands.rs`.
+// ADR-0384
 
 use std::collections::{HashMap, HashSet};
 

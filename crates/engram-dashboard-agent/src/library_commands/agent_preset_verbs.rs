@@ -1,5 +1,7 @@
 //! Handlers of the agent-preset commands, the roster summary and launch blocks, and "Preset attached to new agents". The
 //! agent named in an answer = `answers.rs`, a refusal's code = `refusals.rs`.
+//! What an answer is made of (no second body, nothing read back) = head of `library_commands.rs`.
+// ADR-0384
 
 use std::collections::HashMap;
 

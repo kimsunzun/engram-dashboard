@@ -1,5 +1,7 @@
 //! Handlers of the `library.*` file and trash commands: move, rename, copy, delete, the trash list, the restores and the
 //! emptying. The agents named in an answer = `answers.rs`, a refusal's code = `refusals.rs`.
+//! What an answer is made of (no second body, nothing read back) = head of `library_commands.rs`.
+// ADR-0384
 
 use engram_dashboard_command::CommandError;
 
