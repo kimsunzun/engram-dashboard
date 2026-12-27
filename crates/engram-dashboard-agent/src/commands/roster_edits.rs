@@ -243,7 +243,7 @@ fn workspace_refusal(token: &str, refusal: WorkspaceRefusal) -> CommandError {
     }
 }
 
-/// A creation door (doors header ④): the original's harness must be one the registry accepts now; a `Program` original is
+/// A creation door (④ of the doors header in `harness_choice.rs`): the original's harness must be one the registry accepts now; a `Program` original is
 /// refused by its kind.
 // ADR-0386
 // ADR-0441

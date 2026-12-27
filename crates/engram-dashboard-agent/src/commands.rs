@@ -2,7 +2,7 @@
 //!
 //! ★This table is the real entry of the control verbs — **three** surfaces★: the CLI's `/control/agent` route (finds `{verb}` as
 //!   `agent.<verb>`), its full-name route `/control/call` (`engram <name> …`) and the envelope the client issues on the command bus.
-//!   All pass through the daemon's one common entry (daemon `control/commands.rs`), so this file's return shapes, error codes and
+//!   All pass through the daemon's one common entry (daemon `control/commands.rs`), so this module's return shapes, error codes and
 //!   notification counts are exactly the response of `engram agent …` / `engram <name> …` and the answer the LLM receives on the bus.
 //! ★Hosted by the daemon, declared by the core★ (ADR-0029 + TRD §2-3).
 //!
