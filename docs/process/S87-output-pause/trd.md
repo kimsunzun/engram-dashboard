@@ -1,6 +1,6 @@
 # TRD — pause the terminal that outruns the app
 
-Status: reviewed · 2026-12-28 · canonical ADR: ADR-NNNN (amends ADR-0177 and ADR-0310 decision 22) · no PRD: what to build is settled with the user (T-80, 2026-12-27/28).
+Status: reviewed · 2026-12-28 · canonical ADR: ADR-0562 (amends ADR-0310 decision 22) · no PRD: what to build is settled with the user (T-80, 2026-12-27/28).
 
 ## 1. What the user decided
 
@@ -80,7 +80,7 @@ No sleeps: hooks or a manual clock.
 
 ## 9. Units
 
-1. Agent crate: the gate and its handover to a sink, the pump's wait, stop and natural exit. 2. Daemon: the permit through `FrameSink` to `RawOut`, the counting sink, §4, real-socket tests. Sequential. ADR after the review: amends ADR-0177 and ADR-0310 decision 22 (the queue of 4,608).
+1. Agent crate: the gate and its handover to a sink, the pump's wait, stop and natural exit. 2. Daemon: the permit through `FrameSink` to `RawOut`, the counting sink, §4, real-socket tests. Sequential. ADR-0562.
 
 ## 10. References to fix
 
