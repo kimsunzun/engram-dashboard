@@ -48,7 +48,7 @@ rg -U -n "(crate|(super::)+)::[^;]*\b($(rg -o '^(pub )?mod ([a-z_0-9]+);' -r '$2
 # connection_core 가 production 에서 옆 모듈을 참조하는가
 #   (매치가 전부 그 파일의 `#[cfg(test)] mod tests` 시작 줄 이후면 production 순환 없음 — 줄 번호를 여기 박지 말 것)
 #   접두·-U 주의사항은 위 명령과 동일하다 — connection_core.rs 도 크레이트 루트의 직계라 super:: 가 같은 간선이다.
-rg -U -n "(crate|(super::)+)::[^;]*\b(status_fanout|messaging_host)\b" crates/engram-dashboard-daemon/src/connection_core.rs
+rg -U -n "(crate|(super::)+)::[^;]*\b(status_fanout|messaging_host)\b" crates/engram-dashboard-daemon/src/connection_core.rs crates/engram-dashboard-daemon/src/connection_core/
 ```
 
 ★**Amendment marker (ADR-0236)**★ — the live copy (the binding trigger) has been withdrawn. This command remains only as a tool for measuring the edges when the control-plane split is reopened (cautions = ADR-0236 「Consequences」).

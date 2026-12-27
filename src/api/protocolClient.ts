@@ -186,7 +186,7 @@ function runtimeEntry(row: RuntimeEntryRow): RuntimeEntry {
   }
 }
 
-/** The `runtime.status` answer as the `RuntimeChanged` snapshot it mirrors (`runtime_status_ok` in the agent crate's commands.rs). */
+/** The `runtime.status` answer as the `RuntimeChanged` snapshot it mirrors (`runtime_status_ok` in the agent crate's commands/runtime_status.rs). */
 function runtimeSnapshot(ok: RuntimeStatusOk): RuntimeSnapshot {
   return {
     revision: Number(ok.revision),

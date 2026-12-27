@@ -222,7 +222,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   }, [tabIdsKey, applyLayoutUpdated])
 
   // ── 0-tab self-close = ★defensive idempotent fallback★ (S4-F3, §5-2/G2) ─────────────────────────────────
-  // ★This path is dead in the normal flow★: when a popup's last tab is closed, the shell close_tab classifies it as WindowClosed and *directly destroys* the OS window (`layout/apply.rs` `close_tab` — the WindowClosed branch sets the emit to (None,None), so window:tabs-updated{tabs:[]} is never sent to the frontend).
+  // ★This path is dead in the normal flow★: when a popup's last tab is closed, the shell close_tab classifies it as WindowClosed and *directly destroys* the OS window (`layout/apply/tabs.rs` `close_tab` — the WindowClosed branch sets the emit to (None,None), so window:tabs-updated{tabs:[]} is never sent to the frontend).
   // Why this branch is kept anyway (do not remove): if a window:tabs-updated with 0 tabs reaches the frontend by some abnormal path, it asks the shell to close its own window once and cleans up the stranded window (main never reaches 0 because the backend forces an empty tab to be kept). ★Re-entry guard (closingRef)★: after asking, no-op until tabs come back.
   // ★Close is decided by the shell — the web does not close through the window API★ (TRD S26-window-chrome §5-5 · AC10 · the popout permissions have no window close): `window.close { if_empty }` does not close if that window is back in the model (a tab came in meanwhile).
   //   That decision looks up by the persistent id, so only the id received while tabs existed is passed (§5-5) — a 0-tab window is already out of the model; with no id received (this screen never saw that window's tabs) it does not ask.

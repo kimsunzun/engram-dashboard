@@ -1574,3 +1574,99 @@ describe('StructuredEventAccumulator — tool output (ADR-0475 decision 10 · AD
     expect(acc.snapshot()).toEqual(before)
   })
 })
+
+// ── Item identity: the conversation view skips the render of a row whose item is the same object ──
+describe('StructuredEventAccumulator — item identity', () => {
+  /**
+   * Feeds one event. Returns the `itemId`s that are new or a new object, and those that are gone. No earlier object may change: a change made in place would
+   * not reach the screen.
+   */
+  function feedAndDiff(acc: StructuredEventAccumulator, ev: StructuredEvent, seq?: number) {
+    const before = [...acc.snapshot()]
+    const copies = structuredClone(before)
+    acc.feed(encode(ev), seq)
+    expect(before, `${JSON.stringify(ev)} changed an earlier item in place`).toEqual(copies)
+    const after = acc.snapshot()
+    return {
+      changed: after.filter((it) => !before.includes(it)).map((it) => it.itemId),
+      gone: before.filter((it) => !after.some((now) => now.itemId === it.itemId)).map((it) => it.itemId),
+    }
+  }
+  const structured = (kind: string, body: unknown): StructuredEvent => ({ type: 'Structured', kind, json: JSON.stringify(body) })
+
+  /** Every arm of the accumulator in one conversation: the event, the items it adds or replaces, the items it removes. */
+  const STEPS: [StructuredEvent, number[], number[]?][] = [
+    [structured('user', { type: 'text', text: 'q', uuid: 'u1' }), [0]],
+    [structured('user', { type: 'text', text: 'q', uuid: 'u1' }), []], // echo of a drawn bubble
+    [structured('thinking', { thinking: 'hmm' }), [1]],
+    [textDelta('a'), [2]],
+    [textDelta('b'), [2]],
+    [textDelta(''), []],
+    [toolCall('Bash', '{}', 'c1'), [3]],
+    [toolCall('Bash', '{}', 'c2'), [4]],
+    [toolOutput('c1', 'line 1'), [3]],
+    [toolOutput('c1', 'line 1'), []],
+    [toolOutput('gone', 'x'), []],
+    [toolResult('c1', 'Failed'), [3]],
+    [toolResult('c1', 'Failed'), []],
+    [toolResult('c2', 'Completed'), []],
+    [{ type: 'Usage', input_tokens: 1, output_tokens: 1, turn_id: null }, [5]],
+    [{ type: 'Error', message: 'e' }, [6]],
+    [unknownEvent('Newer'), [7]],
+    [unknownEvent('Newer'), [7]],
+    [turnEnd({ kind: 'Interrupted' }), [8, 9]],
+    [messageDone, []], // no second divider
+    [queued('X'), []],
+    [cancelRequested('X'), []],
+    [cancelAnswered('X', false), []],
+    [queuedInput({ kind: 'HandedOver', id: 'X', sent: true }), []],
+    [delivered('X'), [10]],
+    [queued('Y'), []],
+    [cancelFailed('Y'), []],
+    [ackUnavailable([['Y', 'text Y']]), [11]],
+    [textDelta('answer'), [12]],
+    [dropped('X', 'Rejected'), [], [10]], // the items after the removed bubble keep their objects
+    [toolOutput('c2', 'late'), [4]],
+    [messageDone, [13]],
+  ]
+
+  it('every event replaces only the items it changes, never in place — a held list answer and a refeed after reset included', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // A `Record`, so an event type added to the wire turns tsc red here until STEPS covers it.
+      const types: Record<StructuredEvent['type'], true> = {
+        TextDelta: true, ToolCall: true, ToolResult: true, ToolOutput: true, Usage: true, MessageDone: true, TurnEnd: true, Error: true, Structured: true, QueuedInput: true,
+      }
+      const ops: Record<QueuedInputEvent['kind'], true> = {
+        Queued: true, CancelRequested: true, CancelAnswered: true, CancelFailed: true, HandedOver: true, Delivered: true, Dropped: true, AckUnavailable: true,
+      }
+      const fed = new Set(STEPS.flatMap(([ev]) => (ev.type === 'QueuedInput' ? [ev.type, ev.op.kind] : [ev.type])))
+      for (const name of [...Object.keys(types), ...Object.keys(ops)]) expect(fed.has(name as never), name).toBe(true)
+
+      const acc = new StructuredEventAccumulator()
+      const run = () =>
+        STEPS.forEach(([ev, changed, gone = []], seq) =>
+          expect(feedAndDiff(acc, ev, seq), `step ${seq} ${JSON.stringify(ev)}`).toEqual({ changed, gone }),
+        )
+      run()
+
+      const items = [...acc.snapshot()]
+      const copies = structuredClone(items)
+      // A held answer is applied by the next delivered seq; it changes the queued list only.
+      const gen = acc.beginQueuedReconcile(1)
+      expect(acc.offerQueuedSnapshot(gen, { inputs: [], as_of_seq: STEPS.length, epoch: 1 })).toBe('held')
+      expect(acc.observeSeq(STEPS.length)).toBe(true)
+      expect(acc.snapshot().length).toBe(items.length)
+      expect(acc.snapshot().every((it, i) => it === items[i])).toBe(true)
+
+      // The refeed reuses the same ids, so a kept object here would hide a changed row.
+      acc.reset()
+      run()
+      expect(items).toEqual(copies)
+      expect(acc.snapshot()).toEqual(items)
+      expect(acc.snapshot().some((it) => items.includes(it))).toBe(false)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

@@ -5147,7 +5147,7 @@ async fn spawn_into_answers_a_daemon_refusal_with_its_reasons_and_created_agent(
         "code": "not-found", "args": { "path": "C:/gone" }, "line": 3,
     }] });
     // The WS text of a block before the add: `LaunchBlocked`'s `Display`, no code prefix (daemon
-    //   `connection_core::activation_error` → `profile_error_text`).
+    //   `connection_core::activation::activation_error` → `profile_error_text`).
     let blocked_text = "launch blocked: not found C:/gone (not-found)";
     let asleep = uuid::Uuid::new_v4();
     let not_placed = format!(
@@ -5873,7 +5873,7 @@ fn with_view(bridge: Arc<ViewCommandBridge>) -> (World, Arc<InboundReceiver>) {
 
 /// A shell table name is carried once, from the table, and names the daemon answers are not filtered by the shell (ADR-0270 decision 2). Hypothetical: the webview reports every shell table name, its own part (`tab.next`) and a daemon-answered name (`agent.spawn`) (today it reports only names with `help`).
 /// - Shell table names are reserved and drop out of the webview part; the packet carries them once from the table (the roster folds the same name in one packet without error, so carrying twice would silently diverge which owner wins).
-/// - Daemon-answered names are carried — that wall is the daemon's registration refusal (the shell does not know that vocabulary): `registering_a_name_this_daemon_answers_is_refused_as_a_conflict` in the daemon's `connection_core.rs`.
+/// - Daemon-answered names are carried — that wall is the daemon's registration refusal (the shell does not know that vocabulary): `registering_a_name_this_daemon_answers_is_refused_as_a_conflict` in the daemon's `connection_core/tests.rs`.
 /// The expected shell-table side is computed from every shell declaration, so it grows with the vocabulary.
 #[tokio::test]
 async fn the_registration_packet_carries_shell_names_once_and_leaves_daemon_names_to_the_daemon() {

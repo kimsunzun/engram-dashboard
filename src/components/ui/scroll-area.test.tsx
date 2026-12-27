@@ -57,6 +57,21 @@ describe('ScrollArea (ADR-0053 overlay scrollbar seam, app-wide)', () => {
     expect(root.style.background).toBe('rgb(1, 2, 3)')
   })
 
+  // A rewritten <style> makes the browser match styles against the whole document, on every key and streamed delta of a chat.
+  it('a re-render does not write the <style> element of Radix again', () => {
+    const { container, rerender } = render(<ScrollArea>before</ScrollArea>)
+    const style = container.querySelector('style')
+    const text = style?.firstChild
+    expect(text?.textContent).toContain('[data-radix-scroll-area-viewport]')
+
+    rerender(<ScrollArea>after</ScrollArea>)
+
+    expect(container.textContent).toContain('after')
+    expect(container.querySelector('style')).toBe(style)
+    // Setting innerHTML replaces the text node even when the text is the same.
+    expect(style?.firstChild).toBe(text)
+  })
+
   it('the orientation prop is passed to Radix Scrollbar', () => {
     const { container } = render(
       <ScrollArea orientation="horizontal">

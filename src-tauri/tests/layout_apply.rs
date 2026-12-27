@@ -2695,7 +2695,7 @@ fn move_slot_to_window_keeps_an_empty_source_that_was_filled_during_the_window_b
     );
 }
 
-/// Measures that the temporary View is actually reclaimed: counting windows stays green with the whole rollback deleted while owner-less Views pile up in `views` with every retry (the ④ endpoint of the `apply.rs` owner-less tmp_view invariant).
+/// Measures that the temporary View is actually reclaimed: counting windows stays green with the whole rollback deleted while owner-less Views pile up in `views` with every retry (the ④ endpoint of the `apply/slot_move.rs` owner-less tmp_view invariant).
 #[test]
 fn move_slot_to_window_rolls_back_when_the_window_cannot_be_built() {
     let w = World::failing_host();
@@ -6068,7 +6068,7 @@ fn locate_by_spatial_word_reads_the_visible_tab_of_the_window() {
     assert_eq!(gone.by(), TargetBy::Spatial);
 }
 
-// Sequential, so it cannot catch the regression "resolve in one lock, move in another". That beside-area · tab-row docking resolves and moves in one lock is kept by structure: the resolving closure receives the lock's `&ViewManager` only as an argument (`dock_in_place` of `apply.rs`). What really races between locks is only new-window docking (two locks; the two tests below — window port · window move interjection). No test-only interjection door exists in production code: where that door sits is exactly the gap measured, so regressed code could move it too.
+// Sequential, so it cannot catch the regression "resolve in one lock, move in another". That beside-area · tab-row docking resolves and moves in one lock is kept by structure: the resolving closure receives the lock's `&ViewManager` only as an argument (`dock_in_place` of `apply/docking.rs`). What really races between locks is only new-window docking (two locks; the two tests below — window port · window move interjection). No test-only interjection door exists in production code: where that door sits is exactly the gap measured, so regressed code could move it too.
 #[test]
 fn a_tab_the_agent_left_after_its_name_was_resolved_is_never_moved() {
     let w = World::new();
