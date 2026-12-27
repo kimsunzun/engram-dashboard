@@ -1,5 +1,5 @@
 /* The look of a selected row (ADR-0546 · ui-rules R10), over the row tokens of theme.css — the one place that paints `--row-selected-bg`.
-   - `.row-selected` — the selected row of a list that holds the focus, or of a list with no unfocused look (agent tree, search results); a
+   - `.row-selected` — the selected row of a list that holds the focus, or of a list with no unfocused look (search results); a
      selected settings tab, a chip that is on, a hovered menu item.
    - `.row-selected-inactive` — a selected row whose list does not hold the focus. It keeps the page's colours.
    - `.row-own-fill` — a control with a fill of its own (field, button, checkbox, switch) inside a selected row: it gets the page's colours back.

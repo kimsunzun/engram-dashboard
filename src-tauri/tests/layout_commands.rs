@@ -1065,7 +1065,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 39: `libraryView.reveal` declares CONFLICT `library-locked` (ADR-0524).
     // 40: `agent.spawnInto` gained `mode` and its `backend` became `harness` (ADR-0441 · ADR-0448); its answer gained
     //   `runtime` (ADR-0475).
-    assert_eq!(CATALOG_VERSION, 40);
+    // 41: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
+    assert_eq!(CATALOG_VERSION, 41);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -2315,6 +2316,22 @@ async fn settings_open_opens_the_agents_tab() {
     assert_eq!(world.content(view, slot), Some(settings("agents")));
 }
 
+/// ADR-0548: the `general` tab opens through the same bus path the LLM calls.
+#[tokio::test]
+async fn settings_open_opens_the_general_tab() {
+    let (world, queue, receiver) = queued();
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "settings.open",
+        json!({ "tab": "general" }),
+    )
+    .await;
+    let view: uuid::Uuid = answer["view_id"].as_str().unwrap().parse().unwrap();
+    let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(world.content(view, slot), Some(settings("general")));
+}
+
 /// Omitting the tab opens a new settings slot on the default tab.
 #[tokio::test]
 async fn settings_open_without_a_tab_opens_the_default_tab() {
@@ -2421,7 +2438,9 @@ async fn settings_open_with_a_blank_tab_lists_the_tabs_and_changes_nothing() {
         let error = refused(&receiver, &queue, "settings.open", json!({ "tab": blank })).await;
         assert_eq!(error.code(), ErrorCode::InvalidArgument);
         assert!(
-            error.message().contains("the tabs are: pc_connection"),
+            error
+                .message()
+                .contains("the tabs are: general, pc_connection, agents"),
             "{}",
             error.message()
         );

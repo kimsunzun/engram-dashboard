@@ -259,20 +259,20 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     expect(line.classList.contains('wrap-anywhere')).toBe(true)
   })
 
-  it("the header row sits inside the list body (the one scroll box), sticky at its top, in a table min-width 300 px (96 + 120 + 84)", async () => {
+  it("the header row sits inside the list body (the one scroll box), sticky at its top, in a table min-width 320 px (84 + 120 + 84 + 32)", async () => {
     renderPane()
     await waitFor(() => expect(rowPaths().length).toBeGreaterThan(0))
     const header = body().querySelector('[role="columnheader"]')?.closest('[role="row"]') as HTMLElement | null
     expect(header).not.toBeNull()
     expect(header!.classList.contains('sticky')).toBe(true)
     expect(header!.classList.contains('top-0')).toBe(true)
-    expect((body().firstElementChild as HTMLElement).style.minWidth).toBe('300px')
+    expect((body().firstElementChild as HTMLElement).style.minWidth).toBe('320px')
   })
 
-  it('the first row starts 22 px down, under the header (style.top)', async () => {
+  it('the first row starts 36 px down, under the header (style.top)', async () => {
     renderPane()
     await waitFor(() => expect(rowPaths()[0]).toBe('m/skill'))
-    expect(rowOf('m/skill').style.top).toBe('22px')
+    expect(rowOf('m/skill').style.top).toBe('36px')
   })
 
   it("a right-click on the header goes to the slot's menu, not the list's", async () => {
@@ -286,7 +286,7 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
   it('an action notice, a read failure and the not-searched lines share one box (shrink-0 · max-h-[40%] · overflow-y-auto, beside the grid), in that order', async () => {
     listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
     renderPane({ folder: null })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
     await screen.findByText('team was not searched (missing)')
     // A refresh that met errors (the action notice), whose re-read is then refused (the read failure) — the last answer's lines stay.
     daemon.busCommand.mockImplementation(async (name, args) => {
@@ -439,6 +439,14 @@ describe('LibraryListPane — sort and filter (PRD R12 · R13)', () => {
     expect(actions.setLayout).toHaveBeenLastCalledWith({ filter: [] })
   })
 
+  it('the Filter button reads as pressed only while a filter is on', async () => {
+    const { rerender } = renderPane()
+    const filter = () => screen.getByRole('button', { name: 'Filter' })
+    expect(filter().getAttribute('aria-pressed')).toBeNull()
+    rerender({ filter: ['preset'] })
+    expect(filter().getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('Filter ▾ with no room below opens its menu above the button, clear of it', async () => {
     renderPane()
     await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
@@ -467,7 +475,7 @@ describe('LibraryListPane — search (PRD R12 · SD6)', () => {
 
   it('typing lists the hits over the folder: no folder lines, a Location column, matched characters marked', async () => {
     renderPane()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'ab' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'ab' } })
     await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md', 'm/abx.yaml']))
     expect(listCalls()).toContainEqual({ folder: 'm', query: 'ab', kinds: null })
     expect(screen.getByRole('columnheader', { name: /Location/ })).toBeTruthy()
@@ -476,7 +484,7 @@ describe('LibraryListPane — search (PRD R12 · SD6)', () => {
 
   it('pressing a location goes to that folder', async () => {
     const { actions } = renderPane()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'ab' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'ab' } })
     await waitFor(() => expect(rowOf('m/sub/Abc.md')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'm/sub' }))
     expect(actions.navigate).toHaveBeenCalledWith('m/sub')
@@ -484,14 +492,14 @@ describe('LibraryListPane — search (PRD R12 · SD6)', () => {
 
   it('Esc or the ✕ clears the search and the folder comes back; a folder change clears it too', async () => {
     const { rerender } = renderPane()
-    const box = screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement
+    const box = screen.getByRole('searchbox', { name: 'Search' }) as HTMLInputElement
     fireEvent.change(box, { target: { value: 'ab' } })
     await waitFor(() => expect(rowOf('m/abx.yaml')).toBeTruthy())
     fireEvent.keyDown(box, { key: 'Escape' })
     expect(box.value).toBe('')
     await waitFor(() => expect(rowPaths()).toEqual(['m/sub', 'm/b.md']))
     fireEvent.change(box, { target: { value: 'ab' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
     expect(box.value).toBe('')
     fireEvent.change(box, { target: { value: 'ab' } })
     rerender({ folder: 'm/sub' })
@@ -501,14 +509,14 @@ describe('LibraryListPane — search (PRD R12 · SD6)', () => {
   it('no hits = one line naming the term and the folder', async () => {
     listAnswer = async args => answer(args.query ? [] : [row('m/b.md', 'Instruction')])
     renderPane()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'zz' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'zz' } })
     expect(await screen.findByText('No results for "zz" in m')).toBeTruthy()
   })
 
   it('a search from the top names the mounts it could not search', async () => {
     listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }])
     renderPane({ folder: null })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
     const line = await screen.findByText('team was not searched (missing)')
     expect(line.getAttribute('title')).toBe('C:/gone')
     expect(await screen.findByText('No results for "x" in Library 2')).toBeTruthy()
@@ -695,7 +703,7 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
     fireEvent.contextMenu(body())
     expect(newRow().getAttribute('aria-disabled')).toBeNull()
     fireEvent.mouseDown(document.body)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
     await waitFor(() => expect(listCalls()).toContainEqual({ folder: 'm', query: 'x', kinds: null }))
     fireEvent.contextMenu(body())
     expect(document.querySelector('[data-library-list-menu-container="new"]')).toBeNull()
@@ -785,6 +793,68 @@ describe('LibraryListPane — the editable built-in', () => {
     await waitFor(() => expect(rowOf('built-in')).toBeTruthy())
     fireEvent.contextMenu(rowOf('built-in'))
     expect(menuItem('restore-deleted-defaults')).toBeNull()
+  })
+})
+
+describe('LibraryListPane — the ⋮ button of a row (ui-rules R34)', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
+  const rowsOfMenu = () => [...menuBox()!.querySelectorAll('[role^="menuitem"]')].map(r => r.textContent)
+  const more = (name: string) => screen.getByRole('button', { name: `More actions for ${name}` })
+
+  it.each(['m/sub', 'm/b.md', 'm/a.yaml'])('opens what a right-click on %s opens', async path => {
+    renderPane()
+    await waitFor(() => expect(rowOf(path)).toBeTruthy())
+    fireEvent.contextMenu(rowOf(path), { clientX: 30, clientY: 66 })
+    const rightClick = rowsOfMenu()
+    expect(rightClick.length).toBeGreaterThan(1)
+    fireEvent.mouseDown(document.body)
+    expect(menuBox()).toBeNull()
+    fireEvent.click(more(path.slice(2)))
+    expect(rowsOfMenu()).toEqual(rightClick)
+  })
+
+  it('a press selects its row alone, without opening it; on a selected row it keeps the selection; an action runs for its row', async () => {
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    fireEvent.click(more('sub'))
+    expect(actions.select.mock.calls).toEqual([[['m/sub'], ['folder']]])
+    expect(actions.navigate).not.toHaveBeenCalled()
+    fireEvent.click(menuItem('open'))
+    expect(actions.navigate).toHaveBeenCalledWith('m/sub')
+    expect(actions.select).toHaveBeenCalledTimes(1)
+    rerender({ selection: ['m/sub', 'm/b.md'], selection_kinds: ['folder', 'instruction'] })
+    fireEvent.click(more('b.md'))
+    expect(menuBox()).not.toBeNull()
+    expect(actions.select).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Ctrl or Shift click beside the button, inside its cell, is a click on the row', async () => {
+    const { actions } = renderPane({ selection: ['m/sub', 'm/skill'], selection_kinds: ['folder', 'skill'] })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    const cell = more('b.md').closest('[role="gridcell"]')!
+    fireEvent.click(cell, { ctrlKey: true })
+    expect(actions.select.mock.calls.map(([paths]) => paths)).toEqual([['m/sub', 'm/skill', 'm/b.md']])
+    actions.select.mockClear()
+    fireEvent.click(rowOf('m/sub'))
+    fireEvent.click(cell, { shiftKey: true })
+    expect(actions.select).toHaveBeenCalledTimes(2)
+    const range = actions.select.mock.calls[1][0]
+    expect(range.length).toBeGreaterThan(2)
+    expect(range).toEqual(expect.arrayContaining(['m/sub', 'm/b.md']))
+    expect(menuBox()).toBeNull()
+  })
+
+  it('the list keeps the keyboard focus: the button is no tab stop, and Esc in its menu gives the focus back to the list', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    expect(more('sub').tabIndex).toBe(-1)
+    more('sub').focus()
+    fireEvent.click(more('sub'))
+    await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+    fireEvent.keyDown(menuBox()!, { key: 'Escape' })
+    expect(menuBox()).toBeNull()
+    expect(document.activeElement).toBe(body())
+    expect(rowOf('m/sub').hasAttribute('data-focused')).toBe(true)
   })
 })
 
@@ -998,11 +1068,11 @@ describe('LibraryListPane — review round 1', () => {
     listAnswer = async args =>
       args.query ? answer([row('m/sub/x.yaml', 'Preset')]) : answer([row('m/b.md', 'Instruction')], [{ path: 'm/sub', name: 'sub' }])
     const { actions } = renderPane({ selection: ['old/s'], selection_kinds: ['skill'] })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
     await waitFor(() => expect(rowOf('m/sub/x.yaml')).toBeTruthy())
     fireEvent.click(rowOf('m/sub/x.yaml'))
     expect(actions.select).toHaveBeenLastCalledWith(['m/sub/x.yaml'], ['preset'])
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search' }), { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search' }), { key: 'Escape' })
     await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
     fireEvent.click(rowOf('m/b.md'), { ctrlKey: true })
     expect(actions.select).toHaveBeenLastCalledWith(['m/sub/x.yaml', 'm/b.md'], ['preset', 'instruction'])
@@ -1018,7 +1088,7 @@ describe('LibraryListPane — review round 1', () => {
   it('a hit matched only by its description has the match marked there', async () => {
     listAnswer = async args => answer(args.query ? [row('m/z.md', 'Instruction', { description: 'Deploy rules' })] : [])
     renderPane()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'deploy' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'deploy' } })
     await waitFor(() => expect(rowOf('m/z.md')).toBeTruthy())
     expect([...rowOf('m/z.md').querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Deploy'])
   })
@@ -1090,14 +1160,14 @@ describe('LibraryListPane — review round 1', () => {
       expect(fireEvent.keyDown(body(), { key: 'F5' })).toBe(false)
       await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.refresh', { folder: 'm' }))
       expect(fireEvent.keyDown(body(), { key: 'f', ctrlKey: true })).toBe(false)
-      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Search' }))
+      expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search' }))
     })
 
     it('each new action notice — the same failure twice too — is revealed in the notice box (in jsdom it sits at the top: scrollTop 0), and the focus stays where it was', async () => {
       dispose = installKeybindings()
       listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
       renderPane({ folder: null })
-      fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
       const box = (await screen.findByText('team was not searched (missing)')).closest('[data-library-list-notices]') as HTMLElement
       daemon.busCommand.mockImplementation(async (name, args) => {
         if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
@@ -1120,7 +1190,7 @@ describe('LibraryListPane — review round 1', () => {
       dispose = installKeybindings()
       listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
       renderPane({ folder: null })
-      fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
       const box = (await screen.findByText('team was not searched (missing)')).closest('[data-library-list-notices]') as HTMLElement
       // That line can be drawn from the kept answer of the unsearched folder before the search's own read is sent (a passive
       //   effect): wait for it, so the only read the F5 below starts is its re-read.
@@ -1221,7 +1291,7 @@ describe('LibraryListPane — review round 1', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
-    const box = screen.getByRole('textbox', { name: 'Search' })
+    const box = screen.getByRole('searchbox', { name: 'Search' })
     fireEvent.change(box, { target: { value: 'a' } })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS - 1)
@@ -1270,7 +1340,7 @@ describe('LibraryListPane — review round 2', () => {
       dispose = installKeybindings()
       renderPane()
       await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
-      const box = screen.getByRole('textbox', { name: 'Search' })
+      const box = screen.getByRole('searchbox', { name: 'Search' })
       box.focus()
       expect(fireEvent.keyDown(box, { key: 'F5' })).toBe(false)
       await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.refresh', { folder: 'm' }))
@@ -1286,7 +1356,7 @@ describe('LibraryListPane — review round 2', () => {
   it('Enter on a Location button is the button\'s own — the list does not open its focused row', async () => {
     listAnswer = async args => answer(args.query ? [row('m/sub/x.md', 'Instruction')] : [row('m/b.md', 'Instruction')])
     const { actions } = renderPane()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
     await waitFor(() => expect(rowOf('m/sub/x.md')).toBeTruthy())
     fireEvent.click(rowOf('m/sub/x.md'))
     const location = screen.getByRole('button', { name: 'm/sub' })
@@ -1383,7 +1453,7 @@ describe('LibraryListPane — review round 2', () => {
     }
     renderPane()
     await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
-    const box = screen.getByRole('textbox', { name: 'Search' })
+    const box = screen.getByRole('searchbox', { name: 'Search' })
     fireEvent.change(box, { target: { value: 'q' } })
     await waitFor(() => expect(listCalls()).toContainEqual({ folder: 'm', query: 'q', kinds: null }))
     expect(rowOf('m/sub')).toBeUndefined()
@@ -1455,7 +1525,7 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
     listAnswer = async args =>
       args.query ? answer([row('m/sub/Abc.md', 'Instruction')]) : answer([row('m/b.md', 'Instruction')], [{ path: 'm/sub', name: 'sub' }])
     renderPane()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'ab' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'ab' } })
     await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md']))
     fireEvent.contextMenu(rowOf('m/sub/Abc.md'))
     expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'refresh'])
@@ -1585,7 +1655,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       field.focus()
       fireEvent.change(field, { target: { value: 'bad:name' } })
       fireEvent.keyDown(field, { key: 'f', ctrlKey: true })
-      const box = screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement
+      const box = screen.getByRole('searchbox', { name: 'Search' }) as HTMLInputElement
       expect(document.activeElement).toBe(box)
       await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New folder', name: 'bad:name', root_generation: 1n }]))
       fireEvent.change(box, { target: { value: 'ab' } })
@@ -1734,7 +1804,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       const field = await screen.findByRole('textbox', { name: 'Name' })
       field.focus()
       fireEvent.change(field, { target: { value: 'typed' } })
-      scrollBody(22 * 60)
+      scrollBody(36 * 60)
       await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull())
     }
 
@@ -1748,7 +1818,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
 
     it('comes back with what was typed but leaves the focus where it moved meanwhile', async () => {
       await typedThenScrolledOut()
-      const box = screen.getByRole('textbox', { name: 'Search' })
+      const box = screen.getByRole('searchbox', { name: 'Search' })
       box.focus()
       scrollBody(0)
       const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
@@ -1758,7 +1828,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
 
     it('a press elsewhere meanwhile leaves it as a blur would: what was typed is sent and no field comes back', async () => {
       await typedThenScrolledOut()
-      fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Search' }))
+      fireEvent.pointerDown(screen.getByRole('searchbox', { name: 'Search' }))
       await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New folder', name: 'typed', root_generation: 1n }]))
       scrollBody(0)
       await waitFor(() => expect(rowOf('m/a00.md')).toBeTruthy())

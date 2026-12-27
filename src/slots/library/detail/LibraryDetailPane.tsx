@@ -13,14 +13,16 @@
 //   so it is bound to no library number.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Folder, Network, type LucideIcon } from 'lucide-react'
+import { Folder, Network, type LucideIcon } from 'lucide-react'
 
 import type { LibraryReadOk, LibraryStatusOk, SkillMemberRow } from '../../../api/busTypes'
 import { openPath, type LibraryFile } from '../../../api/localOs'
 import { showAgentLink } from '../../../commands/agentLinks'
 import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
+import { Button, TextLink } from '../../../components/ui/Button'
 import { t } from '../../../i18n'
 import { lastPart } from '../../../lib/libraryPath'
+import { EMPTY_TEXT } from '../emptyLook'
 import { kindIcon } from '../kindIcon'
 import {
   useLibraryList,
@@ -31,6 +33,7 @@ import {
 import { useLibraryCollapse } from '../libraryViewStore'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
+import { SectionHead } from '../SectionHead'
 import { failureWhy } from './detailWords'
 import { FileBody } from './FileBody'
 import { countsNeedListing, selectionCounts, type SelectionKind } from './selectionCounts'
@@ -61,7 +64,13 @@ function parentOf(path: string): string | null {
 }
 
 export default function LibraryDetailPane({ view, status, actions }: LibraryPaneProps) {
-  if (view.selection.length === 0) return <p className="text-muted">{t('library.noSelection')}</p>
+  if (view.selection.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className={EMPTY_TEXT}>{t('library.noSelection')}</p>
+      </div>
+    )
+  }
   if (view.selection.length > 1) {
     return <SeveralSelected folder={view.folder} paths={view.selection} kinds={view.selection_kinds} />
   }
@@ -69,7 +78,7 @@ export default function LibraryDetailPane({ view, status, actions }: LibraryPane
   // One path selected: its one kind word, when the list reported it (a reveal leaves the kinds empty — then it reads).
   if (view.selection_kinds.length === 1 && view.selection_kinds[0] === 'folder') {
     return (
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col">
         <Header icon={Folder} name={lastPart(path)} />
         <Location path={path} status={status.data} />
       </div>
@@ -91,14 +100,14 @@ export default function LibraryDetailPane({ view, status, actions }: LibraryPane
 
 function Header({ icon: Icon, name, action }: { icon: LucideIcon | null; name: string; action?: ReactNode }) {
   const title = (
-    <h2 className="flex min-w-0 shrink-0 items-center gap-1 font-semibold" data-detail-header="">
-      {Icon ? <Icon size={14} aria-hidden="true" className="shrink-0" /> : null}
+    <h2 className="m-0 flex min-h-8 min-w-0 shrink-0 items-center gap-2 text-[14px] font-semibold" data-detail-header="">
+      {Icon ? <Icon size={16} aria-hidden="true" className="shrink-0" /> : null}
       <span className="truncate">{name}</span>
     </h2>
   )
   if (action === undefined) return title
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1">
+    <div className="flex min-w-0 shrink-0 items-center gap-2">
       <div className="min-w-0 flex-1">{title}</div>
       {action}
     </div>
@@ -107,7 +116,8 @@ function Header({ icon: Icon, name, action }: { icon: LucideIcon | null; name: s
 
 /**
  * The folder holding `path` as `<mount> › … ` — a mount itself shows its folder on disk — and the mount's warning when it
- * cannot be used (PRD R8: warning colour, short label, the reason in the tooltip).
+ * cannot be used (PRD R8: warning colour, short label, the reason in the tooltip). One line, cut where the pane ends; the whole place is
+ * its tooltip (`absolute` = the item's own path on disk, once read).
  */
 function Location({ path, status, absolute }: { path: string; status: LibraryStatusOk | undefined; absolute?: string }) {
   const mountName = path.split('/')[0]
@@ -116,7 +126,7 @@ function Location({ path, status, absolute }: { path: string; status: LibrarySta
   const where = parent !== null ? parent.split('/').join(' › ') : (mount?.path ?? '')
   const cue = mountStateCue(mount?.state, mount?.state_why)
   return (
-    <p aria-label={t('library.location')} className="flex min-w-0 shrink-0 gap-1 text-muted" title={absolute}>
+    <p aria-label={t('library.location')} className="m-0 flex min-w-0 shrink-0 gap-1 pb-1 text-muted" title={absolute ?? where}>
       <span className="truncate">{where}</span>
       {cue ? (
         <span className="shrink-0" style={{ color: 'var(--cue-warning)' }} title={cue.tooltip ?? undefined}>
@@ -146,10 +156,10 @@ function SeveralFromListing({ folder, paths, kinds }: { folder: string | null; p
 /** `counts` `null` = some path's kind is not known here — the total only. */
 function SeveralView({ paths, counts }: { paths: string[]; counts: { kind: SelectionKind; count: number }[] | null }) {
   return (
-    <div className="flex flex-col gap-1">
-      <h2 className="font-semibold">{t('libraryDetail.selectedCount', { n: String(paths.length) })}</h2>
+    <div className="flex flex-col">
+      <h2 className="m-0 flex min-h-8 items-center text-[14px] font-semibold">{t('libraryDetail.selectedCount', { n: String(paths.length) })}</h2>
       {counts ? (
-        <ul>
+        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
           {counts.map(({ kind, count }) => (
             <li key={kind}>{t(COUNT_KEYS[kind], { n: String(count) })}</li>
           ))}
@@ -181,11 +191,11 @@ export function ItemDetail({ path, status, links }: { path: string; status: Libr
     return <ItemView key={dataPath} path={dataPath} read={data} status={status.data} links={links} />
   }
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col">
       <Header icon={null} name={lastPart(path)} />
       <Location path={path} status={status.data} />
       {error ? (
-        <p role="alert" style={{ color: 'var(--cue-warning)' }}>
+        <p role="alert" className="m-0" style={{ color: 'var(--cue-warning)' }}>
           {t('libraryDetail.readFailed', { why: failureWhy(error) })}
         </p>
       ) : null}
@@ -246,19 +256,18 @@ function ItemView({
   const showInGraph = links.showInGraph
   const graphButton =
     showInGraph !== undefined && isGraphItemKind(kind) ? (
-      <button
-        type="button"
+      <Button
+        small
         data-detail-graph=""
         title={t('graphLinks.showInGraph')}
-        className="flex shrink-0 items-center gap-1 rounded px-1 hover:bg-[var(--row-hover-bg)]"
         onClick={() => {
           setNote(null)
           showInGraph(path).catch((e: unknown) => setNote(graphFailureText({ item: path }, read.row.name, e, failureWhy)))
         }}
       >
-        <Network size={14} aria-hidden="true" />
+        <Network aria-hidden="true" />
         {t('graphLinks.graph')}
-      </button>
+      </Button>
     ) : undefined
   const setToggle = (id: string, open: boolean) => {
     setNote(null)
@@ -310,26 +319,24 @@ function ItemView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-1">
+    <div className="flex h-full min-h-0 flex-col">
       <Header icon={kindIcon(kind)} name={read.row.name} action={graphButton} />
       <Location path={read.row.path} status={status} absolute={read.absolute} />
-      <div className="flex shrink-0 flex-wrap gap-2">
+      {/* PRD R15: one row, wrapping only in a pane too narrow for it. The margin puts the first chevron under the name's icon. */}
+      <div className="-ml-1 flex shrink-0 flex-wrap gap-x-0.5">
         {toggles.map(toggle => {
           const isOpen = collapse[toggle.id] === true
-          const Chevron = isOpen ? ChevronDown : ChevronRight
           return (
-            <button
+            <SectionHead
               key={toggle.id}
-              type="button"
-              aria-expanded={isOpen}
+              open={isOpen}
               aria-controls={`${listIds}-${toggle.id}`}
               disabled={toggle.disabled}
-              className="flex items-center rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]"
+              className="h-7 gap-0.5 font-normal"
               onClick={() => setToggle(toggle.id, !isOpen)}
             >
-              <Chevron size={12} aria-hidden="true" />
               {toggle.label}
-            </button>
+            </SectionHead>
           )
         })}
       </div>
@@ -340,18 +347,18 @@ function ItemView({
             key={toggle.id}
             id={`${listIds}-${toggle.id}`}
             aria-label={toggle.label}
-            className="shrink-0 overflow-y-auto"
-            style={{ maxHeight: TOGGLE_VISIBLE_ROWS * TOGGLE_ROW_PX, borderTop: '1px solid var(--border)' }}
+            className="shrink-0 overflow-y-auto border-t border-border"
+            style={{ maxHeight: TOGGLE_VISIBLE_ROWS * TOGGLE_ROW_PX }}
           >
             {toggle.list}
           </div>
         ))}
       {note ? (
-        <p role="status" className="shrink-0 text-muted">
+        <p role="status" className="m-0 shrink-0 py-1 text-muted">
           {note}
         </p>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-auto" data-detail-body="" style={{ borderTop: '1px solid var(--border)' }}>
+      <div className="min-h-0 flex-1 overflow-auto border-t border-border pt-2" data-detail-body="">
         {member !== null && skillFolder !== null ? (
           <MemberBody folder={skillFolder} path={member} onOpen={open} />
         ) : (
@@ -370,16 +377,13 @@ interface LinkLine {
 /** One link per line (PRD R15 — no "show more"). */
 function LinkLines({ lines }: { lines: LinkLine[] }) {
   return (
-    <ul>
+    <ul className="m-0 list-none p-0">
       {lines.map((line, i) => (
-        <li key={i} style={{ height: TOGGLE_ROW_PX, lineHeight: `${TOGGLE_ROW_PX}px` }}>
-          <button
-            type="button"
-            className="max-w-full truncate rounded px-1 text-left hover:bg-[var(--row-hover-bg)] hover:underline"
-            onClick={line.onPress}
-          >
-            {line.label}
-          </button>
+        <li key={i} className="flex" style={{ height: TOGGLE_ROW_PX }}>
+          {/* The focus ring is inside: the list around it cuts what goes past its edge. */}
+          <TextLink className="px-1 focus-visible:-outline-offset-2" onClick={line.onPress}>
+            <span className="truncate">{line.label}</span>
+          </TextLink>
         </li>
       ))}
     </ul>
@@ -427,7 +431,7 @@ function FileLines({
   }
   return (
     <>
-      <ul role="listbox" aria-label={t('libraryDetail.filesPending')} className="library-detail-files">
+      <ul role="listbox" aria-label={t('libraryDetail.filesPending')} className="library-detail-files m-0 list-none p-0">
         {rows.map((row, i) => (
           <li
             key={row.path}
@@ -437,7 +441,7 @@ function FileLines({
             role="option"
             tabIndex={i === activeIndex ? 0 : -1}
             aria-selected={row.path === chosen}
-            className="library-detail-file cursor-default truncate px-1 hover:bg-[var(--row-hover-bg)]"
+            className="library-detail-file cursor-default truncate rounded-[var(--radius-control)] px-1 hover:bg-[var(--row-hover-bg)]"
             style={{ height: TOGGLE_ROW_PX, lineHeight: `${TOGGLE_ROW_PX}px` }}
             onClick={() => {
               setActive(i)
@@ -450,7 +454,7 @@ function FileLines({
           </li>
         ))}
       </ul>
-      {partial ? <p className="text-muted">{t('libraryDetail.filesPartial')}</p> : null}
+      {partial ? <p className="m-0 px-1 text-muted">{t('libraryDetail.filesPartial')}</p> : null}
     </>
   )
 }

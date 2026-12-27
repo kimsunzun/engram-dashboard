@@ -1,11 +1,11 @@
 // AddPcDialog (ADR-0463, PRD R6) — through the tab's seam (`PcDialogHost`) over the real peer store and the real `peers.*` commands;
 // only the daemon call is a fake (no answer = it rejecting with `CommandDeadlineError`, the client deadline's own error). Measures: the
 // checks that send nothing (format, own ID, already added), the first press of [Add], the wait that starts at the add answer and ends on a pushed
-// online / refused or after CONNECT_WAIT_MS, [Try again], [Cancel] with the entry token and its outcomes, the peer link not up and back
-// up, the daemon's refusals shown in the dialog, the swapped buttons, each send on the dialog's lock group (its label, no answer)
+// online / refused or after CONNECT_WAIT_MS, [Try again], [Cancel adding] with the entry token and its outcomes, the peer link not up and back
+// up, the daemon's refusals shown in the dialog, the hold of each part that takes the place of the one before, each send on the dialog's lock group (its label, no answer)
 // and the submitted-ID push rule.
 
-import { act, cleanup, fireEvent, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({
@@ -24,18 +24,27 @@ import { groupId } from './peerUi'
 import { advance, ask, click, daemon, isOff, later, MY_ID, open, pastHold, PC_ID, pc, push, seam, state, type } from './testing/dialogFixtures'
 
 const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
+const idField = () => screen.getByTestId('pc-add-id') as HTMLTextAreaElement
 const sent = (name: string) => daemon.sent(client.peerCommand, name)
 const addAnswer = { outcome: 'applied', request: null, message: 'm', entry: 'e1' }
 const refusal = (code: string, message = 'refused') => () => {
   throw new BusCommandError({ code, message })
 }
 
-/** The add dialog prefilled with PC_ID, [Add] pressed and answered — the dialog waits. */
+/** The add dialog prefilled with PC_ID, [Add] pressed and answered — the dialog waits, its first second over. */
 async function connecting(s = state()) {
   daemon.answers['peer.add'] = () => addAnswer
   await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } }, s)
   await click(screen.getByTestId('pc-add-submit'))
   expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
+  await pastHold()
+}
+
+/** From [`connecting`] to no response, its first second over. */
+async function noResponse() {
+  await advance(CONNECT_WAIT_MS)
+  expect(screen.getByTestId('pc-add-no-response')).toBeTruthy()
+  await pastHold()
 }
 
 beforeEach(() => {
@@ -65,13 +74,13 @@ describe('the checks before anything is sent', () => {
     expect(sent('peer.add')).toEqual([])
   })
 
-  it('reads the ID in the daemon forms — grouped and uppercase — and sends the canonical text with the full grouped ID shown', async () => {
+  it('reads the ID in the daemon forms — grouped and uppercase — and sends the canonical text; the field shows the whole ID in groups of four', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add' })
     type(screen.getByTestId('pc-add-id'), ` ${groupId(PC_ID).toUpperCase()} `)
     type(screen.getByTestId('pc-add-name'), 'office')
     expect(screen.queryByTestId('pc-add-id-error')).toBeNull()
-    expect(screen.getByTestId('pc-add-grouped').textContent).toBe(groupId(PC_ID))
+    expect(idField().value).toBe(groupId(PC_ID))
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toEqual([{ id: PC_ID, name: 'office' }])
   })
@@ -79,6 +88,8 @@ describe('the checks before anything is sent', () => {
   it('parsePeerId takes the canonical, grouped and uppercase forms and refuses anything else', () => {
     expect(parsePeerId(PC_ID)).toBe(PC_ID)
     expect(parsePeerId(groupId(PC_ID).toUpperCase())).toBe(PC_ID)
+    // The field is two lines high: an ID copied over a line break reads as itself.
+    expect(parsePeerId(groupId(PC_ID).replace(' ', '\r\n'))).toBe(PC_ID)
     expect(parsePeerId(`+${PC_ID.slice(1)}`)).toBeNull()
     expect(parsePeerId(`${PC_ID}0`)).toBeNull()
     expect(parsePeerId(PC_ID.replace(/b/g, 'g'))).toBeNull()
@@ -134,7 +145,7 @@ describe('the backdrop', () => {
     fireEvent.mouseDown(screen.getByTestId('pc-add-overlay'), { button: 0 })
     await act(async () => {})
     expect(seam.closed).toBe(0)
-    expect((screen.getByTestId('pc-add-id') as HTMLInputElement).value).toBe(PC_ID)
+    expect(idField().value).toBe(groupId(PC_ID))
     expect((screen.getByTestId('pc-add-name') as HTMLInputElement).value).toBe('office')
   })
 })
@@ -168,7 +179,7 @@ describe('the first press of [Add]', () => {
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     const other = 'c'.repeat(64)
     await ask({ kind: 'add', prefill: { id: other, name: 'study' } })
-    expect(screen.getByTestId('pc-add-grouped').textContent).toBe(groupId(other))
+    expect(idField().value).toBe(groupId(other))
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toEqual([])
     await pastHold()
@@ -184,7 +195,7 @@ describe('waiting for the new PC', () => {
     expect(seam.closed).toBe(0)
     push(state({ pcs: [pc(online)] }))
     expect(seam.closed).toBe(1)
-    expect(screen.queryByTestId('pc-add-dialog')).toBeNull()
+    expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
   })
 
   it('the wait starts when the add answer arrives, not at the click — no response after CONNECT_WAIT_MS from the answer', async () => {
@@ -215,7 +226,7 @@ describe('waiting for the new PC', () => {
 
   it('[Close] after no response keeps the PC listed — nothing is removed', async () => {
     await connecting()
-    await advance(CONNECT_WAIT_MS)
+    await noResponse()
     await click(screen.getByTestId('pc-add-close'))
     expect(seam.closed).toBe(1)
     expect(sent('peer.remove')).toEqual([])
@@ -225,7 +236,7 @@ describe('waiting for the new PC', () => {
     const redial = later<unknown>()
     daemon.answers['peer.redial'] = () => redial.promise
     await connecting()
-    await advance(CONNECT_WAIT_MS)
+    await noResponse()
     await click(screen.getByTestId('pc-add-retry'))
     expect(sent('peer.redial')).toEqual([{ id: PC_ID }])
     // The redial answers late: a whole wait passes before its answer, and the wait starts only then.
@@ -244,7 +255,7 @@ describe('waiting for the new PC', () => {
   it('a refused redial shows the reason and stays at no response', async () => {
     daemon.answers['peer.redial'] = refusal('NOT_FOUND', 'no trusted PC has the ID')
     await connecting()
-    await advance(CONNECT_WAIT_MS)
+    await noResponse()
     await click(screen.getByTestId('pc-add-retry'))
     expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRedial')} ${t('pcLink.refusalNotListed')} no trusted PC has the ID`)
     expect(screen.getByTestId('pc-add-retry')).toBeTruthy()
@@ -259,16 +270,37 @@ describe('waiting for the new PC', () => {
     expect(screen.queryByTestId('pc-add-cancel')).toBeNull()
     await advance(CONNECT_WAIT_MS)
     expect(screen.queryByTestId('pc-add-no-response')).toBeNull()
+    await pastHold()
     await click(screen.getByTestId('pc-add-close'))
     expect(seam.closed).toBe(1)
   })
 })
 
-describe('[Cancel] while connecting', () => {
+describe('[Cancel adding] while connecting', () => {
+  // The token can come in the middle of a press aimed at [Close]: a spot that turned from Close into Cancel would remove the PC.
+  it('is a button of its own: [Close] is there before the token and after it, the same last button, and closes without removing', async () => {
+    const answer = later<unknown>()
+    daemon.answers['peer.add'] = () => answer.promise
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    await click(screen.getByTestId('pc-add-submit'))
+    push(state({ pcs: [pc('offline')] }))
+    await pastHold()
+    const buttons = () => within(screen.getByRole('dialog')).getAllByRole('button').map(b => b.textContent)
+    const close = screen.getByTestId('pc-add-close')
+    expect(buttons()).toEqual([t('pcLink.close')])
+    fireEvent.mouseDown(close)
+    await act(async () => answer.resolve(addAnswer))
+    expect(buttons()).toEqual([t('pcLink.cancelAdd'), t('pcLink.close')])
+    expect(screen.getByTestId('pc-add-close')).toBe(close)
+    await click(close)
+    expect(seam.closed).toBe(1)
+    expect(sent('peer.remove')).toEqual([])
+  })
+
   it('removes the PC with the entry token peer.add answered, and closes once removed and saved', async () => {
     daemon.answers['peer.remove'] = () => ({ id: PC_ID, name: 'office', saved: true, message: 'm' })
     await connecting()
-    expect(screen.getByTestId('pc-add-cancel').textContent).toBe(t('peers.cancel'))
+    expect(screen.getByTestId('pc-add-cancel').textContent).toBe(t('pcLink.cancelAdd'))
     await click(screen.getByTestId('pc-add-cancel'))
     expect(sent('peer.remove')).toEqual([{ id: PC_ID, entry: 'e1' }])
     expect(seam.closed).toBe(1)
@@ -289,6 +321,7 @@ describe('[Cancel] while connecting', () => {
     // A later push of that PC online does not close it — the outcome stays until [Close].
     push(state({ pcs: [pc('online')] }))
     expect(seam.closed).toBe(0)
+    await pastHold()
     await click(screen.getByTestId('pc-add-close'))
     expect(seam.closed).toBe(1)
   })
@@ -305,41 +338,52 @@ describe('[Cancel] while connecting', () => {
   })
 })
 
-describe('the focus when the buttons change', () => {
-  it('no response puts the focus on [Try again]; Esc from there closes the dialog', async () => {
+// ADR-0547: what takes the place of the part before is a new question.
+describe('each part that takes the place of the one before', () => {
+  it('the wait after [Add]: the focus on the box, every button held for its first second — a second click on [Add] closes nothing', async () => {
+    daemon.answers['peer.add'] = () => addAnswer
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    screen.getByTestId('pc-add-submit').focus()
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(screen.getByRole('dialog')).toBe(document.activeElement)
+    expect(within(screen.getByRole('dialog')).getByRole('heading').textContent).toBe(t('pcLink.connectingTitle', { name: 'office' }))
+    for (const id of ['pc-add-close', 'pc-add-cancel']) {
+      expect(isOff(screen.getByTestId(id))).toBe(true)
+      await click(screen.getByTestId(id))
+    }
+    expect(seam.closed).toBe(0)
+    expect(sent('peer.remove')).toEqual([])
+    await pastHold()
+    expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
+  })
+
+  it('no response: held for its first second, the focus on the box; Esc after it closes the dialog', async () => {
     await connecting()
-    screen.getByTestId('pc-add-connecting').focus()
+    screen.getByTestId('pc-add-cancel').focus()
     await advance(CONNECT_WAIT_MS)
-    expect(document.activeElement).toBe(screen.getByTestId('pc-add-retry'))
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+    expect(within(screen.getByRole('dialog')).getByRole('heading').textContent).toBe(t('pcLink.noResponseTitle', { name: 'office' }))
+    await click(screen.getByTestId('pc-add-retry'))
+    expect(sent('peer.redial')).toEqual([])
+    await pastHold()
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
   })
 
-  it('a cancel outcome puts the focus on [Close]; Esc from there closes the dialog', async () => {
+  it.each([
+    ['a cancel outcome', async () => click(screen.getByTestId('pc-add-cancel'))],
+    ['the peer link going down', async () => push(state({ endpoint: 'off' }))],
+  ])('%s keeps the focus in the dialog; Esc after its first second closes it', async (_name, happen) => {
     daemon.answers['peer.remove'] = refusal('CONFLICT')
     await connecting()
     screen.getByTestId('pc-add-cancel').focus()
-    await click(screen.getByTestId('pc-add-cancel'))
-    expect(document.activeElement).toBe(screen.getByTestId('pc-add-close'))
+    await happen()
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+    await pastHold()
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
-  })
-
-  it('the peer link going down puts the focus on [Close]', async () => {
-    await connecting()
-    screen.getByTestId('pc-add-cancel').focus()
-    push(state({ endpoint: 'off' }))
-    expect(document.activeElement).toBe(screen.getByTestId('pc-add-close'))
-  })
-
-  it('a focus kept on a field stays there', async () => {
-    await connecting()
-    const field = screen.getByTestId('pc-add-name')
-    field.focus()
-    await advance(CONNECT_WAIT_MS)
-    expect(document.activeElement).toBe(field)
   })
 })
 
@@ -417,55 +461,62 @@ describe("the daemon's refusals", () => {
   })
 })
 
-describe('the focus', () => {
-  it('a push turning External direct off while the address field has the focus moves it to the ID field — Esc still closes', async () => {
+describe('the address field (ui-rules R37)', () => {
+  it('is always there: unavailable with the reason and never sent while External direct is off; a push turning it off keeps the focus there — Esc still closes', async () => {
+    daemon.answers['peer.add'] = () => addAnswer
     const s = state()
-    await open({ kind: 'add' }, { ...s, network: { ...s.network!, direct: true } })
-    screen.getByTestId('pc-add-address').focus()
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } }, { ...s, network: { ...s.network!, direct: true } })
+    const field = screen.getByTestId('pc-add-address') as HTMLInputElement
+    expect(screen.getByTestId('pc-add-address-help').textContent).toBe(t('pcLink.addressHelp'))
+    type(field, '10.0.0.9:47120')
+    field.focus()
     push(state())
-    expect(screen.queryByTestId('pc-add-address')).toBeNull()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-add-id'))
+    expect(document.activeElement).toBe(field)
+    expect(field.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByTestId('pc-add-address-help').textContent).toBe(t('pcLink.addressOff'))
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toEqual([{ id: PC_ID, name: 'office' }])
+    cleanup()
+    await pastHold()
+    await open({ kind: 'add' })
+    screen.getByTestId('pc-add-address').focus()
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
   })
+
+  it('an address typed while External direct is on is sent with the PC', async () => {
+    daemon.answers['peer.add'] = () => addAnswer
+    const s = state()
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } }, { ...s, network: { ...s.network!, direct: true } })
+    type(screen.getByTestId('pc-add-address'), '10.0.0.9:47120')
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toEqual([{ id: PC_ID, name: 'office', address: '10.0.0.9:47120' }])
+  })
 })
 
-describe('the swapped buttons (F1)', () => {
-  it('the wait swaps [Close] for [Cancel], which acts on its first press', async () => {
-    daemon.answers['peer.remove'] = () => ({ id: PC_ID, name: 'office', saved: true, message: 'm' })
-    await connecting()
-    await click(screen.getByTestId('pc-add-cancel'))
-    expect(sent('peer.remove')).toHaveLength(1)
-  })
-
-  it('no response swaps the wait for [Try again], which acts on its first press', async () => {
-    await connecting()
-    await advance(CONNECT_WAIT_MS)
-    expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
-    await click(screen.getByTestId('pc-add-retry'))
-    expect(sent('peer.redial')).toHaveLength(1)
-  })
-
-  it('[Close] swapped in while [Cancel] waits works at once — the way out while Esc does nothing', async () => {
-    daemon.answers['peer.remove'] = () => later<unknown>().promise
-    await connecting()
-    await click(screen.getByTestId('pc-add-cancel'))
-    expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
-    await click(screen.getByTestId('pc-add-close'))
-    expect(seam.closed).toBe(1)
-  })
-
-  it('the token arriving after a push swaps [Close] for [Cancel] — the focus on [Close] moves to the wait, not out of the dialog', async () => {
+describe('the way out', () => {
+  it('says Cancel while nothing was sent, Close once an [Add] was — it takes nothing back', async () => {
     const answer = later<unknown>()
     daemon.answers['peer.add'] = () => answer.promise
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    expect(screen.getByTestId('pc-add-close').textContent).toBe(t('peers.cancel'))
     await click(screen.getByTestId('pc-add-submit'))
-    push(state({ pcs: [pc('offline')] }))
-    screen.getByTestId('pc-add-close').focus()
-    await act(async () => answer.resolve(addAnswer))
-    expect(screen.getByTestId('pc-add-cancel')).toBeTruthy()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-add-connecting'))
+    expect(screen.getByTestId('pc-add-close').textContent).toBe(t('pcLink.close'))
+    await act(async () => answer.resolve(Promise.reject(new CommandDeadlineError('peer.add', 10_000))))
+    expect(screen.getByTestId('pc-add-close').textContent).toBe(t('pcLink.close'))
+  })
+
+  it('[Close] while [Cancel adding] waits works at once — the way out while Esc does nothing', async () => {
+    daemon.answers['peer.remove'] = () => later<unknown>().promise
+    await connecting()
+    await click(screen.getByTestId('pc-add-cancel'))
+    fireEvent.keyDown(screen.getByTestId('pc-add-cancel'), { key: 'Escape' })
+    await act(async () => {})
+    expect(seam.closed).toBe(0)
+    expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
+    await click(screen.getByTestId('pc-add-close'))
+    expect(seam.closed).toBe(1)
   })
 
   it('a button that keeps its action keeps working: [Close] while [Add] waits closes at once', async () => {
@@ -531,7 +582,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
     expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
-    expect((screen.getByTestId('pc-add-id') as HTMLInputElement).value).toBe(PC_ID)
+    expect(idField().value).toBe(groupId(PC_ID))
     expect((screen.getByTestId('pc-add-name') as HTMLInputElement).readOnly).toBe(false)
     expect(sent('peer.list')).toEqual([])
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
@@ -543,7 +594,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     const redial = later<unknown>()
     daemon.answers['peer.redial'] = () => redial.promise
     await connecting()
-    await advance(CONNECT_WAIT_MS)
+    await noResponse()
     await click(screen.getByTestId('pc-add-retry'))
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
     await advance(SHOW_AFTER_MS)
@@ -554,7 +605,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
   })
 
-  it('no answer to [Cancel]: "Cancelling…" meanwhile with [Close] on, then the line with [Cancel] and [Close] on again; a repeat that finds it gone says so', async () => {
+  it('no answer to [Cancel adding]: "Cancelling…" meanwhile with [Close] on, then the line with [Cancel adding] and [Close] on again; a repeat that finds it gone says so', async () => {
     const remove = later<unknown>()
     daemon.answers['peer.remove'] = () => remove.promise
     await connecting()
@@ -579,7 +630,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
 describe('the submitted ID (A5)', () => {
   const noAnswer = () => Promise.reject(new CommandDeadlineError('peer.add', 10_000))
 
-  it('a push listing it before the answer takes the added path with [Close] only; the answer within its deadline brings [Cancel]', async () => {
+  it('a push listing it before the answer takes the added path with [Close] only; the answer within its deadline brings [Cancel adding]', async () => {
     const answer = later<unknown>()
     daemon.answers['peer.add'] = () => answer.promise
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
@@ -587,6 +638,7 @@ describe('the submitted ID (A5)', () => {
     push(state({ pcs: [pc('offline')] }))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     expect(screen.queryByTestId('pc-add-cancel')).toBeNull()
+    await pastHold()
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
     await act(async () => answer.resolve(addAnswer))
     daemon.answers['peer.remove'] = () => ({ id: PC_ID, name: 'office', saved: true, message: 'm' })
@@ -621,6 +673,7 @@ describe('the submitted ID (A5)', () => {
     push(state({ pcs: [pc('offline')] }))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     expect(screen.queryByTestId('pc-add-cancel')).toBeNull()
+    await pastHold()
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
     expect(scope.inFlight()).toHaveLength(1)
     await act(async () => repeat.resolve(Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'that PC is already trusted as "office"' }))))
@@ -704,6 +757,7 @@ describe('the submitted ID (A5)', () => {
     await click(screen.getByTestId('pc-add-submit'))
     push(state({ pcs: [pc('offline')] }))
     expect(scope.inFlight()).toHaveLength(1)
+    await pastHold()
     await click(screen.getByTestId('pc-add-close'))
     expect(seam.closed).toBe(1)
     expect(scope.inFlight()).toEqual([])

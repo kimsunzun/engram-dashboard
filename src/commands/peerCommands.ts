@@ -42,6 +42,14 @@ function optBool(args: CommandArgs | undefined, key: string, cmd: string): boole
   return v
 }
 
+/** The number of the asking an answer is about, as the daemon's argument — left out when the row had none: an older daemon refuses it (ADR-0549). */
+function presentationOf(args: CommandArgs | undefined, cmd: string): { presentation?: number } {
+  const v = args?.presentation
+  if (v === undefined || v === null) return {}
+  if (typeof v !== 'number') throw new Error(`[${cmd}] presentation must be a number`)
+  return { presentation: v }
+}
+
 /** One human-only UI action: builds the daemon arguments, runs the command, then reads the state again (the broadcast also comes). */
 function registerHumanOnly(
   id: string,
@@ -103,13 +111,13 @@ registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', ['id']
 registerHumanOnly('peers.approve', () => t('peers.approve'), 'peer.approve', ['request'], args => {
   const cmd = 'peers.approve'
   const startFresh = optBool(args, 'startFresh', cmd)
-  return { request: str(args, 'request', cmd), ...(startFresh ? { start_fresh: true } : {}) }
+  return { request: str(args, 'request', cmd), ...(startFresh ? { start_fresh: true } : {}), ...presentationOf(args, cmd) }
 })
 
 registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', ['request'], args => {
   const cmd = 'peers.deny'
   const stopAsking = optBool(args, 'stopAsking', cmd)
-  return { request: str(args, 'request', cmd), ...(stopAsking ? { stop_asking: true } : {}) }
+  return { request: str(args, 'request', cmd), ...(stopAsking ? { stop_asking: true } : {}), ...presentationOf(args, cmd) }
 })
 
 // Absent fields keep their value (the daemon merges); `port` takes a number or `default`, `relay` / `address_lookup` `default` or a

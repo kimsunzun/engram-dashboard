@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { chain, indexGraph } from './graphModel'
 import { edge, node, sampleReply } from './testing/graphFixtures'
-import { deriveVisuals, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+import { deriveVisuals, edgeClass, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
 
 const g = indexGraph(sampleReply())
 const P1 = 'lib/p1.preset.yaml'
@@ -34,6 +34,16 @@ describe('viewReducer + deriveVisuals', () => {
     const cleared = viewReducer(clicked, { type: 'paneClick' })
     expect(cleared.selected).toBeNull()
     expect(lit(cleared)).toHaveLength(g.nodes.size)
+  })
+
+  it('an edge of a quiet kind is quiet while nothing is selected; lit it never is, and dimming wins over quiet', () => {
+    const classOf = (state: ViewState, id: string, quiet: boolean) => edgeClass(deriveVisuals(g, state).edges.get(id)!, quiet)
+    const touching = edgeId('agent:alpha', P1)
+    const other = edgeId(P2, 'lib/hooks/h1')
+    expect([classOf(INITIAL_VIEW, touching, true), classOf(INITIAL_VIEW, touching, false)]).toEqual(['rg-edge-quiet', undefined])
+    const clicked = viewReducer(INITIAL_VIEW, { type: 'click', id: P1 })
+    expect(classOf(clicked, touching, true)).toBeUndefined()
+    expect(classOf(clicked, other, true)).toBe('rg-edge-dim')
   })
 
   it('focus shows only the whole chain, both directions, and exitFocus shows all again', () => {

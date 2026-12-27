@@ -103,11 +103,11 @@ Names are fixed here because the pieces run in parallel. Existing names keep the
 
 | Screen | Change | Basis | Left as is |
 |---|---|---|---|
-| Library | three panes on one surface with thin lines; pane widths and splitters as today; rows 36 high, icon 16; search as a pill; column header with one line under it; ⋮ at the row end; centred empty state; detail pane with titled groups of label and value | US A: bookmarks manager, side panel compact row 36, history 36, Files app header and Quick View | drag handle, multi-add popover's behaviour, lock, order of the head (R12) |
+| Library | three panes on one surface with thin lines; pane widths and splitters as today; rows 36 high, icon 16; search as a pill; column header with one line under it; ⋮ at the row end; centred empty state | US A: bookmarks manager, side panel compact row 36, history 36, Files app header and Quick View | detail pane order (S25 PRD R15, the user's: header, location, one short line, one toggle row, body), drag handle, multi-add popover's behaviour, lock, order of the head (R12) |
 | Preset editor | heads and rows on the shared small buttons, chips, sections titled as in US A | US A | row order, drag |
 | Chat | user message on its own surface with radius 6; tool rows one quiet line; code block on `--surface-elevated` with radius 6 and the copy button inside; composer field border and radius 8; jump button 24 high, radius 8 | US B: VS Code, Zed | spacing variables, wait strip, queued list behaviour |
 | Usage popup | popup frame, colours, 4px bar radius 4, shared buttons | US C: VS Code | **the one aligned table (ADR-0261 d5, the user's own choice; VS Code's block layout is shown to them as an alternative)**, "used" or "left" as today, colour bands |
-| Reference graph | node on `--surface-elevated`, thin border, radius 8, lit edges #727272 dark, #555555 light, controls as ordinary icon buttons | US D: React Flow | layout, kind colours, dimming |
+| Reference graph | node on `--surface-elevated`, thin border, radius 8, controls as ordinary icon buttons | US D: React Flow (its edge colours belong to its #141414 canvas) | edge contrast as before, layout, kind colours, dimming |
 | Notices, launch-blocked, error pages | shared parts | picture, BB infobar | band tint shares |
 
 ## 8. Pieces

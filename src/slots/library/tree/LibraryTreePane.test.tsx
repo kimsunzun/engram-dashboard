@@ -321,6 +321,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await shown(viewOf(), [mount('team'), mount('gone', { state: 'missing' }), builtin], 'team')
     fireEvent.contextMenu(row('team'))
     expect(menuIds()).toEqual(['change-folder', 'remove', 'rename', 'refresh'])
+    // Only what removes something is red (ui-rules R34).
+    expect(menuIds().filter(id => menuItem(id!)!.hasAttribute('data-danger'))).toEqual(['remove'])
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(row('gone'))
     expect(menuIds()).toEqual(['change-folder', 'remove'])
@@ -426,13 +428,13 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     const name = await screen.findByTestId('library-mount-add-name')
     expect(shell.invoke).toHaveBeenCalledWith('os_pick_folder', { title: 'Choose a folder to add to the library' })
     expect(screen.getByTestId('library-mount-add-folder').textContent).toBe('D:/rules')
-    expect((screen.getByTestId('library-mount-add-confirm') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('library-mount-add-confirm').getAttribute('aria-disabled')).toBe('true')
     fireEvent.change(name, { target: { value: ' team ' } })
     // ADR-0518: a press on the backdrop does nothing — the typed name stays.
     fireEvent.mouseDown(screen.getByTestId('library-mount-add-overlay'), { button: 0 })
     expect((screen.getByTestId('library-mount-add-name') as HTMLInputElement).value).toBe(' team ')
     fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
-    expect((await screen.findByTestId('library-mount-add-failed')).textContent).toBe('The name team is already used.')
+    expect((await screen.findByTestId('library-mount-add-name-error')).textContent).toBe('The name team is already used.')
     fireEvent.change(name, { target: { value: 'rules' } })
     fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
     await waitFor(() => expect(screen.queryByTestId('library-mount-add-overlay')).toBeNull())
@@ -554,6 +556,69 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await waitFor(() => expect(busCalls('library.folders')).toHaveLength(1))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(busCalls('library.folders')).toHaveLength(2))
+  })
+})
+
+describe('LibraryTreePane — the ⋮ button of a row (ui-rules R34)', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
+  const more = (name: string) => screen.getByRole('button', { name: `More actions for ${name}` })
+
+  it('opens what a right-click on the row opens, for a mount, the built-in and a folder', async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team'), builtin], 'team/review')
+    for (const id of ['team', 'team/review', 'built-in']) {
+      fireEvent.contextMenu(row(id))
+      const rightClick = menuIds()
+      expect(rightClick.length).toBeGreaterThan(0)
+      fireEvent.mouseDown(document.body)
+      expect(menuBox()).toBeNull()
+      fireEvent.click(more(id.split('/').pop()!))
+      expect(menuIds()).toEqual(rightClick)
+      fireEvent.mouseDown(document.body)
+    }
+  })
+
+  it('a press shows no folder; the tree keeps the keyboard focus, on that row', async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/review')
+    const tree = document.querySelector<HTMLElement>('[role="tree"]')!
+    expect(more('review').tabIndex).toBe(-1)
+    more('review').focus()
+    fireEvent.click(more('review'))
+    await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+    fireEvent.keyDown(menuBox()!, { key: 'Escape' })
+    expect(document.activeElement).toBe(tree)
+    expect(actions.navigate).not.toHaveBeenCalled()
+    // The focused row is the one Enter shows.
+    fireEvent.keyDown(tree, { key: 'Enter' })
+    expect(actions.navigate).toHaveBeenCalledWith('team/review')
+  })
+})
+
+describe('LibraryTreePane — keys pressed in the open menu of a ⋮ button', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
+
+  it('do nothing in the tree behind it: no folder opens or closes, no letter moves the focus, no second menu opens', async () => {
+    daemon.folders = [
+      { path: 'team/review', name: 'review', skill: true, hook: false },
+      { path: 'mine/rules', name: 'rules', skill: false, hook: false },
+    ]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team'), mount('mine')], 'team/review')
+    for (const [name, key] of [['team', 'ArrowLeft'], ['mine', 'ArrowRight']]) {
+      fireEvent.click(screen.getByRole('button', { name: `More actions for ${name}` }))
+      await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+      for (const pressed of [key, 'r', '*', 'PageDown', 'ContextMenu']) {
+        fireEvent.keyDown(document.activeElement!, { key: pressed })
+        expect(menuIds()).toEqual(['change-folder', 'remove', 'rename', 'refresh'])
+      }
+      expect(rowIds()).toEqual(['team', 'team/review', 'mine'])
+      fireEvent.keyDown(menuBox()!, { key: 'Escape' })
+      // Still the row of the button: Enter shows it.
+      actions.navigate.mockClear()
+      fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+      expect(actions.navigate.mock.calls).toEqual([[name]])
+    }
+    expect(actions.setLayout).not.toHaveBeenCalled()
   })
 })
 

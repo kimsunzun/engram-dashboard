@@ -151,9 +151,7 @@ function drawnPairs(theme: Theme): Pair[] {
 
   const rowSurfaces = { page, panel, elevated, 'hovered row': hovered, 'hovered row in a popup': hoveredElevated, 'unfocused selected row': unfocused }
   check(4.5, root, ['--text', '--text-muted', '--status-danger', '--status-blocked', '--cue-warning', '--cue-blocking'], rowSurfaces)
-  // Not here: --accent on a hovered row in a popup, 4.16:1 in dark. Its one place is [Save all] in `UnsavedDrafts.tsx`, which becomes a main
-  //   button in piece P6 of S79; add 'hovered row in a popup' to this line then.
-  check(4.5, root, ['--accent'], { page, elevated, 'hovered row': hovered })
+  check(4.5, root, ['--accent'], { page, elevated, 'hovered row': hovered, 'unfocused selected row': unfocused })
   check(4.5, root, ['--cue-edited', '--cue-unsaved'], { page, 'hovered row': hovered, 'unfocused selected row': unfocused })
   check(4.5, root, ['--usage-ok', '--usage-warn', '--usage-danger', '--usage-none'], { page, elevated })
   check(3, root, ['--status-running'], rowSurfaces)
@@ -286,10 +284,12 @@ describe('the looks of rowStates.css', () => {
       look: declarations(bodies(rowCss, '@utility row-selected-look')[0], '&:focus-visible:not(.ui-press)').get('outline-offset'),
       list: declarations(list, ownLine).get('outline-offset'),
       tree: /outline: 'var\(--row-focus-outline\)', outlineOffset: (-?\d+)/.exec(rules('src/slots/library/tree/LibraryTreePane.tsx'))?.[1],
+      agents: /outline: 'var\(--row-focus-outline\)', outlineOffset: (-?\d+)/.exec(rules('src/components/agent/AgentList.tsx'))?.[1],
     }
     for (const [where, offset] of Object.entries(offsets)) expect(parseInt(offset ?? '0', 10), where).toBeLessThanOrEqual(-widest)
     // A new place that draws the line has to come into this test.
     expect(sources().filter(path => /(?<![\w-])outline: ?'?var\(--row-focus-outline\)/.test(rules(`src/${path}`))).sort()).toEqual([
+      'components/agent/AgentList.tsx',
       'components/preset/EditorRow.tsx', // on the row itself, so the look's offset applies
       'slots/library/list/libraryList.css',
       'slots/library/tree/LibraryTreePane.tsx',
@@ -368,6 +368,24 @@ describe('surfaces', () => {
       }
       if (theme !== 'e-ink') expect(contrast(colour(tinted, '--surface-elevated'), colour(tinted, '--bg')), theme).toBeGreaterThan(1.02)
     }
+  })
+})
+
+describe('reference graph', () => {
+  // As drawn: the stroke, thinned by the opacity of the class the edge has. A lit edge has none, also one of the kinds that are quiet
+  //   otherwise (`edgeClass`, `viewState.test.ts`).
+  it.each(THEMES)('%s: a plain edge is well seen on the page, a quiet one still seen, a lit one far above a plain one', theme => {
+    const root = rootOf(theme)
+    const page = colour(root, '--bg')
+    const quietShare = Number(declarations(rules('src/slots/reference-graph/referenceGraph.css'), '.rg-root .react-flow__edge.rg-edge-quiet').get('opacity'))
+    const drawn = (token: string, share: number) => {
+      const [red, green, blue, alpha] = colour(root, token)
+      return contrast(over([red, green, blue, alpha * share], page), page)
+    }
+    const plain = drawn('--graph-edge', 1)
+    expect(plain).toBeGreaterThan(4)
+    expect(drawn('--graph-edge', quietShare)).toBeGreaterThan(1.9)
+    expect(drawn('--graph-edge-lit', 1)).toBeGreaterThan(plain * 2)
   })
 })
 

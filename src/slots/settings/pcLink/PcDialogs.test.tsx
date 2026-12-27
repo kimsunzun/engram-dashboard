@@ -27,7 +27,7 @@ import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { Modal } from '../../../components/ui/Modal'
 import { MODAL_LIVE, useModalLayer } from '../../../components/ui/modalStack'
 import { CONNECT_WAIT_MS } from './AddPcDialog'
-import { ask, click, daemon, open, PC_ID, pc, push, seam, state } from './testing/dialogFixtures'
+import { ask, click, daemon, open, PC_ID, pastHold, pc, push, seam, state } from './testing/dialogFixtures'
 
 const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
 const sent = (name: string) => daemon.sent(client.peerCommand, name)
@@ -141,7 +141,7 @@ describe('on top again', () => {
     expect(sent('peer.add')).toHaveLength(1)
   })
 
-  it('a phase change under a modal above puts the focus on the new lead button once the dialog is on top again — Esc works', async () => {
+  it('a phase change under a modal above puts the focus on the new lead button once the dialog is on top again — Esc works after its first second', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
@@ -157,6 +157,8 @@ describe('on top again', () => {
     above.unmount()
     await act(async () => {})
     expect(document.activeElement).toBe(screen.getByTestId('pc-add-retry'))
+    // Seen for the first time now: held for its first second.
+    await pastHold()
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
@@ -208,7 +210,7 @@ describe('events and keys', () => {
   it('Tab stays inside the dialog', async () => {
     await open({ kind: 'add' }, state())
     const dialog = screen.getByRole('dialog')
-    const focusable = dialog.querySelectorAll<HTMLElement>('button, input')
+    const focusable = dialog.querySelectorAll<HTMLElement>('button, input, textarea')
     const first = focusable[0]
     const last = focusable[focusable.length - 1]
     last.focus()
@@ -238,7 +240,8 @@ describe('the backdrop', () => {
     await click(screen.getByTestId('pc-add-submit'))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     expect(fireEvent.mouseDown(screen.getByTestId('pc-add-overlay'), { button: 0 })).toBe(false)
-    fireEvent.keyDown(screen.getByTestId('pc-add-id'), { key: 'Escape' })
+    await pastHold()
+    fireEvent.keyDown(screen.getByTestId('pc-add-close'), { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(0)
     expect(sent('peer.remove')).toEqual([])

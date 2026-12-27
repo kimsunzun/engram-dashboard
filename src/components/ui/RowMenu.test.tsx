@@ -102,6 +102,45 @@ describe('RowMenu', () => {
     })
   })
 
+  it('nothing that happens in the open menu reaches the row or list around the button: no key, no focus change', () => {
+    const around = { onKeyDown: vi.fn(), onKeyUp: vi.fn(), onFocus: vi.fn(), onBlur: vi.fn() }
+    render(
+      <div {...around}>
+        <RowMenu items={[{ id: 'edit', label: 'Edit…' }, { id: 'copy', label: 'Copy ID' }]} />
+      </div>,
+    )
+    press(screen.getByRole('button'))
+    expect(document.activeElement).toBe(menu())
+    Object.values(around).forEach(f => f.mockClear())
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'a', '*', 'PageDown', 'ContextMenu', 'F10']) {
+      fireEvent.keyDown(document.activeElement!, { key })
+      fireEvent.keyUp(document.activeElement!, { key })
+    }
+    // The arrows still work in the menu.
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Edit…' }))
+    expect(Object.values(around).map(f => f.mock.calls.length)).toEqual([0, 0, 0, 0])
+  })
+
+  it('tells its list that the menu opens, before the list takes the focus; not on the press that closes it', () => {
+    const order: string[] = []
+    render(
+      <RowMenu
+        items={[{ id: 'edit', label: 'Edit…' }]}
+        onOpen={() => order.push('open')}
+        returnFocusTo={() => {
+          order.push('focus')
+          return null
+        }}
+      />,
+    )
+    const button = screen.getByRole('button')
+    press(button)
+    expect(order.slice(0, 2)).toEqual(['open', 'focus'])
+    press(button)
+    expect(menu()).toBeNull()
+    expect(order.filter(what => what === 'open')).toHaveLength(1)
+  })
+
   // `LibraryListPane`: the list holds the focus, its rows are no tab stops.
   it('in a list that holds the focus itself it is no tab stop, and the list has the focus after every way out of the menu', () => {
     function List({ disabled }: { disabled?: boolean }) {

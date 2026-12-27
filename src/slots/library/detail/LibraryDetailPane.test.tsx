@@ -330,6 +330,38 @@ describe('LibraryDetailPane — the toggles (PRD R15)', () => {
     expect(actions.setCollapse).toHaveBeenCalledWith('detail.presets', true)
   })
 
+  // PRD R15 (the user asked for few lines): the top is the name, the location and one row of toggles, nothing else.
+  it('the top is header, one cut line of location with the whole place in its tooltip, one row of toggles; the description is in the body', async () => {
+    readsFrom({ 'team/deep/p.yaml': readOk('team/deep/p.yaml', { absolute: 'C:/lib/team/deep/p.yaml' }, { kind: 'Preset', description: 'Team preset' }) })
+    const { container } = renderPane(view(['team/deep/p.yaml'], ['preset']))
+    expect(screen.getByLabelText('Location').title).toBe('team › deep')
+    await advance(READ_SETTLE_MS)
+    const location = screen.getByLabelText('Location')
+    expect(location.title).toBe('C:/lib/team/deep/p.yaml')
+    expect(location.querySelector('.truncate')!.textContent).toBe('team › deep')
+    const toggles = screen.getAllByRole('button', { expanded: false })
+    expect(toggles.map(b => b.textContent)).toEqual(['Presets 0', 'Agents 0'])
+    const pane = container.firstElementChild!
+    const body = pane.querySelector('[data-detail-body]')!
+    expect([...pane.children].map(child => (child.contains(toggles[0]) && child.contains(toggles[1]) ? 'toggles' : child === location ? 'location' : child === body ? 'body' : child.textContent))).toEqual([
+      'p.yamlGraph',
+      'location',
+      'toggles',
+      'body',
+    ])
+    expect(body.contains(screen.getByText('Team preset'))).toBe(true)
+  })
+
+  it('a toggle with nothing in it stays, unavailable, and a press opens nothing', async () => {
+    readsFrom({ 'team/a.md': readOk('team/a.md') })
+    const { actions } = renderPane(view(['team/a.md'], ['instruction']))
+    await advance(READ_SETTLE_MS)
+    const presets = screen.getByRole('button', { name: 'Presets 0' })
+    expect(presets.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(presets)
+    expect(actions.setCollapse).not.toHaveBeenCalled()
+  })
+
   it('an open toggle lists one name per line below the row, indirect ones marked, capped at 7 rows', async () => {
     const indirect = Array.from({ length: 8 }, (_, i) => `team/p${i}.yaml`)
     readsFrom({ 'team/a.md': readOk('team/a.md', { presets_direct: ['team/base.yaml'], presets_indirect: indirect }) })

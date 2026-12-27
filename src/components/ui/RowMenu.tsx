@@ -1,4 +1,7 @@
 // The ⋮ button at the end of a list row and its menu (ui-rules R34): a row has no text buttons for edit and remove.
+// ★What happens in the open menu stays there★: React bubbles the events of a portal to the row and the list around the button, where an arrow
+//   opens a folder, a letter moves the focus, the Menu key opens a second menu and a focus counts as the list's own. `ContextMenu` keeps its
+//   presses, the wrapper here its keys and focus changes.
 
 import { useRef, useState, type SyntheticEvent } from 'react'
 import { EllipsisVertical } from 'lucide-react'
@@ -24,9 +27,11 @@ export interface RowMenuProps {
    * menu closes. Absent = the button.
    */
   returnFocusTo?: () => HTMLElement | null
+  /** The button was pressed and its menu opens next — before `returnFocusTo` takes the focus. For a list that selects the row first. */
+  onOpen?: () => void
 }
 
-export function RowMenu({ items, label, small, disabled, testId, markerPrefix, tabIndex, returnFocusTo }: RowMenuProps) {
+export function RowMenu({ items, label, small, disabled, testId, markerPrefix, tabIndex, returnFocusTo, onOpen }: RowMenuProps) {
   const button = useRef<HTMLButtonElement>(null)
   const [rect, setRect] = useState<Rect | null>(null)
   // A press on the button while the menu is open closes the menu first (a press outside it), so the click that follows must not open it again.
@@ -55,10 +60,12 @@ export function RowMenu({ items, label, small, disabled, testId, markerPrefix, t
         }}
         onClick={e => {
           stop(e)
+          // `detail` 0 = Enter or Space, which no pointer press came before.
+          const closes = e.detail !== 0 && openAtPress.current
+          if (!closes) onOpen?.()
           // Before the menu opens: it gives the focus back to what holds it then.
           returnFocusTo?.()?.focus()
-          // `detail` 0 = Enter or Space, which no pointer press came before.
-          if (e.detail !== 0 && openAtPress.current) return
+          if (closes) return
           const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
           setRect({ left, top, right, bottom })
         }}
@@ -71,14 +78,16 @@ export function RowMenu({ items, label, small, disabled, testId, markerPrefix, t
         <EllipsisVertical aria-hidden />
       </IconButton>
       {rect !== null && (
-        <ContextMenu
-          rect={rect}
-          items={items}
-          onClose={() => setRect(null)}
-          markerPrefix={markerPrefix}
-          // A webview that does not focus a pressed button (WebKit) leaves no opener to go back to.
-          focusFallback={() => returnFocusTo?.() ?? button.current}
-        />
+        <span style={{ display: 'contents' }} onKeyDown={stop} onKeyUp={stop} onFocus={stop} onBlur={stop}>
+          <ContextMenu
+            rect={rect}
+            items={items}
+            onClose={() => setRect(null)}
+            markerPrefix={markerPrefix}
+            // A webview that does not focus a pressed button (WebKit) leaves no opener to go back to.
+            focusFallback={() => returnFocusTo?.() ?? button.current}
+          />
+        </span>
       )}
     </>
   )

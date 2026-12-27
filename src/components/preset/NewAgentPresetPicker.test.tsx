@@ -306,6 +306,34 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('starter')
   })
 
+  it('the read after no answer, answered after a later one, does not bring its older value back', async () => {
+    await mount()
+    setAnswer = () => {
+      throw new OutcomeUnknownError('connection lost')
+    }
+    const reads: Array<(answer: unknown) => void> = []
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'agent.newAgentPreset') return new Promise(resolve => reads.push(resolve))
+      if (name === 'agent.setNewAgentPreset') return setAnswer(args as { preset: string | null })
+      return { rows: [], folders: [], unavailable: [] }
+    })
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    await advance()
+    expect(reads).toHaveLength(2)
+    reads[1]({ set: false })
+    await advance()
+    // The older read says None was set; the newer one, already in, says it is not any more.
+    reads[0]({ preset: null, set: true })
+    await advance()
+    expect(button().textContent).toContain('Default (built-in)')
+    expect(screen.getByRole('alert').textContent).toBe('Engram did not answer in time. The setting may have been changed.')
+  })
+
   it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {
     await mount()
     value = { preset: 'team/moved.yaml', set: true }

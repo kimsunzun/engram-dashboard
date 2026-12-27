@@ -1,6 +1,6 @@
 // EditPcDialog (ADR-0463, PRD R6a) — through the tab's seam over the real peer store and the real `peers.*` commands; only the daemon
 // call is a fake (no answer = it rejecting with `CommandDeadlineError`, the client deadline's own error). Measures: rename and address
-// saved only when changed and only as shown, only [Close] and [Save] (no Remove — ADR-0518 d2), a refusal in the dialog, the draft rule
+// saved only when changed and only as shown, only the way out and [Save] (no Remove — ADR-0518 d2), the address field's reason while it is unavailable, the address and the way in use, a refusal in the dialog, the draft rule
 // and a PC removed elsewhere, the waits (one lock group across both RPCs, no answer, the rebase after a refusal).
 
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
@@ -24,7 +24,7 @@ import { advance, click, daemon, isOff, later, open, PC_ID, pc, push, seam, stat
 const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
 const sent = (name: string) => daemon.sent(client.peerCommand, name)
 
-/** A state with External direct on, so the address field shows. */
+/** A state with External direct on, so the address field can be used. */
 function direct(over: Parameters<typeof state>[0] = {}) {
   const s = state(over)
   return { ...s, network: { ...s.network!, direct: true } }
@@ -51,14 +51,51 @@ describe('saving', () => {
     expect(within(dialog).getByRole('heading').textContent).toBe(t('pcLink.editTitle', { name: 'office' }))
     expect(screen.getByTestId('pc-edit-id').textContent).toBe(groupId(PC_ID))
     expect(document.activeElement).toBe(screen.getByTestId('pc-edit-name'))
-    expect(screen.queryByTestId('pc-edit-address')).toBeNull()
   })
 
-  it('offers only [Close] and [Save] — no [Remove] (ADR-0518 d2: removing is the row\'s)', async () => {
+  // ui-rules R37
+  it('the address field is always there: unavailable with the reason and its value while External direct is off, usable while it is on', async () => {
+    const listed = [pc('online', { address: '10.0.0.2:47120' })]
+    await edit(state({ pcs: listed }))
+    const field = screen.getByTestId('pc-edit-address') as HTMLInputElement
+    expect(field.getAttribute('aria-disabled')).toBe('true')
+    expect(field.value).toBe('10.0.0.2:47120')
+    expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressOff'))
+    expect(field.getAttribute('aria-describedby')).toContain(screen.getByTestId('pc-edit-address-help').id)
+    push(direct({ pcs: listed }))
+    expect(field.hasAttribute('aria-disabled')).toBe(false)
+    expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressHelp'))
+  })
+
+  // ui-rules R36 · R37
+  it('says how the link runs as the daemon says it now — nothing while that is not known — and the address found', async () => {
+    await edit(state({ pcs: [pc('online')] }))
+    expect(screen.queryByTestId('pc-edit-route')).toBeNull()
+    push(state({ pcs: [pc('online', { route: 'relay' })] }))
+    expect(screen.getByTestId('pc-edit-route').textContent).toBe(t('pcLink.routeRelay'))
+    expect(screen.queryByTestId('pc-edit-address-in-use')).toBeNull()
+    push(state({ pcs: [pc('online', { route: 'direct', address_in_use: '10.0.0.5:47120' })] }))
+    expect(screen.getByTestId('pc-edit-route').textContent).toBe(t('pcLink.routeDirect'))
+    expect(screen.getByTestId('pc-edit-address-in-use').textContent).toBe(t('pcLink.addressFound', { address: '10.0.0.5:47120' }))
+    // The one typed in was not found.
+    push(state({ pcs: [pc('online', { address: '10.0.0.5:47120', route: 'direct', address_in_use: '10.0.0.5:47120' })] }))
+    expect(screen.getByTestId('pc-edit-address-in-use').textContent).toBe(t('pcLink.addressInUse', { address: '10.0.0.5:47120' }))
+  })
+
+  it('offers only [Cancel] and [Save] — no [Remove] (ADR-0518 d2: removing is the row\'s)', async () => {
     await edit()
     const buttons = within(screen.getByRole('dialog')).getAllByRole('button')
-    expect(buttons.map(b => b.textContent)).toEqual([t('pcLink.close'), t('peers.save')])
-    expect(screen.queryByTestId('pc-edit-remove')).toBeNull()
+    expect(buttons.map(b => b.textContent)).toEqual([t('peers.cancel'), t('peers.save')])
+  })
+
+  it('the way out says Close once a [Save] was sent — it takes back nothing that landed', async () => {
+    daemon.answers['peer.edit'] = () => {
+      throw new BusCommandError({ code: 'CONFLICT', message: 'name used' })
+    }
+    await edit()
+    type(screen.getByTestId('pc-edit-name'), 'home')
+    await click(screen.getByTestId('pc-edit-save'))
+    expect(screen.getByTestId('pc-edit-close').textContent).toBe(t('pcLink.close'))
   })
 
   it('renaming sends peers.rename with the name on screen and closes', async () => {
@@ -186,7 +223,7 @@ describe('saving', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     await act(async () => answer.resolve({}))
     expect(seam.closed).toBe(1)
-    expect(screen.queryByTestId('pc-edit-dialog')).toBeNull()
+    expect(screen.queryByTestId('pc-edit-overlay')).toBeNull()
     info.mockRestore()
   })
 
@@ -202,12 +239,11 @@ describe('saving', () => {
     expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(true)
   })
 
-  it('a push turning External direct off while the address field has the focus moves it to the name field — Esc still closes', async () => {
+  it('a push turning External direct off while the address field has the focus leaves it there — Esc still closes', async () => {
     await edit(direct({ pcs: [pc('online')] }))
     screen.getByTestId('pc-edit-address').focus()
     push(state({ pcs: [pc('online')] }))
-    expect(screen.queryByTestId('pc-edit-address')).toBeNull()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-edit-name'))
+    expect(document.activeElement).toBe(screen.getByTestId('pc-edit-address'))
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
@@ -359,12 +395,11 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
 })
 
 describe('the focus on the dialog box', () => {
-  it('a press on the dialog text gives the box the focus, and a push taking the address field away leaves it there', async () => {
+  it('a press on the dialog text gives the box the focus, and a push that changes the form leaves it there', async () => {
     await edit(direct({ pcs: [pc('online')] }))
     const box = screen.getByRole('dialog')
     box.focus()
     push(state({ pcs: [pc('online')] }))
-    expect(screen.queryByTestId('pc-edit-address')).toBeNull()
     expect(document.activeElement).toBe(box)
   })
 })

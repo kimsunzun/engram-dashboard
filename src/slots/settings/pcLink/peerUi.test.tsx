@@ -1,21 +1,27 @@
-// peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab and its
-// dialogs): the button (`Btn`), its fixed width and its look in a dialog that holds presses, the two-step button (`ConfirmBtn`), and which notice a new ID gets — by the operation the daemon's answer names
+// peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab, its dialogs and the
+// approval popup): the button that waits (`SendButton`), the two-step button (`ConfirmButton`), the question drawn from the daemon's fields
+// (`RequestBody`), the answers that name its asking, and which notice a new ID gets — by the operation the daemon's answer names
 // (`id_change`), not by the button pressed or the state (`noticeOf`, `NoticeLine`); and a refusal's line by its tagged operation, code
 // and reason (`peerCall`, `refusalLine` — ADR-0519).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { BusCommandError } from '../../../api/agentClient'
-import { PressHoldContext } from '../../../components/ui/pressHold'
+import type { DaemonWait } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import {
-  Btn,
   CONFIRM_MS,
-  ConfirmBtn,
+  ConfirmButton,
+  fieldNotSaved,
   HOLD_MS,
   NoticeLine,
+  ProblemText,
+  RequestBody,
+  RequestButtons,
+  SendButton,
   groupId,
   noticeOf,
   peerCall,
@@ -31,63 +37,50 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('Btn', () => {
-  it('a focused button that becomes unavailable keeps the keyboard focus — aria-disabled, not disabled — and its press does nothing', () => {
-    const onClick = vi.fn()
-    const { rerender } = render(
-      <Btn onClick={onClick} testId="btn">
-        btn
-      </Btn>,
-    )
-    const button = screen.getByTestId('btn')
-    button.focus()
-    expect(document.activeElement).toBe(button)
-    rerender(
-      <Btn off onClick={onClick} testId="btn">
-        btn
-      </Btn>,
-    )
-    expect(document.activeElement).toBe(button)
-    expect(button.hasAttribute('disabled')).toBe(false)
-    expect(button.getAttribute('aria-disabled')).toBe('true')
-    // ui-rules R16
-    expect(button.style.cursor).toBe('default')
-    fireEvent.click(button)
-    expect(onClick).not.toHaveBeenCalled()
-  })
+const waitOf = (over: Partial<DaemonWait> = {}): DaemonWait => ({ run: vi.fn(), waiting: false, showing: false, tag: null, ...over })
 
-  it('looks off in a dialog that holds presses (the dialog refuses the press)', () => {
-    render(
-      <PressHoldContext.Provider value={true}>
-        <Btn onClick={() => {}} testId="btn">
-          btn
-        </Btn>
-      </PressHoldContext.Provider>,
-    )
-    expect(screen.getByTestId('btn').getAttribute('aria-disabled')).toBe('true')
-  })
+describe('SendButton', () => {
+  const button = (wait: DaemonWait) => <SendButton wait={wait} tag="yes" label="Allow" busyLabel="Allowing…" testId="btn" onClick={() => {}} />
 
-  it('a fixed-width answer button never grows past a narrow slot', () => {
-    render(
-      <Btn fixed onClick={() => {}} testId="fixed">
-        answer
-      </Btn>,
-    )
-    expect(screen.getByTestId('fixed').style.width).not.toBe('')
-    expect(screen.getByTestId('fixed').style.maxWidth).toBe('100%')
+  it('is off while its group waits, and says so only once its own run shows', () => {
+    const { rerender } = render(button(waitOf({ waiting: true, tag: 'yes' })))
+    const btn = screen.getByTestId('btn')
+    expect([btn.textContent, btn.getAttribute('aria-disabled'), btn.getAttribute('aria-busy')]).toEqual(['Allow', 'true', 'true'])
+    rerender(button(waitOf({ waiting: true, showing: true, tag: 'yes' })))
+    expect(btn.textContent).toBe('Allowing…')
+    rerender(button(waitOf({ waiting: true, showing: true, tag: 'no' })))
+    expect([btn.textContent, btn.getAttribute('aria-disabled'), btn.getAttribute('aria-busy')]).toEqual(['Allow', 'true', null])
   })
 })
 
-describe('ConfirmBtn', () => {
+describe('ConfirmButton', () => {
   function mountConfirm() {
     const onConfirm = vi.fn()
     render(
-      <ConfirmBtn onConfirm={onConfirm} warning="warning" testId="two-step">
+      <ConfirmButton onConfirm={onConfirm} warning="warning" testId="two-step">
         act
-      </ConfirmBtn>,
+      </ConfirmButton>,
     )
     return onConfirm
   }
+
+  // A browser clicks a button on every keydown of a held Enter unless that keydown is prevented.
+  it('a held Enter arms it and never confirms: its repeats make no click, however long it is held', async () => {
+    const onConfirm = mountConfirm()
+    const button = screen.getByTestId('two-step')
+    const enter = (repeat: boolean) => {
+      if (fireEvent.keyDown(button, { key: 'Enter', repeat })) fireEvent.click(button, { detail: 0 })
+    }
+    enter(false)
+    expect(button.textContent).toBe(t('peers.confirmAgain'))
+    await act(async () => {
+      vi.advanceTimersByTime(HOLD_MS)
+    })
+    enter(true)
+    expect(onConfirm).not.toHaveBeenCalled()
+    enter(false)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
 
   it('the first click arms it; a second click within HOLD_MS is not taken; an unhurried one acts', async () => {
     const onConfirm = mountConfirm()
@@ -115,6 +108,70 @@ describe('ConfirmBtn', () => {
     expect(screen.getByTestId('two-step').textContent).toBe(t('peers.confirmAgain'))
   })
 
+})
+
+const question = (over: Partial<PeerStateRequest> = {}): PeerStateRequest => ({
+  request: 'r1',
+  kind: 'add',
+  summary: 'summary',
+  agent_id: 'a1',
+  agent_name: '"builder"',
+  origin: null,
+  asked_at_ms: 0,
+  expires_in_s: 100,
+  title: 'Engram — approval needed',
+  heading: 'Agent “builder” wants to add a PC',
+  lines: ['the finished text'],
+  popup: false,
+  ...over,
+})
+
+describe('RequestBody (ADR-0549)', () => {
+  const ID = 'ab12cd34'.repeat(8)
+  const fields = question({
+    title_text: 'Agent “builder” wants to add a PC',
+    changes: [
+      { label: 'PC name', to: '"office"' },
+      { label: 'Same network', from: 'off', to: 'on' },
+    ],
+    compare_id: groupId(ID),
+    consequence: 'It may link to this PC.',
+    notes: ['It asks after mail from PC "laptop".'],
+    details: [{ label: 'Request', value: 'r1' }],
+  })
+
+  it('shows what changes, the whole ID to compare, what follows and the notes; the details only once opened', () => {
+    render(<RequestBody request={fields} />)
+    expect(screen.getByTestId('peers-request-changes').textContent).toBe(`PC name "office"Same network off → on${groupId(ID)}`)
+    expect(screen.getByTestId('peers-request-compare-id').textContent).toBe(groupId(ID))
+    expect(screen.getByText('It may link to this PC.')).toBeTruthy()
+    expect(screen.getByText('It asks after mail from PC "laptop".')).toBeTruthy()
+    expect(screen.queryByText('the finished text')).toBeNull()
+    expect(screen.queryByTestId('peers-request-details')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: t('pcLink.details') }))
+    expect(screen.getByTestId('peers-request-details').textContent).toBe('Request r1')
+  })
+
+  it('a daemon without the fields: its finished lines and who asks', () => {
+    render(<RequestBody request={question()} />)
+    expect(screen.getByTestId('peers-request-lines').textContent).toBe('the finished text')
+    expect(screen.queryByTestId('peers-request-body')).toBeNull()
+  })
+
+  it.each([
+    ['with a number the answer names it', { presentation: 7 }, { request: 'r1', presentation: 7 }],
+    ['without one nothing is added — an older daemon refuses it', {}, { request: 'r1' }],
+    ['an absent one sent as null is none', { presentation: null }, { request: 'r1' }],
+  ])('%s', (_name, over, args) => {
+    const answer = vi.fn()
+    render(<RequestButtons request={question(over)} wait={waitOf()} answer={answer} />)
+    fireEvent.click(screen.getByTestId('peers-approve'))
+    fireEvent.click(screen.getByTestId('peers-deny'))
+    expect(answer.mock.calls.map(([given]) => given)).toEqual([
+      { command: 'peers.approve', tag: 'yes', args },
+      { command: 'peers.deny', tag: 'no', args },
+    ])
+  })
 })
 
 describe('the notice for a new ID — by the operation the daemon names (`id_change`)', () => {
@@ -181,6 +238,22 @@ describe('a refusal line (ADR-0519)', () => {
     ['not_asked', 'pcLink.reaskedNotAsked'],
   ] as const)('a re-asked request (%s) replaces the head and has no action', (reask, head) => {
     expect(refusalLine({ code: 'CONFLICT', args: { reason: 'reasked', reask, request: 'r2' }, detail: 'x', tag: 'answer' })).toStrictEqual({ head })
+  })
+
+  it('an answer to a question that changed replaces the head, has no action and shows no cause', () => {
+    const refusal = { code: 'CONFLICT', args: { reason: 'question_changed' }, detail: 'another asking', tag: 'answer' }
+    expect(refusalLine(refusal)).toStrictEqual({ head: 'pcLink.questionChanged' })
+    render(<NoticeLine notice={{ kind: 'failed', refusal }} />)
+    expect(screen.getByRole('status').textContent).toBe(en.pcLink.questionChanged)
+  })
+
+  it.each([
+    [true, 'switchHeldBack'],
+    [false, 'switchNotConfirmed'],
+  ] as const)('the switch held back names the field; refused %s', (wrong, key) => {
+    const { code, args } = fieldNotSaved('relay', wrong)
+    render(<ProblemText problem={{ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } }} noAnswer="pcLink.noAnswerSwitch" />)
+    expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.methodRelay))
   })
 
   const answer = (code: string | undefined, args?: Record<string, unknown>, tag: PeerOp = 'add') =>
