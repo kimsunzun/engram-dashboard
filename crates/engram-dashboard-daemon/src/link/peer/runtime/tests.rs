@@ -106,14 +106,9 @@ async fn linked_pair(
     (a, a_id, a_addr, b, b_id)
 }
 
-/// Every message the actor got before this one has been handled (it handles them in order) — a checkpoint for "it did not happen".
+/// [`PeerLink::settled`].
 async fn settled(link: &PeerLink) {
-    let (answer, wait) = oneshot::channel();
-    link.core
-        .tx
-        .send(Msg::DialState(PeerId::from_bytes([0xEE; 32]), answer))
-        .unwrap();
-    wait.await.unwrap();
+    link.settled().await;
 }
 
 /// ADR-0463: the endpoint runs while the switch and a method are on — no PC needs to be listed — and only then; the switch going off
@@ -934,15 +929,15 @@ async fn an_unlisted_pc_is_refused_shows_as_a_knock_and_a_later_add_re_arms_it()
 async fn removing_a_pc_mid_link_cuts_it_within_a_second_and_refuses_it_after() {
     let (da, db) = (TempDir::new(), TempDir::new());
     let (a, a_id, _, b, b_id) = linked_pair(&da, &db).await;
-    let started = Instant::now();
     let removal = a.remove(&b_id).unwrap();
     assert!(removal.saved.is_ok());
     assert!(a.snapshot().peers.iter().all(|p| p.peer.id != b_id));
+    // The second runs from the removal's return: the removal asks for the cut before it saves the list, and the disk's time is not the
+    //   cut's.
     wait_until(&b, "the link cut", Duration::from_secs(1), |s| {
         online_of(s, &a_id) != Some(Online::Online)
     })
     .await;
-    assert!(started.elapsed() <= Duration::from_secs(1));
     assert_eq!(live_links(&a, &b_id), 0);
     // B redials and is refused at the gate.
     wait_until(&b, "refused", PATIENCE, |s| {

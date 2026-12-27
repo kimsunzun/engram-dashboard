@@ -1431,7 +1431,7 @@ fn log_local_death(
 
 /// Records the outcome of a body that ended **after** the deadline — the reply already went out as `TIMEOUT`.
 /// ★Discard but **not silently**★: it tells the caller to "check whether it was applied" while this side holds that answer and throws it away, so without a server record nobody knows what really happened. With `agent.new` **one agent the caller does not know of stays registered**
-/// (there is no delete verb — ADR-0122). What that reconciliation needs is the `agent_id` of the answer ([`agent_id_of`]).
+/// (there is no delete verb — ADR-0122). What that reconciliation needs is the `agent_id` of the answer — or of the failure's args, for an agent created and not started, whose text is cut before the id ([`agent_id_of`]).
 /// ★Never log the answer itself, whole or cut★ — any command may answer with a full path, text from a file or upstream text (`preset.save`, `library.relocateMount`, `usage.refresh`), and one added later is not checked here.
 /// ★Why the level is `warn`★: the data is not broken but **the state the caller knows and the real state diverged**. Only death (`JoinError`) is split to `error` and uses the same line as the sibling branch ([`log_local_death`]).
 fn log_late_local(
@@ -1448,7 +1448,7 @@ fn log_late_local(
                 entrance,
                 command = name,
                 %request_id,
-                agent_id = agent_id_of(&payload).map(tracing::field::display),
+                agent_id = agent_id_of(payload.get("agent_id")).map(tracing::field::display),
                 answer_bytes = payload.to_string().len(),
                 "a daemon-own command that finished after the deadline **succeeded** — the caller received TIMEOUT so it does not know this result"
             )
@@ -1465,6 +1465,7 @@ fn log_late_local(
             command = name,
             %request_id,
             code = %failed.code(),
+            agent_id = agent_id_of(failed.args().and_then(|args| args.get("agent_id"))).map(tracing::field::display),
             "a daemon-own command that finished after the deadline failed — the caller received TIMEOUT so it does not know this reason: {}",
             sanitize_for_log(failed.message())
         ),
@@ -1479,9 +1480,9 @@ fn log_late_local(
     }
 }
 
-/// The top-level `agent_id` of an answer — only when it parses as one, so no other text reaches the log through it.
-fn agent_id_of(answer: &serde_json::Value) -> Option<AgentId> {
-    answer.get("agent_id")?.as_str()?.parse().ok()
+/// An answer's or a refusal's `agent_id` field — only when it parses as one, so no other text reaches the log through it.
+fn agent_id_of(field: Option<&serde_json::Value>) -> Option<AgentId> {
+    field?.as_str()?.parse().ok()
 }
 
 /// Runs a whole round trip — delivers, and carries the reply to the origin connection.
@@ -6421,6 +6422,48 @@ pub(crate) mod tests {
     fn a_late_success_whose_agent_id_is_no_id_is_logged_without_it() {
         let line = late_write_line("agent.new", json!({ "agent_id": "D:/private/notes.md" }));
 
+        assert!(!line.contains("private"), "{line}");
+        assert!(!line.contains("agent_id="), "{line}");
+    }
+
+    /// A create that registered the agent and did not start it, reported past the deadline: its text is cut before the id when the name is
+    /// long, so the id comes from the error's args — and only an id does.
+    // ADR-0122
+    #[test]
+    fn a_late_created_but_not_started_failure_is_logged_with_its_agent_id() {
+        let late_failure = |agent_id: &str| {
+            let failed = CommandError::internal(format!(
+                "agent '{}' ({agent_id}) was created but did not start: the executable was not found",
+                "long-name-".repeat(8)
+            ))
+            .with_args(serde_json::Map::from_iter([(
+                "agent_id".to_owned(),
+                json!(agent_id),
+            )]));
+            let joined = Ok((
+                envelope("agent.spawn", &OwnerToken::new("whatever")),
+                Some(Err(failed)),
+            ));
+            let ((), logged) = crate::log_capture::capture_loud(|| {
+                log_late_local(
+                    joined,
+                    true,
+                    RequestId::new(),
+                    "agent.spawn",
+                    ENTRANCE_SOCKET,
+                )
+            });
+            let [line] = logged.as_slice() else {
+                panic!("must be one line: {logged:?}");
+            };
+            line.clone()
+        };
+
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        let line = late_failure(&agent_id);
+        assert!(line.contains(&format!("agent_id={agent_id}")), "{line}");
+
+        let line = late_failure("D:/private/notes.md");
         assert!(!line.contains("private"), "{line}");
         assert!(!line.contains("agent_id="), "{line}");
     }

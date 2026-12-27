@@ -1263,6 +1263,18 @@ impl PeerLink {
         *lock(&self.core.commit_hold) = Some((reached, release));
     }
 
+    /// Tests: every message the actor got before this one has been handled (it handles them in order) — a checkpoint for "it did not
+    ///   happen", and for the routes, which it writes at the head of its loop after a link shows online.
+    #[cfg(test)]
+    pub(crate) async fn settled(&self) {
+        let (answer, wait) = oneshot::channel();
+        self.core
+            .tx
+            .send(Msg::DialState(PeerId::from_bytes([0xEE; 32]), answer))
+            .unwrap();
+        wait.await.unwrap();
+    }
+
     /// Tests: lowers the in-flight cap.
     #[cfg(test)]
     pub(crate) fn set_in_flight_cap(&self, cap: usize) {

@@ -54,11 +54,12 @@ pub(super) struct PendingOpen {
 /// The earlier event a pending settlement yields to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Withheld {
-    /// The daemon is shutting down — the entry is dropped, nothing recorded, `auto_restore` kept.
+    /// The daemon is shutting down — a pending launch's entry is dropped; nothing recorded, `auto_restore` kept.
     Shutdown,
-    /// A delete of the agent is saving — the entry goes back to waiting; the delete's last step removes it or clears its mark.
+    /// A delete of the agent is saving — a pending launch's entry goes back to waiting; the delete's last step removes it or clears
+    ///   its mark.
     Deleting,
-    /// A stop won or the profile is gone — the entry is removed, nothing recorded; the agent is asleep (or gone).
+    /// A stop won or the profile is gone — a pending launch's entry is removed, nothing recorded; the agent is asleep (or gone).
     Cancelled,
     /// The entry is gone or another opening holds it — whoever settled it emitted its transition.
     Superseded,
@@ -174,10 +175,7 @@ impl AgentManager {
         let row = {
             let mut state = self.pending_launches.lock();
             if self.shutting_down.load(Ordering::SeqCst) {
-                return Err(PtyError::SpawnFailed(format!(
-                    "the daemon is shutting down; agent {} was not started",
-                    profile.id
-                )));
+                return Err(PtyError::ShuttingDown(profile.id));
             }
             let current = self.profiles.get(profile.id).ok_or_else(|| {
                 profile_vanished_mid_spawn(profile.id, "entering the preparing phase")
@@ -210,10 +208,13 @@ impl AgentManager {
     }
 
     /// The publication section `spawn_session` runs — `publish` claims the turn slot and the handshake hold and inserts the
-    ///   session. An ordinary launch (`pending` = `None`) publishes as before. A pending launch's open publishes only while its
-    ///   entry is still its own opening and no earlier event won ([`AgentManager::earlier_winner`]), and its entry leaves in the
-    ///   same section, so a stop finds the entry or the session, never neither. `Err` = withheld: nothing was published and the
-    ///   entry is already settled — the opener settles nothing more.
+    ///   session. Any launch publishes only while no earlier event won ([`AgentManager::earlier_winner`]): `shutdown_all` sets its
+    ///   flag before it takes this lock and lists the sessions after it, so a launch published here is stopped with the rest and a
+    ///   later one is withheld; a delete marks the agent under this lock before it saves, so none is published for a profile that is
+    ///   going or gone. An ordinary launch (`pending` = `None`) has no entry — no stop reaches it here. A pending launch's open also
+    ///   publishes only while its entry is still its own opening, and its entry leaves in the same section, so a stop finds the entry
+    ///   or the session, never neither. `Err` = withheld: nothing was published, and an opener's entry is already settled — it
+    ///   settles nothing more.
     // ADR-0475
     pub(super) fn publish_in_pending_section(
         &self,
@@ -222,8 +223,18 @@ impl AgentManager {
         publish: impl FnOnce(),
     ) -> Result<(), Withheld> {
         let Some(open) = pending else {
-            publish();
-            return Ok(());
+            let withheld = {
+                let mut state = self.pending_launches.lock();
+                match self.earlier_winner(&mut state, id) {
+                    Some(withheld) => withheld,
+                    None => {
+                        publish();
+                        return Ok(());
+                    }
+                }
+            };
+            tracing::info!(agent = %id, ?withheld, "launch not published; an earlier event won");
+            return Err(withheld);
         };
         let epoch = open.epoch;
         let withheld = {
@@ -257,7 +268,7 @@ impl AgentManager {
         Err(withheld)
     }
 
-    /// The earlier event this settlement yields to, already applied to `id`'s entry — checked in order: shutdown, a stop, a
+    /// The earlier event this settlement yields to, already applied to `id`'s entry if it has one — checked in order: shutdown, a stop, a
     ///   delete saving, the profile gone (read under `pending → profiles`, memory only). A stop comes before a delete mark: the
     ///   mark sends the entry back to waiting, and a delete whose save is then refused would leave an acknowledged stop undone.
     ///   `None` = none; the caller's outcome stands.

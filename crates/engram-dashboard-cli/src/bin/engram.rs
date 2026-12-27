@@ -2277,8 +2277,17 @@ fn coerce_arg(
             _ => return Err(wrong("true or false")),
         },
         ArgKind::Json(what) => {
-            let parsed: serde_json::Value =
-                serde_json::from_str(raw).map_err(|_| wrong(&format!("a JSON {what}")))?;
+            let parsed: serde_json::Value = serde_json::from_str(raw).map_err(|_| {
+                let refusal = wrong(&format!("a JSON {what}"));
+                // The spaced spelling is the one 5.1 passes on whole whether or not an element holds a space (measured, 5.1.26100).
+                if *what == "array" && raw.trim_start().starts_with('[') {
+                    format!(
+                        "{refusal}. Windows PowerShell 5.1 drops the inner quotes of a JSON value; there write --{key} '[ \\\"a\\\", \\\"b c\\\" ]' — a backslash before each quote and a space after the ["
+                    )
+                } else {
+                    refusal
+                }
+            })?;
             let matches = match *what {
                 "array" => parsed.is_array(),
                 _ => parsed.is_object(),
@@ -4479,6 +4488,18 @@ mod tests {
             vec!["--index", "1", "--tags", "{\"a\":1}"],
         ] {
             assert!(bind(&tokens).is_err(), "{tokens:?}");
+        }
+        // PowerShell 5.1 hands `'["a","b c"]'` over without its quotes — still refused, with the spelling that arrives whole.
+        let err = bind(&["--index", "1", "--tags", "[a,b c]"]).expect_err("no quotes left");
+        assert!(
+            err.ends_with(
+                ". Windows PowerShell 5.1 drops the inner quotes of a JSON value; there write --tags '[ \\\"a\\\", \\\"b c\\\" ]' — a backslash before each quote and a space after the ["
+            ),
+            "{err}"
+        );
+        for other in ["a,b", "{\"a\":1}"] {
+            let err = bind(&["--index", "1", "--tags", other]).expect_err("not an array");
+            assert!(!err.contains("PowerShell"), "{err}");
         }
         // A value outside the vocabulary is **not** blocked here — the day the daemon widens the vocabulary an old CLI must not block a
         //   perfectly good value.

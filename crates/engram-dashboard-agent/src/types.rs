@@ -1115,6 +1115,11 @@ pub enum PtyError {
         "the agent's working folder is being changed (agent.setWorkspace) — nothing was started; start it again once that change is done"
     )]
     WorkingFolderChanging,
+    /// The daemon began shutting down before this launch was published — nothing of it runs and no last failure is recorded;
+    /// `auto_restore` stays as it was.
+    // ADR-0475
+    #[error("the daemon is shutting down; agent {0} was not started")]
+    ShuttingDown(AgentId),
     // ★Do not turn duplicate spawn requests back into an error★: "already up / already launching" is **a request with nothing to do**,
     //   answered `Ok(manager::SpawnOutcome::Moot)`. As an error, every consumer carried a list of "this error is not a real failure" and
     //   each fix of that list missed one item and stamped a failure marker on a

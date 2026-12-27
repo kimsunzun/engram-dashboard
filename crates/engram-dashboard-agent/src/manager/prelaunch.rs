@@ -245,7 +245,7 @@ mod tests {
         LaunchLease, LaunchPlan, LaunchPorts, LaunchScope, MemLaunchFs, NoopLaunchKits,
         PrepareError, Reason,
     };
-    use crate::log_capture::Capture;
+    use crate::log_capture::capture;
     use crate::profile::scripted_store::ScriptedStore;
     use crate::profile::{
         AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry,
@@ -1466,7 +1466,7 @@ mod tests {
         );
         let seen = crate::profile::LaunchInputs::of(&profile);
         let lines = Arc::new(Mutex::new(Vec::new()));
-        let settled = tracing::subscriber::with_default(Capture(lines.clone()), || {
+        let settled = capture(lines.clone(), || {
             super::settle(&profile, &seen, Ok(plan.clone()))
         });
         assert_eq!(settled.expect("settled"), plan);
