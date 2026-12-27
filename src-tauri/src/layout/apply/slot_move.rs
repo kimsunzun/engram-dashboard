@@ -10,7 +10,7 @@ use crate::layout::target::Target;
 use crate::layout::types::SlotContent;
 use crate::layout::LayoutState;
 
-/// Outcome of a slot detach (pop-out): the label of the window the content landed in + the View id of the **new tab** carrying it + that window's persistent id · number (the window's own, new or existing — as [`NewWindow`]).
+/// Outcome of a slot detach (pop-out): the label of the window the content landed in + the View id of the **new tab** carrying it + that window's persistent id · number (the window's own, new or existing — as [`NewWindow`](super::NewWindow)).
 ///
 /// The field names are the wire contract: the frontend (`viewStore.moveSlotToWindow`) reads `{window, tab, window_id, number}`. (TRD S26-window-chrome §3-2)
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
