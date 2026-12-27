@@ -1,14 +1,95 @@
-use super::*;
-use crate::conn_port as frame_port;
-use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
-use engram_dashboard_agent::harness_lookup::{HarnessHandle, HarnessListing, HarnessUnavailable};
-use engram_dashboard_protocol::{CommandListEntry, RequestId};
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
+use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
+use engram_dashboard_agent::commands::{blank_program_refusal, MISSING_HARNESS};
+use engram_dashboard_agent::failure::AgentFailureKind as CoreFailureKind;
+use engram_dashboard_agent::harness_lookup::{
+    door_ids, HarnessHandle, HarnessListing, HarnessUnavailable,
+};
+use engram_dashboard_agent::launch::Notice;
+use engram_dashboard_agent::manager::{
+    LaunchOrigin, NoticeDelivery, RenameOutcome as CoreRenameOutcome,
+};
+use engram_dashboard_agent::persistence::PROFILES_FILE;
+use engram_dashboard_agent::profile::{
+    fold_harness_id, AgentLaunch as CoreSpawnCommand, AgentOutputFormat as CoreAgentOutputFormat,
+    AgentProfile as CoreProfile, SpawnMode, StoreError, KEPT_CHILDREN_REFUSAL, KEPT_PARENT_REFUSAL,
+};
+use engram_dashboard_agent::runtime::snapshot::{
+    EntryState, RuntimeSnapshot as CoreRuntimeSnapshot,
+};
+use engram_dashboard_agent::types::{
+    AgentStatus as CoreStatus, DeliveredCopy as CoreDeliveredCopy, DropCause as CoreDropCause,
+    OutputEvent as CoreOutputEvent, QueuedInputEvent as CoreQueuedInputEvent, ReplayKind,
+    ToolCategory as CoreToolCategory, ToolOutcome as CoreToolOutcome,
+    TurnOutcome as CoreTurnOutcome,
+};
+use engram_dashboard_command::{CommandError, CommandReply, OwnerToken};
+use engram_dashboard_protocol::{
+    AgentBackendKind as WireBackendKind, AgentOutputFormat as WireAgentOutputFormat,
+    AgentSpawnCommand as WireSpawnCommand, CommandListEntry, DeliveredCopy as WireDeliveredCopy,
+    DropCause as WireDropCause, OwnerToken as WireOwnerToken,
+    QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
+    QueuedInputRow as WireQueuedInputRow, RequestId, SpawnDelivery, SubscribeAction,
+    ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
+    TurnOutcome as WireTurnOutcome,
+};
+use serde_json::value::RawValue;
+
+use super::activation::{delivery_for, spawned_event};
+use super::command_bus::note_claimed_owner;
+use super::envelopes::{decls_from_wire, envelope_from_wire, owner_from_wire};
+use super::subscribe::refuse_subscribe;
+use super::usage::usage_vendor_key;
+use super::wire::{kind_to_action, restore_outcome_to_wire, spawn_command_to_wire};
+use super::*;
+use crate::conn_port as frame_port;
+use crate::conn_port::ConnId;
+// Production never picks the user's shell: `SpawnByCwd` runs the harness or program it is sent (none = `MISSING_HARNESS`); only test
+//   fixtures spawn the default shell.
+use engram_dashboard_platform::shell::default_shell;
+
 fn rid() -> RequestId {
     RequestId(uuid::Uuid::new_v4())
+}
+
+/// The production text of this module's files, each with LF line endings. A file missing from the list fails here, so no scan below
+/// can quietly stop reading a part of the module.
+fn production_source() -> &'static str {
+    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| {
+        let parent = include_str!("../connection_core.rs");
+        let parts = [
+            ("activation", include_str!("activation.rs")),
+            ("command_bus", include_str!("command_bus.rs")),
+            ("envelopes", include_str!("envelopes.rs")),
+            ("fanout", include_str!("fanout.rs")),
+            ("input", include_str!("input.rs")),
+            ("lanes", include_str!("lanes.rs")),
+            ("log_text", include_str!("log_text.rs")),
+            ("multiview", include_str!("multiview.rs")),
+            ("profiles", include_str!("profiles.rs")),
+            ("replies", include_str!("replies.rs")),
+            ("session", include_str!("session.rs")),
+            ("stop", include_str!("stop.rs")),
+            ("subscribe", include_str!("subscribe.rs")),
+            ("usage", include_str!("usage.rs")),
+            ("wire", include_str!("wire.rs")),
+        ];
+        let declared: Vec<&str> = parent
+            .lines()
+            .filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';'))
+            .filter(|name| *name != "tests")
+            .collect();
+        assert_eq!(declared, parts.map(|(name, _)| name), "the module's files");
+        let mut text = parent.to_string();
+        for (_, part) in parts {
+            text.push_str(part);
+        }
+        text.replace("\r\n", "\n")
+    })
 }
 
 /// A wire word (lowercase) and a bus word (capitalized) hit one entry — the key is the probe's key, not the incoming spelling.
@@ -186,12 +267,11 @@ fn only_the_activations_and_the_usage_refresh_leave_the_arrival_queue() {
 /// `AgentManager::activate_profile` blocks until an outcome on a connection-declaring transport (backstop 15 s) and on a failure verdict
 /// runs the teardown `session.kill` (pump join bounded by 5 s), with no yield point. Checked from source because worker exhaustion
 /// shows only under load and this repo avoids clock assertions. The bus sibling is covered by `blocking_handler`.
-/// Blind spots: `include_str!` is one file, so a third activation place in another daemon file is out of range; the window is 5 lines,
+/// Blind spots: only this module's files are read, so a third activation place in another daemon file is out of range; the window is 5 lines,
 /// so a handover further above is caught only by axis 1 (the `mgr` receiver).
 #[test]
 fn both_ws_activation_sites_hand_the_blocking_call_to_the_pool() {
-    let src = include_str!("../connection_core.rs");
-    let production = src.split("mod tests {").next().expect("production section");
+    let production = production_source();
 
     let lines: Vec<&str> = production.lines().collect();
     let call_sites: Vec<usize> = lines
@@ -231,8 +311,7 @@ fn both_ws_activation_sites_hand_the_blocking_call_to_the_pool() {
 /// The call is the one creation body (`create_and_start(`, ADR-0348), and it waits for the codex link verdict too.
 #[test]
 fn the_by_cwd_spawn_hands_the_blocking_call_to_the_pool() {
-    let src = include_str!("../connection_core.rs");
-    let production = src.split("mod tests {").next().expect("production section");
+    let production = production_source();
 
     let lines: Vec<&str> = production.lines().collect();
     let call_sites: Vec<usize> = lines
@@ -267,8 +346,7 @@ fn the_by_cwd_spawn_hands_the_blocking_call_to_the_pool() {
 /// blocking-pool handover within a few lines above and calls it on the pool copy (`mgr`).
 #[test]
 fn the_default_preset_check_runs_on_the_blocking_pool() {
-    let src = include_str!("../connection_core.rs");
-    let production = src.split("mod tests {").next().expect("production section");
+    let production = production_source();
     let lines: Vec<&str> = production.lines().collect();
     let call_sites: Vec<usize> = lines
         .iter()
@@ -993,9 +1071,7 @@ fn refuse_subscribe_survives_full_queue() {
 // ADR-0226
 #[test]
 fn handle_subscribe_takes_the_incarnation_only_from_the_subscribe_reply() {
-    // Align to LF to find the column-0 `}` boundary below regardless of the checkout's line endings (CRLF).
-    let src = include_str!("../connection_core.rs").replace("\r\n", "\n");
-    let production = src.split("mod tests {").next().expect("production section");
+    let production = production_source();
     assert_eq!(
         production.matches("fn handle_subscribe(").count(),
         1,
@@ -1005,7 +1081,7 @@ fn handle_subscribe_takes_the_incarnation_only_from_the_subscribe_reply() {
         .split("fn handle_subscribe(")
         .nth(1)
         .expect("the body of `handle_subscribe`");
-    // This method is the last of `impl ConnectionCore`, so the body runs to the first column-0 `}` closing the impl.
+    // This method is the last of its `impl ConnectionCore`, so the body runs to the first column-0 `}` closing the impl.
     let body = &rest[..rest.find("\n}\n").expect("the brace closing the impl")];
     assert!(
         !body.contains("fn "),
@@ -6520,14 +6596,6 @@ mod launch_replies {
             delivery_for(SpawnDelivery::Withheld),
             NoticeDelivery::Withheld
         );
-    }
-
-    /// The production text up to the test module.
-    fn production_source() -> &'static str {
-        include_str!("../connection_core.rs")
-            .split("mod tests {")
-            .next()
-            .expect("production part")
     }
 
     /// The production text of the `SpawnByCwd` arm — the whole of its method.
