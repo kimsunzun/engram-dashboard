@@ -1297,7 +1297,7 @@ type LocalJoin = Result<
 /// everything else is held. This shape errs **toward the safe side** even when verbs grow or a code's meaning changes.
 ///
 /// - **`Read` is released** — running it again does not change state, and holding it would let a common lookup block that number.
-/// - **The failures to release are three = `INVALID_ARGUMENT`·`NOT_FOUND`·`CONFLICT`.** A `Write` verb may answer these three only when nothing was applied (agent `store_command_error` · the head of agent `library_commands.rs`; for the roster verbs agent side
+/// - **The failures to release are three = `INVALID_ARGUMENT`·`NOT_FOUND`·`CONFLICT`.** A `Write` verb may answer these three only when nothing was applied (agent `store_command_error` · the head of agent `library_commands/refusals.rs`; for the roster verbs agent side
 ///   `a_rejection_from_the_mutating_verbs_leaves_the_roster_untouched` pins that fact). Releasing these three keeps a caller who fixed a typo and resent with the same number from getting `ALREADY_APPLIED` for a "command that never ran".
 ///   ★One exception — a decision refusal of waking (`target` of `agent.spawn`)★: waking saves its registration and its session-id clearing separately, each only when it changes the entry (a launch that waits for its adapter saves once unchanged, to prove the store), so the second can be refused after the first was saved (ADR-0291 §3-9 partial success) — a retry gives the same result so releasing is fine.
 ///   A launch refusal of create-and-launch leaves the created agent so it comes out as `INTERNAL`, not `CONFLICT` (agent `create_and_start`).
