@@ -2,14 +2,6 @@ import { create } from 'zustand'
 
 import type { AgentInfo, AgentProfile, AgentStatus } from '../api/types'
 
-export const dummyAgents = [
-  { id: '1', name: 'Assistant', status: 'running', cost: '$0.12' },
-  { id: '2', name: 'Coder', status: 'idle', cost: '$0.21' },
-  { id: '3', name: 'Reviewer', status: 'error', cost: '$0.08' },
-]
-
-export const dummyGroups = [{ id: 'g1', name: 'Coding rules', members: ['1', '2', '3'] }]
-
 interface AgentState {
   /** The real agent list of the backend. agent-list-updated is the authoritative replacement basis (T-4). */
   agents: AgentInfo[]
@@ -25,7 +17,6 @@ interface AgentState {
    * Whether the profile list has been received even once (ADR-0148 — counterpart of agentsLoaded). The profile pull can be late or fail (the boot pull can finally fail after retries — `App.tsx` `bootPull`; other re-reads are one-shots), and reading `profiles: []` as "no profiles" would **misclassify a living corpse slot as "no target" and unmount early a view preserving the conversation**. So "no profile" is decided only after this is set (else it stays at "connecting").
    */
   profilesLoaded: boolean
-  groups: typeof dummyGroups
   selectedAgentId: string | null
   setSelectedAgent: (id: string | null) => void
   /** Full replacement on agent-list-updated. Existence/removal is decided only by this. */
@@ -44,7 +35,6 @@ export const useAgentStore = create<AgentState>(set => ({
   agentsLoaded: false,
   profiles: [],
   profilesLoaded: false,
-  groups: dummyGroups,
   selectedAgentId: null,
   setSelectedAgent: id => set({ selectedAgentId: id }),
   setAgents: agents => set({ agents, agentsLoaded: true }),
