@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::output_router::WindowLabel;
 
-/// How long the frames behind one that left are collected — VS Code's value for the same tier (ADR-0560).
+/// How long the frames behind one that left are collected — VS Code's value (ADR-0560).
 pub(super) const OUTPUT_WAIT: Duration = Duration::from_millis(5);
 
 /// The Channel body size from which the page fetches the body instead of getting it in the script (tauri 2.11.3 `ipc/channel.rs`).

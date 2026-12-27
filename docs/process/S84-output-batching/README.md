@@ -9,4 +9,5 @@ The console hands a program's output over one line at a time, and each line trav
 
 ## Documents
 
-- `trd.md` — reviewed, being built.
+- `trd.md` — built and reviewed; QA open.
+- `docs/research/terminal-output-batching-2026-12-27.md` — how other apps do it; the ground for landing this.

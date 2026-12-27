@@ -8,7 +8,7 @@
 - Both ways end in a script evaluation on one event-loop queue as long as a Channel body is under 1,024 bytes (tauri 2.11.3 `ipc/channel.rs`). So a printed line reaches the page before the event sent after it. A body of 1,024 bytes or more is fetched by the page in a second round trip and has no such order.
 - The page relies on that order: a view turns `detached` when its agent leaves the roster or the connection ends, and a detached view drops output (`protocolClient.ts` `handleOutput`). An agent that ends has no replay left to repair a lost tail.
 - The page decodes one frame per message (`tauriTransport.ts` `doRegisterOutputChannel`).
-- VS Code's middle tier holds terminal data for 5 ms and merges it (ADR-0046, Rationale).
+- VS Code holds terminal data for 5 ms and merges it, in the process that owns the pty (ADR-0046 says middle tier; corrected by `docs/research/terminal-output-batching-2026-12-27.md`).
 
 ## 2. Decisions
 
