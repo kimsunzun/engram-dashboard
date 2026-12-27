@@ -31,6 +31,7 @@ import { isRenderedItem, StructuredTextView } from './StructuredTextView'
 import { WaitStrip } from './chat/WaitRow'
 import { harnessDisplay, launchHarness } from '../../harness-display/harnessDisplay'
 import { SlotAbsenceCover } from './RuntimePanels'
+import { useAgentAbsence } from './useAgentAbsence'
 import './richBranding.css' // Where the tone class is defined (the convention that a component imports the css next to it).
 import { ScrollArea } from '../ui/scroll-area' // ADR-0053: the app-wide Radix overlay scrollbar seam
 import { REPIN_ON_SEND, useScrollFollow } from './scrollFollow/useScrollFollow'
@@ -89,27 +90,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   // Has any send gone out successfully from this instance? Then a later failed send does not revert to the first-run screen.
   const sendOkRef = useRef(false)
 
-  const agents = useAgentStore((s) => s.agents)
-  const agent = agents.find((a) => a.id === agentId) ?? null
-  // ADR-0148: did we receive the authoritative registry? — a guard so the empty registry before receipt (right after boot/reconnect) is not mistaken for "gone".
-  const agentsLoaded = useAgentStore((s) => s.agentsLoaded)
-  // Absent = terminal state ∪ unresolved after the registry is received (ADR-0148). The latter is the real outcome of a kill (the reaper removes the session from the registry,
-  //   so status does not show it); without it a dead agent's input box would stay active and could send.
-  const agentGone =
-    (agentsLoaded && agent == null) ||
-    (agent != null &&
-      (agent.status.type === 'Exited' || agent.status.type === 'Killed' || agent.status.type === 'Failed'))
-
-  // ADR-0148 / ADR-0149: a lost connection is treated like an absent agent. Only reads the existing connection state (agentClient), creating no new handle (same as ConnectionNotice);
-  //   the subscription callback fires once with the current state, so no initial sync.
-  const [connected, setConnected] = useState(() => agentClient.connectionState === 'connected')
-  useEffect(() => agentClient.onConnectionStateChange((s) => setConnected(s === 'connected')), [])
-  // Subscription phase too: socket up but agent not in the registry ('detached') or the re-request ladder exhausted ('error') — connection state alone would call these normal.
-  const subscriptionDown = phase === 'detached' || phase === 'error'
-  // ADR-0475: waiting for its runtime adapter — no session yet, so typed input is refused and the subscription stays detached (protocolClient.observeRoster).
-  //   Read from the status itself, not the phase: the phase turns 'detached' only after the subscription's connection wait, and the input must be off from the first frame.
-  const preparing = agent?.status.type === 'Preparing'
-  const agentUnavailable = agentGone || !connected || subscriptionDown || preparing
+  const { agent, gone: agentGone, connected, subscriptionDown, preparing, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
 
   // Identity label: json mode has no "which agent" signal (the terminal has the welcome banner). The name is shown on the right of WaitStrip, same rule as the tree (displayNameOf).
   const profiles = useAgentStore((s) => s.profiles)
