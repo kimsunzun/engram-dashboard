@@ -26,7 +26,7 @@
 //   `symbolRange`. A line number is refused: it slides onto other code when a line is added above it. Where entries overlap, the most
 //   specific owns the line (a symbol, key or block, then a file, then the longest folder). <reason> = a key of REASONS, <until> = its
 //   stage. An entry that covers no occurrence fails the gate too, so the list cannot outlive the code it excuses — except a
-//   test-module entry, which the declaration check above keeps honest instead.
+//   test-module entry, which the declaration check above keeps honest instead. A block marker that no entry names is an error.
 //
 // The rules live in `isOutOfScope` · `classify` · `rustTestSpans` · `testOnlyModules` · `scanText` · `parseExceptions` · `symbolRange` ·
 //   `covers`; the test (`src/util/harnessWordGate.test.ts`) exercises them. Node standard library only — no dependencies.
@@ -650,15 +650,17 @@ function itemEnd(rel, text, kind, { pos, keyForm }) {
 // A block marker is a whole comment line (Rust/TS `//`, CSS `/* */`, TOML `#`); prose that names a marker marks nothing.
 const BLOCK_MARK = /^[ \t]*(?:\/\/|\/\*|#)[ \t]*(harness-word-gate-(begin|end))[ \t]+([\w-]+)[ \t]*(?:\*\/)?[ \t]*\r?$/gm
 
+/** The block markers of `text` (classes `kind`), in order: `[{ edge: 'begin' | 'end', name, line }]` (1-based). */
+const blockMarks = (text, kind) =>
+  [...text.matchAll(BLOCK_MARK)]
+    .filter((m) => kind[m.index + m[0].indexOf(m[1])] === COMMENT)
+    .map((m) => ({ edge: m[2], name: m[3], line: text.slice(0, m.index).split('\n').length }))
+
 /** The lines between the begin and the end marker of the block `name`; `null` = not exactly one begin with exactly one end after it. */
 function blockRange(text, kind, name) {
-  const lines = { begin: [], end: [] }
-  for (const m of text.matchAll(BLOCK_MARK)) {
-    if (m[3] !== name || kind[m.index + m[0].indexOf(m[1])] !== COMMENT) continue
-    lines[m[2]].push(text.slice(0, m.index).split('\n').length)
-  }
-  if (lines.begin.length !== 1 || lines.end.length !== 1 || lines.end[0] < lines.begin[0]) return null
-  return [lines.begin[0] + 1, lines.end[0] - 1]
+  const marks = blockMarks(text, kind).filter((m) => m.name === name)
+  if (marks.map((m) => m.edge).join() !== 'begin,end') return null
+  return [marks[0].line + 1, marks[1].line - 1]
 }
 
 /**
@@ -716,7 +718,22 @@ export function gate(files, read, listText) {
       continue
     }
     e.range = symbolRange(e.path, text, e.symbol)
-    if (e.range === null) errors.push(`exception list line ${e.lineNo}: '${e.symbol}' names no item, or more than one key or block, in ${e.path}`)
+    if (e.range !== null) continue
+    const block = /^block (.+)$/.exec(e.symbol)?.[1]
+    errors.push(
+      block
+        ? `exception list line ${e.lineNo}: block '${block}' needs exactly one comment line 'harness-word-gate-begin ${block}' and one later 'harness-word-gate-end ${block}' in ${e.path}`
+        : `exception list line ${e.lineNo}: '${e.symbol}' names no item, or more than one key, in ${e.path}`,
+    )
+  }
+  // A marker no entry names excuses nothing, but reads as if it did.
+  for (const rel of files) {
+    if (isOutOfScope(rel)) continue
+    const text = read(rel)
+    if (!text.includes('harness-word-gate-')) continue
+    const listed = (name) => entries.some((e) => e.path === rel && e.symbol === `block ${name}`)
+    for (const m of blockMarks(text, classify(rel, text) ?? []))
+      if (!listed(m.name)) errors.push(`${rel}:${m.line}: no entry of the exception list names the block '${m.name}' — add '${rel}@block ${m.name}' or remove the marker`)
   }
   const testMods = new Map()
   const hits = scanFiles(files, read, testMods)

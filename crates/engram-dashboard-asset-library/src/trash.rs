@@ -1884,8 +1884,9 @@ pub enum Excluded {
 /// mutex, taken holding no other lock) is held from the read to the write. Skipped when the common git folder is not a
 /// real folder holding `HEAD` (a stale `gitdir:`), when the mount path below the repository top holds a control
 /// character, when `.git` or the common git folder is a link, when `info` or the exclude file is a link, or when a read
-/// fails other than `NotFound`; only `info` itself is made (one level). Never an error: call it after the hold, holding
-/// no library lock, and log a skip.
+/// fails other than `NotFound`; only `info` itself is made (one level) — a folder removed between the check right before
+/// the write and base `write_atomic`'s own folder step is made again. Never an error: call it after the hold, holding no
+/// library lock, and log a skip.
 // ADR-0400 decision 24
 pub fn exclude_trash(mount_folder: &Path, serial: &Mutex<()>) -> Excluded {
     let skip = |why: String| Excluded::Skipped { why };
@@ -1941,7 +1942,8 @@ pub fn exclude_trash(mount_folder: &Path, serial: &Mutex<()>) -> Excluded {
     }
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');
-    match write_atomic(&file, &bytes, OS_HOOKS) {
+    // Base `write_atomic` makes a missing folder, so a vanished `info` is refused here (as `FsStore::write_atomic` does).
+    match fs::metadata(&info).and_then(|_| write_atomic(&file, &bytes, OS_HOOKS)) {
         Ok(()) => Excluded::Added { file },
         Err(e) => skip(format!("{} not written: {e}", file.display())),
     }

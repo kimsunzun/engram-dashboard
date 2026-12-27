@@ -247,11 +247,66 @@ mod tests {
     }
 
     #[test]
+    fn a_display_text_is_refused_when_blank_and_cut_by_characters() {
+        assert_eq!(display_text("", 32), None);
+        assert_eq!(display_text("   ", 32), None);
+        // hangul-ok-begin
+        assert_eq!(display_text(&"가".repeat(10), 3).as_deref(), Some("가가가"));
+        // hangul-ok-end
+    }
+
+    #[test]
+    fn a_display_text_holding_a_control_or_invisible_format_character_is_refused() {
+        for hidden in [
+            '\u{7}',
+            '\u{202E}',
+            '\u{202A}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{061C}',
+            '\u{200B}',
+            '\u{200D}',
+            '\u{200F}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{FEFF}',
+            '\u{00AD}',
+            '\u{E0041}',
+            '\u{2028}',
+            '\u{2029}',
+        ] {
+            assert_eq!(
+                display_text(&format!("pl{hidden}us"), 32),
+                None,
+                "{hidden:?}"
+            );
+        }
+        // Just outside the ranges is not refused.
+        for plain in ['\u{2027}', '\u{2030}', '\u{2065}', '\u{E0080}', '·'] {
+            assert_eq!(
+                display_text(&format!("pl{plain}us"), 32),
+                Some(format!("pl{plain}us")),
+                "{plain:?}"
+            );
+        }
+    }
+
+    #[test]
     fn word_matching_needs_a_word_head() {
         assert!(has_word("hit a rate limit", "rate limit", false));
         assert!(!has_word("moderate limit", "rate limit", false));
         assert!(!has_word("req_14290a", "429", true));
         assert!(has_word("error 429", "429", true));
+        assert!(has_word("run /login", "login", false));
+        assert!(!has_word("bloglogin", "login", false));
+        assert!(!has_word("catalog index", "log in", false));
+    }
+
+    #[test]
+    fn a_whole_word_match_needs_a_word_end_too() {
+        assert!(has_word("status=429", "429", true));
+        assert!(!has_word("4290", "429", true));
+        assert!(has_word("4290", "429", false));
     }
 
     #[test]

@@ -540,7 +540,26 @@ describe('harness-word gate — a key entry and a block entry name lines without
     expect(keys.errors).toHaveLength(1)
     const empty = ['// harness-word-gate-begin none', 'const a = 1', '// harness-word-gate-end none']
     expect(run('src/a.ts', empty, 'src/a.ts@block none · launch-notice · S52.5').stale).toHaveLength(1)
-    expect(run('src/a.ts', empty, 'src/a.ts@block other · launch-notice · S52.5').errors).toHaveLength(1)
+  })
+
+  it('a block entry whose markers are missing, reversed or doubled says which two marker lines it needs', () => {
+    const [begin, word, end] = cases.slice(3, 7).filter((l) => !l.includes('return'))
+    for (const lines of [[word], [begin, word], [word, end], [end, word, begin], [begin, word, end, begin, word, end]]) {
+      const { errors } = run('src/cases.ts', lines, caseList)
+      expect(errors, lines.join(' | ')).toEqual([
+        "exception list line 1: block 'codex-cases' needs exactly one comment line 'harness-word-gate-begin codex-cases' and one later 'harness-word-gate-end codex-cases' in src/cases.ts",
+      ])
+    }
+  })
+
+  it('a block marker that no list entry of its file names is an error at its line', () => {
+    const marked = ['const a = 1', '// harness-word-gate-begin left', 'const b = 2', '// harness-word-gate-end left']
+    for (const list of ['', 'src/other.ts@block left · launch-notice · S52.5']) {
+      const files: Record<string, string> = { 'src/a.ts': marked.join('\n'), 'src/other.ts': cases.join('\n').replace(/codex-cases/g, 'left') }
+      const { errors } = gate(list ? Object.keys(files) : ['src/a.ts'], (rel) => files[rel], list)
+      expect(errors).toEqual([2, 4].map((n) => `src/a.ts:${n}: no entry of the exception list names the block 'left' — add 'src/a.ts@block left' or remove the marker`))
+    }
+    expect(run('src/a.test.ts', marked, '').errors).toEqual([])
   })
 })
 
