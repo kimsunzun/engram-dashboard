@@ -37,6 +37,7 @@ vi.mock('../../store/agentStore', () => ({
 
 import DomSlot from './DomSlot'
 import { agentClient } from '../../api/clientFactory'
+import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import { getFollow } from './scrollFollow/followRegistry'
 
 const AGENT = 'aaaa-bbbb-cccc-dddd'
@@ -92,6 +93,30 @@ describe('DomSlot — agent absence display (ADR-0148 decisions 1~3)', () => {
     expect(v).not.toBeNull()
     expect(v!.textContent).toBe('')
     expect(v!.querySelector('svg')).not.toBeNull()
+  })
+})
+
+// What a program printed is on the screen without waiting for more output (T-332).
+describe('DomSlot — terminal text', () => {
+  const feed = (...chunks: string[]): string => {
+    const calls = vi.mocked(agentClient.subscribeOutput).mock.calls
+    const onChunk = calls[calls.length - 1][2]
+    chunks.forEach((text, seq) => {
+      act(() => onChunk({ seq, tag: FRAME_TAG_TERMINAL_BYTES, bytes: new TextEncoder().encode(text) }))
+    })
+    return document.querySelector('[data-dom-mode="1"]')?.textContent ?? ''
+  }
+
+  it('shows a short last block that follows a finished sequence', async () => {
+    render(<DomSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    expect(feed('\x1b[32mok\x1b[0m done')).toBe('ok done')
+  })
+
+  it('shows a cursor-forward move as the blanks it stands for', async () => {
+    render(<DomSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    expect(feed('Name\x1b[4CState\x1b[2', 'Cup\x1b[0m')).toBe('Name    State  up')
   })
 })
 
