@@ -1,6 +1,6 @@
 # S75 — mobile client (Android first, iOS later; phone and tablet)
 
-The phone and tablet client of the user's own daemon. Status: design talk with the user, before the PRD. No code.
+The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0551 (one shell crate, pc/ and mobile/) · 0552 - 0555 (the phone's link, rights, refusals, terminal size) · 0556 - 0558 (Android project, restoring, settings with one window).
 
 ## Direction from the user (2026-12-24)
 
@@ -30,10 +30,19 @@ The phone and tablet client of the user's own daemon. Status: design talk with t
 
 - The first screen of the phone (`ui-proposals.md` 2 and 3) and how it treats several PCs (3a).
 - Data use on a mobile network (stage 4). Today (master 642cc870, read in code): hidden tabs keep receiving (ADR-0056), a view that attaches again asks for the whole replay (ring of 2 MB / 4096 events), although `Subscribe` already takes `after_seq`; nothing on the shell link is compressed as far as a search of the crates shows. The user decided on 2026-09-25 that dropping the subscription of a hidden view is designed with the mobile client (T-151).
-- Does `src-tauri` build for Android at all? Not tried. Korean input in the terminal and chat speed in the phone WebView: not measured.
+- Korean input in the terminal and chat speed in the phone WebView: not measured.
 - The two-PC check of S37 (iroh) was run at home 2026-12-26/27: PC to PC works, also over a phone hotspot; the checks left are in `docs/unverified-tests.md` on the S69 branch. It covers daemon to daemon only; a phone client's own connection (T-183) does not exist yet.
 
 ## Documents
+
+| Design | Status |
+|---|---|
+| `trd-structure.md` - stage 1: PC-only shell code moves to `pc/` | reviewed, being built (P1 in) |
+| `trd-port.md` - stage 2: the PC screens on Android | reviewed, not started |
+| `trd-phone-link.md` - stage 3: the phone's link to the PC | reviewed, daemon part L2a being built |
+
+- `android-spike.md` — what stopped the shell on Android and what works (2026-12-27).
+- `../../research/mobile-port-and-link-conventions-2026-12-27.md` — how other products do what stages 2 and 3 need.
 
 - `ui-proposals.md` — UI proposals for phone and tablet, each with its basis (2026-12-27, not decided).
 - `../../research/narrow-desktop-window-and-breakpoints-2026-12-27.md` — narrow PC windows and the phone / tablet limits.
