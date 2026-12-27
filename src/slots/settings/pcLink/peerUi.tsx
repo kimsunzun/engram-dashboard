@@ -947,7 +947,10 @@ export function RequestButtons({
           {starting ? t('pcLink.startingFresh') : t('peers.startFresh')}
         </ConfirmButton>
         <SendButton {...send('no', 'peers.deny')} {...no} testId="peers-not-this-run" label={t('peers.notThisRun')} busyLabel={t('pcLink.saving')} />
-        <SendButton {...send('yes', 'peers.approve')} testId="peers-adopt" label={t('peers.adopt')} busyLabel={t('pcLink.adopting')} />
+        {/* The daemon would refuse it now; the question's notes say why. */}
+        {request.takes_yes !== false && (
+          <SendButton {...send('yes', 'peers.approve')} testId="peers-adopt" label={t('peers.adopt')} busyLabel={t('pcLink.adopting')} />
+        )}
       </>
     )
   }

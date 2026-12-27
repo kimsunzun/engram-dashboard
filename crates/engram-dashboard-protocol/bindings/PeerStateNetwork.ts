@@ -6,7 +6,7 @@
  */
 export type PeerStateNetwork = { 
 /**
- * Connect with other PCs — nothing runs while off.
+ * Connect with other PCs — no PC links while off. Phones have a switch of their own ([`PeerState::phone_access`]).
  */
 enabled: boolean, 
 /**

@@ -301,7 +301,9 @@ impl ConnectionHandler for AgentConnection {
                 .usage()
                 .attach(conn_id, ConnUsageOutlet::new(frames.clone()));
             // The peer-state entry likewise: nothing goes out before the connection subscribes (ADR-0394).
-            self.core.peer_state().attach(conn_id, frames.clone());
+            self.core
+                .peer_state()
+                .attach(conn_id, &self.session.origin, frames.clone());
         })
     }
 
@@ -1158,7 +1160,7 @@ mod tests {
     struct OneState;
 
     impl crate::peer_state::PeerStateSource for OneState {
-        fn state(&self) -> engram_dashboard_protocol::PeerState {
+        fn state(&self, _: crate::peer_state::Reader) -> engram_dashboard_protocol::PeerState {
             engram_dashboard_protocol::PeerState {
                 state: "ready".into(),
                 reason: None,
@@ -1170,6 +1172,8 @@ mod tests {
                 endpoint_error: None,
                 pcs: vec![],
                 knocks: vec![],
+                phone_access: false,
+                phones: vec![],
                 nearby: vec![],
                 requests: vec![],
                 actions: vec![],

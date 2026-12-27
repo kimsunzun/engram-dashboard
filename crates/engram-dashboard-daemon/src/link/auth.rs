@@ -17,7 +17,7 @@ pub(crate) struct AuthCheck {
     protocol_version: u32,
 }
 
-/// Why the first frame was refused. `message` goes to the client as the handshake `Error` text and the close reason; `kind` picks the close code (`RejectKind::close_code`).
+/// Why the first frame was refused. `message` goes to the client as the handshake `Error` text; at the PC app's door also as the close reason, and there `kind` picks the close code (`RejectKind::close_code`). The phones' door closes with a reason of its own ([`super::client::refusal`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) kind: RejectKind,

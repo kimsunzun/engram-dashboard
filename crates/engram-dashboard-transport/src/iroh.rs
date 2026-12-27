@@ -46,7 +46,7 @@
 //! dialer reads it back through [`crate::TransportEvent::refusal`]) → an accept permit, shared by all protocols ([`IrohAcceptPolicy::max_pending`]; none free → closed with
 //! [`CloseCode::GOING_AWAY`], not a refusal) → bi-stream accept and the preamble under [`IrohAcceptPolicy::stream_accept_timeout`] (missed, wrong, or the
 //! stream ended or reset first → closed with [`CloseCode::PROTOCOL_ERROR`], permit released) → the ready queue that [`Listener::accept`] reads, so `accept` stays cancel-safe. Neither a refused nor a
-//! silent dialer holds a permit past that timeout. [`LinkInfo::peer_key`] = the authenticated 32-byte key; [`LinkInfo::protocol`] = the ALPN it came
+//! silent dialer holds a permit past that timeout. What `accept_if` attached to its yes ([`crate::Pass`]) goes with the link, or is dropped with it. [`LinkInfo::peer_key`] = the authenticated 32-byte key; [`LinkInfo::protocol`] = the ALPN it came
 //! in on; [`LinkInfo::remote`] = the observed address (diagnostics only).
 //!
 //! ## Dialing
@@ -141,7 +141,7 @@ use crate::clock::{with_deadline, Clock, Elapsed};
 use crate::frame::{Close, CloseCode, Frame};
 use crate::link::{
     Accepted, Address, DialFailure, Dialer, LinkError, LinkInfo, LinkRead, LinkRefusal, LinkRx,
-    LinkTx, Listener, PermitPool, RejectKind,
+    LinkTx, Listener, Pass, PermitPool, RejectKind,
 };
 use crate::mask::mask_reason;
 
@@ -268,8 +268,9 @@ impl fmt::Debug for IrohConfig {
     }
 }
 
-/// The gate of [`IrohAcceptPolicy::accept_if`] — the peer's authenticated 32-byte key and the protocol (its ALPN) in, accept or why not out.
-pub type AcceptIf = dyn Fn(&[u8; 32], &[u8]) -> Result<(), LinkRefusal> + Send + Sync;
+/// The gate of [`IrohAcceptPolicy::accept_if`] — the peer's authenticated 32-byte key and the protocol (its ALPN) in, accept or why not out. A yes may
+/// carry a [`Pass`]: it goes with that link to [`Accepted::take_pass`].
+pub type AcceptIf = dyn Fn(&[u8; 32], &[u8]) -> Result<Option<Pass>, LinkRefusal> + Send + Sync;
 
 /// The accepting side's policy. ★No `Default`★ — like `ws::AcceptPolicy`, every value is the consumer's choice.
 #[derive(Clone)]
@@ -491,9 +492,11 @@ impl IrohEndpoint {
         Ok(())
     }
 
-    /// Tells iroh that this machine's network may have changed, so that it binds anew and looks for paths again now. ★Needed on Android★, where native code
-    /// cannot see it (`Endpoint::network_change` docs); harmless when nothing changed. Live links stay; a peer waiting out a backoff is the registry's
-    /// ([`crate::Peer::reconnect_if_waiting`]).
+    /// Asks iroh to look at this machine's network interfaces again. ★Needed on Android★, where native code cannot see that they changed
+    /// (`Endpoint::network_change` docs). ★The call only hands the request over★: iroh compares a moment after it returned, and ★does nothing when the
+    /// interfaces are as they were★ — no new bind, no look for paths. It binds anew only when it takes the change for a major one. So a link that is dead over
+    /// the same interfaces (back on the same Wi-Fi after a sleep) is not helped by this: ending that link and dialing again is what recovers it. Live links
+    /// stay; a peer waiting out a backoff is the registry's ([`crate::Peer::reconnect_if_waiting`]).
     pub async fn network_change(&self) {
         self.inner.endpoint.network_change().await;
     }
@@ -1309,11 +1312,15 @@ async fn admit(incoming: Incoming, gate: Arc<Gate>, ready: mpsc::Sender<Accepted
         conn.close(close_code(CloseCode::GOING_AWAY), b"protocol not offered");
         return;
     };
-    if let Err(why) = (gate.policy.accept_if)(&key, &protocol) {
-        let close = why.close();
-        conn.close(close_code(close.code), close.reason.as_bytes());
-        return;
-    }
+    // Dropped with the connection on every way out below.
+    let pass = match (gate.policy.accept_if)(&key, &protocol) {
+        Ok(pass) => pass,
+        Err(why) => {
+            let close = why.close();
+            conn.close(close_code(close.code), close.reason.as_bytes());
+            return;
+        }
+    };
     let Some(permit) = gate.permits.try_take() else {
         conn.close(close_code(CloseCode::GOING_AWAY), b"accept queue full");
         return;
@@ -1350,7 +1357,7 @@ async fn admit(incoming: Incoming, gate: Arc<Gate>, ready: mpsc::Sender<Accepted
     };
     gate.paths.follow(&conn);
     let (tx, rx) = split_link(conn, send, recv, max_payload);
-    let accepted = Accepted::new(tx, rx, info, upgraded_at, permit);
+    let accepted = Accepted::new(tx, rx, info, upgraded_at, permit).with_pass(pass);
     // Full is unreachable (capacity comment in `IrohEndpoint::bind`); Closed = the listener was dropped. Either way the link closes here.
     let _ = ready.try_send(accepted);
 }
@@ -1742,6 +1749,61 @@ mod tests {
             parse_dial_address(&dial_address(&key, &[])).unwrap(),
             (key, Vec::new())
         );
+    }
+
+    /// A list change that lands while a connection still shakes hands on the old list: the TLS layer let the protocol through, the list has it no more. Told as
+    /// leaving, before the gate and without a permit.
+    // ADR-0552
+    #[tokio::test]
+    async fn a_protocol_taken_off_under_a_running_handshake_is_told_going_away_before_the_gate() {
+        use std::sync::atomic::AtomicUsize;
+
+        let protocol = IrohProtocol {
+            alpn: b"engram/test/1".to_vec(),
+            max_payload: 1024,
+        };
+        let asked = Arc::new(AtomicUsize::new(0));
+        let bind = |seed: u8, protocols: Vec<IrohProtocol>| {
+            let asked = asked.clone();
+            IrohEndpoint::bind(
+                IrohConfig {
+                    secret_key: [seed; 32],
+                    protocols,
+                    listen_port: 0,
+                    loopback_only: true,
+                    relay: Helper::Disabled,
+                    address_lookup: Helper::Disabled,
+                    lan: None,
+                },
+                IrohAcceptPolicy {
+                    accept_if: Arc::new(move |_: &[u8; 32], _: &[u8]| {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        Ok(None)
+                    }),
+                    handshake_timeout: Duration::from_secs(10),
+                    stream_accept_timeout: Duration::from_secs(10),
+                    max_pending: 1,
+                },
+                Arc::new(crate::clock::SystemClock),
+            )
+        };
+        let (a, _a_listener) = bind(71, Vec::new()).await.unwrap();
+        let (b, b_listener) = bind(72, vec![protocol.clone()]).await.unwrap();
+        // Only our list: what the TLS layer offers stays, as for a handshake it began before the change.
+        b.inner.offered.lock().clear();
+
+        let target = dial_address(&b.id(), &b.bound_addrs());
+        let closed = match a.dialer(protocol).dial(&target).await {
+            Err(DialFailure::Unreachable(why)) => why.going_away,
+            Err(refused) => panic!("told as a refusal: {refused:?}"),
+            Ok((_tx, mut rx)) => matches!(
+                rx.recv().await,
+                Ok(LinkRead::Closed(Some(close))) if close.code == CloseCode::GOING_AWAY
+            ),
+        };
+        assert!(closed, "going away");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the gate was asked");
+        assert_eq!((b_listener.permits_in_use(), b_listener.queued()), (0, 0));
     }
 
     #[test]
@@ -2158,7 +2220,7 @@ mod tests {
     /// [`IrohEndpoint::bind`]'s own path with `recorder` standing in for iroh's mDNS service.
     async fn bind_with_lan(config: IrohConfig, recorder: &Arc<Recorder>) -> IrohEndpoint {
         let accept = IrohAcceptPolicy {
-            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(())),
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(None)),
             handshake_timeout: Duration::from_secs(10),
             stream_accept_timeout: Duration::from_secs(10),
             max_pending: 4,
@@ -2315,7 +2377,7 @@ mod tests {
             ..loopback(7)
         };
         let accept = IrohAcceptPolicy {
-            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(())),
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(None)),
             handshake_timeout: Duration::from_secs(10),
             stream_accept_timeout: Duration::from_secs(10),
             max_pending: 4,

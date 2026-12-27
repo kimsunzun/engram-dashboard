@@ -19,7 +19,13 @@
 //! Marking comes first: [`AdmissionBook::cut`] returns with the mark set, so its caller marks before it writes a file. The link closes on
 //!   the mark by itself (`link::server`).
 //!
-//! Lock: one leaf mutex over the entries; marks are set and references released outside it.
+//! ★A decision about a phone belongs to one admission★: the accept gate enters it before it asks the list (`link::peer::runtime`), and it goes with
+//!   that one link from there on. A link whose admission was cut on the way does not come back to life when the phone is added again.
+//!
+//! What must not follow a cut at all runs inside [`Mark::while_open`]: a cut waits for it, so it is done before the mark or not at all.
+//!
+//! Locks: one leaf mutex over the entries; marks are set and references released outside it. Each mark's own lock is held while a `while_open` runs,
+//!   which may take leaf locks and never waits or marks.
 // ADR-0552
 
 use std::collections::BTreeMap;
@@ -32,8 +38,6 @@ use tokio::sync::watch;
 use crate::link::peer::id::PeerId;
 
 /// Why a phone's link is refused or cut.
-// The first two are given by the phone list and its switch (S75 L3).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneCut {
     /// Not on the list of phones, or removed from it.
@@ -61,14 +65,19 @@ impl Admission {
         &self.0.phone
     }
 
+    /// Never used twice.
+    pub(crate) fn number(&self) -> u64 {
+        self.0.number
+    }
+
     /// The mark. `None` = the phone may start work.
     pub(crate) fn mark(&self) -> Option<PhoneCut> {
         *self.0.mark.borrow()
     }
 
     /// The mark for one that starts no work and so must not keep the admission in the book.
-    pub(crate) fn mark_only(&self) -> watch::Receiver<Option<PhoneCut>> {
-        self.0.mark.subscribe()
+    pub(crate) fn mark_only(&self) -> Mark {
+        Mark(self.0.mark.subscribe())
     }
 
     /// Resolves once the mark is set — at once when it already is.
@@ -89,6 +98,25 @@ impl Admission {
             }
             first
         })
+    }
+}
+
+/// One admission's mark without a hold on the admission ([`Admission::mark_only`]).
+#[derive(Clone)]
+pub(crate) struct Mark(watch::Receiver<Option<PhoneCut>>);
+
+impl Mark {
+    pub(crate) fn get(&self) -> Option<PhoneCut> {
+        *self.0.borrow()
+    }
+
+    /// Runs `then` unless the mark is set. ★A cut waits for it★ — keep it short, and neither look at this mark nor cut inside it.
+    pub(crate) fn while_open<T>(&self, then: impl FnOnce() -> T) -> Result<T, PhoneCut> {
+        let mark = self.0.borrow();
+        match *mark {
+            Some(why) => Err(why),
+            None => Ok(then()),
+        }
     }
 }
 
@@ -131,15 +159,13 @@ struct Entries {
 #[derive(Clone, Default)]
 pub struct AdmissionBook(Arc<Mutex<Entries>>);
 
-// The makers of admissions and the cuts of one phone come with the phone list (S75 L3).
-#[allow(dead_code)]
 impl AdmissionBook {
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// Admits one link of `phone` — after the list said yes. Adding the same phone again gives a new number: a link admitted before a cut
-    ///   stays cut.
+    /// Enters one link of `phone`. ★The caller asks the list after this★: whatever takes the phone's rights away later finds the admission, and what
+    ///   took them before is in the list's answer. Adding the same phone again gives a new number: a link entered before a cut stays cut.
     pub(crate) fn admit(&self, phone: PeerId) -> Admission {
         let mut entries = lock(&self.0);
         entries.last_number += 1;
@@ -170,6 +196,11 @@ impl AdmissionBook {
         self.cut_all(PhoneCut::GoingAway)
     }
 
+    /// The daemon is stopping ([`AdmissionBook::close`]).
+    pub(crate) fn is_closed(&self) -> bool {
+        lock(&self.0).closed
+    }
+
     fn mark(&self, why: PhoneCut, which: impl Fn(&Entry) -> bool) -> usize {
         // Collected first: releasing the last reference to an entry takes this lock again (`Entry::drop`).
         let held: Vec<Admission> = lock(&self.0)
@@ -188,21 +219,39 @@ impl AdmissionBook {
         marked
     }
 
-    /// How many admissions of `phone` may still start work.
+    /// The admissions of `phone` something still holds.
     #[cfg(test)]
-    pub(crate) fn open_of(&self, phone: &PeerId) -> usize {
+    fn held_of(&self, phone: &PeerId) -> Vec<Admission> {
         let held: Vec<Arc<Entry>> = lock(&self.0)
             .open
             .values()
             .filter_map(Weak::upgrade)
             .collect();
-        held.iter().filter(|entry| entry.phone == *phone).count()
+        held.into_iter()
+            .map(Admission)
+            .filter(|admission| admission.phone() == phone)
+            .collect()
+    }
+
+    /// How many admissions of `phone` are in the book.
+    #[cfg(test)]
+    pub(crate) fn open_of(&self, phone: &PeerId) -> usize {
+        self.held_of(phone).len()
+    }
+
+    /// How many of them are not cut.
+    #[cfg(test)]
+    pub(crate) fn uncut_of(&self, phone: &PeerId) -> usize {
+        let held = self.held_of(phone);
+        held.iter().filter(|a| a.mark().is_none()).count()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn phone(byte: u8) -> PeerId {
         PeerId::from_bytes([byte; 32])
@@ -267,9 +316,42 @@ mod tests {
     fn an_admission_made_after_the_book_closed_is_born_cut() {
         let book = AdmissionBook::new();
         let before = book.admit(phone(1));
+        assert!(!book.is_closed());
         assert_eq!(book.close(), 1);
+        assert!(book.is_closed());
         assert_eq!(before.mark(), Some(PhoneCut::GoingAway));
         assert_eq!(book.admit(phone(1)).mark(), Some(PhoneCut::GoingAway));
+    }
+
+    /// A cut that comes while something runs under the open mark sets it only once that is done; nothing runs after it.
+    #[test]
+    fn a_cut_waits_for_what_runs_while_the_mark_is_open() {
+        let book = AdmissionBook::new();
+        let admission = book.admit(phone(1));
+        let mark = admission.mark_only();
+        let (cutting, cut_done) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let cut = mark
+                .while_open(|| {
+                    let cut = scope.spawn(|| {
+                        cutting.store(true, Ordering::SeqCst);
+                        book.cut(&phone(1), PhoneCut::NotAdded);
+                        cut_done.store(true, Ordering::SeqCst);
+                    });
+                    while !cutting.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    // Turns enough for a cut that does not wait to come back.
+                    for _ in 0..10_000 {
+                        assert!(!cut_done.load(Ordering::SeqCst), "the cut did not wait");
+                        std::thread::yield_now();
+                    }
+                    cut
+                })
+                .expect("open");
+            cut.join().unwrap();
+        });
+        assert_eq!(mark.while_open(|| ()), Err(PhoneCut::NotAdded));
     }
 
     #[tokio::test]

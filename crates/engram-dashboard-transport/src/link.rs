@@ -3,6 +3,7 @@
 //! ★dyn, not generic★ — different transports (a local WS peer, a later TLS peer) must mix in one [`crate::Registry`], which a generic parameter cannot express; a dyn call per
 //! frame is noise next to a syscall (ADR-0177 decision 7). ★No `async fn` in trait★ — not dyn-compatible, so futures are boxed (`BoxFuture`, as the daemon's `conn_port`).
 
+use std::any::Any;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -246,7 +247,12 @@ pub struct Accepted {
     pub(crate) info: LinkInfo,
     pub(crate) upgraded_at: Instant,
     pub(crate) permit: ConnPermit,
+    pub(crate) pass: Option<Pass>,
 }
+
+/// What a consumer's accept gate attached to its yes, opaque here. Between that yes and the moment the consumer takes the link the peer still has to open its
+/// stream; what the consumer decided about it is found again with the link, not looked up a second time by its key.
+pub type Pass = Box<dyn Any + Send>;
 
 impl Accepted {
     /// Built by the transport. `tx` · `rx` are the pair of one link; `upgraded_at` = when the link became able to carry frames (WS: after the upgrade response).
@@ -266,11 +272,21 @@ impl Accepted {
             info,
             upgraded_at,
             permit,
+            pass: None,
         }
+    }
+
+    pub(crate) fn with_pass(self, pass: Option<Pass>) -> Self {
+        Self { pass, ..self }
     }
 
     pub fn info(&self) -> &LinkInfo {
         &self.info
+    }
+
+    /// The [`Pass`] of the gate that let this link in, once; `None` = it attached none, or the listener has no gate.
+    pub fn take_pass(&mut self) -> Option<Pass> {
+        self.pass.take()
     }
 
     pub fn upgraded_at(&self) -> Instant {
@@ -392,7 +408,7 @@ impl RejectKind {
     /// Reads the code the peer carried when it closed during the handshake; `None` = not a rejection (could not connect — spends budget). ★The normal-exit family is not a rejection★ —
     /// `1000` · `1001` and [`CloseCode::GOING_AWAY`] mean 「I am leaving」; read as rejections the dialer would give up on every clean daemon exit. `0` is QUIC's close
     /// without an application code (ADR-0388) — the iroh adapter already reads it as [`LinkRead::Closed`]`(None)`, and it is no rejection here either. ★Only
-    /// [`CloseCode::HANDSHAKE_REJECTED`] and the codes of a [`LinkRefusal`] are [`RejectKind::Terminal`]★ (ADR-0554: when to ask again is the consumer's rule); other codes are deliberate peer rejections but giving up on an unknown code would persist until user action, so they redial (spend budget).
+    /// [`CloseCode::HANDSHAKE_REJECTED`] and the codes of a [`LinkRefusal`] except `GoingAway` are [`RejectKind::Terminal`]★ (ADR-0554: when to ask again is the consumer's rule); other codes are deliberate peer rejections but giving up on an unknown code would persist until user action, so they redial (spend budget).
     pub fn of(code: CloseCode) -> Option<Self> {
         if matches!(code.0, 0 | 1000 | 1001) || code == CloseCode::GOING_AWAY {
             return None;
@@ -408,8 +424,9 @@ impl RejectKind {
 }
 
 /// Why the accepting side does not take a link, as the dialer reads it. Said at the accept gate (`iroh::AcceptIf`), in the handshake ([`HandshakeStep::Refuse`]) or by a
-/// consumer closing a link ([`LinkRefusal::close`]); read from [`crate::TransportEvent::refusal`]. ★The close code says which★; the close text is a fixed diagnostic,
-/// except that `Version` carries its number there ([`LinkRefusal::read`] is the only reader).
+/// consumer closing a link ([`LinkRefusal::close`]); read from [`crate::TransportEvent::refusal`]. ★Typed only until the handshake ends★: the close of a link that was
+/// live reaches the dialer as a lost link without its code, so a consumer that cuts one says why only at the next dial. ★The close code says which★; the close text is a
+/// fixed diagnostic, except that `Version` carries its number there ([`LinkRefusal::read`] is the only reader).
 // ADR-0554, ADR-0342
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRefusal {

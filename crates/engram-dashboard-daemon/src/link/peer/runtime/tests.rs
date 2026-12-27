@@ -19,7 +19,7 @@ use crate::link::peer::wire::DuplicateKind;
 
 mod mail;
 
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A relay on this machine that is not there — a network setting that differs without contacting anything outside.
 const LOCAL_RELAY: &str = "http://127.0.0.1:1";
@@ -44,7 +44,7 @@ fn bystander(n: u8) -> TrustedPeer {
     entry(PeerId::from_bytes([n; 32]), &format!("bystander{n}"), None)
 }
 
-async fn wait_until(
+pub(crate) async fn wait_until(
     link: &PeerLink,
     what: &str,
     patience: Duration,
@@ -68,7 +68,7 @@ async fn wait_until(
     }
 }
 
-fn online_of(snapshot: &PeerSnapshot, id: &PeerId) -> Option<Online> {
+pub(crate) fn online_of(snapshot: &PeerSnapshot, id: &PeerId) -> Option<Online> {
     snapshot
         .peers
         .iter()
@@ -76,7 +76,7 @@ fn online_of(snapshot: &PeerSnapshot, id: &PeerId) -> Option<Online> {
         .map(|p| p.online)
 }
 
-fn is_up(snapshot: &PeerSnapshot) -> bool {
+pub(crate) fn is_up(snapshot: &PeerSnapshot) -> bool {
     matches!(snapshot.endpoint, EndpointView::Up { .. })
 }
 
@@ -84,11 +84,92 @@ fn live_links(link: &PeerLink, id: &PeerId) -> usize {
     lock(&link.core.book).live_links(id)
 }
 
-async fn wait_online(link: &PeerLink, id: &PeerId) {
+pub(crate) async fn wait_online(link: &PeerLink, id: &PeerId) {
     wait_until(link, "online", PATIENCE, |s| {
         online_of(s, id) == Some(Online::Online)
     })
     .await;
+}
+
+/// How often this PC has dialed `id`.
+pub(crate) fn dials(link: &PeerLink, id: &PeerId) -> u64 {
+    lock(&link.core.dials).get(id).copied().unwrap_or(0)
+}
+
+/// Whether the endpoint has a link with `id` open, a PC's or a phone's.
+pub(crate) fn has_link(link: &PeerLink, id: &PeerId) -> bool {
+    lock(&link.core.paths).contains_key(id)
+}
+
+/// Takes a phone off the published list and marks no admission — as a removal looks to a link admitted right after its mark went by.
+pub(crate) fn unlist_unmarked(link: &PeerLink, phone: &PeerId) {
+    link.core
+        .narrow(|published| published.phones.retain(|listed| listed.id != *phone));
+}
+
+/// Accepts the list that waits, as a person who read the question about it does.
+fn accept_as_shown(link: &PeerLink) -> Result<(), PeerError> {
+    let shown = link.snapshot().list_to_accept.expect("a list waits");
+    link.accept_list(&shown)
+}
+
+/// A link of the phone `id` came up and ended.
+fn phone_linked(link: &PeerLink, id: PeerId) {
+    let admission = link.core.phones.admissions.admit(id);
+    drop(link.core.clone().linked(&admission));
+}
+
+/// Links the accept gate let in so far.
+pub(crate) fn let_in(link: &PeerLink) -> u64 {
+    link.core.let_in.load(Ordering::Acquire)
+}
+
+/// Holds the actor once it has handled everything sent before: what comes from here on waits until the answer is told to go on.
+pub(crate) async fn hold_actor(link: &PeerLink) -> oneshot::Sender<()> {
+    let (held_tx, held) = oneshot::channel();
+    let (go_on, go_on_rx) = oneshot::channel();
+    link.core.tx.send(Msg::Hold(held_tx, go_on_rx)).unwrap();
+    held.await.unwrap();
+    go_on
+}
+
+/// A point a blocking operation waits at.
+pub(crate) struct Held {
+    reached: Option<std::sync::mpsc::Receiver<()>>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+type Hold = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl Held {
+    fn new() -> (Self, Hold) {
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let held = Self {
+            reached: Some(reached),
+            release,
+        };
+        (held, (reached_tx, release_rx))
+    }
+
+    pub(crate) async fn reached(&mut self) {
+        let reached = self.reached.take().expect("waited for once");
+        tokio::task::spawn_blocking(move || reached.recv_timeout(PATIENCE))
+            .await
+            .unwrap()
+            .expect("the operation got there");
+    }
+
+    pub(crate) fn release(self) {
+        self.release.send(()).unwrap();
+    }
+}
+
+/// The next write of the key or the list waits right before it touches the file.
+pub(crate) fn hold_write(link: &PeerLink) -> Held {
+    let (held, hold) = Held::new();
+    lock(&link.core.store).write_hold = Some(hold);
+    held
 }
 
 /// Two PCs linked by B dialing A (A has no address for B).
@@ -107,7 +188,7 @@ async fn linked_pair(
 }
 
 /// Every message the actor got before this one has been handled (it handles them in order) — a checkpoint for "it did not happen".
-async fn settled(link: &PeerLink) {
+pub(crate) async fn settled(link: &PeerLink) {
     let (answer, wait) = oneshot::channel();
     link.core
         .tx
@@ -269,6 +350,263 @@ async fn the_switch_off_closes_the_links_and_on_reconnects() {
     b.stop().await;
 }
 
+/// ADR-0552 decision 5: with phones on and PCs off a PC that reaches the gate in the moment before the offer changes is told to come back and
+///   makes no row, and the endpoint offers the phones' protocol alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_pc_makes_no_row_while_only_phones_may_link() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    a.set_network(NetworkSettings {
+        enabled: false,
+        phone_access: true,
+        ..quiet(free_port())
+    })
+    .unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    assert_eq!(a.core.gate(&[0x5A; 32], ALPN), Err(LinkRefusal::GoingAway));
+    assert!(a.snapshot().knocks.is_empty());
+    let offered: Vec<_> = offered_protocols(false)
+        .into_iter()
+        .map(|protocol| protocol.alpn)
+        .collect();
+    assert_eq!(offered, [PHONE_LINK_PROTOCOL.to_vec()]);
+    a.stop().await;
+}
+
+/// ADR-0552 decision 5: an off ends the links that stood, also when the switch is on again before the actor looks — B is linked anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_off_and_on_again_before_the_actor_looks_still_ends_the_links() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, a_id, _, b, b_id) = linked_pair(&da, &db).await;
+    let (links, endpoints) = (lock(&a.core.resyncs).epoch, bring_ups(&a));
+    let old = lock(&a.core.book).chosen(&b_id).expect("linked");
+    let go_on = hold_actor(&a).await;
+    for on in [false, true] {
+        a.patch_network(&NetworkPatch {
+            enabled: Some(on),
+            ..NetworkPatch::default()
+        })
+        .unwrap();
+    }
+    go_on.send(()).unwrap();
+    settled(&a).await;
+    assert_ne!(lock(&a.core.resyncs).epoch, links, "started anew");
+    assert_ne!(
+        lock(&a.core.book).chosen(&b_id),
+        Some(old),
+        "that link went"
+    );
+    assert_eq!(bring_ups(&a), endpoints, "on the same endpoint");
+    wait_online(&a, &b_id).await;
+    wait_online(&b, &a_id).await;
+    a.stop().await;
+    b.stop().await;
+}
+
+/// A row offers to add what asked. While PCs may not link it is not shown — adding that PC would not let it in — and it is back with the switch; that
+///   it tried is known all along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pcs_row_is_shown_only_while_pcs_may_link() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let id = PeerId::from_bytes([0x5A; 32]);
+    assert_eq!(
+        a.core.gate(id.as_bytes(), ALPN),
+        Err(LinkRefusal::NotAccepted)
+    );
+    let shown = |a: &PeerLink| a.snapshot().knocks.iter().any(|knock| knock.id == id);
+    assert!(shown(&a));
+    for on in [false, true] {
+        a.patch_network(&NetworkPatch {
+            enabled: Some(on),
+            phone_access: Some(true),
+            ..NetworkPatch::default()
+        })
+        .unwrap();
+        assert_eq!(shown(&a), on);
+        assert!(a.snapshot().knocked(&id));
+    }
+    a.stop().await;
+}
+
+/// The clean-up of a removal takes the removed one's "last connected", never that of the same key added again since — nor does the actor's, with a list
+///   it read before the add.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_clean_up_leaves_what_was_added_again() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    let phone = TrustedPhone {
+        id: PeerId::from_bytes([0x91; 32]),
+        name: "Galaxy S24".to_string(),
+    };
+    let other_pc = bystander(0x92);
+    let seen = |a: &PeerLink, id: &PeerId| lock(&a.core.addrs).last_connected_ms(id);
+
+    a.add_phone(phone.clone()).unwrap();
+    phone_linked(&a, phone.id);
+    a.add(other_pc.clone()).unwrap();
+    a.core.note_link_up(other_pc.id);
+    for of_a_phone in [true, false] {
+        let id = if of_a_phone { phone.id } else { other_pc.id };
+        assert!(seen(&a, &id).is_some());
+        let (mut held, hold) = Held::new();
+        *lock(&a.core.removed_hold) = Some(hold);
+        let removing = a.clone();
+        let removal = tokio::task::spawn_blocking(move || match of_a_phone {
+            true => removing.remove_phone(&id).map(|done| done.saved),
+            false => removing.remove(&id).map(|done| done.saved),
+        });
+        held.reached().await;
+        assert_eq!(seen(&a, &id), None, "the removed one's went");
+        if of_a_phone {
+            a.add_phone(phone.clone()).unwrap();
+            phone_linked(&a, id);
+        } else {
+            a.add(other_pc.clone()).unwrap();
+            a.core.note_link_up(id);
+        }
+        held.release();
+        removal.await.unwrap().unwrap().unwrap();
+        settled(&a).await;
+        assert!(seen(&a, &id).is_some(), "of a phone: {of_a_phone}");
+    }
+
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    *lock(&a.core.reconcile_hold) = Some((reached_tx, release_rx));
+    a.edit(
+        &other_pc.id,
+        PeerEdit {
+            name: Some("renamed".to_string()),
+            address: None,
+        },
+    )
+    .unwrap();
+    reached.await.unwrap();
+    let late = TrustedPhone {
+        id: PeerId::from_bytes([0x93; 32]),
+        name: "late".to_string(),
+    };
+    a.add_phone(late.clone()).unwrap();
+    phone_linked(&a, late.id);
+    release.send(()).unwrap();
+    settled(&a).await;
+    assert!(seen(&a, &late.id).is_some());
+    a.stop().await;
+}
+
+/// "Connected" is said of a link that stands: one that was cut and is still being cleaned up does not count for the phone added again since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_link_does_not_count_as_connected_while_it_is_cleaned_up() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let phone = TrustedPhone {
+        id: PeerId::from_bytes([0x91; 32]),
+        name: "Galaxy S24".to_string(),
+    };
+    a.add_phone(phone.clone()).unwrap();
+    a.set_network(NetworkSettings {
+        enabled: false,
+        phone_access: true,
+        ..quiet(free_port())
+    })
+    .unwrap();
+    let connected = |a: &PeerLink| a.snapshot().phones[0].connected;
+    let admissions = &a.core.phones.admissions;
+    let of_old = admissions.admit(phone.id);
+    let old = a.core.clone().linked(&of_old);
+    assert!(connected(&a));
+    a.remove_phone(&phone.id).unwrap();
+    a.add_phone(phone.clone()).unwrap();
+    assert!(!connected(&a), "the old link is still there, but cut");
+    let of_new = admissions.admit(phone.id);
+    let new = a.core.clone().linked(&of_new);
+    drop(old);
+    assert!(connected(&a), "the old one's end is not the new one's");
+    drop(new);
+    assert!(!connected(&a));
+    a.stop().await;
+}
+
+/// A change that was not written is a warning with what it was about and why — also a removal and access off, which hold for this run and answer
+///   `saved: false` instead of an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_that_failed_is_logged_with_its_id_and_the_reason() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let phone = |n: u8| TrustedPhone {
+        id: PeerId::from_bytes([n; 32]),
+        name: format!("phone {n}"),
+    };
+    a.add_phone(phone(0x81)).unwrap();
+    a.add_phone(phone(0x82)).unwrap();
+    a.add(bystander(0x83)).unwrap();
+    a.add(bystander(0x84)).unwrap();
+    std::fs::write(dir.list_file(), r#"{"version":3}"#).unwrap();
+    type Op = Box<dyn Fn(&PeerLink)>;
+    let id = |n: u8| PeerId::from_bytes([n; 32]);
+    let ops: Vec<(&str, Option<PeerId>, Op)> = vec![
+        (
+            "rename a phone",
+            Some(id(0x82)),
+            Box::new(move |a| assert!(a.rename_phone(&id(0x82), "x".to_string()).is_err())),
+        ),
+        (
+            "add a phone",
+            Some(id(0x85)),
+            Box::new(move |a| assert!(a.add_phone(phone(0x85)).is_err())),
+        ),
+        (
+            "remove a phone",
+            Some(id(0x81)),
+            Box::new(move |a| assert!(a.remove_phone(&id(0x81)).unwrap().saved.is_err())),
+        ),
+        (
+            "switch phone access off",
+            None,
+            Box::new(|a| assert!(a.switch_phones_off().unwrap().is_err())),
+        ),
+        (
+            "remove a PC",
+            Some(id(0x83)),
+            Box::new(move |a| assert!(a.remove(&id(0x83)).unwrap().saved.is_err())),
+        ),
+        (
+            "edit a PC",
+            Some(id(0x84)),
+            Box::new(move |a| {
+                let edit = PeerEdit {
+                    name: Some("y".to_string()),
+                    address: None,
+                };
+                assert!(a.edit(&id(0x84), edit).is_err())
+            }),
+        ),
+        (
+            "change the network settings",
+            None,
+            Box::new(|a| assert!(a.switch_phones_on().is_err())),
+        ),
+    ];
+    // Hits the call site once outside the captures (`log_capture`, "Observation conditions").
+    ops[0].2(&a);
+    for (what, id, op) in &ops {
+        let ((), lines) = crate::log_capture::capture_loud(|| op(&a));
+        let id = id.map(|id| id.to_text()).unwrap_or_default();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("saving a peer state change failed")
+                    && line.contains(what)
+                    && line.contains(&format!("id={id} "))
+                    && line.contains("newer Engram")),
+            "{what}: {lines:?}"
+        );
+    }
+    a.stop().await;
+}
+
 /// ADR-0464: with a method switched off, a kept `Default` must reach the adapter as `Disabled` — the adapter treats `Default` as on.
 #[test]
 fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
@@ -283,12 +621,23 @@ fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
         status: PeerStatus::Ready,
         id: Some(PeerId::from_bytes([1; 32])),
         peers: Vec::new(),
+        phones: Vec::new(),
+        saved_phones: BTreeMap::new(),
+        list_to_accept: None,
+        retries: false,
         network: Some(network.clone()),
+        leaving: false,
         key: Some(Arc::new(Secret::from_bytes([2; 32]))),
         lock_note: None,
     };
     let want = published.want(false).unwrap();
-    let config = iroh_config(&want, &Secret::from_bytes([2; 32]), true, "home");
+    let config = iroh_config(
+        &want,
+        &Secret::from_bytes([2; 32]),
+        true,
+        "home",
+        offered_protocols(true),
+    );
     assert_eq!(config.relay, adapter::Helper::Disabled);
     assert_eq!(config.address_lookup, adapter::Helper::Disabled);
     assert_eq!(config.lan, None, "same network off");
@@ -308,7 +657,13 @@ fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
         ..published
     };
     let want = on.want(false).unwrap();
-    let config = iroh_config(&want, &Secret::from_bytes([2; 32]), true, "home");
+    let config = iroh_config(
+        &want,
+        &Secret::from_bytes([2; 32]),
+        true,
+        "home",
+        offered_protocols(true),
+    );
     assert_eq!(config.relay, adapter::Helper::Default);
     assert_eq!(config.address_lookup, adapter::Helper::Default);
     assert_eq!(config.listen_port, 0);
@@ -484,7 +839,12 @@ fn a_link_not_running_is_off_only_by_the_saved_settings() {
         status,
         id: Some(PeerId::from_bytes([1; 32])),
         peers: Vec::new(),
+        phones: Vec::new(),
+        saved_phones: BTreeMap::new(),
+        list_to_accept: None,
+        retries: false,
         network,
+        leaving: false,
         key: None,
         lock_note: None,
     };
@@ -654,7 +1014,7 @@ async fn redial_during_a_restart_is_down() {
     assert!(restarting
         .network
         .as_ref()
-        .is_some_and(NetworkSettings::runs));
+        .is_some_and(NetworkSettings::endpoint_runs));
     let link = a.clone();
     assert_eq!(
         tokio::task::spawn_blocking(move || link.redial(&listed.id))
@@ -685,7 +1045,10 @@ async fn redial_while_the_status_keeps_the_link_off_is_down() {
     assert_eq!(snapshot.status, PeerStatus::ListChangedOutside);
     assert_eq!(snapshot.endpoint, EndpointView::Off);
     assert!(
-        snapshot.network.as_ref().is_some_and(NetworkSettings::runs),
+        snapshot
+            .network
+            .as_ref()
+            .is_some_and(NetworkSettings::endpoint_runs),
         "{:?}",
         snapshot.network
     );
@@ -721,7 +1084,10 @@ async fn redial_with_the_actor_gone_is_down() {
     let snapshot = a.snapshot();
     assert_eq!(snapshot.endpoint, EndpointView::Off);
     assert!(
-        snapshot.network.as_ref().is_some_and(|n| !n.runs()),
+        snapshot
+            .network
+            .as_ref()
+            .is_some_and(|n| !n.endpoint_runs()),
         "{snapshot:?}"
     );
     let link = a.clone();
@@ -1308,7 +1674,7 @@ async fn identity_states_that_keep_the_feature_off_keep_the_endpoint_down() {
         "the list still names a PC"
     );
     assert_eq!(changed.snapshot().endpoint, EndpointView::Off);
-    changed.accept_list().unwrap();
+    accept_as_shown(&changed).unwrap();
     wait_until(&changed, "up once accepted", PATIENCE, is_up).await;
     changed.stop().await;
     drop(changed);
@@ -1326,14 +1692,14 @@ async fn identity_states_that_keep_the_feature_off_keep_the_endpoint_down() {
     unreadable.stop().await;
 }
 
-fn bring_ups(link: &PeerLink) -> u64 {
+pub(crate) fn bring_ups(link: &PeerLink) -> u64 {
     link.core
         .bring_ups
         .load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Waits until the endpoint was brought up again after `before` — a restart judged after it happened, not on the old endpoint.
-async fn wait_restarted(link: &PeerLink, before: u64) {
+pub(crate) async fn wait_restarted(link: &PeerLink, before: u64) {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while bring_ups(link) <= before {
         assert!(
@@ -2021,6 +2387,13 @@ mod knock_rows {
             link.set_network(quiet(free_port())).unwrap();
             link.ensure_identity().unwrap();
             wait_until(&link, "endpoint up", PATIENCE, is_up).await;
+        } else {
+            // PCs may link — a knock makes no row otherwise — but with no method on nothing runs.
+            link.set_network(NetworkSettings {
+                enabled: true,
+                ..NetworkSettings::default()
+            })
+            .unwrap();
         }
         settled(&link).await;
         let mut changes = link.changes();
@@ -2114,7 +2487,7 @@ mod knock_rows {
     ) -> tokio::task::JoinHandle<bool> {
         let held = lock(&a.core.net_ring);
         let gating = a.clone();
-        let refusal = tokio::task::spawn_blocking(move || gating.core.gate(&key));
+        let refusal = tokio::task::spawn_blocking(move || gating.core.gate(&key, ALPN).is_ok());
         let id = PeerId::from_bytes(key);
         let guard = std::time::Instant::now() + PATIENCE;
         while !lock(&a.core.knocks).list().iter().any(|k| k.id == id) {
@@ -2166,11 +2539,11 @@ mod knock_rows {
         let (a, clock, mut changes) = on_manual_clock(&dir).await;
         let step = Duration::from_millis(25);
         let t0 = a.core.clock.now();
-        a.core.gate(&stranger(1));
+        let _ = a.core.gate(&stranger(1), ALPN);
         assert!(rang(&a, &mut changes).await, "the first rings at once");
         for n in 2..=40u8 {
             advance(&a, &clock, step).await;
-            a.core.gate(&stranger(n));
+            let _ = a.core.gate(&stranger(n), ALPN);
             assert!(
                 !rang(&a, &mut changes).await,
                 "key {n} within the gap: no ring yet"
@@ -2211,11 +2584,11 @@ mod knock_rows {
     async fn a_folded_refusal_alone_schedules_the_trailing_ring() {
         let dir = TempDir::new();
         let (a, clock, mut changes) = on_manual_clock(&dir).await;
-        a.core.gate(&stranger(1));
+        let _ = a.core.gate(&stranger(1), ALPN);
         assert!(changes.has_changed().unwrap(), "the first rings at once");
         changes.borrow_and_update();
         advance(&a, &clock, Duration::from_millis(25)).await;
-        a.core.gate(&stranger(2));
+        let _ = a.core.gate(&stranger(2), ALPN);
         assert!(!changes.has_changed().unwrap(), "folded");
         // Waits on the clock only — no message reaches the actor before the ring (a drain would reschedule it on its own); the Wake is
         //   the last message, so the sleeper seen is final.
@@ -2249,9 +2622,9 @@ mod knock_rows {
             EndpointView::Off,
             "the endpoint is down"
         );
-        a.core.gate(&stranger(1));
+        let _ = a.core.gate(&stranger(1), ALPN);
         assert!(rang(&a, &mut changes).await, "the first rings at once");
-        a.core.gate(&stranger(2));
+        let _ = a.core.gate(&stranger(2), ALPN);
         assert!(!rang(&a, &mut changes).await, "folded");
         assert_eq!(
             rings_of_the_trailing_ring(&a, &clock, &mut changes).await,
@@ -2267,19 +2640,19 @@ mod knock_rows {
         let dir = TempDir::new();
         let (a, clock, mut changes) = on_manual_clock(&dir).await;
         let id = PeerId::from_bytes(stranger(0x5B));
-        a.core.gate(&stranger(0x5B));
-        a.ignore(&id).unwrap();
+        let _ = a.core.gate(&stranger(0x5B), ALPN);
+        a.ignore(Visitor::Pc, &id).unwrap();
         assert!(rang(&a, &mut changes).await);
         assert!(a.snapshot().knocks.is_empty(), "its row went");
         advance(&a, &clock, NET_RING_MIN).await;
         settled(&a).await;
         changes.borrow_and_update();
-        a.core.gate(&stranger(0x5B));
+        let _ = a.core.gate(&stranger(0x5B), ALPN);
         assert!(!rang(&a, &mut changes).await, "no ring");
         assert_eq!(lock(&a.core.net_ring).due(), None, "no trailing ring armed");
         assert!(a.snapshot().knocks.is_empty(), "no row");
         assert_eq!(
-            a.ignore(&id),
+            a.ignore(Visitor::Pc, &id),
             Err(PeerError::NotFound(id)),
             "no row to ignore again"
         );
@@ -2292,9 +2665,10 @@ mod knock_rows {
     async fn same_network_batches_share_the_ring_with_the_refusals() {
         let dir = TempDir::new();
         let (a, clock, mut changes) = on_manual_clock(&dir).await;
-        a.core.gate(&stranger(0x5C));
+        let _ = a.core.gate(&stranger(0x5C), ALPN);
         assert!(rang(&a, &mut changes).await);
-        let epoch = lock(&a.core.resyncs).epoch;
+        // The endpoint's own epoch: the links with other PCs, started right after it, drew the next one.
+        let epoch = lock(&a.core.resyncs).epoch - 1;
         advance(&a, &clock, Duration::from_millis(100)).await;
         let seen = PeerId::from_bytes(stranger(0x5D));
         lock(&a.core.lan_inbox).push(
@@ -2330,20 +2704,23 @@ mod knock_rows {
         let (a, _clock, _changes) = manual_link(&dir, false).await;
         let id = PeerId::from_bytes(stranger(0x5E));
         let rows = |a: &PeerLink| a.snapshot().knocks.iter().filter(|k| k.id == id).count();
-        assert!(!a.core.gate(&stranger(0x5E)));
-        a.ignore(&id).unwrap();
-        assert!(!a.core.gate(&stranger(0x5E)), "still refused");
+        assert!(!a.core.gate(&stranger(0x5E), ALPN).is_ok());
+        a.ignore(Visitor::Pc, &id).unwrap();
+        assert!(!a.core.gate(&stranger(0x5E), ALPN).is_ok(), "still refused");
         assert_eq!(rows(&a), 0, "ignored: no row");
         assert!(a.snapshot().knocked(&id), "it tried to link");
         a.add(entry(id, "laptop", None)).unwrap();
         assert!(!a.snapshot().knocked(&id), "the add ended the ignore");
         assert_eq!(
-            a.ignore(&id),
+            a.ignore(Visitor::Pc, &id),
             Err(PeerError::NotFound(id)),
             "listed with no row: not found"
         );
         a.remove(&id).unwrap();
-        assert!(!a.core.gate(&stranger(0x5E)), "refused once removed");
+        assert!(
+            !a.core.gate(&stranger(0x5E), ALPN).is_ok(),
+            "refused once removed"
+        );
         assert_eq!(rows(&a), 1, "a row again");
         a.stop().await;
     }
@@ -2355,8 +2732,8 @@ mod knock_rows {
         let dir = TempDir::new();
         let (a, _clock, _changes) = manual_link(&dir, false).await;
         let id = PeerId::from_bytes(stranger(0x67));
-        assert!(!a.core.gate(&stranger(0x67)), "refused");
-        a.ignore(&id).unwrap();
+        assert!(!a.core.gate(&stranger(0x67), ALPN).is_ok(), "refused");
+        a.ignore(Visitor::Pc, &id).unwrap();
         let (reached_tx, reached) = std::sync::mpsc::channel();
         let (release, release_rx) = std::sync::mpsc::channel();
         *lock(&a.core.added_hold) = Some((reached_tx, release_rx));
@@ -2370,10 +2747,13 @@ mod knock_rows {
         release.send(()).unwrap();
         add.await.unwrap().unwrap();
         assert!(
-            !lock(&a.core.knocks).ignored().contains(&id),
+            !lock(&a.core.knocks).ignored().contains(&(Visitor::Pc, id)),
             "the add ended the ignore"
         );
-        assert!(!a.core.gate(&stranger(0x67)), "refused once removed");
+        assert!(
+            !a.core.gate(&stranger(0x67), ALPN).is_ok(),
+            "refused once removed"
+        );
         assert_eq!(
             a.snapshot().knocks.iter().filter(|k| k.id == id).count(),
             1,
@@ -2400,18 +2780,18 @@ mod knock_rows {
         {
             let mut knocks = lock(&a.core.knocks);
             for id in [raced, ignored, other] {
-                knocks.knock(id, clock.now(), SystemTime::now(), false);
+                knocks.knock(Visitor::Pc, id, clock.now(), SystemTime::now(), false);
             }
-            knocks.ignore(&ignored, false).unwrap();
-            knocks.ignore(&other, false).unwrap();
+            knocks.ignore(Visitor::Pc, &ignored, false).unwrap();
+            knocks.ignore(Visitor::Pc, &other, false).unwrap();
         }
         assert!(a.snapshot().knocks.is_empty(), "a listed PC is not a knock");
         assert!(
-            matches!(a.ignore(&raced), Err(PeerError::Conflict(why)) if why.contains("is on the trusted list"))
+            matches!(a.ignore(Visitor::Pc, &raced), Err(PeerError::Conflict(why)) if why.contains("is on the trusted list"))
         );
         a.regenerate().unwrap();
         assert!(
-            !a.core.gate(&stranger(0x61)),
+            !a.core.gate(&stranger(0x61), ALPN).is_ok(),
             "refused while the list is not accepted"
         );
         assert_eq!(
@@ -2423,12 +2803,12 @@ mod knock_rows {
             [(raced, 1)],
             "a listed PC's refusal records nothing"
         );
-        a.accept_list().unwrap();
+        accept_as_shown(&a).unwrap();
         let knocks = lock(&a.core.knocks);
         assert!(knocks.list().is_empty(), "rows forgotten");
         assert_eq!(
             knocks.ignored(),
-            [other],
+            [(Visitor::Pc, other)],
             "only the listed PCs' ignores ended"
         );
         drop(knocks);
@@ -2460,9 +2840,9 @@ mod knock_rows {
         {
             let mut knocks = lock(&a.core.knocks);
             for id in [rowed, ignored] {
-                knocks.knock(id, clock.now(), SystemTime::now(), false);
+                knocks.knock(Visitor::Pc, id, clock.now(), SystemTime::now(), false);
             }
-            knocks.ignore(&ignored, false).unwrap();
+            knocks.ignore(Visitor::Pc, &ignored, false).unwrap();
         }
         transient.store(false, Ordering::Release);
         actor_sleeps_toward(&a, &clock, clock.now() + IDENTITY_RETRY_FIRST).await;
@@ -2503,9 +2883,9 @@ mod knock_rows {
         drop(held);
         settled(&a).await;
         changes.borrow_and_update();
-        a.core.gate(&stranger(1));
+        let _ = a.core.gate(&stranger(1), ALPN);
         assert!(rang(&a, &mut changes).await, "the first rings at once");
-        a.core.gate(&stranger(2));
+        let _ = a.core.gate(&stranger(2), ALPN);
         assert!(!rang(&a, &mut changes).await, "folded");
         let (reached_tx, reached) = oneshot::channel();
         let (release, release_rx) = oneshot::channel();
@@ -2584,7 +2964,7 @@ async fn an_entry_names_nothing_once_the_list_is_accepted_as_a_whole() {
     let id = PeerId::from_bytes([0x72; 32]);
     let token = a.add(entry(id, "office", None)).unwrap();
     a.regenerate().unwrap();
-    a.accept_list().unwrap();
+    accept_as_shown(&a).unwrap();
     assert!(
         a.snapshot().peers.iter().any(|p| p.peer.id == id),
         "the row is still listed"

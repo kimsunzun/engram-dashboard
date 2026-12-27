@@ -10,7 +10,8 @@
 //!
 //! [`client`] is the phones' side of the same server (its own head · ADR-0552).
 //!
-//! [`peer`] is the separate daemon ↔ daemon link (its own head) — it shares nothing with the shell link above.
+//! [`peer`] is the separate daemon ↔ daemon link (its own head) — it shares nothing with the shell link above,
+//! but its endpoint is also where the phones' links come in, which it hands to [`client`]'s door.
 // ADR-0310, ADR-0389, ADR-0552
 
 mod auth;

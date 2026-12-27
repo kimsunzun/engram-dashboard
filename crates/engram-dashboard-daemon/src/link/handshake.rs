@@ -6,7 +6,7 @@
 //! here — after a `Send` the transport always awaits a reply, so the upper layer puts `Hello` in from `on_connect`.
 //!
 //! A client the accept-time account check refused gets [`RefusedHandshake`] instead: the same `Error` frame and a terminal close, before
-//! its first frame is read — its token is never looked at (ADR-0395).
+//! its first frame is read — its token is never looked at (ADR-0395). A phone cut before its link got to the door gets [`CutPhoneHandshake`].
 // ADR-0310, ADR-0552
 
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use engram_dashboard_transport::{Frame, Handshake, HandshakeStep};
 use super::auth::{refuse_binary, AuthCheck, Refusal, VersionCheck};
 use super::client::refusal;
 use crate::conn_port::ConnectionHandlerFactory;
+use crate::phone::admission::PhoneCut;
 
 pub(crate) struct DaemonHandshake {
     auth: Arc<AuthCheck>,
@@ -98,6 +99,23 @@ impl Handshake for PhoneHandshake {
             why: refusal::of_first_frame(&refused),
             last: error_frame(self.handlers.as_ref(), &refused.message),
         }
+    }
+}
+
+/// The handshake of a phone's link whose admission was cut before the door attached it — closes with the reason, whatever the phone says.
+// ADR-0552, ADR-0554
+pub(crate) struct CutPhoneHandshake(pub(crate) PhoneCut);
+
+impl Handshake for CutPhoneHandshake {
+    fn start(&self) -> HandshakeStep {
+        HandshakeStep::Refuse {
+            why: refusal::of(self.0),
+            last: None,
+        }
+    }
+
+    fn on_frame(&self, _frame: &Frame) -> HandshakeStep {
+        self.start()
     }
 }
 

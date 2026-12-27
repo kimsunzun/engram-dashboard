@@ -12,8 +12,10 @@ use serde_json::{json, Value};
 use super::*;
 use crate::ask_user::fakes::{eventually, FakeApp, FakeDialogs, FakeLanguage, Shown};
 use crate::link::peer::identity::Unreadable;
-use crate::link::peer::testing::{knock, not_started, pc, source, FakeOps};
+use crate::link::peer::testing::{knock, not_started, pc, phone_knock, source, FakeOps};
 use crate::link::peer::trusted::NetworkSettings;
+
+mod phones;
 
 struct Rig {
     commands: PeerCommands,
@@ -98,7 +100,13 @@ fn the_table_declares_every_peer_command_and_each_declaration_lints() {
             "peer.redial",
             "peer.regenerateKey",
             "peer.remove",
-            "peer.setNetwork"
+            "peer.setNetwork",
+            "phone.add",
+            "phone.ignore",
+            "phone.list",
+            "phone.remove",
+            "phone.rename",
+            "phone.setAccess"
         ]
     );
     for spec in COMMAND_SPECS {
@@ -712,6 +720,8 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
             "nearby",
             "network",
             "pcs",
+            "phone_access",
+            "phones",
             "reason",
             "requests",
             "state"
@@ -1263,10 +1273,18 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
             address_in_use: Some("10.0.0.3:5".to_string()),
         }],
         knocks: vec![PeerKnockRow {
+            kind: "phone".to_string(),
             id: "k".to_string(),
             name: Some("laptop".to_string()),
             count: 3,
             last_at_ms: 4,
+        }],
+        phone_access: true,
+        phones: vec![PeerPhoneRow {
+            id: "h".to_string(),
+            name: "pixel".to_string(),
+            connected: true,
+            last_connected_ms: Some(9),
         }],
         nearby: vec![PeerNearbyRow {
             id: "n".to_string(),
@@ -1302,6 +1320,7 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
             compare_id: Some("ci".to_string()),
             put_off: true,
             presentation: Some(9),
+            takes_yes: false,
         }],
         actions: vec!["x".to_string()],
     };
@@ -1319,7 +1338,7 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
     eventually("the request became the popup", || {
         rig.commands.approvals.pending().iter().any(|row| row.popup)
     });
-    let app = AppPeerState::new(rig.commands.approvals.clone()).state();
+    let app = AppPeerState::new(rig.commands.approvals.clone()).state(Reader::App);
     assert_eq!(
         serde_json::to_value(app).unwrap(),
         run(&rig, LIST, json!({ "agents": false }), &human()).unwrap()
@@ -1355,7 +1374,7 @@ fn the_app_copy_carries_no_agent_rows() {
     with_agents(&rig, 0x11, 500);
     let listed = run(&rig, LIST, json!({}), &human()).unwrap();
     assert_eq!(listed["pcs"][0]["agents"].as_array().unwrap().len(), 500);
-    let app = AppPeerState::new(rig.commands.approvals.clone()).state();
+    let app = AppPeerState::new(rig.commands.approvals.clone()).state(Reader::App);
     assert_eq!(app.pcs.len(), 1);
     assert_eq!(app.pcs[0].agents.len(), 0);
     assert_eq!(app.pcs[0].directory, "connected");
@@ -2009,6 +2028,7 @@ fn the_ignore_after_the_256th_is_a_conflict_and_changes_nothing() {
         .knocks
         .ignored()
         .into_iter()
+        .map(|(_, id)| id)
         .collect();
     assert_eq!(
         ignored,
@@ -2088,6 +2108,7 @@ fn a_listed_pc_shows_no_knock_and_ignoring_it_is_a_conflict() {
     .unwrap();
     rig.ops.with(|state| {
         state.knocks.knock(
+            Visitor::Pc,
             pc(0x55),
             std::time::Instant::now(),
             std::time::SystemTime::now(),

@@ -1,6 +1,6 @@
 //! Test doubles for the peer module's callers: trust operations over an in-memory peer state ([`FakeOps`]) that record what was applied.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -14,19 +14,24 @@ use engram_dashboard_transport::SystemClock;
 
 use super::approvals::{TrustOps, TrustSource};
 use super::book::Online;
-use super::gate::{Knocks, NotIgnored};
+use super::gate::{Knocks, NotIgnored, Visitor};
 use super::id::PeerId;
 use super::nearby::NearbyPc;
 use super::os::{LockAttempt, PeerOs};
 use super::runtime::{
     trusted_not_ignored, EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot,
-    Redialed, IGNORED_FULL,
+    PhoneRow, Redialed, IGNORED_FULL,
 };
-use super::store::{PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
+use super::store::{
+    PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval, Regenerated, Removal, SavedPhones,
+    ShownList,
+};
 use super::trusted::{
-    check_as_asked, NameBasis, NetworkPatch, NetworkSettings, Permission, TrustedPeer,
+    check_as_asked, NameBasis, NetworkPatch, NetworkSettings, Permission, TrustedList, TrustedPeer,
+    TrustedPhone,
 };
 use super::wire::DirAgent;
+use crate::link::client::Phones;
 
 /// A PC ID from one repeated byte.
 pub(crate) fn pc(byte: u8) -> PeerId {
@@ -39,6 +44,10 @@ pub(crate) struct FakeState {
     pub(crate) status: PeerStatus,
     pub(crate) id: Option<PeerId>,
     pub(crate) peers: Vec<TrustedPeer>,
+    pub(crate) phones: Vec<TrustedPhone>,
+    pub(crate) connected_phones: HashSet<PeerId>,
+    /// The phones each machine id of an open adopt question would let in (none = its list is damaged).
+    pub(crate) saved_phones: BTreeMap<String, SavedPhones>,
     pub(crate) network: NetworkSettings,
     pub(crate) endpoint: EndpointView,
     /// The refused PCs and the ignored ones, as the peer link keeps them ([`knock`]).
@@ -73,6 +82,9 @@ impl Default for FakeState {
             status: PeerStatus::Ready,
             id: Some(pc(0xAA)),
             peers: Vec::new(),
+            phones: Vec::new(),
+            connected_phones: HashSet::new(),
+            saved_phones: BTreeMap::new(),
             network: NetworkSettings::default(),
             endpoint: EndpointView::Off,
             knocks: Knocks::default(),
@@ -88,6 +100,34 @@ impl Default for FakeState {
             redial: Ok(Redialed::Requested),
             entries: HashMap::new(),
             next_entry: 0,
+        }
+    }
+}
+
+impl FakeState {
+    /// As `PeerStore::list_to_accept`.
+    fn list_to_accept(&self) -> Option<ShownList> {
+        let corrupt = match self.status {
+            PeerStatus::ListChangedOutside => false,
+            PeerStatus::ListCorrupt(_) => true,
+            _ => return None,
+        };
+        Some(ShownList {
+            corrupt,
+            list: TrustedList {
+                peers: self.peers.clone(),
+                phones: self.phones.clone(),
+                network: self.network.clone(),
+            },
+        })
+    }
+
+    /// How a list save ends.
+    fn save(&self) -> Result<(), PeerError> {
+        if self.save_fails {
+            Err(PeerError::Io("the disk is full".to_string()))
+        } else {
+            Ok(())
         }
     }
 }
@@ -171,13 +211,34 @@ impl TrustOps for Arc<FakeOps> {
                     path: state.paths.get(&peer.id).copied(),
                 })
                 .collect(),
+            phones: state
+                .phones
+                .iter()
+                .map(|phone| PhoneRow {
+                    phone: phone.clone(),
+                    connected: state.connected_phones.contains(&phone.id),
+                    last_connected_ms: state.last_connected.get(&phone.id).copied(),
+                })
+                .collect(),
+            saved_phones: state.saved_phones.clone(),
+            list_to_accept: state.list_to_accept(),
             knocks: state
                 .knocks
                 .list()
                 .into_iter()
                 .filter(|knock| !state.peers.iter().any(|peer| peer.id == knock.id))
                 .collect(),
-            ignored: state.knocks.ignored(),
+            tried_pcs: state
+                .knocks
+                .list()
+                .into_iter()
+                .map(|knock| (knock.visitor, knock.id))
+                .chain(state.knocks.ignored())
+                .filter(|(visitor, id)| {
+                    *visitor == Visitor::Pc && !state.peers.iter().any(|peer| peer.id == *id)
+                })
+                .map(|(_, id)| id)
+                .collect(),
             nearby: state.nearby.clone(),
         }
     }
@@ -228,11 +289,7 @@ impl TrustOps for Arc<FakeOps> {
             .ok_or(PeerError::NotFound(*id))?;
         let removed = state.peers.remove(at);
         state.entries.remove(id);
-        let saved = if state.save_fails {
-            Err(PeerError::Io("the disk is full".to_string()))
-        } else {
-            Ok(())
-        };
+        let saved = state.save();
         Ok(Removal { removed, saved })
     }
 
@@ -281,16 +338,76 @@ impl TrustOps for Arc<FakeOps> {
         self.patch_network(patch)
     }
 
-    fn ignore(&self, id: &PeerId) -> Result<(), PeerError> {
+    fn ignore(&self, visitor: Visitor, id: &PeerId) -> Result<(), PeerError> {
         let mut state = self.state.lock().unwrap();
-        self.record(format!("ignore {id}"));
+        self.record(match visitor {
+            Visitor::Pc => format!("ignore {id}"),
+            Visitor::Phone => format!("ignorePhone {id}"),
+        });
         let listed = state.peers.iter().any(|peer| peer.id == *id);
-        match state.knocks.ignore(id, listed) {
+        match state.knocks.ignore(visitor, id, listed) {
             Ok(()) => Ok(()),
-            Err(NotIgnored::NoRow) => Err(PeerError::NotFound(*id)),
-            Err(NotIgnored::Listed) => Err(PeerError::Conflict(trusted_not_ignored(id))),
+            Err(NotIgnored::NoRow) => Err(match visitor {
+                Visitor::Pc => PeerError::NotFound(*id),
+                Visitor::Phone => PeerError::PhoneNotFound(*id),
+            }),
+            Err(NotIgnored::Listed) => Err(PeerError::Conflict(trusted_not_ignored(visitor, id))),
             Err(NotIgnored::Full) => Err(PeerError::Conflict(IGNORED_FULL.to_string())),
         }
+    }
+
+    fn add_phone(&self, phone: TrustedPhone) -> Result<(), PeerError> {
+        let mut state = self.state.lock().unwrap();
+        self.record(format!("addPhone {}", phone.name));
+        state.knocks.forget(&phone.id);
+        state.phones.push(phone);
+        Ok(())
+    }
+
+    fn rename_phone(&self, id: &PeerId, name: String) -> Result<(), PeerError> {
+        let mut state = self.state.lock().unwrap();
+        self.record(format!("renamePhone {id}"));
+        let phone = state
+            .phones
+            .iter_mut()
+            .find(|p| p.id == *id)
+            .ok_or(PeerError::PhoneNotFound(*id))?;
+        phone.name = name;
+        Ok(())
+    }
+
+    fn remove_phone(&self, id: &PeerId) -> Result<PhoneRemoval, PeerError> {
+        let mut state = self.state.lock().unwrap();
+        self.record(format!("removePhone {id}"));
+        let at = state
+            .phones
+            .iter()
+            .position(|p| p.id == *id)
+            .ok_or(PeerError::PhoneNotFound(*id))?;
+        let removed = state.phones.remove(at);
+        Ok(PhoneRemoval {
+            removed,
+            saved: state.save(),
+        })
+    }
+
+    fn switch_phones_on(&self) -> Result<NetworkSettings, PeerError> {
+        let mut state = self.state.lock().unwrap();
+        self.record("phonesOn".to_string());
+        let before = state.network.clone();
+        state.network = NetworkPatch {
+            phone_access: Some(true),
+            ..NetworkPatch::default()
+        }
+        .applied_to(&before);
+        Ok(before)
+    }
+
+    fn switch_phones_off(&self) -> Result<Result<(), PeerError>, PeerError> {
+        let mut state = self.state.lock().unwrap();
+        self.record("phonesOff".to_string());
+        state.network.phone_access = false;
+        Ok(state.save())
     }
 
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
@@ -312,15 +429,24 @@ impl TrustOps for Arc<FakeOps> {
         })
     }
 
-    fn accept_list(&self) -> Result<(), PeerError> {
+    fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError> {
         let mut state = self.state.lock().unwrap();
+        // As `PeerStore::accept_list`.
+        if state.list_to_accept().as_ref() != Some(shown) {
+            return Err(PeerError::NotAsShown("another list".to_string()));
+        }
         self.record("acceptList".to_string());
         state.status = PeerStatus::Ready;
         Ok(())
     }
 
-    fn adopt(&self, machine: &str) -> Result<(), PeerError> {
+    fn adopt(&self, machine: &str, shown: &SavedPhones) -> Result<(), PeerError> {
         let mut state = self.state.lock().unwrap();
+        // As `PeerStore::adopt`.
+        let saved = state.saved_phones.get(machine);
+        if saved.unwrap_or(&SavedPhones::Damaged) != shown {
+            return Err(PeerError::NotAsShown("other phones".to_string()));
+        }
         self.record(format!("adopt {machine}"));
         state.status = PeerStatus::Ready;
         state.id = Some(pc(0xCC));
@@ -356,7 +482,14 @@ pub(crate) fn knock(state: &mut FakeState, id: PeerId) {
     let listed = state.peers.iter().any(|peer| peer.id == id);
     state
         .knocks
-        .knock(id, Instant::now(), SystemTime::now(), listed);
+        .knock(Visitor::Pc, id, Instant::now(), SystemTime::now(), listed);
+}
+
+/// The phone `id` was refused at the accept gate now.
+pub(crate) fn phone_knock(state: &mut FakeState, id: PeerId) {
+    state
+        .knocks
+        .knock(Visitor::Phone, id, Instant::now(), SystemTime::now(), false);
 }
 
 /// Nothing started yet — the approvals' source before the peer link lands.
@@ -472,6 +605,18 @@ pub(crate) async fn start_test_link_on(
     host: Option<Host>,
     clock: Arc<dyn engram_dashboard_transport::Clock>,
 ) -> PeerLink {
+    start_test_link_with(dir, locks, transient, host, clock, Phones::default()).await
+}
+
+/// [`start_test_link_on`] with the phones' book and door given — the default ones have an unbound door.
+pub(crate) async fn start_test_link_with(
+    dir: &Path,
+    locks: &Locks,
+    transient: &Arc<AtomicBool>,
+    host: Option<Host>,
+    clock: Arc<dyn engram_dashboard_transport::Clock>,
+    phones: Phones,
+) -> PeerLink {
     let dir = dir.to_path_buf();
     let os = Arc::new(FakeOs {
         locks: locks.clone(),
@@ -486,6 +631,7 @@ pub(crate) async fn start_test_link_on(
         },
         clock,
         host,
+        phones,
     )
     .await
     .unwrap()

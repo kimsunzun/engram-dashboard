@@ -6,10 +6,11 @@
 //!   aside on the first write, the overwrite decision made again right before every write); a body that does not parse or breaks an
 //!   entry rule is corrupt. Whether the MAC matches is not a file rule — the state decides what a mismatch means.
 //!
-//! Entry rules ([`check_entries`]): IDs unique; names required, unique ignoring case, no `@`, no whitespace or control characters;
-//!   `permission` = `mail` only; a direct address has a non-zero port. Our own ID is refused by the state on add (it is not known here).
+//! Entry rules ([`check_entries`]): IDs unique — ★over the PCs and the phones together, so a key is in one of the two lists only★; names
+//!   required, unique ignoring case within their list, no `@`, no whitespace or control characters (a phone's may have plain spaces inside); `permission` = `mail` only; a direct
+//!   address has a non-zero port. Our own ID is refused by the state on add (it is not known here).
 
-// ADR-0291, ADR-0389
+// ADR-0291, ADR-0389, ADR-0552
 
 use std::collections::HashSet;
 use std::fmt;
@@ -51,13 +52,51 @@ pub(crate) const SPEC: Spec = Spec {
     shape,
 };
 
-/// The list as stored in `body`. A later group record goes beside `peers` as another top-level key.
+/// The list: the PCs, the phones and the network settings with both switches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredList", into = "StoredList")]
 pub(crate) struct TrustedList {
-    #[serde(default)]
     pub(crate) peers: Vec<TrustedPeer>,
-    #[serde(default)]
+    pub(crate) phones: Vec<TrustedPhone>,
     pub(crate) network: NetworkSettings,
+}
+
+/// [`TrustedList`] as stored in `body`: the phones and their switch stand beside `peers`, the switch not among the network settings, which it
+///   belongs to in memory ([`NetworkSettings::phone_access`]). A later group record goes here as another top-level key.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct StoredList {
+    #[serde(default)]
+    peers: Vec<TrustedPeer>,
+    #[serde(default)]
+    phones: Vec<TrustedPhone>,
+    #[serde(default)]
+    phone_access: bool,
+    #[serde(default)]
+    network: NetworkSettings,
+}
+
+impl From<StoredList> for TrustedList {
+    fn from(stored: StoredList) -> Self {
+        Self {
+            peers: stored.peers,
+            phones: stored.phones,
+            network: NetworkSettings {
+                phone_access: stored.phone_access,
+                ..stored.network
+            },
+        }
+    }
+}
+
+impl From<TrustedList> for StoredList {
+    fn from(list: TrustedList) -> Self {
+        Self {
+            peers: list.peers,
+            phones: list.phones,
+            phone_access: list.network.phone_access,
+            network: list.network,
+        }
+    }
 }
 
 /// One trusted PC.
@@ -72,6 +111,15 @@ pub(crate) struct TrustedPeer {
     pub(crate) permission: Permission,
 }
 
+/// One phone that may connect as a client of this daemon. ★It then equals the PC's account★ (ADR-0552) — hence a list of its own, not a
+///   permission of a [`TrustedPeer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TrustedPhone {
+    pub(crate) id: PeerId,
+    /// What the person at the PC calls it.
+    pub(crate) name: String,
+}
+
 /// What a trusted PC may do here. Only `mail` exists in this version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -79,15 +127,21 @@ pub(crate) enum Permission {
     Mail,
 }
 
-/// How this PC reaches others. ★Every switch is off by default★ — the master switch `enabled` and the four connection methods; the
-///   endpoint runs only while `enabled` and at least one method are on ([`NetworkSettings::runs`]). A method switched off keeps its
-///   value (relay URL, port, lookup URL), used again when it is switched back on.
-// ADR-0463
+/// How this PC reaches others. ★Every switch is off by default★ — the two that say who may link, `enabled` (PCs) and `phone_access`, and
+///   the four connection methods both share. A method switched off keeps its value (relay URL, port, lookup URL), used again when it is
+///   switched back on.
+///
+/// ★Three questions, each reader asks its own★: [`NetworkSettings::endpoint_runs`] · [`NetworkSettings::pcs_may_link`] ·
+///   [`NetworkSettings::phones_may_link`]. One switch on keeps the endpoint up for its own kind only.
+// ADR-0463, ADR-0552
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NetworkSettings {
-    /// Connect with other PCs — nothing runs while off.
+    /// Connect with other PCs.
     #[serde(default)]
     pub(crate) enabled: bool,
+    /// Allow phones to connect — stored beside the phones ([`StoredList`]).
+    #[serde(skip)]
+    pub(crate) phone_access: bool,
     /// Same network: announce this PC (and its LAN name) and find nearby PCs by mDNS.
     #[serde(default)]
     pub(crate) lan: bool,
@@ -116,11 +170,26 @@ impl NetworkSettings {
         self.lan || self.relay_on || self.direct || self.lookup_on
     }
 
-    /// The endpoint runs with these settings (the peer state must also be ready). With every method off nothing could reach it, so
+    /// PCs or phones may link.
+    fn any_switch(&self) -> bool {
+        self.enabled || self.phone_access
+    }
+
+    /// Does the endpoint run with these settings (the peer state must also be ready)? With every method off nothing could reach it, so
     ///   nothing runs.
-    // ADR-0463 decision 1
-    pub(crate) fn runs(&self) -> bool {
-        self.enabled && self.any_method()
+    // ADR-0463 decision 1, ADR-0552 decision 5
+    pub(crate) fn endpoint_runs(&self) -> bool {
+        self.any_switch() && self.any_method()
+    }
+
+    /// May other PCs link, and does this PC dial them? Says nothing about the methods.
+    pub(crate) fn pcs_may_link(&self) -> bool {
+        self.enabled
+    }
+
+    /// May the listed phones connect? Says nothing about the methods.
+    pub(crate) fn phones_may_link(&self) -> bool {
+        self.phone_access
     }
 
     /// The port External direct listens on — `port` if set, else the build's default (`dev` = the `.engram-dev` data root).
@@ -152,10 +221,10 @@ impl NetworkSettings {
         self.lookup_on.then_some(&self.address_lookup)
     }
 
-    /// What the endpoint reaches out with — nothing while the switch is off; else of each method on, the name it announces ([`lan_name`] with
+    /// What the endpoint reaches out with — nothing while both switches are off; else of each method on, the name it announces ([`lan_name`] with
     ///   `computer` and `id` — the effective name, not the stored choice), the server it contacts or the port it opens.
     pub(crate) fn exposure(&self, computer: Option<&str>, id: Option<PeerId>) -> Exposure {
-        if !self.enabled {
+        if !self.any_switch() {
             return Exposure::default();
         }
         Exposure {
@@ -179,17 +248,24 @@ impl NetworkSettings {
     }
 
     /// The helper URLs these settings would write over `before`, through the link adapter's own parse for each role (transport
-    ///   `iroh::check_relay_url` / `check_lookup_url`): each one the endpoint will use (the switch and its method on), and each one this
+    ///   `iroh::check_relay_url` / `check_lookup_url`): each one the endpoint will use (a switch and its method on), and each one this
     ///   write changes. An unchanged URL the endpoint will not use is not checked, so a stored one the adapter refuses never blocks a
-    ///   change that leaves it unused — its method off or the switch off.
+    ///   change that leaves it unused — its method off or both switches off. Nor does one block PCs from being switched off while phones keep
+    ///   the endpoint up.
     ///   ★Run on writes, not on load★: a later adapter or `url` upgrade that parses more strictly must not turn a stored list corrupt
     ///   (peers dropped, settings reset) — the store calls it when the settings change, and the endpoint build is where a stored setting
     ///   the adapter refuses shows up (an endpoint error).
     pub(crate) fn check_for_endpoint(&self, before: &NetworkSettings) -> Result<(), String> {
-        let relay =
-            ((self.enabled && self.relay_on) || self.relay != before.relay).then_some(&self.relay);
-        let lookup = ((self.enabled && self.lookup_on)
-            || self.address_lookup != before.address_lookup)
+        let only_pcs_off = NetworkSettings {
+            enabled: false,
+            ..before.clone()
+        };
+        if before.enabled && *self == only_pcs_off {
+            return Ok(());
+        }
+        let runs = self.any_switch();
+        let relay = ((runs && self.relay_on) || self.relay != before.relay).then_some(&self.relay);
+        let lookup = ((runs && self.lookup_on) || self.address_lookup != before.address_lookup)
             .then_some(&self.address_lookup);
         check_helpers(relay, lookup)
     }
@@ -230,7 +306,7 @@ pub(crate) struct NameBasis<'a> {
 
 /// An approved network request makes nothing live that its question did not show: `asked` = the settings the question was written from,
 ///   `now` = the settings the approval is applied to, `names` = what the LAN name falls back to then and now (the name compared is the one
-///   announced). What is compared is the exposure, master switch included ([`NetworkSettings::exposure`]):
+///   announced). What is compared is the exposure, the switches included ([`NetworkSettings::exposure`]):
 ///   - a request that turns the switch on now must have turned it on when asked (else the question listed nothing as starting — the switch
 ///     was on then and went off since), and must start the same methods with the same LAN name, servers and port;
 ///   - otherwise each method the request names — by its flag or by its value — that is live after approving must be live exactly as the
@@ -316,6 +392,8 @@ pub(crate) fn lan_name(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NetworkPatch {
     pub(crate) enabled: Option<bool>,
+    /// Set by a person's `phone.setAccess` only — no agent's request carries it (ADR-0553 decision 5).
+    pub(crate) phone_access: Option<bool>,
     pub(crate) lan: Option<bool>,
     pub(crate) relay_on: Option<bool>,
     pub(crate) relay: Option<Helper>,
@@ -342,18 +420,26 @@ impl NetworkPatch {
             }
     }
 
-    /// Turns the switch on over `from` (it was off there).
+    /// Turns connecting with other PCs on over `from` (it was off there).
     pub(crate) fn turns_on(&self, from: &NetworkSettings) -> bool {
         !from.enabled && self.enabled == Some(true)
     }
 
-    /// `base` with the named fields replaced — and Same network on when this turns the switch on with no connection method on and does
-    ///   not name `lan`. ★The one place of that rule★: the page, the CLI, an agent's request and its question all read the result here.
+    /// Turns phone access on over `from` (it was off there).
+    fn turns_phones_on(&self, from: &NetworkSettings) -> bool {
+        !from.phone_access && self.phone_access == Some(true)
+    }
+
+    /// `base` with the named fields replaced — and Same network on when this turns one of the two switches on with no connection method on
+    ///   and does not name `lan`. ★The one place of that rule★: the page, the CLI, an agent's request and its question all read the result here.
     // ADR-0548 decision 5
     pub(crate) fn applied_to(&self, base: &NetworkSettings) -> NetworkSettings {
         let mut network = base.clone();
         if let Some(enabled) = self.enabled {
             network.enabled = enabled;
+        }
+        if let Some(phone_access) = self.phone_access {
+            network.phone_access = phone_access;
         }
         if let Some(lan) = self.lan {
             network.lan = lan;
@@ -379,7 +465,8 @@ impl NetworkPatch {
         if let Some(lan_name) = &self.lan_name {
             network.lan_name = lan_name.clone();
         }
-        if self.turns_on(base) && self.lan.is_none() && !network.any_method() {
+        let turns_on = self.turns_on(base) || self.turns_phones_on(base);
+        if turns_on && self.lan.is_none() && !network.any_method() {
             network.lan = true;
         }
         network
@@ -409,12 +496,17 @@ impl NetworkPatch {
         &self,
         then: &NetworkSettings,
         now: &NetworkSettings,
-    ) -> [(&'static str, bool, bool); 9] {
+    ) -> [(&'static str, bool, bool); 10] {
         [
             (
                 "enabled",
                 self.enabled.is_some(),
                 then.enabled != now.enabled,
+            ),
+            (
+                "phone_access",
+                self.phone_access.is_some(),
+                then.phone_access != now.phone_access,
             ),
             ("lan", self.lan.is_some(), then.lan != now.lan),
             (
@@ -575,6 +667,22 @@ pub(crate) fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A phone's name: a PC name's rules ([`check_name`]), but plain spaces may stand between its words ("Galaxy S24") — no mail address is made of it.
+pub(crate) fn check_phone_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("a phone name is required".to_string());
+    }
+    if name.starts_with(' ') || name.ends_with(' ') {
+        return Err("a phone name does not start or end with a space".to_string());
+    }
+    if name.len() > MAX_NAME_BYTES {
+        return Err(format!("a phone name is at most {MAX_NAME_BYTES} bytes"));
+    }
+    check_name(&name.replace(' ', "")).map_err(|_| {
+        "a phone name has no '@', no white space but plain spaces, and no control or invisible formatting characters".to_string()
+    })
+}
+
 /// Invisible characters: Unicode general category Cf (format — zero-width, bidi controls, soft hyphen, tags …) together with the
 ///   Default_Ignorable_Code_Point property (variation selectors, Hangul fillers, Mongolian free variation selectors …). Two names that
 ///   look the same could otherwise pass the uniqueness check. Ranges merged from Unicode 16.0 (`DerivedCoreProperties.txt` and Python
@@ -628,6 +736,16 @@ pub(crate) fn check_entries(list: &TrustedList) -> Result<(), String> {
             return Err(format!("the address of \"{}\" has port 0", peer.name));
         }
     }
+    let mut phone_names = HashSet::new();
+    for phone in &list.phones {
+        check_phone_name(&phone.name)?;
+        if !ids.insert(phone.id) {
+            return Err(format!("the ID {} is listed twice", phone.id));
+        }
+        if !phone_names.insert(phone.name.to_lowercase()) {
+            return Err(format!("the phone name \"{}\" is used twice", phone.name));
+        }
+    }
     list.network.check()
 }
 
@@ -648,9 +766,9 @@ pub(crate) enum ListFile {
 }
 
 impl ListFile {
-    /// Does the file list at least one PC (a corrupt or refused file is not known to).
-    pub(crate) fn names_peers(&self) -> bool {
-        matches!(self, Self::Signed { list, .. } if !list.peers.is_empty())
+    /// Does the file list at least one PC or phone (a corrupt or refused file is not known to).
+    pub(crate) fn names_any(&self) -> bool {
+        matches!(self, Self::Signed { list, .. } if !(list.peers.is_empty() && list.phones.is_empty()))
     }
 }
 
@@ -969,9 +1087,9 @@ mod tests {
     #[test]
     fn the_endpoint_runs_only_with_the_switch_and_a_method_on() {
         let mut network = NetworkSettings::default();
-        assert!(!network.runs(), "all off by default");
+        assert!(!network.endpoint_runs(), "all off by default");
         network.enabled = true;
-        assert!(!network.runs(), "no method on");
+        assert!(!network.endpoint_runs(), "no method on");
         for method in 0..4 {
             let mut one = network.clone();
             match method {
@@ -980,9 +1098,9 @@ mod tests {
                 2 => one.direct = true,
                 _ => one.lookup_on = true,
             }
-            assert!(one.runs(), "method {method}");
+            assert!(one.endpoint_runs(), "method {method}");
             one.enabled = false;
-            assert!(!one.runs(), "switch off, method {method} on");
+            assert!(!one.endpoint_runs(), "switch off, method {method} on");
         }
     }
 
@@ -1021,13 +1139,23 @@ mod tests {
                 lookup_on: true,
                 address_lookup: Helper::Url("https://dns.example.net".to_string()),
                 lan_name: Some("office".to_string()),
+                phone_access: true,
             },
+            phones: vec![TrustedPhone {
+                id: id(2),
+                name: "pixel".to_string(),
+            }],
         };
         let body = body_of(&list).unwrap();
         assert_eq!(serde_json::from_str::<TrustedList>(&body).unwrap(), list);
+        let stored: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(stored["phone_access"], true, "beside the PCs");
+        assert_eq!(stored["phones"][0]["name"], "pixel");
+        assert!(stored["network"].get("phone_access").is_none(), "{stored}");
         let bare: TrustedList = serde_json::from_str("{}").unwrap();
         assert_eq!(bare, TrustedList::default());
-        assert!(!bare.network.enabled && !bare.network.any_method());
+        assert!(!bare.network.endpoint_runs() && !bare.network.any_method());
+        assert!(!bare.network.pcs_may_link() && !bare.network.phones_may_link());
     }
 
     #[test]
@@ -1321,9 +1449,11 @@ mod tests {
             lookup_on: Some(true),
             address_lookup: Some(Helper::Url("https://dns.example.net".to_string())),
             lan_name: Some(Some("office".to_string())),
+            phone_access: Some(true),
         };
         let fields = [
             "enabled",
+            "phone_access",
             "lan",
             "relay_on",
             "relay",
@@ -1499,6 +1629,158 @@ mod tests {
             assert!(check(&flag, &off, &off).is_ok(), "{flag:?}");
             assert!(check(&flag, &on, &on).is_ok(), "{flag:?}");
         }
+    }
+
+    fn phone(n: u8, name: &str) -> TrustedPhone {
+        TrustedPhone {
+            id: id(n),
+            name: name.to_string(),
+        }
+    }
+
+    /// ADR-0552 decision 3: a key is in one list only; a phone's name is unique among the phones and may be a PC's.
+    #[test]
+    fn a_key_is_in_one_list_only_and_phone_names_are_unique_among_phones() {
+        let list = |peers: Vec<TrustedPeer>, phones: Vec<TrustedPhone>| TrustedList {
+            peers,
+            phones,
+            ..TrustedList::default()
+        };
+        assert!(check_entries(&list(vec![peer(1, "home")], vec![phone(2, "home")])).is_ok());
+        for (peers, phones) in [
+            (vec![peer(1, "home")], vec![phone(1, "pixel")]),
+            (vec![], vec![phone(1, "pixel"), phone(1, "other")]),
+            (vec![], vec![phone(1, "pixel"), phone(2, "PIXEL")]),
+            (vec![], vec![phone(1, "my\tphone")]),
+            (vec![], vec![phone(1, "")]),
+        ] {
+            assert!(
+                check_entries(&list(peers.clone(), phones.clone())).is_err(),
+                "{peers:?} {phones:?}"
+            );
+        }
+    }
+
+    /// A phone is called what its maker calls it: plain spaces inside are part of the name, everything a PC's name may not have stays out.
+    #[test]
+    fn a_phones_name_may_have_plain_spaces_inside_and_nothing_else_a_pcs_may_not() {
+        for good in ["pixel", "Galaxy S24", "my old phone", "\u{B0B4} \u{D3F0}"] {
+            assert_eq!(check_phone_name(good), Ok(()), "{good}");
+        }
+        let longest = "a b".repeat(MAX_NAME_BYTES / 3);
+        assert!(check_phone_name(&longest).is_ok());
+        for bad in [
+            "",
+            " ",
+            " pixel",
+            "pixel ",
+            "a\tb",
+            "a\nb",
+            "a\u{00A0}b",
+            "a\u{3000}b",
+            "a\u{200B}b",
+            "a\u{202E}b",
+            "a\u{1b}b",
+            "a@b",
+        ] {
+            assert!(check_phone_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_phone_name(&format!("{longest} and more")).is_err());
+        assert!(
+            check_name("Galaxy S24").is_err(),
+            "a PC's name is a mail address"
+        );
+    }
+
+    /// ADR-0552 decision 5: each switch answers its own question, and either one runs the endpoint with a method on.
+    #[test]
+    fn each_switch_runs_the_endpoint_and_lets_in_its_own_kind_only() {
+        for (pcs, phones) in [(true, false), (false, true), (true, true), (false, false)] {
+            let network = NetworkSettings {
+                enabled: pcs,
+                phone_access: phones,
+                direct: true,
+                ..NetworkSettings::default()
+            };
+            assert_eq!(network.pcs_may_link(), pcs);
+            assert_eq!(network.phones_may_link(), phones);
+            assert_eq!(network.endpoint_runs(), pcs || phones);
+            assert_eq!(network.exposure(None, None).direct.is_some(), pcs || phones);
+            let no_method = NetworkSettings {
+                direct: false,
+                ..network
+            };
+            assert!(!no_method.endpoint_runs());
+        }
+    }
+
+    /// ADR-0548 decision 5 for the phones' switch: Same network goes on with it when nothing else is on, and only then.
+    #[test]
+    fn switching_phones_on_turns_same_network_on_when_no_method_is_on() {
+        let on = NetworkPatch {
+            phone_access: Some(true),
+            ..NetworkPatch::default()
+        };
+        assert!(on.applied_to(&NetworkSettings::default()).lan);
+        let pcs_on_without_a_method = NetworkSettings {
+            enabled: true,
+            ..NetworkSettings::default()
+        };
+        assert!(on.applied_to(&pcs_on_without_a_method).lan);
+        for kept in [
+            NetworkSettings {
+                relay_on: true,
+                ..NetworkSettings::default()
+            },
+            NetworkSettings {
+                phone_access: true,
+                ..NetworkSettings::default()
+            },
+        ] {
+            assert!(!on.applied_to(&kept).lan, "{kept:?}");
+        }
+    }
+
+    /// ADR-0552 decision 5: with phones on the endpoint runs already, and PCs are switched off without any check — on again checks.
+    #[test]
+    fn a_refused_url_in_use_by_phones_never_blocks_pcs_going_off() {
+        let both = NetworkSettings {
+            enabled: true,
+            phone_access: true,
+            relay_on: true,
+            relay: Helper::Url("https://999.999.999.999".to_string()),
+            ..NetworkSettings::default()
+        };
+        let phones_only = NetworkSettings {
+            enabled: false,
+            ..both.clone()
+        };
+        assert!(phones_only.check_for_endpoint(&both).is_ok());
+        assert!(both.check_for_endpoint(&phones_only).is_err());
+        let phones_first = NetworkSettings {
+            phone_access: false,
+            ..phones_only.clone()
+        };
+        assert!(
+            phones_only.check_for_endpoint(&phones_first).is_err(),
+            "switching phones on checks what will run"
+        );
+    }
+
+    /// With phones on, a method an agent asked for while everything was off is live after approving — asked again (ADR-0549 decision 10).
+    #[test]
+    fn a_method_live_through_the_phones_switch_counts_as_live() {
+        let relay = NetworkPatch {
+            relay_on: Some(true),
+            ..NetworkPatch::default()
+        };
+        let off = NetworkSettings::default();
+        let phones_since = NetworkSettings {
+            phone_access: true,
+            ..NetworkSettings::default()
+        };
+        assert!(check_as_asked(&relay, &off, &phones_since, NameBasis::default()).is_err());
+        assert!(check_as_asked(&relay, &phones_since, &phones_since, NameBasis::default()).is_ok());
     }
 
     /// The question of a turn-on shows Same network starting; approved after a method went on it would start another set — refused.

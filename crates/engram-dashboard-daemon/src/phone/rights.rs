@@ -51,8 +51,8 @@ pub(crate) fn frame(cmd: &AgentCommand) -> FrameRight {
         | AgentCommand::ListCommands { .. }
         // Only the envelope passes here; the command in it is judged by its name.
         | AgentCommand::Command { .. }
-        // ADR-0553 decision 4: a phone's subscription must not count as "the app takes the approval questions", and a phone never sees the
-        //   open ones. Neither is true yet: `peer_state::PeerStateHub` counts every subscriber and sends each the whole state (S75 L3).
+        // ADR-0553 decision 4: it does not count as "the app takes the approval questions", and the open ones are left out of what a phone
+        //   gets — both in `peer_state::PeerStateHub`.
         | AgentCommand::PeerSubscribe { .. } => FrameRight::Allowed,
 
         // The names of the PC app's commands stay with it: the last shell to register wins, and takes the names away when it leaves
@@ -135,12 +135,13 @@ fn command(name: &str) -> Option<CommandRight> {
         | "library.skillMember"
         | "library.skillMembers"
         | "library.status"
-        // ADR-0553 decision 4 also keeps the open questions out of a phone's `peer.list` — not yet (S75 L3).
+        // Without the open questions (`link::peer::commands`, ADR-0553 decision 4).
         | "peer.list"
         | "peer.edit"
         | "peer.remove"
         | "peer.redial"
         | "peer.ignore"
+        | "phone.list"
         | "preset.add"
         | "preset.check"
         | "preset.get"
@@ -157,7 +158,11 @@ fn command(name: &str) -> Option<CommandRight> {
         // Letting another PC in is for the person at this PC.
         "peer.add" | "peer.approve" | "peer.deny"
         // From a phone these cut the phone itself off, or open the PC.
-        | "peer.setNetwork" | "peer.regenerateKey" => CommandRight::Refused,
+        | "peer.setNetwork" | "peer.regenerateKey"
+        // Who may use this PC as a phone is for the person at it: a phone neither lets another in nor cuts one off, itself included.
+        | "phone.add" | "phone.setAccess" | "phone.rename" | "phone.remove" | "phone.ignore" => {
+            CommandRight::Refused
+        }
 
         _ => return None,
     };
@@ -205,7 +210,13 @@ mod tests {
         let declared: Vec<&str> = engram_dashboard_command::command_specs()
             .map(|spec| spec.name)
             .collect();
-        for family in ["agent.list", "library.list", "peer.list", "host.folders"] {
+        for family in [
+            "agent.list",
+            "library.list",
+            "peer.list",
+            "phone.list",
+            "host.folders",
+        ] {
             assert!(
                 declared.contains(&family),
                 "the declarations of every family are linked in: {family} is missing"
@@ -236,6 +247,11 @@ mod tests {
             "peer.deny",
             "peer.setNetwork",
             "peer.regenerateKey",
+            "phone.add",
+            "phone.setAccess",
+            "phone.rename",
+            "phone.remove",
+            "phone.ignore",
         ] {
             assert_eq!(
                 may_run(name).expect_err(name).code(),
@@ -243,7 +259,12 @@ mod tests {
                 "{name}"
             );
         }
-        for name in ["agent.spawn", "library.emptyTrash", "peer.remove"] {
+        for name in [
+            "agent.spawn",
+            "library.emptyTrash",
+            "peer.remove",
+            "phone.list",
+        ] {
             assert!(may_run(name).is_ok(), "{name}");
         }
     }

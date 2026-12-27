@@ -27,8 +27,8 @@ use engram_dashboard_transport::testing::{
 use engram_dashboard_transport::{
     Accepted, Address, Clock, Close, CloseCode, ConnectFailure, DialFailure, Dialer,
     DisconnectCause, Frame, GaveUpReason, Handshake, HandshakeStep, LinkError, LinkRead,
-    LinkRefusal, LinkRx, LinkTx, Listener, PeerId, PeerState, Policy, ReconnectPolicy, RejectKind,
-    SystemClock, TransportEvent,
+    LinkRefusal, LinkRx, LinkTx, Listener, Pass, PeerId, PeerState, Policy, ReconnectPolicy,
+    RejectKind, SystemClock, TransportEvent,
 };
 
 const ALPN: &[u8] = b"engram/peer/1";
@@ -81,7 +81,7 @@ fn gate(
     IrohAcceptPolicy {
         accept_if: Arc::new(move |_key: &[u8; 32], _protocol: &[u8]| {
             calls.fetch_add(1, Ordering::AcqRel);
-            verdict.then_some(()).ok_or(LinkRefusal::NotAccepted)
+            verdict.then_some(None).ok_or(LinkRefusal::NotAccepted)
         }),
         handshake_timeout: common::PATIENCE,
         stream_accept_timeout: timeout,
@@ -1886,7 +1886,8 @@ async fn a_protocol_that_cannot_be_offered_leaves_the_list_as_it_was() {
 /// What the gate was asked: the dialer's key and the protocol.
 type Asked = Arc<std::sync::Mutex<Vec<([u8; 32], Vec<u8>)>>>;
 
-/// ★Decided before any stream★ — neither dialer opens one. One key is accepted on one protocol and refused on the other; only the accepted one takes a permit.
+/// ★Decided before any stream★ — neither dialer opens one. One key is accepted on one protocol and refused on the other, ★before a permit is looked for★: the pool is
+/// full when the refused one comes, and it is still told why.
 #[tokio::test]
 async fn the_gate_decides_by_key_and_protocol_before_any_stream() {
     let asked: Asked = Arc::default();
@@ -1898,10 +1899,11 @@ async fn the_gate_decides_by_key_and_protocol_before_any_stream() {
                 if protocol == SHELL_ALPN {
                     Err(LinkRefusal::NotAdded)
                 } else {
-                    Ok(())
+                    Ok(None)
                 }
             })
         },
+        max_pending: 1,
         ..open_gate()
     };
     let (b, b_listener) = node_with(
@@ -1911,21 +1913,62 @@ async fn the_gate_decides_by_key_and_protocol_before_any_stream() {
     .await;
     let raw = raw_endpoint(92).await;
     let key = *raw.id().as_bytes();
+    let _accepted = raw_connect_on(&raw, &b, ALPN).await;
+    wait_until("the accepted key takes the only permit", || {
+        b_listener.permits_in_use() == 1
+    })
+    .await;
     let refused = raw_connect_on(&raw, &b, SHELL_ALPN).await;
     assert_eq!(
         closed_with(&refused, "refused").await,
         u64::from(CloseCode::NOT_ADDED.0)
     );
-    assert_eq!(b_listener.permits_in_use(), 0);
-    let _accepted = raw_connect_on(&raw, &b, ALPN).await;
-    wait_until("the accepted key takes a permit", || {
-        b_listener.permits_in_use() == 1
-    })
-    .await;
     assert_eq!(
         *asked.lock().unwrap(),
-        [(key, SHELL_ALPN.to_vec()), (key, ALPN.to_vec())]
+        [(key, ALPN.to_vec()), (key, SHELL_ALPN.to_vec())]
     );
+}
+
+/// Two links of one key at once: each brings the pass of its own yes, and a link that never opens its stream takes its pass with it.
+#[tokio::test]
+async fn what_the_gate_attached_arrives_with_that_link_and_goes_with_a_link_that_does_not() {
+    let handed_out = Arc::new(AtomicUsize::new(0));
+    let alive = Arc::new(());
+    let policy = IrohAcceptPolicy {
+        accept_if: {
+            let (handed_out, alive) = (handed_out.clone(), alive.clone());
+            Arc::new(move |_: &[u8; 32], _: &[u8]| {
+                let number = handed_out.fetch_add(1, Ordering::AcqRel) + 1;
+                let pass: Pass = Box::new((number, alive.clone()));
+                Ok(Some(pass))
+            })
+        },
+        ..open_gate()
+    };
+    let (b, mut b_listener) = node(93, policy).await;
+    let (a, _a_listener) = node(94, open_gate()).await;
+    let number = |accepted: &mut Accepted| {
+        let pass = accepted.take_pass().expect("a pass");
+        assert!(accepted.take_pass().is_none(), "once");
+        pass.downcast::<(usize, Arc<()>)>()
+            .expect("what the gate gave")
+            .0
+    };
+    let _first = dial(&a, &address_of(&b)).await.expect("dial");
+    let mut first = accept(&mut b_listener).await;
+    let _second = dial(&a, &address_of(&b)).await.expect("dial");
+    let mut second = accept(&mut b_listener).await;
+    assert_eq!((number(&mut first), number(&mut second)), (1, 2));
+
+    let raw = raw_endpoint(95).await;
+    let silent = raw_connect_on(&raw, &b, ALPN).await;
+    wait_until("the third yes", || handed_out.load(Ordering::Acquire) == 3).await;
+    wait_until("its pass is held", || Arc::strong_count(&alive) == 3).await;
+    silent.close(0u32.into(), b"");
+    wait_until("the pass went with the link", || {
+        Arc::strong_count(&alive) == 2
+    })
+    .await;
 }
 
 // ── Typed refusals (ADR-0554) ──

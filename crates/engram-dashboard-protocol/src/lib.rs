@@ -55,7 +55,8 @@ pub use messages::{
 };
 pub use peer::{
     PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
-    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStateRequest,
+    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStatePhone,
+    PeerStateRequest,
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
@@ -160,4 +161,15 @@ pub use secret::Secret;
 /// page behind a new daemon drops the unknown keys, and lists a question put off as one more waiting, which it is. `presentation` goes back
 /// with an answer only when the row had one, so an old daemon never gets the argument; without it the answer counts as before. The switch turning
 /// Same network on (ADR-0548 decision 5) is decided and reported by the daemon — either page shows the methods that daemon has on.
+/// Phones (ADR-0552) — `PeerState::phone_access` · `phones` and `PeerStateKnock::kind`, and the `phone.*` bus commands: a new page behind
+/// an old daemon reads "access off, no phones", which is so there; an old page behind a new daemon drops the keys. Its one wrong reading is
+/// loud enough: a phone asking to connect shows there as a PC, and adding it as one gives it no more than mail.
 pub const PROTOCOL_VERSION: u32 = 16;
+
+/// The name of the protocol a phone speaks to a daemon over iroh: the messages of this crate, one JSON message per text frame, as the
+/// PC app sends them (ADR-0552, the name ADR-0388 reserved). The other protocol of the same endpoint, between PCs, is the daemon's own.
+pub const PHONE_LINK_PROTOCOL: &[u8] = b"engram/shell/1";
+
+/// The byte cap of one message on a phone's link, both directions — the cap of the PC app's link, so nothing passes on one and not on the
+/// other. Both ends must use it.
+pub const PHONE_LINK_MAX_MESSAGE_BYTES: usize = 16 << 20;

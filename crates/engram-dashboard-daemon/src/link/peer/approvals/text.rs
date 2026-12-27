@@ -12,20 +12,24 @@
 //!   comes before the agent's own name. A helper URL shows its host and port in full (ASCII by its parse rule) and caps only the path and query, so a long
 //!   host cannot hide its real domain. The other PC's ID is always the full grouped ID, never a short fingerprint —
 //!   except in the OS dialog of a long trusted list, which shows the later PCs by the ID's end, or only counts them
-//!   ([`accept_list_question`]); the app always gets the full IDs.
+//!   ([`accept_list_question`]); the app always gets the full IDs. ★A phone is never shortened★ ([`phone_lines`]): a yes to a list lets it do
+//!   everything the app does, so a dialog without room for every phone takes no yes at all.
 //!
 //! An agent request's title reads as one sentence — "Agent “{agent}” wants to …" and its Korean form — with the agent's own name
 //!   (else its id prefix) between the language's marks ([`marked`]: “ ” / 「 」); ★[`visible`] escapes those marks (“ ” 「 」 among the
 //!   quote look-alikes)★, so a name cannot close them and write the rest of the sentence, and the word "agent" stays beside it, so a name
 //!   cannot pass for the system.
 
-// ADR-0394, ADR-0549, ADR-0372
+// ADR-0394, ADR-0549, ADR-0372, ADR-0552
 
 use std::net::SocketAddr;
 
 use super::super::id::PeerId;
 use super::super::runtime::LinkSettings;
-use super::super::trusted::{is_invisible, Helper, NetworkSettings, TrustedPeer};
+use super::super::store::SavedPhones;
+use super::super::trusted::{
+    is_invisible, Helper, ListRefusal, NetworkSettings, TrustedPeer, TrustedPhone,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::super::trusted::NetworkPatch;
@@ -58,6 +62,9 @@ pub(crate) const LISTED_PCS: usize = 5;
 /// PCs that dialog shows by name and ID end after those; past them it only counts, and takes no accept. The Task Dialog does not scroll:
 ///   measured with five full PCs and ten of these it is 651 px high, 966 px with every name at [`QUOTE_CAP`] (Windows 11, 2026-12-27).
 pub(crate) const SHORT_PCS: usize = 10;
+/// Phones a dialog shows; past them it only counts, and takes no yes. Each takes the room of one of the [`LISTED_PCS`], so the dialog stays about
+///   as high as it was measured.
+pub(crate) const LISTED_PHONES: usize = 5;
 
 // The Korean text of this table sits in the block below (the Hangul check allows it here only).
 // hangul-ok-begin
@@ -264,6 +271,10 @@ struct Labels {
     lan_name: &'static str,
     trusted: &'static str,
     more: &'static str,
+    phones: &'static str,
+    phone: &'static str,
+    phone_id: &'static str,
+    phone_access: &'static str,
     earlier: &'static str,
     machine: &'static str,
     agent: &'static str,
@@ -285,6 +296,10 @@ const LABELS_EN: Labels = Labels {
     lan_name: "This PC's name on the same network",
     trusted: "Trusted PCs",
     more: "More PCs",
+    phones: "Phones",
+    phone: "Phone",
+    phone_id: "Phone ID",
+    phone_access: "Allow phones to connect",
     earlier: "Earlier PC with that name",
     machine: "Machine ID",
     agent: "Agent",
@@ -306,6 +321,10 @@ const LABELS_KO: Labels = Labels {
     lan_name: "같은 네트워크에 알리는 이 PC 이름",
     trusted: "신뢰하는 PC",
     more: "나머지 PC",
+    phones: "휴대폰",
+    phone: "휴대폰",
+    phone_id: "휴대폰 ID",
+    phone_access: "휴대폰 연결 허용",
     earlier: "전에 이 이름을 쓴 PC",
     machine: "기기 ID",
     agent: "에이전트",
@@ -365,6 +384,17 @@ impl DetailLine {
     }
 }
 
+/// Where a question takes its yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Yes {
+    /// Everywhere; the OS dialog's button.
+    Anywhere(String),
+    /// The OS dialog cannot show all of it, so the yes is given in the app only.
+    InApp,
+    /// Nowhere: the store would refuse it now.
+    Refused,
+}
+
 /// One question in one language (module head).
 // ADR-0549 decision 2
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,22 +407,26 @@ pub(crate) struct Wording {
     /// Why this question is asked a second time ([`asked_again`]) — it leads the dialog's text and the app's notes.
     asked_again: Option<String>,
     pub(crate) changes: Vec<ChangeLine>,
-    /// The OS dialog shows these lines instead of the changes in the range — it has no room for them all; the app gets every one.
-    shortened: Option<(std::ops::Range<usize>, Vec<String>)>,
+    /// The OS dialog shows these lines instead of the changes in each range — it has no room for them all; the app gets every one. In the
+    ///   order of the ranges, which do not overlap.
+    shortened: Vec<(std::ops::Range<usize>, Vec<String>)>,
     /// The full grouped ID of the PC the person has to compare (or, for a rename, the only thing that names it).
     pub(crate) compare_id: Option<String>,
     /// What follows from the yes.
     pub(crate) consequence: String,
     notes: Vec<String>,
     pub(crate) details: Vec<DetailLine>,
-    approve: String,
-    /// The OS dialog cannot show all of it, so the yes is given in the app only.
-    approve_in_app: bool,
+    approve: Yes,
     deny: String,
     third: Option<String>,
 }
 
 impl Wording {
+    /// Whether a yes can be given at all, in the app or the dialog.
+    pub(crate) fn takes_yes(&self) -> bool {
+        self.approve != Yes::Refused
+    }
+
     /// What the app always shows beside the change.
     pub(crate) fn notes(&self) -> Vec<String> {
         self.asked_again
@@ -405,7 +439,8 @@ impl Wording {
     /// The finished text — what the OS dialog shows, and the app's `title`, `heading` and `lines`.
     pub(crate) fn finished(&self) -> QuestionText {
         let mut change: Vec<String> = self.changes.iter().map(ChangeLine::text).collect();
-        if let Some((range, lines)) = &self.shortened {
+        // From the back, so the ranges before stay where they are.
+        for (range, lines) in self.shortened.iter().rev() {
             change.splice(range.clone(), lines.iter().cloned());
         }
         change.extend(
@@ -429,7 +464,10 @@ impl Wording {
                 .filter(|block| !block.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n"),
-            approve: (!self.approve_in_app).then(|| self.approve.clone()),
+            approve: match &self.approve {
+                Yes::Anywhere(label) => Some(label.clone()),
+                Yes::InApp | Yes::Refused => None,
+            },
             deny: self.deny.clone(),
             third: self.third.clone(),
         }
@@ -471,12 +509,82 @@ impl Worded {
     }
 }
 
-/// The settings as the accept-list question shows them: the switch, each method with the value it uses or keeps, the LAN name.
+/// The phones of a list as a question shows them: how many, and each with what it can do and its whole ID. Returns the lines, and the
+///   line a dialog shows instead of the phones it has no room for (none while it has room for all); `only_there` = what the person can do
+///   in the app alone then.
+fn phone_lines(
+    lang: Lang,
+    phones: &[TrustedPhone],
+    only_there: &str,
+) -> (Vec<ChangeLine>, Option<PhonesLeftOut>) {
+    let l = labels(lang);
+    if phones.is_empty() {
+        return (Vec::new(), None);
+    }
+    let mut lines = vec![ChangeLine::only(
+        l.phones,
+        match lang {
+            Lang::En => phones.len().to_string(),
+            Lang::Ko => format!("{}대", phones.len()),
+        },
+    )];
+    let mut shown = lines.len();
+    for (i, phone) in phones.iter().enumerate() {
+        let name = quote(&phone.name);
+        lines.push(ChangeLine::only(
+            l.phone,
+            match lang {
+                Lang::En => format!("{name} — can do everything this app does"),
+                Lang::Ko => format!("{name} — 이 앱의 모든 기능을 쓸 수 있음"),
+            },
+        ));
+        lines.push(ChangeLine::only(l.phone_id, phone.id.grouped()));
+        if i < LISTED_PHONES {
+            shown = lines.len();
+        }
+    }
+    let left_out = phones.len().saturating_sub(LISTED_PHONES);
+    let hidden = (left_out > 0).then(|| PhonesLeftOut {
+        lines: shown..lines.len(),
+        text: match (lang, left_out) {
+            (Lang::En, 1) => format!("1 more phone is not shown here. Open Engram to see every phone — {only_there}"),
+            (Lang::En, n) => format!("{n} more phones are not shown here. Open Engram to see every phone — {only_there}"),
+            (Lang::Ko, n) => format!("휴대폰 {n}대는 여기에 더 표시하지 않았습니다. 모든 휴대폰은 Engram에서 보세요 — {only_there}"),
+        },
+    });
+    (lines, hidden)
+}
+
+/// The phones a dialog does not show.
+struct PhonesLeftOut {
+    /// Their lines among those of [`phone_lines`].
+    lines: std::ops::Range<usize>,
+    text: String,
+}
+
+/// What a yes to a list means for the phones on it.
+fn phones_follow(lang: Lang, access: bool) -> String {
+    match access {
+        true => pick(
+            lang,
+            "Every phone shown can then connect to this PC and do everything this app does.",
+            "그러면 표시된 모든 휴대폰이 이 PC에 연결해 이 앱의 모든 기능을 쓸 수 있습니다.",
+        ),
+        false => pick(
+            lang,
+            "The phones shown stay on the list, but none can connect while \u{201C}Allow phones to connect\u{201D} is off.",
+            "표시된 휴대폰은 목록에 남지만, \u{300C}휴대폰 연결 허용\u{300D}이 꺼져 있는 동안에는 연결할 수 없습니다.",
+        ),
+    }
+}
+
+/// The settings as the accept-list question shows them: both switches, each method with the value it uses or keeps, the LAN name.
 fn network_lines(lang: Lang, network: &NetworkSettings) -> Vec<ChangeLine> {
     let l = labels(lang);
     let port = direct_port_text(lang, network);
     vec![
-        ChangeLine::only(l.enabled, on_off(lang, network.enabled)),
+        ChangeLine::only(l.enabled, on_off(lang, network.pcs_may_link())),
+        ChangeLine::only(l.phone_access, on_off(lang, network.phones_may_link())),
         ChangeLine::only(l.lan, on_off(lang, network.lan)),
         ChangeLine::only(
             l.relay_on,
@@ -524,6 +632,13 @@ fn network_changes(
             l.enabled,
             on_off(lang, from.enabled),
             on_off(lang, enabled),
+        ));
+    }
+    if let Some(phone_access) = patch.phone_access {
+        lines.push(ChangeLine::new(
+            l.phone_access,
+            on_off(lang, from.phone_access),
+            on_off(lang, phone_access),
         ));
     }
     if let Some(lan) = patch.lan {
@@ -631,7 +746,8 @@ fn network_changes(
 fn exposure_sentences(lang: Lang, from: &NetworkSettings, patch: &NetworkPatch) -> Vec<String> {
     let next = patch.applied_to(from);
     let mut out = Vec::new();
-    if next.enabled && next.lan && !(from.enabled && from.lan) {
+    let announces = |network: &NetworkSettings| network.endpoint_runs() && network.lan;
+    if announces(&next) && !announces(from) {
         out.push(pick(
             lang,
             "PCs on the same network can then see this PC's name and ID.",
@@ -672,6 +788,8 @@ pub(crate) enum Asked<'a> {
     RegenerateKey {
         /// The adopt question is open — this abandons the saved identity instead.
         instead_of_adopting: bool,
+        /// Phones are listed — each knows this PC by the ID that goes.
+        phones: bool,
     },
     Rename {
         id: PeerId,
@@ -759,11 +877,19 @@ fn change_wording(
             lan_name: announced,
         } => {
             changes = network_changes(lang, from, patch, *announced);
-            let mut sentences = vec![pick(
-                lang,
-                "Allowing applies these settings; a change of a connection method, the port or a server restarts the connections to other PCs.",
-                "허용하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 다른 PC와의 연결이 다시 시작됩니다.",
-            )];
+            let mut sentences = vec![if from.phones_may_link() {
+                pick(
+                    lang,
+                    "Allowing applies these settings; a change of a connection method, the port or a server restarts the connections to other PCs and to phones.",
+                    "허용하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 다른 PC·휴대폰과의 연결이 다시 시작됩니다.",
+                )
+            } else {
+                pick(
+                    lang,
+                    "Allowing applies these settings; a change of a connection method, the port or a server restarts the connections to other PCs.",
+                    "허용하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 다른 PC와의 연결이 다시 시작됩니다.",
+                )
+            }];
             if patch.turns_on(from) {
                 if patch.applied_to(from).any_method() {
                     sentences.push(pick(
@@ -825,16 +951,28 @@ fn change_wording(
         }
         Asked::RegenerateKey {
             instead_of_adopting: false,
+            phones,
         } => (
             wants_title(lang, &who, "make a new ID key", "새 ID 키를 만들"),
-            pick(
-                lang,
-                "Allowing gives this PC a new ID: every other PC must remove the old ID and add this PC again.",
-                "허용하면 이 PC의 ID가 바뀝니다: 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.",
-            ),
+            {
+                let mut sentences = vec![pick(
+                    lang,
+                    "Allowing gives this PC a new ID: every other PC must remove the old ID and add this PC again.",
+                    "허용하면 이 PC의 ID가 바뀝니다: 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.",
+                )];
+                if *phones {
+                    sentences.push(pick(
+                        lang,
+                        "Phones are disconnected and need the new ID too.",
+                        "휴대폰도 연결이 끊기며, 새 ID를 다시 입력해야 합니다.",
+                    ));
+                }
+                sentences.join(" ")
+            },
         ),
         Asked::RegenerateKey {
             instead_of_adopting: true,
+            phones: _,
         } => (
             wants_title(
                 lang,
@@ -913,13 +1051,12 @@ fn change_wording(
         title,
         asked_again: None,
         changes,
-        shortened: None,
+        shortened: Vec::new(),
         compare_id,
         consequence,
         notes,
         details,
-        approve: pick(lang, "Allow", "허용"),
-        approve_in_app: false,
+        approve: Yes::Anywhere(pick(lang, "Allow", "허용")),
         deny: pick(lang, "Deny", "거부"),
         // ADR-0549 decision 3: two answers — refusing the agent for the run is `peer.deny --stop_asking`, a command without a button.
         third: None,
@@ -964,22 +1101,39 @@ pub(crate) fn asked_again(mut question: Worded) -> Worded {
 ///   ★Every PC's full ID is in the changes, not in the details★: an ID swapped under a known name is what this question is there to show.
 ///   The OS dialog names the PCs after the first [`LISTED_PCS`] by name and ID end — an end can be ground to match, so the line under
 ///   them sends the person to the full IDs. ★It never takes a yes to PCs it does not show★: past [`SHORT_PCS`] more it counts them and
-///   offers only "Later"; the list is accepted in the app.
+///   offers only "Later"; the list is accepted in the app. ★The phones come first, and never shortened★ ([`phone_lines`]).
 pub(crate) fn accept_list_question(
     corrupt: bool,
     peers: &[TrustedPeer],
+    phones: &[TrustedPhone],
     network: Option<&NetworkSettings>,
     request: &str,
 ) -> Worded {
     Worded::new("acceptList", |lang| {
         let l = labels(lang);
-        let mut changes = vec![ChangeLine::only(
+        let (mut changes, phones_left_out) = phone_lines(
+            lang,
+            phones,
+            &pick(
+                lang,
+                "the list can be accepted only there.",
+                "목록 받아들이기도 Engram에서만 할 수 있습니다.",
+            ),
+        );
+        let mut approve_in_app = false;
+        let mut shortened = Vec::new();
+        if let Some(hidden) = phones_left_out {
+            approve_in_app = true;
+            shortened.push((hidden.lines, vec![hidden.text]));
+        }
+        changes.push(ChangeLine::only(
             l.trusted,
             match lang {
                 Lang::En => peers.len().to_string(),
                 Lang::Ko => format!("{}대", peers.len()),
             },
-        )];
+        ));
+        let in_full = LISTED_PCS - phones.len().min(LISTED_PCS);
         let mut rest = changes.len();
         for (i, peer) in peers.iter().enumerate() {
             changes.push(ChangeLine::only(l.name, quote(&peer.name)));
@@ -988,13 +1142,14 @@ pub(crate) fn accept_list_question(
                 l.address,
                 address_text(lang, peer.address),
             ));
-            if i < LISTED_PCS {
+            if i < in_full {
                 rest = changes.len();
             }
         }
-        let more = peers.get(LISTED_PCS..).unwrap_or_default();
+        let more = peers.get(in_full..).unwrap_or_default();
         let hidden = more.len().saturating_sub(SHORT_PCS);
-        let shortened = (!more.is_empty()).then(|| {
+        approve_in_app |= hidden > 0;
+        if !more.is_empty() {
             let named: Vec<String> = more
                 .iter()
                 .take(SHORT_PCS)
@@ -1013,15 +1168,15 @@ pub(crate) fn accept_list_question(
                     (Lang::Ko, n) => format!("PC {n}대는 여기에 더 표시하지 않았습니다. 전체 목록은 Engram에서 보세요 — 받아들이기도 Engram에서만 할 수 있습니다."),
                 });
             }
-            (rest..changes.len(), lines)
-        });
+            shortened.push((rest..changes.len(), lines));
+        }
         if let Some(network) = network {
             changes.extend(network_lines(lang, network));
         }
         // "Turns on connections to other PCs" only where accepting does: the settings shown have the switch and a method on (a damaged file restarts
         //   from the defaults, whose switch is off).
-        let enabled = !corrupt && network.is_some_and(NetworkSettings::runs);
-        let consequence = match (corrupt, enabled) {
+        let enabled = !corrupt && network.is_some_and(|n| n.pcs_may_link() && n.endpoint_runs());
+        let mut consequence = match (corrupt, enabled) {
             (false, true) => pick(
                 lang,
                 "Accepting turns on connections to other PCs, with this list as it is now. They stay off until it is accepted.",
@@ -1038,6 +1193,10 @@ pub(crate) fn accept_list_question(
                 "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.",
             ),
         };
+        if !phones.is_empty() {
+            let access = network.is_some_and(NetworkSettings::phones_may_link);
+            consequence = format!("{consequence} {}", phones_follow(lang, access));
+        }
         Wording {
             lang,
             caption: pick(
@@ -1064,8 +1223,10 @@ pub(crate) fn accept_list_question(
             consequence,
             notes: Vec::new(),
             details: vec![request_detail(lang, request)],
-            approve: pick(lang, "Accept", "받아들이기"),
-            approve_in_app: hidden > 0,
+            approve: match approve_in_app {
+                true => Yes::InApp,
+                false => Yes::Anywhere(pick(lang, "Accept", "받아들이기")),
+            },
             deny: pick(lang, "Later", "나중에"),
             // ADR-0549 decision 5: "not this run" is on its card in Settings only.
             third: None,
@@ -1073,11 +1234,79 @@ pub(crate) fn accept_list_question(
     })
 }
 
-/// The adopt question for one machine id (`others` = how many more machine ids hold an identity of this account). Its third choice is
-///   "Start fresh" — ★the only question with three★ (ADR-0549 decision 7).
-pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Worded {
+/// The adopt question for one machine id (`others` = how many more machine ids hold an identity of this account; `saved` = the phones that
+///   identity's list lets in). ★A list that cannot be read takes no yes★ — which phones it would let in cannot be shown, and the store refuses it
+///   ([`super::super::store::PeerStore::adopt`]). Its third choice is "Start fresh" — ★the only question with three★ (ADR-0549 decision 7).
+// ADR-0552 decision 3: one yes must not let in a phone nobody showed.
+pub(crate) fn adopt_question(
+    machine: &str,
+    others: usize,
+    saved: &SavedPhones,
+    request: &str,
+) -> Worded {
     Worded::new("adopt", |lang| {
+        let l = labels(lang);
         let mut notes = Vec::new();
+        let mut changes = vec![ChangeLine::only(l.machine, quote(machine))];
+        let mut shortened = Vec::new();
+        let mut follows = None;
+        match saved {
+            SavedPhones::Listed { phones, access } => {
+                let (lines, left_out) = phone_lines(
+                    lang,
+                    phones,
+                    &pick(
+                        lang,
+                        "the identity can be adopted only there.",
+                        "신원 넘겨받기도 Engram에서만 할 수 있습니다.",
+                    ),
+                );
+                if let Some(hidden) = left_out {
+                    let at = changes.len();
+                    shortened.push((
+                        at + hidden.lines.start..at + hidden.lines.end,
+                        vec![hidden.text],
+                    ));
+                }
+                if !lines.is_empty() {
+                    follows = Some(phones_follow(lang, *access));
+                }
+                changes.extend(lines);
+                changes.push(ChangeLine::only(l.phone_access, on_off(lang, *access)));
+            }
+            SavedPhones::Damaged => notes.push(pick(
+                lang,
+                "The list saved with that identity is damaged, so the phones on it are not known. Adopting brings none of them along: you are then asked to start an empty list.",
+                "그 신원과 함께 저장된 목록이 손상되어 거기에 있는 휴대폰을 알 수 없습니다. 넘겨받아도 그 휴대폰들은 따라오지 않습니다 — 이어서 빈 목록으로 시작할지 묻습니다.",
+            )),
+            SavedPhones::Unreadable(ListRefusal::ReadFailed(_)) => notes.push(pick(
+                lang,
+                "The list saved with that identity cannot be read right now, so the phones on it are not known and it cannot be adopted. Engram keeps trying, and asks again once the list can be read.",
+                "그 신원과 함께 저장된 목록을 지금 읽을 수 없어 거기에 있는 휴대폰을 알 수 없고, 넘겨받을 수도 없습니다. Engram이 계속 다시 시도하며, 목록을 읽을 수 있게 되면 다시 묻습니다.",
+            )),
+            SavedPhones::Unreadable(ListRefusal::Newer { .. }) => notes.push(pick(
+                lang,
+                "The list saved with that identity was written by a newer Engram, so the phones on it are not known and this version cannot adopt it. Update Engram to adopt it.",
+                "그 신원과 함께 저장된 목록은 더 새로운 Engram이 만든 것이라 거기에 있는 휴대폰을 알 수 없고, 이 버전으로는 넘겨받을 수 없습니다. 넘겨받으려면 Engram을 업데이트하세요.",
+            )),
+        }
+        let consequence = match saved {
+            SavedPhones::Unreadable(_) => pick(
+                lang,
+                "The saved identity cannot be adopted now. Start fresh gives this PC a new ID and an empty trusted list; the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
+                "저장된 신원을 지금은 넘겨받을 수 없습니다. \u{300C}새로 시작\u{300D}을 고르면 이 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
+            ),
+            SavedPhones::Listed { .. } | SavedPhones::Damaged => pick(
+                lang,
+                "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: this PC gets a new ID and an empty trusted list, the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
+                "넘겨받으면 그 신원(ID와 신뢰 PC 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 이 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
+            ),
+        };
+        let approve = match (saved, shortened.is_empty()) {
+            (SavedPhones::Unreadable(_), _) => Yes::Refused,
+            (_, false) => Yes::InApp,
+            (_, true) => Yes::Anywhere(pick(lang, "Adopt", "넘겨받기")),
+        };
         if others > 0 {
             notes.push(match lang {
                 Lang::En => format!("{others} other machine ids also hold an identity of this account — this question asks about one at a time."),
@@ -1097,18 +1326,17 @@ pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Wor
                 "이 Windows 계정에 다른 기기 ID로 저장된 신원이 있습니다",
             ),
             asked_again: None,
-            changes: vec![ChangeLine::only(labels(lang).machine, quote(machine))],
-            shortened: None,
+            changes,
+            shortened,
             compare_id: None,
-            consequence: pick(
-                lang,
-                "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: this PC gets a new ID and an empty trusted list, the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
-                "넘겨받으면 그 신원(ID와 신뢰 PC 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 이 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
-            ),
+            consequence: [Some(consequence), follows]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" "),
             notes,
             details: vec![request_detail(lang, request)],
-            approve: pick(lang, "Adopt", "넘겨받기"),
-            approve_in_app: false,
+            approve,
             deny: pick(lang, "Not this run", "이번 실행에서는 묻지 않기"),
             third: Some(pick(lang, "Start fresh", "새로 시작")),
         }

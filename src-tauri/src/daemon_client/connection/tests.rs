@@ -766,7 +766,7 @@ async fn a_refusal_the_transport_would_retry_stops_the_link_after_one_dial() {
     let h = Harness::new(live());
     let task = h.ensure();
     let (endpoint, _) = h.next_link().await;
-    // A bare retryable close code — `RejectKind::of` reads every code but 4001 as retryable.
+    // A bare retryable close code — `RejectKind::of` reads every refusal code but the terminal ones (4001, 4007 – 4009) so.
     endpoint.reject(Close::new(CloseCode::HANDSHAKE_RETRYABLE, "stale token"));
     let err = joined("ensure", task).await.expect_err("refused");
     assert!(
@@ -2292,6 +2292,8 @@ async fn a_peer_state_broadcast_is_relayed_once() {
             endpoint_error: None,
             pcs: vec![],
             knocks: vec![],
+            phone_access: false,
+            phones: Vec::new(),
             nearby: vec![],
             requests: vec![],
             actions: vec![],
@@ -2319,6 +2321,8 @@ fn peer_state(word: &str) -> engram_dashboard_protocol::PeerState {
         endpoint_error: None,
         pcs: vec![],
         knocks: vec![],
+        phone_access: false,
+        phones: Vec::new(),
         nearby: vec![],
         requests: vec![],
         actions: vec![],

@@ -10,7 +10,7 @@
 //! - the link ended on the write side (write failure · write deadline · idle · our own close) or a [`FrameSink`] send failed → stop feeding · drain the priority lane · abort dispatch.
 //! - the link ended on the read side (peer closed · read error) → the lanes close and dispatch drains what it holds; aborted at the first failed send or after one ping interval, so the last command of a client that sends and closes at once still runs, but a dispatch stuck in a handler does not hold the connection forever.
 //!
-//! A phone's connection has a fourth: its rights were taken away (`crate::phone::admission`) → close the link, drop what is queued, give the frame in progress one ping interval, then abort it. A body on the blocking pool finishes either way. The cut is watched for from the greeting on.
+//! A phone's connection has a fourth: its rights were taken away (`crate::phone::admission`) → close the link, drop what is queued, give the frame in progress one ping interval, then abort it. A body on the blocking pool finishes either way. The cut is watched for from the greeting on, and no frame is queued for the phone after it, the greeting's included ([`ConnOutlet::put`]).
 //!
 //! In every branch `on_disconnect` runs before the fan-out list drops the connection, and the read task keeps draining the inbox to its end (`Closed` · `None`) after it stops feeding the lanes (transport receiver invariant 5).
 // ADR-0206
@@ -37,14 +37,14 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::auth::AuthCheck;
 use super::client::{self, PhoneGate};
-use super::handshake::{DaemonHandshake, PhoneHandshake, RefusedHandshake};
+use super::handshake::{CutPhoneHandshake, DaemonHandshake, PhoneHandshake, RefusedHandshake};
 use super::wire::{DaemonWire, RawIn, RawOut};
 use crate::account_gate::AccountGate;
 use crate::conn_port::{
     ConnFlow, ConnId, ConnOrigin, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameError,
     FrameFanout, FrameSink, Saturated,
 };
-use crate::phone::admission::{Admission, AdmissionBook};
+use crate::phone::admission::{Admission, AdmissionBook, Mark};
 
 /// Per-connection outbound queue capacity: ReplayBuffer.max_events(4096) + control_slack(512) = 4608 — control headroom even when the whole replay fits (consistent with the output_core.rs invariant).
 const CONN_TX_CAP: usize = 4608;
@@ -228,11 +228,33 @@ impl Dialer for NoDialer {
 
 // ── fan-out registry ─────────────────────────────────────────────────────────────────
 
-/// One live connection's way out — the peer and the connection generation it went live on.
+/// One live connection's way out — the peer and the connection generation it went live on. ★Every frame to a client goes through [`ConnOutlet::put`]★.
 #[derive(Clone)]
 struct ConnOutlet {
     peer: Peer<DaemonWire>,
     generation: Generation,
+    /// A phone's mark.
+    mark: Option<Mark>,
+}
+
+/// Why a frame was not queued.
+enum NotPut {
+    /// The phone's rights were taken away.
+    Cut,
+    Link(SendError),
+}
+
+impl ConnOutlet {
+    /// Queues `out` — for a phone only while its admission is not cut, and a cut waits for it: nothing is queued after the mark, the greeting included.
+    // ADR-0552
+    fn put(&self, out: RawOut) -> Result<(), NotPut> {
+        let queue = || self.peer.notify_in(self.generation, out);
+        let queued = match &self.mark {
+            Some(mark) => mark.while_open(queue).map_err(|_| NotPut::Cut)?,
+            None => queue(),
+        };
+        queued.map_err(NotPut::Link)
+    }
 }
 
 /// Every authenticated connection, for the all-connection fan-out ([`FrameFanout`]), and the connection id issuer.
@@ -298,14 +320,13 @@ impl FrameFanout for ConnRegistry {
             guard.iter().map(|(id, o)| (*id, o.clone())).collect()
         };
         for (id, outlet) in conns {
-            if let Err(e) = outlet
-                .peer
-                .notify_in(outlet.generation, RawOut::Text(text.clone()))
-            {
-                tracing::warn!(
+            match outlet.put(RawOut::Text(text.clone())) {
+                // A cut phone's link is closing.
+                Ok(()) | Err(NotPut::Cut) => {}
+                Err(NotPut::Link(e)) => tracing::warn!(
                     conn = id,
                     "all-connection fanout try_send failed (slow consumer): {e}"
-                );
+                ),
             }
         }
     }
@@ -347,19 +368,24 @@ impl ConnFrameSink {
                 return Ok(());
             }
         };
-        match self.outlet.peer.notify_in(self.outlet.generation, out) {
-            Ok(()) => Ok(()),
-            Err(SendError::QueueFull) => {
+        let refused = match self.outlet.put(out) {
+            Ok(()) => return Ok(()),
+            // The connection task closes the link on the mark.
+            Err(NotPut::Cut) => return Err(FrameError),
+            Err(NotPut::Link(e)) => e,
+        };
+        match refused {
+            SendError::QueueFull => {
                 self.outlet.peer.close();
                 self.write_end.notify_one();
                 Err(FrameError)
             }
-            Err(SendError::Disconnected) => {
+            SendError::Disconnected => {
                 self.write_end.notify_one();
                 Err(FrameError)
             }
             // Closing after a `Frame::Close` — the link ends by itself once the earlier frames are out.
-            Err(SendError::Closed) => Err(FrameError),
+            SendError::Closed => Err(FrameError),
         }
     }
 }
@@ -523,9 +549,7 @@ impl Server {
 
     /// The phones' door (`super::client` — the order of its steps): takes a link accepted on the phones' protocol with its admission and returns the
     ///   connection's whole life. ★An admission, never a bare link★ — what the phone may start hangs on it.
-    // Called by the peer link's hand-over (S75 L3); until then only the tests come in here.
     // ADR-0552
-    #[allow(dead_code)]
     pub(crate) fn serve_phone(
         self: &Arc<Self>,
         accepted: Accepted,
@@ -539,6 +563,15 @@ impl Server {
         ));
         let this = Arc::clone(self);
         async move {
+            // ADR-0554: said by the handshake — a close that comes while a handshake runs drops the link without its code.
+            if let Some(why) = admission.mark() {
+                tracing::info!(%remote, ?why, "phone refused at the door — closing");
+                let refusing = Arc::new(CutPhoneHandshake(why));
+                let (_peer, inbox) = this.registry.attach(label, accepted, refusing);
+                let mut incoming = inbox_stream(inbox);
+                while incoming.next().await.is_some() {}
+                return;
+            }
             let handshake = Arc::new(PhoneHandshake::new(
                 this.auth.version_check(),
                 this.handlers.clone(),
@@ -556,11 +589,15 @@ impl Server {
             };
             let entered = live.and_then(|generation| {
                 gate.may_link(admission.phone())?;
-                // Last look before the greeting — a cut may have landed while the gate was asked.
-                admission.mark().map_or(Ok(generation), Err)
+                // The last look before the greeting. A cut from here on finds the phone counted as connected; the greeting is not queued after it
+                //   (`ConnOutlet::put`).
+                let linked = admission
+                    .mark_only()
+                    .while_open(|| gate.linked(&admission))?;
+                Ok((generation, linked))
             });
             match entered {
-                Ok(generation) => {
+                Ok((generation, _linked)) => {
                     let origin = ConnOrigin::Phone(admission);
                     this.run_live(peer, incoming, generation, remote, origin)
                         .await
@@ -601,6 +638,7 @@ impl Server {
         let outlet = ConnOutlet {
             peer: peer.clone(),
             generation,
+            mark: origin.mark_only(),
         };
         self.conns.register(conn_id, outlet.clone());
         tracing::info!(peer = %remote, conn = conn_id, "connection authenticated — registering");

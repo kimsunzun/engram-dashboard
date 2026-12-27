@@ -258,8 +258,10 @@ impl<W: Wire> TransportEvent<W> {
         }
     }
 
-    /// Why the other side did not take this attempt, when it said so — the typed reading of [`TransportEvent::Rejected`] and of a failed attempt
-    /// ([`TransportEvent::ConnectFailed`]). `None` = no refusal, or one outside [`LinkRefusal`] (its code is in the event).
+    /// Why this attempt was not taken — the typed reading of [`TransportEvent::Rejected`] and of a failed attempt ([`TransportEvent::ConnectFailed`]).
+    /// `None` = no refusal, or one outside [`LinkRefusal`] (its code is in the event); also every end of a link that was live
+    /// ([`TransportEvent::Disconnected`] carries no code). ★Not always the other side's word★: a refusal of the local dialer
+    /// ([`crate::DialFailure::Refused`]) reads the same.
     // ADR-0554
     pub fn refusal(&self) -> Option<LinkRefusal> {
         match self {

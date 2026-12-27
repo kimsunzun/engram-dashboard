@@ -4253,7 +4253,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_close_code_other_than_the_terminal_one_is_a_retryable_rejection() {
-        // ★A reject with only a code★ — only 4001 and the codes of a `LinkRefusal` are terminal; a reconnect code · unknown code uses budget and dials again.
+        // ★A reject with only a code★ — only 4001 and the codes of a `LinkRefusal` except `GoingAway` are terminal; a reconnect code · unknown code uses budget and dials again.
         for code in [
             CloseCode::HANDSHAKE_RETRYABLE,
             CloseCode(1008),

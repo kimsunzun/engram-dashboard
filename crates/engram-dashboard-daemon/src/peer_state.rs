@@ -12,7 +12,9 @@
 //!   were built are dropped: the next round sends the state first, then the newest rows. A nudge that comes after that last look still
 //!   finds the rows queued ahead of it — one message, already built;
 //! - ★is the app route★ of the "ask the user" seam ([`AppRoute`]): questions go to the app (its in-app popup and any open PC connection
-//!   tab) while any connection is subscribed, else to the OS dialog (ADR-0468). Every change of that answer calls the source's
+//!   tab) while any connection of the PC's app is subscribed, else to the OS dialog (ADR-0468). ★A phone's connection counts for nothing here★
+//!   and gets the state without the open questions ([`Reader::Phone`]): nobody could answer them there, and with only a phone connected no
+//!   dialog would open on the PC (ADR-0553). Every change of that answer calls the source's
 //!   `route_changed` (outside this module's lock), so the seam reroutes at once — the last subscribed connection that drops sends the
 //!   open questions to the dialog. ★No debounce on a drop★ (the default kept): a short shell reconnect sends a due question to the dialog
 //!   at once, and back in the app it waits out its kind's clock (ADR-0468 decision 5 accepts that wait for an app quit). A debounce would
@@ -22,7 +24,7 @@
 //!   reads an atomic only (the seam calls it under its own lock).
 //! The state is built on the blocking pool ([`PeerStateSource::state`] reads the peer store and the interface addresses).
 
-// ADR-0394, ADR-0410, ADR-0468, ADR-0550
+// ADR-0394, ADR-0410, ADR-0468, ADR-0550, ADR-0553
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,13 +35,23 @@ use engram_dashboard_protocol::{AgentEvent, PeerAgents, PeerState};
 use tokio::sync::Notify;
 
 use crate::ask_user::AppRoute;
-use crate::conn_port::{ConnId, Frame, FrameSink};
+use crate::conn_port::{ConnId, ConnOrigin, Frame, FrameSink};
 use crate::connection_core::event_json;
+
+/// Whose eyes the peer state is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// The PC's app, or an agent.
+    #[default]
+    App,
+    /// A phone: everything but the open questions (ADR-0553 decision 4).
+    Phone,
+}
 
 /// Where the state comes from and whom a route change is told — production = the approvals (`link::peer::approvals`).
 pub(crate) trait PeerStateSource: Send + Sync {
     /// The whole peer state as `peer.list` shows it. ★Blocking★ — called on the blocking pool.
-    fn state(&self) -> PeerState;
+    fn state(&self, reader: Reader) -> PeerState;
     /// The agent rows of every listed PC, bounded per PC; `None` = which PCs are listed is not known yet. ★Blocking★ like [`Self::state`].
     fn agents(&self) -> Option<PeerAgents>;
     /// The app started or stopped taking the questions. Called outside this module's lock.
@@ -50,6 +62,8 @@ pub(crate) trait PeerStateSource: Send + Sync {
 struct Entry {
     /// Released on detach (the connection's frame outlet must not outlive its `on_disconnect`).
     frames: Option<Arc<dyn FrameSink>>,
+    /// From the connection's origin, never from what it says.
+    reader: Reader,
     subscribed: bool,
     agents: bool,
     /// The rows message last queued since `agents` was turned on; `None` = none yet.
@@ -60,7 +74,7 @@ struct Entry {
 #[derive(Default)]
 pub struct PeerStateHub {
     entries: Mutex<HashMap<ConnId, Entry>>,
-    /// Any connection subscribed — what the seam reads.
+    /// Any connection of the PC's app subscribed — what the seam reads.
     present: AtomicBool,
     source: OnceLock<Arc<dyn PeerStateSource>>,
     wake: Notify,
@@ -82,11 +96,16 @@ impl PeerStateHub {
     }
 
     /// A connection attached — not subscribed. The only place an entry is made.
-    pub(crate) fn attach(&self, conn: ConnId, frames: Arc<dyn FrameSink>) {
+    pub(crate) fn attach(&self, conn: ConnId, origin: &ConnOrigin, frames: Arc<dyn FrameSink>) {
+        let reader = match origin {
+            ConnOrigin::App => Reader::App,
+            ConnOrigin::Phone(_) => Reader::Phone,
+        };
         lock(&self.entries).insert(
             conn,
             Entry {
                 frames: Some(frames),
+                reader,
                 ..Entry::default()
             },
         );
@@ -152,10 +171,16 @@ impl PeerStateHub {
     }
 
     async fn send_state(&self, source: Arc<dyn PeerStateSource>) {
-        if self.targets().is_empty() {
+        for reader in [Reader::App, Reader::Phone] {
+            self.send_state_to(reader, source.clone()).await;
+        }
+    }
+
+    async fn send_state_to(&self, reader: Reader, source: Arc<dyn PeerStateSource>) {
+        if self.targets(reader).is_empty() {
             return;
         }
-        let state = match tokio::task::spawn_blocking(move || source.state()).await {
+        let state = match tokio::task::spawn_blocking(move || source.state(reader)).await {
             Ok(state) => state,
             Err(e) => {
                 tracing::warn!("the peer state could not be built: {e}");
@@ -166,7 +191,7 @@ impl PeerStateHub {
             return;
         };
         // Read after the build: a connection that subscribed meanwhile gets this copy too.
-        for frames in self.targets() {
+        for frames in self.targets(reader) {
             // A saturated queue closes that connection (the frame port's rule); the others still get theirs.
             if frames.try_send(Frame::Text(text.clone())).is_err() {
                 tracing::debug!(
@@ -216,10 +241,10 @@ impl PeerStateHub {
         }
     }
 
-    fn targets(&self) -> Vec<Arc<dyn FrameSink>> {
+    fn targets(&self, reader: Reader) -> Vec<Arc<dyn FrameSink>> {
         lock(&self.entries)
             .values()
-            .filter(|entry| entry.subscribed)
+            .filter(|entry| entry.subscribed && entry.reader == reader)
             .filter_map(|entry| entry.frames.clone())
             .collect()
     }
@@ -228,7 +253,10 @@ impl PeerStateHub {
     fn reroute_if_changed(&self) {
         let (changed, now) = {
             let entries = lock(&self.entries);
-            let now = entries.values().any(|entry| entry.subscribed);
+            // ADR-0553 decision 4: a phone never takes the questions.
+            let now = entries
+                .values()
+                .any(|entry| entry.subscribed && entry.reader == Reader::App);
             // Swapped under the entries lock, so two recomputes cannot store their answers out of order.
             (self.present.swap(now, Ordering::SeqCst) != now, now)
         };

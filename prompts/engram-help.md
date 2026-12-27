@@ -20,7 +20,7 @@ Editing rules — break any one and the screen breaks:
   {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*), the library and agent preset areas (libraryView.* · agentPresets.* · slot.focusLast)
   {tool} help settings  Settings. Theme · chat screen style · hidden confirmations (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open) · keyboard shortcuts (keybindings.*)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
-  {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
+  {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*) · the user's phones (phone.*)
 
 Run a command = `{tool} <name> --flag value`. All names: `{tool} commands`; one command's arguments and return: `{tool} commands <name>`.
 ## mail
@@ -520,8 +520,8 @@ agent.new --presets and agent.duplicate: after a timeout or an unknown outcome, 
 {tool} peer — this user's daemons on other PCs: pair them, see their link state, and the requests that wait for the user. A trusted PC may only send mail to the agents here (name@pc).
 
   {tool} peer.list [--name <pc> | --id <ID>] [--agents false]
-      Everything in one answer. state (ready, or why peer links are off) and reason · id (this PC's ID — the other PC adds it) · name (this PC's name on the same network) · addresses (this PC's direct ip:port) · network (the switch enabled and the methods lan, relay_on, direct, lookup_on with the values they keep) · endpoint (off|up|error) · pcs (id, name, address, online, warning, directory, agents, last_connected_ms) · knocks (PCs not on the list that tried to link — the 32 heard from most recently, with the name they announce on the same network) · nearby (Engram PCs on the same network that are not on the list — id, announced name, addresses; names are unauthenticated) · requests (waiting for the user) · actions (what a human must do next). --name or --id narrows pcs and knocks to one PC; --agents false leaves the agent rows out.
-      Nothing runs until "Connect with other PCs" (network.enabled) and at least one method are on — then endpoint is up even with no PC listed. Turning the switch on with no method on turns Same network (lan) on with it.
+      Everything in one answer. state (ready, or why peer links are off) and reason · id (this PC's ID — the other PC adds it) · name (this PC's name on the same network) · addresses (this PC's direct ip:port) · network (the switch enabled and the methods lan, relay_on, direct, lookup_on with the values they keep) · endpoint (off|up|error) · pcs (id, name, address, online, warning, directory, agents, last_connected_ms) · knocks (PCs not on the list that tried to link — the 32 heard from most recently, with the name they announce on the same network; no PC is shown while network.enabled is off, no phone while phone_access is) · nearby (Engram PCs on the same network that are not on the list — id, announced name, addresses; names are unauthenticated) · phone_access and phones (see Phones below; a phone that asked to be added is a knocks row with kind phone, a PC's has kind pc) · requests (waiting for the user) · actions (what a human must do next). --name or --id narrows the rows to one PC (--id also to one phone); --agents false leaves the agent rows out.
+      No PC links until "Connect with other PCs" (network.enabled) and at least one method are on — then endpoint is up even with no PC listed. Phone access alone keeps the endpoint up too, without links to other PCs. Turning the switch on with no method on turns Same network (lan) on with it.
       A linked PC's row says how the link runs: route direct (address_in_use = the other PC's ip:port) or relay; both absent = not linked, or not known yet. A request the user put off carries put_off true: it stays listed and is asked again after about 10 minutes.
       online is online · offline · refused (the other PC has not added this one) · version_mismatch · duplicate_identity · endpoint_error.
       agents are that PC's agents (name, id, state live|sleeping), sorted by name — mail one as name@pc. directory says how current they are: connected · disconnected (as of when the link ended; mail to that PC fails PEER_OFFLINE until it is back) · unknown (not linked since this daemon started — a bare name does not reach that PC; write name@pc).
@@ -540,6 +540,17 @@ Trust changes need the user. Your peer.add, peer.setNetwork, peer.regenerateKey 
 A peer refusal may carry args.reason: link_off (the switch or every connection method is off — they must be turned on), link_down (not running for another reason: starting or restarting — retry in a few seconds —, an endpoint error, a peer state that keeps it off — peer.list state and actions —, or the daemon stopping), reasked (an approved new-key or network request would now do something else than its question showed, nothing changed; args.reask is asked — waits again as args.request · pending — the same change already waits as args.request · not_asked), question_changed (the user's answer was to an earlier asking of the question — it was put off or asked again since; nothing changed, it still waits), applied_failed (approved and used up, but applying failed — approving again is not possible). Other refusals carry no reason.
 
 Open to you: peer.list, peer.remove, peer.edit with only --address, peer.redial, and peer.ignore (each call is logged with your id). peer.remove bites at once; saved false means the file still lists the PC, so it comes back after a restart unless a later save succeeds.
+
+Phones: a phone on the list may use this PC from the Engram app on it, wherever it is — it can do everything the app here does. "Allow phones to connect" is a switch of its own (access), off by default; the connection methods are the ones of peer.setNetwork.
+
+  {tool} phone.list
+      access · id (this PC's ID — the user types it into the phone) · state, reason and endpoint as in peer.list · phones (id, name, connected, last_connected_ms) · knocks (phones that asked to connect and are not on the list) · actions.
+  {tool} phone.remove (--name <phone> | --id <ID>)
+      Cuts the phone off at once: nothing it still had waiting starts; an agent it started goes on. saved false means the file still lists it, so it is back after a restart unless a later save succeeds.
+  {tool} phone.setAccess --enabled false
+      Cuts every phone off at once and keeps the list; saved as above.
+
+These three are open to you. phone.add, phone.rename, phone.ignore and phone.setAccess --enabled true are the user's: your call is refused and no request is recorded — tell the user to do it in Settings › PC connection in the app on this PC.
 
 Mail to another PC: a bare name reaches an agent there when no agent on this PC has that name and exactly one PC lists it; the same name on several PCs is refused as RECIPIENT_AMBIGUOUS with the name@pc candidates — resend to one. name@pc always goes to that PC (its own answer decides; an agent it does not have is RECIPIENT_NOT_FOUND). @here and @all stay on this PC.
 
