@@ -27,7 +27,7 @@ pub const NEW_AGENT_OUTPUT_FORMAT: CoreAgentOutputFormat = CoreAgentOutputFormat
 //   with the unknown-harness wording ([`crate::harness_lookup::unknown_id_text`]), before anything is registered and
 //   with no wait (ADR-0441 decision 3 · ADR-0448 decision 4). The doors:
 //   ① `agent.new` (`verb_new` in `new_agent.rs`).
-//   ② the daemon `SpawnByCwd` arm (`engram-dashboard-daemon` `connection_core.rs`) — checks, then hands its registry to
+//   ② the daemon `SpawnByCwd` arm (`engram-dashboard-daemon` `connection_core/activation.rs`) — checks, then hands its registry to
 //      body ③. The shell `agent.spawnInto` and the front `slot.createAgentHere` · `agent.spawn` all send that packet.
 //   ③ the one creation body [`create_and_start`] (`spawn.rs`; bus `agent.spawn --cwd`).
 //   ④ `agent.duplicate` (`verb_duplicate` in `roster_edits.rs`) — with the original's harness id; a `Program` original is refused by its kind.

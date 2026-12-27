@@ -29,7 +29,7 @@ impl Default for RequestId {
 /// The owner mark of registration packets (`RegisterCommands` · `UpdateCommands`) — the wire copy of the same-named command bus tool crate type (ADR-0310 decision 23).
 ///
 /// - Serialization = the inner string as is (`serde(transparent)`).
-/// - Conversion into the tool crate type happens only at the daemon edge (`owner_from_wire` in `connection_core.rs`), so protocol does not depend on the tool crate.
+/// - Conversion into the tool crate type happens only at the daemon edge (`owner_from_wire` in `connection_core/envelopes.rs`), so protocol does not depend on the tool crate.
 /// - ★Do not attach `TS`★: only while this type has no `TS` does removing the field's `#[ts(type = "string")]` break compilation, which keeps `owner: string` in
 ///   `AgentCommand.ts`; with `TS` and no override the generated file silently becomes `owner: OwnerToken`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

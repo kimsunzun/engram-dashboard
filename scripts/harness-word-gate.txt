@@ -89,6 +89,7 @@ crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
 crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent
 crates/engram-dashboard-asset-library/src/tests.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/connection_core/tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/panic_hook_tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
