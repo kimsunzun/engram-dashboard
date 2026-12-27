@@ -22,7 +22,7 @@ pub enum TargetError {
     Apply(String),
 }
 
-/// The outcome of a target-edition write: `at` = the resolved place · `out` = that write's answer · `rows` = the layout rows of the tab that write changed, taken in the very lock that wrote (one moment's picture, as [`DockOutcome::rows`]).
+/// The outcome of a target-edition write: `at` = the resolved place · `out` = that write's answer · `rows` = the layout rows of the tab that write changed, taken in the very lock that wrote (one moment's picture, as [`DockOutcome::rows`](super::DockOutcome::rows)).
 // ADR-0307 (TRD S28 §7)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wrote<T> {

@@ -505,7 +505,7 @@ pub struct TargetDockRequest {
 /// The place to move, stated as a target; each variant matches the same-named [`DockDest`] variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TargetDest {
-    /// The `side` side of the area `beside` points at; if `whole`, the outer edge of the whole tab holding that area (`DockAnchor::Outer`; then `beside` may point at a tab). `share` = the attaching side's share, `None` = [`target::seam_share`].
+    /// The `side` side of the area `beside` points at; if `whole`, the outer edge of the whole tab holding that area (`DockAnchor::Outer`; then `beside` may point at a tab). `share` = the attaching side's share, `None` = [`seam_share`].
     Seam {
         beside: Target,
         whole: bool,
@@ -556,7 +556,7 @@ pub enum TargetDockError {
 /// The target edition of [`dock_tab`]: resolves the target (the tab to move · the area to attach to · the tab to insert after) inside the very lock that changes it. Thread · notification · reaping rules as [`dock_tab`] (★do not call `NewWindow` from the main thread or inside a synchronous command★).
 ///
 /// - `NewWindow` takes the lock twice; in the second lock (the attaching lock for a new window, the outcome-reading lock for reuse) the target to move is resolved again, and a different tab than at first, or none, is `Moved` (the opened window is reaped for a new window).
-/// - If `Seam`'s `share` is absent, [`target::seam_share`] is computed inside the same lock.
+/// - If `Seam`'s `share` is absent, [`seam_share`] is computed inside the same lock.
 /// - [`DockOutcome::rows`] is taken in the lock that makes the outcome, so window · tab · identity · rows are one moment's picture.
 // ADR-0307
 pub fn dock_target(

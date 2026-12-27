@@ -4,7 +4,7 @@
 //!
 //! ★0 Tauri dependencies★: all are free functions with `AppHandle` · `State<..>` taken out of the arguments — because standalone calls ·
 //! tests must work without a window (TRD S20 §7 「shell apply service」). It reaches the outside world (frontend notices · OS windows · daemon round trips ·
-//! subscription tables) only through the 5 ports of `ports.rs` — and [`open_settings`] through one more, the window state port (`window_ctl::WindowControl`), to bring the settings window forward. The `#[tauri::command]` wrapper is `commands/layout.rs`.
+//! subscription tables) only through the 5 ports of `ports.rs` — and the paths that bring a window forward ([`open_settings`] and the unique-slot writes of `show.rs`) through the window state port (`window_ctl::WindowControl`), the latter also through `library_view::ViewStateEvents`; both are called outside the lock. The `#[tauri::command]` wrapper is `commands/layout.rs`.
 //!
 //! ## ★Lock discipline★
 //! Write functions take the ViewManager lock **briefly to mutate + copy the needed data (snapshots · tab lists)** and notify **after
@@ -17,16 +17,16 @@
 //! - **Only the subscription resync inside the lock** = grounded not in an ADR but in the call contract of `output_router::rebuild` (RMW serialization of
 //!   load→compute→store) and the F1/F2 fixes on top of it. Canonical = that function's comment.
 //!
-//! invalid view_id/slot_id/window → no-op + Err (no panic · no partial change). Errors are strings, and the ones whose kind can be told apart are
-//! four: docking (`dock_tab`)'s `DockError` · target-version docking (`dock_target`)'s `TargetDockError` · target-version area · tab writes (`*_at`)'s
-//! `TargetError` · word-version spawn (`spawn_into_at`)'s `SpawnAtError`.
+//! invalid view_id/slot_id/window → no-op + Err (no panic · no partial change). Errors are strings, except where the caller must tell
+//! the kind apart; those have a type of their own: `DockError` · `TargetDockError` (docking), `TargetError` (target-version area · tab writes),
+//! `SpawnAtError` · `SpawnRefusal` (spawn), `OpenSettingsError`, `OpenGraphError`, `ShowSlotError`.
 //!
 //! ## The ports a function receives = what that command touches
 //! A port absent from the arguments **means that path does not touch it** — `focus_slot` · `rename_tab` ·
 //! `set_split_ratio` lacking `SubscriptionSync` is not an omission but an expression of routing invariance (ADR-0066), and
 //! `close_window` lacking `LayoutEvents` is the fact that that path fires nothing at the frontend.
 //!
-//! The 6 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows`)
+//! The 7 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows` · `agent_display_name`)
 //! have no mutation and take no port at all (the first four joined the v1 command scope by ADR-0156 decision 2
 //! · `list_splits` by ADR-0227 · `layout_rows` by TRD S28 §4-5).
 //!
@@ -34,7 +34,7 @@
 //! state but touch none of version · notices · subscriptions (measurement, not control — ADR-0227).
 //!
 //! ## Target versions (`*_at` · `dock_target`)
-//! Beside the writes taking ids there are versions taking a [`Target`] (agent · spatial word · id) — LLM commands use them (TRD S28 §5-2). The target is
+//! Beside the writes taking ids there are versions taking a [`Target`](super::target::Target) (agent · spatial word · id) — LLM commands use them (TRD S28 §5-2). The target is
 //! resolved **inside the same lock that changes it** (`target::locate`), so a write cutting in between resolving and applying cannot make it change the wrong tab.
 //! Target versions that change the layout also capture the layout rows of the changed tab in that lock and put them in the outcome ([`Wrote`] · [`DockOutcome::rows`]) (TRD S28 §7).
 //! The id versions are unchanged — mouse · web · drop commands call them. The lock · port discipline of the two versions is the same.
