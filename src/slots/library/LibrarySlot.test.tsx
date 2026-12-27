@@ -166,10 +166,10 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
 
   it("← and → follow the shell's history and send libraryView.back / forward for the number", async () => {
     await mount(notice(3, 'team', { can_back: true, can_forward: false }))
-    const back = screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement
-    const forward = screen.getByRole('button', { name: 'Forward' }) as HTMLButtonElement
-    expect(back.disabled).toBe(false)
-    expect(forward.disabled).toBe(true)
+    const back = screen.getByRole('button', { name: 'Back' })
+    const forward = screen.getByRole('button', { name: 'Forward' })
+    expect(back.getAttribute('aria-disabled')).toBeNull()
+    expect(forward.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(back)
     await waitFor(() => expect(screenCalls()).toEqual([{ name: 'libraryView.back', args: { number: 2 } }]))
   })
@@ -196,7 +196,7 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     act(() => shell.handlers.get('library-view:updated')!({ payload: notice(4, 'other', { can_forward: true }) }))
     expect(screen.queryByRole('button', { name: 'team' })).toBeNull()
     expect(screen.getByRole('button', { name: 'other' })).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'Forward' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Forward' }).getAttribute('aria-disabled')).toBeNull()
   })
 
   it('the panes take the saved widths; dragging a boundary resizes at once and writes the widths on release', async () => {

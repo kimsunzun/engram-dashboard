@@ -31,13 +31,13 @@ export type AgentTreeNode = {
   /** ★Only from AgentProfile.display_name★: a reserved node reads the profile directly; a running node inherits it from the matching profile (the AgentInfo wire has no display_name). */
   displayName: string | null
   status: string
-  /** ★Separate axis from status★ (ADR-0172): the matching profile's "last failure". A running node can hold it, and "running wins" hides it on screen (decided in one place, `statusGlyph.isFailureBlocked`). An ad-hoc running node with no profile is null. */
+  /** ★Separate axis from status★ (ADR-0172): the matching profile's "last failure". A running node can hold it, and "running wins" hides it on screen (decided in one place, `statusGlyph.isFailureBlocked`). A running node with no profile in the list is null. */
   lastFailure: AgentFailureKind | null
   /** The matching profile's reason text of `lastFailure` (`last_failure_reason` — a preparing launch's failure); null when none. */
   lastFailureReason: string | null
   kind: 'running' | 'reserved'
   canInterrupt: boolean
-  /** Whether a matching profile is held (ADR-0072 drop guard): reserved = always true; running = whether a profile exists (an ad-hoc SpawnByCwd shell has none → false). Reparent needs a real profile on both child and parent (the backend rejects otherwise), so a false node cannot be dragged or be a drop parent. */
+  /** Whether a matching profile is held (ADR-0072 drop guard): reserved = always true; running = whether a profile exists (false while the profile list does not hold a running agent's yet). Reparent needs a real profile on both child and parent (the backend rejects otherwise), so a false node cannot be dragged or be a drop parent. */
   hasProfile: boolean
   /** react-arborist childrenAccessor (ADR-0072). Only 1 level, so a child's children is always empty, but the type stays recursive (react-arborist walks the forest). */
   children: AgentTreeNode[]
@@ -71,7 +71,7 @@ export function mergeTreeNodes(
     id: a.id,
     name: a.name || a.id.slice(0, 8),
     cwd: a.cwd,
-    // An ad-hoc (SpawnByCwd) may have no profile → null on a map miss (basename derivation, existing behavior unchanged).
+    // The profile list can come after the roster that names the agent → null on a map miss (basename derivation).
     displayName: profileById.get(a.id)?.display_name ?? null,
     status: a.status.type,
     // ADR-0172: an axis absent from the AgentInfo wire, so like display_name it is inherited from the matching profile.

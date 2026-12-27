@@ -955,6 +955,10 @@ pub(crate) fn emit_broadcast(
         AgentEvent::PeerStateUpdated { state } => {
             events.peer_state_updated(state);
         }
+        // ADR-0550: the other PCs' agent rows — the same relay; each is a whole snapshot.
+        AgentEvent::PeerAgentsUpdated { agents } => {
+            events.peer_agents_updated(agents);
+        }
         // A failure outside every round trip — a reply-tagged `Error` never gets here (the reply path takes it first),
         //   so `request_id` is always `None`. Not emitted: no field says which view it belongs to.
         AgentEvent::Error {
@@ -2349,6 +2353,9 @@ mod tests {
         }
         fn peer_state_updated(&self, _state: &engram_dashboard_protocol::PeerState) {
             self.push("peers".into());
+        }
+        fn peer_agents_updated(&self, _agents: &engram_dashboard_protocol::PeerAgents) {
+            self.push("peer-agents".into());
         }
     }
 

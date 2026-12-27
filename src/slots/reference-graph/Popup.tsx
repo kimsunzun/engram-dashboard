@@ -1,9 +1,9 @@
-// ADR-0429: a popup opened from the slot renders in the window's top layer through `FloatingLayer`, not inside the slot — React Flow moves
-//   the graph with CSS transforms, which would break a `position: fixed` popup placed inside it. The look is `.rg-popup`.
+// ADR-0429: a popup opened from the slot renders in the window's top layer through `PopupSurface`, not inside the slot — React Flow moves
+//   the graph with CSS transforms, which would break a `position: fixed` popup placed inside it. The frame is the shared one; `.rg-popup` sets what is inside it.
 
 import type { ReactNode } from 'react'
 
-import FloatingLayer from '../../components/ui/FloatingLayer'
+import { PopupSurface } from '../../components/ui/PopupSurface'
 
 interface PopupProps {
   /** The point it opens from, in window coordinates. */
@@ -15,7 +15,7 @@ interface PopupProps {
 
 export default function Popup({ x, y, role, children }: PopupProps) {
   return (
-    <FloatingLayer
+    <PopupSurface
       anchor={{ kind: 'point', x, y }}
       tooltip={role === 'tooltip'}
       role={role}
@@ -23,6 +23,6 @@ export default function Popup({ x, y, role, children }: PopupProps) {
       data-reference-graph-popup=""
     >
       {children}
-    </FloatingLayer>
+    </PopupSurface>
   )
 }

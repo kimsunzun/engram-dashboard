@@ -163,6 +163,8 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::UsageLimitsUpdated { .. }
         // ADR-0394: a broadcast to subscribed connections.
         | AgentEvent::PeerStateUpdated { .. }
+        // ADR-0550: the same.
+        | AgentEvent::PeerAgentsUpdated { .. }
         // `CommandRequest` is an incoming request, so `None` (load-bearing): its envelope's request_id is the daemon's key, not mine — `Some` makes the receiving side read it as the reply it was waiting for and swallow the envelope, so the command is not executed and the sender hangs until the deadline.
         | AgentEvent::CommandRequest { .. } => None,
     }

@@ -29,8 +29,6 @@ import { closeSaveText, draftRefusalText } from './presetWords'
 export interface DraftQuestion {
   /** Tells one draft's question from the next. */
   key: number
-  /** Counts the times this draft was asked about: 0, then one more each time an answer did not go through. */
-  asks: number
   /** The preset's shown name. */
   name: string
   /** A line under the title, as shown — why the last answer did not go through. */
@@ -76,23 +74,22 @@ function askAbout(view: PresetDraftBinding): Promise<boolean> {
       over = true
       resolve(go)
     }
-    const ask = (asks: number, failure: string | null, closing = false) =>
+    const ask = (failure: string | null, closing = false) =>
       show({
         key,
-        asks,
         name: presetName(view.path),
         failure,
         closing,
         carryOut: async choice => {
           // The last failure goes as the next try starts.
-          if (failure !== null) ask(asks, null)
+          if (failure !== null) ask(null)
           const why = await answerLine(view, choice, () => !over)
           if (over) return
           if (why !== null) {
-            ask(asks + 1, why)
+            ask(why)
             return
           }
-          ask(asks, null, true)
+          ask(null, true)
           const gone = new Promise<void>(resolve => {
             replaced = resolve
           })
@@ -105,7 +102,7 @@ function askAbout(view: PresetDraftBinding): Promise<boolean> {
           endClose?.()
         },
       })
-    ask(0, null)
+    ask(null)
   })
 }
 

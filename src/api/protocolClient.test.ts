@@ -98,6 +98,9 @@ class MockTransport implements Transport {
   getCachedPeerState(): Promise<null> {
     return Promise.resolve(null)
   }
+  getCachedPeerAgents(): Promise<null> {
+    return Promise.resolve(null)
+  }
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return Promise.resolve(this.usagePull)
   }
@@ -2021,6 +2024,18 @@ describe('peer state and peer commands', () => {
     expect(seen).toEqual([{ state: 'ready' }])
     off()
     t.control({ PeerStateUpdated: { state: { state: 'ready' } } })
+    expect(seen).toHaveLength(1)
+  })
+
+  it('PeerAgentsUpdated → onPeerAgentsUpdated(agents) · nothing after off', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const seen: unknown[] = []
+    const off = c.onPeerAgentsUpdated(a => seen.push(a))
+    t.control({ PeerAgentsUpdated: { agents: { pcs: [] } } })
+    expect(seen).toEqual([{ pcs: [] }])
+    off()
+    t.control({ PeerAgentsUpdated: { agents: { pcs: [] } } })
     expect(seen).toHaveLength(1)
   })
 

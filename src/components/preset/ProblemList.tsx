@@ -9,6 +9,8 @@ import { useState } from 'react'
 import type { ProblemRow } from '../../api/busTypes'
 import { t } from '../../i18n'
 import { blockReasonText } from '../../lib/launchText'
+import { TextLink } from '../ui/Button'
+import { SoftDisabledButton } from '../ui/SoftDisabledButton'
 import { severityOf } from './presetProblems'
 
 /** Lines shown before "+N more" (SD44). */
@@ -59,7 +61,7 @@ export default function ProblemList({
           if ('notice' in line) {
             return (
               <li key={i} data-problem-severity="warning" data-problem-notice="">
-                <p className="truncate px-1" title={line.notice}>
+                <p className="truncate px-1 py-0.5" title={line.notice}>
                   <ProblemMark blocking={false} /> <span>{line.notice}</span>
                 </p>
               </li>
@@ -80,16 +82,16 @@ export default function ProblemList({
               style={blocking ? { color: 'var(--cue-blocking)' } : undefined}
             >
               {canPress(row) ? (
-                <button
-                  type="button"
-                  className="w-full truncate rounded px-1 text-left hover:bg-[var(--row-hover-bg)]"
+                <SoftDisabledButton
+                  // The ring inside: the list cuts what is outside its lines.
+                  className="w-full truncate rounded-[var(--radius-control)] px-1 py-0.5 text-left hover:bg-[var(--row-hover-bg)] focus-visible:outline-offset-[-2px]"
                   title={text}
                   onClick={() => onPress(row)}
                 >
                   {content}
-                </button>
+                </SoftDisabledButton>
               ) : (
-                <p className="truncate px-1" title={text}>
+                <p className="truncate px-1 py-0.5" title={text}>
                   {content}
                 </p>
               )}
@@ -98,9 +100,9 @@ export default function ProblemList({
         })}
       </ul>
       {hidden > 0 ? (
-        <button type="button" className="rounded px-1 text-muted hover:bg-[var(--row-hover-bg)]" onClick={() => setAll(true)}>
+        <TextLink className="m-1" onClick={() => setAll(true)}>
           {t('presetEditor.more', { n: String(hidden) })}
-        </button>
+        </TextLink>
       ) : null}
     </div>
   )

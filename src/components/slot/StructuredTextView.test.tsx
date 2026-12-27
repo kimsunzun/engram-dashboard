@@ -159,9 +159,9 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     const { container } = render(<StructuredTextView items={items} />)
     expect(screen.getByText(t('chat.turnInterrupted'))).toBeTruthy()
     expect(screen.queryByText(t('chat.turnFailed'))).toBeNull()
-    expect(container.querySelector('.text-red-500')).toBeNull()
-    // The rail dot is not a failure tone either (error uses the bg-red-500 dot).
-    expect(container.querySelector('.rounded-full.bg-red-500')).toBeNull()
+    expect(container.querySelector('.text-danger')).toBeNull()
+    // The rail dot is not a failure tone either (error uses the bg-danger dot).
+    expect(container.querySelector('.rounded-full.bg-danger')).toBeNull()
   })
 
   it('outcome=unknown is drawn as 「unknown」, not a failure', () => {
@@ -170,7 +170,7 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     ]
     const { container } = render(<StructuredTextView items={items} />)
     expect(screen.getByText(t('chat.turnUnknown'))).toBeTruthy()
-    expect(container.querySelector('.text-red-500')).toBeNull()
+    expect(container.querySelector('.text-danger')).toBeNull()
   })
 
   it('the three outcomes use different text (not smeared into one shape)', () => {
@@ -331,13 +331,13 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     // ※ The connector (w-px bg-border) is conditional on run length (single = none) — see the separate clean-ends test.
   })
 
-  it('rail dot color = row kind: tool is green (bg-green-500), reasoning/body is muted', () => {
+  it('rail dot color = row kind: tool is green (bg-running), reasoning/body is muted', () => {
     const items: StructuredItem[] = [
       { kind: 'text', text: 'hi', itemId: 0 },
       { kind: 'tool', name: 'Bash', argsJson: '{"command":"ls"}', id: 'tu_1', category: 'Command', resultMark: null, itemId: 1 },
     ]
     const { container } = render(<StructuredTextView items={items} />)
-    expect(container.querySelector('.rounded-full.bg-green-500')).toBeTruthy()
+    expect(container.querySelector('.rounded-full.bg-running')).toBeTruthy()
     expect(container.querySelector('.rounded-full.bg-muted')).toBeTruthy()
   })
 
@@ -354,14 +354,14 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     expect(row?.className).not.toContain('flex')
   })
 
-  it('structured label=user → rendered as an extension-look bubble (rounded-[0.75rem] border bg-elevated, inset margin)', () => {
+  it('structured label=user → a box of its own surface (radius of a control, border, bg-elevated, inset margin)', () => {
     const items: StructuredItem[] = [
       { kind: 'structured', label: 'user', json: JSON.stringify({ text: 'do the thing' }), itemId: 0 },
     ]
     const { container } = render(<StructuredTextView items={items} />)
     const bubble = screen.getByText('do the thing')
     // bg-elevated = a background one step brighter than the page in dark (visibility).
-    expect(bubble.className).toContain('rounded-[0.75rem]')
+    expect(bubble.className).toContain('rounded-[var(--radius-control)]')
     expect(bubble.className).toContain('border')
     expect(bubble.className).toContain('bg-elevated')
     expect((bubble as HTMLElement).style.marginLeft).toBe('0.75rem')
@@ -369,14 +369,44 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     expect(container.querySelectorAll('button').length).toBe(0)
   })
 
-  it('tool item → rendered as header (icon + bold name) + bg-surface box', () => {
+  // ADR-0546: a tool call is one quiet line; a box is drawn only for what it opens to.
+  it('tool item → one quiet line with icon, name and argument, no box until it is opened', () => {
     const items: StructuredItem[] = [
       { kind: 'tool', name: 'Bash', argsJson: '{"command":"ls"}', id: 'tu_1', category: 'Command', resultMark: null, itemId: 0 },
     ]
     const { container } = render(<StructuredTextView items={items} />)
-    const title = screen.getByText('Bash')
-    expect(title.className).toContain('font-bold')
-    expect(container.querySelector('.bg-surface.rounded-sm')).toBeTruthy()
+    const line = screen.getByRole('button', { name: 'Bash' })
+    expect(line.textContent).toBe('Bashls')
+    expect(line.querySelector('svg.lucide-square-terminal')).toBeTruthy()
+    expect(line.className).toContain('text-muted')
+    expect(container.querySelector('.font-bold, .bg-elevated')).toBeNull()
+    fireEvent.click(line)
+    expect(line.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('pre.bg-elevated')?.textContent).toContain('"command": "ls"')
+  })
+})
+
+describe('StructuredTextView tool line in a narrow slot', () => {
+  it('no row widens the list: its root takes no width from its content (the scroll area would grow to the widest line)', () => {
+    const { container } = render(<StructuredTextView items={[{ kind: 'text', text: 'a', itemId: 0 }]} />)
+    expect((container.firstElementChild as HTMLElement).className.split(' ')).toContain('contain-inline-size')
+  })
+
+  // jsdom has no layout — what gives way is asserted by the shrink classes (measured in the browser once).
+  it.each(['failed', 'declined'] as const)('a long tool name is cut (whole in its tooltip) and the %s badge is not pushed out', (mark) => {
+    const name = 'mcp__a_very_long_server_name__and_a_very_long_tool_name'
+    render(
+      <StructuredTextView
+        items={[{ kind: 'tool', name, argsJson: '{"path":"src/save.ts"}', id: 't1', category: 'Mcp', resultMark: mark, itemId: 0 }]}
+      />,
+    )
+    const title = screen.getByText(name)
+    expect(title.title).toBe(name)
+    expect(title.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'truncate']))
+    const hint = screen.getByText('src/save.ts').className.split(' ')
+    expect(hint).toEqual(expect.arrayContaining(['min-w-0', 'truncate', 'shrink-[9999]']))
+    const badge = screen.getByText(t(mark === 'failed' ? 'chat.toolErrorBadge' : 'chat.toolDeclined'))
+    expect(badge.className.split(' ')).toContain('flex-none')
   })
 })
 
@@ -413,6 +443,8 @@ const groupHeader = (g: HTMLElement) => g.querySelector('button') as HTMLButtonE
 const railRows = (c: HTMLElement) => c.querySelectorAll('.relative.flex.px-4').length
 const railDots = (c: HTMLElement) => c.querySelectorAll('.rounded-full').length
 const summary = (...parts: string[]) => parts.join(' · ')
+/** The class of the kind icon of the first tool line — the icon after its chevron. */
+const toolIcon = (c: HTMLElement) => c.querySelectorAll('[data-tool-mark] button svg, div > button[aria-expanded] svg')[1]?.getAttribute('class') ?? ''
 
 describe('StructuredTextView tool group (ADR-0239)', () => {
   it('one tool is not grouped — that row as today', () => {
@@ -614,7 +646,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     )
     const row = container.querySelector('[data-tool-mark]') as HTMLElement
     expect(row.getAttribute('data-tool-mark')).toBe('failed')
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
+    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-danger')
     fireEvent.click(screen.getByRole('button', { name: 'commandExecution' }))
     expect(screen.getByText(t('chat.toolInput'))).toBeTruthy()
     expect(screen.queryByText(t('chat.toolOutput'))).toBeNull()
@@ -631,9 +663,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     expect(badge.style.color).toBe('var(--status-blocked)')
     expect(badge.style.borderColor).toBe('var(--status-blocked)')
     expect(screen.queryByText(t('chat.toolErrorBadge'))).toBeNull()
-    expect(container.querySelector('.text-red-500, .border-red-500, .border-red-500\\/60')).toBeNull()
-    // The head (tool name) is the default tone.
-    expect(screen.getByText('commandExecution').className).toContain('text-foreground')
+    expect(container.querySelector('.text-danger, .border-danger, .border-danger\\/60')).toBeNull()
 
     const row = container.querySelector('[data-tool-mark]') as HTMLElement
     expect(row.getAttribute('data-tool-mark')).toBe('declined')
@@ -731,14 +761,14 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     fireEvent.click(groupHeader(g))
     const marks = Array.from(container.querySelectorAll('[data-tool-mark]')).map((el) => el.getAttribute('data-tool-mark'))
     expect(marks).toEqual(['failed'])
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
+    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-danger')
     const outcome = screen.getByText(t('chat.turnInterrupted'))
     expect(g.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('if a kind exists the kind icon · if Other the name heuristic (the old daemon look as is)', () => {
     const { container, rerender } = render(<StructuredTextView items={[toolItem('Glob', 'g1', 'Search')]} />)
-    const iconOf = () => container.querySelector('.mb-3 svg')?.getAttribute('class') ?? ''
+    const iconOf = () => toolIcon(container)
     expect(iconOf()).toContain('lucide-search')
     rerender(<StructuredTextView items={[toolItem('Glob', 'g1', 'Other')]} />)
     expect(iconOf()).toContain('lucide-folder-open')
@@ -751,7 +781,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
   it('even an out-of-type kind word (an item put in by a cast) does not break rendering and goes to the name heuristic', () => {
     const odd = toolItem('Glob', 'g1', 'Weird' as unknown as ToolCategory)
     const { container } = render(<StructuredTextView items={[odd]} />)
-    expect(container.querySelector('.mb-3 svg')?.getAttribute('class')).toContain('lucide-folder-open')
+    expect(toolIcon(container)).toContain('lucide-folder-open')
   })
 })
 
@@ -807,7 +837,7 @@ describe('StructuredTextView outcome row tone (ADR-0237 U8)', () => {
   it('failed = red tone + bold as today', () => {
     const { title, line } = titleOf('failed', t('chat.turnFailed'))
     expect(title.className).toContain('font-bold')
-    expect(line.className).toContain('text-red-500')
+    expect(line.className).toContain('text-danger')
     expect(line.className).not.toContain('text-accent')
   })
 

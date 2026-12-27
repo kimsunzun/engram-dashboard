@@ -213,10 +213,9 @@ describe('language switch — slot menu and list() titles', () => {
 // ADR-0512: Close, Empty and Pop out of the slot menu are in-page leaves — a person's run asks about that slot; an agent's never does.
 describe('slot.close / slot.empty / slot.popout and the leave seam', () => {
   const dirty = {
+    commit: () => {},
     hasPendingEdits: () => true,
-    patch: () => ({ port: '1' }),
     inFlight: () => [],
-    save: async () => ({ outcome: 'ok' as const }),
   }
   let unregister: () => void = () => {}
   beforeEach(() => {

@@ -19,10 +19,19 @@ online: string, warning: string | null,
 directory: string, 
 /**
  * Its agents, sorted by name — names and ids are that PC's, render as text only. Absent from a daemon built before them. The
- * daemon's broadcast leaves them empty (`peer.list --agents false`) until the app shows them.
+ * daemon's broadcast leaves them empty (`peer.list --agents false`): the app gets them in [`PeerAgents`].
  */
 agents: Array<PeerStateAgent>, 
 /**
  * The last time a link with it came up (milliseconds since the Unix epoch, kept across restarts); absent = never.
  */
-last_connected_ms: number | null, };
+last_connected_ms: number | null, 
+/**
+ * How its live link runs now: direct | relay. Absent while it is not linked or the way is not known yet, and from a daemon built
+ * before it.
+ */
+route?: string | null, 
+/**
+ * The other PC's `ip:port` a direct link runs on — with `route` direct only.
+ */
+address_in_use?: string | null, };

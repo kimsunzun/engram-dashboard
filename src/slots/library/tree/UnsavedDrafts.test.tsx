@@ -69,6 +69,19 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     expect(screenCommand.run.mock.calls).toEqual([['libraryView.reveal', { path: 'team/a.yaml', preset: true }]])
   })
 
+  it('[Save All] is the main button, [Discard All] an ordinary one in red (ui-rules R34)', async () => {
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    const look = (name: string) => {
+      const { kind, danger } = within(popover()).getByRole('button', { name }).dataset
+      return { kind, danger: danger !== undefined }
+    }
+    expect(look('Save All')).toEqual({ kind: 'main', danger: false })
+    expect(look('Discard All')).toEqual({ kind: 'ordinary', danger: true })
+  })
+
   it('the list closes when its tab stops being shown', async () => {
     dirty('team/a.yaml')
     const inTab = (tabShown: boolean) => (

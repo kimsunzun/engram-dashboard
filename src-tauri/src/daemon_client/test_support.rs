@@ -179,6 +179,11 @@ impl DaemonEvents for RecordingEvents {
     fn peer_state_updated(&self, state: &engram_dashboard_protocol::PeerState) {
         self.record(format!("peers:{}:{}", state.state, state.pcs.len()));
     }
+
+    fn peer_agents_updated(&self, agents: &engram_dashboard_protocol::PeerAgents) {
+        let ids: Vec<&str> = agents.pcs.iter().map(|pc| pc.id.as_str()).collect();
+        self.record(format!("peer-agents:{}", ids.join(",")));
+    }
 }
 
 // The name-ledger port is written into the same one-line record — the order against frontend notifications is measured in one list.

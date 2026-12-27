@@ -31,6 +31,8 @@ import {
 import { useAgentPresets } from '../../slots/agent-presets/useAgentPresets'
 import { failureWhy } from '../../slots/library/detail/detailWords'
 import { usePresetGets } from '../../slots/library/libraryQueries'
+import { Button } from '../ui/Button'
+import { SoftDisabledButton } from '../ui/SoftDisabledButton'
 import {
   AGENT_ROOT,
   agentLevelRows,
@@ -45,7 +47,7 @@ import {
 } from './agentTarget'
 import { MODE_WORDS, useDetailCard } from './DetailFlyout'
 import { ListRow, RowViewContext, useRowFocus, type RowNote, type RowView } from './EditorRows'
-import { SectionButtons } from './EditorSection'
+import { EDITOR_TITLE, SECTION_HEAD, SECTION_TITLE, SectionButtons } from './EditorSection'
 import { listsOf, type DraftEntry, type DraftLists, type DraftSection } from './presetDraft'
 import { attachEditorKeys, registerPresetEditorCommands, type EditorKeyHandlers } from './presetEditorCommands'
 import type { PresetEditorProps, SelectedRow } from './PresetEditor'
@@ -120,8 +122,6 @@ function useOmissionKeys(view: AgentPresetsOk | undefined, top: readonly string[
   }, [failedNow])
   return walked.keys
 }
-
-const HEAD_BUTTON = 'flex shrink-0 items-center gap-0.5 rounded px-1 enabled:hover:bg-[var(--row-hover-bg)]'
 
 export default function AgentTargetEditor({
   agentId,
@@ -345,17 +345,17 @@ export default function AgentTargetEditor({
       data-agent-target={agentId}
       className="flex h-full min-h-0 flex-col gap-1 focus:outline-none"
     >
-      <div className="flex shrink-0 items-center gap-1">
-        <h2 className="truncate font-semibold">{name}</h2>
+      <div className="flex shrink-0 items-center gap-1 px-1">
+        <h2 className={EDITOR_TITLE}>{name}</h2>
         {view ? (
           <span className="shrink-0 truncate text-muted" style={{ fontSize: '11px' }}>
             {view.harness} · {t(MODE_WORDS[view.mode])}
           </span>
         ) : null}
-        <button type="button" className={`ml-auto ${HEAD_BUTTON}`} title={t('graphLinks.showInGraph')} onClick={showGraph}>
-          <Network size={14} aria-hidden="true" />
+        <Button small className="ml-auto" title={t('graphLinks.showInGraph')} onClick={showGraph}>
+          <Network aria-hidden="true" />
           {t('graphLinks.graph')}
-        </button>
+        </Button>
       </div>
       {read.error ? (
         <p role="alert" className="shrink-0" style={{ color: 'var(--cue-warning)' }}>
@@ -442,7 +442,7 @@ export default function AgentTargetEditor({
   )
 }
 
-/** An area's head: its name as a fold button (▾ open · ▸ folded) and, beside it, what the area adds. */
+/** An area's head: its name as a fold button (▾ open · ▸ folded) and, at the right end, what the area adds. */
 function AreaHead({
   title,
   folded,
@@ -458,18 +458,18 @@ function AreaHead({
 }) {
   const Chevron = folded ? ChevronRight : ChevronDown
   return (
-    <div className="flex items-center gap-1 px-1 pt-1">
-      <h3 className="text-muted">
-        <button
+    <div className={SECTION_HEAD}>
+      {/* The title cuts what is outside it: the margin is its own, and the button's focus ring is drawn inside. */}
+      <h3 className={`-ml-1 ${SECTION_TITLE}`}>
+        <SoftDisabledButton
           ref={buttonRef}
-          type="button"
           aria-expanded={!folded}
-          className="flex items-center gap-0.5 rounded px-0.5 hover:bg-[var(--row-hover-bg)]"
+          className="flex max-w-full items-center gap-1 rounded-[var(--radius-control)] px-1 py-0.5 hover:bg-[var(--row-hover-bg)] focus-visible:outline-offset-[-2px]"
           onClick={onToggle}
         >
-          <Chevron size={12} aria-hidden="true" />
-          {title}
-        </button>
+          <Chevron size={14} aria-hidden="true" className="shrink-0" />
+          <span className="truncate">{title}</span>
+        </SoftDisabledButton>
       </h3>
       {children}
     </div>

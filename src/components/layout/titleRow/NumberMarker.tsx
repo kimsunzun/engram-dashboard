@@ -4,7 +4,7 @@
 
 import type { CSSProperties, Ref } from 'react'
 
-import { MARKER_MIN_W, MARKER_PAD, SURFACE_TOP, TAB_BAR_H } from './metrics'
+import { MARKER_MIN_W, MARKER_PAD } from './metrics'
 
 /** `ref` = the badge element — the title row measures its width and includes it in the minimum window width (§7-7). */
 export default function NumberMarker({ n, ref }: { n: number; ref?: Ref<HTMLSpanElement> }) {
@@ -15,14 +15,13 @@ export default function NumberMarker({ n, ref }: { n: number; ref?: Ref<HTMLSpan
   )
 }
 
-// Stand the text in the same area as the tab bar (tab bar height at the bottom · 1px line below · `SURFACE_TOP` above) to match the vertical center with the tab text.
+// ui-rules R41: centred in the whole row, on one line with the settings button and the window buttons (not with the tab text, which sits lower).
 const MARKER: CSSProperties = {
   flex: '0 0 auto',
-  alignSelf: 'flex-end',
-  height: TAB_BAR_H,
+  alignSelf: 'stretch',
   minWidth: MARKER_MIN_W,
   boxSizing: 'border-box',
-  padding: `${SURFACE_TOP}px ${MARKER_PAD}px 0`,
+  padding: `0 ${MARKER_PAD}px`,
   borderBottom: '1px solid var(--tab-bar-edge)',
   display: 'flex',
   alignItems: 'center',

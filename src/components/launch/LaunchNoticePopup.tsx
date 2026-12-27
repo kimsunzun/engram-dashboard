@@ -11,6 +11,7 @@
 // The queue and the acknowledgement are `src/lib/launchNoticeQueue.ts`.
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { TriangleAlert, X } from 'lucide-react'
 
 import { t } from '../../i18n'
 import { launchNoticeText } from '../../lib/launchText'
@@ -25,7 +26,9 @@ import {
 import { useAgentStore } from '../../store/agentStore'
 import { agentTreeName } from '../agent/mergeTreeNodes'
 import { BOTTOM_RIGHT_COLUMN_ATTR, registerColumnItem, useColumnViewport } from '../ui/BottomRightColumn'
+import { IconButton } from '../ui/Button'
 import { useModalOpen } from '../ui/modalStack'
+import { PopupFrame } from '../ui/PopupSurface'
 
 /** How long a popup stays while nothing holds it. */
 export const LAUNCH_NOTICE_HIDE_MS = 12_000
@@ -64,7 +67,7 @@ function windowActive(): boolean {
 }
 
 function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
-  const root = useRef<HTMLElement>(null)
+  const root = useRef<HTMLDivElement>(null)
   const viewport = useColumnViewport()
   const [hovered, setHovered] = useState(false)
   const [focusInside, setFocusInside] = useState(false)
@@ -172,7 +175,7 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
   }
 
   return (
-    <section
+    <PopupFrame
       ref={root}
       {...{ [POPUP_ATTR]: entry.agentId }}
       role="status"
@@ -184,16 +187,13 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
       onFocus={() => setFocusInside(true)}
       onBlur={recheckFocus}
       onKeyDown={onKeyDown}
-      className="w-[360px] max-w-[calc(100vw-1.5rem)] shrink-0 rounded border border-border bg-elevated text-xs leading-5 text-foreground shadow-lg focus:outline-none"
-      style={{ borderLeft: '3px solid var(--cue-warning)' }}
+      className="w-[330px] max-w-[calc(100vw-1.5rem)] shrink-0 py-3 pr-2.5 pl-3.5 text-[13px] leading-5 focus:outline-none"
     >
-      <div className="flex items-start gap-2 px-3 py-2">
-        <span aria-hidden="true" style={{ color: 'var(--cue-warning)' }}>
-          ⚠
-        </span>
+      <div className="flex items-start gap-2">
+        <TriangleAlert aria-hidden size={16} className="my-0.5 shrink-0" style={{ color: 'var(--cue-warning)' }} />
         <div className="min-w-0 flex-1">
-          <div className="font-medium wrap-anywhere">{title}</div>
-          <ul className="mt-1 max-h-48 overflow-auto">
+          <div className="font-semibold wrap-anywhere">{title}</div>
+          <ul className="mt-1 max-h-48 overflow-auto text-muted">
             {entry.notices.map((row, i) => (
               <li key={i} className="wrap-anywhere">
                 {launchNoticeText(row)}
@@ -201,17 +201,11 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
             ))}
           </ul>
         </div>
-        <button
-          type="button"
-          aria-label={t('launchNotice.close')}
-          title={t('launchNotice.close')}
-          onClick={close}
-          className="shrink-0 rounded px-1 opacity-70 hover:opacity-100"
-        >
-          ×
-        </button>
+        <IconButton small label={t('launchNotice.close')} onClick={close} className="-my-0.5">
+          <X aria-hidden />
+        </IconButton>
       </div>
-    </section>
+    </PopupFrame>
   )
 }
 

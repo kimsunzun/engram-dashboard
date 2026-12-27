@@ -1,12 +1,16 @@
 //! The peer-state broadcast to the app and the app's route for questions.
 //!
 //! Each shell connection says with [`AgentCommand::PeerSubscribe`](engram_dashboard_protocol::AgentCommand::PeerSubscribe) whether its
-//!   UI is built (`subscribed` — the shell's UI phase, its windows shown, minimized or hidden to the tray alike — ADR-0468). This module
-//!   keeps that flag per connection and:
+//!   UI is built (`subscribed` — the shell's UI phase, its windows shown, minimized or hidden to the tray alike — ADR-0468) and whether it
+//!   wants the other PCs' agent rows (`agents` — ADR-0550). This module keeps both flags per connection and:
 //! - ★broadcasts★ the peer state — the same shape as `peer.list` — to the subscribed connections when one subscribes and whenever the
 //!   peer link or the waiting requests change ([`PeerStateHub::nudge`]; the daemon assembly forwards `PeerLink::changes` and
 //!   `Approvals::changes` here). One task builds and sends ([`PeerStateHub::run`]), so a connection's copies go out in order and the
 //!   last one it got is the current state; nudges that come while a build runs fold into one more build;
+//! - ★sends the agent rows in a message of their own★ to the connections with `agents`, after the state of the same round and only when
+//!   they differ from the last ones that connection got. Approval questions travel in the state, so rows that a nudge made old while they
+//!   were built are dropped: the next round sends the state first, then the newest rows. A nudge that comes after that last look still
+//!   finds the rows queued ahead of it — one message, already built;
 //! - ★is the app route★ of the "ask the user" seam ([`AppRoute`]): questions go to the app (its in-app popup and any open PC connection
 //!   tab) while any connection is subscribed, else to the OS dialog (ADR-0468). Every change of that answer calls the source's
 //!   `route_changed` (outside this module's lock), so the seam reroutes at once — the last subscribed connection that drops sends the
@@ -18,14 +22,14 @@
 //!   reads an atomic only (the seam calls it under its own lock).
 //! The state is built on the blocking pool ([`PeerStateSource::state`] reads the peer store and the interface addresses).
 
-// ADR-0394, ADR-0410, ADR-0468
+// ADR-0394, ADR-0410, ADR-0468, ADR-0550
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engram_dashboard_base::sync::lock;
-use engram_dashboard_protocol::{AgentEvent, PeerState};
+use engram_dashboard_protocol::{AgentEvent, PeerAgents, PeerState};
 use tokio::sync::Notify;
 
 use crate::ask_user::AppRoute;
@@ -36,6 +40,8 @@ use crate::connection_core::event_json;
 pub(crate) trait PeerStateSource: Send + Sync {
     /// The whole peer state as `peer.list` shows it. ★Blocking★ — called on the blocking pool.
     fn state(&self) -> PeerState;
+    /// The agent rows of every listed PC, bounded per PC; `None` = which PCs are listed is not known yet. ★Blocking★ like [`Self::state`].
+    fn agents(&self) -> Option<PeerAgents>;
     /// The app started or stopped taking the questions. Called outside this module's lock.
     fn route_changed(&self);
 }
@@ -45,6 +51,9 @@ struct Entry {
     /// Released on detach (the connection's frame outlet must not outlive its `on_disconnect`).
     frames: Option<Arc<dyn FrameSink>>,
     subscribed: bool,
+    agents: bool,
+    /// The rows message last queued since `agents` was turned on; `None` = none yet.
+    sent_agents: Option<Arc<str>>,
 }
 
 /// The per-connection peer-state subscriptions (module head).
@@ -55,6 +64,8 @@ pub struct PeerStateHub {
     present: AtomicBool,
     source: OnceLock<Arc<dyn PeerStateSource>>,
     wake: Notify,
+    /// Nudges so far — counted before `wake`, so a round that sees a higher number knows another round follows.
+    nudges: AtomicU64,
 }
 
 impl PeerStateHub {
@@ -89,9 +100,9 @@ impl PeerStateHub {
         self.reroute_if_changed();
     }
 
-    /// `PeerSubscribe` from connection `conn` — replaces its flag. A connection already gone is not revived. A new subscription gets
-    ///   the state at once (every subscriber gets a copy — the same state twice is harmless).
-    pub(crate) fn replace(&self, conn: ConnId, subscribed: bool) {
+    /// `PeerSubscribe` from connection `conn` — replaces its flags. A connection already gone is not revived. A new subscription gets
+    ///   the state at once (every subscriber gets a copy — the same state twice is harmless); newly asked rows come at once too.
+    pub(crate) fn replace(&self, conn: ConnId, subscribed: bool, agents: bool) {
         let newly = {
             let mut entries = lock(&self.entries);
             let Some(entry) = entries.get_mut(&conn) else {
@@ -102,8 +113,12 @@ impl PeerStateHub {
                 );
                 return;
             };
-            let newly = subscribed && !entry.subscribed;
+            let newly = (subscribed && !entry.subscribed) || (agents && !entry.agents);
             entry.subscribed = subscribed;
+            entry.agents = agents;
+            if !agents {
+                entry.sent_agents = None;
+            }
             newly
         };
         self.reroute_if_changed();
@@ -114,11 +129,12 @@ impl PeerStateHub {
 
     /// The peer state may have changed — one more build and send (folded with others that come meanwhile).
     pub(crate) fn nudge(&self) {
+        self.nudges.fetch_add(1, Ordering::SeqCst);
         self.wake.notify_one();
     }
 
-    /// Builds and sends the state after each nudge, until the task is aborted (daemon shutdown). Nothing is built while no connection
-    ///   is subscribed or no source is bound.
+    /// Builds and sends the state, then the agent rows, after each nudge, until the task is aborted (daemon shutdown). Nothing is built
+    ///   while no connection wants it or no source is bound.
     pub(crate) async fn run(self: Arc<Self>) {
         loop {
             self.wake.notified().await;
@@ -130,6 +146,12 @@ impl PeerStateHub {
         let Some(source) = self.source.get().cloned() else {
             return;
         };
+        let round = self.nudges.load(Ordering::SeqCst);
+        self.send_state(source.clone()).await;
+        self.send_agents(source, round).await;
+    }
+
+    async fn send_state(&self, source: Arc<dyn PeerStateSource>) {
         if self.targets().is_empty() {
             return;
         }
@@ -149,6 +171,46 @@ impl PeerStateHub {
             if frames.try_send(Frame::Text(text.clone())).is_err() {
                 tracing::debug!(
                     "a peer-state copy was not queued — that connection is saturated or closing"
+                );
+            }
+        }
+    }
+
+    /// The rows of the round that began at nudge `round` — none when a newer nudge came meanwhile (module head) or the source has none yet.
+    async fn send_agents(&self, source: Arc<dyn PeerStateSource>, round: u64) {
+        if !lock(&self.entries).values().any(|entry| entry.agents) {
+            return;
+        }
+        // Written out in the same job: the look at the nudges below comes after all of the work.
+        let built = tokio::task::spawn_blocking(move || {
+            let agents = source.agents()?;
+            event_json(&AgentEvent::PeerAgentsUpdated { agents })
+        });
+        let text = match built.await {
+            Ok(Some(text)) => text,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!("the other PCs' agent rows could not be built: {e}");
+                return;
+            }
+        };
+        if self.nudges.load(Ordering::SeqCst) != round {
+            return;
+        }
+        let text: Arc<str> = text.into();
+        // Marked as sent before it is: a connection that does not take it is closed (below), so nothing is owed to it.
+        let targets: Vec<Arc<dyn FrameSink>> = lock(&self.entries)
+            .values_mut()
+            .filter(|entry| entry.agents && entry.sent_agents.as_ref() != Some(&text))
+            .filter_map(|entry| {
+                entry.sent_agents = Some(text.clone());
+                entry.frames.clone()
+            })
+            .collect();
+        for frames in targets {
+            if frames.try_send(Frame::Text(text.to_string())).is_err() {
+                tracing::debug!(
+                    "the agent rows were not queued — that connection is saturated or closing"
                 );
             }
         }

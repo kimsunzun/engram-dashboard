@@ -22,7 +22,7 @@ import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { t } from '../../i18n'
-import { Modal } from '../ui/Modal'
+import { Modal, MODAL_GUARD_MS } from '../ui/Modal'
 import { MODAL_LIVE } from '../ui/modalStack'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
@@ -84,7 +84,14 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
     render(<Host />)
     open()
+    const looksSelected = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-monitoring-candidate]')].map(row => [row.classList.contains('row-selected'), row.style.background])
+    expect(looksSelected()[0]).toEqual([true, ''])
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    expect(looksSelected().slice(0, 2)).toEqual([
+      [false, ''],
+      [true, ''],
+    ])
     fireEvent.keyDown(search(), { key: 'ArrowDown', altKey: true })
     fireEvent.keyDown(search(), { key: 'ArrowUp' })
     fireEvent.keyDown(search(), { key: 'Enter' })
@@ -267,6 +274,7 @@ describe('AgentMonitoringPicker — focus return', () => {
 
   it('a second open while it is open keeps the first opener — Esc goes there, not to the replaced search field', () => {
     const { opener } = slotFixture()
+    vi.useFakeTimers()
     render(<Host />)
     act(() => opener.focus())
     open()
@@ -274,8 +282,11 @@ describe('AgentMonitoringPicker — focus return', () => {
     open()
     expect(search()).not.toBe(first)
     expect(document.activeElement).toBe(search())
+    // It took the place of a modal: its first second is held (ADR-0547).
+    act(() => void vi.advanceTimersByTime(MODAL_GUARD_MS))
     fireEvent.keyDown(search(), { key: 'Escape' })
     expect(document.activeElement).toBe(opener)
+    vi.useRealTimers()
   })
 
   it('the opener is gone → the tabIndex -1 element of the target slot\'s frame', () => {

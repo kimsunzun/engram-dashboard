@@ -426,7 +426,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             <div
               data-rich-label="1"
               title={headerName}
-              className="pointer-events-none min-w-0 truncate rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-muted"
+              className="pointer-events-none min-w-0 truncate rounded border border-border bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
             >
               {headerName}
             </div>
@@ -481,11 +481,11 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             }
             disabled={agentUnavailable}
             rows={showEmpty ? 3 : 2}
-            // Only the empty state is rounded and larger (ADR-0145); the bottom layout is the existing high-contrast bar, side margins aligned with ChatRow px-4.
+            // Both have the radius of VS Code's chat input (ADR-0546); the empty state's is larger (ADR-0145).
             className={
               showEmpty
-                ? 'w-full max-w-[560px] resize-none rounded-xl border border-border bg-surface px-5 py-4 text-[14px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
-                : 'flex-1 resize-none rounded border border-border bg-surface px-3 py-1.5 text-[13px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
+                ? 'w-full max-w-[560px] resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-5 py-4 text-[14px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
+                : 'flex-1 resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-3 py-1.5 text-[13px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
             }
           />
         </div>

@@ -64,7 +64,8 @@
 //!   wrapper around iroh's mDNS lookup puts [`LanConfig::name`] into what mDNS publishes, under the consumer's own service name, and republishes on
 //!   [`IrohEndpoint::set_lan_name`].
 //! - What the consumer can watch, all plain values: other endpoints on the LAN ([`IrohEndpoint::lan_events`]), this endpoint's own direct addresses
-//!   changing ([`IrohEndpoint::local_addr_changes`]), and the direct addresses a live peer is reached on ([`IrohEndpoint::remote_direct_addrs`]).
+//!   changing ([`IrohEndpoint::local_addr_changes`]), the direct addresses a live peer is reached on ([`IrohEndpoint::remote_direct_addrs`]), and
+//!   whether each live link runs directly or over a relay now ([`IrohEndpoint::link_paths`]).
 //!
 //! ## Guarantees / left to the consumer
 //!
@@ -103,11 +104,13 @@
 //!   `shake_hands`), as for `ws`.
 
 // ADR-0388
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -127,7 +130,7 @@ use ::iroh::{
 use futures_util::future::BoxFuture;
 use futures_util::{Stream, StreamExt};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::clock::{with_deadline, Clock, Elapsed};
@@ -327,6 +330,7 @@ struct Shared {
     /// The mDNS lookup when [`IrohConfig::lan`] is on — kept for the live name and the LAN events. ★Taken out at [`IrohEndpoint::close`]★: iroh drops its
     /// own handle on close, and a clone kept here (every dialer shares `Shared`) would keep the mDNS service announcing after it.
     lan: Mutex<Option<Arc<LanNamed>>>,
+    paths: PathBook,
 }
 
 impl IrohEndpoint {
@@ -380,12 +384,14 @@ impl IrohEndpoint {
             .bind()
             .await
             .map_err(|e| LinkError::new(format!("iroh bind: {}", chain(&e))))?;
+        let paths = PathBook::new();
         let shared = Arc::new(Shared {
             endpoint: endpoint.clone(),
             alpn: config.alpn,
             max_payload: config.max_payload,
             relays,
             lan: Mutex::new(lan),
+            paths: paths.clone(),
         });
         let permits = PermitPool::new(accept.max_pending);
         // ★The ready queue never fills★ — queued length ≤ permits held ≤ this capacity.
@@ -395,6 +401,7 @@ impl IrohEndpoint {
             permits: permits.clone(),
             clock,
             max_payload: config.max_payload,
+            paths,
         });
         let driver = tokio::spawn(drive(endpoint, gate, ready_tx));
         Ok((
@@ -486,6 +493,25 @@ impl IrohEndpoint {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The path each live link runs on, kept up to date (the links [`IrohDialer`] dialed and [`IrohListener`] handed out).
+    pub fn link_paths(&self) -> LinkPaths {
+        LinkPaths {
+            table: self.inner.paths.table.subscribe(),
+        }
+    }
+
+    /// Reports `path` for `peer_key` as if a newer link ran on it — a relay path needs a relay server, which no test has.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_path(&self, peer_key: &[u8; 32], path: LinkPath) {
+        let entry = PathEntry {
+            table: self.inner.paths.table.clone(),
+            key: *peer_key,
+            link: u64::MAX,
+        };
+        entry.note(Some(path));
+        std::mem::forget(entry);
     }
 }
 
@@ -800,6 +826,148 @@ impl fmt::Debug for LocalAddrChanges {
     }
 }
 
+// ── The path a link runs on ───────────────────────────────────────────────────
+
+/// How a live link reaches the other endpoint now — the path iroh selected for its data. An open but unselected path (a relay kept beside a
+/// direct one) is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPath {
+    /// Directly, at this address of the peer.
+    Direct(SocketAddr),
+    Relay,
+}
+
+/// The links to one peer in the order their paths were first noted (each link's own task notes it, so of two that came up together either
+/// can be first), each with its path (`None` = iroh has none selected, or one of another kind).
+type PeerPaths = Vec<(u64, Option<LinkPath>)>;
+
+/// The paths of an endpoint's live links ([`IrohEndpoint::link_paths`]).
+#[derive(Debug, Clone)]
+pub struct LinkPaths {
+    table: watch::Receiver<HashMap<[u8; 32], PeerPaths>>,
+}
+
+impl LinkPaths {
+    /// Every peer with a live link whose path is known. Two links to one peer (both sides dialed at once) = the last in that order; iroh selects one path
+    /// per peer for all of them.
+    pub fn now(&mut self) -> HashMap<[u8; 32], LinkPath> {
+        self.table
+            .borrow_and_update()
+            .iter()
+            .filter_map(|(key, links)| {
+                Some((*key, links.iter().rev().find_map(|(_, path)| *path)?))
+            })
+            .collect()
+    }
+
+    /// Waits until a link came up, ended or moved to another path since the last [`LinkPaths::now`] — never ends by itself (pending once the
+    /// endpoint and its dialers are gone). Cancel-safe.
+    pub async fn changed(&mut self) {
+        if self.table.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Follows the path of every link of one endpoint. Cheap to clone.
+#[derive(Clone)]
+struct PathBook {
+    table: Arc<watch::Sender<HashMap<[u8; 32], PeerPaths>>>,
+    next: Arc<AtomicU64>,
+}
+
+impl PathBook {
+    fn new() -> Self {
+        Self {
+            table: Arc::new(watch::Sender::new(HashMap::new())),
+            next: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Notes `conn`'s path now and at every change until it closes. ★No poll★: iroh 1.4 reports each path opened, closed and selected
+    /// (`Connection::path_events`). The task keeps nothing alive — a weak handle, and it ends with the connection.
+    fn follow(&self, conn: &Connection) {
+        let entry = PathEntry {
+            table: self.table.clone(),
+            key: *conn.remote_id().as_bytes(),
+            link: self.next.fetch_add(1, Ordering::Relaxed),
+        };
+        // Subscribed before the first read, so a change in between is not lost.
+        let mut events = conn.path_events();
+        let conn = conn.weak_handle();
+        let closed = conn.closed();
+        tokio::spawn(async move {
+            let mut closed = std::pin::pin!(closed);
+            loop {
+                let Some(live) = conn.upgrade() else { return };
+                entry.note(selected(
+                    live.paths()
+                        .iter()
+                        .map(|path| (path.is_selected(), path.remote_addr().clone())),
+                ));
+                drop(live);
+                tokio::select! {
+                    biased;
+                    _ = &mut closed => return,
+                    event = events.next() => if event.is_none() { return },
+                }
+            }
+        });
+    }
+}
+
+/// The path among a connection's open ones that carries its data.
+fn selected(paths: impl Iterator<Item = (bool, TransportAddr)>) -> Option<LinkPath> {
+    paths
+        .filter(|(selected, _)| *selected)
+        .find_map(|(_, addr)| match addr {
+            TransportAddr::Ip(addr) => Some(LinkPath::Direct(addr)),
+            TransportAddr::Relay(_) => Some(LinkPath::Relay),
+            _ => None,
+        })
+}
+
+/// One link's row in the table — gone when this is dropped.
+struct PathEntry {
+    table: Arc<watch::Sender<HashMap<[u8; 32], PeerPaths>>>,
+    key: [u8; 32],
+    link: u64,
+}
+
+impl PathEntry {
+    fn note(&self, path: Option<LinkPath>) {
+        self.table.send_if_modified(|table| {
+            let links = table.entry(self.key).or_default();
+            match links.iter_mut().find(|(link, _)| *link == self.link) {
+                Some((_, noted)) if *noted == path => false,
+                Some((_, noted)) => {
+                    *noted = path;
+                    true
+                }
+                None => {
+                    links.push((self.link, path));
+                    true
+                }
+            }
+        });
+    }
+}
+
+impl Drop for PathEntry {
+    fn drop(&mut self) {
+        self.table.send_if_modified(|table| {
+            let Some(links) = table.get_mut(&self.key) else {
+                return false;
+            };
+            links.retain(|(link, _)| *link != self.link);
+            if links.is_empty() {
+                table.remove(&self.key);
+            }
+            true
+        });
+    }
+}
+
 /// The endpoint's close as a future that may be awaited again after it fired.
 struct Closed(Option<Pin<Box<dyn Future<Output = ()> + Send>>>);
 
@@ -879,6 +1047,7 @@ impl Dialer for IrohDialer {
                     return Err(LinkError::new(format!("iroh dial: preamble: {err}")).into());
                 }
             }
+            self.inner.paths.follow(&conn);
             Ok(split_link(conn, send, recv, self.inner.max_payload))
         })
     }
@@ -997,6 +1166,7 @@ struct Gate {
     permits: PermitPool,
     clock: Arc<dyn Clock>,
     max_payload: usize,
+    paths: PathBook,
 }
 
 /// Takes connections until the endpoint closes. ★Never waits on one connection★ — each is gated on its own task, held by `gates` so reaping this reaps them.
@@ -1068,6 +1238,7 @@ async fn admit(incoming: Incoming, gate: Arc<Gate>, ready: mpsc::Sender<Accepted
         peer_key: Some(key.to_vec()),
         socket_ends: None,
     };
+    gate.paths.follow(&conn);
     let (tx, rx) = split_link(conn, send, recv, gate.max_payload);
     let accepted = Accepted::new(tx, rx, info, upgraded_at, permit);
     // Full is unreachable (capacity comment in `IrohEndpoint::bind`); Closed = the listener was dropped. Either way the link closes here.
@@ -1393,6 +1564,58 @@ impl Drop for IrohRx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the path iroh selected counts: a link that starts over a relay is a relay link until the direct path is selected, also while
+    /// both are open, and one with none selected is not known — never read as a relay.
+    #[test]
+    fn the_selected_path_says_how_a_link_runs() {
+        let relay = || TransportAddr::Relay("https://relay.example.net".parse().unwrap());
+        let ip: SocketAddr = "192.168.0.7:47120".parse().unwrap();
+        let path = |paths: Vec<(bool, TransportAddr)>| selected(paths.into_iter());
+        assert_eq!(path(vec![(true, relay())]), Some(LinkPath::Relay));
+        assert_eq!(
+            path(vec![(true, relay()), (false, TransportAddr::Ip(ip))]),
+            Some(LinkPath::Relay)
+        );
+        assert_eq!(
+            path(vec![(false, relay()), (true, TransportAddr::Ip(ip))]),
+            Some(LinkPath::Direct(ip))
+        );
+        assert_eq!(path(vec![(false, relay())]), None);
+        assert_eq!(path(vec![]), None);
+    }
+
+    /// Two links to one peer: the newer one's path is the peer's; when it ends the older one's stands, and the peer goes with its last
+    /// link. A note that changes nothing wakes nobody.
+    #[test]
+    fn the_path_table_keeps_a_peer_until_its_last_link_ends() {
+        let book = PathBook::new();
+        let mut paths = LinkPaths {
+            table: book.table.subscribe(),
+        };
+        let key = [7; 32];
+        let entry = |link| PathEntry {
+            table: book.table.clone(),
+            key,
+            link,
+        };
+        let ip: SocketAddr = "192.168.0.7:47120".parse().unwrap();
+        let older = entry(1);
+        older.note(Some(LinkPath::Relay));
+        let newer = entry(2);
+        newer.note(None);
+        assert_eq!(paths.now().get(&key), Some(&LinkPath::Relay));
+        newer.note(Some(LinkPath::Direct(ip)));
+        assert!(paths.table.has_changed().unwrap());
+        assert_eq!(paths.now().get(&key), Some(&LinkPath::Direct(ip)));
+        newer.note(Some(LinkPath::Direct(ip)));
+        assert!(!paths.table.has_changed().unwrap(), "the same path again");
+        drop(newer);
+        assert_eq!(paths.now().get(&key), Some(&LinkPath::Relay));
+        drop(older);
+        assert!(paths.now().is_empty());
+        assert!(book.table.borrow().is_empty(), "nothing is kept for it");
+    }
 
     #[test]
     fn a_dial_address_reads_back_its_key_and_direct_addresses() {

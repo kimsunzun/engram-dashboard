@@ -165,7 +165,8 @@ export function ReorderHandle({ section, index }: { section: DraftSection; index
       {...{ [HANDLE_SECTION_ATTR]: section, [HANDLE_INDEX_ATTR]: String(index) }}
       data-drop-edge={edge ?? undefined}
       title={t('presetEditorD.reorderHandle')}
-      className="shrink-0 cursor-grab text-muted opacity-60 group-hover:opacity-100"
+      // ADR-0546: nothing is faded in e-ink.
+      className="shrink-0 cursor-grab text-muted opacity-60 group-hover:opacity-100 [[data-theme=e-ink]_&]:opacity-100"
     >
       <GripVertical size={12} aria-hidden="true" />
     </span>

@@ -235,7 +235,7 @@ pub struct DaemonClient {
     /// The peer watch — what the daemon is told about the app; the UI phase changes it. A leaf lock; the want is queued to the driver
     ///   inside it, so the queue order is the order of the wants.
     peer: Arc<Mutex<PeerWatch>>,
-    /// The last relayed peer state — the driver writes it, a page's read takes a copy ([`peer_cache`]).
+    /// The last relayed peer state and agent rows — the driver writes them, a page's read takes a copy ([`peer_cache`]).
     peer_cache: Arc<PeerStateCache>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
     pub(crate) link: connection::LinkClient,
@@ -589,6 +589,11 @@ impl DaemonClient {
     /// The last peer state relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
     pub(crate) fn peer_state_cached(&self) -> Option<engram_dashboard_protocol::PeerState> {
         self.peer_cache.current()
+    }
+
+    /// The last agent rows of the other PCs relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
+    pub(crate) fn peer_agents_cached(&self) -> Option<engram_dashboard_protocol::PeerAgents> {
+        self.peer_cache.current_agents()
     }
 
     /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under

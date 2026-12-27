@@ -61,8 +61,8 @@ impl UiTheme {
     /// if they diverge, the background is seen to change once when the window appears. This module's test reads that file and puts them side by side.
     pub const fn page_background(self) -> (u8, u8, u8) {
         match self {
-            UiTheme::Dark => (0x0a, 0x0a, 0x0a),
-            UiTheme::Light => (0xf5, 0xf5, 0xf5),
+            UiTheme::Dark => (0x1f, 0x1f, 0x1f),
+            UiTheme::Light => (0xff, 0xff, 0xff),
             UiTheme::EInk => (0xff, 0xff, 0xff),
         }
     }

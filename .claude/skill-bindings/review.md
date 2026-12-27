@@ -32,7 +32,7 @@ Give every reviewer the same bundle.
 
 ## Screen-check conditions
 
-- **Theme** — per-topic screen checks look at `dark` (the default) only. `light` · `e-ink` (`src/themes.ts`; may differ per window) are checked separately, once, over the whole UI — then check that distinctions seen in dark (selection · focus · borders) do not turn into the same color and vanish.
+- **Theme** — per-topic screen checks look at `dark` (the default) only. `light` · `e-ink` (`src/styles/theme.css`; may differ per window) are checked separately, once, over the whole UI — then check that distinctions seen in dark (selection · focus · borders) do not turn into the same color and vanish.
 - **Input means** — mouse · keyboard (tab order · focus — does an invisible element get focus?) · LLM path (can the same operation be done via `__engramCmd` or the daemon bus?).
 - **Off-screen observation channels** — accessibility tree (`role` · `aria-label`) · LLM query output.
   - Treat the accessibility tree as the channel through which LLMs · tests read the screen. Screen-reader support is not a goal — do not flag things like screen-reader re-reading problems (user 2026-11-10 「스크린리더 지원이 필요함?」 — "Is screen-reader support needed?").

@@ -1,0 +1,725 @@
+/* The look of the shared UI parts (ui-rules R24 - R34): buttons, fields, switch, chip, settings card and tabs, popup frame, menu. Colours come
+   from theme.css tokens only. The states the look follows are attributes the parts set (aria-disabled, aria-invalid, aria-expanded …).
+   ★In the components layer★, so a Tailwind class or a style given by the caller wins. The order is stated here again because this file can load
+   before index.css, and the first statement fixes it: a components layer placed under Tailwind's base would lose to its button reset.
+   ★A button takes its fill from the surface it sits on★ (R34), never from a prop: a dialog, a menu or a popup frame sets `--ui-button-*`; elsewhere
+   (a page, a settings card, a band) the ordinary values apply.
+   ★On a selected row★ (`rowStates.css`) a part with a fill of its own (button, field, checkbox, switch) carries `row-own-fill` and keeps the page's
+   colours; the others (icon button, link, chip) take the row's.
+   ★A state never fights a kind★: kind and danger only set `--ui-fill` · `--ui-edge` · `--ui-ink`, so the disabled rule wins whatever the kind.
+   ★e-ink has no opacity dimming and no see-through fill★: an unavailable control is dashed and italic there. A selected row is black, so what is
+   black on the page (focus ring, main button, checked box) has a white line around it, unseen on the page. */
+
+@layer theme, base, components, utilities;
+@reference "../../styles/rowStates.css";
+
+@layer components {
+  /* ── surfaces ─────────────────────────────────────────────────────────── */
+  :where([role='dialog'], [role='alertdialog'], .ui-popup-frame) {
+    --ui-button-bg: var(--button-bg-raised);
+    --ui-button-border: var(--button-border-raised);
+  }
+
+  .ui-popup-frame {
+    box-sizing: border-box;
+    background: var(--surface-elevated);
+    border: 1px solid var(--elevated-border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--menu-shadow);
+    color: var(--text);
+  }
+
+  /* ── what is common to every pressable part ───────────────────────────── */
+  .ui-press {
+    box-sizing: border-box;
+    font-family: var(--font-ui);
+    cursor: pointer;
+  }
+  /* R16: the arrow pointer, never not-allowed. */
+  .ui-press[aria-disabled='true'],
+  .ui-press:disabled {
+    cursor: default;
+  }
+  .ui-press:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  /* ── Button ───────────────────────────────────────────────────────────── */
+  .ui-button {
+    --ui-fill: var(--ui-button-bg, var(--button-bg));
+    --ui-edge: var(--ui-button-border, var(--button-border));
+    --ui-ink: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-shrink: 0;
+    max-width: 100%;
+    min-height: 32px;
+    padding: 5px 14px;
+    border: 1px solid var(--ui-edge);
+    border-radius: var(--radius-control);
+    background: var(--ui-fill);
+    color: var(--ui-ink);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    text-align: center;
+  }
+  .ui-button > svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+  .ui-button .engram-loading-spinner {
+    width: 20px;
+    height: 20px;
+  }
+  .ui-button[data-danger] {
+    --ui-ink: var(--status-danger);
+  }
+  .ui-button[data-kind='main'] {
+    --ui-fill: var(--accent);
+    --ui-edge: var(--accent);
+    --ui-ink: var(--on-accent);
+  }
+  .ui-button[data-kind='main'][data-danger] {
+    --ui-fill: var(--danger-fill);
+    --ui-edge: var(--danger-fill);
+    --ui-ink: var(--on-danger);
+  }
+  .ui-button:hover:not([aria-disabled='true']) {
+    background: color-mix(in srgb, currentColor 8%, var(--ui-fill));
+  }
+  .ui-button:active:not([aria-disabled='true']) {
+    background: color-mix(in srgb, currentColor 12%, var(--ui-fill));
+  }
+  /* The button row of a modal dialog. */
+  [aria-modal='true'] .ui-button:not([data-small]) {
+    min-width: 68px;
+    padding: 6px 16px;
+  }
+  .ui-button[data-small] {
+    min-height: 24px;
+    padding: 1px 8px;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .ui-button[data-small] > svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ui-button[data-small] .engram-loading-spinner {
+    width: 16px;
+    height: 16px;
+  }
+  .ui-button[aria-disabled='true']:not([aria-busy='true'], [data-held]) {
+    border-color: var(--border);
+    background: transparent;
+    color: color-mix(in srgb, var(--text) 43%, transparent);
+  }
+  /* Working, or held for the dialog's first second: the button it will be again, dimmed. */
+  .ui-button:is([aria-busy='true'], [data-held]) {
+    opacity: 0.65;
+  }
+
+  /* ── IconButton ───────────────────────────────────────────────────────── */
+  .ui-icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--text-muted);
+  }
+  .ui-icon-button > svg {
+    width: 20px;
+    height: 20px;
+  }
+  .ui-icon-button[data-small] {
+    width: 24px;
+    height: 24px;
+  }
+  .ui-icon-button[data-small] > svg {
+    width: 16px;
+    height: 16px;
+  }
+  .ui-icon-button:hover:not([aria-disabled='true']),
+  .ui-icon-button[aria-expanded='true'] {
+    background: var(--row-hover-bg);
+    color: var(--text);
+  }
+  /* e-ink's hover fill is white on white: the line is the whole hover there (the token is `none` in the other themes). */
+  :is(.ui-icon-button, button.ui-chip, .ui-settings-tab):is(:hover, [aria-expanded='true']):not([aria-disabled='true'], :disabled, :focus-visible) {
+    outline: var(--row-hover-outline);
+    outline-offset: -2px;
+  }
+  .ui-icon-button[data-danger],
+  .ui-icon-button[data-danger]:hover:not([aria-disabled='true']) {
+    color: var(--status-danger);
+  }
+
+  /* ── TextLink ─────────────────────────────────────────────────────────── */
+  .ui-text-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: transparent;
+    color: var(--accent);
+    font-size: inherit;
+    font-weight: 500;
+    line-height: 20px;
+    text-align: left;
+  }
+  .ui-text-link:hover:not([aria-disabled='true']) {
+    text-decoration: underline;
+  }
+  .ui-text-link[data-danger] {
+    color: var(--status-danger);
+  }
+  :is(.ui-icon-button, .ui-text-link)[aria-disabled='true'] {
+    color: color-mix(in srgb, var(--text) 43%, transparent);
+  }
+
+  /* ── fields ───────────────────────────────────────────────────────────── */
+  .ui-field {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .ui-field[data-labelled]:not(:first-child) {
+    margin-top: 16px;
+  }
+  .ui-field-label {
+    margin-bottom: 6px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ui-field-help,
+  .ui-field-error {
+    margin-top: 5px;
+    font-size: 12.5px;
+    line-height: 18px;
+    overflow-wrap: anywhere;
+  }
+  .ui-field-help {
+    color: var(--text-muted);
+  }
+  .ui-field-error {
+    color: var(--status-danger);
+  }
+  .ui-input {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 30px;
+    padding: 4px 9px;
+    border: 1px solid var(--field-border);
+    border-radius: var(--radius-control);
+    outline: none;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  textarea.ui-input {
+    display: block;
+    resize: none;
+  }
+  .ui-input::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+  [aria-modal='true'] .ui-input {
+    padding: 7px 10px;
+  }
+  .ui-input[data-mono] {
+    font-family: var(--font-mono, monospace);
+  }
+  .ui-input[aria-invalid='true'] {
+    border-color: var(--status-danger);
+  }
+  .ui-input:is(input, textarea):focus,
+  .ui-input:focus-visible {
+    border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .ui-input[aria-disabled='true'] {
+    border-color: var(--border);
+    background: transparent;
+    color: color-mix(in srgb, var(--text) 43%, transparent);
+  }
+
+  /* R30: the search field and the switch are the only pills. */
+  .ui-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+  }
+  .ui-search .ui-input {
+    min-height: 36px;
+    padding: 4px 36px;
+    border-radius: 9999px;
+  }
+  .ui-search[data-small] .ui-input {
+    min-height: 28px;
+    padding: 2px 30px;
+  }
+  .ui-search .ui-input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .ui-search > svg {
+    position: absolute;
+    left: 12px;
+    width: 16px;
+    height: 16px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .ui-search[data-small] > svg {
+    left: 9px;
+    width: 14px;
+    height: 14px;
+  }
+  .ui-search > .ui-icon-button {
+    position: absolute;
+    right: 6px;
+    border-radius: 9999px;
+  }
+  .ui-search[data-small] > .ui-icon-button {
+    right: 2px;
+  }
+
+  .ui-select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    max-width: 100%;
+    text-align: left;
+  }
+  .ui-select > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ui-select > svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+
+  .ui-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    cursor: pointer;
+  }
+  .ui-checkbox > input {
+    appearance: none;
+    position: relative;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border: 2px solid var(--field-border);
+    border-radius: 2px;
+    background: var(--bg);
+    cursor: inherit;
+  }
+  .ui-checkbox > input:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  .ui-checkbox > input:checked::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 3px;
+    box-sizing: border-box;
+    width: 6px;
+    height: 10px;
+    border: solid var(--on-accent);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  .ui-checkbox > input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .ui-checkbox[data-disabled] {
+    cursor: default;
+    opacity: 0.4;
+  }
+
+  /* ── Switch ───────────────────────────────────────────────────────────── */
+  .ui-switch {
+    position: relative;
+    display: inline-block;
+    flex-shrink: 0;
+    width: 34px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid var(--field-border);
+    border-radius: 9px;
+    background: transparent;
+  }
+  .ui-switch::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+  .ui-switch[aria-checked='true'] {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  .ui-switch[aria-checked='true']::after {
+    left: 18px;
+    background: var(--on-accent);
+  }
+  .ui-switch[aria-disabled='true'] {
+    opacity: 0.4;
+  }
+
+  /* ── Chip ─────────────────────────────────────────────────────────────── */
+  .ui-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .ui-chip[data-small] {
+    height: 24px;
+    padding: 0 8px;
+  }
+  .ui-chip > svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+  .ui-chip[aria-pressed='true'] {
+    @apply row-selected-look;
+  }
+  button.ui-chip:not([aria-pressed='true']):is(:hover:not([aria-disabled='true']), [aria-expanded='true']) {
+    background: var(--row-hover-bg);
+    color: var(--text);
+  }
+  .ui-chip[aria-disabled='true'] {
+    color: color-mix(in srgb, var(--text) 43%, transparent);
+  }
+
+  /* ── Dialog (R28): its frame is `Modal`'s ─────────────────────────────── */
+  .ui-dialog-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
+  }
+  .ui-dialog-body {
+    margin-top: 6px;
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  :where(.ui-dialog-body) > * + * {
+    margin-top: 12px;
+  }
+  .ui-dialog-body :is(.ui-field, .ui-checkbox) {
+    color: var(--text);
+  }
+  /* The facts a question is about, apart from its sentences. */
+  .ui-dialog-block {
+    padding: 10px 14px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-card);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .ui-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 22px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ui-dialog-actions > .ui-text-link {
+    margin-right: auto;
+  }
+
+  /* ── settings page (R26, R32) ─────────────────────────────────────────── */
+  .ui-settings-page {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 790px;
+    padding: 20px 24px 30px;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ui-settings-group:not(:first-child) {
+    margin-top: 28px;
+  }
+  .ui-settings-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 2px 9px;
+  }
+  .ui-settings-head > :is(h2, h3) {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 600;
+    line-height: 24px;
+  }
+  .ui-settings-card {
+    border-radius: var(--radius-card);
+    background: var(--surface-elevated);
+    box-shadow: var(--card-shadow);
+  }
+  .ui-settings-card > * + * {
+    border-top: 1px solid var(--border);
+  }
+  .ui-settings-note {
+    margin: 9px 2px 0;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+  .ui-settings-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 22px;
+    padding: 12px 18px;
+  }
+  .ui-settings-text {
+    flex: 1 1 200px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .ui-settings-name {
+    font-size: 13.5px;
+  }
+  .ui-settings-description,
+  .ui-settings-error {
+    margin-top: 1px;
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+  .ui-settings-description {
+    color: var(--text-muted);
+  }
+  .ui-settings-error {
+    color: var(--status-danger);
+  }
+  .ui-settings-extra {
+    margin-top: 7px;
+  }
+  .ui-settings-control {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 100%;
+    margin-left: auto;
+  }
+  .ui-settings-control :is(.ui-field, .ui-select) {
+    width: 200px;
+  }
+
+  .ui-settings-tabs {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    width: 180px;
+    padding: 12px 8px;
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ui-settings-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    flex-shrink: 0;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--text);
+    font-size: inherit;
+    line-height: inherit;
+    text-align: left;
+  }
+  .ui-settings-tab:hover:not(:disabled) {
+    background: var(--row-hover-bg);
+  }
+  /* Inside the tab (the list cuts a ring around it) and clear of its edge: a white ring at the edge of a black tab is lost in the white page. */
+  .ui-settings-tab:focus-visible {
+    outline-offset: -4px;
+  }
+  .ui-settings-tab:disabled {
+    color: var(--text-muted);
+  }
+  .ui-settings-tab > small {
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  /* ── menu ─────────────────────────────────────────────────────────────── */
+  .ui-menu {
+    min-width: 190px;
+    padding: 6px 0;
+    outline: none;
+    line-height: 20px;
+  }
+  .ui-menu-separator {
+    height: 1px;
+    margin: 5px 0;
+    background: var(--border);
+  }
+  .ui-menu-row {
+    align-items: center;
+    gap: 12px;
+    padding: 6px 14px;
+    outline: none;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .ui-menu-row > [data-menu-hint] {
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .ui-menu-row[data-danger] {
+    color: var(--status-danger);
+  }
+  .ui-menu-row:is(:hover, :focus, [aria-expanded='true']):not([aria-disabled='true']) {
+    @apply row-selected-look;
+    /* Not bold on e-ink: the menu would change its width under the pointer. */
+    font-weight: inherit;
+  }
+  .ui-menu-row[data-danger]:is(:hover, :focus):not([aria-disabled='true']) {
+    color: var(--status-danger);
+  }
+  .ui-menu-row[aria-disabled='true'] {
+    cursor: default;
+    opacity: 0.4;
+  }
+
+  /* ── per theme ────────────────────────────────────────────────────────── */
+  :root[data-theme='e-ink'] .ui-settings-card {
+    border: 1px solid var(--border);
+  }
+  /* The page and a raised surface are the same white in these two. */
+  :root:is([data-theme='light'], [data-theme='e-ink']) .ui-dialog-block {
+    border-color: var(--border);
+  }
+  :root[data-theme='e-ink'] :is(.ui-button, .ui-icon-button, .ui-text-link, .ui-input, .ui-chip)[aria-disabled='true'] {
+    border-style: dashed;
+    color: var(--text);
+    font-style: italic;
+    opacity: 1;
+  }
+  /* These keep the page's black text on a selected row, which is black. */
+  :root[data-theme='e-ink'] :is(.ui-button, .ui-input)[aria-disabled='true'] {
+    background: var(--bg);
+  }
+  :root[data-theme='e-ink'] .ui-button:is(:hover, :active):not([aria-disabled='true']) {
+    background: var(--ui-fill);
+    text-decoration: underline;
+  }
+  /* An icon button has no line until it is unavailable, and an icon cannot be italic. */
+  :root[data-theme='e-ink'] :is(.ui-icon-button, .ui-chip)[aria-disabled='true'] {
+    border-color: currentColor;
+  }
+  :root[data-theme='e-ink'] .ui-settings-tab:disabled {
+    font-style: italic;
+  }
+  /* The white line around what is black on a black row. */
+  :root[data-theme='e-ink'] :is(.ui-button[data-kind='main'], .ui-switch, .ui-checkbox > input) {
+    box-shadow: 0 0 0 1px var(--bg);
+  }
+  /* Black on white, on any surface. */
+  :root[data-theme='e-ink'] :is(.ui-press:not(.ui-input, .ui-settings-tab), .ui-checkbox > input):focus-visible {
+    outline-color: var(--page-text);
+    box-shadow: 0 0 0 5px var(--bg);
+  }
+  :root[data-theme='e-ink'] .ui-input:is(:is(input, textarea):focus, :focus-visible) {
+    box-shadow:
+      0 0 0 1px var(--accent),
+      0 0 0 3px var(--bg);
+  }
+  :root[data-theme='e-ink'] .ui-checkbox[data-disabled] > input {
+    border-style: dashed;
+    background: var(--bg);
+  }
+  :root[data-theme='e-ink'] .ui-checkbox[data-disabled] > input:checked::after {
+    border-color: var(--text);
+  }
+  :root[data-theme='e-ink'] .ui-switch {
+    background: var(--bg);
+  }
+  :root[data-theme='e-ink'] .ui-switch[aria-checked='true'] {
+    background: var(--accent);
+  }
+  :root[data-theme='e-ink'] :is(.ui-menu-row[aria-disabled='true'], .ui-checkbox[data-disabled]) {
+    font-style: italic;
+    opacity: 1;
+  }
+  :root[data-theme='e-ink'] .ui-switch[aria-disabled='true'] {
+    border-style: dashed;
+    background: var(--bg);
+    opacity: 1;
+  }
+  :root[data-theme='e-ink'] .ui-switch[aria-disabled='true']::after {
+    background: var(--text);
+  }
+}

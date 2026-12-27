@@ -66,7 +66,7 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
       {view.cause !== null && (
         <>
           {' '}
-          <span className="opacity-90">{causeText(view.cause)}</span>
+          <span className="opacity-90 [[data-theme=e-ink]_&]:opacity-100">{causeText(view.cause)}</span>
         </>
       )}
     </NoticeBand>

@@ -29,9 +29,10 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use engram_dashboard_protocol::{
-    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
-    PeerStateRequest,
+    PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
+    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStateRequest,
 };
+use engram_dashboard_transport::iroh::LinkPath;
 
 use engram_dashboard_command::{
     blocking_handler, declare_commands, CommandDecl, CommandError, CommandFuture, CommandSpec,
@@ -39,8 +40,8 @@ use engram_dashboard_command::{
 };
 
 use super::approvals::{
-    apply, quote, Answered, Applied, Approvals, Change, Decision, KeyChange, Kind, NetworkPatch,
-    NoRequest, PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
+    apply, quote, Answered, Applied, Approvals, Change, Decision, KeyChange, Kind, Moved,
+    NetworkPatch, NoRequest, PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
 };
 pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
@@ -58,8 +59,11 @@ declare_commands! {
     //   and the method flags (`network`, `peer.setNetwork` — ADR-0463), this PC's LAN `name`, `nearby`, `pcs[].last_connected_ms`,
     //   `knocks[].name`, the `enable` request kind, `peer.redial`, `peer.add`'s `entry` and `peer.remove --entry`, a request row's
     //   `popup` (ADR-0468). v4: `peer.ignore` (ADR-0506); the accept-new window (`peer.acceptNew`, `accept_new`, the `acceptNew` and
-    //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`.
-    catalog_version: 4;
+    //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`. v5: a request row's question in
+    //   fields, `put_off` and `presentation` (ADR-0549), which `peer.approve` / `peer.deny` take back; `peer.deny` answers `put_off` for
+    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on when
+    //   no method is on (ADR-0548).
+    catalog_version: 5;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
     struct PeerNetworkRow {
@@ -115,6 +119,10 @@ declare_commands! {
         agents: Vec<PeerAgentRow>,
         /// The last link-up with it (milliseconds since the Unix epoch, kept across restarts); absent = never linked.
         last_connected_ms: Option<i64>,
+        /// How its live link runs now: direct | relay; absent = not linked, or not known yet.
+        route: Option<String>,
+        /// Its ip:port a direct link runs on.
+        address_in_use: Option<String>,
     }
 
     /// A PC refused at the accept gate this run (not on the trusted list) — `peer.ignore` hides it until the daemon restarts.
@@ -124,6 +132,19 @@ declare_commands! {
         name: Option<String>,
         count: u64,
         last_at_ms: i64,
+    }
+
+    /// One line of what a request changes; `from` absent = nothing to compare with.
+    struct PeerChangeRow {
+        label: String,
+        from: Option<String>,
+        to: String,
+    }
+
+    /// One line behind the question's details.
+    struct PeerDetailRow {
+        label: String,
+        value: String,
     }
 
     /// One request waiting for a human's answer.
@@ -148,6 +169,20 @@ declare_commands! {
         /// The one request the app shows as its popup now — at most one; the others wait for it, or for their kind's pace (one new
         /// showing per kind per minute, shared with the OS dialog).
         popup: bool,
+        /// The same question in fields: who wants to do what.
+        title_text: Option<String>,
+        changes: Vec<PeerChangeRow>,
+        /// What follows from the yes.
+        consequence: Option<String>,
+        notes: Vec<String>,
+        details: Vec<PeerDetailRow>,
+        /// The full ID the user has to compare.
+        compare_id: Option<String>,
+        /// The user put the question off; it is asked again after about 10 minutes.
+        put_off: bool,
+        /// The number of this asking — `peer.approve` / `peer.deny --presentation` answers exactly it. A new one is drawn when the
+        /// question is put off and when it is asked again.
+        presentation: Option<u64>,
     }
 
     /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
@@ -229,8 +264,8 @@ declare_commands! {
         message: String,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. An agent's call only
-    /// requests it.
+    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` turns
+    /// Same network on too when no method is on and `--lan` is not given. An agent's call only requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {
@@ -300,13 +335,16 @@ declare_commands! {
     } errors [CONFLICT];
 
     /// Approves a waiting request — a human only. `--start_fresh true` answers the adopt request with a fresh identity instead. A new-key
-    /// request whose operation changed since it was asked (the adopt question opened or was answered) applies nothing: CONFLICT, and it
-    /// is asked again under a new request id.
+    /// request whose operation changed since it was asked (the adopt question opened or was answered), or a network request that would now
+    /// put something into use its question did not show, applies nothing: CONFLICT, and it is asked again under a new request id.
     #[effect(Write)]
     #[since(1)]
     "peer.approve" => args PeerApproveArgs {
         request: String,
         start_fresh: Option<bool>,
+        /// The asking the user saw (a request row's `presentation`): CONFLICT with reason question_changed when it is not the one
+        /// listed now. Absent = whichever is listed.
+        presentation: Option<u64>,
     } -> ok PeerApproveOk {
         /// applied.
         outcome: String,
@@ -319,14 +357,17 @@ declare_commands! {
         moved: Vec<String>,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Denies a waiting request — a human only. `--stop_asking true` also refuses that agent's requests until the daemon restarts.
+    /// Denies a waiting request — a human only. `--stop_asking true` also refuses that agent's requests until the daemon restarts. The
+    /// trusted-list question is only put off: it stays listed and is asked again after about 10 minutes, unless `--stop_asking true`.
     #[effect(Write)]
     #[since(1)]
     "peer.deny" => args PeerDenyArgs {
         request: String,
         stop_asking: Option<bool>,
+        /// As `peer.approve`'s.
+        presentation: Option<u64>,
     } -> ok PeerDenyOk {
-        /// denied.
+        /// denied | put_off.
         outcome: String,
         message: String,
     } errors [NOT_FOUND, CONFLICT];
@@ -572,7 +613,7 @@ impl PeerCommands {
                     } else {
                         Decision::Approve
                     };
-                    match a.answer(args.request.trim(), decision) {
+                    match a.answer(args.request.trim(), decision, args.presentation) {
                         Ok(Answered::Applied(applied)) => Ok(PeerApproveOk {
                             outcome: "applied".to_string(),
                             message: applied_message(&applied),
@@ -582,7 +623,7 @@ impl PeerCommands {
                         }),
                         Ok(Answered::Reasked { now, again }) => Err(reasked(now, again)),
                         Ok(Answered::Failed(e)) => Err(applied_failed(e)),
-                        Ok(Answered::Denied) => {
+                        Ok(Answered::Denied | Answered::PutOff) => {
                             Err(CommandError::internal("an approval was recorded as a deny"))
                         }
                         Err(missing) => Err(no_request(&args.request, missing)),
@@ -600,7 +641,14 @@ impl PeerCommands {
                     } else {
                         Decision::Deny
                     };
-                    match a.answer(args.request.trim(), decision) {
+                    match a.answer(args.request.trim(), decision, args.presentation) {
+                        Ok(Answered::PutOff) => Ok(PeerDenyOk {
+                            outcome: "put_off".to_string(),
+                            message: format!(
+                                "put off request {} — it still waits and is asked again after about 10 minutes (--stop_asking true: not again until the daemon restarts); nothing was changed",
+                                quote(args.request.trim())
+                            ),
+                        }),
                         Ok(_) => Ok(PeerDenyOk {
                             outcome: "denied".to_string(),
                             message: format!(
@@ -802,6 +850,7 @@ const LINK_OFF: &str = "link_off";
 const LINK_DOWN: &str = "link_down";
 const REASKED: &str = "reasked";
 const APPLIED_FAILED: &str = "applied_failed";
+const QUESTION_CHANGED: &str = "question_changed";
 
 /// `args` carrying one `reason` word.
 fn reason(word: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -815,7 +864,8 @@ fn reason(word: &str) -> serde_json::Map<String, serde_json::Value> {
 /// - `link_down` — it is not running for any other reason: never installed, endpoint failed, a status stop, a restart, its task gone,
 ///   or the daemon stopping;
 /// - `reasked` with `reask` (`asked` | `pending` | `not_asked`) and `request` (the request id, when there is one) — an approved
-///   new-key request whose operation changed ([`reasked`]);
+///   new-key or network request that would now do something else ([`reasked`]);
+/// - `question_changed` — an answer named another asking than the one listed now ([`NoRequest::Changed`]);
 /// - `applied_failed` — an approved request used up whose apply failed, on whatever code this gives.
 ///
 /// Any other refusal carries no reason. A new word goes here and in the app's list together.
@@ -826,9 +876,10 @@ fn refused(e: PeerError) -> CommandError {
         PeerError::NotFound(id) => CommandError::not_found(format!(
             "no trusted PC has the ID {id} — peer.list lists them"
         )),
-        PeerError::Blocked(why) | PeerError::Conflict(why) | PeerError::NotOffered(why) => {
-            CommandError::of(ErrorCode::Conflict, why)
-        }
+        PeerError::Blocked(why)
+        | PeerError::Conflict(why)
+        | PeerError::NotOffered(why)
+        | PeerError::NotAsShown(why) => CommandError::of(ErrorCode::Conflict, why),
         PeerError::Io(why) => CommandError::internal(why),
         PeerError::NotRunning(kind) => {
             let word = match kind {
@@ -874,6 +925,14 @@ fn no_request(request: &str, missing: NoRequest) -> CommandError {
         NoRequest::NotAdopt => CommandError::invalid_argument(
             "start_fresh answers only the adopt request — approve or deny this one; the request still waits",
         ),
+        NoRequest::Changed => CommandError::of(
+            ErrorCode::Conflict,
+            format!(
+                "the question of request {} changed since it was shown — it was put off or asked again; nothing was changed, and it still waits (peer.list shows it as it is now)",
+                quote(request.trim())
+            ),
+        )
+        .with_args(reason(QUESTION_CHANGED)),
     }
 }
 
@@ -972,16 +1031,20 @@ fn id_change(applied: &Applied) -> Option<String> {
     }
 }
 
-/// The refusal of an approved new-key request whose operation changed since it was asked ([`Answered::Reasked`]).
-fn reasked(now: KeyChange, again: Result<Requested, Refusal>) -> CommandError {
+/// The refusal of an approved request that would now do something else than it was asked as ([`Answered::Reasked`]).
+fn reasked(now: Moved, again: Result<Requested, Refusal>) -> CommandError {
     let (asked, would) = match now {
-        KeyChange::Fresh => (
+        Moved::Key(KeyChange::Fresh) => (
             "make a new key that replaces this PC's key",
             "start fresh instead (a new ID and an empty trusted list), because an identity of this account was found under another machine id",
         ),
-        KeyChange::NewKey => (
+        Moved::Key(KeyChange::NewKey) => (
             "start fresh instead of adopting",
             "make a new key that replaces this PC's key instead, because the adopt question was answered",
+        ),
+        Moved::Network => (
+            "change the network settings",
+            "put something into use that its question did not show as in use, because the settings changed meanwhile",
         ),
     };
     let mut args = reason(REASKED);
@@ -1277,6 +1340,11 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
                 Vec::new()
             },
             last_connected_ms: row.last_connected_ms,
+            route: row.path.map(|path| path_word(path).to_string()),
+            address_in_use: match row.path {
+                Some(LinkPath::Direct(addr)) => Some(addr.to_string()),
+                Some(LinkPath::Relay) | None => None,
+            },
         })
         .collect();
     let knocks = snapshot
@@ -1371,12 +1439,17 @@ fn agent_rows(row: &PeerRow) -> Vec<PeerAgentRow> {
         .collect()
 }
 
+/// At most this many agent rows per PC go to the app; the rest is counted (`omitted`). Not measured: a row is a few hundred bytes at
+///   most, so many PCs stay far under the 16 MiB frame.
+// ADR-0550
+const APP_AGENT_ROWS: usize = 200;
+
 /// The app's view of the peer area (ADR-0394): `peer.list --agents false` without a filter, as the protocol's [`PeerState`] the shell
 ///   relays to the app (the PC connection tab and main's approval popup) — the same words and fields, so the app reads one shape from
-///   both. Also the seam's listener for the app route. ★No agent rows★ (each PC's `directory` word stays): the app does not show them,
-///   and every PC's rows in every push could grow one frame past the shell's message cap — then the peer state and the approvals would
-///   stop reaching the app.
-// ADR-0394
+///   both. Also the seam's listener for the app route. ★No agent rows in the state★ (each PC's `directory` word stays): every PC's rows in
+///   every push could grow one frame past the shell's message cap — then the peer state and the approvals would stop reaching the app.
+///   The rows go in a message of their own ([`PeerAgents`], bounded by [`APP_AGENT_ROWS`]).
+// ADR-0394, ADR-0550
 pub(crate) struct AppPeerState {
     approvals: Arc<Approvals>,
 }
@@ -1419,9 +1492,40 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
         }
     }
 
+    fn agents(&self) -> Option<PeerAgents> {
+        // The peer link still loads (or never came up): which PCs are listed is not known, which is not "none".
+        let ops = self.approvals.ops()?;
+        let pcs = ops
+            .snapshot()
+            .peers
+            .iter()
+            .map(|row| {
+                let mut agents = app_agents(agent_rows(row));
+                let omitted = agents.len().saturating_sub(APP_AGENT_ROWS);
+                agents.truncate(APP_AGENT_ROWS);
+                PeerAgentsPc {
+                    id: row.peer.id.to_text(),
+                    agents,
+                    omitted: u32::try_from(omitted).unwrap_or(u32::MAX),
+                }
+            })
+            .collect();
+        Some(PeerAgents { pcs })
+    }
+
     fn route_changed(&self) {
         self.approvals.route_changed();
     }
+}
+
+fn app_agents(rows: Vec<PeerAgentRow>) -> Vec<PeerStateAgent> {
+    rows.into_iter()
+        .map(|agent| PeerStateAgent {
+            name: agent.name,
+            id: agent.id,
+            state: agent.state,
+        })
+        .collect()
 }
 
 /// `peer.list`'s answer as the protocol type — field for field (a test holds the two serializations equal).
@@ -1456,16 +1560,10 @@ fn app_state(ok: PeerListOk) -> PeerState {
                 online: pc.online,
                 warning: pc.warning,
                 directory: pc.directory,
-                agents: pc
-                    .agents
-                    .into_iter()
-                    .map(|agent| PeerStateAgent {
-                        name: agent.name,
-                        id: agent.id,
-                        state: agent.state,
-                    })
-                    .collect(),
+                agents: app_agents(pc.agents),
                 last_connected_ms: pc.last_connected_ms,
+                route: pc.route,
+                address_in_use: pc.address_in_use,
             })
             .collect(),
         knocks: ok
@@ -1504,6 +1602,29 @@ fn app_state(ok: PeerListOk) -> PeerState {
                 heading: r.heading,
                 lines: r.lines,
                 popup: r.popup,
+                title_text: r.title_text,
+                changes: r
+                    .changes
+                    .into_iter()
+                    .map(|c| PeerStateChange {
+                        label: c.label,
+                        from: c.from,
+                        to: c.to,
+                    })
+                    .collect(),
+                consequence: r.consequence,
+                notes: r.notes,
+                details: r
+                    .details
+                    .into_iter()
+                    .map(|d| PeerStateDetail {
+                        label: d.label,
+                        value: d.value,
+                    })
+                    .collect(),
+                compare_id: r.compare_id,
+                put_off: r.put_off,
+                presentation: r.presentation,
             })
             .collect(),
         actions: ok.actions,
@@ -1511,6 +1632,7 @@ fn app_state(ok: PeerListOk) -> PeerState {
 }
 
 fn request_row(row: &PendingRow) -> PeerRequestRow {
+    let wording = &row.wording;
     PeerRequestRow {
         request: row.id.clone(),
         kind: row.kind.word().to_string(),
@@ -1530,6 +1652,29 @@ fn request_row(row: &PendingRow) -> PeerRequestRow {
         heading: row.text.heading.clone(),
         lines: row.text.body.split('\n').map(str::to_string).collect(),
         popup: row.popup,
+        title_text: Some(wording.title.clone()),
+        changes: wording
+            .changes
+            .iter()
+            .map(|change| PeerChangeRow {
+                label: change.label.to_string(),
+                from: change.from.clone(),
+                to: change.to.clone(),
+            })
+            .collect(),
+        consequence: Some(wording.consequence.clone()),
+        notes: wording.notes(),
+        details: wording
+            .details
+            .iter()
+            .map(|detail| PeerDetailRow {
+                label: detail.label.to_string(),
+                value: detail.value.clone(),
+            })
+            .collect(),
+        compare_id: wording.compare_id.clone(),
+        put_off: row.put_off,
+        presentation: Some(row.presentation),
     }
 }
 
@@ -1539,18 +1684,19 @@ fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow]) -> Vec<String> {
         pending
             .iter()
             .find(|row| row.kind == kind)
-            .map(|row| row.id.clone())
+            .map(|row| (row.id.clone(), row.put_off))
     };
     let mut out = Vec::new();
     match &snapshot.status {
         PeerStatus::KeyUnreadable(_) => out.push("this PC's identity key cannot be used — a human makes a new one with peer.regenerateKey (every other PC must pair again)".to_string()),
         PeerStatus::AdoptOrFresh { .. } => out.push(match waiting(Kind::Adopt) {
-            Some(id) => format!("this account's identity was found under another machine id — a human answers request {id}: adopt it (peer.approve), or start fresh (peer.approve --start_fresh true)"),
+            Some((id, _)) => format!("this account's identity was found under another machine id — a human answers request {id}: adopt it (peer.approve), or start fresh (peer.approve --start_fresh true)"),
             None => "this account's identity was found under another machine id — the user put the question off for this run; it comes back at the next start, or a human starts fresh with peer.regenerateKey".to_string(),
         }),
         PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_) => out.push(match waiting(Kind::AcceptList) {
-            Some(id) => format!("peer links stay off until a human accepts the trusted list — request {id} (the app, or the dialog)"),
-            None => "peer links stay off until a human accepts the trusted list — the user put the question off; it comes back within 10 minutes (or at the next start)".to_string(),
+            Some((id, false)) => format!("peer links stay off until a human accepts the trusted list — request {id} (the app, or the dialog)"),
+            Some((id, true)) => format!("peer links stay off until a human accepts the trusted list — the user put the question off (request {id}, still in the app's settings); it comes back after about 10 minutes"),
+            None => "peer links stay off until a human accepts the trusted list — the user put the question off for this run; it comes back at the next start".to_string(),
         }),
         PeerStatus::IdentityInUse => out.push("another Engram copy on this PC uses this identity — stop that copy; this one retries by itself".to_string()),
         PeerStatus::ListRefused(_) => out.push("the trusted list file cannot be written (reason) — fix or move it; peer changes answer CONFLICT until then".to_string()),
@@ -1593,6 +1739,13 @@ fn state_word(status: &PeerStatus) -> &'static str {
         PeerStatus::ListChangedOutside => "list_changed_outside",
         PeerStatus::ListCorrupt(_) => "list_corrupt",
         PeerStatus::Unavailable(_) => "unavailable",
+    }
+}
+
+fn path_word(path: LinkPath) -> &'static str {
+    match path {
+        LinkPath::Direct(_) => "direct",
+        LinkPath::Relay => "relay",
     }
 }
 

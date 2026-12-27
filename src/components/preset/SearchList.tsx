@@ -6,7 +6,7 @@
 //   empty field searches nothing and shows a hint (no full list). While a typed term waits out the pause before its search, the
 //   rows of the last term stay drawn but dimmed, and neither a click nor Enter picks them.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Check } from 'lucide-react'
 
@@ -14,15 +14,19 @@ import type { LibraryKind, LibraryListOk } from '../../api/busTypes'
 import { t } from '../../i18n'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { useLibraryList } from '../../slots/library/libraryQueries'
+import { SearchField } from '../ui/Field'
 import { failureText } from './presetWords'
 
 export type SearchRow = LibraryListOk['rows'][number]
 
 /** The pause in typing after which the term is searched — one read per settled term, not per key. */
 export const SEARCH_DELAY_MS = 200
-export const SEARCH_ROW_HEIGHT = 24
+export const SEARCH_ROW_HEIGHT = 28
 /** Rows shown before the list scrolls (about 8 — PRD R44). */
 export const SEARCH_VISIBLE_ROWS = 8
+
+/** What cannot be picked, or is not there: faded, in e-ink italic (theme.css). */
+const DIMMED: CSSProperties = { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' }
 
 export interface SearchListProps {
   kinds: readonly LibraryKind[]
@@ -39,7 +43,7 @@ export interface SearchListProps {
   /** At most this many result rows are drawn. */
   cap?: number
   onPick: (row: SearchRow) => void
-  /** Esc in the field. */
+  /** Esc in the field or on its clear button. */
   onEscape?: () => void
 }
 
@@ -80,11 +84,13 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (rows[active]) pick(rows[active])
-    } else if (e.key === 'Escape' && onEscape) {
-      e.preventDefault()
-      e.stopPropagation()
-      onEscape()
     }
+  }
+  const onEscapeKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || !onEscape) return
+    e.preventDefault()
+    e.stopPropagation()
+    onEscape()
   }
 
   let line: string | null = null
@@ -94,23 +100,20 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
   else if (rows.length === 0) line = t('presetEditorC.noResults', { query: term })
 
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <input
-        type="search"
+    <div className="flex min-w-0 flex-col gap-1.5" onKeyDown={onEscapeKey}>
+      <SearchField
+        small
         // The person opened the list to search: the cursor starts in the field (R25). In a FloatingLayer the box is still hidden when
         // autoFocus runs, so the layer focuses the marked field once it is shown; autoFocus covers a field mounted into a shown box.
         autoFocus
         data-autofocus=""
-        aria-label={label}
-        placeholder={label}
+        label={label}
         value={text}
-        onChange={e => setText(e.target.value)}
+        onChange={setText}
         onKeyDown={onKeyDown}
-        className="rounded px-1"
-        style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }}
       />
       {line !== null ? (
-        <p role="status" className="px-1 text-muted">
+        <p role="status" className="px-2 py-1 text-muted">
           {line}
         </p>
       ) : (
@@ -121,7 +124,7 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
           aria-multiselectable={checked ? true : undefined}
           aria-busy={pending ? true : undefined}
           className="overflow-auto"
-          style={{ maxHeight: SEARCH_VISIBLE_ROWS * SEARCH_ROW_HEIGHT, ...(pending ? { opacity: 0.5 } : {}) }}
+          style={{ maxHeight: SEARCH_VISIBLE_ROWS * SEARCH_ROW_HEIGHT, ...(pending ? DIMMED : {}) }}
         >
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map(v => {
@@ -137,15 +140,14 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
                   aria-disabled={blocked !== null || pending ? true : undefined}
                   data-search-path={row.path}
                   title={blocked ?? row.path}
-                  className="flex min-w-0 cursor-default items-center gap-1 rounded px-1 hover:bg-[var(--row-hover-bg)]"
+                  className={`flex min-w-0 cursor-default items-center gap-1.5 rounded-[var(--radius-control)] px-2 hover:bg-[var(--row-hover-bg)]${v.index === active ? ' row-selected' : ''}`}
                   style={{
                     position: 'absolute',
                     top: v.start,
                     left: 0,
                     right: 0,
                     height: SEARCH_ROW_HEIGHT,
-                    ...(v.index === active ? { background: 'var(--row-selected-bg)' } : {}),
-                    ...(blocked !== null ? { opacity: 0.5 } : {}),
+                    ...(blocked !== null ? DIMMED : {}),
                   }}
                   onMouseEnter={() => setActive(v.index)}
                   // A press keeps the focus in the field, so Esc after a pick still reaches it (a row takes no focus — it would fall to <body>).
@@ -157,11 +159,11 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
                       {isChecked ? <Check size={12} /> : null}
                     </span>
                   ) : null}
-                  <Icon size={14} aria-hidden="true" className="shrink-0" />
+                  <Icon size={16} aria-hidden="true" className="shrink-0" />
                   <span className="shrink-0 truncate" style={{ maxWidth: '50%' }}>
                     {row.name}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-muted" style={row.description ? undefined : { opacity: 0.6 }}>
+                  <span className="min-w-0 flex-1 truncate text-muted" style={row.description || blocked !== null ? undefined : DIMMED}>
                     {row.description || t('presetEditorC.noDescription')}
                   </span>
                   {blocked !== null ? <span className="shrink-0 text-muted">{blocked}</span> : null}

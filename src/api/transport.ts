@@ -1,6 +1,7 @@
 // Transport — carrier abstraction (ADR-0020 decision 3): a seam so ProtocolClient does not know carrier details (socket/Channel/bytes). The carrier unpacks inbound frames into a normalized InboundMessage (onMessage) and takes commands as AgentCommand wire objects (send).
 // The carrier also owns connection state — when it leaves connected, ProtocolClient drops every view to detached (ADR-0046 amend: the re-attach trigger is the authoritative registry, not the socket), so shaking the state would flicker slots to the absent display.
 
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
@@ -80,4 +81,7 @@ export interface Transport {
    * Contract = exactly [`AgentClient.getCachedPeerState`] (a carrier with no shell = `null`).
    */
   getCachedPeerState(): Promise<PeerState | null>
+
+  /** The same for the last agent rows of the other PCs (ADR-0550). Contract = exactly [`AgentClient.getCachedPeerAgents`]. */
+  getCachedPeerAgents(): Promise<PeerAgents | null>
 }

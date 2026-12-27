@@ -632,6 +632,7 @@ pub fn run() {
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
             commands::peer_state_cached,
+            commands::peer_agents_cached,
             pc::commands::main_ui::show_main_ui,
             pc::commands::main_ui::hide_main_ui,
             pc::commands::autostart::set_autostart,

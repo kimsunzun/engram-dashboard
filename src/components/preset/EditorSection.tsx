@@ -1,10 +1,11 @@
-// One section of the preset editor: its header — the kind name only (G7) and, when a later piece supplies them, "+" then "⇐" —
+// One section of the preset editor: its header — the kind name only (G7) and, at its right end when given, "+" then "⇐" —
 //   its rows, then the conflict lines about them (red, one line per conflict; there are no warning lines under a section, R22).
 
 import type { ReactNode } from 'react'
 import { ArrowLeftToLine, Plus } from 'lucide-react'
 
 import { t } from '../../i18n'
+import { IconButton } from '../ui/Button'
 import type { DraftSection } from './presetDraft'
 
 /** "⇐": add the selection of the library slot whose selection changed last (piece C · ADR-0524 d4). */
@@ -29,28 +30,29 @@ export interface EditorSectionProps {
   children: ReactNode
 }
 
-const HEADER_BUTTON = 'rounded px-0.5 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
+/** The name at the head of an editor. */
+export const EDITOR_TITLE = 'truncate text-[14px] leading-5 font-semibold'
+/** What went wrong around a field and says nothing about the value in it — that is the field's own `error`. */
+export const FIELD_ROW_FAILURE = 'px-1 pb-1 [overflow-wrap:anywhere] text-[var(--cue-warning)]'
+/** The small buttons beside a field, level with its box and not with the lines under it. */
+export const FIELD_ROW_BUTTONS = 'flex h-[30px] shrink-0 items-center gap-1.5'
+/** A section's head and its title, with the section's buttons at the right end — both editor targets (sizes: Chrome's side panel heading). */
+export const SECTION_HEAD = 'flex h-9 min-w-0 items-center gap-1 px-1'
+export const SECTION_TITLE = 'min-w-0 flex-1 truncate text-[14px] leading-5 font-medium'
 
 /** A section header's "+" and "⇐" — each drawn only when given. Also the agent target's Presets area header. */
 export function SectionButtons({ title, onAdd, addSelected }: { title: string; onAdd?: () => void; addSelected?: AddSelected }) {
   return (
     <>
       {onAdd ? (
-        <button type="button" className={HEADER_BUTTON} aria-label={t('presetEditor.add', { section: title })} onClick={onAdd}>
-          <Plus size={12} aria-hidden="true" />
-        </button>
+        <IconButton small label={t('presetEditor.add', { section: title })} onClick={onAdd}>
+          <Plus aria-hidden="true" />
+        </IconButton>
       ) : null}
       {addSelected ? (
-        <button
-          type="button"
-          className={HEADER_BUTTON}
-          aria-label={addSelected.tooltip}
-          title={addSelected.tooltip}
-          disabled={!addSelected.enabled}
-          onClick={addSelected.run}
-        >
-          <ArrowLeftToLine size={12} aria-hidden="true" />
-        </button>
+        <IconButton small label={addSelected.tooltip} disabled={!addSelected.enabled} onClick={addSelected.run}>
+          <ArrowLeftToLine aria-hidden="true" />
+        </IconButton>
       ) : null}
     </>
   )
@@ -59,8 +61,8 @@ export function SectionButtons({ title, onAdd, addSelected }: { title: string; o
 export default function EditorSection({ section, title, onAdd, addSelected, conflicts, children }: EditorSectionProps) {
   return (
     <section aria-label={title} data-editor-section={section} className="flex flex-col">
-      <div className="flex items-center gap-1 px-1 pt-1">
-        <h3 className="text-muted">{title}</h3>
+      <div className={SECTION_HEAD}>
+        <h3 className={SECTION_TITLE}>{title}</h3>
         <SectionButtons title={title} onAdd={onAdd} addSelected={addSelected} />
       </div>
       <div role="list" aria-label={title}>

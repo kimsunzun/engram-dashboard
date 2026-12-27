@@ -234,10 +234,9 @@ describe('key context', () => {
 // ADR-0512: the in-page leave seam — `runAsHuman` asks it (through the real `confirmLeave`) for commands that declare `leaves`.
 describe('runAsHuman — the in-page leave seam (ADR-0512)', () => {
   const dirty: Registration = {
+    commit: () => {},
     hasPendingEdits: () => true,
-    patch: () => ({ relay: 'https://r' }),
     inFlight: () => [],
-    save: async () => ({ outcome: 'ok' }),
   }
   let unregister: () => void = () => {}
   beforeEach(() => {
