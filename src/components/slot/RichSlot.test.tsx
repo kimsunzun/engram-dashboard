@@ -14,7 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
 import { INPUT_LOCKED_REFUSAL, type OutputChunk, type ReplayLiveInfo, type ViewPhase } from '../../api/agentClient'
-import { t } from '../../i18n'
+import { setLanguage, t } from '../../i18n'
+import { useLanguage } from '../../i18n/react'
 import '../../commands/chatCommands' // side-effect register — measures whether the tool-bundle command reaches the mounted slot.
 import '../../commands/agentCommands' // side-effect register — carries the interrupt command all the way to the path that sets 「interrupting」 (ADR-0244).
 import { installKeybindings } from '../../commands/keybindings'
@@ -110,6 +111,30 @@ const agentStoreState = vi.hoisted(() => ({
 vi.mock('../../store/agentStore', () => ({
   useAgentStore: (selector: (s: typeof agentStoreState) => unknown) => selector(agentStoreState),
 }))
+
+// ── Render counts — the real modules run; only the calls are recorded. ReactMarkdown parses its text on every render, and `groupToolRuns` runs once per
+//   render of the conversation view (`StructuredTextView`). ──
+const drawn = vi.hoisted(() => ({ parsed: [] as string[], conversations: 0 }))
+vi.mock('react-markdown', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-markdown')>()
+  return {
+    ...actual,
+    default: (props: Parameters<typeof actual.default>[0]) => {
+      drawn.parsed.push(props.children ?? '')
+      return actual.default(props)
+    },
+  }
+})
+vi.mock('./chat/toolRuns', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./chat/toolRuns')>()
+  return {
+    ...actual,
+    groupToolRuns: (...args: Parameters<typeof actual.groupToolRuns>) => {
+      drawn.conversations++
+      return actual.groupToolRuns(...args)
+    },
+  }
+})
 
 // ── Test subject ────────────────────────────────────────────────────────────────
 import RichSlot from './RichSlot'
@@ -2404,5 +2429,97 @@ describe('RichSlot(live) — tool group attachment (ADR-0239)', () => {
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     act(() => captured.onChunk!(turnEndFrame(4)))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+})
+
+describe('RichSlot(live) — only what changed is drawn again', () => {
+  const CODE_ANSWER = 'first answer\n\n```js\nconst a = 1\n```\n'
+
+  function text(seq: number, delta: string): void {
+    act(() => captured.onChunk!(tag1(seq, JSON.stringify({ type: 'TextDelta', text: delta }))))
+  }
+  function turnEnd(seq: number, kind: 'Completed' | 'Interrupted'): void {
+    act(() => captured.onChunk!(tag1(seq, JSON.stringify({ type: 'TurnEnd', turn_id: null, outcome: { kind } }))))
+  }
+  function type(value: string): void {
+    const box = screen.getByPlaceholderText(/Enter to send/) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value } })
+    expect(box.value).toBe(value)
+  }
+  function resetCounts(): void {
+    drawn.parsed = []
+    drawn.conversations = 0
+  }
+
+  it('typing in the box neither renders the conversation nor parses markdown', async () => {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    text(0, CODE_ANSWER)
+    turnEnd(1, 'Completed')
+    // The counters see this conversation — otherwise the zeros below would prove nothing.
+    expect(drawn.conversations).toBeGreaterThan(0)
+    expect(drawn.parsed).toContain(CODE_ANSWER)
+
+    resetCounts()
+    type('h')
+    type('he')
+    expect(drawn.conversations).toBe(0)
+    expect(drawn.parsed).toEqual([])
+  })
+
+  it('a stream update parses only the answer whose text changed', async () => {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    text(0, CODE_ANSWER)
+    turnEnd(1, 'Completed')
+    text(2, 'second')
+
+    resetCounts()
+    text(3, ' answer')
+    expect(drawn.parsed).toEqual(['second answer'])
+    expect(screen.getByText('second answer')).toBeTruthy()
+  })
+
+  it('the DOM node of a code block survives typing and an update of another answer', async () => {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    text(0, CODE_ANSWER)
+    turnEnd(1, 'Completed')
+    const pre = document.querySelector('.chat-markdown pre')
+    expect(pre).not.toBeNull()
+
+    type('hello')
+    expect(document.querySelector('.chat-markdown pre')).toBe(pre)
+    text(2, 'second')
+    expect(screen.getByText('second')).toBeTruthy()
+    expect(document.querySelector('.chat-markdown pre')).toBe(pre)
+  })
+
+  // ADR-0373: the slot re-renders on a switch through its parent (`LayoutLeaf`), but what is below a memo boundary has to subscribe by itself.
+  it('a language switch reaches the code copy button and a translated row', async () => {
+    function LanguageParent() {
+      useLanguage()
+      return <RichSlot viewId="v1" agentId={AGENT} />
+    }
+    try {
+      render(<LanguageParent />)
+      await flush()
+      text(0, CODE_ANSWER)
+      turnEnd(1, 'Interrupted')
+      const [copyEn, rowEn] = [t('common.codeCopy'), t('chat.turnInterrupted')]
+      expect(screen.getByRole('button', { name: copyEn })).toBeTruthy()
+      expect(screen.getByText(rowEn)).toBeTruthy()
+
+      act(() => setLanguage('ko'))
+      const [copyKo, rowKo] = [t('common.codeCopy'), t('chat.turnInterrupted')]
+      expect(copyKo).not.toBe(copyEn)
+      expect(rowKo).not.toBe(rowEn)
+      expect(screen.getByText(rowKo)).toBeTruthy()
+      expect(screen.getByRole('button', { name: copyKo })).toBeTruthy()
+      expect(screen.queryByText(rowEn)).toBeNull()
+      expect(screen.queryByRole('button', { name: copyEn })).toBeNull()
+    } finally {
+      act(() => setLanguage('en'))
+    }
   })
 })

@@ -360,7 +360,7 @@ function ItemView({
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto border-t border-border pt-2" data-detail-body="">
         {member !== null && skillFolder !== null ? (
-          <MemberBody folder={skillFolder} path={member} onOpen={open} />
+          <MemberBody key={member} folder={skillFolder} path={member} onOpen={open} />
         ) : (
           <ItemBody path={path} read={read} onOpen={open} />
         )}

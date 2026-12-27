@@ -15,7 +15,7 @@
 // Layer separation: parsing/accumulation = structuredAccumulator.ts (pure TS), rendering = StructuredTextView; this component is only the I/O wiring
 // (subscribe → feed → render + capture input; §5 hands/brain separation).
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { agentClient } from '../../api/clientFactory'
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
@@ -226,6 +226,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         // ★replayDone is not lowered★: this callback is where the new replay has arrived, 'live' follows in the same tick; the 'buffering' notification before it opens the restoring span (ADR-0145).
         () => {
           if (cancelled) return
+          // Item ids start over at 0, so a code block of the new history can keep the scroll offset of an old one with the same id — accepted.
           acc.reset()
           setItems([])
           setQueued([])
@@ -278,9 +279,14 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   const interrupting = useInterruptStore((s) => pendingInterrupt(s, agentId) !== undefined)
 
   // ADR-0242 · TRD S21-chat-ux §4-5: expanding a non-last bundle releases follow — staying pinned would scroll down by the expanded height and push the pressed head off screen.
-  const onGroupToggle = (isLast: boolean): void => {
-    if (!isLast) follow.unpin()
-  }
+  //   The reference must be stable for StructuredTextView's memo to hold.
+  const { unpin } = follow
+  const onGroupToggle = useCallback(
+    (isLast: boolean): void => {
+      if (!isLast) unpin()
+    },
+    [unpin],
+  )
 
   // The returned promise rejects when the write fails: `chat.send` is run by a key, and the key run logs that failure and shows its band (`runFromKey`, `commands/dispatch.ts`).
   const send = (): Promise<void> | undefined => {

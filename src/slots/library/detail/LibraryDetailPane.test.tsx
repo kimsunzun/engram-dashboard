@@ -642,6 +642,32 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
     expect(os.openPath).toHaveBeenCalledWith({ path: 'team/review/refs/a.md', skill_folder: 'team/review' })
   })
 
+  it("another file already read does not take over the code block element of the file shown before (its scroll and copied mark)", async () => {
+    skillDaemon()
+    const members = daemon.busCommand.getMockImplementation()!
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      const out = await members(name, args)
+      if (name !== 'library.skillMember') return out
+      const { path } = args as { path: string }
+      return { ...(out as object), text: text(`\`\`\`js\n// ${path}\n\`\`\`\n`) }
+    })
+    renderPane(view(['team/review'], ['skill']))
+    await openToggles(['detail.files'])
+    await advance(READ_SETTLE_MS)
+    const codeBlock = () => document.querySelector('[data-detail-body] .chat-markdown pre')
+    fireEvent.click(screen.getByRole('option', { name: 'refs/a.md' }))
+    await advance(0)
+    fireEvent.click(screen.getByRole('option', { name: 'SKILL.md' }))
+    await advance(0)
+    const shownBefore = codeBlock()
+    expect(shownBefore?.textContent).toContain('team/review/SKILL.md')
+
+    // No time passes: this file comes from the cache, so nothing empties the body in between.
+    fireEvent.click(screen.getByRole('option', { name: 'refs/a.md' }))
+    expect(codeBlock()?.textContent).toContain('team/review/refs/a.md')
+    expect(codeBlock()).not.toBe(shownBefore)
+  })
+
   it('the file shown keeps the inactive fill while the focus is outside the file list, the active fill while the list holds it (C11 · R10)', async () => {
     skillDaemon()
     renderPane(view(['team/review'], ['skill']))
