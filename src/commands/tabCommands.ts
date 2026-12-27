@@ -23,7 +23,7 @@ import { shownSettingsTab } from '../slots/settings/settingsTabs'
 import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, tabSlotIds, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 
-// Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `layout/commands.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
+// Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `layout/commands/args.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
 function resolveWindow(cmd: string, args?: Record<string, unknown>): string {
   const w = args?.window
   if (w === undefined || w === null) return readWindowLabelFromHash()
