@@ -608,8 +608,9 @@ export const StructuredTextView = memo(function StructuredTextView({
   return (
     // Scopes the chat root font/line-height to here only (the rest of the app, such as the tree and terminal slots, is unaffected).
     //   Pulling them out as CSS variables is for LLM control (ADR-0051).
+    // isolate: every row is positioned, so without a stacking context here each paint of the page walks the layers of all rows.
     <div
-      className="flex flex-col pb-3 font-sans text-foreground"
+      className="isolate flex flex-col pb-3 font-sans text-foreground"
       style={{ fontSize: 'var(--chat-font-size)', lineHeight: 'var(--chat-line-height)' }}
     >
       {rows.map((row, i) =>
