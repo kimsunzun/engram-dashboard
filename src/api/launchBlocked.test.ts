@@ -5,6 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
 }))
 
+import { closeBlockedLaunch, useBlockedLaunch } from '../device/blockedLaunch'
 import { BusCommandError } from './agentClient'
 import { showLaunchBlocked } from './launchBlocked'
 
@@ -18,6 +19,28 @@ describe('showLaunchBlocked (ADR-0497)', () => {
     const anchor = { x: 10, y: 20, w: 200, h: 28 }
     await expect(showLaunchBlocked('5f0c0d3e-0000-4000-8000-000000000001', anchor)).resolves.toEqual({ shown: 'Opened', reasons: [] })
     expect(invokeMock).toHaveBeenCalledWith('show_launch_blocked', { agentId: '5f0c0d3e-0000-4000-8000-000000000001', anchor })
+  })
+
+  // ADR-0551: the shell of a phone opens no window; its page shows the reasons.
+  it('on a phone an answer Opened is shown in the page, any other is not', async () => {
+    const reasons = [{ kind: 'broken', code: 'yaml-syntax' }]
+    document.documentElement.dataset.device = 'phone'
+    try {
+      for (const shown of ['NoWindow', 'NotBlocked']) {
+        invokeMock.mockResolvedValueOnce({ shown, reasons })
+        await showLaunchBlocked('a1', null)
+        expect(useBlockedLaunch.getState().blocked).toBeNull()
+      }
+      invokeMock.mockResolvedValueOnce({ shown: 'Opened', reasons })
+      await showLaunchBlocked('a1', null)
+      expect(useBlockedLaunch.getState().blocked).toMatchObject({ agentId: 'a1', reasons })
+    } finally {
+      closeBlockedLaunch()
+      delete document.documentElement.dataset.device
+    }
+    invokeMock.mockResolvedValueOnce({ shown: 'Opened', reasons })
+    await showLaunchBlocked('a1', null)
+    expect(useBlockedLaunch.getState().blocked).toBeNull()
   })
 
   it('sends a null anchor as is (not anchored)', async () => {

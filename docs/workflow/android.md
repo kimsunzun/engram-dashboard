@@ -70,6 +70,7 @@ E=$(cygpath -u "$ANDROID_HOME/emulator"); PATH="$E/lib64:$E/lib64/qt/lib:$E/lib6
 ```
 
 - `emulator -accel-check` can say that Hyper-V has to be off. It does not: the Windows hypervisor is used.
+- Its WebGL draws one triangle of every two (`-gpu swiftshader_indirect`, seen 2026-12-28 in a page without xterm too), so the terminal shows half letters there. To read it, make `getContext` return null for `webgl` by `cdp.mjs`, then show the terminal's tab: it goes on without WebGL.
 - Booted = `adb -s emulator-5580 shell getprop sys.boot_completed` prints 1. Off = `adb -s emulator-5580 emu kill`.
 
 ## A PC for the emulator

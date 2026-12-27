@@ -22,11 +22,10 @@ const PC_ONLY: Record<string, string> = {
   draft_quit_cancel: 'the quit question is not mounted',
   draft_quit_held: 'the quit question is not mounted',
   os_open_path: '"Open" is not shown',
-  os_pick_folder: 'refused, and shown as a failure, until the phone has a picker of its own',
+  os_pick_folder: 'never called: a phone asks in the page (`FolderPickerDialog.tsx`)',
   os_reveal: 'no caller',
   read_daemon_info: 'called only for a daemon on this machine',
   report_max_button_rect: 'no window buttons are drawn',
-  show_launch_blocked: 'refused, and logged: the row shows the reasons',
 }
 
 /** The entries of the handler list that starts at `marker`, without paths. */

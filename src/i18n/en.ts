@@ -1331,6 +1331,25 @@ export const en = {
     tabMoveFailed: 'Could not move the tab: {err}',
     dismissTabMoveFailed: 'Dismiss tab notice',
   },
+  // The folder picker of a phone (`device/FolderPickerDialog.tsx`).
+  folders: {
+    path: 'Folder on the PC',
+    open: 'Open',
+    up: 'Up one level',
+    select: 'Select',
+    none: 'No folders here.',
+    showHidden: 'Show hidden folders',
+    waiting: 'Waiting for the PC…',
+    tryAgain: 'Try again',
+    truncated: 'Only the first {count} folders are listed. Type the path of any other.',
+    unspellable: 'Folders left out because their names cannot be shown: {count}',
+    notFound: 'There is no such folder on the PC.',
+    timedOut: 'The folder did not answer. It may be on a network drive that is not connected.',
+    stillWaiting: 'The PC is still waiting for this drive to answer. Try again in a moment.',
+    unreadable: 'The PC could not open this folder.',
+    badPath: 'Type the full path of a folder, such as C:\\work.',
+    failed: 'Could not read the folders: {why}',
+  },
 } as const
 
 export type EnTable = typeof en

@@ -111,7 +111,8 @@ impl WindowControl for PhoneWindow {
     }
 }
 
-/// The reasons of a blocked launch have a window of their own on a PC.
+/// The reasons of a blocked launch have a window of their own on a PC; here the page shows them (`super::invokes::show_launch_blocked`), so a command that asks for the
+/// window is refused.
 pub(super) struct NoBlockWindows;
 
 impl BlockWindowHost for NoBlockWindows {

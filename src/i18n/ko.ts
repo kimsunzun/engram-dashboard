@@ -1240,6 +1240,24 @@ export const ko = {
     tabMoveFailed: '탭을 옮기지 못했습니다: {err}',
     dismissTabMoveFailed: '탭 알림 닫기',
   },
+  folders: {
+    path: 'PC의 폴더',
+    open: '열기',
+    up: '상위 폴더',
+    select: '선택',
+    none: '하위 폴더가 없습니다.',
+    showHidden: '숨김 폴더 표시',
+    waiting: 'PC의 응답을 기다리는 중…',
+    tryAgain: '다시 시도',
+    truncated: '처음 {count}개 폴더만 표시합니다. 다른 폴더는 경로를 입력하세요.',
+    unspellable: '이름을 표시할 수 없어 제외한 폴더: {count}개',
+    notFound: 'PC에 해당 폴더가 없습니다.',
+    timedOut: '폴더가 응답하지 않습니다. 연결이 끊긴 네트워크 드라이브일 수 있습니다.',
+    stillWaiting: 'PC가 아직 이 드라이브의 응답을 기다리고 있습니다. 잠시 후 다시 시도하세요.',
+    unreadable: 'PC에서 이 폴더를 열지 못했습니다.',
+    badPath: '폴더의 전체 경로를 입력하세요. 예: C:\\work',
+    failed: '폴더를 읽지 못했습니다: {why}',
+  },
 } as const
 
 ko satisfies Translation<typeof ko>

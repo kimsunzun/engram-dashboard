@@ -5,7 +5,8 @@ use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 
 use crate::launch_block::{
-    is_block_label, BlockAnchor, BlockView, LaunchBlocks, ShowBlockedAnswer, ShowBlockedRefusal,
+    asked_agent, is_block_label, BlockAnchor, BlockView, LaunchBlocks, ShowBlockedAnswer,
+    ShowBlockedRefusal,
 };
 
 /// The human path of `agentPresets.showBlocked`: the agent tree's launch reply handler asks it after a refused double-click,
@@ -18,16 +19,7 @@ pub async fn show_launch_blocked(
     agent_id: String,
     anchor: Option<BlockAnchor>,
 ) -> Result<ShowBlockedAnswer, ShowBlockedRefusal> {
-    let invalid = |message: String| ShowBlockedRefusal {
-        code: "INVALID_ARGUMENT".to_owned(),
-        message,
-        args: None,
-    };
-    let agent = uuid::Uuid::parse_str(agent_id.trim()).map_err(|_| {
-        invalid(format!(
-            "agent_id must be an agent id (a UUID), got {agent_id:?}"
-        ))
-    })?;
+    let agent = asked_agent(&agent_id)?;
     let anchor = anchor
         .map(|anchor| {
             anchor
@@ -35,9 +27,9 @@ pub async fn show_launch_blocked(
                 .map(|anchor| (window.label().to_owned(), anchor))
         })
         .transpose()
-        .map_err(invalid)?;
+        .map_err(ShowBlockedRefusal::invalid)?;
     blocks
-        .show(&agent.to_string(), anchor, true)
+        .show(&agent, anchor, true)
         .await
         .map(ShowBlockedAnswer::from)
         .map_err(ShowBlockedRefusal::from)

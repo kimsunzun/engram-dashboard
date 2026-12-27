@@ -7,12 +7,17 @@ import { agentClient } from '../../api/clientFactory'
 import { handleKeydown } from '../../commands/keybindings'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
+import { isPhone } from '../../device/phone'
+import { panTerminal } from '../../device/terminalPan'
 import { useAgentStore } from '../../store/agentStore'
 import { SlotAbsenceCover } from './RuntimePanels'
 
 /** ADR-0546 decision 3: `--bg` and `--text` of the dark theme (`theme.css`), as literals: xterm paints on a canvas, and the terminal stays dark in every theme. */
 const TERMINAL_BACKGROUND = '#1f1f1f'
 const TERMINAL_FOREGROUND = '#ececec'
+
+/** Rows kept in view under the cursor: an input box has a border and a status line below it. */
+const ROWS_UNDER_CURSOR = 3
 
 interface TerminalSlotProps {
   /** Subscription key (ADR-0046) = slot id; two slots with the same agentId get independent subscriptions and progress. */
@@ -21,6 +26,9 @@ interface TerminalSlotProps {
 }
 
 export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
+  // ADR-0555: a phone draws the terminal at the size it has on the PC and sends none; no fit addon exists there. The slot scrolls over what is wider or higher.
+  const phone = isPhone()
+  const scrollerRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
@@ -41,6 +49,11 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
 
   const agents = useAgentStore(s => s.agents)
   const agent = agentId ? (agents.find(a => a.id === agentId) ?? null) : null
+  // 0 = not known yet.
+  const listedCols = phone ? (agent?.cols ?? 0) : 0
+  const listedRows = phone ? (agent?.rows ?? 0) : 0
+  const listedSizeRef = useRef({ cols: listedCols, rows: listedRows })
+  listedSizeRef.current = { cols: listedCols, rows: listedRows }
   // ADR-0148: did we receive the authoritative registry? — a guard so the empty registry before receipt (right after boot/reconnect) is not mistaken for "gone".
   const agentsLoaded = useAgentStore(s => s.agentsLoaded)
   // ★Absent = found in terminal state ∪ unresolved even after the registry is received (ADR-0148)★: the latter is the real outcome of a kill (the reaper removes the session from the registry, so status does not show it); without it the dead agent stays as a slot with neither curtain nor input guard.
@@ -62,6 +75,21 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   // ★Input-blocking condition = curtain-raising condition★: the curtain (SlotUnavailableVeil) is pointer-events-none, so an xterm that kept focus keeps eating keys even with it up; blocking on exit alone lets input keep going out from a disconnected or subscription-dead slot behind a "gone" screen, and the failure is swallowed and seen as no response.
   useEffect(() => { unavailableRef.current = agentUnavailable }, [agentUnavailable])
 
+  const sendSize = (aid: string, terminal: Terminal) => {
+    if (phone) return
+    // Rejection sink — resize is fire-and-forget (Resize has no request_id), and a dead or disconnected slot stays mounted with its observers alive (ADR-0148).
+    void agentClient.resizePty(aid, terminal.cols, terminal.rows).catch(() => {})
+  }
+
+  const rowHeight = () => (containerRef.current?.offsetHeight ?? 0) / (terminalRef.current?.rows || 1)
+  /** A phone's slot is often lower than the terminal, by the keyboard above all: as far up as the cursor stays in view. */
+  const showCursor = () => {
+    const scroller = scrollerRef.current
+    const terminal = terminalRef.current
+    if (!scroller || !terminal) return
+    scroller.scrollTop = Math.max(0, (terminal.buffer.active.cursorY + 1 + ROWS_UNDER_CURSOR) * rowHeight() - scroller.clientHeight)
+  }
+
   useEffect(() => {
     if (!containerRef.current) return
     // The WebGL/canvas renderer rasterizes glyphs with canvas 2D (ctx.font), which cannot resolve CSS var() — passing 'var(--font-terminal)' makes the font invalid and the screen black, so it is resolved to the real font string at creation (canvas rejected '13px var(--font-terminal)' → 10px sans-serif).
@@ -76,9 +104,10 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       cursorInactiveStyle: 'bar',
       cursorBlink: true,
       theme: { background: TERMINAL_BACKGROUND, foreground: TERMINAL_FOREGROUND, cursor: '#ffffff' },
+      ...(listedSizeRef.current.cols > 0 && listedSizeRef.current.rows > 0 ? listedSizeRef.current : {}),
     })
-    const fitAddon = new FitAddon()
-    term.loadAddon(fitAddon)
+    const fitAddon = phone ? null : new FitAddon()
+    if (fitAddon) term.loadAddon(fitAddon)
     term.open(containerRef.current)
     // ADR-0505: the terminal's keymap entry (the window listener skips `.xterm` targets). Only a keydown is resolved, so keyup and
     //   keypress go to xterm as they are. A composing keydown goes to xterm too: xterm runs its IME check only after this hook, so
@@ -90,7 +119,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       return !handleKeydown(e)
     })
     // ADR-0056: the WebGL renderer is not attached at mount — it moved to the visibility-linked effect (keep-alive hidden tabs keep their Terminal instance, but WebGL seats (browser hard cap 16) go only to visible slots).
-    fitAddon.fit()
+    fitAddon?.fit()
     terminalRef.current = term
     fitAddonRef.current = fitAddon
 
@@ -107,6 +136,10 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         }
         return
       }
+      if (fitAddon === null) {
+        showCursor()
+        return
+      }
       fitAddon.fit()
       const aid = agentIdRef.current
       if (!aid) return
@@ -114,13 +147,16 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
       resizeTimerRef.current = setTimeout(() => {
         resizeTimerRef.current = null
-        // Rejection sink — same shape as sibling call sites. A dead/disconnected slot stays mounted with RO alive (ADR-0148), so a divider drag lands here; resize is fire-and-forget, so only absorb.
-        void agentClient.resizePty(aid, term.cols, term.rows).catch(() => {})
+        sendSize(aid, term)
       }, 50)
     })
     ro.observe(containerRef.current)
+    const scroller = scrollerRef.current
+    if (scroller) ro.observe(scroller)
+    const endPan = scroller ? panTerminal(scroller, term, rowHeight) : null
 
     return () => {
+      endPan?.()
       ro.disconnect()
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
       // ADR-0056: Terminal dispose alone does not free the GPU seat until GC (see the releaseWebgl comment below).
@@ -193,7 +229,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         // So the newly attached GPU renderer draws the current buffer at once: visible, so fit()→PTY size propagation→refresh (no fit() while hidden — garbage dimensions).
         fitAddonRef.current?.fit()
         const aid = agentIdRef.current
-        if (aid) void agentClient.resizePty(aid, term.cols, term.rows).catch(() => {})
+        if (aid) sendSize(aid, term)
         // If rows===0 (before measurement etc.), refresh(0, -1) results and is meaningless/misbehaves → refresh only when rows>0.
         if (term.rows > 0) term.refresh(0, term.rows - 1)
       } catch (e) {
@@ -228,7 +264,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     const box = container.getBoundingClientRect()
     if (box.width === 0 || box.height === 0) return
     fitAddonRef.current?.fit()
-    void agentClient.resizePty(aid, terminal.cols, terminal.rows).catch(() => {})
+    sendSize(aid, terminal)
   }
 
   useEffect(() => {
@@ -259,6 +295,8 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         state => {
           if (cancelled) return
           setPhase(state)
+          // The replay is written by now but not parsed: only after that the cursor is where the program left it.
+          if (phone && state === 'live') terminal.write('', showCursor)
         },
         // ★The clearing callback must be passed in all three slots (canonical statement — DomSlot·RichSlot mirror this place)★: right after calling it the router delivers another incarnation's full replay in the same tick and drops the progress cursor.
         //   Without it only the cursor goes back to 0 while the screen holds the previous incarnation, so the replay is drawn over it with no error anywhere. The screen and this local guard are cleared **together** — guard only: content piles up; screen only: frames renumbered from 0 are all dropped and it stays blank.
@@ -270,7 +308,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           //   ★Do not move this propagation back into the subscription trigger above (the incarnation)★ — the failure mode is in the trigger comment below. Skipped while hidden (fit() on a collapsed container = minimum dimensions — RO comment); when visible again the visibility effect issues the same propagation.
           if (containerRef.current?.offsetParent != null) {
             fitAddonRef.current?.fit()
-            void agentClient.resizePty(agentId, terminal.cols, terminal.rows).catch(() => {})
+            sendSize(agentId, terminal)
           }
         },
       )
@@ -299,6 +337,17 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     //   and the replacement loses the incarnation marker so the rotation decision (protocolClient.observeRoster) cannot stand.
     // viewId included — it is the subscription key (ADR-0046) so a change resubscribes (in practice key=viewId so a slot swap is a remount).
   }, [viewId, agentId])
+
+  // ADR-0555: the size on the PC changed. The program has repainted by the time the list says so, but what this terminal holds was drawn for the old size — so all of it is asked for
+  //   again and drawn once more at the new one. The old picture stays until the output is here (`replayView`).
+  // Below the subscription effect: with another agent in the slot, the subscription it asks for is already the new one.
+  useEffect(() => {
+    const terminal = terminalRef.current
+    if (!terminal || listedCols <= 0 || listedRows <= 0) return
+    if (terminal.cols === listedCols && terminal.rows === listedRows) return
+    terminal.resize(listedCols, listedRows)
+    agentClient.replayView(viewId)
+  }, [viewId, agentId, listedCols, listedRows])
 
   // Dimension re-propagation after reconnect ──────────────────────────────────────────────────────────────
   // ADR-0195: a command that comes in while there is no socket is not queued and fails on the spot. resize is fire-and-forget, so that failure is swallowed with nowhere to resend: a divider drag in the reconnect window (measured 500ms~10s) never reaches the agent.
@@ -342,7 +391,13 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         background: TERMINAL_BACKGROUND, // the margin is seamless
       }}
     >
-      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+      {phone ? (
+        <div ref={scrollerRef} data-terminal-scroller="" style={{ width: '100%', height: '100%', overflow: 'auto', touchAction: 'pan-x' }}>
+          <div ref={containerRef} style={{ width: 'max-content', minWidth: '100%' }} />
+        </div>
+      ) : (
+        <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+      )}
       {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>
   )

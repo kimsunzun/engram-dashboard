@@ -5,6 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
 }))
 
+import { useFolderPicker } from '../device/folderPicker'
 import { openPath, pickFolder, reveal } from './localOs'
 
 beforeEach(() => {
@@ -21,6 +22,35 @@ describe('pickFolder (ADR-0492)', () => {
   it('answers null when the person cancels', async () => {
     invokeMock.mockResolvedValueOnce(null)
     await expect(pickFolder('t')).resolves.toBeNull()
+  })
+
+  // ADR-0553: the phone's own folders are not the PC's.
+  it('on a phone asks in the page and invokes nothing', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      const picked = pickFolder('Select the working folder')
+      const question = useFolderPicker.getState().question
+      expect(question?.title).toBe('Select the working folder')
+      question?.answer('C:/work')
+      await expect(picked).resolves.toBe('C:/work')
+      expect(useFolderPicker.getState().question).toBeNull()
+      expect(invokeMock).not.toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
+  it('on a phone a second question ends the first without a folder', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      const first = pickFolder('one')
+      const second = pickFolder('two')
+      await expect(first).resolves.toBeNull()
+      useFolderPicker.getState().question?.answer(null)
+      await expect(second).resolves.toBeNull()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
   })
 })
 

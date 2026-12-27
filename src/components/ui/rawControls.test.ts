@@ -54,6 +54,10 @@ const ALLOWED: Record<string, Allowed> = {
     controls: [BARE],
     why: 'a place an agent can move to: a row of a list, in the form of the agent monitoring picker',
   },
+  'device/FolderPickerDialog.tsx': {
+    controls: [BARE, BARE],
+    why: 'the folders to open and the way up: rows of a list, as in the agent monitoring picker',
+  },
   'slots/library/list/ListTable.tsx': {
     controls: [BARE],
     why: 'a column head that sorts: it fills its cell of the table and takes the head row\'s colour',
