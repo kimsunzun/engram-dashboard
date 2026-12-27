@@ -125,7 +125,7 @@ pub struct ParkedMessage {
 impl ParkedMessage {
     /// ★Boundary (load-bearing)★: `elapsed >= PARK_TTL` — expires from the exact moment TTL has passed (inclusive; "TTL = maximum
     ///   lifetime"). Pinned by `ttl_boundary_*`; changing it is a regression.
-    /// ★`pub(crate)` (F3)★: `service::park_into` splits the ledger vocabulary of pressure-reclaimed items (past TTL = `expired`, else
+    /// ★`pub(crate)` (F3)★: `service::parking::park_into` splits the ledger vocabulary of pressure-reclaimed items (past TTL = `expired`, else
     ///   `skipped`) and must **reuse this decision**; duplicating the 24h literal
     /// could diverge, so the constant and comparison sign are tied here and only the function is opened.
     pub(crate) fn is_expired(&self, now: Instant) -> bool {
@@ -149,7 +149,7 @@ pub enum ParkError {
 ///   `expired`; but because the sweep period (60 s) is shorter than TTL (24 h) only by a gap,
 /// an item already past TTL but uncollected can be reclaimed, and per spec §5 that is `expired`. So **the store does not decide** — it
 ///   returns items whole and the upper layer splits them with
-/// `ParkedMessage::is_expired(now)` (`service::park_into`).
+/// `ParkedMessage::is_expired(now)` (`service::parking::park_into`).
 #[derive(Debug, Default)]
 pub struct ParkAdmitted {
     /// Items collected by this park to make room (**oldest first**). Usually empty.
@@ -349,7 +349,7 @@ impl Mailbox {
     /// inflow was already capped on the park side.
     /// ★The bound is in-flight accounting, not "at most one batch" (F1)★: the drained batch is still in the denominator
     ///   (`take_in_flight`), so inflow k in the drain↔restore window is limited by `cap − (queue + in-flight)`,
-    /// and restore only moves slots from in-flight to the queue (settled in the same lock section — service.rs `flush_for` failure
+    /// and restore only moves slots from in-flight to the queue (settled in the same lock section — service/drain.rs `drain_queue` failure
     ///   branch), so the sum does not grow and `queue + in_flight ≤ cap` holds. The returning batch
     /// is also already reduced: flush stamps `skipped` on items bound to a confirmed-dead incarnation (higher epoch of the same PeerId)
     ///   before restoring.
@@ -419,7 +419,7 @@ impl Mailbox {
     ///   inflow with `MailboxFull`. The hole exists only while the lock is released, so the unit is that span.
     /// ★Caller contract★: the registered count must be **fully** handed back (delivered, restored or abandoned); a miss swells that lane's
     ///   denominator permanently, so the upper layer uses a single-exit guard
-    /// (service.rs `FlightSettle` — covers early break and unwinding).
+    /// (service/drain.rs `FlightSettle` — covers early break and unwinding).
     pub fn take_in_flight<'m>(
         &mut self,
         recipient: PeerId,
@@ -454,7 +454,7 @@ impl Mailbox {
         }
     }
 
-    /// ★Used in production decisions (ADR-0125 §Impact — do not remove)★: **blocks duplicate drain entry for one recipient** (service.rs
+    /// ★Used in production decisions (ADR-0125 §Impact — do not remove)★: **blocks duplicate drain entry for one recipient** (service/drain.rs
     ///   `drain_queue` step 0 — keeps batch B from overtaking batch A's remainder). It is
     /// what makes "delivery order = load order" hold, and in synchronous drain two sending threads draining one recipient is routine.
     ///   Tests also use it for settlement-leak assertions.
