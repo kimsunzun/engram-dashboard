@@ -2,7 +2,7 @@
 //!
 //! One actor task per client owns the routing: the registry's dialer registrations, [`RouteState`] and the inbox pumps meet on it, and it is the only place that applies what [`route`] returns (connection state · frontend broadcasts · replay events · daemon command requests · usage snapshots · output frames). Callers' round trips run on the callers' tasks through a registry clone, never on the actor.
 //!
-//! - ★The actor never awaits anything that waits on an inbox★ (transport invariant 1, transitively — see `link::pump`): no `Peer::request`, no `Peer::close_after_flush` future, no `Registry::close_all`. Its awaits are its two channels and the replay deadline timer on the injected clock; it writes with `notify_in`, and the requests it makes (the registration, the `agent.list` ask) it only queues — the reply is awaited on another task.
+//! - ★The actor never awaits anything that waits on an inbox★ (transport invariant 1, transitively — see `link::pump`): no `Peer::request`, no `Peer::close_after_flush` future, no `Registry::close_all`. Its awaits are its two channels and its timers on the injected clock; it writes with `notify_in`, and the requests it makes (the registration, the `agent.list` ask) it only queues — the reply is awaited on another task.
 //! - ★Every add is one actor step★: `register` (a fresh dial address) + `adopt` + `Registry::add` + `spawn_pump`, with `adopt`'s output applied; a re-add of the key takes the same step. Every `Ended` gives its dial registration back, current or replaced handle.
 //! - ★Routing is the only source of connection state★: `close` removes the peer and shows nothing itself; the `Closed` that follows shows `Down`.
 //! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★No refusal is retried★: terminal ones stop in the transport (the dialer's version check · `ShellHandshake`), and a refusal the transport would retry (a refusal close code other than 4001 — `RejectKind::of`; 0 · 1000 · 1001 · 4000 are not refusals) stops here: the actor removes the peer when it routes that `ConnectFailed`. Best effort: the transport has already scheduled its next attempt, so an actor delayed past the first backoff lets one more dial out before the stop lands. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
@@ -15,6 +15,7 @@
 //! - ★The gate★ (`Gate` — one leaf lock shared by the callers and the actor) holds the opened connection and the pending fire-and-forgets. A caller writes a fire-and-forget on an opened connection while holding it; the actor writes the pending ones and sets the opened connection while holding it; a round trip writes only after it saw the opened connection there. So ★one caller's fire-and-forget then round trip keep their order★; ★there is no order across callers★, nor between fire-and-forgets and Subscribe · Unsubscribe · RequestReplay (those go through the actor; fire-and-forgets go to the peer directly).
 //! - ★The registration's reply is never awaited on the actor★: its request is queued in the `LinkUp` step and the reply is read on a spawned task, which logs it and shows a daemon refusal in the refusal box. The `agent.list` ask (every connect and after every profile list) goes the same way; its answer goes to the names port.
 //! - ★A daemon command request is applied off the actor★ (`InboundReceiver::accept`) and its outcome goes back only on the connection it came on (`send_command_outcome` with the request's generation).
+//! - ★What waits for the page goes out before anything else the page can see★: output frames and replay markers reach the windows through one batch that can hold them a few milliseconds (`output_batch`), and the page relies on their order against events — a view drops output once it heard that its agent or the connection is gone. So `flush_output` stands at the head of every path to the page or to a caller that is not a frame: each command and the end of the driver (`run`), each routed item but an output frame (`apply`), a first answer (`answer_first_with`), a dropped connection (`drop_connection`). A new path of that kind begins with it too. Three completions run on tasks of their own and have no order against output, before the batch or with it: the refusal box of the registration, the `agent.list` names and the outcome of a daemon command request; none makes a view stop listening.
 //! - ★Usage subscribes are read and queued under the usage lock★ (the actor's open · nudge · snapshot resend and a caller's ⟳ pre-subscribe alike), so the order the interest is read in is the order the subscribes reach the peer queue and the last one on the wire is the latest interest. The usage socket epoch is the routed generation; it does not rewind across re-adds (`Registry::add`).
 // ADR-0046
 // ADR-0310
@@ -57,6 +58,7 @@ use super::link::route::{
 };
 use super::link::wire::{ShellIn, ShellWire};
 use super::link::{DaemonKey, HandleToken};
+use super::output_batch::OutputBatch;
 use super::peer_cache::PeerStateCache;
 use super::peer_watch::PeerWant;
 use super::protocol_state::{self, CommandFailure, SubState};
@@ -503,6 +505,7 @@ impl LinkClient {
             open: None,
             subs: HashMap::new(),
             flight: ReplayFlightSet::new(REPLAY_DEADLINE),
+            output: OutputBatch::default(),
             unknown_tags: UnknownTagLog::default(),
             dropping: None,
             inbound,
@@ -976,6 +979,9 @@ struct Driver {
     subs: HashMap<AgentId, SubState>,
     /// Single-flight replay bookkeeping. Its generation counters live as long as the actor; its flights end with their connection.
     flight: ReplayFlightSet,
+    /// The output frames and markers waiting for the windows; ended by the loop's timer, sent early by [`Self::flush_output`].
+    // ADR-0046
+    output: OutputBatch,
     unknown_tags: UnknownTagLog,
     /// A connection this actor decided to drop whose `LinkDown` has not come yet: its later output frames and driver events are not handled (`drop_connection`); broadcasts and lifecycle events still pass.
     dropping: Option<Generation>,
@@ -1004,64 +1010,68 @@ impl Driver {
         // Armed only while a replay waits for its deadline — an idle actor (no daemon, no replay) does not wake.
         let mut sweep: Option<BoxFuture<'static, ()>> = None;
         // Armed for the boot hold's deadline, re-armed when it moves.
-        let mut boot_timer: Option<(std::time::Instant, BoxFuture<'static, ()>)> = None;
+        let mut boot_timer: DeadlineTimer = None;
+        // Armed for the end of the earliest output wait — without output there is none.
+        let mut output_timer: DeadlineTimer = None;
         loop {
             if !self.flight.awaits_deadline() {
                 sweep = None;
             } else if sweep.is_none() {
                 sweep = Some(self.clock.sleep(REPLAY_DEADLINE_TICK));
             }
-            match self.boot_deadline {
-                None => boot_timer = None,
-                Some(at) if boot_timer.as_ref().is_some_and(|(armed, _)| *armed == at) => {}
-                Some(at) => {
-                    let left = at.saturating_duration_since(self.clock.now());
-                    boot_timer = Some((at, self.clock.sleep(left)));
-                }
-            }
+            rearm(&mut boot_timer, self.boot_deadline, self.clock.as_ref());
+            rearm(
+                &mut output_timer,
+                self.output.next_due(),
+                self.clock.as_ref(),
+            );
             tokio::select! {
-                cmd = cmd_rx.recv() => match cmd {
-                    Some(DriverCmd::IsLive { reply }) => {
-                        let _ = reply.send(self.is_live());
+                cmd = cmd_rx.recv() => {
+                    // Before any answer to a caller, and the last call when the client is gone (`None`).
+                    self.flush_output();
+                    match cmd {
+                        Some(DriverCmd::IsLive { reply }) => {
+                            let _ = reply.send(self.is_live());
+                        }
+                        Some(DriverCmd::Add {
+                            closes,
+                            found,
+                            first,
+                        }) => self.add(closes, found, first),
+                        Some(DriverCmd::Close { start }) => self.close_explicitly(start),
+                        Some(DriverCmd::StartRefusal { attempt, refusal }) => {
+                            let out = self.route.set_start_refusal(&self.key, attempt.0, refusal);
+                            self.apply(out);
+                        }
+                        Some(DriverCmd::Unsubscribe { agent_id }) => self.unsubscribe(agent_id),
+                        Some(DriverCmd::RequestReplay { agent_id, reply }) => {
+                            let _ = reply.send(self.request_replay(agent_id));
+                        }
+                        Some(DriverCmd::UsageNudge) => self.nudge_usage(),
+                        Some(DriverCmd::UiLanguage(code)) => self.set_ui_language(code),
+                        Some(DriverCmd::PeerWant(want)) => self.set_peer_want(want),
+                        Some(DriverCmd::HoldForBootStart) => self.hold_for_boot_start(),
+                        Some(DriverCmd::EndBootStartHold { why }) => self.end_boot_start_hold(why),
+                        Some(DriverCmd::StartBegan) => {
+                            let out = self.route.start_began();
+                            self.apply(out);
+                        }
+                        Some(DriverCmd::StartFailed { cause }) => {
+                            let out = self.route.start_failed(cause);
+                            self.apply(out);
+                        }
+                        Some(DriverCmd::StopReAdded) => self.route.stop_re_added(),
+                        #[cfg(test)]
+                        Some(DriverCmd::CurrentHandle { reply }) => {
+                            let _ = reply.send(self.current);
+                        }
+                        #[cfg(test)]
+                        Some(DriverCmd::BootStartHeld { reply }) => {
+                            let _ = reply.send(self.route.boot_start_held());
+                        }
+                        None => break,
                     }
-                    Some(DriverCmd::Add {
-                        closes,
-                        found,
-                        first,
-                    }) => self.add(closes, found, first),
-                    Some(DriverCmd::Close { start }) => self.close_explicitly(start),
-                    Some(DriverCmd::StartRefusal { attempt, refusal }) => {
-                        let out = self.route.set_start_refusal(&self.key, attempt.0, refusal);
-                        self.apply(out);
-                    }
-                    Some(DriverCmd::Unsubscribe { agent_id }) => self.unsubscribe(agent_id),
-                    Some(DriverCmd::RequestReplay { agent_id, reply }) => {
-                        let _ = reply.send(self.request_replay(agent_id));
-                    }
-                    Some(DriverCmd::UsageNudge) => self.nudge_usage(),
-                    Some(DriverCmd::UiLanguage(code)) => self.set_ui_language(code),
-                    Some(DriverCmd::PeerWant(want)) => self.set_peer_want(want),
-                    Some(DriverCmd::HoldForBootStart) => self.hold_for_boot_start(),
-                    Some(DriverCmd::EndBootStartHold { why }) => self.end_boot_start_hold(why),
-                    Some(DriverCmd::StartBegan) => {
-                        let out = self.route.start_began();
-                        self.apply(out);
-                    }
-                    Some(DriverCmd::StartFailed { cause }) => {
-                        let out = self.route.start_failed(cause);
-                        self.apply(out);
-                    }
-                    Some(DriverCmd::StopReAdded) => self.route.stop_re_added(),
-                    #[cfg(test)]
-                    Some(DriverCmd::CurrentHandle { reply }) => {
-                        let _ = reply.send(self.current);
-                    }
-                    #[cfg(test)]
-                    Some(DriverCmd::BootStartHeld { reply }) => {
-                        let _ = reply.send(self.route.boot_start_held());
-                    }
-                    None => break,
-                },
+                }
                 // Never `None` — `self.routable_tx` is a sender.
                 Some(routable) = routable_rx.recv() => self.on_routable(routable),
                 () = async {
@@ -1081,6 +1091,16 @@ impl Driver {
                 } => {
                     boot_timer = None;
                     self.end_boot_start_hold("its bound passed");
+                }
+                () = async {
+                    match output_timer.as_mut() {
+                        Some((_, timer)) => timer.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    output_timer = None;
+                    let now = self.clock.now();
+                    self.output.send_due(now, &mut to_channel(&self.windows));
                 }
             }
         }
@@ -1321,6 +1341,7 @@ impl Driver {
     }
 
     fn answer_first_with(&mut self, token: HandleToken, answer: Result<(), HandshakeError>) {
+        self.flush_output();
         if self
             .first
             .as_ref()
@@ -1424,6 +1445,7 @@ impl Driver {
     /// ★The connection is over for this actor at once★: its flights are cleared now and `open` goes; its output frames and replay events still in the inbox (or salvaged before its `Disconnected`) are not relayed until its `LinkDown`, since a later `ReplayComplete` would mark a replay complete that is missing the frame we could not read. The actor-side part runs with or without a peer (after a close the registry holds none, but the connection's tail is still routed until its `LinkDown`).
     // A drop lost in the transport would leave a live connection blacked out here; `link_policy` keeps `QueueFullPolicy::Disconnect`, under which a drop that meets a full queue drops the link anyway.
     fn drop_connection(&mut self, generation: Generation, cause: DisconnectCause) {
+        self.flush_output();
         tracing::info!(
             peer = %self.key.peer_id(),
             generation = generation.0,
@@ -1482,16 +1504,14 @@ impl Driver {
 
     /// An event of connection `generation` the driver handles itself: a replay event (`SubscribeAck` · `ReplayComplete` · `SubscribeFailed`; the follow-up `Subscribe` goes out on that connection), a daemon command request, a command reply too broken to match a request, a usage snapshot, a runtime store push.
     fn on_driver_event(&mut self, generation: Generation, event: AgentEvent) {
-        let windows = &self.windows;
-        let mut deliver =
-            |labels: &[WindowLabel], bytes: &[u8]| send_to_windows(windows, labels, bytes);
+        let now = self.clock.now();
         let follow_up = apply_replay_event(
             &event,
             &mut self.flight,
             &mut self.subs,
             &self.router,
-            self.clock.now(),
-            &mut deliver,
+            now,
+            &mut into_batch(&mut self.output, &self.windows, now),
         );
         match follow_up {
             ReplayFollowUp::Handled(None) => {}
@@ -1815,17 +1835,15 @@ impl Driver {
 
     /// One output frame of connection `generation` to the windows that show its agent (`frame_relay`).
     fn relay_output(&mut self, generation: Generation, bytes: &[u8]) {
-        let windows = &self.windows;
-        let mut deliver =
-            |labels: &[WindowLabel], bytes: &[u8]| send_to_windows(windows, labels, bytes);
+        let now = self.clock.now();
         let relayed = relay_binary_frame(
             bytes,
             &mut self.flight,
             &mut self.subs,
             &self.router,
             &mut self.unknown_tags,
-            self.clock.now(),
-            &mut deliver,
+            now,
+            &mut into_batch(&mut self.output, &self.windows, now),
         );
         if relayed == FrameRelay::Disconnect {
             self.drop_connection(generation, DisconnectCause::ReadFailed);
@@ -1834,7 +1852,8 @@ impl Driver {
 
     /// Fails every replay that made no progress within [`REPLAY_DEADLINE`]: one failure marker each, the slot kept (why = `ReplayFlightSet::check_deadlines`).
     fn sweep_replay_deadlines(&mut self) {
-        for (agent_id, marker) in self.flight.check_deadlines(self.clock.now()) {
+        let now = self.clock.now();
+        for (agent_id, marker) in self.flight.check_deadlines(now) {
             tracing::warn!(
                 peer = %self.key.peer_id(),
                 %agent_id,
@@ -1845,12 +1864,23 @@ impl Driver {
             // Best effort — a failure has no Ack to take the epoch from; the view does not fence failure markers.
             let epoch = known_epoch(&self.subs, agent_id).unwrap_or(0);
             let frame = encode_marker_frame(agent_id, epoch, marker);
-            send_to_windows(&self.windows, &self.router.targets(agent_id), &frame);
+            into_batch(&mut self.output, &self.windows, now)(
+                &self.router.targets(agent_id),
+                &frame,
+            );
         }
+    }
+
+    /// Sends every output frame and marker that still waits. ★The head of each path to the page or to a caller that is not a frame★ (module doc) — an event sent first makes a view stop listening before the last output of its agent.
+    fn flush_output(&mut self) {
+        self.output.flush(&mut to_channel(&self.windows));
     }
 
     fn apply(&mut self, out: Vec<Routed>) {
         for routed in out {
+            if !matches!(routed, Routed::Output { .. }) {
+                self.flush_output();
+            }
             match routed {
                 Routed::Status(status) => {
                     self.status_tx.send_replace(status.clone());
@@ -1919,6 +1949,35 @@ impl Driver {
             }
         }
     }
+}
+
+/// A timer of the driver's loop and the deadline it is armed for.
+type DeadlineTimer = Option<(std::time::Instant, BoxFuture<'static, ()>)>;
+
+/// Arms `timer` for `deadline`, again when it moved; `None` disarms it.
+fn rearm(timer: &mut DeadlineTimer, deadline: Option<std::time::Instant>, clock: &dyn Clock) {
+    match deadline {
+        None => *timer = None,
+        Some(at) if timer.as_ref().is_some_and(|(armed, _)| *armed == at) => {}
+        Some(at) => {
+            let left = at.saturating_duration_since(clock.now());
+            *timer = Some((at, clock.sleep(left)));
+        }
+    }
+}
+
+/// Where the frames of an agent go: the batch, which sends through [`to_channel`].
+fn into_batch<'a>(
+    output: &'a mut OutputBatch,
+    windows: &'a WindowChannelRegistry,
+    now: std::time::Instant,
+) -> impl FnMut(&[WindowLabel], &[u8]) + 'a {
+    move |labels, frame| output.push(labels, frame, now, &mut to_channel(windows))
+}
+
+/// Where a message of the batch goes: the output Channel its window has now.
+fn to_channel(windows: &WindowChannelRegistry) -> impl FnMut(&WindowLabel, &[u8]) + '_ {
+    move |label, message| send_to_windows(windows, std::slice::from_ref(label), message)
 }
 
 /// Whether connection `bound` of `peer` is opened for a caller that read close epoch `closes`; `false` while the actor
@@ -2095,7 +2154,7 @@ fn apply_agent_list(
 }
 
 /// The (agent id, name) rows of an `agent.list` answer.
-// Reads only `agents[].id` and `agents[].name`; the producer is `verb_list` (`crates/engram-dashboard-agent/src/commands.rs`,
+// Reads only `agents[].id` and `agents[].name`; the producer is `verb_list` (`crates/engram-dashboard-agent/src/commands/roster_queries.rs`,
 //   row `AgentRow`). The shell does not depend on that crate, so a field renamed there compiles and every answer is dropped here (logged).
 pub(crate) fn agent_list_names(
     answer: Result<ShellIn, RequestError>,

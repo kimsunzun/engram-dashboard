@@ -1,7 +1,7 @@
-//! window Channel registry + stateless pass-through send helper (ADR-0046 — mirror buffer removed, view-direct replay). src-tauri no longer mirrors the daemon ring.
-//! Raw bytes (spike §7): output frames ride `Channel<tauri::ipc::Response>` — `Channel<Vec<u8>>`/`Channel<&[u8]>` get serialized as a JSON array by the blanket `impl<T:Serialize> IpcResponse` and the bytes leak. Always carry `Response::new(bytes)` and send raw.
+//! window Channel registry + the one send to a window (ADR-0046 — mirror buffer removed, view-direct replay). src-tauri no longer mirrors the daemon ring; the only output it keeps is what waits a few milliseconds for the next message (`daemon_client/output_batch.rs`, held by the connection driver — nothing waits here).
+//! Raw bytes (spike §7): messages of output frames ride `Channel<tauri::ipc::Response>` — `Channel<Vec<u8>>`/`Channel<&[u8]>` get serialized as a JSON array by the blanket `impl<T:Serialize> IpcResponse` and the bytes leak. Always carry `Response::new(bytes)` and send raw.
 //! Concurrency/lock discipline (ADR-0006, load-bearing): `std::sync::Mutex` (not tokio's). The connection task does registry lock→send on the hot path with no `.await` while holding the lock (`Channel::send` is synchronous); the lock is taken briefly and released at once. The registry lock being the only one, the lock-order-inversion deadlock surface is 0.
-//! Recover from poison at all three lock-holding places (ADR-0231): frame pass-through ([`send_to_windows`]) · window registration ([`register_window`]) · window cleanup ([`unregister_window`]) all recover with `PoisonError::into_inner`. The registry is a label → Channel handle map, so a panic leaves no half state. Skipping stalls: a view holds behind a seq hole with no deadline, so a dropped frame at the pass-through stalls it, and poison does not clear, so even re-attached it skips again from the next frame. Recovering only at the pass-through lets frames flow but a new · reopened window cannot register and never receives output (poison stands on the lock at all three). Precedent: the same handling in `view_commands.rs`. On recovery it leaves one warn and clears the poison mark ([`lock_registry`]) — the pass-through is called per frame, so a left mark would repeat the warning every frame.
+//! Recover from poison at all three lock-holding places (ADR-0231): message pass-through ([`send_to_windows`]) · window registration ([`register_window`]) · window cleanup ([`unregister_window`]) all recover with `PoisonError::into_inner`. The registry is a label → Channel handle map, so a panic leaves no half state. Skipping stalls: a view holds behind a seq hole with no deadline, so a dropped message at the pass-through stalls it, and poison does not clear, so even re-attached it skips again from the next message. Recovering only at the pass-through lets messages flow but a new · reopened window cannot register and never receives output (poison stands on the lock at all three). Precedent: the same handling in `view_commands.rs`. On recovery it leaves one warn and clears the poison mark ([`lock_registry`]) — the pass-through is called per message, so a left mark would repeat the warning every message.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,16 +24,16 @@ fn lock_registry(registry: &WindowChannelRegistry) -> MutexGuard<'_, RegistryMap
     })
 }
 
-/// Stateless pass-through fan-out (ADR-0046): sends `bytes` (the original binary frame or a replay boundary marker) as they are to the window Channels among `labels` (= `router.targets(agent)`) that are actually registered. No mirror/cursor — it passes through exactly what the daemon sent, and all progress/dedup decisions are per webview view (the only home of progress state).
+/// Stateless pass-through fan-out (ADR-0046): sends `bytes` (one message of frames, `daemon_client/output_batch.rs`) as they are to the window Channels among `labels` that are actually registered. No mirror/cursor — all progress/dedup decisions are per webview view (the only home of progress state).
 /// ADR-0006 lock discipline (load-bearing): take the registry lock once and (a) `Channel::send` to each registered label (synchronous — 0 `.await`) (b) remove inside the same lock the dead labels whose send is Err (a send to a destroyed webview is Err — spike §7 D6, never unwrap). An unregistered label (a window not yet mounted) is silently skipped — when it mounts its own view re-requests the replay (view-driven).
-/// bytes ownership: `Response::new` needs an owned `Vec<u8>`, and a frame fans out to several windows, so it is copied with `to_vec()` per window (usually one). A marker also flows through this same function as a binary frame to preserve Channel order (going through app.emit would collapse order, ADR-0046).
+/// bytes ownership: `Response::new` needs an owned `Vec<u8>`, so the message is copied with `to_vec()` per window. A replay marker travels in these messages like a frame to preserve Channel order (going through app.emit would collapse order, ADR-0046).
 pub fn send_to_windows(registry: &WindowChannelRegistry, labels: &[WindowLabel], bytes: &[u8]) {
     if labels.is_empty() {
         return;
     }
     let mut dead: Vec<WindowLabel> = Vec::new();
     {
-        // ADR-0231: even if poisoned, this frame is not skipped (module header).
+        // ADR-0231: even if poisoned, this message is not skipped (module header).
         let mut reg = lock_registry(registry);
         for label in labels {
             if let Some(channel) = reg.get(label) {

@@ -19,6 +19,8 @@ pub mod inbound;
 pub mod link;
 // ADR-0444: the daemon operation in flight (starting · stopping) and the last stop flight's end, for the tray.
 pub mod op;
+// ADR-0046: the output frames waiting for the page, a few milliseconds per window (pure — the time is passed in).
+mod output_batch;
 pub mod protocol_state;
 pub(crate) mod refusal;
 // ADR-0046 M1: the daemon's replay events applied to the single-flight state — no socket, no Tauri.
