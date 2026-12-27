@@ -10,6 +10,12 @@ After S76 and S81 the rest of a key or a streamed delta in a long chat is browse
 - Canonical ADRs: ADR-0053 (the scroll-area seam) · ADR-0242 (scroll follow) · ADR-0050 · 0051.
 - Tracking: none.
 
+## Result (2026-12-27)
+
+Main thread, medians. In the app (WebView2, production frontend, 100 turns, three alternated rounds): key 16.5 to 8.6 ms, streamed delta 36.8 to 23.0 ms. In headless Edge at 300 turns: key 28.6 to 11.4 ms, delta 42.8 to 34.9 ms. The `<style>` element is no longer written (45 times for 45 keys before). Screenshots are the same.
+
+Left: 1.2.13 of the scroll area fixes a React 19 render loop with unstable refs, which this app has not shown; 1.2.12 is the smallest step that removes the cost.
+
 ## Documents
 
 - No TRD: no behaviour changes.
