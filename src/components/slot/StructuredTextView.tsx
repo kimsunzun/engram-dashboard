@@ -555,6 +555,19 @@ function renderItem(item: StructuredItem, runPos: RailRunPosition | null): React
   }
 }
 
+/** One item's row; skips its render while `item` is the same object — `StructuredEventAccumulator` replaces a changed item, never mutates it. */
+const ItemRow = memo(function ItemRow({
+  item,
+  runPos,
+}: {
+  item: StructuredItem
+  runPos: RailRunPosition | null
+}) {
+  // ADR-0373: memo boundary over `t()` text — re-render on a language change.
+  useLanguage()
+  return renderItem(item, runPos)
+})
+
 /** Memoized so that typing in the input box does not redraw the conversation — its props must keep their identity while only the draft changes (`RichSlot`). */
 export const StructuredTextView = memo(function StructuredTextView({
   items,
@@ -572,7 +585,7 @@ export const StructuredTextView = memo(function StructuredTextView({
    */
   onGroupToggle?: (isLast: boolean) => void
 }) {
-  // ADR-0373: memo boundary over `t()` text, the rows included — re-render on a language change.
+  // ADR-0373: memo boundary over `t()` text — re-render on a language change. The rows are memo boundaries too, so each subscribes by itself.
   useLanguage()
   // ADR-0239: bundling is derived during render — neither the accumulator nor the backend makes bundles, and `ToolGroupRow` reads the expansion state.
   const rows = groupToolRuns(items, streaming, rowKindOf)
@@ -601,7 +614,7 @@ export const StructuredTextView = memo(function StructuredTextView({
     >
       {rows.map((row, i) =>
         row.kind === 'item' ? (
-          renderItem(row.item, positions[i])
+          <ItemRow key={row.item.itemId} item={row.item} runPos={positions[i]} />
         ) : (
           <ToolGroupRow
             key={row.key}

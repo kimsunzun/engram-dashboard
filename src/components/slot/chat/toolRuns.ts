@@ -25,6 +25,7 @@ export const DECLINED_MARK: DeclinedMarkMode = 'own'
  * - `calls` = the tool rows among `members`.
  * - `key` = expansion-state key (`tool:<backend id of the first call>`, else `item:<itemId>`); the same event sequence gives the same key, also after a replay that rewinds the same ring. ★A resubscribe replay starting after the ring pushed items out has a different event sequence★ — `itemId` shifts so the `item:` key changes (and `tool:` too if the head call was pushed out), losing the chosen expansion — ★and since the store is not cleared on resubscribe, a shifted `item:<n>` overlapping a **different** bundle's key makes that bundle inherit the old expansion★.
  * - `live` = the turn is open and only thoughts are drawn after this bundle — the head is progressive and, with no chosen expansion, the last call is shown as one line under it (ADR-0263 decision 1).
+ * ★A `toolGroup` field added here that is not derived from the others also goes into `sameGroup` (`ToolGroupRow.tsx`)★ — it decides whether the bundle renders again.
  */
 export type DisplayRow =
   | { kind: 'item'; item: StructuredItem }

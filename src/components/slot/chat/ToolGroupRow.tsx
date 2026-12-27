@@ -1,11 +1,12 @@
 // ADR-0239: tool bundle one line — summary head and expand · collapse. This component alone reads and changes the expansion state in the conversation view; `StructuredTextView` stays a pure render with no state · effect · store subscription (ADR-0050) other than the UI language (ADR-0373).
 // ★No `ChatRow` rail inside★ (ADR-0051): the bundle is one rail row and rail positions are computed from the row list — a rail drawn per member would diverge the calculation and the DOM. Members come via `renderMember` — the row component lives inside `StructuredTextView`, and importing that file here would be circular.
 
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, memo, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Layers } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { t } from '../../../i18n'
+import { useLanguage } from '../../../i18n/react'
 import { chosenOpen, useToolGroupStore } from '../../../store/toolGroupStore'
 import type { StructuredItem } from '../structuredAccumulator'
 import { ChatRow } from './ChatRow'
@@ -20,6 +21,7 @@ import {
 
 export type ToolGroupDisplayRow = Extract<DisplayRow, { kind: 'toolGroup' }>
 
+/** ★A prop added here also goes into `sameGroup`★ — left out, a change of it alone does not reach the screen. */
 export interface ToolGroupRowProps {
   row: ToolGroupDisplayRow
   runPos: RailRunPosition | undefined
@@ -37,7 +39,25 @@ function toneClass(tone: SummaryTone): string | undefined {
   return tone === 'error' ? 'text-red-500' : tone === 'default' ? 'text-foreground' : undefined
 }
 
-export function ToolGroupRow({
+/**
+ * `groupToolRuns` builds a new `row` on every render, so it is compared by content — members by identity (`StructuredEventAccumulator` replaces a changed
+ * item, never mutates it); `calls` is derived from `members`.
+ */
+function sameGroup(prev: ToolGroupRowProps, next: ToolGroupRowProps): boolean {
+  return (
+    prev.row.key === next.row.key &&
+    prev.row.live === next.row.live &&
+    prev.row.members.length === next.row.members.length &&
+    prev.row.members.every((member, i) => member === next.row.members[i]) &&
+    prev.runPos === next.runPos &&
+    prev.isLast === next.isLast &&
+    prev.renderMember === next.renderMember &&
+    prev.slotId === next.slotId &&
+    prev.onGroupToggle === next.onGroupToggle
+  )
+}
+
+export const ToolGroupRow = memo(function ToolGroupRow({
   row,
   runPos,
   isLast,
@@ -45,6 +65,8 @@ export function ToolGroupRow({
   slotId,
   onGroupToggle,
 }: ToolGroupRowProps) {
+  // ADR-0373: memo boundary over `t()` text, the member lines included — re-render on a language change.
+  useLanguage()
   const chosen = useToolGroupStore((s) => chosenOpen(s, slotId, row.key))
   const open = chosen ?? false
   // ADR-0263 decision 1: with no chosen value, while running the last call is put as one line under the head, and when done only the head remains; the chosen value wins both ways (collapsed while running → that line is gone too).
@@ -115,4 +137,4 @@ export function ToolGroupRow({
       </div>
     </ChatRow>
   )
-}
+}, sameGroup)

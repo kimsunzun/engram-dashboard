@@ -16,6 +16,19 @@ import { PLACEHOLDER_ERROR_MESSAGE } from '../../api/wsFrame'
 import { setLanguage, t } from '../../i18n'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 
+// Render counts — the real component runs; only the calls are recorded. Every drawn row but the turn divider is exactly one `ChatRow` (ADR-0051).
+const drawn = vi.hoisted(() => ({ rows: 0 }))
+vi.mock('./chat/ChatRow', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./chat/ChatRow')>()
+  return {
+    ...actual,
+    ChatRow: (props: Parameters<typeof actual.ChatRow>[0]) => {
+      drawn.rows++
+      return actual.ChatRow(props)
+    },
+  }
+})
+
 // The tool bundle expansion store is a zustand singleton, so isolate between tests.
 beforeEach(() => useToolGroupStore.setState({ bySlot: {} }))
 afterEach(() => cleanup())
@@ -844,5 +857,150 @@ describe('error row — the dropped-output placeholder', () => {
     // The pre-S38 Korean marker is no longer special (ADR-0383, removed with PROTOCOL_VERSION 10): it shows as it came.
     render(<StructuredTextView items={[{ kind: 'error', message: '이 출력 사건을 싣지 못했습니다', itemId: 1 }]} />) // hangul-ok
     expect(screen.getByText('이 출력 사건을 싣지 못했습니다')).toBeTruthy() // hangul-ok
+  })
+})
+
+describe('StructuredTextView — only the row whose item changed renders', () => {
+  type Event = Record<string, unknown> & { type: StructuredEvent['type'] }
+  const call = (id: string): Event => ({
+    type: 'ToolCall', name: 'Read', args_json: '{}', id, turn_id: null, message_id: null, category: 'Read',
+  })
+  const delta = (text: string): Event => ({ type: 'TextDelta', text, turn_id: null, message_id: null })
+  const thought = (text: string): Event => ({ type: 'Structured', kind: 'thinking', json: JSON.stringify({ thinking: text }) })
+  const ended: Event = { type: 'TurnEnd', turn_id: null, outcome: { kind: 'Interrupted' } }
+  /** One row of every kind above the open turn: user · thought · group · text · tool · error · generic · outcome. */
+  const HISTORY: Event[] = [
+    { type: 'Structured', kind: 'user', json: JSON.stringify({ text: 'question', uuid: 'u1' }) },
+    thought('reasoning'),
+    call('g1'),
+    call('g2'),
+    delta('first answer'),
+    call('single'),
+    { type: 'Error', message: 'broken' },
+    { type: 'Structured', kind: 'plan', json: '{"step":1}' },
+    ended,
+  ]
+  const HISTORY_ROWS = 8
+
+  /** The view fed the way `RichSlot` feeds it: one accumulator, a new array per event. */
+  function mountConversation(events: Event[]) {
+    useToolGroupStore.getState().bind('s1', 'agent-1')
+    const acc = new StructuredEventAccumulator()
+    const view = () => <StructuredTextView items={[...acc.snapshot()]} streaming={!acc.isTurnDone()} slotId="s1" />
+    for (const ev of events) acc.feed(JSON.stringify(ev))
+    drawn.rows = 0
+    const { container, rerender } = render(view())
+    return {
+      container,
+      /** Feeds one event and returns how many rows rendered for it. */
+      feed(ev: Event): number {
+        acc.feed(JSON.stringify(ev))
+        drawn.rows = 0
+        rerender(view())
+        return drawn.rows
+      },
+      /** What a first mount of the same items draws. */
+      freshHtml(): string {
+        const fresh = render(view())
+        const html = fresh.container.innerHTML
+        fresh.unmount()
+        return html
+      },
+    }
+  }
+
+  it('a text delta renders only the growing row', () => {
+    const c = mountConversation([...HISTORY, delta('sec')])
+    // The counter sees every row — otherwise the ones below would prove nothing.
+    expect(drawn.rows).toBe(HISTORY_ROWS + 1)
+
+    expect(c.feed(delta('ond'))).toBe(1)
+    expect(screen.getByText('second')).toBeTruthy()
+    expect(c.feed(delta(' answer'))).toBe(1)
+    expect(screen.getByText('second answer')).toBeTruthy()
+    expect(c.container.innerHTML).toBe(c.freshHtml())
+  })
+
+  it('a tool result and output render only their own row, which stays open', () => {
+    const c = mountConversation([...HISTORY, delta('second')])
+    // The bundle head carries no aria-label, so the only button named by the tool is the single row's.
+    const single = screen.getByRole('button', { name: 'Read' })
+    fireEvent.click(single)
+
+    expect(c.feed({ type: 'ToolOutput', id: 'single', text: 'late output' })).toBe(1)
+    expect(screen.getByText('late output')).toBeTruthy()
+    expect(c.feed({ type: 'ToolResult', id: 'single', outcome: 'Failed' })).toBe(1)
+    expect(single.closest('[data-tool-mark]')?.getAttribute('data-tool-mark')).toBe('failed')
+    expect(screen.getByRole('button', { name: 'Read' })).toBe(single)
+    expect(single.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('a tool result inside a group renders only that group', () => {
+    const c = mountConversation([...HISTORY, delta('second')])
+    expect(c.feed({ type: 'ToolResult', id: 'g1', outcome: 'Failed' })).toBe(1)
+    expect(screen.getByText(t('chat.toolGroupErrors', { count: '1' }))).toBeTruthy()
+    expect(c.container.innerHTML).toBe(c.freshHtml())
+  })
+
+  it('a call added to the running group renders only that group, and the text after it closes the group', () => {
+    const c = mountConversation([...HISTORY, call('r1'), call('r2')])
+    const running = () => groups(c.container)[1]
+    expect(running().getAttribute('data-tool-group-live')).toBe('1')
+
+    expect(c.feed(call('r3'))).toBe(1)
+    expect(running().getAttribute('data-tool-group-count')).toBe('3')
+    // The group (no longer running, rail goes on) and the new text row.
+    expect(c.feed(delta('done'))).toBe(2)
+    expect(running().getAttribute('data-tool-group-live')).toBe('0')
+    expect(c.container.innerHTML).toBe(c.freshHtml())
+  })
+
+  it('an added row renders itself and the row before it, whose rail position changed (ADR-0051)', () => {
+    const c = mountConversation([...HISTORY, delta('answer')])
+    const rails = () => c.container.querySelectorAll('.w-px.bg-border').length
+    const before = rails()
+    expect(c.feed(call('next'))).toBe(2)
+    // Alone in its run the answer had no line; now both rows have one.
+    expect(rails()).toBe(before + 2)
+    expect(c.container.innerHTML).toBe(c.freshHtml())
+
+    // The same for a group — a thought after it leaves the group running, so its position is all that changed.
+    const g = mountConversation([call('a1'), call('a2')])
+    expect(g.container.querySelectorAll('.w-px.bg-border').length).toBe(0)
+    expect(g.feed(thought('next step'))).toBe(2)
+    expect(groups(g.container)[0].getAttribute('data-tool-group-live')).toBe('1')
+    expect(g.container.innerHTML).toBe(g.freshHtml())
+  })
+
+  // ADR-0373: the parent does not render here, so only a subscription below each memo boundary can bring the new text.
+  it('a language switch reaches every kind of row, the group and the copy button', () => {
+    try {
+      const c = mountConversation([
+        ...HISTORY,
+        delta('```js\nconst a = 1\n```\n'),
+        call('r1'),
+        call('r2'),
+      ])
+      const texts = () => [
+        t('chat.turnInterrupted'),
+        t('chat.errorTitle'),
+        t('chat.toolNoArgs'),
+        t('chat.toolGroupRunning'),
+        t('common.codeCopy'),
+      ]
+      const shown = (text: string) => screen.queryAllByText(text).length + screen.queryAllByLabelText(text).length
+      const en = texts()
+      const counts = en.map(shown)
+      expect(counts).toEqual([1, 1, 2, 1, 1]) // no-arguments: the single row and the last call under the running group
+
+      act(() => setLanguage('ko'))
+      const ko = texts()
+      ko.forEach((text, i) => expect(text).not.toBe(en[i]))
+      expect(ko.map(shown)).toEqual(counts)
+      expect(en.map(shown)).toEqual([0, 0, 0, 0, 0])
+      expect(c.container.innerHTML).toBe(c.freshHtml())
+    } finally {
+      act(() => setLanguage('en'))
+    }
   })
 })
