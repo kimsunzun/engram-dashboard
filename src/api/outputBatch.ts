@@ -1,6 +1,6 @@
 // The messages of this window's output Channel — the shell sends the frames of a few milliseconds as one message. Format, size limit and order promise
 // are stated in `src-tauri/src/daemon_client/output_batch.rs` (the only place that builds one); `splitOutputMessage` is the only place that takes one apart.
-// ADR-0046
+// ADR-0560
 
 const LENGTH_PREFIX = 4
 

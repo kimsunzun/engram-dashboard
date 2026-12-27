@@ -1,6 +1,6 @@
 //! What the driver sends to the windows' output Channels, written into one record with the events the frontend gets — the order between the two
 //! is what the page relies on (`output_batch`, module doc of `connection.rs`).
-// ADR-0046
+// ADR-0560
 
 use super::*;
 

@@ -18,6 +18,7 @@
 //! - ★What waits for the page goes out before anything else the page can see★: output frames and replay markers reach the windows through one batch that can hold them a few milliseconds (`output_batch`), and the page relies on their order against events — a view drops output once it heard that its agent or the connection is gone. So `flush_output` stands at the head of every path to the page or to a caller that is not a frame: each command and the end of the driver (`run`), each routed item but an output frame (`apply`), a first answer (`answer_first_with`), a dropped connection (`drop_connection`). A new path of that kind begins with it too. Three completions run on tasks of their own and have no order against output, before the batch or with it: the refusal box of the registration, the `agent.list` names and the outcome of a daemon command request; none makes a view stop listening.
 //! - ★Usage subscribes are read and queued under the usage lock★ (the actor's open · nudge · snapshot resend and a caller's ⟳ pre-subscribe alike), so the order the interest is read in is the order the subscribes reach the peer queue and the last one on the wire is the latest interest. The usage socket epoch is the routed generation; it does not rewind across re-adds (`Registry::add`).
 // ADR-0046
+// ADR-0560
 // ADR-0310
 // ADR-0346 (TRD S21 trd-3 §6-2 U3; TRD S21 trd-3-2-u5; TRD §6-2 U3; TRD §3-7; TRD S21 usage-limit-slot §1-7)
 
@@ -980,7 +981,7 @@ struct Driver {
     /// Single-flight replay bookkeeping. Its generation counters live as long as the actor; its flights end with their connection.
     flight: ReplayFlightSet,
     /// The output frames and markers waiting for the windows; ended by the loop's timer, sent early by [`Self::flush_output`].
-    // ADR-0046
+    // ADR-0560
     output: OutputBatch,
     unknown_tags: UnknownTagLog,
     /// A connection this actor decided to drop whose `LinkDown` has not come yet: its later output frames and driver events are not handled (`drop_connection`); broadcasts and lifecycle events still pass.

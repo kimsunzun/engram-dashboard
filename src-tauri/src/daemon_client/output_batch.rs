@@ -3,14 +3,14 @@
 //! - ★Format of one Channel message, always★: a sequence of `[length: u32 big endian][frame bytes]`; one frame is a sequence of one. Frame bytes are untouched — daemon output frames and replay markers alike. The page takes it apart in one place, `splitOutputMessage` (`src/api/outputBatch.ts`); `output_batch_golden.json` is checked by both sides.
 //! - ★Limit★: a message of more than one frame stays under [`MESSAGE_LIMIT`], length prefixes counted. Tauri evaluates a Channel body below that size as a script, in line with the events; the page fetches a larger one in a second round trip, which has no order against them. A frame that reaches the limit by itself goes alone, as it would without a batch.
 //! - ★Order★: the frames of one window leave in the order they came, none skipped or doubled. A window's wait never holds another window's frames.
-// ADR-0046
+// ADR-0560
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::output_router::WindowLabel;
 
-/// How long the frames behind one that left are collected — VS Code's value for the same tier (ADR-0046, Rationale).
+/// How long the frames behind one that left are collected — VS Code's value for the same tier (ADR-0560).
 pub(super) const OUTPUT_WAIT: Duration = Duration::from_millis(5);
 
 /// The Channel body size from which the page fetches the body instead of getting it in the script (tauri 2.11.3 `ipc/channel.rs`).
