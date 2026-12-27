@@ -5,12 +5,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::{PluginApi, PluginHandle};
 use tauri::tao::platform::android::prelude::{jni, main_android_context, JObject};
 use tauri::{AppHandle, Emitter, Manager, Window, Wry};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::endpoint::MulticastLock;
 use super::{Network, PhoneLink, PhoneLinkEvents, PhoneLinkState};
@@ -34,26 +35,31 @@ impl PhoneLinkEvents for TauriEvents {
     }
 }
 
-/// Hands each call on to one task, so they reach Android in order.
-struct WifiMulticast(mpsc::UnboundedSender<bool>);
+/// Hands each call on to one task, so they reach Android in order. A call Android refused is answered as well: the search then goes on without the lock.
+struct WifiMulticast(mpsc::UnboundedSender<(bool, oneshot::Sender<()>)>);
 
 impl MulticastLock for WifiMulticast {
-    fn hold(&self, on: bool) {
-        let _ = self.0.send(on);
+    fn hold(&self, on: bool) -> BoxFuture<'static, ()> {
+        let (done, answer) = oneshot::channel();
+        let _ = self.0.send((on, done));
+        Box::pin(async move {
+            let _ = answer.await;
+        })
     }
 }
 
 impl WifiMulticast {
     fn on(plugin: PluginHandle<Wry>) -> Self {
-        let (calls, mut asked) = mpsc::unbounded_channel();
+        let (calls, mut asked) = mpsc::unbounded_channel::<(bool, oneshot::Sender<()>)>();
         tauri::async_runtime::spawn(async move {
-            while let Some(on) = asked.recv().await {
-                let done = plugin
+            while let Some((on, done)) = asked.recv().await {
+                let held = plugin
                     .run_mobile_plugin_async::<()>("holdMulticast", serde_json::json!({ "on": on }))
                     .await;
-                if let Err(e) = done {
+                if let Err(e) = held {
                     tracing::warn!(module = "phone_link", on, "holdMulticast failed: {e}");
                 }
+                let _ = done.send(());
             }
         });
         Self(calls)

@@ -42,7 +42,7 @@ impl PeerState {
 /// Why it gave up — ★the input for the shell's popup eligibility★ (ADR-0180 decision 2): both are 「never recovers unless the user acts」, but what the user can do differs, so the screen splits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GaveUpReason {
-    /// Received a terminal rejection ([`RejectKind::Terminal`]) — it connected and was rejected, or the dialer knew it before dialing
+    /// Received a terminal rejection ([`RejectKind::Terminal`], or any with [`Policy::retry_refused`] off) — it connected and was rejected, or the dialer knew it before dialing
     /// ([`crate::DialFailure::Refused`]). Retrying gives the same result.
     Rejected,
     /// Used up the reconnect budget.
@@ -136,6 +136,11 @@ pub enum Input {
     /// state nothing — a live link, an attempt in progress and a given-up peer stay as they are, no waiter is failed. For a consumer that learns its
     /// network changed and cannot see whether a backoff ended in the meantime: the check happens here, where the state is.
     ReconnectIfWaiting,
+    /// ★「redial now unless live」★ — for a consumer that learns its path to the peer changed. While trying ([`PeerState::Dialing`] · [`PeerState::Handshaking`] · [`PeerState::Backoff`]) as
+    /// [`Input::ReconnectNow`]. A live link stays, unless it is connection `stale`: that one is cut without waiting for delivery ([`Action::AbortLink`]) and dialed anew. A given-up peer stays
+    /// parked: whether a refusal is asked again is the consumer's rule. The check happens here, where the state is.
+    // ADR-0554
+    ReconnectUnlessLive { stale: Option<Generation> },
     /// Explicit exit.
     Close,
 }
@@ -155,7 +160,7 @@ pub enum MachineEvent {
         attempt: u32,
         of: u32,
         cause: ConnectFailure,
-        /// `None` = the budget is used up so it waits no more (a terminal rejection does not raise this — it goes as [`MachineEvent::Rejected`] · [`MachineEvent::GaveUp`]).
+        /// `None` = it waits no more: the budget is used up, or a refusal with [`Policy::retry_refused`] off (a terminal rejection does not raise this — it goes as [`MachineEvent::Rejected`] · [`MachineEvent::GaveUp`]).
         retry_in: Option<Duration>,
     },
     /// ★Only a terminal rejection ([`RejectKind::Terminal`])★ — a retried one is the `cause` of [`MachineEvent::ConnectFailed`]. `reason` is masked ([`ConnectFailure::Rejected`]).
@@ -177,6 +182,8 @@ pub enum Action {
     Handshake { deadline: Instant },
     /// Closes and discards the current link. The close code to carry is `close`.
     DropLink { code: CloseCode },
+    /// As [`Action::DropLink`], without waiting for what was written to be delivered ([`crate::LinkTx::abort`]) — nobody may be left at the other end.
+    AbortLink { code: CloseCode },
     /// Waits until this time and then feeds in [`Input::BackoffElapsed`].
     Wait { until: Instant },
     /// Wakes all waiting requests with this reason.
@@ -294,6 +301,21 @@ impl Machine {
                 acts.extend(self.dial(now));
                 acts
             }
+            Input::ReconnectUnlessLive { stale } => match self.state {
+                PeerState::Dialing | PeerState::Handshaking | PeerState::Backoff => {
+                    self.on(now, Input::ReconnectNow)
+                }
+                PeerState::Live if stale == Some(Generation(self.generation)) => {
+                    let mut acts = self.on(now, Input::ReconnectNow);
+                    for act in &mut acts {
+                        if let Action::DropLink { code } = act {
+                            *act = Action::AbortLink { code: *code };
+                        }
+                    }
+                    acts
+                }
+                _ => Vec::new(),
+            },
             Input::BackoffElapsed => match self.state {
                 PeerState::Backoff => self.dial(now),
                 _ => Vec::new(),
@@ -387,6 +409,25 @@ impl Machine {
                     Action::DropLink {
                         code: CloseCode::HANDSHAKE_REJECTED,
                     },
+                ]
+            }
+            // [`Policy::retry_refused`]: this consumer asks no refusal again.
+            refused @ ConnectFailure::Rejected { .. } if !self.policy.retry_refused => {
+                self.state = PeerState::GaveUp(GaveUpReason::Rejected);
+                self.live_since = None;
+                vec![
+                    Action::DropLink {
+                        code: CloseCode::GOING_AWAY,
+                    },
+                    Action::Emit(MachineEvent::ConnectFailed {
+                        attempt: self.retries,
+                        of: self.policy.reconnect.max_attempts,
+                        cause: refused.masked(),
+                        retry_in: None,
+                    }),
+                    Action::Emit(MachineEvent::GaveUp {
+                        reason: GaveUpReason::Rejected,
+                    }),
                 ]
             }
             // A rejection that is retried takes the same path as failing to connect — it spends budget (TRD 3 §3-0 ⑤).
@@ -1045,6 +1086,75 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn reconnect_unless_live_restarts_what_is_trying_and_cuts_only_the_stale_link() {
+        let t0 = Instant::now();
+        let restart = |setup: &dyn Fn(&mut Machine), stale| {
+            let mut m = Machine::new(policy(), 0, t0, 0);
+            setup(&mut m);
+            let before = m.state();
+            let acts = m.on(t0, Input::ReconnectUnlessLive { stale });
+            (before, acts, m)
+        };
+        let backoff = |m: &mut Machine| bruised(m, t0);
+        let dialing = |m: &mut Machine| {
+            bruised(m, t0);
+            m.on(t0, Input::BackoffElapsed);
+        };
+        let handshaking = |m: &mut Machine| {
+            dialing(m);
+            m.on(t0, Input::Dialed);
+        };
+        for (state, setup) in [
+            (PeerState::Backoff, &backoff as &dyn Fn(&mut Machine)),
+            (PeerState::Dialing, &dialing),
+            (PeerState::Handshaking, &handshaking),
+        ] {
+            let (before, acts, m) = restart(setup, None);
+            assert_eq!(before, state);
+            assert!(
+                matches!(acts.last(), Some(Action::Dial { .. })),
+                "{state:?}"
+            );
+            assert_eq!((m.state(), m.attempt()), (PeerState::Dialing, 0));
+        }
+
+        let live = |m: &mut Machine| go_live(m, t0);
+        for stale in [None, Some(Generation(2))] {
+            let (_, acts, m) = restart(&live, stale);
+            assert!(acts.is_empty() && m.state() == PeerState::Live, "{stale:?}");
+        }
+        let (_, acts, m) = restart(&live, Some(Generation(1)));
+        assert!(
+            matches!(
+                acts.as_slice(),
+                [
+                    Action::FailPending(DisconnectCause::Explicit),
+                    Action::Emit(MachineEvent::Disconnected { .. }),
+                    Action::AbortLink { .. },
+                    Action::Dial { .. },
+                ]
+            ),
+            "{acts:?}"
+        );
+        assert_eq!(m.state(), PeerState::Dialing);
+
+        let refused = |m: &mut Machine| {
+            handshaking(m);
+            m.on(
+                t0,
+                Input::ConnectFailed(ConnectFailure::Rejected {
+                    kind: RejectKind::Terminal,
+                    code: CloseCode::NOT_ADDED,
+                    reason: "not added".into(),
+                }),
+            );
+        };
+        let (before, acts, m) = restart(&refused, None);
+        assert_eq!(before, PeerState::GaveUp(GaveUpReason::Rejected));
+        assert!(acts.is_empty() && m.state() == before);
     }
 
     // ── D1: the generation is not built by the machine but assigned to it ──

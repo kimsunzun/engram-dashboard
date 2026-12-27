@@ -80,7 +80,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use engram_dashboard_base::sync::{lock, read, write};
-use engram_dashboard_protocol::{PHONE_LINK_MAX_MESSAGE_BYTES, PHONE_LINK_PROTOCOL};
+use engram_dashboard_protocol::{LAN_SERVICE, PHONE_LINK_MAX_MESSAGE_BYTES, PHONE_LINK_PROTOCOL};
 use engram_dashboard_transport::iroh::{
     self as adapter, IrohAcceptPolicy, IrohConfig, IrohDialer, IrohEndpoint, IrohListener,
     IrohProtocol, LanConfig, LanEvent, LinkPath, LinkPaths,
@@ -185,20 +185,19 @@ const DIR_WARN_WINDOW: Duration = Duration::from_secs(60);
 /// The logical dial address of a listed PC — resolved to its key and current direct address at each dial ([`PeerDialer`]).
 const DIAL_PREFIX: &str = "peer:";
 
-/// Engram's own mDNS service — only Engram PCs see each other on the same network.
-// ADR-0465
-const LAN_SERVICE: &str = "engram-peer";
-
-/// `1` = the peer link of this dev daemon stays on this machine: bound to 127.0.0.1, with no relay, no lookup server and no announcement, whatever its settings say. For an
+/// `1` = the peer link of this dev daemon stays on this machine: bound to 127.0.0.1 and dialing nothing else, with no relay, no lookup server and no announcement, whatever its settings say. For an
 /// emulator on the same PC, which reaches its loopback. ★Read in debug builds only★ — a release build has neither the name nor the way.
 #[cfg(debug_assertions)]
 const ENV_LOOPBACK: &str = "ENGRAM_DEV_PEER_LOOPBACK";
 
-fn loopback_asked() -> bool {
+fn loopback_asked(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     #[cfg(debug_assertions)]
-    let asked = std::env::var_os(ENV_LOOPBACK).is_some_and(|value| value == "1");
+    let asked = env(ENV_LOOPBACK).is_some_and(|value| value == "1");
     #[cfg(not(debug_assertions))]
-    let asked = false;
+    let asked = {
+        let _ = env;
+        false
+    };
     asked
 }
 
@@ -217,6 +216,10 @@ pub(crate) struct LinkSettings {
 impl LinkSettings {
     /// A daemon's settings — the dev port in debug builds, which are the ones that run on `.engram-dev`.
     pub(crate) fn daemon() -> Self {
+        Self::daemon_in(|name| std::env::var_os(name))
+    }
+
+    fn daemon_in(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         let computer_name = match engram_dashboard_platform::account::computer_name() {
             Ok(name) => Some(name),
             Err(e) => {
@@ -226,7 +229,7 @@ impl LinkSettings {
         };
         Self {
             dev: Self::dev_build(),
-            loopback_only: loopback_asked(),
+            loopback_only: loopback_asked(env),
             computer_name,
         }
     }
@@ -2033,7 +2036,8 @@ fn adapter_helper(helper: Option<&Helper>) -> adapter::Helper {
     }
 }
 
-/// The endpoint config for `want`, offering `protocols` and announcing `name` on the same network when that method is on.
+/// The endpoint config for `want`, offering `protocols` and announcing `name` on the same network when that method is on. With `loopback_only` nothing that reaches past this
+///   machine is on, whatever `want` says: a loopback bind alone does not stop mDNS or the helper servers.
 fn iroh_config(
     want: &Want,
     secret: &Secret,
@@ -2041,7 +2045,7 @@ fn iroh_config(
     name: &str,
     protocols: Vec<IrohProtocol>,
 ) -> IrohConfig {
-    IrohConfig {
+    let config = IrohConfig {
         secret_key: *secret.expose(),
         protocols,
         listen_port: want.listen_port,
@@ -2054,11 +2058,10 @@ fn iroh_config(
             name: name.to_string(),
             announce: true,
         }),
+    };
+    if !loopback_only {
+        return config;
     }
-}
-
-/// `config` without what reaches past this machine — a loopback bind alone does not stop mDNS or the helper servers.
-fn on_this_machine(config: IrohConfig) -> IrohConfig {
     IrohConfig {
         relay: adapter::Helper::Disabled,
         address_lookup: adapter::Helper::Disabled,
@@ -2775,11 +2778,6 @@ impl Actor {
             &name,
             offered_protocols(published.pcs_may_link()),
         );
-        let config = if self.core.settings.loopback_only {
-            on_this_machine(config)
-        } else {
-            config
-        };
         let accept = IrohAcceptPolicy {
             accept_if: {
                 let (gate, endpoint) = (self.core.clone(), want.clone());

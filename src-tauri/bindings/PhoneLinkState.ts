@@ -9,11 +9,15 @@ import type { PhoneLinkPc } from "./PhoneLinkPc";
  */
 export type PhoneLinkState = { 
 /**
+ * Goes up with every change of the rest. An answer and an event can cross on their way to the page: the one with the lower number is older and is dropped.
+ */
+version: number, 
+/**
  * This phone's ID, which is added on the PC; `null` = it has no key (`problem` says why).
  */
 id: string | null, 
 /**
- * The phone was connected to `pc` under another ID, so that PC has to add it again.
+ * `pc` was given another ID than the phone has now, connected or not, so that PC has to add it (again).
  */
 id_changed: boolean, 
 /**
@@ -33,6 +37,6 @@ online: boolean | null,
  */
 failed_tries: number, 
 /**
- * Why the key or the settings are not what was saved, untranslated.
+ * What went wrong with the key, the settings or the note that `pc` let the phone in, a new ID in place of a lost or damaged key included; untranslated.
  */
 problem: string | null, };

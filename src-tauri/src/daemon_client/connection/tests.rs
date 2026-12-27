@@ -770,6 +770,49 @@ async fn close_shows_down_only_through_routing_and_the_ended_handle_gives_its_di
     assert_eq!(h.net.dials(), 1, "a closed link does not reconnect");
 }
 
+// ADR-0346: with an actor that never gets to run, so nothing depends on how fast it is.
+#[tokio::test]
+async fn on_a_pc_the_first_refusal_is_the_last_dial_without_the_drivers_help() {
+    let error = || {
+        text(&AgentEvent::Error {
+            request_id: None,
+            message: "auth failed".into(),
+            launch_blocked: None,
+            created_agent_id: None,
+        })
+    };
+    let retryable = || Close::new(CloseCode::HANDSHAKE_RETRYABLE, "stale token");
+    type Refuse<'a> = &'a dyn Fn(&MemoryEndpoint);
+    let refusals: [(&str, Refuse); 4] = [
+        ("an Error, then nothing", &|end| end.push(error())),
+        ("an Error, then an end without a code", &|end| {
+            end.push(error());
+            end.close();
+        }),
+        ("an Error, then 4006", &|end| {
+            end.push(error());
+            end.reject(retryable());
+        }),
+        ("4006 alone", &|end| end.reject(retryable())),
+    ];
+    for (what, refuse) in refusals {
+        let mut b = Bench::new();
+        b.add();
+        wait_for("a link is opened", || b.net.open_endpoints() > 0).await;
+        let endpoint = b.net.accept().unwrap();
+        refuse(&endpoint);
+        wait_for(what, || {
+            b.peer_state() == Some(PeerState::GaveUp(GaveUpReason::Rejected))
+        })
+        .await;
+        for _ in 0..10 {
+            b.clock.advance(Duration::from_secs(60));
+            settle().await;
+        }
+        assert_eq!(b.net.dials(), 1, "{what}");
+    }
+}
+
 #[tokio::test]
 async fn a_refusal_the_transport_would_retry_stops_the_link_after_one_dial() {
     let h = Harness::new(live());
@@ -892,8 +935,9 @@ struct Bench {
     events: Arc<RecordingEvents>,
     _client: LinkClient,
     _cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
-    _routable_rx: tokio::sync::mpsc::Receiver<Routable>,
-    _net: MemoryNetwork,
+    routable_rx: tokio::sync::mpsc::Receiver<Routable>,
+    net: MemoryNetwork,
+    clock: ManualClock,
 }
 
 /// Discards the daemons the links reached.
@@ -905,12 +949,17 @@ impl AttachedSink for NoAttached {
 
 impl Bench {
     fn new() -> Self {
+        Self::with(LinkRules::local())
+    }
+
+    fn with(rules: LinkRules) -> Self {
         let net = MemoryNetwork::new();
+        let clock = ManualClock::new();
         let events = Arc::new(RecordingEvents::default());
         let (client, driver, cmd_rx, routable_rx) = LinkClient::build(
             net.dialer(),
             Record::new(live()),
-            ManualClock::new().handle(),
+            clock.handle(),
             Ports {
                 events: events.clone(),
                 names: events.clone(),
@@ -921,7 +970,7 @@ impl Bench {
                 usage: SharedUsageInterest::default(),
                 peer_cache: Arc::new(crate::daemon_client::peer_cache::PeerStateCache::default()),
                 attached: Arc::new(NoAttached),
-                rules: LinkRules::local(),
+                rules,
             },
         );
         Self {
@@ -929,16 +978,34 @@ impl Bench {
             events,
             _client: client,
             _cmd_rx: cmd_rx,
-            _routable_rx: routable_rx,
-            _net: net,
+            routable_rx,
+            net,
+            clock,
         }
     }
 
     /// Adds a handle and returns its token.
     fn add(&mut self) -> HandleToken {
         let (first, _answer) = oneshot::channel();
-        self.driver.add(0, None, first);
+        self.driver.add(0, None, false, first);
         self.driver.current.expect("a handle was added")
+    }
+
+    fn peer_state(&self) -> Option<PeerState> {
+        let peer = self.driver.registry.get(self.driver.key.peer_id());
+        peer.map(|peer| peer.peer_state())
+    }
+
+    /// Routes everything the pumps brought until `done`.
+    async fn route_until(&mut self, what: &str, mut done: impl FnMut(&Driver) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&self.driver) {
+            assert!(Instant::now() < deadline, "not reached within 10 s: {what}");
+            while let Ok(item) = self.routable_rx.try_recv() {
+                self.driver.on_routable(item);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     fn key(&self) -> DaemonKey {
@@ -1057,7 +1124,7 @@ async fn a_handle_routed_as_connected_counts_as_live_until_its_loss_is_routed() 
     assert!(b.driver.is_live());
 
     let (first, mut answer) = oneshot::channel();
-    b.driver.add(0, None, first);
+    b.driver.add(0, None, false, first);
     assert_eq!(answer.try_recv(), Ok(Ok(())));
     assert_eq!(b.driver.current, Some(token), "no re-add");
     assert_eq!(b.driver.dialer.registered(), 1);
@@ -1069,7 +1136,7 @@ async fn a_handle_routed_as_connected_counts_as_live_until_its_loss_is_routed() 
 async fn a_connect_resolves_only_after_its_connected_is_shown() {
     let mut b = Bench::new();
     let (first, answer) = oneshot::channel();
-    b.driver.add(0, None, first);
+    b.driver.add(0, None, false, first);
     let token = b.driver.current.expect("a handle was added");
     let answer = Arc::new(Mutex::new(answer));
     let seen = Arc::new(Mutex::new(None));
@@ -1129,7 +1196,7 @@ async fn an_idle_actor_sets_no_timer() {
 async fn a_close_answers_the_waiting_connect_at_once_and_a_later_add_waits_for_its_own_handle() {
     let mut b = Bench::new();
     let (first, mut answer_a) = oneshot::channel();
-    b.driver.add(0, None, first);
+    b.driver.add(0, None, false, first);
     let old = b.driver.current.expect("a handle");
     b.driver.close();
     assert_eq!(
@@ -1139,7 +1206,7 @@ async fn a_close_answers_the_waiting_connect_at_once_and_a_later_add_waits_for_i
     );
 
     let (second, mut answer_b) = oneshot::channel();
-    b.driver.add(0, None, second);
+    b.driver.add(0, None, false, second);
     assert_ne!(b.driver.current, Some(old));
     assert_eq!(
         answer_b.try_recv(),
@@ -4107,9 +4174,11 @@ fn kinds(cmds: &[DriverCmd]) -> Vec<&'static str> {
             DriverCmd::Hidden => "Hidden",
             DriverCmd::InFront { .. } => "InFront",
             DriverCmd::NetworkChanged => "NetworkChanged",
-            DriverCmd::Forget => "Forget",
+            DriverCmd::Replace { .. } => "Replace",
+            DriverCmd::Roster { .. } => "Roster",
             DriverCmd::CurrentHandle { .. } => "CurrentHandle",
             DriverCmd::BootStartHeld { .. } => "BootStartHeld",
+            DriverCmd::ToldInFront { .. } => "ToldInFront",
         })
         .collect()
 }
@@ -6989,16 +7058,16 @@ impl RefusalRule for ByCode {
     }
 }
 
+fn asking_rules() -> LinkRules {
+    LinkRules {
+        refusals: Arc::new(ByCode),
+        policy: link_policy(),
+    }
+}
+
 impl Harness {
     fn asking() -> Self {
-        Self::with(
-            live(),
-            MemoryNetwork::dialer,
-            LinkRules {
-                refusals: Arc::new(ByCode),
-                policy: link_policy(),
-            },
-        )
+        Self::with(live(), MemoryNetwork::dialer, asking_rules())
     }
 
     /// Everything sent to the actor before is done, and what it did to the peer had time to land.
@@ -7125,15 +7194,11 @@ async fn a_live_link_survives_a_short_absence_and_is_replaced_after_a_long_one()
     h.dials(1).await;
     assert_eq!(h.client.state(), ConnectionState::Connected);
 
-    // The other end is gone without a word, so the close of the old link has nobody to take it: it is given up at the write deadline.
+    // The other end is gone without a word, so nobody takes the close of the old link: the new dial does not wait for it.
     first.stall_writes(true);
     h.client.app_hidden();
     h.client
         .app_in_front(LINK_IDLE_LIMIT + Duration::from_millis(1));
-    let deadline = link_policy().write_deadline;
-    wait_for("the close waits", || h.clock.sleeper_due_in(deadline)).await;
-    assert_eq!(h.net.dials(), 1);
-    h.clock.advance(deadline);
     let (second, _) = h.next_link().await;
     second.push(hello());
     wait_for("connected again", || {
@@ -7142,8 +7207,135 @@ async fn a_live_link_survives_a_short_absence_and_is_replaced_after_a_long_one()
     .await;
 }
 
+// The return of a phone lets dials go in the same moment, so a link can come up before the driver hears of it.
 #[tokio::test]
-async fn leaving_a_daemon_fails_what_waits_and_the_next_connect_reaches_the_new_one() {
+async fn a_long_absence_cuts_only_the_link_that_was_up_before_the_return() {
+    let h = Harness::asking();
+    let first = h.connected().await;
+    let up_before = h.link().opened_generation_now().map(Generation);
+    first.close();
+    h.advance_until("the next link", || h.net.open_endpoints() > 0)
+        .await;
+    let (second, _) = h.next_link().await;
+    second.push(hello());
+    wait_for("opened", || {
+        h.link().opened_generation_now().map(Generation) > up_before
+    })
+    .await;
+
+    let _ = h
+        .link()
+        .cmd_tx
+        .send(DriverCmd::InFront { stale: up_before });
+    h.dials(2).await;
+    assert_eq!(h.client.state(), ConnectionState::Connected);
+    assert!(!second.client_gone());
+}
+
+// The peer has given up and its refusal is still on the way to the driver.
+#[tokio::test]
+async fn a_return_or_a_new_network_before_the_refusal_is_routed_is_not_lost() {
+    for back in [true, false] {
+        let mut b = Bench::with(asking_rules());
+        b.net
+            .refuse(LinkRefusal::Version { number: Some(1) }.close());
+        b.add();
+        wait_for("refused", || {
+            b.peer_state().is_some_and(PeerState::is_terminal)
+        })
+        .await;
+        assert!(b.driver.next_try.is_none(), "not routed");
+
+        b.driver
+            .look_again(None, if back { "back" } else { "network" });
+        settle().await;
+        assert_eq!(b.net.dials(), 1, "the rule has not spoken");
+        b.route_until("the refusal", |driver| driver.dials() == 2)
+            .await;
+        assert_eq!(b.net.dials(), 2);
+
+        // That try was the one the return is for: its own refusal waits for the next.
+        b.route_until("the second refusal", |driver| driver.next_try.is_some())
+            .await;
+        settle().await;
+        assert_eq!(b.net.dials(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_return_does_not_ask_a_final_refusal_that_is_still_on_its_way() {
+    let mut b = Bench::with(asking_rules());
+    b.net.refuse(LinkRefusal::NotAccepted.close());
+    b.add();
+    wait_for("refused", || {
+        b.peer_state().is_some_and(PeerState::is_terminal)
+    })
+    .await;
+    b.driver.look_again(None, "back");
+    b.route_until("the refusal", |driver| driver.refused.is_some())
+        .await;
+    settle().await;
+    assert_eq!(b.net.dials(), 1);
+}
+
+#[tokio::test]
+async fn ordinary_attaches_neither_knock_nor_move_the_rules_clock() {
+    let h = Harness::asking();
+    h.net.refuse(LinkRefusal::NotAdded.close());
+    assert!(joined("ensure", h.ensure()).await.is_err());
+    let tries = (EAGER_FOR.as_secs() / EAGER.as_secs()) as usize;
+    // A person's retry in the middle knocks once more, but is no first time either.
+    let retry_at = tries / 2;
+    for n in 0..tries {
+        let knocks = if n > retry_at { n + 2 } else { n + 1 };
+        h.dials(knocks).await;
+        for _ in 0..3 {
+            assert!(matches!(
+                joined("ensure", h.ensure()).await,
+                Err(HandshakeError::AuthRejected(_))
+            ));
+        }
+        assert_eq!(h.net.dials(), knocks);
+        if n == retry_at {
+            assert!(joined("connect", h.connect()).await.is_err());
+            h.dials(knocks + 1).await;
+        }
+        wait_for("the next try is armed", || h.clock.sleeper_due_in(EAGER)).await;
+        h.clock.advance(EAGER);
+    }
+    h.dials(tries + 2).await;
+    wait_for("the slow step", || h.clock.sleeper_due_in(SLOW)).await;
+}
+
+#[tokio::test]
+async fn an_ordinary_attach_joins_the_attempt_under_way() {
+    let h = Harness::asking();
+    let first = h.ensure();
+    let (endpoint, _) = h.next_link().await;
+    let second = h.ensure();
+    h.settled().await;
+    assert_eq!(h.net.dials(), 1);
+    endpoint.push(hello());
+    for task in [first, second] {
+        assert_eq!(joined("ensure", task).await, Ok(()));
+    }
+
+    // In a backoff it dials at once, on the same handle.
+    let handle = h.current_handle().await;
+    h.net.fail_next(1);
+    endpoint.close();
+    h.advance_until("a failed redial", || h.net.dials() == 2)
+        .await;
+    wait_for("the backoff", || h.peer_state() == Some(PeerState::Backoff)).await;
+    let third = h.ensure();
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    assert_eq!(joined("ensure", third).await, Ok(()));
+    assert_eq!(h.current_handle().await, handle);
+}
+
+#[tokio::test]
+async fn replacing_the_daemon_fails_what_waits_and_dials_the_new_one_in_the_same_step() {
     let h = Harness::asking();
     let endpoint = h.connected().await;
     let client = h.client.clone();
@@ -7156,34 +7348,109 @@ async fn leaving_a_daemon_fails_what_waits_and_the_next_connect_reaches_the_new_
     });
     h.written(&endpoint).await;
 
-    h.client.leave_daemon();
-    let late = h
-        .client
-        .send_command(AgentCommand::ListAgents {
-            request_id: RequestId::new(),
-        })
-        .await;
-    assert_eq!(late.expect_err("left"), NOT_CONNECTED);
+    // One attach queued before the step, one after it that began before it.
+    let old_epoch = h.link().close_epoch();
+    let (before, before_answer) = oneshot::channel();
+    let _ = h.link().cmd_tx.send(DriverCmd::Add {
+        closes: old_epoch,
+        found: None,
+        joins: false,
+        first: before,
+    });
+    h.settled().await;
+    let (events, dials) = (h.events.clone(), h.net.clone());
+    let at_the_change = Arc::new(Mutex::new(None));
+    let slot = at_the_change.clone();
+    let done = h.client.replace_link(
+        LinkChange::AnotherDaemon,
+        Box::new(move || {
+            *slot.lock().unwrap() = Some((events.seen().last().cloned(), dials.dials()));
+        }),
+    );
+    let (late, late_answer) = oneshot::channel();
+    let _ = h.link().cmd_tx.send(DriverCmd::Add {
+        closes: old_epoch,
+        found: None,
+        joins: false,
+        first: late,
+    });
+    done.await.expect("the step ran");
+    assert_eq!(
+        at_the_change.lock().unwrap().take(),
+        Some((Some("daemon_replaced".to_string()), 1)),
+        "the pages know before the new daemon is named, and nothing was dialed"
+    );
+    assert_eq!(before_answer.await.unwrap(), Ok(()), "of the old link");
+    assert_eq!(
+        late_answer.await.unwrap(),
+        Err(HandshakeError::TaskGone),
+        "it began before the change"
+    );
     assert!(joined("the waiting request", waiting).await.is_err());
-    wait_for("the pages are told", || {
-        h.events.seen().last().map(String::as_str) == Some("daemon_replaced")
-    })
-    .await;
-    assert_eq!(h.client.status(), ConnectionStatus::DOWN);
-    for _ in 0..5 {
-        h.clock.advance(Duration::from_secs(60));
-        settle().await;
-    }
-    assert_eq!(h.net.dials(), 1, "nothing dials the daemon that was left");
 
-    let task = h.ensure();
     let (next, _) = h.next_link().await;
     next.push(hello());
-    joined("ensure", task).await.expect("the new daemon");
+    wait_for("the new daemon", || {
+        h.client.state() == ConnectionState::Connected
+    })
+    .await;
+    assert_eq!(joined("ensure", h.ensure()).await, Ok(()));
+    assert_eq!(h.net.dials(), 2, "the change dialed, nobody had to ask");
+    let list = text(&AgentEvent::AgentListUpdated { agents: vec![] });
+    endpoint.push(list.clone());
+    next.push(list);
+    wait_for("the new daemon's list", || {
+        h.events.seen().iter().any(|line| line == "agent_list:0")
+    })
+    .await;
+    h.settled().await;
+    let lists = h.events.seen();
     assert_eq!(
-        h.events.seen().last().map(String::as_str),
-        Some("status:connected:none")
+        lists.iter().filter(|line| *line == "agent_list:0").count(),
+        1
     );
+}
+
+#[tokio::test]
+async fn asking_anew_starts_the_rules_clock_again_and_keeps_the_pages_copies() {
+    let h = Harness::asking();
+    h.net.refuse(LinkRefusal::NotAdded.close());
+    assert!(joined("ensure", h.ensure()).await.is_err());
+    wait_for("the next try is armed", || h.clock.sleeper_due_in(EAGER)).await;
+    h.clock.advance(EAGER_FOR);
+    h.dials(2).await;
+    wait_for("the slow step", || h.clock.sleeper_due_in(SLOW)).await;
+
+    let done = h.client.replace_link(LinkChange::AskAnew, Box::new(|| ()));
+    done.await.unwrap();
+    h.dials(3).await;
+    wait_for("eager again", || h.clock.sleeper_due_in(EAGER)).await;
+    assert!(!h.events.seen().iter().any(|line| line == "daemon_replaced"));
+}
+
+#[tokio::test]
+async fn an_agent_list_answer_of_a_daemon_that_was_left_names_nobody() {
+    let mut b = Bench::new();
+    let answer = || {
+        let rows = roster_answer(&[("a", "of the old daemon", "exited")]);
+        Ok(ShellIn::Event(bus_reply(
+            engram_dashboard_command::RequestId::new(),
+            serde_json::json!({ "Ok": rows }),
+        )))
+    };
+    let asked_on = b.driver.daemons;
+    b.driver.roster(1, Generation(1), asked_on, answer());
+    let named = |b: &Bench| {
+        let seen = b.events.seen();
+        seen.iter()
+            .filter(|line| line.starts_with("roster:"))
+            .count()
+    };
+    assert_eq!(named(&b), 1, "the control");
+    b.driver
+        .replace(0, LinkChange::AnotherDaemon, Box::new(|| ()));
+    b.driver.roster(2, Generation(1), asked_on, answer());
+    assert_eq!(named(&b), 1);
 }
 
 #[tokio::test]
@@ -7200,9 +7467,11 @@ async fn nothing_of_a_daemon_that_was_left_reaches_the_pages_after_they_were_tol
     let agent = AgentId::new_v4();
     b.driver.subs.insert(agent, SubState::default());
 
-    b.driver.close();
-    b.driver.forget_daemon();
-    let told = b.events.seen();
+    let named = Arc::new(Mutex::new(Vec::new()));
+    let (slot, events) = (named.clone(), b.events.clone());
+    let change = Box::new(move || *slot.lock().unwrap() = events.seen());
+    b.driver.replace(0, LinkChange::AnotherDaemon, change);
+    let told = named.lock().unwrap().clone();
     assert_eq!(
         told,
         [
@@ -7215,7 +7484,7 @@ async fn nothing_of_a_daemon_that_was_left_reaches_the_pages_after_they_were_tol
 
     let tail = bench_message(&b, Generation(1), list());
     bench_route(&mut b, old, tail);
-    let new = b.add();
+    let new = b.driver.current.expect("dialed at once");
     let tail = bench_message(&b, Generation(1), list());
     bench_route(&mut b, old, tail);
     assert_eq!(b.events.seen(), told);

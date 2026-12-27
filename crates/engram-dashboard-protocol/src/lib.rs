@@ -172,6 +172,10 @@ pub const PROTOCOL_VERSION: u32 = 16;
 /// PC app sends them (ADR-0552, the name ADR-0388 reserved). The other protocol of the same endpoint, between PCs, is the daemon's own.
 pub const PHONE_LINK_PROTOCOL: &[u8] = b"engram/shell/1";
 
+/// Engram's own mDNS service: a PC announces itself on the same network under it, and phones and other PCs look there for its addresses. Both ends must use it.
+// ADR-0465
+pub const LAN_SERVICE: &str = "engram-peer";
+
 /// The byte cap of one message on a phone's link, both directions — the cap of the PC app's link, so nothing passes on one and not on the
 /// other. Both ends must use it.
 pub const PHONE_LINK_MAX_MESSAGE_BYTES: usize = 16 << 20;

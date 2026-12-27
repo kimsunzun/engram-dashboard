@@ -187,7 +187,7 @@ pub fn refusal_message(code: CloseCode, version: bool) -> &'static str {
         CloseCode::HANDSHAKE_REJECTED => AUTH_REFUSED,
         CloseCode::NOT_ADDED => "this device is not on the PC's list",
         CloseCode::ACCESS_OFF => "the PC does not let phones connect now",
-        CloseCode::VERSION_MISMATCH => "the PC's Engram speaks another version than this app",
+        CloseCode::VERSION_MISMATCH => VERSION_REFUSED,
         _ => "the daemon refused the connection",
     }
 }
@@ -271,7 +271,7 @@ impl RouteState {
         self
     }
 
-    /// `token` is now the key's current handle (one `Registry::add`): every later item of an earlier handle of the key is dropped, and the handle's generation watermark and failure memory start over. `refusal` = the slot of the handle's dial registration (`LocalDaemonDialer::register`).
+    /// `token` is now the key's current handle (one `Registry::add`): every later item of an earlier handle of the key is dropped, and the handle's generation watermark and failure memory start over. How long the daemon has been refusing goes on: a new handle asks the same daemon the same thing ([`RouteState::ask_anew`] ends it). `refusal` = the slot of the handle's dial registration (`LocalDaemonDialer::register`).
     /// Call in the same driver step as `Registry::add` and its `spawn_pump`, before any item of `token` is routed (an earlier item is dropped as foreign), and apply what it returns: the earlier handle's open connection ends here (`LinkDown` — its own `Disconnected` is now foreign and dropped; `Registry::add` closes the displaced supervisor only after the new one is in the roster), and a shown `Connected` turns `Reconnecting` so the new handle's `Connected` is an edge the frontend resyncs on. The shown band stays until the new handle's first answer.
     #[must_use]
     pub fn adopt(
@@ -283,6 +283,7 @@ impl RouteState {
         let mut out = Vec::new();
         let mut shown = None;
         let mut start_refusal = None;
+        let mut refused_since = None;
         if let Some(old) = self.keys.remove(&key) {
             if old.token.is_some() {
                 tracing::info!(peer = %key.peer_id(), "a new handle replaces the daemon link");
@@ -294,6 +295,7 @@ impl RouteState {
             }
             shown = old.shown;
             start_refusal = old.start_refusal;
+            refused_since = old.refused_since;
             if let Some(status) = shown.as_mut() {
                 if status.state == ConnectionState::Connected {
                     status.state = ConnectionState::Reconnecting;
@@ -311,7 +313,7 @@ impl RouteState {
                 open: None,
                 last_failure: None,
                 failures: FailureLog::default(),
-                refused_since: None,
+                refused_since,
                 answer: Answer::None,
                 closed_by_user: false,
                 shown,
@@ -498,6 +500,14 @@ impl RouteState {
         out
     }
 
+    /// The same daemon is asked as if for the first time from now on: what its rule measures from the first refusal starts over.
+    // ADR-0554
+    pub fn ask_anew(&mut self, key: &DaemonKey) {
+        if let Some(route) = self.keys.get_mut(key) {
+            route.refused_since = None;
+        }
+    }
+
     /// The version refusal `token`'s dial recorded, when `token` is `key`'s current handle.
     pub fn version_refusal(&self, key: &DaemonKey, token: HandleToken) -> Option<VersionRefusal> {
         of_current_handle(self.keys.get(key), token).and_then(|route| route.refusal.get())
@@ -536,7 +546,7 @@ struct KeyRoute {
     open: Option<Generation>,
     last_failure: Option<FailureCause>,
     failures: FailureLog,
-    /// What the daemon has been refusing with, and since when — cleared by a connection.
+    /// What the daemon has been refusing with, and since when — carried across a re-add, cleared by a connection and by [`RouteState::ask_anew`].
     refused_since: Option<(CloseCode, Instant)>,
     answer: Answer,
     /// [`RouteState::close`] came — the answer stays "no band".

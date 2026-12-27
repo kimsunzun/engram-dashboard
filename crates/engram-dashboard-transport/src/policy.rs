@@ -129,6 +129,11 @@ pub struct Policy {
     /// **never appears**. ★Unverified — real reconnect time never measured★; the old shell has no such concept.
     pub live_dwell: Duration,
     pub reconnect: ReconnectPolicy,
+    /// Whether a [`crate::RejectKind::Retryable`] refusal is dialed again (default on). ★Off = the first refusal of any kind ends the attempts★, decided here and not by a consumer that reads the event
+    /// and closes: that one can be later than the first backoff. The refusal still arrives as [`crate::TransportEvent::ConnectFailed`] (`retry_in` `None`), then
+    /// [`crate::GaveUpReason::Rejected`].
+    // ADR-0346
+    pub retry_refused: bool,
     /// Outbound queue length (current shell value preserved).
     pub outbound_queue: usize,
     /// ★One handle's★ receiver-end ([`crate::Inbox`]) length (count): every [`crate::Registry::add`] · [`crate::Registry::attach`] sets up a line of this length (re-raising a name tag is a new line). Total held =
@@ -170,6 +175,7 @@ impl Default for Policy {
             supervisor_keepalive: true,
             live_dwell: Duration::from_secs(30),
             reconnect: ReconnectPolicy::default(),
+            retry_refused: true,
             outbound_queue: 512,
             inbound_queue: 512,
             frame_buffer: 512,

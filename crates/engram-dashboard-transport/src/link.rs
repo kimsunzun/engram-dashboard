@@ -153,7 +153,7 @@ pub trait LinkTx: Send + 'static {
     ///   lost). For a link the consumer must cut now ([`crate::Peer::abort`]). Same calling rules as [`LinkTx::close`]. ★May follow a
     ///   [`LinkTx::close`] that was cancelled mid-wait★ — an implementation must tolerate a second close. The default is [`LinkTx::close`] —
     ///   right for an adapter whose close does not wait for delivery (`ws` waits only for the close frame to be written, bounded by
-    ///   `write_deadline`; the in-memory harness); iroh overrides it.
+    ///   `write_deadline`); iroh and the in-memory harness override it.
     fn abort(&mut self, close: Close) -> BoxFuture<'_, ()> {
         self.close(close)
     }

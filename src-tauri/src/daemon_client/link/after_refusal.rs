@@ -28,6 +28,12 @@ pub struct AfterRefusal {
 }
 
 pub trait RefusalRule: Send + Sync {
+    /// Whether some refusal is asked again. `false` = every refusal is the last word, whatever [`Self::after`] says its band is: the handshake ends at the daemon's `Error` frame without waiting
+    /// for the close code, and the transport itself dials no refusal again (`Policy::retry_refused`), so nothing depends on how fast the driver acts.
+    fn asks_again(&self) -> bool {
+        true
+    }
+
     /// `refusal` = what the daemon said; `None` = a close code that names no refusal of ours. `asking_for` = how long this link has been getting the same answer.
     /// Runs on the connection driver, so it must not block.
     fn after(&self, refusal: Option<LinkRefusal>, asking_for: Duration) -> AfterRefusal;
@@ -39,6 +45,10 @@ pub trait RefusalRule: Send + Sync {
 pub struct StopAtOnce;
 
 impl RefusalRule for StopAtOnce {
+    fn asks_again(&self) -> bool {
+        false
+    }
+
     fn after(&self, _refusal: Option<LinkRefusal>, _asking_for: Duration) -> AfterRefusal {
         AfterRefusal {
             band: Band::NotConnected { refused: true },

@@ -657,13 +657,16 @@ fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
         ..published
     };
     let want = on.want(false).unwrap();
-    let config = iroh_config(
-        &want,
-        &Secret::from_bytes([2; 32]),
-        true,
-        "home",
-        offered_protocols(true),
-    );
+    let made = |loopback_only| {
+        iroh_config(
+            &want,
+            &Secret::from_bytes([2; 32]),
+            loopback_only,
+            "home",
+            offered_protocols(true),
+        )
+    };
+    let config = made(false);
     assert_eq!(config.relay, adapter::Helper::Default);
     assert_eq!(config.address_lookup, adapter::Helper::Default);
     assert_eq!(config.listen_port, 0);
@@ -676,11 +679,22 @@ fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
         })
     );
 
-    let kept = on_this_machine(config);
+    let kept = made(true);
     assert!(kept.loopback_only);
     assert_eq!(kept.relay, adapter::Helper::Disabled);
     assert_eq!(kept.address_lookup, adapter::Helper::Disabled);
     assert_eq!(kept.lan, None);
+}
+
+#[test]
+fn a_dev_daemon_stays_on_this_machine_only_when_its_environment_asks_for_it() {
+    for (value, stays) in [(Some("1"), true), (Some("0"), false), (None, false)] {
+        let settings = LinkSettings::daemon_in(|name| {
+            assert_eq!(name, "ENGRAM_DEV_PEER_LOOPBACK");
+            value.map(Into::into)
+        });
+        assert_eq!(settings.loopback_only, stays, "{value:?}");
+    }
 }
 
 /// ADR-0464 decision 3: the typed address only with External direct on; the last addresses with Same network or External direct on.

@@ -62,6 +62,7 @@ fn older_side(pc: u32) -> Option<OlderSide> {
 #[cfg(test)]
 mod tests {
     use super::super::store::tests::{pc, store};
+    use super::super::store::Edit;
     use super::*;
 
     const START: Duration = Duration::ZERO;
@@ -70,7 +71,7 @@ mod tests {
     #[test]
     fn each_answer_has_its_band_and_its_next_try() {
         let (_dir, store) = store();
-        store.set_pc(pc(1)).unwrap();
+        store.set(Edit::Pc(pc(1)));
         let rule = PhoneRule {
             store: store.clone(),
         };
@@ -106,13 +107,13 @@ mod tests {
             );
         }
 
-        store.mark_connected(store.entry());
+        assert!(store.connected(store.admission()));
         assert_eq!(
             after(not_added, START),
             (Band::NotAdded { removed: true }, NextTry::Never)
         );
         // Asked again by the person: waiting, as if never connected.
-        store.forget_connected().unwrap();
+        store.set(Edit::AskAgain);
         assert_eq!(after(not_added, START), (waiting, NextTry::After(EAGER)));
     }
 }

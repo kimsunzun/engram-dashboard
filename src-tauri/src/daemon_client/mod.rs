@@ -39,7 +39,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use connection::AttachedSink;
-pub use connection::{HandshakeError, PinnedFailure, StartAttempt};
+pub use connection::{HandshakeError, LinkChange, PinnedFailure, StartAttempt};
 pub use connection::{
     LAUNCH_CALLER_WAIT, LAUNCH_CLASS_ENVELOPES, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS,
 };
@@ -540,10 +540,14 @@ impl DaemonClient {
         self.link.network_changed();
     }
 
-    /// The endpoint source is about to name another daemon: ends the link, and what the shell and the pages keep of this one goes ([`events::DaemonEvents::daemon_replaced`]).
-    /// Requests that wait for an answer fail as after any lost link; later ones fail as not connected until the next connect.
-    pub fn leave_daemon(&self) {
-        self.link.leave_daemon();
+    /// Ends the link, runs `change` and connects anew, in one step no other connect can enter; for [`LinkChange::AnotherDaemon`] what the shell and the pages keep of this daemon goes
+    /// ([`events::DaemonEvents::daemon_replaced`]). Requests that wait for an answer fail as after any lost link. Contract: `LinkClient::replace_link`.
+    pub fn replace_link(
+        &self,
+        what: LinkChange,
+        change: Box<dyn FnOnce() + Send>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        self.link.replace_link(what, change)
     }
 
     // ── T6a: invoke command request/reply plane (spawn/kill/interrupt/write/resize/…) ─────────

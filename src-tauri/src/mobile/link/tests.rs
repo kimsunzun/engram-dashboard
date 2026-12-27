@@ -4,7 +4,6 @@
 // ADR-0552 · ADR-0554
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use engram_dashboard_protocol::handshake::AuthFrame;
@@ -18,6 +17,8 @@ use engram_dashboard_transport::iroh::{
 };
 use engram_dashboard_transport::testing::accepted_ends;
 use engram_dashboard_transport::{Frame, LinkRead, LinkRefusal, LinkRx, LinkTx, Listener};
+
+use futures_util::future::BoxFuture;
 
 use super::*;
 use crate::daemon_client::connection::LINK_IDLE_LIMIT;
@@ -166,17 +167,17 @@ impl Served {
 struct NoLock;
 
 impl MulticastLock for NoLock {
-    fn hold(&self, _: bool) {
+    fn hold(&self, _: bool) -> BoxFuture<'static, ()> {
         panic!("a loopback test searches no network");
     }
 }
 
 #[derive(Default)]
-struct Told(AtomicUsize);
+struct Told(Mutex<Vec<PhoneLinkState>>);
 
 impl PhoneLinkEvents for Told {
-    fn changed(&self, _: &PhoneLinkState) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+    fn changed(&self, state: &PhoneLinkState) {
+        self.0.lock().unwrap().push(state.clone());
     }
 }
 
@@ -215,9 +216,21 @@ impl Phone {
         }
     }
 
-    fn uses(&self, pc: &Pc) {
-        self.link
-            .set_pc(&pc.id.grouped(), "desk", Some(&pc.addr.to_string()))
+    /// A change of the page, on a blocking thread as the app makes it: it waits for the driver.
+    async fn change<T: Send + 'static>(
+        &self,
+        make: impl FnOnce(&Arc<PhoneLink>) -> T + Send + 'static,
+    ) -> T {
+        let link = self.link.clone();
+        tokio::task::spawn_blocking(move || make(&link))
+            .await
+            .unwrap()
+    }
+
+    async fn uses(&self, pc: &Pc) {
+        let (id, addr) = (pc.id.grouped(), pc.addr.to_string());
+        self.change(move |link| link.set_pc(&id, "desk", Some(&addr)))
+            .await
             .unwrap();
     }
 
@@ -268,12 +281,16 @@ async fn a_phone_without_a_pc_dials_nothing_and_every_setting_can_be_read_and_ch
         relay_on: false,
         relay: "https://relay.example".into(),
     };
-    phone.link.set_methods(relay.clone()).unwrap();
+    let wanted = relay.clone();
+    phone.change(|link| link.set_methods(wanted)).await.unwrap();
     assert_eq!(phone.link.state().methods, relay);
     let before = phone.id();
-    phone.link.new_id().unwrap();
+    phone.change(PhoneLink::new_id).await.unwrap();
     assert_ne!(phone.id(), before);
-    assert!(phone.told.0.load(Ordering::SeqCst) > 0);
+    wait_for("the page is told", || {
+        phone.told.0.lock().unwrap().last() == Some(&phone.link.state())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -311,7 +328,7 @@ async fn a_phone_waits_to_be_added_works_is_removed_and_asks_only_when_told_to()
     let mut pc = Pc::new(1).await;
     pc.answers(Err(LinkRefusal::NotAdded));
     let phone = Phone::new();
-    phone.uses(&pc);
+    phone.uses(&pc).await;
     phone.shows(Band::NotAdded { removed: false }).await;
     assert_eq!(*pc.asked.lock().unwrap(), [phone.id()]);
     assert!(!phone.connected_before());
@@ -329,11 +346,16 @@ async fn a_phone_waits_to_be_added_works_is_removed_and_asks_only_when_told_to()
     let asked = pc.asked();
     phone.glance();
     phone.client.network_changed();
-    // The connect is answered after both, so neither dialed when only it did.
-    assert!(phone.client.ensure().await.is_err());
+    // The page's own attaches ask nothing either.
+    for _ in 0..3 {
+        assert!(phone.client.ensure().await.is_err());
+    }
+    // The person's connect is answered after all of them, so none of them dialed when only it did.
+    assert!(phone.client.connect().await.is_err());
     assert_eq!(pc.asked(), asked + 1);
+    assert_eq!(phone.band(), Some(Band::NotAdded { removed: true }));
 
-    phone.link.ask_again().unwrap();
+    phone.change(PhoneLink::ask_again).await.unwrap();
     phone.shows(Band::NotAdded { removed: false }).await;
 }
 
@@ -342,7 +364,7 @@ async fn access_off_and_another_version_read_as_themselves() {
     let mut pc = Pc::new(1).await;
     pc.answers(Err(LinkRefusal::AccessOff));
     let phone = Phone::new();
-    phone.uses(&pc);
+    phone.uses(&pc).await;
     phone.shows(Band::AccessOff).await;
 
     // The version is refused behind the gate, after an `Error` frame that must not be read as the refusal.
@@ -380,14 +402,14 @@ async fn nothing_is_dialed_while_the_app_is_not_in_front() {
     let mut pc = Pc::new(1).await;
     let phone = Phone::new();
     phone.link.front(false);
-    phone.uses(&pc);
+    phone.uses(&pc).await;
     wait_for("the endpoint", || {
         phone.link.state().endpoint == PhoneEndpointWord::Up
     })
     .await;
     // The dialer holds one receiver, a dial that waits for the front another.
     wait_for("a dial that waits", || {
-        phone.link.in_front.receiver_count() == 2
+        phone.link.may_dial.receiver_count() == 2
     })
     .await;
     assert_eq!(pc.asked(), 0);
@@ -400,7 +422,7 @@ async fn nothing_is_dialed_while_the_app_is_not_in_front() {
 async fn a_return_keeps_a_fresh_link_and_replaces_an_old_one() {
     let mut pc = Pc::new(1).await;
     let phone = Phone::new();
-    phone.uses(&pc);
+    phone.uses(&pc).await;
     let mut served = pc.serve().await;
     phone.connected().await;
 
@@ -446,7 +468,7 @@ async fn another_pc_is_another_connection_and_the_first_one_fills_again() {
     let mut a = Pc::new(1).await;
     let mut b = Pc::new(2).await;
     let phone = Phone::new();
-    phone.uses(&a);
+    phone.uses(&a).await;
     let on_a = a.serve().await;
     phone.connected().await;
     let client = phone.client.clone();
@@ -458,7 +480,7 @@ async fn another_pc_is_another_connection_and_the_first_one_fills_again() {
             .await
     });
 
-    phone.uses(&b);
+    phone.uses(&b).await;
     assert!(
         under_way.await.unwrap().is_err(),
         "nobody is left to answer"
@@ -478,9 +500,10 @@ async fn another_pc_is_another_connection_and_the_first_one_fills_again() {
     );
 
     // An address of the same PC is another connection too; its name is not.
+    let (id, addr) = (b.id.to_text(), b.addr.to_string());
     phone
-        .link
-        .set_pc(&b.id.to_text(), "laptop", Some(&b.addr.to_string()))
+        .change(move |link| link.set_pc(&id, "laptop", Some(&addr)))
+        .await
         .unwrap();
     assert_eq!(phone.client.state(), ConnectionState::Connected);
     on_b.tx
@@ -492,10 +515,10 @@ async fn another_pc_is_another_connection_and_the_first_one_fills_again() {
     })
     .await;
 
-    phone.uses(&a);
+    phone.uses(&a).await;
     let _on_a = a.serve().await;
     phone.connected().await;
-    phone.link.remove_pc().unwrap();
+    phone.change(PhoneLink::remove_pc).await.unwrap();
     phone.shows(Band::NoPcAdded).await;
     let nobody = phone
         .client
@@ -510,14 +533,14 @@ async fn another_pc_is_another_connection_and_the_first_one_fills_again() {
 async fn a_new_id_goes_out_on_a_new_endpoint() {
     let mut pc = Pc::new(1).await;
     let phone = Phone::new();
-    phone.uses(&pc);
+    phone.uses(&pc).await;
     let served = pc.serve().await;
     phone.connected().await;
     wait_for("the mark", || phone.connected_before()).await;
     let old = phone.id();
 
     pc.answers(Err(LinkRefusal::NotAdded));
-    phone.link.new_id().unwrap();
+    phone.change(PhoneLink::new_id).await.unwrap();
     served.ended().await;
     // Not "removed": the PC never knew the new ID.
     phone.shows(Band::NotAdded { removed: false }).await;
@@ -531,7 +554,10 @@ async fn a_phone_whose_key_cannot_be_read_says_so_and_counts_its_tries() {
     std::fs::create_dir(dir.path().join("phone-key")).unwrap();
     let phone = Phone::on(dir);
     assert!(phone.dir.path().join("phone-key").is_dir());
-    phone.link.set_pc(&"ab".repeat(32), "desk", None).unwrap();
+    phone
+        .change(|link| link.set_pc(&"ab".repeat(32), "desk", None))
+        .await
+        .unwrap();
     phone.shows(Band::NotConnected { refused: false }).await;
     wait_for("a counted try", || phone.link.state().failed_tries > 0).await;
     let state = phone.link.state();
@@ -545,7 +571,7 @@ async fn androids_first_word_is_no_change_and_the_next_ones_dial() {
     pc.answers(Err(LinkRefusal::AccessOff));
     let phone = Phone::new();
     assert_eq!(phone.link.state().online, None);
-    phone.uses(&pc);
+    phone.uses(&pc).await;
     phone.shows(Band::AccessOff).await;
     let word = |online: bool, which: &str| Network {
         online,
@@ -560,4 +586,207 @@ async fn androids_first_word_is_no_change_and_the_next_ones_dial() {
     phone.link.network(word(true, "mobile"));
     let _served = pc.serve().await;
     phone.connected().await;
+}
+
+// ── one step, one snapshot, one order ──
+
+/// The link file cannot be written: a folder is in its place.
+fn break_saving(phone: &Phone) {
+    let file = phone.dir.path().join("phone-link.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_saved_leaves_the_link_and_the_pages_copies_alone() {
+    let mut a = Pc::new(1).await;
+    let b = Pc::new(2).await;
+    let phone = Phone::new();
+    phone.uses(&a).await;
+    let mut on_a = a.serve().await;
+    phone.connected().await;
+    wait_for("the mark", || phone.connected_before()).await;
+    // Its save is over when the next writer had its turn.
+    phone.change(|link| link.store.save_mark()).await;
+    break_saving(&phone);
+
+    let before = (phone.link.state(), phone.seen.seen());
+    let (id, addr) = (b.id.to_text(), b.addr.to_string());
+    let refused = phone.change(move |link| link.set_pc(&id, "b", Some(&addr)));
+    assert!(refused.await.is_err());
+    assert!(phone.change(PhoneLink::remove_pc).await.is_err());
+    assert_eq!((phone.link.state(), phone.seen.seen()), before);
+    assert_eq!(phone.client.state(), ConnectionState::Connected);
+    on_a.tx
+        .send(text(&AgentEvent::AgentListUpdated { agents: vec![] }))
+        .await
+        .unwrap();
+    wait_for("the link still works", || {
+        phone.seen.seen().iter().any(|line| line == "agent_list:0")
+    })
+    .await;
+    assert_eq!(b.asked(), 0);
+}
+
+// An attach of the page that found PC A right before the change must not leave the phone on A.
+#[tokio::test]
+async fn attaches_around_a_change_of_the_pc_end_at_the_new_one() {
+    let mut a = Pc::new(1).await;
+    let mut b = Pc::new(2).await;
+    let phone = Phone::new();
+    phone.uses(&a).await;
+    let _on_a = a.serve().await;
+    phone.connected().await;
+
+    let (id, addr, client) = (b.id.to_text(), b.addr.to_string(), phone.client.clone());
+    phone
+        .change(move |link| {
+            let store = link.store.clone();
+            let pc = read_pc(&id, "b", Some(&addr)).unwrap();
+            // As `set_pc`, with the page attaching while B is on disk and the phone still on A.
+            store.change(Edit::Pc(pc), |written| {
+                client.ensure_in_background();
+                link.take_over(written);
+                client.ensure_in_background();
+            })
+        })
+        .await
+        .unwrap();
+    let _on_b = b.serve().await;
+    phone.connected().await;
+    assert_eq!(phone.client.ensure().await, Ok(()));
+    assert_eq!((a.asked(), b.asked()), (1, 1));
+}
+
+#[tokio::test]
+async fn the_page_hears_of_the_new_pc_after_everything_of_the_old_one_went() {
+    let mut a = Pc::new(1).await;
+    let mut b = Pc::new(2).await;
+    let phone = Phone::new();
+    phone.uses(&a).await;
+    let _on_a = a.serve().await;
+    phone.connected().await;
+
+    // Asked in the very step that takes B over.
+    let at_the_change = Arc::new(Mutex::new(None));
+    let (seen, client, slot) = (
+        phone.seen.clone(),
+        phone.client.clone(),
+        at_the_change.clone(),
+    );
+    let (id, addr) = (b.id.to_text(), b.addr.to_string());
+    phone
+        .change(move |link| {
+            let pc = read_pc(&id, "b", Some(&addr)).unwrap();
+            link.store.change(Edit::Pc(pc), |written| {
+                let Written {
+                    link: what,
+                    take_over,
+                } = written;
+                let checked = Box::new(move || {
+                    *slot.lock().unwrap() = Some((seen.seen(), client.status().state));
+                    take_over();
+                });
+                link.take_over(Written {
+                    link: what,
+                    take_over: checked,
+                });
+            })
+        })
+        .await
+        .unwrap();
+    let (seen, state) = at_the_change.lock().unwrap().take().expect("it ran");
+    assert_eq!(seen.last().map(String::as_str), Some("daemon_replaced"));
+    assert_eq!(state, ConnectionState::Down);
+    let _on_b = b.serve().await;
+    phone.connected().await;
+}
+
+#[tokio::test]
+async fn a_snapshot_never_mixes_the_new_key_with_the_old_endpoint_and_its_number_only_goes_up() {
+    let phone = Phone::new();
+    wait_for("the endpoint", || {
+        phone.link.state().endpoint == PhoneEndpointWord::Up
+    })
+    .await;
+    let old = phone.link.state();
+    let between = phone
+        .change(|link| {
+            let mut between = None;
+            link.store
+                .new_key(|written| {
+                    (written.take_over)();
+                    // The endpoint has not heard of the key.
+                    between = Some(link.state());
+                    link.endpoint
+                        .apply(want(&link.store.view(), link.loopback_only));
+                })
+                .unwrap();
+            between.unwrap()
+        })
+        .await;
+    assert_ne!(between.id, old.id);
+    assert_eq!(between.endpoint, PhoneEndpointWord::Starting);
+    assert!(between.version > old.version);
+
+    wait_for("the new endpoint", || {
+        phone.link.state().endpoint == PhoneEndpointWord::Up
+    })
+    .await;
+    let last = phone.link.state();
+    assert_eq!(
+        phone.link.state(),
+        last,
+        "the same snapshot, the same number"
+    );
+    wait_for("the page has the last one", || {
+        phone.told.0.lock().unwrap().last() == Some(&last)
+    })
+    .await;
+    let told = phone.told.0.lock().unwrap();
+    assert!(told.windows(2).all(|two| two[0].version < two[1].version));
+}
+
+// The PC takes the phone off right after it let it in for the first time, before the mark is on the disk.
+#[tokio::test]
+async fn a_refusal_right_after_the_first_connection_reads_as_removed() {
+    let mut pc = Pc::new(1).await;
+    let phone = Phone::new();
+    phone.uses(&pc).await;
+    // No writer gets its turn.
+    let writing = phone.link.store.hold_writing();
+    let served = pc.serve().await;
+    phone.connected().await;
+    pc.answers(Err(LinkRefusal::NotAdded));
+    drop(served);
+    phone.shows(Band::NotAdded { removed: true }).await;
+    drop(writing);
+}
+
+#[tokio::test]
+async fn the_words_of_android_reach_the_driver_in_their_order() {
+    let mut pc = Pc::new(1).await;
+    let phone = Phone::new();
+    phone.uses(&pc).await;
+    let _served = pc.serve().await;
+    phone.connected().await;
+
+    // The adapter's look at the networks is behind the words, so a return is still under way when the app leaves again.
+    phone.link.front(false);
+    phone.link.front(true);
+    phone.link.front(false);
+    assert!(!*phone.link.may_dial.borrow());
+    // Heard after all of them: the driver's last word is that the app is away.
+    let (done, heard) = tokio::sync::oneshot::channel();
+    phone.link.after_the_words(done);
+    heard.await.unwrap();
+    assert!(
+        !*phone.link.may_dial.borrow(),
+        "the return before the last leaving opens nothing"
+    );
+    assert!(!phone.client.link.told_in_front().await);
+
+    phone.link.front(true);
+    wait_for("dials may begin", || *phone.link.may_dial.borrow()).await;
+    assert!(phone.client.link.told_in_front().await);
 }

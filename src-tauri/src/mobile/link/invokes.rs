@@ -13,7 +13,7 @@ type Link<'a> = State<'a, Arc<PhoneLink>>;
 /// Off the main thread: a change writes a file.
 async fn change(
     link: &Link<'_>,
-    make: impl FnOnce(&PhoneLink) -> Result<(), String> + Send + 'static,
+    make: impl FnOnce(&Arc<PhoneLink>) -> Result<(), String> + Send + 'static,
 ) -> Result<PhoneLinkState, String> {
     let link = link.inner().clone();
     tauri::async_runtime::spawn_blocking(move || make(&link).map(|()| link.state()))

@@ -316,6 +316,12 @@ impl LinkTx for MemTx {
             let _ = self.put(ClientMsg::Close(close));
         })
     }
+
+    /// As iroh's: gone at once, whether or not the link takes writes.
+    fn abort(&mut self, close: Close) -> BoxFuture<'_, ()> {
+        let _ = self.put(ClientMsg::Close(close));
+        Box::pin(async {})
+    }
 }
 
 struct MemRx {
