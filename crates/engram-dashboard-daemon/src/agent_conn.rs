@@ -1234,7 +1234,7 @@ mod tests {
     /// every reconnect with no expiry or reclaim path until the cap (ADR-0150 decision 3). The looking-up side is another connection, which also shows
     /// that connections of one factory see the same roster.
     /// Daemon-side regression net: the activation command runs outside the arrival-order lane, so a later command does not wait for its outcome (once,
-    /// one activation — typically 2s, backstop 15s — had to finish before the next command of the connection started).
+    /// one activation — typically 2 s, at most agent `LINK_RESOLUTION_BACKSTOP` — had to finish before the next command of the connection started).
     ///
     /// Measured with a nonexistent profile: it ends deterministically with no real process while the reply path is the same (classification ends before
     /// the `manager` lookup). The observation relies on the current-thread runtime of `#[tokio::test]`: a detached task is not polled until this test

@@ -3932,7 +3932,8 @@ pub fn create_and_start(
 
 /// The text of a create that registered the agent but did not start it:
 /// `agent '<name>' (<id>) was created but did not start: <cause> — it is registered and asleep, so <next> instead of
-/// creating another`. `<cause>` carries no instruction of its own (a "try again" reads as "create again"); `<next>`
+/// creating another`. `<cause>` carries no "try again" (it reads as "create again"; a start past its time limit says "start
+/// it again", the act `<next>` names); `<next>`
 /// says to start that agent by name — after fixing the listed items for a block, which does not clear by waiting.
 // ADR-0348
 pub fn created_but_not_started(name: &str, id: AgentId, error: &PtyError) -> String {

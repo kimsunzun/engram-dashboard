@@ -47,10 +47,12 @@ use crate::session_id::SessionId;
 use crate::transport::LinkResolution;
 use crate::types::MCP_SERVER_NAME;
 
-/// The whole handshake, the attach wait included. ★Below `manager::LINK_RESOLUTION_BACKSTOP`★ (15 s) — else the activation stops
-///   waiting before the handshake reports why it failed.
+/// The whole handshake, the process start and the attach wait included — 30 s, the default other ACP clients give it.
+///   `manager::LINK_RESOLUTION_BACKSTOP` and through it every launch wait (`types::LAUNCH_REPLY_BOUND_SECS`) are derived from it;
+///   the shell's restated launch bound follows by hand.
 // ADR-0475 decision 6
-pub(crate) const ACP_HANDSHAKE_BUDGET: Duration = Duration::from_secs(12);
+// ADR-0559
+pub(crate) const ACP_HANDSHAKE_BUDGET: Duration = Duration::from_secs(30);
 
 /// The header that carries a link generation's attach nonce on the MCP entry — not a secret. The daemon reads it on the MCP
 ///   `initialize` request (`McpAttachWatch`).
@@ -188,8 +190,13 @@ fn within_budget(inner: &Inner, deadline: Instant) -> Result<(), Failure> {
 }
 
 pub(super) fn over_budget() -> String {
+    late("the handshake did not finish")
+}
+
+/// The failure text of every start the budget ended: `what` = how far it got, then the limit and what to do.
+fn late(what: &str) -> String {
     format!(
-        "the handshake did not finish within {} s",
+        "{what}; the agent did not start within {} s — start it again",
         ACP_HANDSHAKE_BUDGET.as_secs()
     )
 }
@@ -532,13 +539,7 @@ fn request_marked<P: Serialize>(
         // The deadline first: an answer that arrived after it does not start the link late.
         if inner.clock.now() >= deadline {
             st.waiting.remove(&id);
-            return fail(
-                method_name,
-                format!(
-                    "{method_name}: no answer within {} s",
-                    ACP_HANDSHAKE_BUDGET.as_secs()
-                ),
-            );
+            return fail(method_name, late(&format!("{method_name}: no answer")));
         }
         if let Some(Waiting::Answer(Some(_))) = st.waiting.get(&id) {
             let Some(Waiting::Answer(Some(answer))) = st.waiting.remove(&id) else {
@@ -579,17 +580,12 @@ fn wait_attach(
 ) -> Result<(), Failure> {
     let core = inner.core();
     let (agent, epoch) = (core.id(), core.epoch());
-    let too_late = || {
-        format!(
-            "the mail channel did not attach: the {} s handshake budget ran out before the attach wait began",
-            ACP_HANDSHAKE_BUDGET.as_secs()
-        )
-    };
+    let too_late =
+        || late("the mail channel did not attach: the time ran out before the attach wait began");
     let never_bound = || {
-        format!(
-            "the mail channel did not attach: {opened_by} answered, but no binding of our MCP server was seen within the {} s handshake budget",
-            ACP_HANDSHAKE_BUDGET.as_secs()
-        )
+        late(&format!(
+            "the mail channel did not attach: {opened_by} answered, but no binding of our MCP server was seen"
+        ))
     };
     // A recorded failure report or the output's end wins over the deadline, even on the first pass.
     let mut asked = false;

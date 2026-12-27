@@ -240,7 +240,7 @@ pub(crate) fn command_request_id(
 /// The [`DispatchOrder`] decision.
 ///
 /// Only the activation three and ⟳ (`RefreshUsageLimits`) are detached: they wait inside dispatch for an outcome that may take
-/// seconds (activation: typically 2 s, backstop 15 s, ~20 s with teardown on a failure verdict; ⟳: until the query ends, cap
+/// seconds (activation: typically 2 s, at most agent `LINK_RESOLUTION_BACKSTOP`, plus a 5 s teardown on a failure verdict; ⟳: until the query ends, cap
 /// `usage_service::REPLY_WAIT_MAX`). Detaching opens no new window — duplicate activation is blocked by the manager's reservation
 /// (`SpawnReservation`) and `activation_in_flight`, which do not know the connection (residual window = ADR-0082).
 /// ★Order among these and later commands is not guaranteed★ (`SpawnProfile(X)` then `WriteStdin(X)` writes to an agent not
@@ -1411,7 +1411,7 @@ impl ConnectionCore {
                 match manager.agent_snapshot(profile_id) {
                     Some(profile) => {
                         // Hand this to the blocking pool, never call it here: `activate_profile` blocks until an outcome on a connection-declaring transport
-                        // (backstop 15 s) and, on a failure verdict, runs the teardown `session.kill` (pump join bounded by 5 s) — ~20 s with no yield point,
+                        // (agent `LINK_RESOLUTION_BACKSTOP`) and, on a failure verdict, runs the teardown `session.kill` (pump join bounded by 5 s) with no yield point,
                         // tying up an async worker (N stuck activations take N workers and stall other connections). `Kill` and `StopDaemon` do the same;
                         // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
                         let mgr = manager.clone();
@@ -2947,9 +2947,9 @@ mod tests {
         }
     }
 
-    /// Do not call activation directly on an async worker — it ties up that worker for up to 20 seconds.
+    /// Do not call activation directly on an async worker — it ties up that worker until the activation has its outcome.
     ///
-    /// `AgentManager::activate_profile` blocks until an outcome on a connection-declaring transport (backstop 15 s) and on a failure verdict
+    /// `AgentManager::activate_profile` blocks until an outcome on a connection-declaring transport (agent `LINK_RESOLUTION_BACKSTOP`) and on a failure verdict
     /// runs the teardown `session.kill` (pump join bounded by 5 s), with no yield point. Checked from source because worker exhaustion
     /// shows only under load and this repo avoids clock assertions. The bus sibling is covered by `blocking_handler`.
     /// Blind spots: `include_str!` is one file, so a third activation place in another daemon file is out of range; the window is 5 lines,
@@ -2981,7 +2981,7 @@ mod tests {
             let line = lines[i];
             assert!(
                 line.contains("mgr.activate_profile"),
-                "activation is called directly on an async worker — that worker is tied up for up to 20 seconds, and N blocked activations take N workers and stall other connections' commands too: {line}"
+                "activation is called directly on an async worker — that worker is tied up until the activation has its outcome, and N blocked activations take N workers and stall other connections' commands too: {line}"
             );
             let window = lines[i.saturating_sub(4)..=i].join("\n");
             assert!(

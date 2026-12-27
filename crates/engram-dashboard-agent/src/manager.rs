@@ -79,8 +79,10 @@ pub(crate) const EARLY_EXIT_WINDOW: Duration = Duration::from_secs(3);
 /// **writes** — a peer that does not read our stdin hangs `write_all` and leaves the link in `Connecting`, so `activate_profile` would block
 /// **forever** (one daemon dispatch worker). So this is 「giving up」, not 「deciding」: reaching it is a failure and **triggers the teardown
 /// below** (that kill also releases the hung write).
-/// ★It must be larger than the link's handshake cap★ — else a reasonless give-up covers a refusal with a reason (measured by the test rig).
-pub(crate) const LINK_RESOLUTION_BACKSTOP: Duration = Duration::from_secs(15);
+/// ★It must be larger than the link's handshake cap★ — else a reasonless give-up covers a refusal with a reason (measured by the test rig);
+/// so it is that cap plus 3 s.
+pub(crate) const LINK_RESOLUTION_BACKSTOP: Duration =
+    crate::acp::ACP_HANDSHAKE_BUDGET.saturating_add(Duration::from_secs(3));
 /// Spawn interval between agents during restore, and between the pending launches one pass of the `agent-preparing` thread opens
 /// (stagger to prevent concurrent bursts).
 const RESTORE_STAGGER: Duration = Duration::from_millis(200);
@@ -2326,7 +2328,7 @@ impl AgentManager {
     /// Resume polls up to EARLY_EXIT_WINDOW (3s), Fresh returns at once; links declaring one (ACP chat) — **both** wait for the connection
     /// outcome, a **signal** (ADR-0201) returning immediately normally (~130ms), capped by [`LINK_RESOLUTION_BACKSTOP`] (giving up, not deciding).
     /// The reactivation and in-flight guards return at once on either axis. A failure can return sooner when the diagnostic stream speaks first.
-    /// **Contract: call only on a blocking pool** — worst case is the backstop (15 s) plus the teardown's `session.kill` (pump join ≤ 5 s) with **no
+    /// **Contract: call only on a blocking pool** — worst case is that backstop plus the teardown's `session.kill` (pump join ≤ 5 s) with **no
     /// yield point**, so an async worker would be tied up and N stuck activations stop other connections' commands. The four production callers keep it
     /// (command bus behind `blocking_handler` in `crate::commands::make_table`; WS `Spawn` · `SpawnProfile` behind `spawn_blocking` in `connection_core`
     /// — `SpawnProfile` through `activate_profile_reporting`).

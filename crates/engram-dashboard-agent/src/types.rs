@@ -534,7 +534,7 @@ pub const LAUNCH_ADVISORY_FOLDER_WAIT_SECS: u64 = 2;
 /// The longest one launch may take to reply: the two folder waits + the resume early-exit window + the link
 /// backstop (both in `manager.rs`, after the folder checks — summed as an upper bound; a launch takes at most
 /// one of the two), plus a 5 s slack for parsing, locks, spawning and the reply (a failed link's 5 s teardown join
-/// falls inside it) = 85.
+/// falls inside it) = 103.
 // ADR-0360
 pub const LAUNCH_REPLY_BOUND_SECS: u64 = LAUNCH_REQUIRED_FOLDER_WAIT_SECS
     + LAUNCH_ADVISORY_FOLDER_WAIT_SECS
@@ -554,17 +554,17 @@ pub const LAUNCH_REPLY_BOUND_SECS: u64 = LAUNCH_REQUIRED_FOLDER_WAIT_SECS
 pub const LAUNCH_MARGIN_SECS: u64 = DAEMON_SWEEP_SECS + DAEMON_CALLER_MARGIN_SECS;
 
 /// How long a caller that waits **directly** on one launch waits: [`LAUNCH_REPLY_BOUND_SECS`] + [`LAUNCH_MARGIN_SECS`]
-/// = 88 — the shell's wait for `Spawn` · `SpawnByCwd` · `SpawnProfile`, also inside the `agent.spawnInto` relay.
+/// = 106 — the shell's wait for `Spawn` · `SpawnByCwd` · `SpawnProfile`, also inside the `agent.spawnInto` relay.
 // ADR-0360
 // ADR-0369
 pub const LAUNCH_CALLER_WAIT_SECS: u64 = LAUNCH_REPLY_BOUND_SECS + LAUNCH_MARGIN_SECS;
 
 /// The daemon's seat for a relayed launch-class name (`agent.spawnInto`): the owner's inner wait
-/// [`LAUNCH_CALLER_WAIT_SECS`] + [`LAUNCH_MARGIN_SECS`] = 91.
+/// [`LAUNCH_CALLER_WAIT_SECS`] + [`LAUNCH_MARGIN_SECS`] = 109.
 // ADR-0369
 pub const LAUNCH_RELAY_SEAT_SECS: u64 = LAUNCH_CALLER_WAIT_SECS + LAUNCH_MARGIN_SECS;
 
-/// The CLI's wait for every launch-class verb (agent launches and the long library file commands — ADR-0419): [`LAUNCH_RELAY_SEAT_SECS`] + [`LAUNCH_MARGIN_SECS`] = 94 — one value whether
+/// The CLI's wait for every launch-class verb (agent launches and the long library file commands — ADR-0419): [`LAUNCH_RELAY_SEAT_SECS`] + [`LAUNCH_MARGIN_SECS`] = 112 — one value whether
 /// the daemon answers the launch itself or relays it.
 // ADR-0369
 pub const LAUNCH_RELAY_CALLER_WAIT_SECS: u64 = LAUNCH_RELAY_SEAT_SECS + LAUNCH_MARGIN_SECS;
@@ -1289,8 +1289,8 @@ mod tests {
     fn launch_time_constants_hold_their_values() {
         assert_eq!(LAUNCH_REQUIRED_FOLDER_WAIT_SECS, 60);
         assert_eq!(LAUNCH_ADVISORY_FOLDER_WAIT_SECS, 2);
-        assert_eq!(LAUNCH_REPLY_BOUND_SECS, 85);
-        assert_eq!(LAUNCH_CALLER_WAIT_SECS, 88);
+        assert_eq!(LAUNCH_REPLY_BOUND_SECS, 103);
+        assert_eq!(LAUNCH_CALLER_WAIT_SECS, 106);
     }
 
     /// ADR-0369: every launch wait is the previous step + the one margin, and every nested pair holds
@@ -1330,7 +1330,7 @@ mod tests {
                 LAUNCH_RELAY_SEAT_SECS,
                 LAUNCH_RELAY_CALLER_WAIT_SECS
             ),
-            (3, 91, 94)
+            (3, 109, 112)
         );
     }
 

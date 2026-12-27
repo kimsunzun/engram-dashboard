@@ -499,7 +499,7 @@ impl CommandDeliveries {
     /// ★Without the sweeper "unknown" becomes "an answer that never comes"★ (TRD §4-④). Even if this one line is missing every normal round trip still runs so **the symptom shows only as one unanswered request** — an easy place to miss in assembly.
     /// ★Calling [`CommandDeliveries::drain`] on the way out is what bounds the shutdown★: a delivery task waits on its
     /// reply seat, and the **sending half of that seat lives in this table**. Ending without draining leaves those tasks
-    /// with nothing to wake them until their seat's deadline (7 s for an ordinary name, up to 91 s for a launch — ADR-0360),
+    /// with nothing to wake them until their seat's deadline (7 s for an ordinary name, up to [`LAUNCH_RELAY_SEAT`] for a launch — ADR-0360),
     /// so the table and the tasks outlive the moment the daemon reported it had stopped. Draining frees them all
     /// **at once**.
     /// ★Do not discard the returned handle★ — the assembly must wait on it for "the sweeper stopped" to be observed.
@@ -5444,7 +5444,7 @@ pub(crate) mod tests {
 
     /// ★Shutdown is bounded — it answers every remaining seat and those answers free the delivery tasks at once★
     /// Without the drain a delivery task waits on its reply seat whose **sending half lives in this table**, so nothing
-    /// wakes it until the seat's deadline (7 s ordinary, up to 91 s for a launch); meanwhile the table and the task
+    /// wakes it until the seat's deadline (7 s ordinary, up to [`LAUNCH_RELAY_SEAT`] for a launch); meanwhile the table and the task
     /// outlive the moment the daemon reported it had stopped.
     /// The sweeper is **waited on** to observe that fact — dropping the handle leaves this assertion nowhere to stand.
     #[tokio::test]

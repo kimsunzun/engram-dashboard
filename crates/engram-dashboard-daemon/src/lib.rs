@@ -709,8 +709,8 @@ async fn run_accept_loop(
     // ── command round trip cleanup (ADR-0154) ───────────────────────────────────────────────────
     // ★Waiting for the sweeper is what bounds the shutdown★: on its way out it answers every remaining seat
     //   (`CommandDeliveries::drain`) and those answers free the delivery tasks **at once**. Without the wait the seats
-    //   and tasks live on after "stopped" is logged, until each seat's own deadline (7 s ordinary, up to 91 s for a
-    //   launch — ADR-0360).
+    //   and tasks live on after "stopped" is logged, until each seat's own deadline (7 s ordinary, up to
+    //   `command_delivery::LAUNCH_RELAY_SEAT` for a launch — ADR-0360).
     // It comes here once regardless of the exit reason — three exit branches (StopDaemon · Ctrl-C · sender gone), and Ctrl-C does not touch the daemon shutdown watch.
     sweeper.stop().await;
 }
