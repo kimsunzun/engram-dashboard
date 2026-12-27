@@ -3,14 +3,19 @@
 //! The transport owns the socket: WS upgrade + Origin · Host check ([`accept_policy`]), the auth deadline, the single writer, keepalive (active ping · idle decision) and the close frame. This file owns what sits above: per connection one read task (reads that peer's lossless inbox),
 //! the arrival-order lane + byte budget + saturation disposition, the single `dispatch_task`, the overlapping `bypass_task`, and the teardown order.
 //!
+//! Two doors, neither reached through the other: [`Server::run`] accepts this PC's app (account check, then token), [`Server::serve_phone`] takes a phone's link that was accepted elsewhere (`super::client`).
+//!
 //! Connection lifetime — three ends:
 //! - dispatch finished (`ConnFlow::Close` · the lane closed after the read side stopped) → stop feeding · drain the priority lane · close the peer after flushing what is queued (`Peer::close_after_flush`).
 //! - the link ended on the write side (write failure · write deadline · idle · our own close) or a [`FrameSink`] send failed → stop feeding · drain the priority lane · abort dispatch.
 //! - the link ended on the read side (peer closed · read error) → the lanes close and dispatch drains what it holds; aborted at the first failed send or after one ping interval, so the last command of a client that sends and closes at once still runs, but a dispatch stuck in a handler does not hold the connection forever.
 //!
+//! A phone's connection has a fourth: its rights were taken away (`crate::phone::admission`) → close the link, drop what is queued, give the frame in progress one ping interval, then abort it. A body on the blocking pool finishes either way. The cut is watched for from the greeting on.
+//!
 //! In every branch `on_disconnect` runs before the fan-out list drops the connection, and the read task keeps draining the inbox to its end (`Closed` · `None`) after it stops feeding the lanes (transport receiver invariant 5).
 // ADR-0206
 // ADR-0310
+// ADR-0552
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -31,13 +36,15 @@ use futures_util::{Stream, StreamExt};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::auth::AuthCheck;
-use super::handshake::{DaemonHandshake, RefusedHandshake};
+use super::client::{self, PhoneGate};
+use super::handshake::{DaemonHandshake, PhoneHandshake, RefusedHandshake};
 use super::wire::{DaemonWire, RawIn, RawOut};
 use crate::account_gate::AccountGate;
 use crate::conn_port::{
-    ConnFlow, ConnId, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameError, FrameFanout,
-    FrameSink, Saturated,
+    ConnFlow, ConnId, ConnOrigin, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameError,
+    FrameFanout, FrameSink, Saturated,
 };
+use crate::phone::admission::{Admission, AdmissionBook};
 
 /// Per-connection outbound queue capacity: ReplayBuffer.max_events(4096) + control_slack(512) = 4608 — control headroom even when the whole replay fits (consistent with the output_core.rs invariant).
 const CONN_TX_CAP: usize = 4608;
@@ -377,6 +384,8 @@ pub(crate) struct Server {
     auth: Arc<AuthCheck>,
     /// The accept-time account check — a client of another OS account is refused before its first frame is read (ADR-0395).
     gate: AccountGate,
+    /// The daemon's phone admissions — cut when the server stops (ADR-0552).
+    phones: AdmissionBook,
     policy: Policy,
     /// The read-end wait ([`Server::run_connection`]) — after the read side ends, dispatch gets at most one ping interval.
     ping_interval: Duration,
@@ -396,7 +405,8 @@ fn inbox_stream(inbox: Inbox<DaemonWire>) -> InboxStream {
 impl Server {
     /// `expected_token` is this run's token (the one written to the owner-only token file) and `expected_protocol_version` the
     /// version to accept — both injected, so this layer reads neither. `conns` must be the registry the upper layer's fan-out sends
-    /// through (`DaemonWiring`). `clock` = [`Listening::clock`]. `gate` = the daemon's own account and the client-account lookup.
+    /// through (`DaemonWiring`). `clock` = [`Listening::clock`]. `gate` = the daemon's own account and the client-account lookup. `phones` = the daemon's one book of phone admissions.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         clock: Arc<dyn Clock>,
         conns: ConnRegistry,
@@ -405,6 +415,7 @@ impl Server {
         expected_protocol_version: u32,
         keepalive: KeepaliveConfig,
         gate: AccountGate,
+        phones: AdmissionBook,
     ) -> Arc<Self> {
         let policy = accepted_policy(keepalive);
         Arc::new(Self {
@@ -421,6 +432,7 @@ impl Server {
                 expected_protocol_version,
             )),
             gate,
+            phones,
             policy,
             ping_interval: keepalive.ping_interval,
             labels: AtomicU64::new(1),
@@ -428,7 +440,9 @@ impl Server {
     }
 
     /// Accepts until `stop` resolves, then closes every connection after flushing what each has queued (the stop `Ack` · a
-    /// last `Error`) and waits for them up to the flush deadline.
+    /// last `Error`) and waits for them up to the flush deadline. Phones are cut first — when the PC app asked for the stop that has
+    /// happened already (`connection_core::StopLatch`) — and a phone's link handed to [`Server::serve_phone`] from then on is closed with
+    /// "going away".
     pub(crate) async fn run(self: Arc<Self>, listening: Listening, stop: impl Future<Output = ()>) {
         let Listening {
             mut listener,
@@ -459,6 +473,7 @@ impl Server {
             }
         }
         drop(listener);
+        self.phones.close();
         if self
             .registry
             .close_all(self.policy.flush_timeout)
@@ -506,6 +521,59 @@ impl Server {
         }
     }
 
+    /// The phones' door (`super::client` — the order of its steps): takes a link accepted on the phones' protocol with its admission and returns the
+    ///   connection's whole life. ★An admission, never a bare link★ — what the phone may start hangs on it.
+    // Called by the peer link's hand-over (S75 L3); until then only the tests come in here.
+    // ADR-0552
+    #[allow(dead_code)]
+    pub(crate) fn serve_phone(
+        self: &Arc<Self>,
+        accepted: Accepted,
+        admission: Admission,
+        gate: Arc<dyn PhoneGate>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let remote = format!("phone {}", admission.phone());
+        let label = PeerId::new(format!(
+            "phone-{}",
+            self.labels.fetch_add(1, Ordering::Relaxed)
+        ));
+        let this = Arc::clone(self);
+        async move {
+            let handshake = Arc::new(PhoneHandshake::new(
+                this.auth.version_check(),
+                this.handlers.clone(),
+                remote.clone(),
+            ));
+            // A stopped server's registry closes it here with "going away", before any frame.
+            let (peer, inbox) = this.registry.attach(label, accepted, handshake);
+            let mut incoming = inbox_stream(inbox);
+            let live = tokio::select! {
+                live = wait_live(&mut incoming, &remote) => match live {
+                    Some(generation) => Ok(generation),
+                    None => return,
+                },
+                why = admission.until_cut() => Err(why),
+            };
+            let entered = live.and_then(|generation| {
+                gate.may_link(admission.phone())?;
+                // Last look before the greeting — a cut may have landed while the gate was asked.
+                admission.mark().map_or(Ok(generation), Err)
+            });
+            match entered {
+                Ok(generation) => {
+                    let origin = ConnOrigin::Phone(admission);
+                    this.run_live(peer, incoming, generation, remote, origin)
+                        .await
+                }
+                Err(why) => {
+                    tracing::info!(%remote, ?why, "phone refused at the door — closing");
+                    client::close(&peer, why);
+                    while incoming.next().await.is_some() {}
+                }
+            }
+        }
+    }
+
     async fn run_connection(
         self: Arc<Self>,
         peer: Peer<DaemonWire>,
@@ -516,7 +584,19 @@ impl Server {
         let Some(generation) = wait_live(&mut incoming, &remote).await else {
             return;
         };
+        self.run_live(peer, incoming, generation, remote, ConnOrigin::App)
+            .await
+    }
 
+    /// The operating phase and the cleanup of one connection, whichever door it came through.
+    async fn run_live(
+        self: Arc<Self>,
+        peer: Peer<DaemonWire>,
+        mut incoming: InboxStream,
+        generation: Generation,
+        remote: String,
+        origin: ConnOrigin,
+    ) {
         let conn_id = self.conns.alloc_id();
         let outlet = ConnOutlet {
             peer: peer.clone(),
@@ -527,10 +607,28 @@ impl Server {
 
         let write_end = Arc::new(Notify::new());
         let frames: Arc<dyn FrameSink> = Arc::new(ConnFrameSink::new(outlet, write_end.clone()));
-        let handler = self.handlers.handler_for(conn_id);
+        let handler = self.handlers.handler_for(conn_id, origin.clone());
 
         // This must come before spawning the tasks so command dispatch cannot get ahead of the greeting.
-        handler.on_connect(conn_id, &frames).await;
+        // `biased`, the greeting first: `on_disconnect` below is only for a handler whose `on_connect` began (port contract).
+        // ADR-0552
+        let cut_while_greeted = tokio::select! {
+            biased;
+            () = handler.on_connect(conn_id, &frames) => None,
+            why = origin.until_cut() => Some(why),
+        };
+        if let Some(why) = cut_while_greeted {
+            tracing::info!(
+                conn = conn_id,
+                ?why,
+                "a phone's rights were taken away while it was greeted → closing its link"
+            );
+            client::close(&peer, why);
+            handler.on_disconnect(conn_id);
+            self.conns.unregister(conn_id);
+            while incoming.next().await.is_some() {}
+            return;
+        }
 
         // Inbound queue = the boundary between the read layer and the processing layer: reading only takes from the inbox and puts here; handler calls are borne by [`dispatch_task`] in arrival order. Capacity and saturation basis: [`CONN_RX_CAP`].
         let (inbound_tx, inbound_rx) = mpsc::channel::<Inbound>(CONN_RX_CAP);
@@ -557,6 +655,7 @@ impl Server {
             frames.clone(),
             handler.clone(),
             conn_id,
+            origin.clone(),
         ));
         let mut dispatch_handle = tokio::spawn(dispatch_task(
             inbound_rx,
@@ -564,6 +663,7 @@ impl Server {
             frames,
             handler.clone(),
             conn_id,
+            origin.clone(),
         ));
 
         // Explicitly abort the survivor: a dropped JoinHandle detaches the task, so select on `&mut` (handle not consumed) and abort the losing side.
@@ -574,8 +674,33 @@ impl Server {
             _ = &mut dispatch_handle => {
                 tracing::debug!(conn = conn_id, "dispatch_task ended → stop read · drain bypass · close + cleanup after draining");
                 let _ = stop_feeding.send(());
+                // The mark can end dispatch and be seen here before its own branch below: the link goes first there too.
+                if let Some(why) = origin.mark() {
+                    client::close(&peer, why);
+                }
                 finish_bypass_lane(bypass_handle, conn_id).await;
-                let _closing = peer.close_after_flush(CloseCode::GOING_AWAY, "");
+                match origin.mark() {
+                    Some(why) => client::close(&peer, why),
+                    None => {
+                        let _closing = peer.close_after_flush(CloseCode::GOING_AWAY, "");
+                    }
+                }
+            }
+            why = origin.until_cut() => {
+                // The link first. The mark ends both lanes before their next frame, so what is queued is dropped. The frame in progress gets the time
+                //   it gets after a hang-up: a stuck one must not keep the phone's subscriptions alive (`on_disconnect` ends them). An abort drops the
+                //   wait only — a body on the blocking pool finishes.
+                tracing::info!(conn = conn_id, ?why, "a phone's rights were taken away → closing its link");
+                let _ = stop_feeding.send(());
+                client::close(&peer, why);
+                if tokio::time::timeout(self.ping_interval, &mut dispatch_handle)
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!(conn = conn_id, "one ping period after the cut — dispatch abort");
+                    dispatch_handle.abort();
+                }
+                finish_bypass_lane(bypass_handle, conn_id).await;
             }
             () = write_end.notified() => {
                 tracing::debug!(conn = conn_id, "send failed → stop read · drain bypass · dispatch abort + cleanup");
@@ -881,14 +1006,20 @@ async fn feed_lanes<S>(
 ///
 /// This serialization is the real thing behind the upper layer's order invariants: inputs to the same agent · input lease acquisition and the input after it · subscribe/unsubscribe on one connection · command registry registration and its diff all hang on arrival order, kept only by this task being one and awaiting one at a time
 /// (contract: `conn_port::ConnectionHandler`). A second consumer or scattering with spawn breaks all four at once — peeling a long-running command off the lane is the upper layer's job.
+/// A phone that lost its rights has its queue dropped, not drained (ADR-0552) — also after the link is gone, while this task drains what the phone sent before it hung up.
 async fn dispatch_task(
     mut inbound_rx: mpsc::Receiver<Inbound>,
     rx_bytes: RxBytes,
     frames: Arc<dyn FrameSink>,
     handler: Arc<dyn ConnectionHandler>,
     conn_id: ConnId,
+    origin: ConnOrigin,
 ) {
     while let Some(item) = inbound_rx.recv().await {
+        if let Some(why) = origin.mark() {
+            tracing::debug!(conn = conn_id, ?why, "phone cut — dropping what is queued");
+            break;
+        }
         let len = item.payload_len();
         let flow = match item {
             Inbound::Text(text) => handler.on_text(conn_id, text.as_str(), &frames).await,
@@ -918,8 +1049,13 @@ async fn bypass_task(
     frames: Arc<dyn FrameSink>,
     handler: Arc<dyn ConnectionHandler>,
     conn_id: ConnId,
+    origin: ConnOrigin,
 ) {
     while let Some(item) = bypass_rx.recv().await {
+        // As in [`dispatch_task`].
+        if origin.mark().is_some() {
+            break;
+        }
         let flow = match item {
             Inbound::Text(text) => handler.on_text(conn_id, text.as_str(), &frames).await,
             Inbound::Binary(payload) => handler.on_binary(conn_id, &payload, &frames).await,

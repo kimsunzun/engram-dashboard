@@ -8,10 +8,13 @@
 //! ★Vocabulary wall★ — the agent vocabulary reaches this module only through the `conn_port` contract
 //! (`ConnectionHandlerFactory::handshake_error_frame` · the handler calls); nothing here decodes a command.
 //!
+//! [`client`] is the phones' side of the same server (its own head · ADR-0552).
+//!
 //! [`peer`] is the separate daemon ↔ daemon link (its own head) — it shares nothing with the shell link above.
-// ADR-0310, ADR-0389
+// ADR-0310, ADR-0389, ADR-0552
 
 mod auth;
+pub(crate) mod client;
 mod handshake;
 // The daemon starts and stops the peer link (`run`), the `peer.*` commands drive its trust operations, and mail and the agent directory
 //   ride on it (`messaging_host`).

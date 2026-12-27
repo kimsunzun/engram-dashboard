@@ -74,11 +74,14 @@ use engram_dashboard_protocol::{
 
 use tokio::sync::watch;
 
-use crate::command_delivery::{CommandDeliveries, LocalCommands, OutcomeLanding};
+use crate::command_delivery::{Caller, CommandDeliveries, LocalCommands, OutcomeLanding};
 use crate::command_roster::CommandRoster;
-use crate::conn_port::{ConnId, FrameFanout};
+use crate::conn_port::{ConnId, ConnOrigin, FrameFanout};
 use crate::control::registry::ControlRegistry;
 use crate::peer_state::PeerStateHub;
+use crate::phone::admission::AdmissionBook;
+use crate::phone::rights::{self, FrameRight};
+use crate::phone::size_notice::PhoneSizeNotice;
 use crate::usage_service::book::RequestKind;
 use crate::usage_service::UsageService;
 use engram_dashboard_command::{
@@ -311,6 +314,10 @@ pub(crate) fn dispatch_order(cmd: &AgentCommand) -> DispatchOrder {
 /// The lifetime state of one connection, shared by dispatch (`on_text`) and cleanup (`on_disconnect`).
 pub struct ConnectionSession {
     pub conn_id: ConnId,
+    /// Who is at the other end. Whatever runs for this connection holds this session, or the [`Caller`] made from it — that keeps a phone's
+    /// admission in the book until the last of it ended (`crate::phone::admission`).
+    // ADR-0552
+    pub origin: ConnOrigin,
     /// (agent_id → sink_id) registered by this connection — unsubscribed in cleanup.
     pub subs: Arc<Mutex<HashMap<AgentId, SinkId>>>,
     /// (agent_id, viewport_id) pairs registered by this connection — cleaned from the viewport negotiation map in cleanup.
@@ -326,17 +333,37 @@ pub struct ConnectionSession {
     /// Saturation is decided per frame, so without a latch it would flood the file log. A cancel-family command passed through is
     /// logged every time outside the latch: rare, and the only trace of what unblocked the lane.
     pub(crate) saturated_warned: AtomicBool,
+    /// Whether this phone was already warned about once for a frame that is for the PC only (as `stray_outcome_warned`).
+    phone_refusal_warned: AtomicBool,
 }
 
 impl ConnectionSession {
-    pub fn new(conn_id: ConnId) -> Self {
+    /// A session of this PC's app.
+    #[cfg(test)]
+    pub(crate) fn new(conn_id: ConnId) -> Self {
+        Self::of(conn_id, ConnOrigin::App)
+    }
+
+    pub fn of(conn_id: ConnId, origin: ConnOrigin) -> Self {
         Self {
             conn_id,
+            origin,
             subs: Arc::new(Mutex::new(HashMap::new())),
             owned_viewports: Arc::new(Mutex::new(Vec::new())),
             claimed_owner_warned: AtomicBool::new(false),
             stray_outcome_warned: AtomicBool::new(false),
             saturated_warned: AtomicBool::new(false),
+            phone_refusal_warned: AtomicBool::new(false),
+        }
+    }
+
+    /// This connection as the caller of a command it sent — the one place an origin becomes a caller, so a phone is never typed as the person at
+    /// the PC.
+    // ADR-0553
+    fn caller(&self) -> Caller {
+        match &self.origin {
+            ConnOrigin::App => Caller::Shell(self.conn_id),
+            ConnOrigin::Phone(admission) => Caller::Phone(self.conn_id, admission.clone()),
         }
     }
 
@@ -357,6 +384,18 @@ impl ConnectionSession {
     // ADR-0150
     pub fn owner_token(&self) -> OwnerToken {
         CommandRoster::owner_of(self.conn_id)
+    }
+}
+
+/// The last look before a body that waited for a blocking-pool thread starts: `Err` = the phone was cut meanwhile and nothing may start.
+/// ★The first line of every `spawn_blocking` closure in `dispatch`★ that starts work for the connection.
+// ADR-0552
+fn may_start(origin: &ConnOrigin) -> Result<(), PtyError> {
+    match origin.mark() {
+        None => Ok(()),
+        Some(_) => Err(PtyError::SpawnFailed(
+            "this phone's access was taken away before the request started".to_string(),
+        )),
     }
 }
 
@@ -1206,8 +1245,34 @@ fn kind_to_action(kind: ReplayKind) -> SubscribeAction {
 #[derive(Default)]
 pub struct StopLatch {
     stopping: AtomicBool,
+    phones: AdmissionBook,
     #[cfg(test)]
     pub(crate) shutdowns_spawned: std::sync::atomic::AtomicUsize,
+}
+
+impl StopLatch {
+    pub(crate) fn new(phones: AdmissionBook) -> Self {
+        Self {
+            phones,
+            ..Self::default()
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Sets the latch; `true` = this call did, so its caller shuts the daemon down. ★Phones are cut in this step★: ending the agents takes
+    /// seconds, and the network layer hears of the stop only after it — a phone could start another agent meanwhile. The PC app's connections
+    /// are not touched.
+    // ADR-0552
+    fn set(&self) -> bool {
+        let first = !self.stopping.swap(true, Ordering::SeqCst);
+        if first {
+            self.phones.close();
+        }
+        first
+    }
 }
 
 /// Created anew per connection (`agent_conn::AgentConnections::handler_for`). What is one per server is that factory; every field
@@ -1233,6 +1298,8 @@ pub struct ConnectionCore {
     usage: Arc<UsageService>,
     /// The peer-state subscriptions and the app route for questions (ADR-0394).
     peer_state: Arc<PeerStateHub>,
+    // ADR-0555
+    size_notice: Arc<PhoneSizeNotice>,
     shutdown_tx: watch::Sender<bool>,
     stop: Arc<StopLatch>,
     /// The harness registry the create arms check ids and read modes through — the manager's own port
@@ -1255,6 +1322,7 @@ impl ConnectionCore {
         locals: Arc<dyn LocalCommands>,
         usage: Arc<UsageService>,
         peer_state: Arc<PeerStateHub>,
+        size_notice: Arc<PhoneSizeNotice>,
         shutdown_tx: watch::Sender<bool>,
         stop: Arc<StopLatch>,
     ) -> Self {
@@ -1270,6 +1338,7 @@ impl ConnectionCore {
             locals,
             usage,
             peer_state,
+            size_notice,
             shutdown_tx,
             stop,
             harnesses,
@@ -1288,6 +1357,19 @@ impl ConnectionCore {
 
     pub fn peer_state(&self) -> &PeerStateHub {
         &self.peer_state
+    }
+
+    pub(crate) fn size_notice(&self) -> &PhoneSizeNotice {
+        &self.size_notice
+    }
+
+    /// ★The one way a viewer's size reaches a terminal★ — a call of the manager's `resize` elsewhere would leave a phone drawing the old size.
+    // ADR-0555
+    pub(crate) fn resize(&self, agent_id: AgentId, cols: u16, rows: u16) -> Result<(), PtyError> {
+        if self.manager.resize(agent_id, cols, rows)? {
+            self.size_notice.size_changed();
+        }
+        Ok(())
     }
 
     pub fn multiview(&self) -> &MultiViewState {
@@ -1340,8 +1422,13 @@ impl ConnectionCore {
         ))
     }
 
+    /// ★Every frame of every lane enters here★ — in arrival order, past a saturated lane or detached — so this is where a phone's rights are read
+    /// (`crate::phone`): a cut phone starts nothing, and the rights table decides before anything looks at the frame. A path that reaches the manager
+    /// for a connection without passing here goes around both.
+    ///
     /// sink.enqueue failure (SinkError) is ignored: the adapter's enqueue is non-blocking (try_send), so on a saturated queue it
     /// drops and signals close at once; the end point (connection close) is the same either way.
+    // ADR-0552, ADR-0553
     pub async fn dispatch(
         &self,
         cmd: AgentCommand,
@@ -1349,6 +1436,38 @@ impl ConnectionCore {
         sink: &dyn OutboundSink,
     ) -> DispatchFlow {
         use engram_dashboard_protocol::RequestId;
+
+        if let ConnOrigin::Phone(admission) = &session.origin {
+            if let Some(why) = admission.mark() {
+                // No answer: the link is being closed on the same mark (`link::server`).
+                tracing::debug!(
+                    conn = session.conn_id,
+                    ?why,
+                    "a cut phone's frame was dropped"
+                );
+                return DispatchFlow::Continue;
+            }
+            match rights::frame(&cmd) {
+                FrameRight::Allowed => {}
+                FrameRight::NoEffect => {
+                    if let Some(request_id) = command_request_id(&cmd) {
+                        let _ = sink.enqueue(Outbound::event(AgentEvent::Ack { request_id }));
+                    }
+                    return DispatchFlow::Continue;
+                }
+                FrameRight::Refused => {
+                    if !session.phone_refusal_warned.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            conn = session.conn_id,
+                            phone = %admission.phone(),
+                            "a phone sent a frame that is for the PC only — refused (logged once per connection)"
+                        );
+                    }
+                    send_error(sink, command_request_id(&cmd), rights::frame_refusal());
+                    return DispatchFlow::Continue;
+                }
+            }
+        }
 
         let manager = &self.manager;
         let multiview = &self.multiview;
@@ -1415,7 +1534,9 @@ impl ConnectionCore {
                         // tying up an async worker (N stuck activations take N workers and stall other connections). `Kill` and `StopDaemon` do the same;
                         // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
                         let mgr = manager.clone();
+                        let origin = session.origin.clone();
                         let started = tokio::task::spawn_blocking(move || {
+                            may_start(&origin)?;
                             mgr.activate_profile_reporting(
                                 &profile,
                                 SpawnMode::Fresh,
@@ -1463,10 +1584,14 @@ impl ConnectionCore {
                 // Off the async worker: `kill_agent` blocks until the transport shuts down, and a blocked worker starves tasks in its unstealable
                 // LIFO slot, this connection's writer included (T-79). Awaited, so the reply still follows the kill.
                 let mgr = manager.clone();
-                let result = tokio::task::spawn_blocking(move || mgr.kill_agent(agent_id))
-                    .await
-                    .map_err(|e| format!("kill task failed: {e}"))
-                    .and_then(|killed| killed.map_err(|e| e.to_string()));
+                let origin = session.origin.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    may_start(&origin)?;
+                    mgr.kill_agent(agent_id)
+                })
+                .await
+                .map_err(|e| format!("kill task failed: {e}"))
+                .and_then(|killed| killed.map_err(|e| e.to_string()));
                 reply(sink, request_id, result);
             }
 
@@ -1518,7 +1643,7 @@ impl ConnectionCore {
                     // No viewport_id (v1 frontend) = bypass negotiation, resize directly to that size.
                     None => (cols, rows),
                 };
-                if let Err(e) = manager.resize(agent_id, target.0, target.1) {
+                if let Err(e) = self.resize(agent_id, target.0, target.1) {
                     send_error(sink, None, format!("resize failed: {e}"));
                 }
             }
@@ -1588,7 +1713,7 @@ impl ConnectionCore {
             } => {
                 // ADR-0350 decision 4: while a stop runs, any `StopDaemon` (any connection, any `force`) only joins — checked before the
                 //   force policy, so a joiner is not refused for the agents the running stop is ending.
-                if self.stop.stopping.load(Ordering::SeqCst) {
+                if self.stop.is_set() {
                     reply(sink, request_id, Ok(()));
                     return DispatchFlow::Close;
                 }
@@ -1617,7 +1742,7 @@ impl ConnectionCore {
                 // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
                 // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
                 // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
-                if !self.stop.stopping.swap(true, Ordering::SeqCst) {
+                if self.stop.set() {
                     #[cfg(test)]
                     self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
                     let mgr = manager.clone();
@@ -1688,8 +1813,10 @@ impl ConnectionCore {
                 //   process creation synchronously with no yield. The canonical reason is the same comment on the `Spawn` arm above.
                 // TRD S25 §5-2 4
                 let mgr = manager.clone();
+                let origin = session.origin.clone();
                 // ADR-0348
                 let joined = tokio::task::spawn_blocking(move || {
+                    may_start(&origin).map_err(CreateRefused::NotCreated)?;
                     create_and_start(
                         mgr.as_ref(),
                         &roster,
@@ -1813,17 +1940,21 @@ impl ConnectionCore {
                 // ADR-0520 decision 6: off the async worker — the default-preset check reads under the library lock, which a
                 //   write may hold; awaited, so the reply still follows the create.
                 let mgr = manager.clone();
-                let created = tokio::task::spawn_blocking(move || loop {
-                    let setting = mgr.new_agent_preset();
-                    let mut attached = profile.clone();
-                    setting.apply_to(&mut attached, mgr.default_preset_present());
-                    match mgr.try_create_agent_if(attached, |now| *now == setting) {
-                        Ok(Some(stored)) => break Ok(stored),
-                        Ok(None) => tracing::debug!(
-                            conn_id,
-                            "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
-                        ),
-                        Err(e) => break Err(e),
+                let origin = session.origin.clone();
+                let created = tokio::task::spawn_blocking(move || {
+                    may_start(&origin)?;
+                    loop {
+                        let setting = mgr.new_agent_preset();
+                        let mut attached = profile.clone();
+                        setting.apply_to(&mut attached, mgr.default_preset_present());
+                        match mgr.try_create_agent_if(attached, |now| *now == setting) {
+                            Ok(Some(stored)) => break Ok(stored),
+                            Ok(None) => tracing::debug!(
+                                conn_id,
+                                "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
+                            ),
+                            Err(e) => break Err(e),
+                        }
                     }
                 })
                 .await;
@@ -1924,9 +2055,11 @@ impl ConnectionCore {
                         //   harness fails this wake with its reason (recorded — ADR-0082).
                         let mgr = manager.clone();
                         let profile_for_task = profile.clone();
+                        let origin = session.origin.clone();
                         // ADR-0441: one launch budget for this wake — the mode decision and the activation answer within
                         //   the same deadline.
                         let started = tokio::task::spawn_blocking(move || {
+                            may_start(&origin)?;
                             let call = launch_budget();
                             let mode = mgr.activation_mode(&profile_for_task, resume, &call)?;
                             mgr.activate_profile_within(
@@ -2247,6 +2380,7 @@ impl ConnectionCore {
                     self.deliveries.clone(),
                     Arc::clone(&self.locals),
                     conn_id,
+                    session.caller(),
                     envelope,
                     crate::command_delivery::ENTRANCE_SOCKET,
                 ));
@@ -2280,12 +2414,13 @@ impl ConnectionCore {
                 let request_id = reply.request_id;
                 // The two causes differ in weight: "no place to attach" is a normal race (deadline passed first); "never delegated" is an impossible
                 //   frame that would drown in the former's noise.
-                let refusal = match self.deliveries.complete(reply) {
+                let refusal = match self.deliveries.complete(conn_id, reply) {
                     OutcomeLanding::Attached => {
                         tracing::debug!(conn = conn_id, %request_id, "attached the command outcome to its round trip");
                         return DispatchFlow::Continue;
                     }
                     OutcomeLanding::NoSeat => "no round trip is waiting for this outcome — it may have passed its deadline, or nothing asked for it",
+                    OutcomeLanding::NotAsked => "this command was not sent to this connection, and only the connection it was sent to answers it",
                     OutcomeLanding::NotDelegated => "this daemon answers that command itself, so it never handed it to anyone and takes no outcome for it",
                 };
                 // Only the first is a warn, the rest debug (latch: `stray_outcome_warned` doc).
@@ -2770,7 +2905,7 @@ pub fn agent_list_event(manager: &Arc<AgentManager>) -> AgentEvent {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::conn_port as frame_port;
     use engram_dashboard_protocol::{CommandListEntry, RequestId};
@@ -3333,6 +3468,10 @@ mod tests {
         let locals = locals(&manager_for_locals, &multiview);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let control_registry = Arc::new(ControlRegistry::new());
+        let size_notice = PhoneSizeNotice::new(
+            Arc::new(engram_dashboard_transport::SystemClock),
+            Box::new(|| None),
+        );
         let core = ConnectionCore::new(
             manager,
             multiview,
@@ -3344,6 +3483,7 @@ mod tests {
             locals,
             crate::usage_service::fakes::idle_service(),
             PeerStateHub::new(),
+            size_notice,
             shutdown_tx,
             Arc::default(),
         );
@@ -4188,7 +4328,7 @@ mod tests {
     }
 
     // ── the two WS commands for the pending input list (ADR-0231) ───────────────────────────────────────
-    mod queued_seam {
+    pub(crate) mod queued_seam {
         use std::sync::atomic::AtomicU8;
         use std::sync::Arc;
 
@@ -4260,7 +4400,7 @@ mod tests {
 
         /// Plugs in a live session whose roster is filled with `events`. The mid-turn input policy is `None` (no public seam carries a policy
         /// on an injected session), so cancelling is always NOT_FOUND like every backend today.
-        pub(super) fn insert(
+        pub(crate) fn insert(
             manager: &Arc<AgentManager>,
             epoch: u32,
             events: Vec<QueuedInputEvent>,
@@ -4278,7 +4418,7 @@ mod tests {
         }
 
         /// A live session whose transport runs `on_shutdown` when it is shut down (killed).
-        pub(super) fn insert_with_shutdown(
+        pub(crate) fn insert_with_shutdown(
             manager: &Arc<AgentManager>,
             on_shutdown: impl Fn() + Send + Sync + 'static,
         ) -> AgentId {
@@ -5315,6 +5455,7 @@ mod tests {
                         "agent.setWorkspace",
                         "agent.spawn",
                         "harness.list",
+                        "host.folders",
                         "library.addMount",
                         "library.copy",
                         "library.delete",

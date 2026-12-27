@@ -147,7 +147,7 @@ impl CommandRoster {
             .map(|conn| conn.owner.clone())
     }
 
-    /// The frame outlet of the connection the owner token is currently attached to. Absent (`None`) = no currently attached connection holds that token — it cannot tell "never attached" from "dropped mid round trip". When the query answered `Available` and then absence comes out here,
+    /// The connection the owner token is currently attached to, and its frame outlet. The connection id is what the delivery checks the owner's answer against (`command_delivery::CommandDeliveries::complete`). Absent (`None`) = no currently attached connection holds that token — it cannot tell "never attached" from "dropped mid round trip". When the query answered `Available` and then absence comes out here,
     /// the caller answers `OUTCOME_UNKNOWN` (ADR-0154); do not fold it into owner-absent (false certainty; precedent: the tool crate's `route.rs` `forwarding_unknown` and the correlation-key mismatch branch).
     ///
     /// Only a handle copy goes out and the lock ends here — the caller sends outside the lock (ADR-0006 · header).
@@ -157,12 +157,12 @@ impl CommandRoster {
     /// (same root as the "known mismatch" of [`CommandRoster::detach`]).
     /// Known cost: it scans the table linearly while locked; connections have no cap (the accept loop has no concurrent limit) and delivery queries once per command, so growth contends with registration and cleanup for the lock. A reverse index is outside this slice.
     // ADR-0154
-    pub fn sink_of(&self, owner: &OwnerToken) -> Option<Arc<dyn FrameSink>> {
+    pub fn sink_of(&self, owner: &OwnerToken) -> Option<(ConnId, Arc<dyn FrameSink>)> {
         self.lock()
             .live
-            .values()
-            .find(|conn| conn.owner == *owner)
-            .map(|conn| conn.sink.clone())
+            .iter()
+            .find(|(_, conn)| conn.owner == *owner)
+            .map(|(conn_id, conn)| (*conn_id, conn.sink.clone()))
     }
 
     /// The frame outlet of one connection — used when a delivery sends the reply back (sibling [`CommandRoster::sink_of`] looks up by owner token).
@@ -736,9 +736,10 @@ mod tests {
             OwnerLookup::Available(owner) => owner,
             other => panic!("there must be an owner: {other:?}"),
         };
-        let found = roster
+        let (conn_id, found) = roster
             .sink_of(&owner)
             .expect("an attached owner has a path to reach");
+        assert_eq!(conn_id, 1, "the connection it leads to is named");
         ping(&found, "envelope");
 
         assert_eq!(
@@ -865,13 +866,15 @@ mod tests {
         ping(
             &roster
                 .sink_of(&CommandRoster::owner_of(1))
-                .expect("owner 1"),
+                .expect("owner 1")
+                .1,
             "to-1",
         );
         ping(
             &roster
                 .sink_of(&CommandRoster::owner_of(2))
-                .expect("owner 2"),
+                .expect("owner 2")
+                .1,
             "to-2",
         );
 

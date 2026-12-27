@@ -2,11 +2,13 @@
 //!
 //! Three surfaces call this table through the one [`call_daemon_command`], so none skips its checks: the family route
 //! (`/control/agent`, `agent.rs`) · the full-name route (`/control/call`, `catalog.rs`) · command bus delivery stage 1 (`command_delivery`).
-//! The entrance makes three checks — the arguments (ADR-0157), the input lease of [`INPUT_AFFECTING`] commands (ADR-0231), and the
-//! shell-only gate: a [`SHELL_ONLY`] command is refused to the two routes, which carry no connection (ADR-0419).
+//! The entrance makes four checks — the arguments (ADR-0157), the input lease of [`INPUT_AFFECTING`] commands (ADR-0231), the
+//! shell-only gate: a [`SHELL_ONLY`] command is refused to the two routes, which carry no connection (ADR-0419), and what a phone may
+//! run (`phone::rights` — ADR-0553).
 //! If the table is not plugged into the slot, the two routes are 503 and delivery is a stage-1 miss.
 //! Declarations are not here: the contracts of every agent-crate family (`agent.*` · `library.*` · …) belong to agent (ADR-0155 decision 1); this file plugs the
-//! daemon's real things (manager · roster notification fanout · usage · library · harness · runtime services) into them. The daemon's own `peer.*` table is
+//! daemon's real things (manager · roster notification fanout · usage · library · harness · runtime services) into them. The daemon's own `host.*`
+//! table (`host_folders`) is always in it. Its `peer.*` table is
 //! declared beside its producer (`link::peer::commands`) and joined here ([`DaemonTable::with_peer`]); its approval gate runs inside
 //! [`call_daemon_command`], from the typed [`Caller`] (ADR-0394).
 // ADR-0155
@@ -46,7 +48,9 @@ use futures_util::FutureExt as _;
 
 use crate::command_delivery::{Caller, LocalCommands};
 use crate::connection_core::INPUT_LOCKED_REFUSAL;
+use crate::host_folders::HostCommands;
 use crate::link::peer::commands::{PeerCall, PeerCaller, PeerCommands, Requester};
+use crate::phone::rights;
 
 use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
 
@@ -91,11 +95,12 @@ pub fn make_daemon_table(
         ),
         roster: manager,
         lease,
+        host: HostCommands::new(),
         peer: None,
     }
 }
 
-/// The daemon command table — agent's table plus the material for checking input-affecting commands ([`INPUT_AFFECTING`]) (roster · lease port) as one value,
+/// The daemon command table — agent's table, the daemon's own `host.*` table, plus the material for checking input-affecting commands ([`INPUT_AFFECTING`]) (roster · lease port) as one value,
 /// and the daemon's own `peer.*` table with its approval gate when the assembly runs the peer link ([`DaemonTable::with_peer`]).
 ///
 /// One value, since separate plugging would allow a table with an empty lease port, skipping the lease without a signal; all three enter the slot together.
@@ -108,6 +113,7 @@ pub struct DaemonTable {
     /// The roster that resolves target tokens — the host the verb bodies use, so the checked agent = the executing agent.
     roster: Arc<dyn AgentCommandHost>,
     lease: Arc<dyn InputLease>,
+    host: HostCommands,
     /// `peer.*` — absent in assemblies without the peer link (smoke bins · harnesses), where those names are not this daemon's.
     peer: Option<PeerCommands>,
 }
@@ -122,11 +128,13 @@ impl DaemonTable {
     pub fn specs(&self) -> impl Iterator<Item = &'static CommandSpec> + '_ {
         self.table
             .specs()
+            .chain(self.host.specs())
             .chain(self.peer.iter().flat_map(|peer| peer.specs()))
     }
 
     pub fn decls(&self) -> Vec<CommandDecl> {
         let mut decls = self.table.decls();
+        decls.extend(self.host.decls());
         if let Some(peer) = &self.peer {
             decls.extend(peer.decls());
         }
@@ -138,6 +146,9 @@ impl DaemonTable {
         if self.table.contains(name) {
             return Some(Holder::Agent(&self.table));
         }
+        if self.host.contains(name) {
+            return Some(Holder::Host(&self.host));
+        }
         self.peer
             .as_ref()
             .filter(|peer| peer.contains(name))
@@ -147,6 +158,7 @@ impl DaemonTable {
 
 enum Holder<'a> {
     Agent(&'a CommandTable),
+    Host(&'a HostCommands),
     Peer(&'a PeerCommands),
 }
 
@@ -539,19 +551,24 @@ impl LibraryCommandHost for NoLibrary {
 /// `OUTCOME_UNKNOWN` · `command_delivery::fold_local`), and do not split by declared effect (`usage.get` is `Read` yet changes the shared usage book).
 /// `entrance` is a log label: a contract violation below (an async handler) shows as one error reply, so the log must say which surface.
 /// The input lease check is this one too (ADR-0231): [`INPUT_AFFECTING`] commands go through `admit_input` after the argument check; placing it
-/// elsewhere (`DaemonLocalCommands::run`) would skip `/control/agent`. `caller` = who calls ([`Caller`]): the bus a live shell connection, the
-/// two CLI routes the agent token's identity.
+/// elsewhere (`DaemonLocalCommands::run`) would skip `/control/agent`. `caller` = who calls ([`Caller`]): the bus a live connection — this PC's app,
+/// or a phone — the two CLI routes the agent token's identity.
 /// The approval gate of `peer.*` is this one too (ADR-0394): after the argument check, the peer table's gate decides from the typed caller
 /// whether the call runs, becomes a pending request answered at once, or is refused (agents never answer an approval). Placed anywhere
 /// else, one entrance would apply trust changes for agents.
-/// So is the shell-only gate (ADR-0419): a [`SHELL_ONLY`] name from a caller that is not a shell connection is refused before the argument
+/// So is the shell-only gate (ADR-0419): a [`SHELL_ONLY`] name from a caller without a connection (an agent) is refused before the argument
 /// check and the host is never called ([`shell_only_refusal`]).
+/// So are a phone's two checks: its right to the name before anything else (`phone::rights` — ADR-0553; delivery has asked it once already, to keep
+/// a refused command off its shared table), and its admission's mark right before the body (ADR-0552) — the checks in between read the roster,
+/// which can wait on a dead network share, and no body may start after the mark.
 // ADR-0155
 // ADR-0157
 // ADR-0231
 // ADR-0293
 // ADR-0394
 // ADR-0419
+// ADR-0552
+// ADR-0553
 pub fn call_daemon_command(
     table: &DaemonTable,
     name: &str,
@@ -560,10 +577,16 @@ pub fn call_daemon_command(
     caller: Caller,
 ) -> Option<Result<serde_json::Value, CommandError>> {
     // Names not in the table are split off before the check: `check_args` lets unknown names through, so reversing the order would pass someone else's name as "no argument problem" all the way down.
-    let future = match table.holder(name)? {
+    let holder = table.holder(name)?;
+    if let Caller::Phone(..) = &caller {
+        if let Err(refusal) = rights::may_run(name) {
+            return Some(Err(refusal));
+        }
+    }
+    let future = match holder {
         Holder::Agent(inner) => {
-            // ADR-0419: only `Caller::Shell` may run a shell-only name. `/control/call` (`catalog::handle_call`) and `/control/agent` pass
-            //   `Caller::Agent`; socket stage 1 passes the sending connection, and only the shell connects there with the daemon token.
+            // ADR-0419: only a person's connection may run a shell-only name — `Caller::Shell`, or a phone, which its own table let through above. `/control/call` (`catalog::handle_call`) and `/control/agent` pass
+            //   `Caller::Agent`; socket stage 1 passes the sending connection.
             //   `CommandBus::invoke` refuses the daemon's own names before stage 1. A new door that passes `Caller::Shell` for a non-shell
             //   caller (a seat for these commands on the control route — tracking T-133) opens this gate: keep it shut there on purpose.
             //   Each door has a test.
@@ -576,16 +599,29 @@ pub fn call_daemon_command(
             if let Err(refusal) = admit_input(table, name, args, caller.lease_holder()) {
                 return Some(Err(refusal));
             }
+            if let Err(cut) = may_start(name, &caller) {
+                return Some(Err(cut));
+            }
             // Passed `holder` above and the table is immutable during this call, so `None` is not reached.
             inner.call(name, args)?
         }
+        // No name of it is input-affecting or shell-only.
+        Holder::Host(host) => {
+            match may_start(name, &caller).and_then(|()| host.call(name, args, &caller)) {
+                Ok(future) => future,
+                Err(refusal) => return Some(Err(refusal)),
+            }
+        }
         // The peer table runs its own gate before any handler; it holds no input-affecting name, so there is no lease to check.
         Holder::Peer(peer) => {
-            let caller = peer_caller(table, caller);
-            if let Err(rejection) = peer.check_args(name, args, &caller) {
+            let gate = peer_caller(table, &caller);
+            if let Err(rejection) = peer.check_args(name, args, &gate) {
                 return Some(Err(rejection));
             }
-            match peer.call(name, args, &caller) {
+            if let Err(cut) = may_start(name, &caller) {
+                return Some(Err(cut));
+            }
+            match peer.call(name, args, &gate) {
                 Ok(PeerCall::Run(future)) => future,
                 Ok(PeerCall::Answered(answer)) => return Some(Ok(answer)),
                 Err(refusal) => return Some(Err(refusal)),
@@ -595,11 +631,24 @@ pub fn call_daemon_command(
     Some(drive_to_completion(future, name, entrance))
 }
 
+/// The last look before a body: `Err` = the phone that asked was cut meanwhile. Each arm of [`call_daemon_command`] asks it after its own checks.
+// ADR-0552
+fn may_start(name: &str, caller: &Caller) -> Result<(), CommandError> {
+    if !caller.is_cut() {
+        return Ok(());
+    }
+    Err(CommandError::of(
+        ErrorCode::Conflict,
+        format!("{name}: this phone's access was taken away before the command started, so nothing was run"),
+    ))
+}
+
 /// The typed caller as the peer gate sees it — the agent named by its token's id, with its current roster name for the question text.
 // ADR-0394
-fn peer_caller(table: &DaemonTable, caller: Caller) -> PeerCaller {
+fn peer_caller(table: &DaemonTable, caller: &Caller) -> PeerCaller {
     match caller {
-        Caller::Shell(_) => PeerCaller::Human,
+        // A phone is a person's; what of `peer.*` it may run was decided before (`phone::rights`).
+        Caller::Shell(_) | Caller::Phone(..) => PeerCaller::Human,
         Caller::Agent(identity) => PeerCaller::Agent(Requester {
             name: table
                 .roster
@@ -882,7 +931,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 53] = [
+        const BUS_ONLY: [&str; 54] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -900,6 +949,7 @@ mod tests {
             "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "harness.list",
+            "host.folders",
             "library.addMount",
             "library.copy",
             "library.delete",
@@ -1185,6 +1235,7 @@ mod tests {
             table,
             roster: manager(),
             lease: Arc::new(NoInputLeases),
+            host: HostCommands::new(),
             peer: None,
         }));
         slot
@@ -1336,6 +1387,7 @@ mod tests {
             table,
             roster: manager,
             lease,
+            host: HostCommands::new(),
             peer: None,
         }));
         (slot, seen)
@@ -2006,6 +2058,7 @@ mod tests {
             table,
             roster: manager(),
             lease: Arc::new(NoInputLeases),
+            host: HostCommands::new(),
             peer: None,
         };
 
@@ -2157,6 +2210,128 @@ mod tests {
         assert_eq!(ops.calls(), ["add office", "regenerate"]);
     }
 
+    // ── a phone (ADR-0552, ADR-0553) ─────────────────────────────────────────────────
+
+    fn phone() -> (crate::phone::admission::AdmissionBook, Caller) {
+        let book = crate::phone::admission::AdmissionBook::new();
+        let admission = book.admit(crate::link::peer::testing::pc(0x77));
+        (book, Caller::Phone(9, admission))
+    }
+
+    /// The rights table is asked at this entrance: what lets others in or changes the network never reaches the peer table, and a person's
+    ///   commands — the shell-only one included — run.
+    #[test]
+    fn a_phone_is_stopped_before_the_peer_gate_and_passes_the_shell_only_one() {
+        let (slot, ops) = peer_table(manager());
+        let bus = DaemonLocalCommands::new(slot);
+        let (_book, phone) = phone();
+        for (name, args) in [
+            ("peer.add", add_args(0x11, "office")),
+            ("peer.approve", json!({ "request": "r1" })),
+            ("peer.deny", json!({ "request": "r1" })),
+            ("peer.setNetwork", json!({ "enabled": false })),
+            ("peer.regenerateKey", json!({})),
+        ] {
+            let refused = bus
+                .run(name, &mut args.clone(), "bus", phone.clone())
+                .expect("a name of this table")
+                .expect_err(name);
+            assert_eq!(refused.code(), ErrorCode::Unsupported, "{name}");
+        }
+        assert!(ops.calls().is_empty(), "{:?}", ops.calls());
+
+        bus.run("peer.list", &mut json!({}), "bus", phone.clone())
+            .expect("a name of this table")
+            .expect("a phone reads the list");
+        let emptied = bus
+            .run(
+                "library.emptyTrash",
+                &mut json!({ "bundles": [], "rows": [] }),
+                "bus",
+                phone,
+            )
+            .expect("a name of this table")
+            .expect_err("this assembly has no library");
+        assert_ne!(
+            emptied.code(),
+            ErrorCode::Unsupported,
+            "it passed both gates: {emptied}"
+        );
+    }
+
+    /// A lease port that takes the phone's rights away while it is asked — the checks before the body take time.
+    struct CutsWhileAsked(crate::phone::admission::AdmissionBook);
+
+    impl InputLease for CutsWhileAsked {
+        fn permits(&self, _agent: AgentId, _caller: Option<ConnId>) -> bool {
+            self.0.cut_all(crate::phone::admission::PhoneCut::NotAdded);
+            true
+        }
+    }
+
+    /// The last look is right before the body, after the checks.
+    #[test]
+    fn a_phone_cut_during_the_checks_does_not_reach_the_body() {
+        let (manager, _ids) = manager_with(&["alpha"]);
+        let (book, phone) = phone();
+        let (slot, seen) = gated_slot(manager, Arc::new(CutsWhileAsked(book)));
+        let refused = DaemonLocalCommands::new(slot)
+            .run(CANCEL, &mut cancel_args("alpha"), "bus", phone)
+            .expect("a name of this table")
+            .expect_err("cut");
+        assert_eq!(refused.code(), ErrorCode::Conflict);
+        assert!(seen.lock().unwrap().is_empty(), "the body did not run");
+    }
+
+    /// Every arm of the runner looks at the mark itself, right before its body.
+    #[test]
+    fn no_arm_of_the_runner_starts_a_body_for_a_cut_phone() {
+        let (manager, _ids) = manager_with(&["alpha"]);
+        let (agent_slot, seen) = gated_slot(manager.clone(), Arc::new(NoInputLeases));
+        let (peer_slot, _ops) = peer_table(manager);
+        for (arm, slot, name, args) in [
+            ("agent", &agent_slot, CANCEL, cancel_args("alpha")),
+            ("host", &agent_slot, "host.folders", json!({})),
+            ("peer", &peer_slot, "peer.list", json!({})),
+        ] {
+            let bus = DaemonLocalCommands::new(slot.clone());
+            let run = |caller: Caller| {
+                bus.run(name, &mut args.clone(), "bus", caller)
+                    .expect("a name of this table")
+            };
+            let (book, phone) = phone();
+            run(phone.clone()).unwrap_or_else(|e| panic!("{arm}: a phone may run it: {e}"));
+
+            book.cut_all(crate::phone::admission::PhoneCut::NotAdded);
+
+            let refused = run(phone).expect_err(arm);
+            assert_eq!(refused.code(), ErrorCode::Conflict, "{arm}");
+            assert!(refused.message().contains("nothing was run"), "{arm}");
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "the agent body ran once");
+    }
+
+    /// `host.folders` is the daemon's own name and answers through the same entrance as its siblings (the control route's `engram` included).
+    #[test]
+    fn host_folders_answers_an_agent_and_a_phone() {
+        let slot = table_slot();
+        let bus = DaemonLocalCommands::new(slot);
+        let (_book, phone) = phone();
+        for caller in [agent(), phone] {
+            let listed = bus
+                .run("host.folders", &mut json!({}), "bus", caller)
+                .expect("a name of this table")
+                .expect("the start list");
+            assert!(
+                listed["entries"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty()),
+                "{listed}"
+            );
+        }
+        assert!(bus.decls().iter().any(|decl| decl.name == "host.folders"));
+    }
+
     /// The `peer.*` names are the daemon's own: discovery lists them, delivery claims them (with their declared effect), and the entrance
     ///   check bounces an unknown field before the gate.
     #[test]
@@ -2227,7 +2402,7 @@ mod tests {
             "peer.add",
             &mut add_args(0x11, "office"),
             "cli",
-            alpha,
+            alpha.clone(),
         )
         .expect("a name of this table")
         .expect("requested");

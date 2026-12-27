@@ -116,6 +116,11 @@ The agent harnesses (agent program kinds such as Claude Code or Codex) the daemo
   {tool} harness.list
       One row per harness: id (the word other commands take; a plugin that admitted no harness is one Error row under its folder name) · name · plugin · modes (terminal · chat) · folder · state (Loading · Ready · Error · Disabled) · error (why it is Error or Disabled)
 
+The folders of this PC, one level at a time — to find a working folder. This one does not need a dashboard window either.
+
+  {tool} host.folders [--path <absolute folder>]
+      entries: one row per folder (name · path — pass it back to go in · hidden), at most 1000 (truncated says more exist) · path · parent (the folder above) · display · unspellable (folders left out because their name is not valid Unicode). Without --path: the home folder, then the drives. A refusal other than INVALID_ARGUMENT carries args.reason: not_found · timed_out (no answer in 5 s, as a disconnected network share) · still_waiting (not read: earlier reads there, or too many elsewhere, have not come back) · superseded (you asked for another listing meanwhile) · unreadable
+
 The plugin runtime — the Node.js and the chat adapters the plugins name — which the daemon installs by itself in the background after it starts. No command starts an install; ask only to see where it stands.
 
   {tool} runtime.status

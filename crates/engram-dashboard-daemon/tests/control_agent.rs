@@ -57,6 +57,8 @@ impl FrameSink for DiscardingSink {
 ///
 /// It reads the envelope back and attaches the outcome to the slot table as a real client does (WS `CommandOutcome` → `CommandDeliveries::complete`); a shortcut would measure this double, not the relay.
 struct AnsweringSink {
+    /// The connection it stands on — only that one's outcome is taken.
+    conn: ConnId,
     deliveries: CommandDeliveries,
     /// The envelope the owner actually received — where to check that names and arguments crossed unchanged.
     seen: Arc<Mutex<Vec<CommandEnvelope>>>,
@@ -78,7 +80,7 @@ impl FrameSink for AnsweringSink {
                 serde_json::json!({ "ran": envelope.name, "with": envelope.args }),
             );
             self.seen.lock().expect("poisoned").push(envelope);
-            self.deliveries.complete(reply);
+            self.deliveries.complete(self.conn, reply);
         }
         Ok(())
     }
@@ -92,6 +94,7 @@ impl FrameSink for AnsweringSink {
 ///
 /// That is the measured axis: the sibling calls `complete` inside `try_send`, so the answer exists before the delivery lies down in the reply slot and the "lie down, then wake up" branch never runs. A production owner is another process, so the answer always comes later (a WS frame round trip).
 struct ParkedAnsweringSink {
+    conn: ConnId,
     deliveries: CommandDeliveries,
     /// Answers this long after receiving the envelope — slack so the delivery has surely lain down.
     after: Duration,
@@ -110,12 +113,16 @@ impl FrameSink for ParkedAnsweringSink {
                 .expect("the envelope the daemon wrapped can be unpacked");
             let deliveries = self.deliveries.clone();
             let after = self.after;
+            let conn = self.conn;
             tokio::spawn(async move {
                 tokio::time::sleep(after).await;
-                deliveries.complete(CommandReply::ok(
-                    envelope.request_id,
-                    serde_json::json!({ "ran": envelope.name, "late": true }),
-                ));
+                deliveries.complete(
+                    conn,
+                    CommandReply::ok(
+                        envelope.request_id,
+                        serde_json::json!({ "ran": envelope.name, "late": true }),
+                    ),
+                );
             });
         }
         Ok(())
@@ -242,6 +249,7 @@ impl Fixture {
             name,
             help,
             Arc::new(AnsweringSink {
+                conn: conn_id,
                 deliveries: self.bus.deliveries().clone(),
                 seen: seen.clone(),
             }),
@@ -272,6 +280,7 @@ impl Fixture {
             name,
             "{}",
             Arc::new(ParkedAnsweringSink {
+                conn: conn_id,
                 deliveries: self.bus.deliveries().clone(),
                 after,
             }),
@@ -1322,6 +1331,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "agent.setWorkspace",
             "agent.spawn",
             "harness.list",
+            "host.folders",
             "library.addMount",
             "library.copy",
             "library.delete",

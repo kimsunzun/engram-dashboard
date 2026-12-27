@@ -40,6 +40,7 @@ pub mod data_dir;
 pub mod experiment;
 mod file_hooks;
 pub mod harnesses;
+mod host_folders;
 pub mod identity;
 pub mod instance;
 mod link;
@@ -49,6 +50,7 @@ pub mod messaging_host;
 #[cfg(test)]
 mod panic_hook_tests;
 pub mod peer_state;
+mod phone;
 pub mod portfile;
 pub mod runtime_wiring;
 pub mod status_fanout;
@@ -216,6 +218,9 @@ struct DaemonWiring {
     /// The peer-state subscriptions — the connection layer records them, `run()` plugs the approvals in as their source and as the
     ///   app route of the "ask the user" seam (ADR-0394).
     peer_state: Arc<peer_state::PeerStateHub>,
+    /// Every phone link's admission: cut when a stop begins (the PC app's `StopDaemon`, or the server's own end); whoever changes the list of phones admits and cuts through the same book.
+    // ADR-0552
+    phones: phone::admission::AdmissionBook,
     /// The library service plugged in as `manager`'s launch-kit source — the same one answers the library commands
     /// ([`DaemonWiring::library_commands`]) — with `manager` plugged into it as its profile-edit port. `None` = the
     /// Noop kits (the test server). Production also reads it for the first-start step and the boot scan
@@ -574,6 +579,7 @@ fn build_daemon_wiring_with_store(
         registry,
         usage,
         peer_state: peer_state::PeerStateHub::new(),
+        phones: phone::admission::AdmissionBook::new(),
         library,
     }
 }
@@ -654,6 +660,7 @@ async fn run_accept_loop(
         registry,
         usage,
         peer_state,
+        phones,
         library: _,
     } = wiring;
     let fanout: Arc<dyn FrameFanout> = Arc::new(registry.clone());
@@ -670,6 +677,7 @@ async fn run_accept_loop(
             usage,
             peer_state,
             shutdown_tx,
+            phones.clone(),
         ));
     let server = link::server::Server::new(
         listening.clock(),
@@ -679,6 +687,7 @@ async fn run_accept_loop(
         PROTOCOL_VERSION,
         keepalive,
         gate,
+        phones,
     );
 
     let stop = async move {

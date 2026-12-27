@@ -794,6 +794,10 @@ mod tests {
             agent.contains("runtime.status"),
             "runtime.status in help: {agent}"
         );
+        assert!(
+            agent.contains("host.folders"),
+            "host.folders in help: {agent}"
+        );
         for absent in ["kill", " rm ", "delete"] {
             assert!(
                 !agent.contains(absent),

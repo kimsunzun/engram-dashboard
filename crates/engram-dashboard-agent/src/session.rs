@@ -32,6 +32,8 @@ pub struct AgentSession {
     pub epoch: u32,
     pub cols: AtomicU16,
     pub rows: AtomicU16,
+    /// Held over one whole [`Self::resize`] — readers of the size do not take it.
+    resizing: Mutex<()>,
     /// User exit intent. Why `Arc`: the finalize hook closure captures the same value shared.
     intent: Arc<AtomicU8>,
     /// The caps (session/model) the backend (program) decided. manager.spawn computes them from profile.command and
@@ -114,6 +116,7 @@ impl AgentSession {
             epoch,
             cols: AtomicU16::new(cols),
             rows: AtomicU16::new(rows),
+            resizing: Mutex::new(()),
             intent,
             backend_caps,
             encoder,
@@ -500,11 +503,16 @@ impl AgentSession {
         (overlay_unconfirmed(rows, &unconfirmed), as_of_seq)
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+    /// `true` = the size is another one now. ★One resize at a time★, the terminal's own included: of two that overlap, the size kept here would
+    ///   otherwise not have to be the terminal's, and neither might see a change.
+    // ADR-0555
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<bool, PtyError> {
+        let _one_at_a_time = self.resizing.lock().expect("resizing poisoned");
         self.transport.resize(cols, rows)?;
+        let before = (self.cols(), self.rows());
         self.cols.store(cols, Ordering::Relaxed);
         self.rows.store(rows, Ordering::Relaxed);
-        Ok(())
+        Ok(before != (cols, rows))
     }
 
     /// Interrupts only the work in progress (≠ kill — the process stays alive). The link decides how to interrupt — PTY is `Unsupported`
@@ -682,6 +690,31 @@ mod tests {
         }
     }
 
+    /// Notes at each resize whether the session holds its resize lock.
+    struct LockWatchingTransport {
+        session: Arc<std::sync::OnceLock<std::sync::Weak<AgentSession>>>,
+        held: Arc<Mutex<Vec<bool>>>,
+    }
+    impl AgentTransport for LockWatchingTransport {
+        fn start(&self, _core: Arc<OutputCore>) {}
+        fn send_input(&self, _input: InputEvent) -> Result<(), PtyError> {
+            Ok(())
+        }
+        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
+            let session = self.session.get().and_then(std::sync::Weak::upgrade);
+            let held = session.is_some_and(|session| session.resizing.try_lock().is_err());
+            self.held.lock().unwrap().push(held);
+            Ok(())
+        }
+        fn interrupt(&self) -> Result<(), PtyError> {
+            Ok(())
+        }
+        fn shutdown(&self) {}
+        fn capabilities(&self) -> TransportCaps {
+            harness_caps()
+        }
+    }
+
     struct NoopStatusSink;
     impl crate::types::StatusSink for NoopStatusSink {
         fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
@@ -729,6 +762,15 @@ mod tests {
         encoder: InputEncoder,
         fail_from: Option<usize>,
     ) -> (AgentSession, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let transport = Box::new(CapturingTransport {
+            captured: captured.clone(),
+            fail_from,
+        });
+        (session_over(encoder, transport), captured)
+    }
+
+    fn session_over(encoder: InputEncoder, transport: Box<dyn AgentTransport>) -> AgentSession {
         let id = uuid::Uuid::new_v4();
         let core = Arc::new(OutputCore::new(
             id,
@@ -736,16 +778,11 @@ mod tests {
             Arc::new(NoopStatusSink),
             crate::output_core::TurnWiring::detached(),
         ));
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let transport = Box::new(CapturingTransport {
-            captured: captured.clone(),
-            fail_from,
-        });
         let shell_cmd = crate::profile::AgentLaunch::Program {
             program: "cmd.exe".into(),
             args: vec![],
         };
-        let session = AgentSession::new(
+        AgentSession::new(
             id,
             PathBuf::from("."),
             0,
@@ -761,8 +798,30 @@ mod tests {
         // The harness does not sleep — **whether the wait was issued** is asserted through sleeper calls by the dedicated test below
         //   (without time
         //   measurement). Actually sleeping here would hold the unit tests 0.5 seconds per call.
-        .with_submit_pacing(Duration::ZERO, |_| {});
-        (session, captured)
+        .with_submit_pacing(Duration::ZERO, |_| {})
+    }
+
+    /// The answer the daemon's size notice hangs on, decided under the lock the terminal's own resize runs under.
+    // ADR-0555
+    #[test]
+    fn a_resize_says_whether_the_size_changed_and_runs_one_at_a_time() {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let session = Arc::new(session_over(
+            InputEncoder::Raw,
+            Box::new(LockWatchingTransport {
+                session: cell.clone(),
+                held: held.clone(),
+            }),
+        ));
+        let _ = cell.set(Arc::downgrade(&session));
+
+        assert!(!session.resize(80, 24).unwrap(), "the size it has");
+        assert!(session.resize(100, 24).unwrap());
+        assert!(session.resize(100, 30).unwrap());
+        assert!(!session.resize(100, 30).unwrap());
+        assert_eq!((session.cols(), session.rows()), (100, 30));
+        assert_eq!(*held.lock().unwrap(), [true; 4]);
     }
 
     // ── Raw encoder (terminal path regression invariant) ──
