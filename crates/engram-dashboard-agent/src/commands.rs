@@ -8830,8 +8830,9 @@ mod tests {
 
     /// ★Through the bus with the real manager and a store that does not accept★ — the fake only imitates the `try_` versions, so whether the table really calls the manager's caller entry (an old version would stand in memory and be `Ok`) is measurable only with the real thing.
     ///   Decision refusal = `CONFLICT` · write failure = `INTERNAL`; either way roster unchanged · nothing launched · the only notification is the one after waking's activation (E2).
-    /// ★It launches no process★ — the launch stops at registration (①); a regression passing through would be a shell calling a nonexistent program, ending in failure.
-    // ADR-0291 R17 (D3 · E2)
+    /// Waking `alpha` has nothing to save, so the store does not refuse it: that wake fails only because its program does not exist.
+    /// ★No process starts★ — the creating launch stops at its registration, and the program `alpha` names is a nonexistent one.
+    // ADR-0291 R17 (D3 · E2 · E3)
     #[test]
     fn a_real_manager_behind_the_bus_changes_nothing_while_its_store_does_not_save() {
         use crate::profile::scripted_store::{Outcome, ScriptedStore, FAILURES};
@@ -8918,7 +8919,6 @@ mod tests {
                     "agent.spawn",
                     json!({ "harness": "claude", "cwd": "C:/bus-store/gamma" }),
                 ),
-                ("agent.spawn", json!({ "target": "alpha" })),
             ] {
                 let err = call(&table, name, args.clone())
                     .expect_err("an error if the store does not accept: {name} {args}");
@@ -8929,6 +8929,16 @@ mod tests {
                     err.message()
                 );
             }
+            let saves = store.attempts();
+            let err = call(&table, "agent.spawn", json!({ "target": "alpha" }))
+                .expect_err("its program does not exist");
+            assert_eq!(err.code(), ErrorCode::Internal, "{failure:?}");
+            assert!(
+                !err.message().contains(PROFILES_FILE),
+                "{failure:?}: a wake with nothing to save is not refused by the store: {}",
+                err.message()
+            );
+            assert_eq!(store.attempts(), saves, "{failure:?}: nothing to save");
 
             assert_eq!(roster(&manager), before, "{failure:?}: roster unchanged");
             assert!(
@@ -8944,8 +8954,8 @@ mod tests {
                 manager
                     .agent_snapshot(alpha.id)
                     .and_then(|p| p.last_failure),
-                Some(crate::failure::AgentFailureKind::Other),
-                "{failure:?}: recorded as 'other', not as a launch failure"
+                Some(crate::failure::AgentFailureKind::SpawnFailed),
+                "{failure:?}: recorded as the launch failure it is"
             );
         }
     }

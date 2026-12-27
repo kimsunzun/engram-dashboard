@@ -602,6 +602,14 @@ impl Entry<'_> {
             Entry::Internal => Ok(profiles.release_session_id(id)),
         }
     }
+
+    /// For a launch whose roster change comes later, when no caller is left to refuse it: `Err` = the store does not take a save now.
+    fn require_a_save(self, profiles: &ProfileRegistry) -> Result<(), StoreError> {
+        match self {
+            Entry::Caller | Entry::AdHoc | Entry::Create(_) => profiles.try_save(),
+            Entry::Internal => Ok(()),
+        }
+    }
 }
 
 /// Whether a Fresh spawn **must start by clearing the stored session id**. Both required: **1. It is Fresh** (clearing on Resume loses the
@@ -1714,11 +1722,11 @@ impl AgentManager {
     /// and its open preprocesses the merged roster values before anything is launched).
     ///
     /// ★Never inserts an absent id★ — new registration was finished by [`Self::ensure_registered`] before preprocessing, so absent here means
-    ///   deleted in between. Not called for a just-inserted id — the inserted value is that copy, so there is nothing to merge, and calling it
-    ///   would make two saves for an on-the-spot creation, the second failure misreported as 「not created」.
+    ///   deleted in between. Not called for a just-inserted id — the inserted value is that copy, so there is nothing to merge.
     /// Command · env are the fields this merge moves from the copy to the roster — on the launch body's path it is reached only when launch
     /// preprocessing found them equal to the checked values.
-    /// ★Err = deleted in between · (every entry but `Entry::Internal`) save refusal · failure★ — the spawn aborts on that Err.
+    /// ★Err = deleted in between · (every entry but `Entry::Internal`) save refusal · failure★ — the spawn aborts on that Err. A copy that changes nothing in the
+    /// roster has nothing to save, so a store that cannot be written does not refuse that launch here.
     // ADR-0115
     // ADR-0291 R17 (E3)
     fn register_for_spawn(&self, profile: &AgentProfile, entry: Entry) -> Result<(), PtyError> {
@@ -3089,7 +3097,8 @@ impl AgentManager {
             return Err(OpenFailure::Withheld(withheld));
         }
         // ADR-0226: a pending launch's Fresh open retires the stored handle now that it stands — before the pump starts the
-        //   handshake that reports the new one. Internal entry: the process is up, so a save failure cannot revert it.
+        //   handshake that reports the new one. Internal entry: the process is up, so a save failure cannot revert it — a caller's
+        //   launch had to save once at its entry for this (`enter_pending`).
         // ADR-0475
         if pending.is_some_and(|p| p.retire_handle)
             && self.profiles.release_session_id(id).is_none()
@@ -9241,7 +9250,8 @@ mod tests {
     }
 
     /// ★A resume activation also returns the save `Err` in its original form (caller entry)★ — folded into the restore report as `PtyError::SpawnFailed`, the bus could not tell a save refusal from other failures. Both a
-    /// resume with a handle and one without (new-conversation branch); the launch stops at registration (①), no process.
+    /// resume with a handle and one without (new-conversation branch); the launch stops at registration (①), no process. The copy carries
+    /// one field different from the roster, because a registration with nothing to save is not refused.
     #[test]
     fn a_resume_activation_returns_the_store_error_unflattened() {
         for failure in FAILURES {
@@ -9251,9 +9261,11 @@ mod tests {
                 profile.backend_session_id = stored.map(SessionId::from);
                 manager.profiles.upsert(profile.clone());
                 store.set(failure);
+                let mut woken = profile.clone();
+                woken.name = "woken-snapshot".into();
 
                 let err = manager
-                    .activate_profile(&profile, SpawnMode::Resume)
+                    .activate_profile(&woken, SpawnMode::Resume)
                     .expect_err("the caller entry stops on a save failure");
 
                 assert!(
@@ -9285,7 +9297,7 @@ mod tests {
         }
     }
 
-    /// ★The save `Err` of a new-conversation activation is also recorded as 「other」★ — no process open was tried, so not `SpawnFailed` (executable · permission). The launch stops at registration (①).
+    /// ★The save `Err` of a new-conversation activation is also recorded as 「other」★ — no process open was tried, so not `SpawnFailed` (executable · permission). The launch stops at registration (①), whose copy differs from the roster in one field.
     // ADR-0291 R17
     #[test]
     fn a_fresh_activation_the_store_refuses_records_other_not_spawn_failed() {
@@ -9294,9 +9306,11 @@ mod tests {
             let profile = claude_profile_that_cannot_launch();
             manager.profiles.upsert(profile.clone());
             store.set(failure);
+            let mut woken = profile.clone();
+            woken.name = "woken-snapshot".into();
 
             let err = manager
-                .activate_profile(&profile, SpawnMode::Fresh)
+                .activate_profile(&woken, SpawnMode::Fresh)
                 .expect_err("the caller entry stops on a save failure");
 
             assert!(matches!(err, PtyError::Store(_)), "{failure:?}: {err}");
@@ -9312,6 +9326,148 @@ mod tests {
                 "{failure:?}: did not launch"
             );
             let _ = std::fs::remove_dir(&profile.cwd);
+        }
+    }
+
+    /// A manual wake-up with nothing to save asks the store nothing, so a store that cannot be written does not refuse it: the launch goes on
+    /// to open the process, which is where this profile fails.
+    // ADR-0291 R17 (E3)
+    #[test]
+    fn an_unchanged_activation_on_a_store_that_refuses_gets_as_far_as_the_process() {
+        for failure in FAILURES {
+            for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+                let (manager, store) = scripted_manager();
+                let profile = claude_profile_that_cannot_launch();
+                manager.profiles.upsert(profile.clone());
+                let before = store.attempts();
+                store.set(failure);
+
+                let err = manager
+                    .activate_profile(&profile, mode)
+                    .expect_err("no process can be opened");
+
+                assert!(
+                    matches!(err, PtyError::SpawnFailed(_)),
+                    "{failure:?} · {mode:?}: {err}"
+                );
+                assert_ne!(
+                    manager.agent_snapshot(profile.id).map(|p| p.epoch),
+                    Some(profile.epoch),
+                    "{failure:?} · {mode:?}: past the registration — read as deleted, it would stop there with the same error kind"
+                );
+                assert_eq!(store.attempts(), before, "{failure:?} · {mode:?}");
+                assert!(!manager.profiles.is_dirty(), "{failure:?} · {mode:?}");
+                let _ = std::fs::remove_dir(&profile.cwd);
+            }
+        }
+    }
+
+    /// Enters a pending launch of `profile` with the test harness its command names — `enter_pending` is reached directly, so no adapter runs.
+    fn enter_pending_as(
+        manager: &AgentManager,
+        profile: &AgentProfile,
+        mode: SpawnMode,
+        entry: Entry,
+    ) -> Result<AgentInfo, PtyError> {
+        manager.enter_pending(
+            crate::backend::stand_in::harness_for(&profile.command).expect("a test harness"),
+            profile,
+            mode,
+            entry,
+            LaunchOrigin::Screen,
+            crate::runtime::snapshot::RuntimeKey::new("test-plugin", "test-adapter").unwrap(),
+            &launch_budget(),
+        )
+    }
+
+    /// A launch that waits for its adapter clears the stored session id only when it is published, with no caller left to refuse — so a
+    /// store that cannot be written refuses it at its entry, though the registration has nothing to save.
+    // ADR-0291 R17 (E3)
+    #[test]
+    fn a_pending_fresh_launch_with_an_id_to_clear_is_refused_by_a_store_that_does_not_save() {
+        for failure in FAILURES {
+            let (manager, store) = scripted_manager();
+            let mut profile = claude_profile_that_cannot_launch();
+            profile.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
+            manager.profiles.upsert(profile.clone());
+            store.set(failure);
+
+            let err = enter_pending_as(&manager, &profile, SpawnMode::Fresh, Entry::Caller)
+                .expect_err("the caller entry stops on a save failure");
+
+            assert!(matches!(err, PtyError::Store(_)), "{failure:?}: {err}");
+            assert!(!manager.has_pending_launch(profile.id), "{failure:?}");
+            assert!(manager.list_agents().is_empty(), "{failure:?}");
+            let mut mem = manager.agent_snapshot(profile.id).expect("in the roster");
+            // The incarnation marker is memory only and is not reverted.
+            mem.epoch = profile.epoch;
+            assert_eq!(mem, profile, "{failure:?}: memory unchanged");
+            assert_eq!(
+                store.disk(profile.id),
+                Some(profile.clone()),
+                "{failure:?}: disk unchanged"
+            );
+            assert!(!manager.profiles.is_dirty(), "{failure:?}");
+            let _ = std::fs::remove_dir(&profile.cwd);
+        }
+    }
+
+    /// The entry only proves the store: the id stays until the publication (a withheld open keeps it — `acp_launch` tests).
+    #[test]
+    fn a_pending_fresh_launch_on_a_working_store_keeps_the_id_it_will_clear() {
+        let (manager, store) = scripted_manager();
+        let mut profile = claude_profile_that_cannot_launch();
+        profile.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
+        manager.profiles.upsert(profile.clone());
+        let before = store.attempts();
+
+        enter_pending_as(&manager, &profile, SpawnMode::Fresh, Entry::Caller).expect("preparing");
+
+        assert!(manager.has_pending_launch(profile.id));
+        assert_eq!(store.attempts(), before + 1, "one save proves the store");
+        for held in [manager.agent_snapshot(profile.id), store.disk(profile.id)] {
+            let held = held.expect("in the roster");
+            assert_eq!(held.backend_session_id, profile.backend_session_id);
+            assert!(held.old_session_ids.is_empty());
+        }
+        let _ = std::fs::remove_dir(&profile.cwd);
+    }
+
+    /// The proof is asked only of a caller's launch that will clear an id: a resume, a launch with no stored id and boot restore's entry
+    /// enter without a save on a store that refuses.
+    // ADR-0291 R17 (E3)
+    #[test]
+    fn a_pending_launch_with_nothing_to_clear_or_no_caller_enters_without_a_save() {
+        for failure in FAILURES {
+            for (case, stored, mode, entry) in [
+                ("resume", true, SpawnMode::Resume, Entry::Caller),
+                ("no stored id", false, SpawnMode::Fresh, Entry::Caller),
+                ("internal", true, SpawnMode::Fresh, Entry::Internal),
+            ] {
+                let (manager, store) = scripted_manager();
+                let mut profile = claude_profile_that_cannot_launch();
+                profile.backend_session_id = stored.then(|| SessionId::from(Uuid::new_v4()));
+                manager.profiles.upsert(profile.clone());
+                let before = store.attempts();
+                store.set(failure);
+
+                enter_pending_as(&manager, &profile, mode, entry)
+                    .unwrap_or_else(|e| panic!("{failure:?} · {case}: {e}"));
+
+                assert!(
+                    manager.has_pending_launch(profile.id),
+                    "{failure:?} · {case}"
+                );
+                assert_eq!(store.attempts(), before, "{failure:?} · {case}");
+                assert_eq!(
+                    manager
+                        .agent_snapshot(profile.id)
+                        .and_then(|p| p.backend_session_id),
+                    profile.backend_session_id,
+                    "{failure:?} · {case}"
+                );
+                let _ = std::fs::remove_dir(&profile.cwd);
+            }
         }
     }
 
