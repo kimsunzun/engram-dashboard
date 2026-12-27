@@ -13,7 +13,7 @@ import { ReactFlow } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
-import { INPUT_LOCKED_REFUSAL, type OutputChunk, type ReplayLiveInfo, type ViewPhase } from '../../api/agentClient'
+import { INPUT_LOCKED_REFUSAL, OutcomeUnknownError, type OutputChunk, type ReplayLiveInfo, type ViewPhase } from '../../api/agentClient'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import '../../commands/chatCommands' // side-effect register — measures whether the tool-bundle command reaches the mounted slot.
@@ -773,6 +773,50 @@ describe('RichSlot(live) — ADR-0145 empty-state suppression follows the fact o
     expect(emptyState()).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(warn).toHaveBeenCalled()
+  })
+
+  // T-282 (1)
+  it('a refused send puts the typed text back into the box; one whose outcome is unknown leaves it empty', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.writeStdin = vi.fn(async () => {
+      throw 'daemon disconnected — command not sent (safe to resend)'
+    })
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireEvent.change(textarea(), { target: { value: 'hello\nthere ' } })
+    fireEvent.keyDown(textarea(), { key: 'Enter' })
+    expect(textarea().value).toBe('')
+    await flush()
+    expect(textarea().value).toBe('hello\nthere ')
+
+    clientMock.writeStdin = vi.fn(async () => {
+      throw new OutcomeUnknownError('connection lost')
+    })
+    fireEvent.keyDown(textarea(), { key: 'Enter' })
+    await flush()
+    expect(clientMock.writeStdin).toHaveBeenCalledTimes(1)
+    expect(textarea().value).toBe('')
+  })
+
+  it('a refused send leaves the box as it is when it holds newer text or a later send went out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const refusals: Array<(e: unknown) => void> = []
+    clientMock.writeStdin = vi.fn(() => new Promise<void>((_, reject) => refusals.push(reject)))
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    const sendText = (value: string) => {
+      fireEvent.change(textarea(), { target: { value } })
+      fireEvent.keyDown(textarea(), { key: 'Enter' })
+    }
+    sendText('first')
+    sendText('second')
+    refusals[0](new Error('write failed'))
+    await flush()
+    expect(textarea().value).toBe('')
+    fireEvent.change(textarea(), { target: { value: 'newer' } })
+    refusals[1](new Error('write failed'))
+    await flush()
+    expect(textarea().value).toBe('newer')
   })
 
   it('if there was a successful send, it does not return to the empty state even if a later send fails', async () => {
@@ -2133,7 +2177,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
 
   it.each<[string, () => unknown, string]>([
     ['the input lease refusal (a bare string)', () => INPUT_LOCKED_REFUSAL, INPUT_LOCKED_REFUSAL],
-    ['a connection dropped during the write', () => new Error('connection lost'), 'connection lost'],
+    ['an Error', () => new Error('write failed'), 'write failed'],
   ])('a failed send — %s — shows one failure band naming the key and the command, and the waiting state reverts', async (_label, error, text) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientMock.writeStdin = vi.fn(async () => {
@@ -2153,6 +2197,20 @@ describe('RichSlot(live) — Enter through the keymap', () => {
     // Nothing went out, so the first-run screen is back and nothing is awaited.
     expect(document.querySelector('[data-rich-empty="1"]')).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  it('a send whose answer was lost shows one band saying it may still finish, not a failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.writeStdin = vi.fn(async () => {
+      throw new OutcomeUnknownError('connection lost')
+    })
+    render(<KeyFailureNotices />)
+    await mountWithDraft()
+    fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
+    await flush()
+    expect(screen.getAllByRole('alert').map((b) => b.firstElementChild?.textContent)).toEqual([
+      t('keybindings.keyRunMayFinish', { key: 'Enter', command: t('chat.sendCommand') }),
+    ])
   })
 
   it('a send that goes out shows no failure band', async () => {

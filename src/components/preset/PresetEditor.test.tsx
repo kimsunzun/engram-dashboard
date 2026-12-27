@@ -11,6 +11,7 @@ vi.mock('../../api/clientFactory', () => ({
 
 import { BusCommandError } from '../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
 import type { PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, CommandFailure, register } from '../../commands/registry'
@@ -331,6 +332,26 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     await advance()
     expect(screen.getByRole('alert').textContent).toBe('Last save failed: the preset is no longer there (moved, renamed or deleted)')
     expect(unsaved()).not.toBeNull()
+  })
+
+  // T-286 (3), ADR-0535
+  it('the Undo, Redo and Save tooltips show the keys that run them in the editor, and follow a rebind', async () => {
+    const keys = fakeKeybindingsClient(null)
+    await mount({ keybindings: keys.client })
+    const titles = () =>
+      [/^Undo/, /^Redo/].map(name => screen.getByRole('button', { name }).title).concat(saveButton().title)
+    expect(titles()).toEqual(['Undo (Ctrl+Z)', 'Redo (Ctrl+Shift+Z)', 'Save (Ctrl+S)'])
+    act(() =>
+      keys.set(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+u', area: 'presetEditor', command: 'presetEditor.undo' },
+          { key: 'ctrl+shift+z', area: 'presetEditor', command: null },
+          { key: 'ctrl+y', area: 'presetEditor', command: null },
+          { key: 'ctrl+s', area: 'presetEditor', command: 'presetEditor.undo' },
+        ]),
+      ),
+    )
+    expect(titles()).toEqual(['Undo (Ctrl+S)', 'Redo', 'Save'])
   })
 
   it('Ctrl+Z, Ctrl+Y and Ctrl+S reach the editor holding the focus through the key table', async () => {

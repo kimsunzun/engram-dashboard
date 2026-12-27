@@ -1,6 +1,6 @@
 // Queued-input list — text sent mid-turn stands in gray above the input box until it is handed over to the agent (ADR-0231).
 // ★No head line — it does not read turn or tool state★ (PRD §3-2): only the items received decide what to draw.
-// ★✕ only dispatches the command and never hides itself★: an item leaves when the daemon registry's outcome returns as a ring event and the accumulator removes it — a per-window hidden state would diverge across windows and app restarts. On a refusal (input lease) there is no event, so the item rightly stays; a text that could not be withdrawn is not reported separately either.
+// ★✕ only dispatches the command and never hides itself★: an item leaves when the daemon registry's outcome returns as a ring event and the accumulator removes it — a per-window hidden state would diverge across windows and app restarts. On a refusal (input lease) there is no event, so the item rightly stays, and `fireAndForget` shows the failure band; a text that could not be withdrawn (`not_removed`) is not reported.
 // ★The shape of ✕ is decided by registry state★ (ADR-0235): a row whose cancel request awaits a reply cannot have ✕ pressed (the row stays), and a row handed to the agent (`sent`) has no ✕ — handed-over text cannot be withdrawn and leaves only on receipt. A row whose reply said it could not be removed (`not_removed`) is drawn like a handed-over row (no ✕) — the text already went through.
 
 import { useState } from 'react'

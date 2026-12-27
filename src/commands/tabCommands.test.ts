@@ -11,10 +11,13 @@ import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
 import { CommandFailure, run, runAsHuman } from './registry'
-import { LaunchRefusedError } from '../api/agentClient'
+import { LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
+import { SHELL_SENT_OUTCOME_UNKNOWN } from '../api/tauriTransport'
 import { useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
 import { useViewStore } from '../store/viewStore'
 import type { CachedView, WindowTabsPayload } from '../store/viewStore'
+import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
+import { fireAndForget } from './dispatch'
 import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
 import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from '../slots/settings/settingsTabs'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
@@ -658,6 +661,44 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     expect((err as Error).message).toBe('no such window')
   })
 
+  // The timeout text is `reply_timeout_text` of `src-tauri/src/daemon_client/link/errors.rs` (`tauriTransport.test.ts` pins the two together).
+  it.each([
+    ['the link dropped after the send', SHELL_SENT_OUTCOME_UNKNOWN],
+    ['the reply timeout', 'daemon reply timeout — the connection is alive but the daemon sent no reply (over 150s)'],
+  ])("a lost answer (%s) is an OutcomeUnknownError that reads as the plain Error did; a click's band shows no error", async (_label, message) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    shellSpawn(() => {
+      throw { message, launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
+    })
+    const args = { cwd: 'C:/w', harness: 'claude', window: 'main' }
+    const err = await (run('agent.spawnInto', args) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
+    expect((err as Error).message).toBe(message)
+    expect(String(err)).toBe(`Error: ${message}`)
+    __resetKeyFailuresForTest()
+    fireAndForget('agent.spawnInto', args)
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()[0]).toMatchObject({ commandId: 'agent.spawnInto', message: null })
+    __resetKeyFailuresForTest()
+    warn.mockRestore()
+  })
+
+  it('a spawn that was not sent stays a plain Error', async () => {
+    const message = 'daemon disconnected — command not sent (safe to resend)'
+    shellSpawn(() => {
+      throw { message, launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((err as Error).message).toBe(message)
+    expect(err).not.toBeInstanceOf(OutcomeUnknownError)
+  })
+
   it("a start that was not placed is a CONFLICT with the live agent and its rows; the rows go over, unacknowledged", async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
@@ -787,6 +828,44 @@ describe('the in-page leave seam (person)', () => {
   })
 })
 
+describe('a person\'s command the shell refuses keeps the focus in the text field of the panel it leaves there', () => {
+  const setSlotContent = vi.fn(async () => undefined)
+  it.each([
+    ['tab.close', { window: POPUP, view: 'v1' }, closeTabSpy],
+    ['window.close', { window: POPUP }, controlWindowSpy],
+    ['layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'empty' } }, setSlotContent],
+  ])('%s', async (id, args, spy) => {
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.dataset.slotId = 's1'
+    const field = document.createElement('input')
+    frame.append(field)
+    document.body.append(frame)
+    const unregister = registerPanel('s1', {
+      hasPendingEdits: () => false,
+      patch: () => ({}),
+      inFlight: () => [],
+      save: async () => ({ outcome: 'ok' }),
+    })
+    const { setSlotContent: original } = useViewStore.getState()
+    useViewStore.setState({
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: [{ id: 'v1', name: 'v1', named: true }], active: 'v1', version: 1 } },
+      layouts: { v1: { layout: { type: 'slot', id: 's1', content: { type: 'settings', tab: 'pc_connection' } } } as unknown as CachedView },
+      setSlotContent,
+    })
+    try {
+      field.focus()
+      spy.mockRejectedValueOnce(new Error('refused (test)'))
+      await expect(runAsHuman(id, args)).rejects.toThrow('refused (test)')
+      expect(document.activeElement).toBe(field)
+    } finally {
+      unregister()
+      frame.remove()
+      useViewStore.setState({ layouts: {}, setSlotContent: original })
+    }
+  })
+})
+
 // ADR-0448: the webview `agent.spawnInto` speaks the bus words — `harness` · `mode` reach the shell's `spawn_into` under those names.
 describe('agent.spawnInto → spawn_into', () => {
   // The shell answers `spawn_into` with the agent and its notices (ADR-0491).
@@ -821,7 +900,7 @@ describe('agent.spawnInto → spawn_into', () => {
   })
 
   it('an invalid mode throws before the spawn', () => {
-    expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude', mode: 'chat' })).toThrow(/^\[agent\.spawnInto\] invalid mode: chat/)
+    expect(() => run('agent.spawnInto', { cwd: 'C:/work', harness: 'claude', mode: 'json' })).toThrow(/^\[agent\.spawnInto\] invalid mode: json/)
     expect(invoke).not.toHaveBeenCalledWith('spawn_into', expect.anything())
   })
 })

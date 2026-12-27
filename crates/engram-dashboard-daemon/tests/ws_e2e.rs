@@ -2486,13 +2486,13 @@ async fn case44_ws_get_snapshot_unknown_error() {
 
 // ── case 45: while an activation runs the later command answers first (socket head-of-line blocking regression net) ────────
 //
-// The old shape: the read loop awaited `on_text` to completion, so until one activation (real process creation + link wait — typically 2 s, backstop 15 s) finished, the same client's other commands were not even taken off the socket and the two answers came in sent order.
+// The old shape: the read loop awaited `on_text` to completion, so until one activation (real process creation + link wait — typically 2 s, at most agent `LINK_RESOLUTION_BACKSTOP`) finished, the same client's other commands were not even taken off the socket and the two answers came in sent order.
 // What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane.
 // ★The activation is held, not merely slow★ — a chat activation over ACP waits for its link, and the fake ACP agent ([`HeldChatAgent`]) holds that link silent until the
 //   test releases it after the list answer, so the order does not depend on how fast the OS creates a process (on Linux a shell starts in milliseconds and its
 //   answer overtook the list). Released, the fake answers the handshake and the spawn is answered `Spawned` (ADR-0491).
-//   A lane regression keeps the list behind the activation until the link's handshake budget runs out: the spawn's `Error` then comes first, and the
-//   order assertion names the regression.
+//   A lane regression keeps the list behind the activation for the link's whole handshake budget, longer than `NET_TIMEOUT`: the receive runs out with no
+//   list, and the order assertion names the regression.
 // An e2e because the flip occurs only when socket → read row → inbound queue → handling row → dispatch all connect; the two unit tests (the pair in `agent_conn`) measure only each piece.
 #[tokio::test]
 async fn case45_ws_activation_does_not_block_the_next_command() {
@@ -2527,7 +2527,7 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
     let mut order: Vec<&str> = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while order.len() < 2 && std::time::Instant::now() < deadline {
-        match c.next().await {
+        match c.try_next().await.ok().flatten() {
             Some(Incoming::Event(AgentEvent::AgentList { request_id, .. }))
                 if request_id == list_req =>
             {

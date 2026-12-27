@@ -8,6 +8,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
 import type { RestoreView } from '../../api/restoreClient'
+import { tagged, useDaemonWait, WaitLabel } from '../ui/daemonWait'
 import { Modal } from '../ui/Modal'
 import { t } from '../../i18n'
 import { perLanguage } from '../../i18n/intlLocale'
@@ -45,7 +46,8 @@ interface Props {
 }
 
 export default function RestoreModal({ status, onAnswer }: Props) {
-  const [busy, setBusy] = useState(false)
+  // Both answers are one lock group (settings-ui-conventions rule 6).
+  const wait = useDaemonWait()
   const [failed, setFailed] = useState(false)
   const dialogRef = useRef<HTMLDivElement>(null)
   const acceptRef = useRef<HTMLButtonElement>(null)
@@ -55,10 +57,10 @@ export default function RestoreModal({ status, onAnswer }: Props) {
   // When the answer ends and the buttons come alive, and on each attention event of the guard (the approval popup above closed — a focus tried while it was inert failed), bring focus in if it is outside (body · where a disabled button dropped it) and the dialog can take input. Prefer the less destructive "restore previous screen" so a single Enter is not an irreversible refusal.
   const focusIn = (): void => {
     const dialog = dialogRef.current
-    if (busy || dialog === null || dialog.contains(document.activeElement) || dialog.closest('[inert]') !== null) return
+    if (wait.waiting || dialog === null || dialog.contains(document.activeElement) || dialog.closest('[inert]') !== null) return
     acceptRef.current?.focus()
   }
-  useEffect(focusIn, [busy]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(focusIn, [wait.waiting]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Make sure pressing outside a button does not drop focus to body or take it to the box — on the whole box, its padding included.
   useEffect(() => {
@@ -71,14 +73,10 @@ export default function RestoreModal({ status, onAnswer }: Props) {
   }, [])
 
   const answer = (accept: boolean): void => {
-    setBusy(true)
     setFailed(false)
-    onAnswer(accept)
-      .catch(e => {
-        console.warn('[restore] restore_answer failed:', e)
-        setFailed(true)
-      })
-      .finally(() => setBusy(false))
+    void wait.run(() => tagged('restoreAnswer', () => onAnswer(accept)), accept ? 'accept' : 'reject').then(result => {
+      if ('failed' in result || 'noAnswer' in result) setFailed(true)
+    })
   }
 
   const { windows, tabs } = status
@@ -133,12 +131,11 @@ export default function RestoreModal({ status, onAnswer }: Props) {
           </p>
         )}
         <div className="flex items-center justify-end gap-2">
-          {busy && <span className="mr-auto text-muted">{t('restore.working')}</span>}
-          <button ref={acceptRef} type="button" className={BUTTON} disabled={busy} onClick={() => answer(true)}>
-            {t('restore.accept')}
+          <button ref={acceptRef} type="button" className={BUTTON} disabled={wait.waiting} onClick={() => answer(true)}>
+            <WaitLabel wait={wait} tag="accept" label={t('restore.accept')} busyLabel={t('restore.accepting')} />
           </button>
-          <button type="button" className={BUTTON} disabled={busy} onClick={() => answer(false)}>
-            {t('restore.reject')}
+          <button type="button" className={BUTTON} disabled={wait.waiting} onClick={() => answer(false)}>
+            <WaitLabel wait={wait} tag="reject" label={t('restore.reject')} busyLabel={t('restore.rejecting')} />
           </button>
         </div>
       </div>

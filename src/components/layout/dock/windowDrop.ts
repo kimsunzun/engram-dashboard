@@ -1,6 +1,6 @@
 // TRD S21-slot-docking §4-3 · §2-4: the receiving side of a drag in one window (webview) — decides (`judge`) our tab drag that reached the root, records the guide (preview · zone lines · layout frame) · another window's tab bar vertical line · the source window's own tab bar decision, and issues one drop command at drop. No DOM knowledge — `useWindowDrop` connects document events.
 // ★The drag command is sent only at drop★ (ADR-0296 · ADR-0297) — this module's only shell call is `tab_drop` at drop (absent for same window, same place). The outside (window size · tabs · layout) keeps flowing during a drag, so decisions use current values; the shell looks up the target again at drop.
-// ★The guide stands for one drag round only★: opened by dragenter, closed by drop · window leave (dragleave · no related target) · `GUIDE_IDLE_MS` without dragover · `GUIDE_IDLE_MS` after mousemove. Dragover draws only for an open round — a late dragover does not revive the guide · vertical line without a new dragenter (TRD §8-3). The closing deadline carries its round and is decided by "is the current round that round", independent of event/deadline arrival order. Accepting (`preventDefault`) is always done regardless of the round so that drop arrives.
+// ★The guide stands for one drag round only★: opened by dragenter, closed by drop · window leave (dragleave · no related target) · a modal opening in this window · `GUIDE_IDLE_MS` without dragover · `GUIDE_IDLE_MS` after mousemove. Dragover draws only for an open round — a late dragover does not revive the guide · vertical line without a new dragenter (TRD §8-3). The closing deadline carries its round and is decided by "is the current round that round", independent of event/deadline arrival order. Accepting (`preventDefault`) is done regardless of the round so that drop arrives — except while a modal is open in this window: nothing is accepted then.
 // Cheap (S1 handler ≤ 0.5 ms): bands · validity are recomputed only when the visible tab · its cache · canvas size · tab bar zone changes; per dragover only tab bar geometry reading and point choosing. The canvas is re-measured at dragenter and on size changes during a round (`watchCanvas`), re-deciding with the last point so the preview follows without waiting for dragover.
 // ★A drag is not an LLM command★ (TRD §3-6) — it is human input and its measurement, not on a global handle · bus.
 
@@ -46,6 +46,10 @@ export interface WindowDropPorts {
   send(drop: TabDrop): Promise<TabDropReply>
   setTimer(fn: () => void, ms: number): unknown
   clearTimer(handle: unknown): void
+  /** Whether a modal is open in this window — the canvas is behind it, so no drag is accepted. */
+  modalOpen(): boolean
+  /** Calls `onChange` when a modal of this window opens or closes. The returned function stops it. */
+  watchModal(onChange: () => void): () => void
   /** Observe canvas size changes — `onResize` may also fire with the same size (e.g. at first observation). The returned function stops it; no canvas → nothing observed. */
   watchCanvas(onResize: () => void): () => void
 }
@@ -132,8 +136,10 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
     for (const cb of [...listeners]) cb()
   }
 
-  // Is it our drag — if it is the same type string as the open round, it is not re-read (the app key was matched when that round was opened).
+  // Is it our drag, one this window accepts now — if it is the same type string as the open round, it is not re-read (the app key was matched when that round was opened).
+  // ADR-0540: under an open modal none is — left alone, it ends as a drag nobody received and the shell leaves the tab in its own window (`tab_drop/plan.rs` `decide`, `LOST_DROP`).
   function ours(e: RootDragEvent): TabDragHead | null {
+    if (ports.modalOpen()) return null
     const dt = e.dataTransfer
     const app = ports.app()
     if (dt === null || app === null) return null
@@ -289,6 +295,13 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
     publish(null)
   }
 
+  // The drag is over none of this window's spots any more — the source window goes back to its remaining tab (R15).
+  function dropOut(head: TabDragHead): void {
+    const out = local.getOutgoing()
+    if (out !== null && head.drag !== null && out.drag === head.drag) local.setSourceStrip(null)
+    if (session !== null) end(session)
+  }
+
   function deliver(head: TabDragHead, d: Decision, dt: Pick<DataTransfer, 'getData'>): void {
     const { j } = d
     let to: DropTo | null = null
@@ -343,7 +356,14 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
         const opened = open(head)
         s = opened
         session = s
-        opened.unwatch = ports.watchCanvas(() => resized(opened))
+        const offCanvas = ports.watchCanvas(() => resized(opened))
+        const offModal = ports.watchModal(() => {
+          if (session === opened && ports.modalOpen()) dropOut(head)
+        })
+        opened.unwatch = () => {
+          offCanvas()
+          offModal()
+        }
       } else {
         remeasure(s)
       }
@@ -367,9 +387,7 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
       e.stopPropagation()
       // If there is a related target, it crossed between elements in the document — Chromium emits the new element's dragenter first.
       if (e.relatedTarget !== null) return
-      const out = local.getOutgoing()
-      if (out !== null && head.drag !== null && out.drag === head.drag) local.setSourceStrip(null)
-      if (session !== null) end(session)
+      dropOut(head)
     },
 
     drop(e) {

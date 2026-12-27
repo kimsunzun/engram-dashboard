@@ -511,8 +511,8 @@ impl AgentSession {
     ///
     /// Only the join is bounded (`timeout`); `shutdown` has no bound of its own. For a PTY transport on Windows it returns because a
     ///   running pump keeps draining after shutdown until the
-    /// master is closed — otherwise `ClosePseudoConsole` can block (rule = `transport::pty::run_pump`; with no live pump, e.g. after a
-    ///   contained pump panic, the close can still block —
+    /// master is closed — or, when the pump never started, the shutdown drains it itself (`transport::pty::drain_unread`). Otherwise
+    ///   `ClosePseudoConsole` can block (rule = `transport::pty::run_pump`; after a contained pump panic the close can still block —
     /// S34 TRD §3B residual).
     // ADR-0001
     pub fn kill(&self, timeout: Duration) {

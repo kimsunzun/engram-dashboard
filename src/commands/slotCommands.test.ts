@@ -32,6 +32,9 @@ vi.mock('../api/localOs', () => ({
   pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
+const libraryMock = vi.hoisted(() => ({ runLibraryScreenCommand: vi.fn(async (_name: string, _args: unknown) => ({ reused: false })) }))
+vi.mock('../api/libraryScreenCommand', () => libraryMock)
+
 import './slotCommands' // side-effect register
 import './slotContentCommands' // side-effect register
 import { setLanguage } from '../i18n'
@@ -46,6 +49,7 @@ beforeEach(() => {
   vs.setSlotContent.mockClear(); vs.moveSlotToWindow.mockClear()
   clientMock.spawnAgent.mockClear(); clientMock.killAgent.mockClear()
   pickMock.pickFolder.mockClear(); pickMock.pickFolder.mockResolvedValue(null)
+  libraryMock.runLibraryScreenCommand.mockClear()
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -210,8 +214,67 @@ describe('language switch — slot menu and list() titles', () => {
   })
 })
 
-// ADR-0512: Close, Empty and Pop out of the slot menu are in-page leaves — a person's run asks about that slot; an agent's never does.
-describe('slot.close / slot.empty / slot.popout and the leave seam', () => {
+/** Slot `s1` with a clean panel whose text field has the focus. */
+function cleanPanelWithFocus() {
+  const frame = document.createElement('div')
+  frame.className = 'engram-slot-frame'
+  frame.dataset.slotId = 's1'
+  const field = document.createElement('input')
+  frame.append(field)
+  document.body.append(frame)
+  field.focus()
+  const unregister = registerPanel('s1', {
+    hasPendingEdits: () => false,
+    patch: () => ({}),
+    inFlight: () => [],
+    save: async () => ({ outcome: 'ok' }),
+  })
+  return {
+    field,
+    remove: () => {
+      unregister()
+      frame.remove()
+    },
+  }
+}
+
+describe('a person\'s slot command that in the end leaves the panel there keeps the focus in its field', () => {
+  let panel: ReturnType<typeof cleanPanelWithFocus>
+  beforeEach(() => {
+    panel = cleanPanelWithFocus()
+  })
+  afterEach(() => panel.remove())
+
+  it.each([1, 2, 3, 4])('slot.fill.library%i — that library is open elsewhere and only shown there', async number => {
+    libraryMock.runLibraryScreenCommand.mockResolvedValueOnce({ reused: true })
+    await runAsHuman(`slot.fill.library${number}`, CTX)
+    expect(libraryMock.runLibraryScreenCommand).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(panel.field)
+  })
+
+  it('slot.createAgentHere — the folder picker is cancelled', async () => {
+    await runAsHuman('slot.createAgentHere', CTX)
+    expect(pickMock.pickFolder).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(panel.field)
+  })
+
+  it.each([
+    ['slot.close', vs.closeSlot],
+    ['slot.empty', vs.setSlotContent],
+    ['slot.popout', vs.moveSlotToWindow],
+    ['slot.fill.agentList', vs.setSlotContent],
+    ['slot.fill.usage', vs.setSlotContent],
+    ['slot.fill.referenceGraph', vs.setSlotContent],
+    ['slot.fill.library1', libraryMock.runLibraryScreenCommand],
+  ])('%s — the shell refuses', async (id, spy) => {
+    spy.mockRejectedValueOnce(new Error('refused (test)'))
+    await expect(runAsHuman(id, CTX)).rejects.toThrow('refused (test)')
+    expect(document.activeElement).toBe(panel.field)
+  })
+})
+
+// ADR-0512: a command that removes or replaces a slot's panel is an in-page leave — a person's run asks about that slot; an agent's never does.
+describe('slot commands that take a panel away, and the leave seam', () => {
   const dirty = {
     hasPendingEdits: () => true,
     patch: () => ({ port: '1' }),
@@ -232,6 +295,43 @@ describe('slot.close / slot.empty / slot.popout and the leave seam', () => {
     ['slot.empty', () => vs.setSlotContent],
     ['slot.popout', () => vs.moveSlotToWindow],
   ] as const
+
+  // T-283: no menu offers these on a settings slot, but a person's own key row can.
+  const fills = [
+    ['slot.fill.agentList', () => vs.setSlotContent, ['v1', 's1', { type: 'agent_list' }]],
+    ['slot.fill.usage', () => vs.setSlotContent, ['v1', 's1', { type: 'usage', show_claude: true, show_codex: true }]],
+    ['slot.fill.referenceGraph', () => vs.setSlotContent, ['v1', 's1', { type: 'reference_graph' }]],
+    ...[1, 2, 3, 4].map(
+      number =>
+        [
+          `slot.fill.library${number}`,
+          () => libraryMock.runLibraryScreenCommand,
+          ['libraryView.open', { number, view_id: 'v1', slot_id: 's1' }],
+        ] as const,
+    ),
+    ['slot.createAgentHere', () => pickMock.pickFolder, ['Select agent working directory']],
+  ] as const
+
+  it.each(fills)('%s by a person asks about its slot first: Cancel does nothing, going on runs it there', async (id, spy, sent) => {
+    const cancelled = runAsHuman(id, CTX) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    askedLeave()!.settle(false)
+    await expect(cancelled).resolves.toBeUndefined()
+    expect(spy()).not.toHaveBeenCalled()
+
+    const going = runAsHuman(id, CTX) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    askedLeave()!.settle(true)
+    await going
+    expect(spy()).toHaveBeenCalledTimes(1)
+    expect(spy()).toHaveBeenCalledWith(...sent)
+  })
+
+  it.each(fills)('%s by an agent or the bus (run) asks nothing', async (id, spy) => {
+    await run(id, CTX)
+    expect(spy()).toHaveBeenCalled()
+    expect(askedLeave()).toBeNull()
+  })
 
   it.each(cases)('%s by a person asks about its slot first; Cancel leaves the slot as it is', async (id, spy) => {
     const result = runAsHuman(id, CTX) as Promise<unknown>

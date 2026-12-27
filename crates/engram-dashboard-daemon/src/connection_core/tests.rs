@@ -277,9 +277,9 @@ fn only_the_activations_and_the_usage_refresh_leave_the_arrival_queue() {
     }
 }
 
-/// Do not call activation directly on an async worker — it ties up that worker for up to 20 seconds.
+/// Do not call activation directly on an async worker — it ties up that worker until the activation has its outcome.
 ///
-/// `AgentManager::activate_profile` blocks until an outcome on a connection-declaring transport (backstop 15 s) and on a failure verdict
+/// `AgentManager::activate_profile` blocks until an outcome on a connection-declaring transport (agent `LINK_RESOLUTION_BACKSTOP`) and on a failure verdict
 /// runs the teardown `session.kill` (pump join bounded by 5 s), with no yield point. Checked from source because worker exhaustion
 /// shows only under load and this repo avoids clock assertions. The bus sibling is covered by `blocking_handler`.
 /// Blind spots: only this module's files are read, so a third activation place in another daemon file is out of range; the window is 5 lines,
@@ -310,7 +310,7 @@ fn both_ws_activation_sites_hand_the_blocking_call_to_the_pool() {
         let line = lines[i];
         assert!(
             line.contains("mgr.activate_profile"),
-            "activation is called directly on an async worker — that worker is tied up for up to 20 seconds, and N blocked activations take N workers and stall other connections' commands too: {line}"
+            "activation is called directly on an async worker — that worker is tied up until the activation has its outcome, and N blocked activations take N workers and stall other connections' commands too: {line}"
         );
         let window = lines[i.saturating_sub(4)..=i].join("\n");
         assert!(
@@ -323,7 +323,7 @@ fn both_ws_activation_sites_hand_the_blocking_call_to_the_pool() {
 /// ★The ad-hoc create's start (`SpawnByCwd`) is not called on an async worker either★ — the launch-material check
 /// can wait on the library lock and the real process spawn runs without yielding (TRD S25 §5-2 4). Why it is
 /// measured from the source, the two axes and what it cannot see are the same as the activation sibling above.
-/// The call is the one creation body (`create_and_start(`, ADR-0348), and it waits for the codex link verdict too.
+/// The call is the one creation body (`create_and_start(`, ADR-0348), and it waits for the chat link's verdict too.
 #[test]
 fn the_by_cwd_spawn_hands_the_blocking_call_to_the_pool() {
     let production = production_source();

@@ -501,9 +501,13 @@ export class PresetDraftBinding {
   }
 
   private refused(what: string, e: unknown): void {
+    // Not a failure: the shell forgot the draft (a discard that left no view), and opening it again is all there is to do.
+    if (draftRefusalCode(e) === DRAFT_GONE) {
+      this.reopen(false)
+      return
+    }
     console.error(`[PresetDraftBinding] ${what} failed: ${escapeControls(draftFailureText(e))}`)
-    if (draftRefusalCode(e) === DRAFT_GONE) this.reopen(false)
-    else if (!this.stopped) this.set({ failure: draftRefusalText(e) })
+    if (!this.stopped) this.set({ failure: draftRefusalText(e) })
   }
 
   /** Whether this view's changes are with the shell: `null` = they are, a text = why they cannot be, `undefined` = not yet. */

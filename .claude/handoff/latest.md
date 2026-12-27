@@ -1,76 +1,54 @@
-# S76: make the chat view redraw only what changed — diagnosed and approved, no code written yet
+# S74 docs cleanup is done and on master; next is fixing the tracking items it found, T-304 first
 
-## Know first
-- The user opens this session in wt3 to carry out the fix: 「그럼 그쪽 핸드오프 준비해줘 실행하게.」 After the load report, start when they say go; do not ask again whether to fix the chat view.
-- User-facing replies: Korean, answer first, one item at a time (「일단 먼저 고칠거 먼저 얘기해봐. 하나씩」), described by what happens on screen. Do not bring in `docs/tracking.md` items when the user asks about the audit findings (they objected on 2026-12-27).
-- This folder held the plugin work (S52), merged as f581c66e; its user checks and pending decisions are in `docs/unverified-tests.md` and `docs/tracking.md`, and its last handoff is `.claude/handoff/history/` on branch `v0.5.0/feat/agent-harness-plugins`. An idle S52 session may still be open on this folder; it must not be used while this branch is checked out.
-- Other sessions work in the other worktrees (main folder, wt2, wt4, wt-factory). Stay in wt3.
-- Few workers at a time: 「세션은 너무 많이돌면 끊기니깐 적당히 돌리고.」 (the audit ran at most two at once).
+## What to know first
+- The user wants the tracking items fixed next (「끝나면 다음번엔 트레킹들 수정하면 되는데」). Proposed order, told to the user: T-304 → T-310 → T-311. They answered with the handoff only, so the order is a proposal, not a decision.
+- Merging to master: the user told this session three times to do it without asking. `global-rules` 「진행」 still says every merge needs approval; a feedback row is recorded (Engram commit d102a99), the rule text is unchanged. Whether it holds for every topic was not asked.
+- The fixes are a new topic: a new branch from master and a fresh `S<n>` (`docs/workflow/branch-commit.md`), through `/engram-implement`.
+- Answer the question first and keep it short; the user reads pictures rather than text.
 
 ## One-line status · next first action
-Status: cause read in code and cross-reviewed, fix approved, nothing implemented or measured. Next first action (proposal): `/engram-implement "S76: the chat view redraws only what changed — typing does not redraw the conversation, unchanged messages are not parsed again"`, beginning with the "before" measurement of typing delay in a long conversation.
+- Status: all three steps of S74 are merged (a1cd0ab2, then 89e0b262 for T-310 and T-311). Nothing of S74 is half done.
+- Next: T-304. In `crates/engram-dashboard-daemon/src/link/peer/runtime.rs` `sync_nodes` reads that a handle is in backoff and then calls `Peer::reconnect_now`, which also cuts a live link. `Peer::reconnect_if_waiting` (`crates/engram-dashboard-transport/src/peer.rs`) exists for this and `redial_waiting` uses it. Reproduce with a test first (`docs/conventions/debugging-conventions.md`, ADR-0038). That it is a real defect is 미검 추정 — found by reading only. The two calls differ in one more way: `reconnect_now` also resets the flap count.
+- Then T-310: check whether answers of `library.*` and `preset.*` write commands can carry file text or full paths into the log (`command_delivery.rs` `log_late_local`, 512 characters). 미검 추정.
+- Then T-311: comment and dead-code leftovers.
 
-## The problem (read in code at 88faf74b, not measured)
-- `src/components/slot/RichSlot.tsx` `LiveRichSlot`: the draft (`input` state) and the conversation (`items` state) are in one component, so every key renders `StructuredTextView` again.
-- `src/components/slot/StructuredTextView.tsx`: not memoized, and `onGroupToggle` is a new function on every render.
-- `src/components/slot/chat/Markdown.tsx` `Markdown`: not memoized; `remarkPlugins`, `rehypePlugins` and `components` are new on every render, so every answer is parsed again (highlight and math included), and the inline `components` functions remount every code block.
-- React Compiler is not on (nothing in `vite.config.ts` or `package.json`).
-
-## What to do
-1. Typing does not redraw the conversation. Two ways: memo `StructuredTextView` and give it a stable `onGroupToggle` (smaller; main's preference), or move the draft into its own child component (what the user was told as 「입력창 분리」). The screen result is the same; pick while implementing.
-2. An unchanged message is not parsed again: memo `Markdown` by its props (`markdown`, `untrusted`) and move plugins and components to module level.
-3. Measure again. Only if it is still heavy: at most one conversation update per animation frame, then hidden tabs drawn when shown. Both change when things are drawn, so tell the user first.
-
-## Must not break
-- Language switch: a memoized part does not see the switch from its parent. Parts that call `t()` (the code block's copy button in `PreBlock`, rows of `StructuredTextView`) need `useLanguage()` (`src/i18n/react`; ADR-0373, pattern in `LayoutLeaf.tsx`).
-- The textarea is one element that never remounts (ADR-0145); the `chat.send` handler closes over the current draft and absence (ADR-0505); the `onKeyDown` stopPropagation shield stays (T-281); Korean IME input.
-- Scroll follow and expanding a tool group (ADR-0242); awaiting, queued input, interrupting (ADR-0044, 0231, 0244).
-- `Markdown` has a second user since the merge: `src/slots/library/detail/FileBody.tsx` with `untrusted` (links and images inert) — keep that split when hoisting `components`.
-- The message being streamed is still parsed on each update after (1) and (2); that is expected, not a miss.
-
-## Repo state (measured 20261227-022657)
-- wt3 = `I:/Engram/apps/engram-dashboard-wt3`, branch `v0.5.0/fix/chat-rerender` cut from origin/master 88faf74b, HEAD f51a03d2 (docs only), 1 ahead / 0 behind origin/master, pushed. Working tree clean. This handoff's commit comes on top.
-- `package-lock.json`, `Cargo.lock` and `plugins` do not differ between the old and the new branch, so `node_modules` was left as it is. Nothing was built after the switch.
-- wt2 has an unmerged branch (S74) that moves `docs/reference/` and other docs folders; the docs of this branch may conflict with it later.
+## Repo state (measured 20261227-034513)
+- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/docs/human-pages at ea4c17ee + this handoff commit; before it: level with its origin, 1 behind origin/master (89e0b262, the merge commit) and 0 ahead.
+- No tracked changes. Untracked: 167 entries, old handoff attachments and .claude/explain pages of earlier sessions.
+- Other worktrees hold open branches: approval-failure-box · library-screen · chat-rerender · ci-speed · needless-work · mobile-client-survey. library-screen touched 22 files under docs/ (measured 2026-12-24) and will meet the moved files at its merge. None was checked for changes to the peer link.
 
 ## Verification state
-Run: reading of the code at 88faf74b; cross-family review of the finding (codex, gpt-6.2-sol, high, 2026-12-22 at bb7ed0b3: "partly" — the parsing is real, but several stream frames can share one render).
-Not verified:
-- How slow it is: no timing exists. Do not state a speed-up before measuring.
-- No test, build or app run on this branch.
-- Whether a long conversation can be put on screen for measuring without spending tokens (a saved chat, or `src/lab`) — not looked at.
-Re-run: `npx tsc --noEmit` · `npm test`; the full list and the GUI measuring procedure = `.claude/skill-bindings/qa.md`, `qa-verify.md`.
-Useful tests: `RichSlot.test.tsx`, `StructuredTextView.test.tsx`, `chat/Markdown.test.tsx`, `scrollFollow/*.test.tsx` under `src/components/slot/`. A regression test should count parses or renders, not time.
+- Full CI run 51988275336 of 93eaa2bb passed on its first attempt; the master push CI 51989187734 of a1cd0ab2 passed; Pages published. 89e0b262 changed docs only and started no CI. Re-run: `node scripts/integrate.mjs start`.
+- An earlier full run (51986300992) failed on a PowerShell test at vitest's 5 s limit and passed when its failed jobs were re-run once: T-308.
+- Review of c302ecdc: light, one reviewer, FIX with 4 must-fix lines, 64 claims sampled, no lost promise. All must-fix and recommended items were applied in c205bfe1 and not re-reviewed.
+- Unverified: the redrawn `docs/human/architecture.html` was looked at by Claude in screenshots (English and Korean at 1280 px, Korean at 400 px), and the user has not said they have seen it; its statements were checked by the worker that drew it only · the contents of `conventions/` and `workflow/` were not compared with the code · 238 of the 250 lines of `docs/research/README.md` were not compared with their reports.
 
-## Failed approaches (do-not)
-- Taking the line numbers in the audit files as current: they are from bb7ed0b3, and the plugin merge changed `RichSlot.tsx` and `StructuredTextView.tsx`. Find places by name.
-- Virtualizing the message list: ADR-0242 set it aside as not needed; not part of this.
+## Failed approaches
+- Opening the page with `Start-Process` was interrupted by the user; whether it opened is unknown. They were given `! start "" "I:\Engram\apps\engram-dashboard-wt2\docs\human\index.html"`.
+- `adr.mjs` without `--format en` reports every ADR as broken; use the commands in `.claude/skill-bindings/adr.md`.
+- A merge message file needs a blank line after the title: a1cd0ab2 has its whole body in the subject. Left as it is.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git status -sb | head -5; git log --oneline -4; git rev-list --left-right --count origin/master...HEAD; grep -rnE 'memo\(' src/components/slot`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -4 origin/master; grep -nE '^\| T-3(04|05|06|08|10|11) ' I:/Engram/apps/engram-dashboard-wt2/docs/tracking.md`
 
 ## Decisions
-User decided:
-- 채팅 화면을 입력창 분리와 안 바뀐 메시지 건너뛰기부터 고칠지 · 상황: 글자를 칠 때마다 대화 전체 마크다운을 다시 해석, 얼마나 느린지는 미측정, 수정이 작고 되돌릴 수 있음 · 선택지 고침 ★ / 안 함 · 고른 것 「ㅇㅇ 애초에 잘못만들었네?」 · 추천과 같음 · 근거(Claude): 대화가 길수록 무거워지고 수정이 작음
-- 작업 폴더 · 상황: wt3는 플러그인 작업이 master에 합쳐졌고 미커밋이 없음 · 선택지 wt3 ★ · 고른 것 「아 맞다 wt3이 비어있었구나. (…) 그럼 거기서 리팩토리 진행하면 되는건가?」 · 추천과 같음 · 근거(Claude): 비어 있는 폴더
-- 작업을 이어 갈 곳 · 상황: 조사와 진단은 이 세션에 있고 wt3는 플러그인 작업이 master에 합쳐져 비어 있음, 새 브랜치라 되돌릴 수 있음 · 선택지 이 세션이 wt3 폴더로 작업 ★ / wt3 새 세션에 핸드오프 · 고른 것 「그럼 그쪽 핸드오프 준비해줘 실행하게.」 · 추천과 갈림
-- (묻지 않음) 고칠 항목을 다루는 방식 · 상황: 성능 · 버그 · 리팩토링 후보를 한꺼번에 목록으로 냈음 · 선택지 없음 · 고른 것 「일단 먼저 고칠거 먼저 얘기해봐. 하나씩」 · 추천과 —
-- (지적) 「야야 포커스가 다르잖아. 트레킹을 보라는게 아니라 너가 조사해서 나온 것 중에 퍼포먼스나 급하게 수정해야될거, 그리고 리팩토링 할 수 있는거 추리라고 했잖아.」 → 트래킹 항목을 빼고 조사에서 나온 것만으로 목록을 다시 추림
-Claude decided:
-- Per-frame updates and hidden-tab drawing wait for the second measurement — they change when things are drawn (told to the user, no objection).
-- Performance fixes and file splitting go on separate branches, so a fault can be traced to one of them.
-- The two survey documents were committed on this branch, because S76 rests on them; they had been uncommitted in the main folder.
-Open — the user has not decided these; raise them one at a time after the chat view (main's proposed order):
-- Clicking the already focused slot sends the layout to every window again (audit #3).
-- An agent that exits by itself stays watched, so its saved session id could be overwritten (audit #5; not reproduced).
-- Splitting `dispatch` in `connection_core.rs` (1,046 lines), on its own branch.
-- The rest of the audit: output batching, Nagle, kill order, `agents.json` rewrites.
+User:
+- 남은 세 단계(reference/ 없애기 · architecture.md 줄이기 · 사람용 전체 구조 페이지 다시 그리기)를 이어서 할지 · 상황: 문서와 코드 주석을 넓게 고침, 브랜치 작업이라 되돌릴 수 있음 · 선택지 진행 ★ / 안 함 · 고른 것 「ㅇㅇ 다 해줘. 내가 결정해야되는게 있음?」 · 추천과 같음 · 근거(Claude): 앞 세션에서 승인된 순서임
+- (묻지 않음) master 머지를 누가 정할지 · 상황: Claude가 머지만 승인을 받겠다고 했음, 2026-12-17에는 「마스터만 나한테 승인받으면됨」으로 정했음, 머지는 되돌리기 번거로움 · 선택지 머지는 승인받기 ★ / Claude가 알아서 머지 · 고른 것 「머지도 너가 알아서 하면 됨.」 · 「커밋 푸쉬 머징까지 알아서 진행하면 될듯」 · 「음? 머지같은건 알아서 전부하고」 · 추천과 갈림
+- (묻지 않음) 버그로 의심되는 것의 처리 · 상황: 문서를 코드와 대조하다 나온 의심, 재현은 안 됨 · 선택지 없음 · 고른 것 「그리고 버그? 있을만한건 트레킹에 적립하고.」 · 추천과 —
+- (묻지 않음) 문서 정리 다음에 할 일 · 상황: 새 추적 항목 T-304 ~ T-306 · T-310 · T-311이 생김 · 선택지 없음 · 고른 것 「끝나면 다음번엔 트레킹들 수정하면 되는데」 · 추천과 —
+- 트래킹 수정을 이 세션에서 이을지 · 상황: 문서 정리는 끝났고 이 세션의 맥락이 길어짐 · 선택지 핸드오프 ★ / 이어서 작업 · 고른 것 「핸드오프해.」 · 추천과 같음 · 근거(Claude): 다른 주제이고 필요한 내용은 tracking.md에 있음
+
+Claude:
+- `architecture.md` keeps a one-line index of I1–I14 with a pointer to each full comment, because code, ADRs and reviews cite the numbers. Dropped: removing the invariants from the document altogether.
+- App-wide popup and dialog rules of the old document went to `docs/conventions/ui-rules.md` R18–R23, since someone writing a new popup would not meet the comment of an existing one.
+- ADR-0197 (per-topic structure documents) is marked partly replaced by ADR-0545.
+- The CI timeout was written into T-308 and no limit was changed (ADR-0038).
+
+Open (ask the user, one at a time): draw the other six picture pages the same way (asked 2026-12-27, not answered) · a page of their open decisions and hand checks · `process/` → `specs/` · the 28 Proposed ADRs · `refactoring/` into `research/` · 42 tracked files in `_wip/` · trimming `tracking.md` · T-305 (unix lock file readable by other accounts or not).
 
 ## Stop conditions
-- Merging to master: the user's approval each time. Push needs none.
-- Load made on purpose (many agents, output floods, CPU pressure): the user's approval first. Typing in one long chat to measure is not that.
-- If the "before" measurement shows no noticeable delay, report it and ask before going on.
+- T-304 cannot be reproduced by a test: report that and ask before changing the code.
 
 ## Reference paths
-- `docs/process/S76-chat-rerender/README.md` — scope and ADRs
-- `docs/refactoring/performance-audit-2026-12-22.md` (re-check section) · `docs/refactoring/performance-audit-2026-12-22/perf-C-frontend.md` F1 – F4 · `cross-review.md` claims 1 – 2
+- `docs/tracking.md` rows T-304 to T-311 · `docs/architecture.md` · `docs/process/S74-human-docs/README.md` (what is left of the docs topic) · `docs/workflow/branch-commit.md`

@@ -1,5 +1,5 @@
 // ADR-0535: key labels — the key shown next to a command is one that would run that command in that place, in VS Code's format
-//   (`Ctrl+Shift+Y`, `Esc`, `Up`), not translated. The slot menu and the tab bar's tooltips read them live from the keymap's rows.
+//   (`Ctrl+Shift+Y`, `Esc`, `Up`), not translated. The slot menu and the tooltips of the tab bar and the preset editor read them live from the keymap's rows.
 
 import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
 
@@ -37,6 +37,11 @@ export function keyLabel(key: string): string {
     .split('+')
     .map(part => WORDS.get(part) ?? part.toUpperCase())
     .join('+')
+}
+
+/** A tooltip with the key that runs its command there — `Title (Ctrl+T)` (VS Code), the title alone with none. */
+export function withKey(title: string, key: string | null): string {
+  return key === null ? title : `${title} (${key})`
 }
 
 /**

@@ -939,12 +939,16 @@ fn a_startup_failure_report_before_ready_fails_the_start() {
     );
 }
 
+/// The text of every start the handshake budget ended: how far it got, the limit, and what to do.
+fn late(what: &str) -> String {
+    format!("{what}; the agent did not start within 30 s — start it again")
+}
+
 /// The refusal when `opened_by` answered and no binding carrying the nonce was seen by the budget's end.
 fn never_bound(opened_by: &str) -> String {
-    format!(
-        "the mail channel did not attach: {opened_by} answered, but no binding of our MCP server was seen within the {} s handshake budget",
-        ACP_HANDSHAKE_BUDGET.as_secs()
-    )
+    late(&format!(
+        "the mail channel did not attach: {opened_by} answered, but no binding of our MCP server was seen"
+    ))
 }
 
 #[test]
@@ -995,10 +999,7 @@ fn an_attach_wait_that_begins_past_the_budget_says_the_budget_ran_out_first() {
     );
     assert_eq!(
         h.failed(),
-        format!(
-            "the mail channel did not attach: the {} s handshake budget ran out before the attach wait began",
-            ACP_HANDSHAKE_BUDGET.as_secs()
-        )
+        late("the mail channel did not attach: the time ran out before the attach wait began")
     );
 }
 
@@ -1147,7 +1148,7 @@ fn a_silent_agent_fails_the_start_when_the_budget_ends() {
     let h = Harness::start(dir, script, true, |_| {});
     h.wait_sent("session/new", 1);
     h.clock.advance(ACP_HANDSHAKE_BUDGET);
-    assert_eq!(h.failed(), "session/new: no answer within 12 s");
+    assert_eq!(h.failed(), late("session/new: no answer"));
 }
 
 // ── Queue, halt, mail hold ──────────────────────────────────────────────────────────
@@ -1264,8 +1265,36 @@ fn a_held_input_is_withdrawn_and_a_written_one_is_too_late() {
 }
 
 #[test]
-fn the_handshake_budget_stays_below_the_link_backstop() {
-    assert!(ACP_HANDSHAKE_BUDGET < crate::manager::LINK_RESOLUTION_BACKSTOP);
+fn the_handshake_has_30_s_and_the_link_backstop_stays_3_s_above_it() {
+    assert_eq!(ACP_HANDSHAKE_BUDGET, Duration::from_secs(30));
+    assert_eq!(
+        crate::manager::LINK_RESOLUTION_BACKSTOP,
+        ACP_HANDSHAKE_BUDGET + Duration::from_secs(3)
+    );
+}
+
+/// The clock never moves, so only the stop can end the handshake's wait.
+#[test]
+fn a_stop_during_the_handshake_ends_it_without_waiting_for_the_budget() {
+    let dir = Scratch::new();
+    let h = Harness::start(dir, Script::new().ignore_unmatched(), true, |_| {});
+    h.wait_sent("initialize", 1);
+    h.link.begin_retire();
+    h.link.shutdown();
+    assert!(matches!(h.terminal_status(), AgentStatus::Killed));
+    assert!(
+        wait_until(GUARD, || h
+            .link
+            .inner()
+            .seams
+            .hold_ended
+            .load(Ordering::SeqCst)),
+        "the hold thread still waits for the answer"
+    );
+    assert!(
+        h.links.lock().unwrap().is_empty(),
+        "a stop is not a failed start"
+    );
 }
 
 #[test]
@@ -2530,7 +2559,7 @@ fn an_answer_that_arrives_after_the_budget_does_not_start_the_link() {
     h.wait_sent("session/new", 1);
     h.clock.advance(ACP_HANDSHAKE_BUDGET);
     h.open_gate(&gate);
-    assert_eq!(h.failed(), "session/new: no answer within 12 s");
+    assert_eq!(h.failed(), late("session/new: no answer"));
 }
 
 #[test]
@@ -3034,7 +3063,7 @@ fn a_session_id_sink_that_outlasts_the_budget_fails_the_start() {
     let clock = h.clock.clone();
     *h.on_sid.lock().unwrap() = Some(Box::new(move || clock.advance(ACP_HANDSHAKE_BUDGET)));
     h.open_gate(&gate);
-    assert_eq!(h.failed(), "the handshake did not finish within 12 s");
+    assert_eq!(h.failed(), late("the handshake did not finish"));
 }
 
 /// A request id of control characters within the id cap: each one is written escaped (six bytes), so an answer that echoes
@@ -3452,7 +3481,7 @@ fn a_ready_fold_delayed_past_the_budget_fails_the_start() {
                 Some(Box::new(move || clock.advance(ACP_HANDSHAKE_BUDGET)));
         },
     );
-    assert_eq!(h.failed(), "the handshake did not finish within 12 s");
+    assert_eq!(h.failed(), late("the handshake did not finish"));
 }
 
 #[test]
@@ -3505,7 +3534,7 @@ fn a_pump_that_cannot_start_lets_the_hold_thread_end() {
     // The handshake's budget is armed once its first request went out.
     h.wait_sent("initialize", 1);
     h.clock.advance(ACP_HANDSHAKE_BUDGET);
-    assert_eq!(h.failed(), "initialize: no answer within 12 s");
+    assert_eq!(h.failed(), late("initialize: no answer"));
     assert!(
         wait_until(GUARD, || h
             .link
@@ -4700,10 +4729,7 @@ fn a_restart_whose_ready_switch_comes_after_its_budget_fails() {
     cancel_into_restart(&h);
     assert_eq!(
         h.failed_status(),
-        format!(
-            "the link restart failed: the handshake did not finish within {} s",
-            ACP_HANDSHAKE_BUDGET.as_secs()
-        )
+        late("the link restart failed: the handshake did not finish")
     );
 }
 

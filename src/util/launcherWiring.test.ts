@@ -8,11 +8,12 @@ import { describe, expect, it } from 'vitest'
 // Only this file uses Node standard modules — a file-scope ambient declaration (the `src/store/chatStyleStore.test.ts` way).
 declare function require(id: string): {
   readFileSync(path: string, enc: string): string
+  readdirSync(path: string): string[]
   join(...parts: string[]): string
 }
 declare const process: { cwd(): string }
 
-const { readFileSync } = require('node:fs')
+const { readFileSync, readdirSync } = require('node:fs')
 const { join } = require('node:path')
 
 const ROOT = process.cwd()
@@ -75,6 +76,29 @@ describe('the pattern for a bare client-shell build', () => {
     }
     expect('node scripts\\build-output\\cargo.mjs build -p engram-dashboard-daemon').not.toMatch(BARE_CLIENT_BUILD)
   })
+})
+
+// ADR-0439: the plugin modules are build outputs — a daemon built on a clean checkout without them starts with no claude or codex harness.
+describe('a launcher that builds the daemon builds the plugin modules first', () => {
+  const DAEMON_BUILD = /cargo(?:\.mjs"?)?\s+build\b[^\n]*-p\s+engram-dashboard-daemon(?![-\w])/
+  // The step with its own errorlevel check right after it, whose branch leaves the script.
+  const PLUGIN_STEP = /^\s*node scripts\\build-plugins\.mjs(?: --locked)?\s*\n\s*if errorlevel 1 \([^)]*exit \/b 1\s*\)/m
+
+  const launchers = readdirSync(join(ROOT, 'scripts'))
+    .filter((name) => name.endsWith('.bat'))
+    .map((name) => ({ name, lines: batExecutableLines(read(`scripts/${name}`)) }))
+    .filter(({ lines }) => DAEMON_BUILD.test(lines))
+
+  it('finds the launchers', () => {
+    expect(launchers.map(({ name }) => name).sort()).toEqual(['rebuild-run-debug.bat', 'rebuild-run-release.bat'])
+  })
+
+  for (const { name, lines } of launchers) {
+    it(`${name} stops when the plugin build fails, before the daemon build`, () => {
+      expect(lines).toMatch(PLUGIN_STEP)
+      expect(lines.search(PLUGIN_STEP)).toBeLessThan(lines.search(DAEMON_BUILD))
+    })
+  }
 })
 
 // ADR-0543: output that no runner recorded is removed a day after it was compiled, and the next build compiles it again.

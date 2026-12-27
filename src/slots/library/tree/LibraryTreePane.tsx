@@ -325,6 +325,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           folder={prompt.kind === 'add' ? prompt.path : undefined}
           initialName={prompt.kind === 'add' ? '' : prompt.mount}
           confirmLabel={prompt.kind === 'add' ? t('libraryMount.addConfirm') : t('libraryMount.renameConfirm')}
+          away={dialog !== null}
           onSubmit={name => submitPrompt(prompt, name)}
           onClose={() => setPrompt(null)}
         />

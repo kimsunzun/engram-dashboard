@@ -1,5 +1,5 @@
 @echo off
-REM Release build + run. Builds the RELEASE client shell AND the daemon + CLI binaries (all required),
+REM Release build + run. Builds the plugin modules, the RELEASE client shell AND the daemon + CLI binaries (all required),
 REM kills THIS deployment's stale daemon so the freshly built one is used, then launches the exe.
 REM
 REM ★WHY build the daemon and the CLI separately (do not remove): `npm run tauri build` compiles ONLY the
@@ -105,6 +105,12 @@ echo [release] FAILED to stop the stale daemon (pid %RELEASE_DAEMON_PID% still r
 pause
 exit /b 1
 :daemon_kill_done
+
+REM ADR-0439 - the wasm plugin modules are build outputs (gitignored) that the plugin host loads. A clean checkout has none,
+REM   and a daemon without the built-in plugin's module has no claude or codex harness. --locked as in scripts\build-release.ps1.
+echo [release] Building wasm plugins...
+node scripts\build-plugins.mjs --locked
+if errorlevel 1 ( echo [release] PLUGIN BUILD FAILED - not launching. & pause & exit /b 1 )
 
 echo [release] Building client shell (release, --no-bundle for speed)...
 call npm run tauri build -- --no-bundle

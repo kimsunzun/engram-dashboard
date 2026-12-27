@@ -6,7 +6,7 @@
 //!
 //! Run: `engram-fake-acp <script.json>`, or with no argument the path in `ENGRAM_FAKE_ACP_SCRIPT`. Exit: 0 at stdin EOF
 //!   after `on_eof`; the code of an `exit` action; 2 = a bad script or an action it cannot carry out (reason on stderr),
-//!   a plan child's failure included; 3 = stdout closed; `crash` aborts.
+//!   a plan child's failure included; 3 = stdout closed; `crash` = the status Windows gives an aborted process (0xC0000409), without a fault.
 //!
 //! Script — one JSON object; unknown keys are refused:
 //! - `on_start`: actions run before stdin is read. `stop_reading`: `<ms>` | `"forever"` — then wait this long before the

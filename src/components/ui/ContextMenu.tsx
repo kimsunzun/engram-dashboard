@@ -110,8 +110,15 @@ const MENU_STYLE: CSSProperties = {
   width: 'max-content',
   boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
 }
-/** A submenu is never wider than the window (its labels wrap), so placement can keep it inside; the menu itself is capped by `FloatingLayer`. */
-const FLYOUT_MAX_WIDTH = `calc(100vw - ${2 * FLOATING_MARGIN}px)`
+/**
+ * A submenu is never wider (its labels wrap) or taller (it scrolls inside) than the window, so placement can keep it inside; the menu
+ * itself is capped by `FloatingLayer`.
+ */
+const FLYOUT_CAP: CSSProperties = {
+  maxWidth: `calc(100vw - ${2 * FLOATING_MARGIN}px)`,
+  maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN}px)`,
+  overflow: 'auto',
+}
 const ROW_STYLE: CSSProperties = { padding: '6px 12px', cursor: 'pointer', color: 'var(--text)' }
 const DISABLED_ROW_STYLE: CSSProperties = { ...ROW_STYLE, cursor: 'default', opacity: 0.4 }
 
@@ -533,7 +540,7 @@ function MenuRow({
           role="menu"
           style={{
             ...MENU_STYLE,
-            maxWidth: FLYOUT_MAX_WIDTH,
+            ...FLYOUT_CAP,
             position: 'fixed',
             top: flyoutPos?.top ?? 0,
             left: flyoutPos?.left ?? 0,

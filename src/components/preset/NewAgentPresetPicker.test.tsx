@@ -18,6 +18,7 @@ vi.mock('../../api/clientFactory', () => ({
 import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
+import { SHOW_AFTER_MS } from '../ui/daemonWait'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
 
@@ -190,6 +191,30 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(screen.getByRole('alert').textContent).toBe('Not changed: the preset is no longer there (moved, renamed or deleted)')
     expect(button().textContent).toContain('Default (built-in)')
+  })
+
+  it('while a write is out the button opens nothing, so no second choice overlaps it; a spinner shows after a second', async () => {
+    await mount()
+    let reply: (answer: unknown) => void = () => {}
+    setAnswer = () => new Promise(resolve => (reply = resolve))
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance(SHOW_AFTER_MS - 1)
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button())
+    expect(button().querySelector('.engram-loading-spinner')).toBeNull()
+    fireEvent.click(button())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await advance(1)
+    expect(button().querySelector('.engram-loading-spinner')).not.toBeNull()
+    reply({ preset: null, set: true })
+    await advance()
+    expect(button().textContent).toContain('None')
+    expect(button().getAttribute('aria-disabled')).toBeNull()
+    expect(button().querySelector('.engram-loading-spinner')).toBeNull()
+    fireEvent.click(button())
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(calls('agent.setNewAgentPreset')).toHaveLength(1)
   })
 
   it('a write that got no answer says the setting may have changed — not "Not changed" — and reads the value again; a failed read keeps it', async () => {

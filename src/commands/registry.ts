@@ -38,7 +38,7 @@ export interface KeyContext {
 export interface RunContext {
   requestId?: string
   /**
-   * Set by [`runAsHuman`] alone ([`run`] drops it from its caller's context) — the call is a person's click or key. A handler whose shell action reads who started it passes
+   * Set by [`runAsHuman`] alone ([`run`] drops it from its caller's context) — the call is a person's click or key, or `dispatch.runAutomatic`'s. A handler whose shell action reads who started it passes
    * it on (`window.close` → the hide's `origin`, ADR-0456: only a person's hide may show the first-hide notice).
    */
   human?: true
@@ -205,10 +205,10 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
 }
 
 /**
- * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget` and, for keys, `dispatch.runFromKey`, the copy template, the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx` — and the screen's link helpers `showInReferenceGraph` in `commands/referenceGraphCommands.ts` and `showAgentLink` in `commands/agentLinks.ts`); not passing the `humanOnly` gate is why it exists.
+ * ★The entry point of the human path★ — only clicks · keybindings · what the screen itself starts for the person call it (`dispatch.fireAndForget`, for keys `dispatch.runFromKey`, for the last `dispatch.runAutomatic`, the copy template, the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx` — and the screen's link helpers `showInReferenceGraph` in `commands/referenceGraphCommands.ts` and `showAgentLink` in `commands/agentLinks.ts`); not passing the `humanOnly` gate is why it exists.
  * ★Do not expose this to `__engramCmd` (`store/eventBus.ts`) or the bus bridge (`commands/viewCommandBridge.ts`)★ — exposing it gives the gate of [`run`] a bypass. ★No gate measures that prohibition (call-site discipline)★ — `commands/registry.test.ts` only shows the two entry points behave differently.
  * ★A command that declares [`Command.leaves`] waits for the in-page leave seam★ (ADR-0512) and so returns a Promise — of its result, or
- * `undefined` when the person cancels (a resolve, not a rejection: `fireAndForget` logs nothing). For every other command it returns
+ * `undefined` when the person cancels (a resolve, not a rejection: `fireAndForget` reports nothing). For every other command it returns
  * the handler's own result unchanged, at once — a Promise only when the handler itself returns one.
  */
 export function runAsHuman(id: string, args?: CommandArgs, key?: KeyContext): unknown {

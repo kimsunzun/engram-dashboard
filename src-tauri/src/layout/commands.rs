@@ -88,13 +88,14 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 40: `agent.spawnInto` gains `mode`, and `backend` is renamed `harness` — any harness id the daemon checks
 //   (ADR-0441 · ADR-0448); its answer gains `runtime`, the adapter a preparing agent waits for (ADR-0475) — the same unreleased
 //   generation. (Numbered 24 on the S52 branch; renumbered at the merge with master's 24–39.)
+// Generation 41: the `mode` of `agent.spawnInto` also takes `Chat`, `harness.list`'s word for `StreamJson` (T-290).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 40;
+    catalog_version: 41;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -240,11 +241,13 @@ declare_commands! {
         agent_id: Option<String>,
     }
 
-    /// The mode a spawned agent runs in — `Terminal` (a terminal) | `StreamJson` (structured chat).
+    /// The mode a spawned agent runs in — `Terminal` (a terminal) | `StreamJson` (structured chat) | `Chat` (`harness.list`'s word
+    /// for `StreamJson`).
     // ADR-0441
     enum SpawnOutputFormat {
         Terminal,
         StreamJson,
+        Chat,
     }
 
     /// The adapter a preparing agent waits for (`agent.spawnInto`) — the plugin id and its key in that plugin's runtime lock.
@@ -754,7 +757,7 @@ declare_commands! {
     /// bottom-left · bottom-right · left · right · up · down) it goes into the empty area that word picks in window's visible tab —
     /// cannot be given with view_id · slot_id; NOT_FOUND if it picks nothing · CONFLICT if not empty (both refused before spawn).
     /// harness = a harness id (harness.list; any case) — an id the daemon does not accept is refused before spawn, and if
-    /// omitted the daemon refuses (there is no default). mode = Terminal | StreamJson — omitted = the harness's default.
+    /// omitted the daemon refuses (there is no default). mode = Terminal | StreamJson (Chat = the same) — omitted = the harness's default.
     /// window = window_id or a label within the same run (numbers are not accepted) — if omitted, the window of that tab when view_id is given, otherwise main.
     /// If view_id is not a tab of window, CONFLICT before spawn.
     /// Answer = agent_id · layout (the area rows of the tab it was placed in — layout.get rows shape · no ids) · notices (the same set comes

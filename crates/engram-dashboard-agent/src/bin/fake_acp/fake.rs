@@ -30,6 +30,10 @@ const EXIT_SCRIPT_ERROR: i32 = 2;
 /// A write to stdout failed — the client closed the pipe.
 const EXIT_STDOUT_CLOSED: i32 = 3;
 
+/// `crash`: the exit status Windows gives an aborted process (0xC0000409), as a plain exit — a real fault goes through Windows Error
+///   Reporting, which can hold the process for tens of seconds. Elsewhere the status keeps its low byte (9).
+const EXIT_CRASH: i32 = 0xC000_0409_u32 as i32;
+
 /// The line a plan child prints after reporting its descendants.
 const REPORT_DONE: &str = "done";
 
@@ -692,7 +696,7 @@ fn run_action(shared: &Shared, trigger: Option<&Trigger>, action: &Action) -> bo
         }
         Action::Write { raw } => shared.send(raw.as_bytes()),
         Action::Exit { code } => std::process::exit(*code),
-        Action::Crash => std::process::abort(),
+        Action::Crash => std::process::exit(EXIT_CRASH),
         Action::Claim {
             path,
             then,

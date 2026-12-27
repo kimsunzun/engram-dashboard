@@ -152,6 +152,8 @@ describe('dragSource — while dragging (source tab bar verdict)', () => {
       setTimer: () => 0,
       clearTimer: () => {},
       watchCanvas: () => () => {},
+      modalOpen: () => false,
+      watchModal: () => () => {},
     })
     const at = (x: number): RootDragEvent => ({
       clientX: x,

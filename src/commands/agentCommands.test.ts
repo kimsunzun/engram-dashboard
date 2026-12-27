@@ -31,7 +31,7 @@ vi.mock('../api/localOs', () => ({
 
 import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
-import { INPUT_LOCKED_REFUSAL, LaunchRefusedError } from '../api/agentClient'
+import { INPUT_LOCKED_REFUSAL, LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { fireAndForget, runFromKey } from './dispatch'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import type { KeyContext } from './registry'
@@ -67,6 +67,15 @@ describe('agent.spawn routing', () => {
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/x', 'claude', 'Terminal')
   })
 
+  it("harness.list's mode words are taken: chat is StreamJson, in any letter case", () => {
+    run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'chat' })
+    run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'Chat' })
+    expect(clientMock.spawnAgent.mock.calls).toEqual([
+      ['C:/x', 'claude', 'StreamJson'],
+      ['C:/x', 'claude', 'StreamJson'],
+    ])
+  })
+
   // ADR-0448: no creation door picks the harness — no default here, as on the bus `agent.spawn --cwd`.
   it('no harness, a blank one or a non-string → throw, nothing sent', () => {
     expect(() => run('agent.spawn', { cwd: 'C:/x' })).toThrow(/harness is required/)
@@ -76,7 +85,7 @@ describe('agent.spawn routing', () => {
   })
 
   it('an invalid mode → throw, nothing sent', () => {
-    expect(() => run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'chat' })).toThrow(/agent\.spawn: invalid mode: chat/)
+    expect(() => run('agent.spawn', { cwd: 'C:/x', harness: 'claude', mode: 'json' })).toThrow(/agent\.spawn: invalid mode: json/)
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
   })
 
@@ -388,6 +397,18 @@ describe('agent.cancelQueuedInput', () => {
     await Promise.resolve()
     expect(clientMock.cancelQueuedInput).toHaveBeenCalledWith('a1', 'q2')
   })
+
+  // settings-ui rule 6: the band says no answer came, not that the cancel failed.
+  it('a ✕ whose answer was lost shows a band without an error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    __resetKeyFailuresForTest()
+    clientMock.cancelQueuedInput.mockRejectedValueOnce(new OutcomeUnknownError('connection lost'))
+    fireAndForget('agent.cancelQueuedInput', { agentId: 'a1', inputId: 'q2' })
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()[0]).toMatchObject({ key: null, commandId: 'agent.cancelQueuedInput', message: null })
+    __resetKeyFailuresForTest()
+    warn.mockRestore()
+  })
 })
 
 // ── ADR-0237: the chat area's Esc and the LLM shake the same handle ─────────────────────────────────────
@@ -440,7 +461,7 @@ describe('agent.interrupt', () => {
     await expect(run('agent.interrupt', { agentId: 'a1' })).rejects.toThrow(`CONFLICT: ${INPUT_LOCKED_REFUSAL}`)
   })
 
-  it('the human click path (fireAndForget) calls the same command too, and a refusal is only swallowed as a warning', async () => {
+  it('the human click path (fireAndForget) calls the same command too, and a refusal is warned, not propagated', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientMock.interruptAgent.mockImplementation(async () => {
       throw 'no turn to interrupt'

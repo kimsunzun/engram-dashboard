@@ -31,6 +31,7 @@ vi.mock('../../api/clientFactory', () => ({
 }))
 
 import ConnectionNotice from './ConnectionNotice'
+import { SHOW_AFTER_MS } from '../ui/daemonWait'
 import { setLanguage } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { ko } from '../../i18n/ko'
@@ -139,15 +140,17 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     expect(buttonNames()).toEqual(['Reconnect', 'Dismiss notice'])
   })
 
-  it('runs DaemonControl.start and shows 「connecting…」 disabled while it runs', async () => {
+  it('runs DaemonControl.start; the button is off at once and says 「reconnecting…」 once the start has run a second', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const run = deferred<unknown>()
     control.start.mockImplementation(() => run.promise)
     render(<ConnectionNotice actions />)
     emit('down', VERSION)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     expect(control.start).toHaveBeenCalledTimes(1)
-    const busy = screen.getByRole('button', { name: 'Reconnecting…' }) as HTMLButtonElement
-    expect(busy.disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true)
+    act(() => void vi.advanceTimersByTime(SHOW_AFTER_MS))
+    expect((screen.getByRole('button', { name: 'Reconnecting…' }) as HTMLButtonElement).disabled).toBe(true)
     // The band stays while the start runs — the shell holds it.
     expect(screen.getByRole('alert').getAttribute('data-band')).toBe('version')
     await act(async () => {
@@ -155,6 +158,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
       await run.promise
     })
     expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
+    vi.useRealTimers()
   })
 
   it('the button comes back after a rejected start', async () => {
@@ -164,14 +168,14 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     render(<ConnectionNotice actions />)
     emit('down', PLAIN)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
-    expect(screen.getByRole('button', { name: 'Reconnecting…' })).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true)
     const boom = new Error('no daemon')
     await act(async () => {
       run.reject(boom)
       await run.promise.catch(() => undefined)
     })
     expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
-    expect(warn).toHaveBeenCalledWith('[ConnectionNotice] reconnect failed:', boom)
+    expect(warn).toHaveBeenCalledWith('[reconnect] refused:', JSON.stringify('no daemon'))
     warn.mockRestore()
   })
 })
