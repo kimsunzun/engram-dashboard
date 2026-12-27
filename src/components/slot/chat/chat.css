@@ -182,3 +182,7 @@
   text-decoration: line-through;
   opacity: 0.7;
 }
+/* e-ink dims no text by opacity (ADR-0546); the line stays. */
+:root[data-theme='e-ink'] .chat-markdown del {
+  opacity: 1;
+}

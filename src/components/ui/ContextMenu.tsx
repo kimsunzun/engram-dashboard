@@ -152,8 +152,9 @@ interface MenuFocus {
  * row; a `focusin` or a press outside it closes it; its `popup` area row runs `popup.close`, which this provides. Once the focus has
  * landed in it, it is also a registered open popup (its own owner, no terminal or text input in it), so the `global` Esc row still closes
  * it when its focused element went away and the focus fell to the body without a `focusin` (a removed row); every close here leaves the
- * registry at once, before the parent's close commits. On unmount the focus goes back only while it is still inside the menu or on the
- * body, so an action that moved it (a rename field it mounted) keeps it — and not at all into a tab that is no longer shown.
+ * registry and gives the focus back at once, before the parent's close commits. When the parent takes the menu away by itself, that is done
+ * on unmount. The focus goes back only while it is still inside the menu or on the body, so an action that moved it (a rename field it
+ * mounted) keeps it — and not at all into a tab that is no longer shown.
  * An owner that opens a menu again in the same update as this one's close keeps the instance: that is a new opening — it takes the
  * focus, registers and asks to close again.
  */
@@ -186,8 +187,10 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
     leaveRegistry()
     if (closed.current) return
     closed.current = true
+    // Here, not only on unmount: React hears no focus event during a commit, and a tree draws its selected row by those.
+    if (ref.current?.contains(document.activeElement)) giveBack()
     latest.current.onClose()
-  }, [leaveRegistry])
+  }, [ref, giveBack, leaveRegistry])
   const shown = useCallback(() => {
     const menu = ref.current
     if (taken.current || menu === null) return

@@ -29,8 +29,8 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use engram_dashboard_protocol::{
-    PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail, PeerStateKnock, PeerStateNearby,
-    PeerStateNetwork, PeerStatePc, PeerStateRequest,
+    PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
+    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStateRequest,
 };
 use engram_dashboard_transport::iroh::LinkPath;
 
@@ -1439,12 +1439,17 @@ fn agent_rows(row: &PeerRow) -> Vec<PeerAgentRow> {
         .collect()
 }
 
+/// At most this many agent rows per PC go to the app; the rest is counted (`omitted`). Not measured: a row is a few hundred bytes at
+///   most, so many PCs stay far under the 16 MiB frame.
+// ADR-0550
+const APP_AGENT_ROWS: usize = 200;
+
 /// The app's view of the peer area (ADR-0394): `peer.list --agents false` without a filter, as the protocol's [`PeerState`] the shell
 ///   relays to the app (the PC connection tab and main's approval popup) — the same words and fields, so the app reads one shape from
-///   both. Also the seam's listener for the app route. ★No agent rows★ (each PC's `directory` word stays): the app does not show them,
-///   and every PC's rows in every push could grow one frame past the shell's message cap — then the peer state and the approvals would
-///   stop reaching the app.
-// ADR-0394
+///   both. Also the seam's listener for the app route. ★No agent rows in the state★ (each PC's `directory` word stays): every PC's rows in
+///   every push could grow one frame past the shell's message cap — then the peer state and the approvals would stop reaching the app.
+///   The rows go in a message of their own ([`PeerAgents`], bounded by [`APP_AGENT_ROWS`]).
+// ADR-0394, ADR-0550
 pub(crate) struct AppPeerState {
     approvals: Arc<Approvals>,
 }
@@ -1487,9 +1492,40 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
         }
     }
 
+    fn agents(&self) -> Option<PeerAgents> {
+        // The peer link still loads (or never came up): which PCs are listed is not known, which is not "none".
+        let ops = self.approvals.ops()?;
+        let pcs = ops
+            .snapshot()
+            .peers
+            .iter()
+            .map(|row| {
+                let mut agents = app_agents(agent_rows(row));
+                let omitted = agents.len().saturating_sub(APP_AGENT_ROWS);
+                agents.truncate(APP_AGENT_ROWS);
+                PeerAgentsPc {
+                    id: row.peer.id.to_text(),
+                    agents,
+                    omitted: u32::try_from(omitted).unwrap_or(u32::MAX),
+                }
+            })
+            .collect();
+        Some(PeerAgents { pcs })
+    }
+
     fn route_changed(&self) {
         self.approvals.route_changed();
     }
+}
+
+fn app_agents(rows: Vec<PeerAgentRow>) -> Vec<PeerStateAgent> {
+    rows.into_iter()
+        .map(|agent| PeerStateAgent {
+            name: agent.name,
+            id: agent.id,
+            state: agent.state,
+        })
+        .collect()
 }
 
 /// `peer.list`'s answer as the protocol type — field for field (a test holds the two serializations equal).
@@ -1524,15 +1560,7 @@ fn app_state(ok: PeerListOk) -> PeerState {
                 online: pc.online,
                 warning: pc.warning,
                 directory: pc.directory,
-                agents: pc
-                    .agents
-                    .into_iter()
-                    .map(|agent| PeerStateAgent {
-                        name: agent.name,
-                        id: agent.id,
-                        state: agent.state,
-                    })
-                    .collect(),
+                agents: app_agents(pc.agents),
                 last_connected_ms: pc.last_connected_ms,
                 route: pc.route,
                 address_in_use: pc.address_in_use,

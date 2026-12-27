@@ -1,21 +1,23 @@
-//! The shell's peer watch — what it tells the daemon with `PeerSubscribe { subscribed }`: `subscribed` = this app's UI is built
+//! The shell's peer watch — what it tells the daemon with `PeerSubscribe { subscribed, agents }`: `subscribed` = this app's UI is built
 //!   (`ui_host` phase `Built` — every window shown, minimized or hidden to the tray alike; `Absent`, `Building` and `Failed` = not).
 //!   The daemon then sends the peer state and routes approval questions to the app (the in-app popup in main and any open PC connection
-//!   tab) instead of the OS dialog. The layout does not count. The wire flag keeps its name and one-flag shape. Detach is the
+//!   tab) instead of the OS dialog. `agents` goes with it: any window can show an agent tree, which lists the other PCs' agents
+//!   (ADR-0550). The layout does not count. Detach is the
 //!   connection's own end: the daemon reroutes when the connection drops, and the connection layer sends the last want again on every
 //!   connection it opens.
 //!
 //! Pure — knows nothing of Tauri, sockets or clocks: [`PeerWatch::phase_changed`] returns what to send; the caller sends it
 //!   (`super::DaemonClient::peer_ui_phase_changed`).
 
-// ADR-0468 (amends ADR-0410), ADR-0394
+// ADR-0468 (amends ADR-0410), ADR-0394, ADR-0550
 
 use crate::ui_host::UiPhase;
 
-/// What the daemon is told — the field of `AgentCommand::PeerSubscribe`.
+/// What the daemon is told — the fields of `AgentCommand::PeerSubscribe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PeerWant {
     pub subscribed: bool,
+    pub agents: bool,
 }
 
 /// One shell's peer watch (module head).
@@ -27,8 +29,10 @@ pub struct PeerWatch {
 
 /// What the UI phase wants (module head).
 pub(crate) fn peer_want(phase: UiPhase) -> PeerWant {
+    let built = phase == UiPhase::Built;
     PeerWant {
-        subscribed: phase == UiPhase::Built,
+        subscribed: built,
+        agents: built,
     }
 }
 
@@ -51,16 +55,20 @@ impl PeerWatch {
 mod tests {
     use super::*;
 
-    // ADR-0468 decision 1
+    // ADR-0468 decision 1, ADR-0550 decision 5
     #[test]
-    fn only_a_built_ui_subscribes() {
-        for (phase, subscribed) in [
+    fn only_a_built_ui_subscribes_and_asks_for_the_agent_rows() {
+        for (phase, built) in [
             (UiPhase::Absent, false),
             (UiPhase::Building, false),
             (UiPhase::Built, true),
             (UiPhase::Failed, false),
         ] {
-            assert_eq!(peer_want(phase), PeerWant { subscribed }, "{phase:?}");
+            let want = PeerWant {
+                subscribed: built,
+                agents: built,
+            };
+            assert_eq!(peer_want(phase), want, "{phase:?}");
         }
     }
 
@@ -75,7 +83,10 @@ mod tests {
         assert_eq!(watch.phase_changed(UiPhase::Building), None);
         assert_eq!(
             watch.phase_changed(UiPhase::Built),
-            Some(PeerWant { subscribed: true })
+            Some(PeerWant {
+                subscribed: true,
+                agents: true
+            })
         );
         assert_eq!(
             watch.phase_changed(UiPhase::Built),

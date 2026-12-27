@@ -9,6 +9,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
@@ -422,8 +423,11 @@ export class WsTransport implements Transport {
     return Promise.resolve({ socketEpoch: 0, snapshots: [] })
   }
 
-  // No shell, so no copy of the last peer state.
+  // No shell, so no copy of the last peer state and agent rows.
   getCachedPeerState(): Promise<PeerState | null> {
+    return Promise.resolve(null)
+  }
+  getCachedPeerAgents(): Promise<PeerAgents | null> {
     return Promise.resolve(null)
   }
 

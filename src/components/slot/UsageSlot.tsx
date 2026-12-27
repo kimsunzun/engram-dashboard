@@ -886,6 +886,7 @@ function UsagePopup({
   onClose: (restoreFocus: boolean) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const scrollerRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
 
   // Measured on every draw of the popup and summary, stopping if the position is the same — the popup height varies with values, and enabling a company while open adds a row to the summary grid, so keeping the opening-time summary rectangle would make the popup cover it.
@@ -900,9 +901,10 @@ function UsagePopup({
   })
 
   // ★Focus is moved only after the position is set★ — the first commit is before measurement so it is `visibility:hidden`, and Chromium refuses focus() on an invisible element (Esc·Tab would not reach the popup).
+  //   It goes to the scrolling box, not the frame: the arrow and Page keys scroll the focused box or one around it, never one inside it.
   const positioned = pos !== null
   useEffect(() => {
-    if (positioned) ref.current?.focus()
+    if (positioned) scrollerRef.current?.focus()
   }, [positioned])
 
   useEffect(() => {
@@ -946,7 +948,6 @@ function UsagePopup({
       data-usage-popup=""
       // ADR-0530: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc inside the popup runs its `popup.close` row.
       data-engram-overlay="1"
-      tabIndex={-1}
       style={{
         position: 'fixed',
         top: pos?.top ?? 0,
@@ -957,12 +958,15 @@ function UsagePopup({
         maxWidth: `min(calc(100vw - ${2 * FLOATING_MARGIN}px), 32rem)`,
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
-        outline: 'none',
         cursor: 'default',
       }}
     >
       {/* The cap counts the frame's two 1px lines. `overflowX`: the table does not wrap, and at the smallest window it can be wider than the frame. */}
-      <ScrollArea viewportStyle={{ maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN + 2}px)`, overflowX: 'auto' }}>
+      <ScrollArea
+        ref={scrollerRef}
+        viewportTabIndex={-1}
+        viewportStyle={{ maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN + 2}px)`, overflowX: 'auto', outline: 'none' }}
+      >
         <div data-usage-popup-body="" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '8px 10px' }}>
           {troubled.length > 0 && (
             // The canonical place for the status sentence (R31 — touch has no hover). It is the same string as the badge.

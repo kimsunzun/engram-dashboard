@@ -2,64 +2,64 @@
 
 Rules every settings tab in this app follows, so the same kind of UI question is settled without asking the user again (CLAUDE.md 「Conventions first」: when the same kind of UI question comes up a second time, write a `docs/conventions/<area>-ui-conventions.md` rule and follow it from then on).
 
-- **Status:** decided (S37 follow-ups · 2026-12-13). First user: the PC connection tab (`src/slots/settings/pcLink/PcConnectionTab.tsx`). An "Open" item has a default in use but is not yet decided by the user — follow the default, do not treat it as settled.
+- **Status:** decided (S37 follow-ups · 2026-12-13; rules 2 – 5 and 7 replaced 2026-12-27 by ADR-0548, which ended the card with [Save] and [Discard] of ADR-0512). First user: the PC connection tab (`src/slots/settings/pcLink/PcConnectionTab.tsx`). An "Open" item has a default in use but is not yet decided by the user — follow the default, do not treat it as settled.
 - **Supporting research:** `docs/research/settings-instant-switch-vs-apply-field-2026-12-09.md` · `docs/research/pc-link-followups-conventions-2026-12-10.md` · `docs/research/settings-mixed-apply-scope-2026-12-11.md`
 - **Source confidence:** a web page read through a fetch tool that summarises is marked *(page)*; a source not re-opened in the original is marked *(likely, not re-checked)*. Unmarked repo paths and source files were read in the original.
 - **This document is edited in place.** The reason a rule changed and the alternatives dropped go into an ADR or a research report.
+
+The look of a settings page (cards, rows, the tab list) is `ui-rules.md` R26 and R30 – R34; its parts are `src/components/ui/SettingsParts.tsx`.
 
 ## Rules
 
 ### 1. Instant apply is the default
 
-A switch takes effect when clicked. A text field applies on Enter or when it loses focus, after validation; an invalid value is not applied and the error shows under the field.
+A switch takes effect when clicked. A text field applies on Enter or when it loses focus, after validation; an invalid value is not applied and the error shows under the field. No settings page has a [Save] or a [Discard], a page of network settings included (`ui-rules.md` R33, ADR-0548 decision 1).
 
-Basis: NN/g "Toggle switches should take immediate effect and should not require the user to click Save or Submit" (https://www.nngroup.com/articles/toggle-switch-guidelines/ *(page)*) · KDE HIG "Use a Switch for 'instant apply' controls" (https://develop.kde.org/hig/getting_input/ *(page)*) · GNOME HIG text fields "apply any changes when Return is pressed or when the field loses focus" (https://developer.gnome.org/hig/patterns/controls/text-fields.html *(page)*). Research 2026-12-09 findings 1 and 6.
+Basis: NN/g "Toggle switches should take immediate effect and should not require the user to click Save or Submit" (https://www.nngroup.com/articles/toggle-switch-guidelines/ *(page)*) · KDE HIG "Use a Switch for 'instant apply' controls" (https://develop.kde.org/hig/getting_input/ *(page)*) · GNOME HIG text fields "apply any changes when Return is pressed or when the field loses focus" (https://developer.gnome.org/hig/patterns/controls/text-fields.html *(page)*). Research 2026-12-09 findings 1 and 6. Chrome's settings pages have neither button.
 
-### 2. A batched card only where values must go in together
+### 2. Values that only work together are one control
 
-A batched card is allowed only for a group of values that must be valid together, where a half-typed value would break something, or where applying reconnects or restarts something. Network, relay, proxy and discovery settings are the reference case.
+When a switch needs a value (a connection method and its server or port), the two are one control: turning the switch on sends the field's text in the same change, so nothing starts with a stored value the screen does not show. A refusal leaves the switch off. A switch above them that would start what they describe first sends the open values, waits for them, and stays off while one is refused or unanswered; its row names the field to correct.
 
-Basis: research 2026-12-09 finding 4 — Syncthing settings modal (discovery and relay checkboxes and the discovery-server field under one Save, `settingsModalView.html`), Windows 11 proxy "Edit proxy server" dialog with Save, qBittorrent proxy settings under one Apply (`optionsdialog.cpp` `enableApplyButton`).
+Basis: ADR-0548 decision 3. Before it such values sat in a card with one [Save] (ADR-0512); research 2026-12-09 finding 4 lists who does that (Syncthing, Windows 11 proxy, qBittorrent).
 
-### 3. The batched group is one bordered card with its own buttons
+### 3. What a control shows
 
-The batched group sits in one bordered card (a "batched card") with its own [Discard] [Save] inside the card at its bottom-right (Save primary, last). [Discard] drops the card's unsaved edits back to the last saved values and stays on the page. Never a page-wide save button on a page that also has instant controls; never one save across tabs.
+A control shows its own value while that is unsent or unanswered, else the daemon's state. A pushed state or a late read never replaces a value being typed or sent. One send per control is out at a time; a newer value waits and then goes, the ones between are dropped. The shared hook is `src/slots/settings/useSettingSend.ts` — a control that sends on its own breaks this rule.
 
-Basis: Primer saving pattern "never mix save patterns in a single form" and segment-scoped save (https://primer.style/product/ui-patterns/saving/ *(page)*) · NN/g "Separate controls that produce instant results from those that require clicking a command button" (research 2026-12-09 finding 2) · research 2026-12-11 §1 (no app found with a lone page-wide Apply beside instant controls) and §3 option (c) · user decision 2026-12-12 (Option 1).
+Basis: ADR-0548 decision 2 and its invariants.
 
-Button names [Discard] [Save]: user decision 2026-12-12 「save discard가 좀더 명확하지 않아?」 · Shopify save bar with save and discard, which stays on the page (https://shopify.dev/docs/api/app-home/apis/save-bar *(page)*; research 2026-12-11 §1, §4) · GNOME Settings 50 Network Proxy page "_Save" (https://raw.githubusercontent.com/GNOME/gnome-control-center/50.0/panels/network/cc-net-proxy-page.blp; research 2026-12-11 §1) · this app's existing label `src/i18n/en.ts` `save: 'Save'`.
+### 4. An on/off value is a switch
 
-### 4. Inside a batched card, on/off values are checkboxes
-
-Inside a batched card an on/off value is a checkbox, not a switch, because it waits for Save.
+Never a checkbox on a settings page: a checkbox says that the value waits for another button.
 
 Basis: KDE HIG "Switches take effect the moment they're clicked. CheckBoxes only take effect when the user clicks 'OK' or 'Apply'." (https://develop.kde.org/hig/getting_input/ *(page)*) · Microsoft Fluent toggles "Use a checkbox when the user has to perform extra steps for changes to be effective" (https://learn.microsoft.com/en-us/windows/apps/design/controls/toggles *(page)*). Research 2026-12-09 finding 1.
 
-### 5. Save and Discard are always visible, enabled only while there is a change
+### 5. A refusal shows at its control
 
-[Save] and [Discard] are always visible and enabled only while the card holds a change. There is no per-field "changed" marker — an enabled Save is the only signal.
+After a refusal or no answer a typed value stays in its field with the error under it, and a switch goes back to the daemon's state with the error under its row. After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
 
-Basis: KDE System Settings `app/ModuleView.cpp` (its Apply / Reset) — `mApply->setEnabled(change)`, `mReset->setEnabled(change)` (https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp; research 2026-12-10 table 1.1 · 2026-12-11 §1) · user decisions 2026-12-11 and 2026-12-12.
+Basis: ADR-0548 decision 2; rule 6 for the words after no answer.
 
 ### 6. Waiting for the daemon: off at once, "<Verb>ing…" after 1 s, bounded by the deadline
 
-This rule is app-wide, not only for batched cards.
+This rule is app-wide, not only for settings.
 
-- Any button whose action waits for the daemon is turned off at once (no double send). If no answer has come after about 1 s, its label changes to "<Verb>ing…" with a spinner (for Save: "Saving…"). Under 1 s nothing else changes, so a fast answer shows no flicker. In a batched card both [Save] and [Discard] are off while it waits. A second press while it waits sends nothing. Only the control's own group is held (for example a request's answer buttons together, a batched card's [Discard] [Save] together); nothing else on the page is.
+- Any button whose action waits for the daemon is turned off at once (no double send). If no answer has come after about 1 s, its label changes to "<Verb>ing…" with a spinner (for Add: "Adding…"). Under 1 s nothing else changes, so a fast answer shows no flicker. A second press while it waits sends nothing. Only the control's own group is off (for example a request's answer buttons together); nothing else on the page is. A settings switch or field stays usable while its send is out, with a spinner beside it after the same 1 s: a newer value goes next (rule 3).
 - The wait is bounded by a 10 s deadline on each RPC; a control that sends several commands in a row stays locked across all of them, and a daemon `TIMEOUT` settles that RPC at once. The 10 s is a UI choice (user 2026-12-12), equal to the CLI's wait for the same daemon seat: an app command is seated by the daemon for 7 s (`command_delivery.rs` `DEFAULT_DEADLINE`), after which the daemon answers `TIMEOUT` while the command keeps running; the CLI waits 10 s = 7 s + 1 s expiry sweep + 2 s caller margin (`command_delivery.rs`, agent `types.rs` `CLI_CONTROL_READ_TIMEOUT_SECS`). A `TIMEOUT` or outcome-unknown answer counts as no answer, not as a failure.
-- No answer within the deadline: show the caller's no-answer line — "Engram did not answer in time." and what may have happened (for a batched card: "The changes may have been saved.") — keep the edits, turn the buttons back on.
-- A failure answer: show the error, keep the edits, turn the buttons back on.
+- No answer within the deadline: show the caller's no-answer line — "Engram did not answer in time." and what may have happened (for a connection method: "The changes may have been saved.") — keep what was typed, turn the buttons back on.
+- A failure answer: show the error, keep what was typed, turn the buttons back on.
 - The no-answer and failure handling is the same for every operation, destructive ones included: the person may press again. An operation departs from it only when a repeat could cause harm that cannot be undone or open a security hole **and** no precondition on the request (an ID plus a version, as in Google AIP-135 protected delete or Kubernetes delete preconditions) can refuse a stale repeat — prefer the precondition. Record such a departure here with its reason. A repeated Remove is not one: its request names only the ID, so a stale repeat can remove an entry added again in between, but that needs a stuck daemon plus a re-add in the same window and is undone by adding the PC again (user 2026-12-16; `docs/research/unknown-outcome-retry-boundary-2026-12-16.md` — RFC 9110 §9.2.2 DELETE idempotent, Stripe, AIP-135). The PC tab's Remove follows it: after no answer its confirm keeps the line and turns [Remove] back on.
 - A person's own leave of a view with a send in flight waits for it (rule 7); if it stops on an error, the tab holding that view becomes active. An outcome that arrives after the view was removed by a path other than its in-page leave controls is not shown: it is logged where the webview survives (an agent command, a tab drag to another window) and can be lost entirely on a native window close, Quit or a reload — an exception to `docs/conventions/failure-reporting-conventions.md` rule a, recorded there.
 - One shared frontend piece implements this behaviour; every button that waits for the daemon uses it instead of its own busy state. Status labels that are not buttons (an agent slot's "Connecting…", chat "Interrupting…") are out of scope. Existing buttons not yet on it (`ConnectionNotice.tsx` Reconnect, `RestoreModal.tsx`) are tracked to move (user 2026-12-12: 「공용기능으로 다른곳도 쓸때 같이 쓰면 될것같은데」).
 
 Basis: NN/g response-time limits 0.1 s / 1 s / 10 s — indicate work after 1 s; "10 seconds is about the limit for keeping the user's attention" (https://www.nngroup.com/articles/response-times-3-important-limits/ *(page, likely)*; research 2026-12-10 §5) · gRPC deadlines guide "you should always explicitly set a realistic deadline in your clients" (https://grpc.io/docs/guides/deadlines/ *(page)*; research 2026-12-10 §5) · this app already uses the "<Verb>ing…" label form: `src/i18n/en.ts` 'Interrupting…', 'Connecting…', 'Reconnecting…', 'Working…'. **The value 10 s is a project rule, not an industry number** — neither gRPC nor NN/g gives a deadline value (research 2026-12-10: "No number is given by either").
 
-### 7. Leaving with unsaved changes asks Save / Discard / Cancel
+### 7. Leaving asks only about a value that was refused or not answered
 
-Leaving the tab from inside the app while the card holds a change asks: [Save] [Discard] [Cancel]. Save saves and leaves, Discard drops the edits and leaves, Cancel stays. Edits already sent ("Saving…") are not asked about: the leave waits for them, showing "Saving changes…" with only [Cancel] enabled, then goes on when they succeed (or asks if edits remain) and stops with the error when one is refused or gets no answer.
+Leaving the page from inside the app sends the focused field first and waits for the open sends, showing "Saving changes…". When they land it goes on without a question. When a value was refused or not answered it asks "Leave settings?" — "Changes you made may not be saved." — with [Leave], which drops the typed value, and [Cancel], which stays. The OS close of a window, the tray, Quit, a tab drag, a reload and commands do not ask.
 
-Basis: KDE System Settings `ModuleView.cpp` L360-395 — "The current page has unsaved changes. Apply the changes or discard them?" with Apply / Discard / Cancel, asked on window close, module switch and page change (research 2026-12-10 table 1.1 and §1.2) · user decision 2026-12-11 「그냥 3개 다 두는방향으로 하자.」 · KDE's "Apply" is named "Save" to match the card's button (rule 3, user 2026-12-12).
+Basis: Chrome's words for a page with unsent input · ADR-0548 decision 4 (it replaces [Save] [Discard] [Cancel], user decision 2026-12-11 「그냥 3개 다 두는방향으로 하자.」, which had something to save).
 
 ### 8. Every setting row shows its description, always visible
 
@@ -69,19 +69,19 @@ Basis: Windows Community Toolkit SettingsCard — "Windows 11 style settings exp
 
 ### 9. Order on a page
 
-From the top: the feature's master on/off switch; this device's own identity; items that need the person's action (requests); lists; the batched card (advanced settings) last.
+From the top: the feature's master on/off switch; items that need the person's action (requests, devices asking to connect), only while there are any; this device's own identity; lists; how it connects (methods, servers) last.
 
-Basis: Syncthing `gui/default/index.html` — "This Device" (L678-681) above "Remote Devices" (L783-784); pending-device notices with Add / Ignore near the top (L200; research 2026-12-10 §2.1). Syncthing puts pending requests even above This Device; we deliberately put identity first (user 2026-12-12). Windows 11 Settings "Bluetooth & devices" puts the on/off at the top *(likely, not re-checked)*. Syncthing keeps connection settings off the main screen, in the settings modal (`gui/default/syncthing/settings/settingsModalView.html`) — hence the batched card goes last.
+Basis: `ui-rules.md` R31 and `ui-conventions.md` C22 — PowerToys Mouse Without Borders starts with the switch, then this device; Syncthing shows a pending device above "This Device" (`gui/default/index.html`) and keeps connection settings in a modal of their own. Until 2026-12-27 this device stood above the requests (user 2026-12-12).
 
-### 10. Actions act at once and stay outside the batched card
+### 10. Actions act at once
 
-Actions (Add, Edit, Ignore, Copy, Make a new key…) act at once and are never held by Save; they stay outside the batched card.
+Actions (Add, Edit, Ignore, Copy, Make a new key…) act on the press and wait for no other value on the page.
 
-Basis: rules 1 and 3 — an action is an instant control, and instant and batched controls are kept apart (NN/g, Primer; research 2026-12-11 §3 option (a): action buttons stay instant even when a page is batched).
+Basis: rule 1 — an action is an instant control (NN/g, Primer; research 2026-12-11 §3).
 
 ### 11. One dialog at a time
 
-This rule is app-wide, not only for settings. A dialog never opens another dialog on top of itself. When a dialog needs a confirmation or more input, the dialog's own content changes to that step in place ([Cancel] goes back to the previous step), or the dialog closes and the next one opens. The PC tab follows it: each Other PCs row has [Edit] and [Remove], and [Remove] opens one confirm from the page (ADR-0518).
+This rule is app-wide, not only for settings. A dialog never opens another dialog on top of itself. When a dialog needs a confirmation or more input, the dialog's own content changes to that step in place ([Cancel] goes back to the previous step), or the dialog closes and the next one opens. The PC tab follows it: Edit… and Remove… are items of the row's ⋮ menu (`ui-rules.md` R34), and Remove… opens one confirm from the page (ADR-0518).
 
 Basis: WinUI ContentDialog "There can only be one ContentDialog open per window at a time. Attempting to open two content dialogs will throw an exception." (https://learn.microsoft.com/en-us/windows/apps/design/controls/dialogs-and-flyouts/dialogs) · Fluent UI React v9 "Don't open nested `Dialog`s. They are an anti-pattern and should be avoided. … consider using a multi-step wizard within a single dialog, sequential dialogs, or a different UI component" (microsoft/fluentui `packages/react-components/react-dialog/stories/src/Dialog/DialogBestPractices.md`) · Bootstrap 5.3 "Nested modals aren't supported as we believe them to be poor user experiences." (https://getbootstrap.com/docs/5.3/components/modal/) · user 2026-12-17 「최대한 2단으로 안되게 하고」. Research: `docs/research/dialog-dimming-and-stacking-2026-12-17.md`.
 
@@ -94,4 +94,3 @@ Basis: user 2026-12-17 「바깥눌러도 닫히지 않게 해」. Industry prac
 ## Open
 
 - **Dimming behind a dialog — `--scrim` (`src/styles/theme.css`): black 50% in dark and light, none in e-ink, where the 2px dialog border carries the edge (ADR-0546 decision 6).** Chosen by Claude, open for the user. It ends the 30% trial (user 2026-12-17 「일단 30프로로 해보고」); it was 55% before that. Every modal dims the whole window (`src/components/ui/Modal.tsx`). The title row is dimmed with the rest but stays usable: moving, minimizing, maximizing and hiding the window work (ADR-0540). The user had leaned to no dimming (「블라인드처리는 가급적 하지 않는게 좋을것같은데 윈도우에서도 블라인드는 못봐서」). Others (read in source): classic Win32 dialogs do not dim; the HTML `<dialog>` default backdrop is 10% black; Chrome's settings-page dialogs 60%; VS Code's own dialog 50% but it shows native OS dialogs by default (`window.dialogStyle` default `native`). Research: `docs/research/dialog-dimming-and-stacking-2026-12-17.md`.
-- (The revert-button label was decided 2026-12-12: [Discard] beside [Save] — rule 3.)

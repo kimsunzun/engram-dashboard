@@ -2365,8 +2365,8 @@ impl ConnectionCore {
 
             // ADR-0394, ADR-0468: the shell's subscription (its UI is built), which also routes the questions to the app. No answer —
             //   the state goes out by broadcast.
-            AgentCommand::PeerSubscribe { subscribed } => {
-                self.peer_state.replace(conn_id, subscribed);
+            AgentCommand::PeerSubscribe { subscribed, agents } => {
+                self.peer_state.replace(conn_id, subscribed, agents);
             }
 
             // ★No entry is an `Error`, not an `Ack`★: a quiet `Ack` would be read by the shell as "looked up" and it would wait forever for a value.

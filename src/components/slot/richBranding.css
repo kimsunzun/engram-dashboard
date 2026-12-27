@@ -6,7 +6,7 @@
    The class here attaches only to the rich slot root so it does not leak outside that subtree.
 
    ★Why variables and not utilities★: `@theme inline` does not freeze values into Tailwind utilities and emits `var(--bg)`
-   as is (index.css). So redeclaring `--bg` at the root makes `bg-background` · `bg-surface` · `bg-elevated` follow
+   as is (index.css). So redeclaring `--bg` at the root makes `bg-background` · `bg-elevated` follow
    across the whole subtree — no need to swap classes at each place. */
 
 /* ★Snapshot — the base of the tint computation★. Why it is on :root: a custom property **cannot reference itself**:
@@ -16,17 +16,15 @@
    does not show (so it is a :root declaration but not a 「global theme change」). */
 :root {
   --rich-base-bg: var(--bg);
-  --rich-base-surface: var(--bg-secondary);
   --rich-base-elevated: var(--surface-elevated);
 }
 
 /* codex panel — a faint brand wash over the theme color. The percentage is the line where 「the background changed」 is visible out of the corner of the eye but does not
    shake the body contrast. The raised surface (--surface-elevated) is tinted one step more than the background so the input box and tool box do not
-   sink into the panel background; --bg-secondary is the page's own surface and takes the page's tint. ★The color value is the same as CodexMascot's fill★ — the marker and the tint come from one color. */
+   sink into the panel background. ★The color value is the same as CodexMascot's fill★ — the marker and the tint come from one color. */
 .rich-tint-codex {
   --rich-brand: #10a37f;
   --bg: color-mix(in srgb, var(--rich-brand) 7%, var(--rich-base-bg));
-  --bg-secondary: color-mix(in srgb, var(--rich-brand) 7%, var(--rich-base-surface));
   --surface-elevated: color-mix(in srgb, var(--rich-brand) 10%, var(--rich-base-elevated));
 }
 
@@ -35,6 +33,5 @@
    (ADR-0062 「shape is the primary signal」) so nothing is lost when color drops out here. */
 :root[data-theme='e-ink'] .rich-tint-codex {
   --bg: var(--rich-base-bg);
-  --bg-secondary: var(--rich-base-surface);
   --surface-elevated: var(--rich-base-elevated);
 }

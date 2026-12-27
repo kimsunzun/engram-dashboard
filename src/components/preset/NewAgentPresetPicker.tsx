@@ -26,6 +26,7 @@ import { SelectButton } from '../ui/Field'
 import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
 import { SettingsRow } from '../ui/SettingsParts'
+import { SoftDisabledButton } from '../ui/SoftDisabledButton'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import { failureText } from './presetWords'
 import SearchList from './SearchList'
@@ -206,16 +207,15 @@ function Popup({
     return () => document.removeEventListener('mousedown', onPress, true)
   }, [onClose, buttonRef])
   const pinned = (preset: string | null) => (
-    <button
-      type="button"
+    <SoftDisabledButton
       aria-pressed={preset === null ? current === null : isDefault(current)}
-      className={`block w-full rounded-[6px] px-2.5 py-1.5 text-left hover:bg-[var(--row-hover-bg)] hover:[outline:var(--row-hover-outline)]${
+      className={`block w-full rounded-[var(--radius-control)] px-2.5 py-1.5 text-left focus-visible:-outline-offset-2 hover:bg-[var(--row-hover-bg)] hover:[outline:var(--row-hover-outline)]${
         (preset === null ? current === null : isDefault(current)) ? ' row-selected' : ''
       }`}
       onClick={() => onChoose(preset)}
     >
       {label(preset)}
-    </button>
+    </SoftDisabledButton>
   )
   return (
     <PopupSurface

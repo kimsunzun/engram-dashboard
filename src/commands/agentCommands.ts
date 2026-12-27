@@ -3,13 +3,16 @@
 // ★ADR-0064 slot menu contribution co-location★: knowledge of the tree (agent_list) content is gathered in this module (the common part is owned by '*').
 
 import { t } from '../i18n'
-import type { AgentProfile, AgentOutputFormat } from '../api/types'
+import type { AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
-import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { INPUT_LOCKED_REFUSAL, LaunchRefusedError } from '../api/agentClient'
 import { AREA, POPUP_SELECTOR } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { pickFolder } from '../api/localOs'
-import { handOverLaunchAnswer } from '../lib/launchFeedback'
+import { clearCreateFailures, reportCreateFailure } from '../lib/createFailures'
+import { handOverLaunchAnswer, reportRefusedCreate } from '../lib/launchFeedback'
+import { isNoAnswer } from '../lib/refusalCode'
+import { useAgentStore } from '../store/agentStore'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
 import { BUILTIN_HARNESS } from '../harness-display/harnessDisplay'
@@ -18,28 +21,58 @@ import { register, type KeyContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
 // ★ADR-0078★: the render mode (Terminal=xterm PTY / StreamJson=headless NDJSON→RichSlot) is fixed at creation time and
-//   immutable afterwards — the mode is picked in the pane "Create agent" submenu, which makes a reserved profile (an activation-time override
-//   was rejected: the activation row menu keeps a single "Activate"). Only registers a reserved (inactive) profile (does not spawn).
-async function createReserved(make: (cwd: string) => Promise<AgentProfile>) {
-  const cwd = await pickFolder(t('dialog.pickAgentCwd'))
-  if (!cwd) return // cancelled — no-op
-  const profile = await make(cwd)
-  // broadcast can be lost (ws queue full, ws.rs:145) and the subscription comes after layout init (eventBus.ts), so right after creation
-  // an explicit refetch guarantees the reserved node shows (same shape as activateReserved's .then(refreshProfiles)
-  // belt-and-suspenders).
-  await refreshProfiles()
-  return profile
+//   immutable afterwards — the mode is picked in the pane "Create agent" submenu (an activation-time override was rejected: the
+//   activation row menu keeps a single "Activate").
+// ADR-0550 decision 1: picks a folder, makes a saved agent there and starts it; registering without starting is `agent.new`'s. A failure
+//   rejects and is shown: a start refused once the agent was saved leaves it asleep, with the reason at its row (`reportRefusedCreate`);
+//   one refused before that (its launch material or its chat program is checked first) saves nothing, so it goes on a band
+//   (`createFailures.ts`), as does one whose row no tree here shows.
+async function createAndStart(harness: string, outputFormat: AgentOutputFormat) {
+  let made: (() => boolean) | undefined
+  try {
+    const cwd = await pickFolder(t('dialog.pickAgentCwd'))
+    if (!cwd) return // cancelled — no-op
+    clearCreateFailures()
+    made = newAgentIn(cwd)
+    return await startNew(cwd, harness, outputFormat)
+  } catch (e) {
+    const atRow = e instanceof LaunchRefusedError && e.createdAgentId !== null && reportRefusedCreate(e.createdAgentId, e)
+    if (!atRow) reportCreateFailure(e, isNoAnswer(e) ? made : undefined)
+    throw e
+  }
 }
 
-async function createReservedProfile(harness: string, outputFormat: AgentOutputFormat) {
-  return createReserved(cwd => agentClient.createHarnessProfile(cwd, cwd, harness, [], [], false, outputFormat))
+/**
+ * Tells whether an agent that is not there now has appeared in folder `cwd` — a lost answer names none. `undefined` while the list has not
+ * been received: an agent of before could not be told from a new one.
+ */
+function newAgentIn(cwd: string): (() => boolean) | undefined {
+  const { profiles, profilesLoaded } = useAgentStore.getState()
+  if (!profilesLoaded) return undefined
+  const before = new Set(profiles.map(profile => profile.id))
+  // The daemon keeps a folder with "/" (`normalize_spelling`).
+  const slashed = (path: string) => path.replace(/\\/g, '/')
+  return () => useAgentStore.getState().profiles.some(({ id, cwd: at }) => !before.has(id) && slashed(at) === slashed(cwd))
+}
+
+/** ADR-0237: a key run of a create command adds no key band — `createAndStart` shows every failure itself. */
+const shownByCreate = (): boolean => true
+
+async function startNew(cwd: string, harness: string, outputFormat: AgentOutputFormat) {
+  try {
+    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, harness, outputFormat))
+    return { agent, notices }
+  } finally {
+    // The profile broadcast can be lost (a full send queue), so the list is read again whichever way the start went.
+    await refreshProfiles()
+  }
 }
 
 // ★Every create door here is open to the LLM as to a human★ — ADR-0448 removed the per-harness LLM creation policy: no creation door
 //   closes on who calls it. A harness the daemon cannot start now is refused there (an unknown or not-yet-supported id), the same for
 //   every caller. The `humanOnly` gate the two codex doors once carried was lifted on 2026-09-22, when its premise (codex's folder
 //   trust modal blocks a non-human caller) died by measurement — that modal is TUI-only. `agentCommands.test.ts` measures that both
-//   entry points make the same profile.
+//   entry points make the same agent.
 // The gate itself is in use again elsewhere — the PC link UI's trust actions (`peerCommands.ts`, ADR-0394); it is just not a spawn door.
 
 // ★ADR-0078★: the outputFormat of `agentlist.createAgent` — a compile-time union is no runtime defence, so the shared check narrows it
@@ -215,13 +248,9 @@ register({
   id: 'agentlist.createAgent',
   title: () => t('agent.create'),
   category: 'agent',
-  // ★ADR-0064★: parametric §5 LLM primitive of the agent_list (tree) slot pane menu "Create agent" family —
-  //   picks a cwd with the folder dialog, then registers a claude reserved (inactive) profile (does not spawn). It shows in the tree as a reserved
-  //   node, and only activation (double click / right-click Activate → spawnProfile) spawns claude.
-  // ★Behaviour change (WHY)★: the old flow launched a shell (cmd.exe) agent *immediately* via agent.spawn({cwd}) → SpawnByCwd
-  //   (kind='running', not claude, not reserved) — it was off from the user's confirmed intent (create = claude reserved, activate = claude spawn).
-  //   So instead of spawning immediately here, it only registers through createReservedProfile. The agent.spawn primitive
-  //   stays as is (valid as the LLM/cdp immediate-spawn primitive — a separate concern).
+  quietKeyFailures: shownByCreate,
+  // ★ADR-0064★: parametric §5 LLM primitive of the agent_list (tree) slot pane menu "Create agent" family — picks a cwd with the folder
+  //   dialog, then makes a claude agent there and starts it. `agent.spawn` is the same without a dialog.
   // ★ADR-0078★: outputFormat is taken from args.outputFormat, defaulting to 'StreamJson' when unspecified (back-compat — old
   //   calls, tests and LLM references calling without the argument keep the previous behaviour). The human menu path has the two leaf commands below
   //   (createTerminal/createJson) fix the mode explicitly. The command id is preserved (backward compatibility).
@@ -229,48 +258,51 @@ register({
   //   allowlist (AgentOutputFormat is a compile-time union, no runtime enum): unspecified → default,
   //   a bad value → an explicit throw instead of silently flowing to the backend (the same fail-loud as agent.spawn/rename — includes the bad value
   //   for LLM/cdp debugging).
-  run: async (args) => createReservedProfile(BUILTIN_HARNESS.claude, coerceOutputFormat(args?.outputFormat)),
+  run: async (args) => createAndStart(BUILTIN_HARNESS.claude, coerceOutputFormat(args?.outputFormat)),
 })
 
 register({
   id: 'agentlist.createTerminal',
   title: () => t('agent.createTerminal'),
   category: 'agent',
+  quietKeyFailures: shownByCreate,
   // ★ADR-0078★: creation with the render mode fixed to Terminal (xterm PTY) — submenu leaf. The mode is settled at creation time and immutable afterwards.
-  run: async () => createReservedProfile(BUILTIN_HARNESS.claude, 'Terminal'),
+  run: async () => createAndStart(BUILTIN_HARNESS.claude, 'Terminal'),
 })
 
 register({
   id: 'agentlist.createCodex',
   title: () => t('agent.createCodex'),
   category: 'agent',
-  // ★The door where a human picks the codex interactive TUI★ — activating the reserved node made here launches codex in that
-  //   folder. ★In a first-visit folder, codex's own trust confirmation modal shows on screen as is and the human
-  //   gets past it (user decision 2026-09-07 — we do not plant trust ahead to bypass it). That modal exists **only on the TUI
+  quietKeyFailures: shownByCreate,
+  // ★The door where a human picks the codex interactive TUI★ — it launches codex in the picked folder.
+  //   ★In a first-visit folder, codex's own trust confirmation modal shows on screen as is and the human gets past it (user decision 2026-09-07 — we do not plant trust ahead to bypass it). That modal exists **only on the TUI
   //   path** — so it was no reason to keep this door closed to the LLM, and on 2026-09-22
   //   `humanOnly` was lifted (the head comment above points to where the rationale lives).
-  run: async () => createReservedProfile(BUILTIN_HARNESS.codex, 'Terminal'),
+  run: async () => createAndStart(BUILTIN_HARNESS.codex, 'Terminal'),
 })
 
 register({
   id: 'agentlist.createCodexJson',
   title: () => t('agent.createCodexJson'),
   category: 'agent',
+  quietKeyFailures: shownByCreate,
   // ★The door where a human picks codex chat★ — the same harness as the sibling `createCodex`; only the output mode tells them
   //   apart. Chat mode runs over ACP: the agent crate's `acp/` (`engram-dashboard-agent`) carries the link, the input framing and
   //   the output mapping.
   // ★Same contract as ADR-0078★: the mode is fixed at creation time and immutable afterwards (no activation-time override).
   // ★`humanOnly` was lifted the same day as the sibling `createCodex` (2026-09-22)★ — the two doors carry the same gate, so
   //   opening only one of them is itself a regression (where that is measured = `agentCommands.test.ts`).
-  run: async () => createReservedProfile(BUILTIN_HARNESS.codex, 'StreamJson'),
+  run: async () => createAndStart(BUILTIN_HARNESS.codex, 'StreamJson'),
 })
 
 register({
   id: 'agentlist.createJson',
   title: () => t('agent.createJson'),
   category: 'agent',
+  quietKeyFailures: shownByCreate,
   // ★ADR-0078★: creation with the render mode fixed to StreamJson (headless NDJSON→RichSlot) — submenu leaf. Settled at creation time, immutable.
-  run: async () => createReservedProfile(BUILTIN_HARNESS.claude, 'StreamJson'),
+  run: async () => createAndStart(BUILTIN_HARNESS.claude, 'StreamJson'),
 })
 
 // ★ADR-0078★: the agent_list pane menu "Create agent" as a one-level submenu container — the render mode is picked *at creation time*

@@ -441,6 +441,13 @@ function MountTree({
     <div
       ref={boxRef}
       className="@container min-h-0 flex-1"
+      // react-arborist stops a row's focus event before its own listener, so a focus that comes back straight to the focused row (a menu
+      //   opened from it closes, the window is activated again) leaves the tree drawn as unfocused.
+      onFocusCapture={e => {
+        const tree = treeRef.current
+        const back = e.target.querySelector<HTMLElement>(':scope > [data-library-tree-row]')?.dataset.libraryTreeRow
+        if (tree && !tree.hasFocus && back !== undefined && back === tree.focusedNode?.id) tree.onFocus()
+      }}
       onKeyDown={e => {
         const focused = treeRef.current?.focusedNode
         if (!focused) return

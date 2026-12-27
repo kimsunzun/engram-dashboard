@@ -171,6 +171,29 @@ describe('LibraryTreePane — the shown folder while the focus is elsewhere (C11
     // An inline background would beat the look's stylesheet rule.
     expect(row('team/rules').style.background).toBe('')
   })
+
+  it('while a row menu is open the focus is in the menu, so the shown folder has the inactive fill; Esc gives the tree the focus and the active fill back', async () => {
+    daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
+    await shown(viewOf({ expanded: ['team'], folder: 'team/rules' }), [mount('team')], 'team/rules')
+    const look = () => [...row('team/rules').classList].filter(name => name.startsWith('row-selected'))
+    act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
+    expect(look()).toEqual(['row-selected'])
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for rules' }))
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!
+    await waitFor(() => expect(document.activeElement).toBe(menu))
+    expect(look()).toEqual(['row-selected-inactive'])
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    const item = row('team/rules').closest<HTMLElement>('[role="treeitem"]')!
+    expect(document.activeElement).toBe(item)
+    expect(look()).toEqual(['row-selected'])
+    // The same for a menu opened from the focused row itself, which gets the focus straight back.
+    fireEvent.contextMenu(row('team/rules'))
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    expect(look()).toEqual(['row-selected-inactive'])
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.activeElement).toBe(item)
+    expect(look()).toEqual(['row-selected'])
+  })
 })
 
 describe('LibraryTreePane — folders, navigation and expansion', () => {
@@ -587,10 +610,11 @@ describe('LibraryTreePane — the ⋮ button of a row (ui-rules R34)', () => {
     fireEvent.click(more('review'))
     await waitFor(() => expect(document.activeElement).toBe(menuBox()))
     fireEvent.keyDown(menuBox()!, { key: 'Escape' })
-    expect(document.activeElement).toBe(tree)
+    expect(document.activeElement).toBe(row('team/review').closest('[role="treeitem"]'))
+    expect(tree.contains(document.activeElement)).toBe(true)
     expect(actions.navigate).not.toHaveBeenCalled()
     // The focused row is the one Enter shows.
-    fireEvent.keyDown(tree, { key: 'Enter' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
     expect(actions.navigate).toHaveBeenCalledWith('team/review')
   })
 })

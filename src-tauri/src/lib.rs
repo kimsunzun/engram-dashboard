@@ -599,6 +599,7 @@ pub fn run() {
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
             commands::peer_state_cached,
+            commands::peer_agents_cached,
             commands::window_ctl::show_main_ui,
             commands::window_ctl::hide_main_ui,
             commands::set_autostart,

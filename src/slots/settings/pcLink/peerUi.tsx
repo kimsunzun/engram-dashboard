@@ -36,9 +36,13 @@ import { SettingsRow } from '../../../components/ui/SettingsParts'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
 import type { PlainKey, StringKey } from '../../../i18n'
+import { lookup, onlineKey } from '../../../lib/peerWords'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingProblem } from '../settingSender'
 import { cardFieldLabel, isCardKey, type CardKey } from './cardFields'
+
+/** A setting that can keep the switch from going on: one under Connection methods, or this PC's Name (ADR-0548 decision 3). */
+export type HoldingField = CardKey | 'lan_name'
 
 /** How long after its first press a two-step button takes no second one, and an answered card keeps its place at least — as long as the shared modal's hold. */
 export const HOLD_MS = MODAL_GUARD_MS
@@ -86,15 +90,6 @@ export function Sentence({ text, values }: { text: string; values: Record<string
   )
 }
 
-const ONLINE_KEY = {
-  online: 'peers.onlineOnline',
-  offline: 'peers.onlineOffline',
-  refused: 'peers.onlineRefused',
-  version_mismatch: 'peers.onlineVersionMismatch',
-  duplicate_identity: 'peers.onlineDuplicateIdentity',
-  endpoint_error: 'peers.onlineEndpointError',
-} as const satisfies Record<string, StringKey>
-
 const KIND_KEY = {
   add: 'peers.kindAdd',
   setNetwork: 'peers.kindSetNetwork',
@@ -117,13 +112,8 @@ const STATE_KEY = {
   unavailable: 'peers.stateUnavailable',
 } as const satisfies Record<string, StringKey>
 
-/** The table's key for an outside word, or `undefined` for a word this build does not know. */
-function lookup<T extends Record<string, StringKey>>(table: T, word: string): T[keyof T] | undefined {
-  return Object.prototype.hasOwnProperty.call(table, word) ? table[word as keyof T] : undefined
-}
-
 export function OnlineWord({ word }: { word: string }) {
-  const key = lookup(ONLINE_KEY, word)
+  const key = onlineKey(word)
   return key ? <>{t(key)}</> : <Sentence text={t('peers.onlineUnknown', { word: '{word}' })} values={{ word }} />
 }
 
@@ -238,19 +228,21 @@ const REASK_HEAD = {
 /** This page's own reason, never the daemon's: the switch waits for a value that is not the daemon's (ADR-0548 decision 3). */
 const FIELD_NOT_SAVED = 'field_not_saved'
 
-/** What the switch's send rejects with while `field` holds it back; `refused` = its value has to be corrected, else it is not confirmed. */
-export function fieldNotSaved(field: CardKey, refused: boolean): BusCommandError {
+/** What the send of the switch, or of Same network, rejects with while `field` holds it back; `refused` = its value has to be corrected, else it is not confirmed. */
+export function fieldNotSaved(field: HoldingField, refused: boolean): BusCommandError {
   return new BusCommandError({ code: 'CONFLICT', message: `the value of ${field} is not saved`, args: { reason: FIELD_NOT_SAVED, field, refused } })
 }
 
 /** The field a [`fieldNotSaved`] refusal names, else `null`. */
-export function notSavedField(refusal: Refusal | undefined): CardKey | null {
+export function notSavedField(refusal: Refusal | undefined): HoldingField | null {
   const field = refusal?.args?.reason === FIELD_NOT_SAVED ? refusal.args.field : undefined
-  return typeof field === 'string' && isCardKey(field) ? field : null
+  return field === 'lan_name' || (typeof field === 'string' && isCardKey(field)) ? field : null
 }
 
 /** Why the switch does not go on, and what to do about it. */
-export function HeldBackText({ field, refused }: { field: CardKey; refused: boolean }) {
+export function HeldBackText({ field, refused }: { field: HoldingField; refused: boolean }) {
+  // Its row is under This PC, not under Connection methods.
+  if (field === 'lan_name') return <>{t(refused ? 'pcLink.switchNameHeldBack' : 'pcLink.switchNameNotConfirmed', { field: t('pcLink.name') })}</>
   return <>{t(refused ? 'pcLink.switchHeldBack' : 'pcLink.switchNotConfirmed', { field: cardFieldLabel(field) })}</>
 }
 

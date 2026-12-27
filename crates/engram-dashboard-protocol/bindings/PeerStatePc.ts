@@ -19,7 +19,7 @@ online: string, warning: string | null,
 directory: string, 
 /**
  * Its agents, sorted by name — names and ids are that PC's, render as text only. Absent from a daemon built before them. The
- * daemon's broadcast leaves them empty (`peer.list --agents false`) until the app shows them.
+ * daemon's broadcast leaves them empty (`peer.list --agents false`): the app gets them in [`PeerAgents`].
  */
 agents: Array<PeerStateAgent>, 
 /**

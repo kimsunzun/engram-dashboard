@@ -92,7 +92,7 @@ pub struct PeerStatePc {
     #[serde(default)]
     pub directory: String,
     /// Its agents, sorted by name — names and ids are that PC's, render as text only. Absent from a daemon built before them. The
-    /// daemon's broadcast leaves them empty (`peer.list --agents false`) until the app shows them.
+    /// daemon's broadcast leaves them empty (`peer.list --agents false`): the app gets them in [`PeerAgents`].
     #[serde(default)]
     pub agents: Vec<PeerStateAgent>,
     /// The last time a link with it came up (milliseconds since the Unix epoch, kept across restarts); absent = never.
@@ -118,6 +118,27 @@ pub struct PeerStateAgent {
     pub id: String,
     /// live | sleeping.
     pub state: String,
+}
+
+/// The agents of the listed PCs, for the app's agent tree ([`crate::AgentEvent::PeerAgentsUpdated`]). Which PCs are listed, their names and
+/// link states are [`PeerState::pcs`]'s to say: this message can be behind it.
+// ADR-0550
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerAgents {
+    pub pcs: Vec<PeerAgentsPc>,
+}
+
+/// One listed PC's agents. It stays while the PC is not connected, with the last list this daemon run got from it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerAgentsPc {
+    /// The PC — [`PeerStatePc::id`].
+    pub id: String,
+    /// Sorted by name, cut at the daemon's bound; empty also when nothing came from it since the daemon started.
+    pub agents: Vec<PeerStateAgent>,
+    /// How many of its agents the cut left out.
+    pub omitted: u32,
 }
 
 /// A PC refused at the accept gate this run (not on the trusted list).

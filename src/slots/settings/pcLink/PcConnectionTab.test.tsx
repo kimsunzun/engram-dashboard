@@ -1,6 +1,6 @@
 // PcConnectionTab (ADR-0463 · ADR-0506 · ADR-0548) — the PC connection tab over the real peer store and the real `peers.*` commands; only
 // the daemon call and the dialog seam are fakes. Measures: the section order, the settings controls that each send on their own (the switch,
-// the Name, a connection method with its value) and how the switch waits for the values of the methods that are on, the panel's registration a
+// the Name, a connection method with its value) and how the switch waits for the Name and the values of the methods that are on, the panel's registration a
 // leave reads (`../leaveCheck`), the request cards and the system questions with the answered placeholder and the place an answered card
 // keeps, every button acting on its first press (ADR-0547), the turn-on hint, the rows of the other PCs with their ⋮ menu, of PCs nearby and
 // of PCs asking to connect, app connection inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the
@@ -275,7 +275,7 @@ function everythingMoves() {
 }
 
 /** What the switch sends on a page that shows no method on: relay, direct and lookup named as off, `lan` left to the daemon's rule. */
-const ONLY_THE_SWITCH = { enabled: true, relay_on: false, direct: false, lookup_on: false }
+const ONLY_THE_SWITCH = { enabled: true, relay_on: false, direct: false, lookup_on: false, lan_name: 'default' }
 
 describe('the switch', () => {
   // ADR-0547
@@ -322,6 +322,8 @@ describe('the switch', () => {
     const enabling = () => sent('peer.setNetwork').filter(c => c[1].enabled === true)
     const line = () => screen.queryByTestId('pc-switch-row-error')?.textContent ?? null
     const refusal = (message = 'relay: not a URL') => new BusCommandError({ code: 'INVALID_ARGUMENT', message })
+    /** A refusal that says nothing about the value. */
+    const notSaved = () => new BusCommandError({ code: 'INTERNAL', message: 'not saved' })
 
     /** Every `peer.setNetwork` waits; `answer(i, …)` settles the i-th. */
     function holdEach(s: PeerState) {
@@ -509,6 +511,266 @@ describe('the switch', () => {
       await settled()
       await answer(2, { error: refusal() })
       expect(line()).toBeNull()
+    })
+
+    it('a method whose turning on is refused for another reason than its value has nothing to correct: pressed again after the line, the switch goes on without it', async () => {
+      await mount(fresh())
+      const answer = holdEach(fresh())
+      type('pc-relay-value', 'https://b.relay')
+      await click(method('relay'))
+      await answer(0, { error: notSaved() })
+      await press()
+      expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: t('pcLink.methodRelay') }))
+      await advance(HOLD_MS)
+      await press()
+      expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
+    })
+
+    it('a method whose turning on is refused for its value has it to correct, however often the switch is pressed', async () => {
+      await mount(fresh())
+      const answer = holdEach(fresh())
+      type('pc-relay-value', 'nope')
+      await click(method('relay'))
+      await answer(0, { error: refusal() })
+      for (let i = 0; i < 2; i++) {
+        await press()
+        await advance(HOLD_MS)
+      }
+      expect(enabling()).toEqual([])
+      expect(line()).toBe(t('pcLink.switchHeldBack', { field: t('pcLink.methodRelay') }))
+    })
+
+    describe('the Name, whenever turning on announces it', () => {
+      const lanOn = (over: Partial<NonNullable<PeerState['network']>> = {}) => {
+        const s = fresh()
+        return { ...s, network: { ...s.network!, lan: true, ...over } }
+      }
+      const names = () => sent('peer.setNetwork').filter(c => 'lan_name' in c[1] && !('enabled' in c[1])).map(c => c[1])
+      const nameLine = (key: 'pcLink.switchNameHeldBack' | 'pcLink.switchNameNotConfirmed') => t(key, { field: t('pcLink.name') })
+
+      it.each([
+        ['Same network on', lanOn, { ...ONLY_THE_SWITCH, lan: true, lan_name: 'study' }],
+        ['no method on — the daemon then turns Same network on', fresh, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
+      ] as const)('%s: a Name still typed goes first, and the switch waits for it', async (_name, of, patch) => {
+        await mount(of())
+        type('pc-name', 'study')
+        const answer = holdEach(of())
+        await press()
+        expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ lan_name: 'study' }])
+        await answer(0, { ok: true })
+        expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ lan_name: 'study' }, patch])
+      })
+
+      it('the switch goes with the Name shown, whatever another window changed meanwhile', async () => {
+        await mount(lanOn({ lan_name: 'desk-home' }))
+        await press()
+        expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ ...ONLY_THE_SWITCH, lan: true, lan_name: 'desk-home' }])
+      })
+
+      it('one sent while the switch is on its way goes after it — before, that send would undo it', async () => {
+        await mount(lanOn())
+        const answer = holdEach(lanOn())
+        await press()
+        type('pc-name', 'study')
+        enterIn('pc-name')
+        expect(names()).toEqual([])
+        await answer(0, { ok: true })
+        expect(names()).toEqual([{ lan_name: 'study' }])
+      })
+
+      it('one already on its way is waited for, not sent twice', async () => {
+        await mount(lanOn())
+        const answer = holdEach(lanOn())
+        type('pc-name', 'study')
+        enterIn('pc-name')
+        await press()
+        expect(enabling()).toEqual([])
+        await answer(0, { ok: true })
+        expect(names()).toEqual([{ lan_name: 'study' }])
+        expect(enabling()).toHaveLength(1)
+      })
+
+      it.each([
+        ['refused for what it is', () => refusal('lan_name: not allowed'), 'pcLink.switchNameHeldBack'],
+        ['refused for another reason', notSaved, 'pcLink.switchNameNotConfirmed'],
+        ['not answered', () => noAnswer('peer.setNetwork'), 'pcLink.switchNameNotConfirmed'],
+      ] as const)('%s: sent again with each press and never accepted by one; the line goes once it landed', async (_name, error, key) => {
+        await mount(lanOn())
+        type('pc-name', 'study')
+        const answer = holdEach(lanOn())
+        for (let i = 0; i < 3; i++) {
+          await press()
+          await answer(i, { error: error() })
+          expect(line()).toBe(nameLine(key))
+          await advance(HOLD_MS)
+        }
+        expect(names()).toHaveLength(3)
+        expect(enabling()).toEqual([])
+        expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
+        type('pc-name', 'studio')
+        expect(line()).toBe(nameLine('pcLink.switchNameNotConfirmed'))
+        enterIn('pc-name')
+        await answer(3, { ok: true })
+        expect(line()).toBeNull()
+        await press()
+        expect(enabling()).toHaveLength(1)
+      })
+
+      it('one the page itself refuses is not sent and has to be corrected', async () => {
+        await mount(lanOn())
+        type('pc-name', 'my study')
+        await press()
+        await advance(HOLD_MS)
+        await press()
+        expect(sent('peer.setNetwork')).toEqual([])
+        expect(line()).toBe(nameLine('pcLink.switchNameHeldBack'))
+      })
+
+      it('one typed while the switch waits holds it', async () => {
+        await mount(lanOn())
+        type('pc-name', 'study')
+        const answer = holdEach(lanOn())
+        await press()
+        type('pc-name', 'studio')
+        await answer(0, { ok: true })
+        expect(enabling()).toEqual([])
+        expect(line()).toBe(nameLine('pcLink.switchNameNotConfirmed'))
+      })
+
+      it('with another method on and Same network off nothing announces it: it holds nothing and the press does not send it', async () => {
+        await mount(relayOn())
+        type('pc-name', 'study')
+        await press()
+        expect(names()).toEqual([])
+        expect(enabling()).toHaveLength(1)
+      })
+
+      it('the line goes when Same network is switched off and another method is on', async () => {
+        const s = lanOn({ relay_on: true })
+        await mount(s)
+        type('pc-name', 'my study')
+        await press()
+        expect(line()).toBe(nameLine('pcLink.switchNameHeldBack'))
+        await click(method('lan'))
+        expect(line()).toBeNull()
+      })
+
+      describe('Same network turned on while the switch is on', () => {
+        const linked = () => {
+          const s = relayOn()
+          return { ...s, network: { ...s.network, enabled: true } }
+        }
+        const patches = () => sent('peer.setNetwork').map(c => c[1])
+        const lanLine = () => within(method('lan').closest<HTMLElement>('[data-method]')!).queryByRole('alert')?.textContent ?? null
+
+        it('a Name still typed goes first, then Same network', async () => {
+          await mount(linked())
+          type('pc-name', 'study')
+          const answer = holdEach(linked())
+          await click(method('lan'))
+          expect(patches()).toEqual([{ lan_name: 'study' }])
+          await answer(0, { ok: true })
+          expect(patches()).toEqual([{ lan_name: 'study' }, { lan: true }])
+        })
+
+        it.each([
+          ['refused for what it is', () => refusal('lan_name: not allowed'), 'pcLink.switchNameHeldBack'],
+          ['refused for another reason', notSaved, 'pcLink.switchNameNotConfirmed'],
+          ['not answered', () => noAnswer('peer.setNetwork'), 'pcLink.switchNameNotConfirmed'],
+        ] as const)('a Name %s keeps it off, however often it is pressed, and its row says so until the Name landed', async (_name, error, key) => {
+          await mount(linked())
+          type('pc-name', 'study')
+          const answer = holdEach(linked())
+          for (let i = 0; i < 2; i++) {
+            await click(method('lan'))
+            await answer(i, { error: error() })
+            expect(lanLine()).toBe(nameLine(key))
+            await advance(HOLD_MS)
+          }
+          expect(patches()).toEqual([{ lan_name: 'study' }, { lan_name: 'study' }])
+          expect(isOn(method('lan'))).toBe(false)
+          type('pc-name', 'studio')
+          expect(lanLine()).toBe(nameLine('pcLink.switchNameNotConfirmed'))
+          enterIn('pc-name')
+          await answer(2, { ok: true })
+          expect(lanLine()).toBeNull()
+          await click(method('lan'))
+          expect(patches()[3]).toEqual({ lan: true })
+        })
+
+        it('one typed while it waits holds it', async () => {
+          await mount(linked())
+          type('pc-name', 'study')
+          const answer = holdEach(linked())
+          await click(method('lan'))
+          type('pc-name', 'studio')
+          await answer(0, { ok: true })
+          expect(patches()).toEqual([{ lan_name: 'study' }])
+          expect(lanLine()).toBe(nameLine('pcLink.switchNameNotConfirmed'))
+        })
+
+        it('pressed off again while it waits: on is never sent', async () => {
+          await mount(linked())
+          type('pc-name', 'study')
+          const answer = holdEach(linked())
+          await click(method('lan'))
+          await click(method('lan'))
+          await answer(0, { ok: true })
+          expect(patches()).toEqual([{ lan_name: 'study' }, { lan: false }])
+        })
+
+        it('the page going while it waits: on is never sent', async () => {
+          const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+          try {
+            await mount(linked())
+            type('pc-name', 'study')
+            const answer = holdEach(linked())
+            await click(method('lan'))
+            cleanup()
+            await answer(0, { ok: true })
+            expect(patches()).toEqual([{ lan_name: 'study' }])
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('[pcLink] Same network was not turned on'))
+          } finally {
+            warn.mockRestore()
+          }
+        })
+
+        it('the line goes when the switch is turned off, and then no Name holds it', async () => {
+          await mount(linked())
+          type('pc-name', 'my study')
+          await click(method('lan'))
+          expect(lanLine()).toBe(nameLine('pcLink.switchNameHeldBack'))
+          holdEach(linked())
+          await press()
+          expect(lanLine()).toBeNull()
+          await click(method('lan'))
+          expect(patches()).toEqual([{ enabled: false }, { lan: true }])
+        })
+
+        it('while the switch still waits it goes at once — the switch itself waits for the Name', async () => {
+          await mount(relayOn())
+          type('pc-relay-value', 'https://b.relay')
+          type('pc-name', 'my study')
+          const answer = holdEach(relayOn())
+          await press()
+          await click(method('lan'))
+          expect(patches()).toEqual([{ relay: 'https://b.relay' }, { lan: true }])
+          await answer(0, { ok: true })
+          await answer(1, { ok: true })
+          expect(enabling()).toEqual([])
+        })
+
+        it('pressed while the switch is on its way, which then fails: the link is off, so no Name holds it', async () => {
+          await mount(relayOn())
+          type('pc-name', 'my study')
+          const answer = holdEach(relayOn())
+          await press()
+          await click(method('lan'))
+          expect(patches()).toHaveLength(1)
+          await answer(0, { error: notSaved() })
+          expect(patches()[1]).toEqual({ lan: true })
+        })
+      })
     })
 
     it('the value of a method that is off does not hold it, and is not sent with it', async () => {

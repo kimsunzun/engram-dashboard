@@ -323,7 +323,6 @@ describe('index.css', () => {
   it('maps every Tailwind colour name to its token', () => {
     expect(Object.fromEntries(declared(rules('src/index.css'), '@theme inline'))).toMatchObject({
       '--color-background': 'var(--bg)',
-      '--color-surface': 'var(--bg-secondary)',
       '--color-foreground': 'var(--text)',
       '--color-muted': 'var(--text-muted)',
       '--color-border': 'var(--border)',
@@ -362,7 +361,7 @@ describe('surfaces', () => {
       const root = rootOf(theme)
       const base = computed(declared(tintCss, ':root'), root)
       const tinted = computed(declared(tintCss, theme === 'e-ink' ? ":root[data-theme='e-ink'] .rich-tint-codex" : '.rich-tint-codex'), base)
-      for (const name of ['--bg', '--bg-secondary', '--surface-elevated']) {
+      for (const name of ['--bg', '--surface-elevated']) {
         if (theme === 'e-ink') expect(tinted.get(name), name).toBe(root.get(name))
         else expect(tinted.get(name), `${theme} ${name}`).not.toBe(root.get(name))
       }

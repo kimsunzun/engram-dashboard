@@ -253,6 +253,9 @@ function toStage(n: 1 | 2 | 3): void {
   expect(stage()).toBe(String(n))
 }
 
+/** The scrolling box of the popup — the one with the height cap. */
+const scrollerOf = (popup: HTMLElement) => q('[data-radix-scroll-area-viewport]', popup)!
+
 function openPopup(): HTMLElement {
   fireEvent.click(summary())
   return screen.getByRole('dialog')
@@ -684,7 +687,7 @@ describe('popup', () => {
     const popup = openPopup()
     expect(button.getAttribute('aria-expanded')).toBe('true')
     expect(popup.style.position).toBe('fixed')
-    expect(document.activeElement).toBe(popup)
+    expect(document.activeElement).toBe(scrollerOf(popup))
   })
 
   it('closes with Esc and returns focus to the summary button', () => {
@@ -1592,12 +1595,14 @@ describe('popup position · focus · Esc', () => {
     const seen: string[] = []
     const original = HTMLElement.prototype.focus
     vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, opts?: FocusOptions) {
-      if (this.hasAttribute('data-usage-popup')) seen.push(this.style.visibility)
+      const frame = this.closest<HTMLElement>('[data-usage-popup]')
+      if (frame) seen.push(frame.style.visibility)
       original.call(this, opts)
     })
     const popup = openPopup()
     expect(seen).toEqual(['visible'])
-    expect(document.activeElement).toBe(popup)
+    // The box that scrolls, not the frame around it: the arrow and Page keys scroll the focused box in a popup capped at the window.
+    expect(document.activeElement).toBe(scrollerOf(popup))
   })
 
   it('if focus leaves the popup and summary it closes, and focus stays where it went', () => {
@@ -1648,7 +1653,7 @@ describe('popup position · focus · Esc', () => {
     seed(snap('claude'))
     mount(true, false)
     const popup = openPopup()
-    act(() => popup.blur())
+    act(() => scrollerOf(popup).blur())
     expect(document.activeElement).toBe(document.body)
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -2035,7 +2040,7 @@ describe('popup one table', () => {
   it('never taller than the window — what does not fit scrolls in the shared scroll area inside the frame (ADR-0053)', () => {
     seed(snap('claude'))
     mount(true, false)
-    const viewport = q('[data-radix-scroll-area-viewport]', openPopup())!
+    const viewport = scrollerOf(openPopup())
     expect([viewport.style.maxHeight, viewport.style.overflowX]).toEqual(['calc(100vh - 10px)', 'auto'])
     expect(viewport.contains(popupBody(screen.getByRole('dialog')))).toBe(true)
   })

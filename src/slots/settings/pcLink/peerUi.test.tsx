@@ -256,6 +256,17 @@ describe('a refusal line (ADR-0519)', () => {
     expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.methodRelay))
   })
 
+  // The Name is not under Connection methods, where the other lines send the person.
+  it.each([
+    [true, 'switchNameHeldBack'],
+    [false, 'switchNameNotConfirmed'],
+  ] as const)('the switch held back by the Name names it under This PC; refused %s', (wrong, key) => {
+    const { code, args } = fieldNotSaved('lan_name', wrong)
+    render(<ProblemText problem={{ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } }} noAnswer="pcLink.noAnswerSwitch" />)
+    expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.name))
+    expect(document.body.textContent).toContain(en.pcLink.thisPc)
+  })
+
   const answer = (code: string | undefined, args?: Record<string, unknown>, tag: PeerOp = 'add') =>
     refusalLine({ ...(code === undefined ? {} : { code }), ...(args === undefined ? {} : { args }), detail: 'x', tag })
   it.each([

@@ -1977,9 +1977,10 @@ fn write_ui_language(
     }
 }
 
-/// Relays one frontend broadcast of connection `generation`. A peer state is relayed only from the `open` connection and is cached
-///   before it is emitted, so a page's read of the cache is never older than a peer state it already saw (`super::peer_cache`,
-///   ADR-0468); one from any other connection is dropped — its connection is ending, and the page drops the requests then anyway.
+/// Relays one frontend broadcast of connection `generation`. A peer state and the other PCs' agent rows are relayed only from the `open`
+///   connection and are cached before they are emitted, so a page's read of the cache is never older than a copy it already saw
+///   (`super::peer_cache`, ADR-0468, ADR-0550); one from any other connection is dropped — its connection is ending, and the next one
+///   starts from a push of its own.
 pub(crate) fn relay_broadcast(
     cache: &PeerStateCache,
     open: Option<Generation>,
@@ -1988,15 +1989,21 @@ pub(crate) fn relay_broadcast(
     generation: Generation,
     event: &AgentEvent,
 ) {
-    if let AgentEvent::PeerStateUpdated { state } = event {
-        if open != Some(generation) {
-            tracing::debug!(
-                generation = generation.0,
-                "peer state from a connection that is not the open one — not relayed"
-            );
-            return;
-        }
-        cache.relayed(open, generation, state);
+    if matches!(
+        event,
+        AgentEvent::PeerStateUpdated { .. } | AgentEvent::PeerAgentsUpdated { .. }
+    ) && open != Some(generation)
+    {
+        tracing::debug!(
+            generation = generation.0,
+            "peer state or agent rows from a connection that is not the open one — not relayed"
+        );
+        return;
+    }
+    match event {
+        AgentEvent::PeerStateUpdated { state } => cache.relayed(open, generation, state),
+        AgentEvent::PeerAgentsUpdated { agents } => cache.relayed_agents(open, generation, agents),
+        _ => {}
     }
     emit_broadcast(events, names, event);
 }
@@ -2010,6 +2017,7 @@ fn write_peer_want(
 ) {
     let cmd = AgentCommand::PeerSubscribe {
         subscribed: want.subscribed,
+        agents: want.agents,
     };
     if let Err(e) = peer.notify_in(generation, cmd) {
         tracing::debug!(

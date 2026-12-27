@@ -5,6 +5,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStateRequest } from '../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 
@@ -57,10 +58,15 @@ const asked: PeerStateRequest = {
   popup: true,
 }
 
-function recordingClient(cached: () => Promise<PeerState | null>) {
+function rowsOf(...names: string[]): PeerAgents {
+  return { pcs: names.map(id => ({ id, agents: [], omitted: 0 })) }
+}
+
+function recordingClient(cached: () => Promise<PeerState | null>, cachedRows: () => Promise<PeerAgents | null> = async () => null) {
   const log: string[] = []
   const off = () => () => {}
   let peerCb: ((s: PeerState) => void) | null = null
+  let rowsCb: ((a: PeerAgents) => void) | null = null
   let stateCb: ((s: string) => void) | null = null
   const client = {
     connectionState: 'connected',
@@ -86,6 +92,15 @@ function recordingClient(cached: () => Promise<PeerState | null>) {
       log.push('cached')
       return cached()
     }),
+    onPeerAgentsUpdated: (cb: (a: PeerAgents) => void) => {
+      log.push('listen rows')
+      rowsCb = cb
+      return () => {}
+    },
+    getCachedPeerAgents: vi.fn(async () => {
+      log.push('cached rows')
+      return cachedRows()
+    }),
     peerCommand: vi.fn(async (name: string) => {
       log.push(name)
       return {}
@@ -95,6 +110,7 @@ function recordingClient(cached: () => Promise<PeerState | null>) {
     client,
     log,
     broadcast: (s: PeerState) => peerCb?.(s),
+    broadcastRows: (a: PeerAgents) => rowsCb?.(a),
     connection: (s: string) => stateCb?.(s),
   }
 }
@@ -128,7 +144,7 @@ describe('eventBus — the peer state at boot', () => {
     holder.client = rec.client
     await initEventBus()
     await flush()
-    expect(rec.log).toEqual(['listen', 'cached'])
+    expect(rec.log).toEqual(['listen', 'cached', 'listen rows', 'cached rows'])
     expect(rec.client.peerCommand).not.toHaveBeenCalled()
     expect(usePeerStore.getState().state).toBe(copy)
   })
@@ -140,7 +156,7 @@ describe('eventBus — the peer state at boot', () => {
     holder.client = rec.client
     await initEventBus()
     await flush()
-    expect(rec.log).toEqual(['listen', 'cached'])
+    expect(rec.log).toEqual(['listen', 'cached', 'listen rows', 'cached rows'])
     expect(usePeerStore.getState().state).toBe(held)
   })
 
@@ -155,6 +171,84 @@ describe('eventBus — the peer state at boot', () => {
     answer(peerState('older copy'))
     await flush()
     expect(usePeerStore.getState().state).toBe(pushed)
+  })
+})
+
+// ADR-0550: the other PCs' agent rows, a value of their own beside the state.
+describe("eventBus — the other PCs' agent rows", () => {
+  it("hooks up the push, then takes the shell's copy; each push replaces the whole list; off the daemon it stays", async () => {
+    const { initEventBus, usePeerStore } = await freshModules()
+    const rec = recordingClient(async () => null, async () => rowsOf('office', 'home'))
+    holder.client = rec.client
+    await initEventBus()
+    await flush()
+    expect(rec.log).toEqual(['listen', 'cached', 'listen rows', 'cached rows'])
+    const names = () => [...usePeerStore.getState().agentsByPc.keys()]
+    expect(names()).toEqual(['office', 'home'])
+
+    // Each push stands for all of them.
+    rec.broadcastRows(rowsOf('home'))
+    expect(names()).toEqual(['home'])
+    rec.connection('reconnecting')
+    expect(names()).toEqual(['home'])
+    rec.broadcastRows(rowsOf())
+    expect(names()).toEqual([])
+  })
+
+  it('a push that comes while the copy is read wins over the copy', async () => {
+    const { initEventBus, usePeerStore } = await freshModules()
+    let answer!: (a: PeerAgents | null) => void
+    const rec = recordingClient(async () => null, () => new Promise(resolve => (answer = resolve)))
+    holder.client = rec.client
+    await initEventBus()
+    await flush()
+    rec.broadcastRows(rowsOf('pushed'))
+    answer(rowsOf('older'))
+    await flush()
+    expect([...usePeerStore.getState().agentsByPc.keys()]).toEqual(['pushed'])
+  })
+})
+
+// ADR-0550: the PCs the agent tree groups by come from the state alone.
+describe('peerStore — the listed PCs', () => {
+  const state = (word: string, ...pcs: [string, string][]) =>
+    ({ state: word, requests: [], pcs: pcs.map(([name, online]) => ({ id: name, name, online })) }) as unknown as PeerState
+
+  it('a daemon still loading its peer link keeps the PCs, none connected; its first real list replaces them, an empty one too', async () => {
+    const { usePeerStore } = await freshModules()
+    const listed = () => usePeerStore.getState().listedPcs.map(({ name, online }) => [name, online])
+    const { receive } = usePeerStore.getState()
+    receive(state('ready', ['office', 'online'], ['home', 'offline']))
+    receive(state('not_started'))
+    expect(listed()).toEqual([['office', 'offline'], ['home', 'offline']])
+    receive(state('ready', ['home', 'online']))
+    expect(listed()).toEqual([['home', 'online']])
+    receive(state('ready'))
+    expect(listed()).toEqual([])
+  })
+
+  it("the shell's copy and the page's own read name the PCs too", async () => {
+    const { usePeerStore } = await freshModules()
+    holder.client = {
+      getCachedPeerState: async () => state('ready', ['office', 'online']),
+      peerCommand: async () => state('ready', ['home', 'online']),
+    }
+    const names = () => usePeerStore.getState().listedPcs.map(pc => pc.name)
+    await usePeerStore.getState().fetchCached()
+    expect(names()).toEqual(['office'])
+    await usePeerStore.getState().read()
+    expect(names()).toEqual(['home'])
+  })
+
+  it('a copy of the agent rows in flight when the connection dropped is not kept', async () => {
+    const { usePeerStore } = await freshModules()
+    let answer!: (a: PeerAgents | null) => void
+    holder.client = { getCachedPeerAgents: () => new Promise(resolve => (answer = resolve)) }
+    const fetching = usePeerStore.getState().fetchCachedAgents()
+    usePeerStore.getState().dropRequests()
+    answer(rowsOf('old'))
+    await fetching
+    expect(usePeerStore.getState().agentsByPc.size).toBe(0)
   })
 })
 

@@ -122,7 +122,6 @@ describe('applyParticles', () => {
       'pcLink.nameHint',
       'presetDrafts.openFailed',
       'presetDrafts.stillSavingTitle',
-      'presetEditorB.graphFailed',
       'presetEditorB.revealFailed',
     ])
   })

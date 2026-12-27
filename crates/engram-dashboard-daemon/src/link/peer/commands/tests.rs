@@ -848,6 +848,12 @@ fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
     };
     let listed = run(&rig, LIST, json!({}), &human()).unwrap();
     assert_eq!(listed["state"], "not_started");
+    // ADR-0550: which PCs are listed is not known, which the app must not read as "none".
+    use crate::peer_state::PeerStateSource as _;
+    assert_eq!(
+        AppPeerState::new(rig.commands.approvals.clone()).agents(),
+        None
+    );
     for (name, args) in [
         (ADD, json!({ "id": id_text(1), "name": "x" })),
         (REGENERATE_KEY, json!({})),
@@ -1339,8 +1345,8 @@ fn with_agents(rig: &Rig, byte: u8, count: usize) {
     });
 }
 
-/// The app's copy leaves every agent row out, however many a PC lists — the app does not show them, and they must not grow one push
-///   past the shell's message cap. The directory word stays.
+/// The app's peer state leaves every agent row out, however many a PC lists — they must not grow one push past the shell's message cap
+///   (they go in a message of their own, below). The directory word stays.
 #[test]
 fn the_app_copy_carries_no_agent_rows() {
     use crate::peer_state::PeerStateSource as _;
@@ -1353,6 +1359,57 @@ fn the_app_copy_carries_no_agent_rows() {
     assert_eq!(app.pcs.len(), 1);
     assert_eq!(app.pcs[0].agents.len(), 0);
     assert_eq!(app.pcs[0].directory, "connected");
+}
+
+/// ADR-0550: the app's agent rows — every listed PC in the list's order, connected or not, each cut at the bound with the rest counted.
+///   A PC taken off the list is not in the next one.
+#[test]
+fn the_app_rows_list_every_pc_and_cut_each_at_the_bound() {
+    use crate::peer_state::PeerStateSource as _;
+    let rig = rig();
+    office(&rig);
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "home" }),
+        &human(),
+    )
+    .unwrap();
+    with_agents(&rig, 0x11, APP_AGENT_ROWS + 3);
+    let app = AppPeerState::new(rig.commands.approvals.clone());
+
+    let rows = app.agents().expect("the peer link runs");
+    let seen: Vec<(&str, usize, u32)> = rows
+        .pcs
+        .iter()
+        .map(|pc| (pc.id.as_str(), pc.agents.len(), pc.omitted))
+        .collect();
+    let (office, home) = (id_text(0x11), id_text(0x22));
+    assert_eq!(
+        seen,
+        [(office.as_str(), APP_AGENT_ROWS, 3), (home.as_str(), 0, 0)]
+    );
+    assert_eq!(rows.pcs[0].agents[0].name, "agent-0000");
+    assert_eq!(rows.pcs[0].agents[0].state, "live");
+
+    // The link ends: the PC stays, with the last list.
+    rig.ops.with(|state| {
+        state
+            .online
+            .insert(pc(0x11), crate::link::peer::book::Online::Offline);
+    });
+    let rows = app.agents().unwrap();
+    assert_eq!(rows.pcs[0].agents.len(), APP_AGENT_ROWS);
+
+    run(&rig, REMOVE, json!({ "name": "office" }), &human()).unwrap();
+    let ids: Vec<String> = app
+        .agents()
+        .unwrap()
+        .pcs
+        .into_iter()
+        .map(|pc| pc.id)
+        .collect();
+    assert_eq!(ids, [home]);
 }
 
 /// `peer.approve` names the network fields an approved request replaced although they had moved — the app shows them (ADR-0394).
