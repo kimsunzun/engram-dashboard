@@ -868,7 +868,7 @@ describe('StructuredTextView — only the row whose item changed renders', () =>
   const delta = (text: string): Event => ({ type: 'TextDelta', text, turn_id: null, message_id: null })
   const thought = (text: string): Event => ({ type: 'Structured', kind: 'thinking', json: JSON.stringify({ thinking: text }) })
   const ended: Event = { type: 'TurnEnd', turn_id: null, outcome: { kind: 'Interrupted' } }
-  /** One row of every kind above the open turn: user · thought · group · text · tool · error · generic · outcome. */
+  /** One row of every kind above the open turn: user · thought · group · text · tool · error · generic · unsupported · outcome. */
   const HISTORY: Event[] = [
     { type: 'Structured', kind: 'user', json: JSON.stringify({ text: 'question', uuid: 'u1' }) },
     thought('reasoning'),
@@ -878,16 +878,23 @@ describe('StructuredTextView — only the row whose item changed renders', () =>
     call('single'),
     { type: 'Error', message: 'broken' },
     { type: 'Structured', kind: 'plan', json: '{"step":1}' },
+    { type: 'Newer' } as unknown as Event, // a kind not in this shell's bindings
     ended,
   ]
-  const HISTORY_ROWS = 8
+  const HISTORY_ROWS = 9
 
   /** The view fed the way `RichSlot` feeds it: one accumulator, a new array per event. */
   function mountConversation(events: Event[]) {
     useToolGroupStore.getState().bind('s1', 'agent-1')
     const acc = new StructuredEventAccumulator()
     const view = () => <StructuredTextView items={[...acc.snapshot()]} streaming={!acc.isTurnDone()} slotId="s1" />
-    for (const ev of events) acc.feed(JSON.stringify(ev))
+    // The accumulator warns about the unknown event of `HISTORY`.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      for (const ev of events) acc.feed(JSON.stringify(ev))
+    } finally {
+      warnSpy.mockRestore()
+    }
     drawn.rows = 0
     const { container, rerender } = render(view())
     return {
@@ -987,17 +994,18 @@ describe('StructuredTextView — only the row whose item changed renders', () =>
         t('chat.toolNoArgs'),
         t('chat.toolGroupRunning'),
         t('common.codeCopy'),
+        t('chat.unsupportedEvent', { count: '1' }),
       ]
       const shown = (text: string) => screen.queryAllByText(text).length + screen.queryAllByLabelText(text).length
       const en = texts()
       const counts = en.map(shown)
-      expect(counts).toEqual([1, 1, 2, 1, 1]) // no-arguments: the single row and the last call under the running group
+      expect(counts).toEqual([1, 1, 2, 1, 1, 1]) // no-arguments: the single row and the last call under the running group
 
       act(() => setLanguage('ko'))
       const ko = texts()
       ko.forEach((text, i) => expect(text).not.toBe(en[i]))
       expect(ko.map(shown)).toEqual(counts)
-      expect(en.map(shown)).toEqual([0, 0, 0, 0, 0])
+      expect(en.map(shown)).toEqual([0, 0, 0, 0, 0, 0])
       expect(c.container.innerHTML).toBe(c.freshHtml())
     } finally {
       act(() => setLanguage('en'))
