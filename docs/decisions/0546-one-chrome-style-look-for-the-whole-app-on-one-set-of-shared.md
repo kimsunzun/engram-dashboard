@@ -36,3 +36,4 @@ The screens were drawn one by one: each settings tab, dialog and popup had its o
 - ADR-0298 decisions 2 – 5, 7 and 8 and ADR-0518 decision 1 and the one-dialog rule of its decision 2 stay in force.
 - ADR-0261 decision 5 stays: the usage popup is one table with the columns of both vendors aligned, the user's own choice (「ㅇㅇ 나로 해줘.」). It takes only the new frame, colours and bars. VS Code's block layout is shown to the user as an alternative and is not built.
 - The terminal stays dark in all three themes (no decision exists).
+- The launch-blocked window departs from the picture, which draws a small message dialog with [Close] and [Open preset]. It stays a window of its own that holds the agent's preset editor, where the blocked item is fixed on the spot and which closes with ✕ or Esc (S25 PRD SD28 and its block-window acceptance item, the user's); it takes only the shared parts and colours.

@@ -42,4 +42,4 @@ ADR-0512 gave the connection methods one card with [Discard] and [Save] while th
 - One hook holds the send rules for every settings control (one send in flight per control, newest value wins, an older read is dropped). A control that sends on its own breaks decision 2.
 - An explicit `--lan false` in the same change is obeyed.
 - The one second of decision 3 is not a hold of the button (ADR-0547): the press works, but one sooner does not count as having read the line.
-- `docs/conventions/settings-ui-conventions.md` rules 2 – 5 and 7 no longer hold for settings pages.
+- `docs/conventions/settings-ui-conventions.md` rules 2 – 5 and 7 state this ADR for settings pages; their earlier text (the card with [Save] and [Discard], ADR-0512) is replaced.
