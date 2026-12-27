@@ -16,15 +16,9 @@
   --color-elevated: var(--surface-elevated);
   --color-elevated-border: var(--elevated-border);
   --color-field-border: var(--field-border);
-  --color-button: var(--button-bg);
-  --color-button-border: var(--button-border);
   --color-button-raised: var(--button-bg-raised);
   --color-button-border-raised: var(--button-border-raised);
-  --color-on-accent: var(--on-accent);
   --color-danger: var(--status-danger);
-  --color-danger-fill: var(--danger-fill);
-  --color-on-danger: var(--on-danger);
-  --color-warning: var(--status-blocked);
   --color-running: var(--status-running);
 }
 

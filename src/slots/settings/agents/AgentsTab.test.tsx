@@ -35,6 +35,9 @@ vi.mock('../../../api/clientFactory', () => ({
 
 import { settingsClient } from '../../../api/settingsClient'
 import { t } from '../../../i18n'
+import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
+import LeavePrompt from '../LeavePrompt'
+import { SettingsPanelHost } from '../SettingsPanelHost'
 import AgentsTab from './AgentsTab'
 
 let rev = 0
@@ -123,6 +126,27 @@ describe('AgentsTab', () => {
     render(<AgentsTab />)
     expect(off()).toBe(false)
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
+  })
+
+  it('a leave of the panel waits for the reset, the button off until its answer, and says why it was refused in the words of the row', async () => {
+    push('detach-default')
+    render(
+      <SettingsPanelHost slotId="s1">
+        <AgentsTab />
+        <LeavePrompt label="main" />
+      </SettingsPanelHost>,
+    )
+    let refuse = (_why: string) => {}
+    ipc.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
+    fireEvent.click(button())
+    expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([1, true])
+    await act(async () => void confirmLeave(['s1']))
+    await act(async () => refuse('disk full'))
+    const line = t('settings.resetFailed', { error: 'disk full' })
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
+    expect(screen.getByTestId('settings-reset').textContent).toContain(line)
+    act(() => askedLeave()!.settle(false))
+    expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([0, false])
   })
 
   it('a refused reset shows the reason in its row and leaves the button usable', async () => {

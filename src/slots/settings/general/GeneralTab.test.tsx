@@ -26,6 +26,10 @@ import { setLanguage } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
 import { installLanguageApplier } from '../../../i18n/languageSetting'
+import { pressButton } from '../../../components/ui/testing/pressButton'
+import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
+import LeavePrompt from '../LeavePrompt'
+import { SettingsPanelHost } from '../SettingsPanelHost'
 import GeneralTab from './GeneralTab'
 
 let rev = 0
@@ -89,6 +93,38 @@ describe('GeneralTab', () => {
     })
     await choose(korean)
     expect(select().textContent).toBe('English')
+  })
+
+  it('a second press on the language button closes its list', () => {
+    act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
+    render(<GeneralTab />)
+    pressButton(select())
+    expect([screen.queryByRole('menu') !== null, select().getAttribute('aria-expanded')]).toEqual([true, 'true'])
+    pressButton(select())
+    expect([screen.queryByRole('menu'), select().getAttribute('aria-expanded')]).toEqual([null, 'false'])
+    pressButton(select())
+    expect(screen.queryByRole('menu')).not.toBeNull()
+  })
+
+  it('a leave of the panel waits for the language being written, and says why it was refused in the words of the row', async () => {
+    act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
+    render(
+      <SettingsPanelHost slotId="s1">
+        <GeneralTab />
+        <LeavePrompt label="main" />
+      </SettingsPanelHost>,
+    )
+    let refuse = (_why: string) => {}
+    ipc.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
+    await choose(new Intl.DisplayNames(['ko'], { type: 'language' }).of('ko')!)
+    expect(registrationOf('s1')!.inFlight()).toHaveLength(1)
+    await act(async () => void confirmLeave(['s1']))
+    await act(async () => refuse('disk full'))
+    const line = en.settings.setFailed.replace('{error}', 'disk full')
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
+    expect(screen.getByTestId('settings-language').textContent).toContain(line)
+    expect(registrationOf('s1')!.inFlight()).toEqual([])
+    act(() => askedLeave()!.settle(false))
   })
 
   it('a refused write shows why in the row and the language in use stays', async () => {

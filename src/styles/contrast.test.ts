@@ -330,17 +330,24 @@ describe('index.css', () => {
       '--color-elevated': 'var(--surface-elevated)',
       '--color-elevated-border': 'var(--elevated-border)',
       '--color-field-border': 'var(--field-border)',
-      '--color-button': 'var(--button-bg)',
-      '--color-button-border': 'var(--button-border)',
       '--color-button-raised': 'var(--button-bg-raised)',
       '--color-button-border-raised': 'var(--button-border-raised)',
-      '--color-on-accent': 'var(--on-accent)',
       '--color-danger': 'var(--status-danger)',
-      '--color-danger-fill': 'var(--danger-fill)',
-      '--color-on-danger': 'var(--on-danger)',
-      '--color-warning': 'var(--status-blocked)',
       '--color-running': 'var(--status-running)',
     })
+  })
+
+  it('maps no colour name that no utility class and no rule uses', () => {
+    const used = sources()
+      .filter(path => path !== 'index.css')
+      .map(path => rules(`src/${path}`))
+      .join('\n')
+    const unused = [...declared(rules('src/index.css'), '@theme inline').keys()].filter(name => {
+      const color = name.replace('--color-', '')
+      const utility = `(?:bg|text|border(?:-[trblxyse])?|outline|ring|fill|stroke|divide|placeholder|caret|accent|decoration|from|via|to|shadow)-${color}(?![\\w-])`
+      return !new RegExp(`(?<![\\w-])${utility}|var\\(${name}\\)`).test(used)
+    })
+    expect(unused).toEqual([])
   })
 })
 

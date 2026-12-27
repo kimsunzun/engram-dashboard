@@ -17,9 +17,8 @@
 //   the Name when turning on announces it. Same network turned on while the switch is on waits for the Name too.
 // ★Waiting for the daemon★ (`docs/conventions/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each control is one lock
 //   group — a settings control still takes a newer value meanwhile, every other one (a request's answers, a knock row's [Add] and [Ignore],
-//   the new-ID-key confirm, each dialog, a PC's Remove — [`RemoveGuards`]) is off while its own send waits. ★Every group joins the panel's one
-//   `WaitScope`★, owned by the wrapper above the panel (a hook in the provider's own component would not join), and the panel registers that
-//   scope with its controls under its slot id (`../leaveCheck.ts`) — what an in-page leave reads.
+//   the new-ID-key confirm, each dialog, a PC's Remove — [`RemoveGuards`]) is off while its own send waits. ★Every group joins the wait
+//   scope of the panel's host★ (`../SettingsPanelHost.tsx`), and so do the values typed here — what an in-page leave reads.
 // ★The new-ID-key confirm, a PC's remove confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 ·
 //   ADR-0431 — `Modal.tsx`), one at a time (settings-ui rule 11); a confirm's default answer is Cancel (the shared `components/ui/ConfirmDialog.tsx`).
 //   The tab opens the add and edit dialogs through `PcDialogHost` (`PcDialogs.tsx`).
@@ -34,25 +33,24 @@ import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
-import { useDaemonWait, WaitScope, WaitScopeProvider, WaitSpinner, type DaemonWait } from '../../../components/ui/daemonWait'
+import { useDaemonWait, type DaemonWait } from '../../../components/ui/daemonWait'
 import { TextField } from '../../../components/ui/Field'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { Spinner } from '../../../components/ui/Spinner'
 import { Switch } from '../../../components/ui/Switch'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { useLanguage } from '../../../i18n/react'
+import { copyText } from '../../../lib/copyText'
 import { usePeerStore } from '../../../store/peerStore'
-import { register } from '../leaveCheck'
 import { NOT_SENT, type SettingProblem, type SettingValue } from '../settingSender'
-import type { SettingsPanelProps } from '../settingsTabs'
 import { useSettingSend, type SettingSend } from '../useSettingSend'
 import type { CardKey, Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { pcNameError } from './pcName'
 import {
   CopyButton,
-  copyText,
   fieldNotSaved,
   groupId,
   HeldBackText,
@@ -114,19 +112,6 @@ export function ago(ms: number, now: number = Date.now()): string {
   if (s < 3600) return relative().format(-Math.floor(s / 60), 'minute')
   if (s < 86400) return relative().format(-Math.floor(s / 3600), 'hour')
   return relative().format(-Math.floor(s / 86400), 'day')
-}
-
-/**
- * The panel as the settings slot mounts it: the wait scope every lock group of the panel joins sits here, above the component that
- * holds their hooks — a hook in the component that renders the provider would not join it.
- */
-export default function PcConnectionPanel(props: SettingsPanelProps) {
-  const [scope] = useState(() => new WaitScope())
-  return (
-    <WaitScopeProvider scope={scope}>
-      <PcConnectionTab {...props} scope={scope} />
-    </WaitScopeProvider>
-  )
 }
 
 /** The daemon's network settings as the page shows them — a default value (n0's servers, the build's port, the computer name) as an empty field. */
@@ -307,18 +292,19 @@ function useNetworkControls(state: PeerState | null) {
     send: (patch: Partial<Network>, superseded: () => boolean) => callAfterTurnOn('methods', patch, superseded),
     noAnswerLabel: 'pcLink.noAnswerMethods',
   } as const
-  const methods: Methods = {
-    lan: useSettingSend<Network>({ ...method, send: sendLan }),
-    relay: useSettingSend<Network>(method),
-    direct: useSettingSend<Network>(method),
-    lookup: useSettingSend<Network>(method),
-  }
+  // Before the methods: a leave sends the typed values in the order of these hooks, the Name first.
   const name = useSettingSend<Network>({
     ...base,
     refuses: (field, value) => field === 'lan_name' && typeof value === 'string' && pcNameError(value.trim()) !== null,
     send: (patch, superseded) => callAfterTurnOn('lanName', patch, superseded),
     noAnswerLabel: 'pcLink.noAnswerName',
   })
+  const methods: Methods = {
+    lan: useSettingSend<Network>({ ...method, send: sendLan }),
+    relay: useSettingSend<Network>(method),
+    direct: useSettingSend<Network>(method),
+    lookup: useSettingSend<Network>(method),
+  }
   // ADR-0548 decision 3: on only with what the screen shows — the methods, and the Name when this announces it — once all of it landed.
   const turnOn = async (superseded: () => boolean) => {
     turnOnWaits.current = true
@@ -357,7 +343,7 @@ function useNetworkControls(state: PeerState | null) {
 }
 type NetworkControls = ReturnType<typeof useNetworkControls>
 
-function PcConnectionTab({ slotId, scope }: SettingsPanelProps & { scope: WaitScope }) {
+export default function PcConnectionTab() {
   // Re-render on a language switch — every text here is made at render (ADR-0373).
   useLanguage()
   const state = usePeerStore(s => s.state)
@@ -367,17 +353,6 @@ function PcConnectionTab({ slotId, scope }: SettingsPanelProps & { scope: WaitSc
   const [systemGhosts, setSystemGhosts] = useState<Ghost[]>([])
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
   const controls = useNetworkControls(state)
-  // The leave seam reads the controls and the panel's open runs through this registration while the panel is mounted.
-  const latest = useRef(controls)
-  latest.current = controls
-  useEffect(() => {
-    const typed = () => [latest.current.name, ...Object.values(latest.current.methods)]
-    return register(slotId, {
-      commit: () => typed().forEach(control => control.commit()),
-      hasPendingEdits: () => typed().some(control => control.pending()),
-      inFlight: () => scope.inFlight(),
-    })
-  }, [slotId, scope])
   // A row's send outlives the row (a push can remove it first): its outcome is shown here while this panel is mounted.
   const mounted = useRef(false)
   useEffect(() => {
@@ -532,7 +507,7 @@ function BusySwitch({
 }) {
   return (
     <>
-      {control.showing && <WaitSpinner />}
+      {control.showing && <Spinner />}
       <Switch checked={checked} busy={control.waiting} aria-labelledby={labelledBy} aria-describedby={describedBy} testId={testId} onChange={onChange} />
     </>
   )
@@ -1062,11 +1037,11 @@ function PcRow({
       control={
         <RowMenu
           testId="pc-more"
-          label={t('pcLink.rowMenu', { name: pc.name })}
+          label={t('ui.moreActionsFor', { name: pc.name })}
           markerPrefix="pc-menu"
           items={[
             { id: 'edit', label: t('pcLink.edit'), onSelect: onEdit },
-            { id: 'copy-id', label: t('pcLink.copyId'), onSelect: () => void copyText(pc.id).then(onCopied) },
+            { id: 'copy-id', label: t('pcLink.copyId'), onSelect: () => void copyText(pc.id, 'pcLink').then(onCopied) },
             { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, disabled: removeOff, onSelect: onRemove },
           ]}
         />

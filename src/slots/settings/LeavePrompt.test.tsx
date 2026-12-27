@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunResult } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
 import { MODAL_LIVE } from '../../components/ui/modalStack'
-import { setLanguage } from '../../i18n'
+import { setLanguage, t } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
 import { useViewStore, type CachedView } from '../../store/viewStore'
@@ -361,6 +361,12 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
       { outcome: 'failed', refusal: { code: 'INTERNAL', detail: 'disk full', tag: 'remove' } } as RunResult,
       `${en.pcLink.refusedRemove} ${en.pcLink.refusalTryAgain} disk full`,
       `${ko.pcLink.refusedRemove} ${ko.pcLink.refusalTryAgain} disk full`,
+    ],
+    [
+      'a failure with its control\'s own line',
+      { outcome: 'failed', refusal: { detail: 'disk full' }, failureLine: refusal => t('settings.setFailed', { error: refusal.detail }) } as RunResult,
+      en.settings.setFailed.replace('{error}', 'disk full'),
+      ko.settings.setFailed.replace('{error}', 'disk full'),
     ],
     ['a caller line', { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' } as RunResult, en.pcLink.noAnswerChange, ko.pcLink.noAnswerChange],
   ])('a language switch re-words a prompt showing %s', async (_name, result, english, korean) => {

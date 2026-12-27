@@ -20,7 +20,9 @@ import { graphFailureText, showInReferenceGraph } from '../../../commands/refere
 import { Button, IconButton } from '../../../components/ui/Button'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
+import { useOpenerPress } from '../../../components/ui/openerPress'
 import { RowMenu } from '../../../components/ui/RowMenu'
+import { SectionHead } from '../../../components/ui/SectionHead'
 import { t } from '../../../i18n'
 import { isMenuKey } from '../../../lib/contextMenuKey'
 import { EMPTY_TEXT } from '../emptyLook'
@@ -29,7 +31,6 @@ import { useLibraryFolders } from '../libraryQueries'
 import { useLibraryCollapse } from '../libraryViewStore'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
-import { SectionHead } from '../SectionHead'
 import {
   addMount,
   mountChangeFailureText,
@@ -54,7 +55,8 @@ export const TREE_HEAD_COLLAPSE_ID = 'library'
 const ROW_HEIGHT = 36
 const INDENT = 15
 
-type Menu = { at: ContextMenuPlace; items: ContextMenuItem[] }
+/** `from` = the button it hangs on; absent = a right-click or the Menu key opened it. */
+type Menu = { from?: 'more'; at: ContextMenuPlace; items: ContextMenuItem[] }
 type Prompt = { kind: 'add'; path: string } | { kind: 'rename'; mount: string }
 type Alert = { text: string; detail?: string }
 
@@ -234,6 +236,8 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
   }
 
   const title = t('slot.libraryTitle', { number: String(number) })
+  const moreOpen = menu?.from === 'more'
+  const moreOpener = useOpenerPress(moreOpen)
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-library-tree="">
@@ -263,10 +267,14 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           small
           label={t('libraryTree.more')}
           aria-haspopup="menu"
+          aria-expanded={moreOpen}
+          onPointerDown={moreOpener.onPointerDown}
           onClick={e => {
+            if (moreOpener.closes(e)) return
             const r = e.currentTarget.getBoundingClientRect()
             // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
             setMenu({
+              from: 'more',
               at: { rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } },
               items: [
                 {
@@ -555,7 +563,7 @@ function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
             items={handlers.menuItems(row)}
             // The tree takes the focus next, on this row.
             onOpen={() => node.focus()}
-            label={t('library.moreActions', { name: row.name })}
+            label={t('ui.moreActionsFor', { name: row.name })}
             markerPrefix="library-tree-menu"
             // The tree moves through its rows by itself and holds the focus for them.
             tabIndex={-1}

@@ -49,6 +49,7 @@ import { usePeerStore } from '../../../store/peerStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
+import { SettingsPanelHost } from '../SettingsPanelHost'
 import LeavePrompt from '../LeavePrompt'
 import PcConnectionTab, { ago } from './PcConnectionTab'
 import { MAX_NAME_BYTES } from './pcName'
@@ -119,12 +120,19 @@ function request(kind: string, over: Partial<PeerState['requests'][number]> = {}
   }
 }
 
+/** The tab as the settings slot mounts it. */
+const Panel = () => (
+  <SettingsPanelHost slotId="s1">
+    <PcConnectionTab />
+  </SettingsPanelHost>
+)
+
 async function mount(s: PeerState) {
   client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? s : {}))
   // The settings slot's panel scrolls the tab.
   render(
     <div data-testid="panel" style={{ overflow: 'auto' }}>
-      <PcConnectionTab viewId={null} slotId="s1" />
+      <Panel />
     </div>,
   )
   await act(async () => {})
@@ -1593,7 +1601,7 @@ describe('other PCs', () => {
   it('a row has one button, ⋮ named for its PC: Edit…, Copy ID and, apart and red, Remove…', async () => {
     await mount(state({ pcs: [pc('online')] }))
     const row = document.querySelector<HTMLElement>(`[data-pc="${PC_ID}"]`)!
-    expect(within(row).getAllByRole('button')).toEqual([screen.getByRole('button', { name: t('pcLink.rowMenu', { name: 'office' }) })])
+    expect(within(row).getAllByRole('button')).toEqual([screen.getByRole('button', { name: t('ui.moreActionsFor', { name: 'office' }) })])
     await click(within(row).getByTestId('pc-more'))
     const menu = screen.getByRole('menu')
     expect(within(menu).getAllByRole('menuitem').map(i => i.textContent)).toEqual([t('pcLink.edit'), t('pcLink.copyId'), t('pcLink.removeItem')])
@@ -1745,7 +1753,7 @@ describe('a new ID key', () => {
     render(
       <div data-testid="leaf" onClick={onClick} onContextMenu={onContextMenu} onMouseDown={onMouseDown}>
         <div data-testid="panel" style={{ overflow: 'auto' }}>
-          <PcConnectionTab viewId={null} slotId="s1" />
+          <Panel />
         </div>
       </div>,
     )
@@ -2671,7 +2679,7 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     render(
       <>
         <div data-testid="panel" style={{ overflow: 'auto' }}>
-          <PcConnectionTab viewId={null} slotId="s1" />
+          <Panel />
         </div>
         <Probe />
       </>,

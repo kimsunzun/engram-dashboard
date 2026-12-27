@@ -487,7 +487,6 @@ export const en = {
     otherPcs: 'Other PCs',
     addPc: 'Add PC',
     // A PC row's ⋮ menu.
-    rowMenu: 'More actions for “{name}”',
     edit: 'Edit…',
     copyId: 'Copy ID',
     copyFailed: 'Could not copy the ID.',
@@ -799,7 +798,7 @@ export const en = {
     resizeDetail: 'Resize the detail pane',
     noSelection: 'Select an item to see details.',
     mountMissing: '(missing)',
-    mountUnreadable: '(unreadable)', moreActions: 'More actions for {name}', // `moreActions` = the ⋮ button of a list or tree row.
+    mountUnreadable: '(unreadable)',
     viewReadFailed: 'The library view could not be read: {err}',
   },
   libraryTree: {
@@ -1231,6 +1230,7 @@ export const en = {
   // The shared UI parts' own words (`components/ui/`).
   ui: {
     moreActions: 'More actions', // The ⋮ button at the end of a list row.
+    moreActionsFor: 'More actions for “{name}”', // The same button, naming its row.
     clearSearch: 'Clear search',
   },
 } as const

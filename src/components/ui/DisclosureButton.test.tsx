@@ -26,6 +26,21 @@ describe('DisclosureButton', () => {
     expect(onClick).not.toHaveBeenCalled()
   })
 
+  it('held: it looks and reads unavailable, takes no press and keeps the focus', () => {
+    const onClick = vi.fn()
+    const view = (held: boolean) => <DisclosureButton open={false} held={held} onClick={onClick}>Details</DisclosureButton>
+    const { rerender } = render(view(true))
+    const head = screen.getByRole('button', { name: 'Details' }) as HTMLButtonElement
+    head.focus()
+    fireEvent.click(head)
+    expect(onClick).not.toHaveBeenCalled()
+    expect([head.getAttribute('aria-disabled'), head.disabled, head.style.opacity]).toEqual(['true', false, 'var(--row-dimmed-opacity)'])
+    rerender(view(false))
+    expect([head.hasAttribute('aria-disabled'), head.style.opacity, document.activeElement === head]).toEqual([false, '', true])
+    fireEvent.click(head)
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
   it('disabled: it keeps its state and takes no press', () => {
     const onClick = vi.fn()
     render(<DisclosureButton open={false} disabled onClick={onClick}>Run</DisclosureButton>)

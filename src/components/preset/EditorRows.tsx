@@ -83,6 +83,7 @@ export interface RowView {
   gestures: DetailCard['gestures']
   /** Piece C: opens the relink popover of a not-found row; `null` in a read-only editor. */
   relink: PresetAdding['relink']
+  relinkOpen: PresetAdding['relinkOpen']
   /** The agent target's dim reason and launch notice of the row `key`; absent = none (the preset target). */
   rowNote?: (section: DraftSection, entry: DraftEntry, key: string) => RowNote
   /** Whether a launch notice names a row under the preset row `key` — its collapsed mark counts it as a warning (SD37). */
@@ -133,7 +134,7 @@ export function ListRow({
   const relink = view.relink
   const relinkButton =
     relink !== null && index !== null && section !== 'folders' && missing ? (
-      <RelinkButton name={name} onOpen={anchor => relink(section, entry.path, anchor)} />
+      <RelinkButton name={name} open={view.relinkOpen(section, entry.path)} onOpen={anchor => relink(section, entry.path, anchor)} />
     ) : null
   const removeRow = view.removeRow
   return (

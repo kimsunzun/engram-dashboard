@@ -5,8 +5,10 @@ import { useEffect, useState } from 'react'
 
 import { settingsClient } from '../../../api/settingsClient'
 import ContextMenu from '../../../components/ui/ContextMenu'
+import type { Refusal } from '../../../components/ui/daemonWait'
 import { SelectButton } from '../../../components/ui/Field'
 import type { Rect } from '../../../components/ui/floatingPlacement'
+import { useOpenerPress } from '../../../components/ui/openerPress'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t, type Lang } from '../../../i18n'
 import { LANGUAGE_SETTING_KEY } from '../../../i18n/languageSetting'
@@ -19,6 +21,9 @@ const LANGUAGES: readonly Lang[] = ['en', 'ko']
 function nameOf(lang: string): string {
   return new Intl.DisplayNames([lang], { type: 'language' }).of(lang) ?? lang
 }
+
+/** The line of a language that was not written — in the row and in the leave prompt. */
+const failureLine = (refusal: Refusal): string => t('settings.setFailed', { error: refusal.detail })
 
 export default function GeneralTab() {
   useLanguage()
@@ -40,8 +45,10 @@ export default function GeneralTab() {
       const answer = await settingsClient.set(LANGUAGE_SETTING_KEY, language!)
       return { language: settingsClient.get(LANGUAGE_SETTING_KEY) ?? answer.value }
     },
+    failureLine,
   })
   const [list, setList] = useState<Rect | null>(null)
+  const opener = useOpenerPress(list !== null)
   const shown = language.shown('language')
   const refusal = language.problem?.refusal
   return (
@@ -51,7 +58,7 @@ export default function GeneralTab() {
           testId="settings-language"
           name={t('settings.language')}
           description={t('settings.languageLine')}
-          error={refusal && t('settings.setFailed', { error: refusal.detail })}
+          error={refusal && failureLine(refusal)}
           control={ids => (
             <SelectButton
               testId="settings-language-select"
@@ -60,7 +67,9 @@ export default function GeneralTab() {
               aria-describedby={ids.descriptionId}
               open={list !== null}
               disabled={shown === undefined}
+              onPointerDown={opener.onPointerDown}
               onClick={e => {
+                if (opener.closes(e)) return
                 const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
                 setList({ left, top, right, bottom })
               }}

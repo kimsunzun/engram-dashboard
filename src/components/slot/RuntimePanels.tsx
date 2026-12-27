@@ -5,7 +5,7 @@
 // ADR-0452: a decision-7 surface — it reads the data the LLM reads (progress = bus `runtime.status`, the failure = `agent.list`'s `failed` field) and carries no download logic.
 
 import { useEffect, useState } from 'react'
-import { Ban, LoaderCircle } from 'lucide-react'
+import { Ban } from 'lucide-react'
 
 import { agentClient } from '../../api/clientFactory'
 import type { ViewPhase } from '../../api/agentClient'
@@ -17,9 +17,9 @@ import { refreshProfiles } from '../../store/eventBus'
 import { useRuntimeStore } from '../../store/runtimeStore'
 import { failureSpec } from '../agent/failureKinds'
 import { Button } from '../ui/Button'
+import { Spinner } from '../ui/Spinner'
 import { SlotUnavailableVeil } from './SlotUnavailableVeil'
 import { t, type StringKey } from '../../i18n'
-import '../ui/loading-panel.css' // The spinner's rotation (`engram-loading-spinner` — always spins, the rule in that file).
 
 /** `RuntimeState` doc (protocol bindings): a receiver showing a non-terminal entry asks `runtime.status` again every 5 s. */
 const RUNTIME_POLL_MS = 5_000
@@ -89,7 +89,7 @@ export function RuntimePreparingPanel({ runtime }: { runtime: RuntimeRef }) {
       data-runtime-state={entry?.state ?? 'unknown'}
       className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background/70 px-4 text-center text-muted"
     >
-      <LoaderCircle aria-hidden className="engram-loading-spinner size-8" />
+      <Spinner size={32} />
       <div className="text-[13px] text-foreground">{t('runtime.preparing')}</div>
       <div className="max-w-full truncate text-[12px]">
         {runtime.plugin} / {runtime.adapter}

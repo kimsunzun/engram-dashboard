@@ -1,6 +1,6 @@
 # TRD - the Chrome-style look, built (S79)
 
-**Status:** reviewed · 2026-12-27 · ADRs to write after the review: the look and the hold (amends 0298, 0484 d2 and d3, 0506 d3, 0518) · settings without Save and the switch (amends 0463 d1, 0512, 0372 "no UI control for now") · the approval question (amends 0467 d3 and d4, 0468 d2) · create = start and the tree by PC (amends 0018, 0067 d3).
+**Status:** Implemented · reviewed 2026-12-27 · ADR-0546 - 0550: the look and the hold (amends 0298, 0484 d2 and d3, 0506 d3, 0518) · settings without Save and the switch (amends 0463 d1, 0512, 0372 "no UI control for now") · the approval question (amends 0467 d3 and d4, 0468 d2) · create = start and the tree by PC (amends 0018, 0067 d3).
 
 What to build is settled: `docs/conventions/ui-rules.md` R24 - R41 (each row = one requirement, called R24 ... below) and the picture `docs/process/S37-multi-daemon/ui-all-chrome-style.html`. No PRD of its own. Values the picture shows win over a survey value; where the picture is silent, Chrome's value from `docs/research/ui-behaviour-basis-2026-12-27.md` §8 (called BB) or `docs/research/undrawn-screens-2026-12-27.md` (called US) is used; where neither has one, the element stays as it is and goes on the "left as is" list in the closing report.
 

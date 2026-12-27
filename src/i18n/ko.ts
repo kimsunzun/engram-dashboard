@@ -430,7 +430,6 @@ export const ko = {
     id: 'ID',
     otherPcs: '다른 PC',
     addPc: 'PC 추가',
-    rowMenu: '「{name}」 추가 작업',
     edit: '편집…',
     copyId: 'ID 복사',
     copyFailed: 'ID를 복사하지 못했습니다.',
@@ -723,7 +722,7 @@ export const ko = {
     resizeDetail: '세부 정보 영역 크기 조절',
     noSelection: '선택한 항목이 없습니다',
     mountMissing: '(찾을 수 없음)',
-    mountUnreadable: '(읽을 수 없음)', moreActions: '{name} 추가 작업', // `moreActions` = the ⋮ button of a list or tree row.
+    mountUnreadable: '(읽을 수 없음)',
     viewReadFailed: '라이브러리 보기를 읽지 못했습니다: {err}',
   },
   libraryTree: {
@@ -1150,6 +1149,7 @@ export const ko = {
   // The shared UI parts' own words (`components/ui/`).
   ui: {
     moreActions: '추가 작업', // The ⋮ button at the end of a list row.
+    moreActionsFor: '「{name}」 추가 작업', // The same button, naming its row.
     clearSearch: '검색어 지우기',
   },
 } as const

@@ -10,10 +10,11 @@ import { t } from '../../i18n'
 import { IconButton } from './Button'
 import ContextMenu, { type ContextMenuItem } from './ContextMenu'
 import type { Rect } from './floatingPlacement'
+import { useOpenerPress } from './openerPress'
 
 export interface RowMenuProps {
   items: ContextMenuItem[]
-  /** Names the row it belongs to ("More actions for laptop"); absent = "More actions". */
+  /** Names the row it belongs to ("More actions for “laptop”"); absent = "More actions". */
   label?: string
   small?: boolean
   disabled?: boolean
@@ -34,8 +35,7 @@ export interface RowMenuProps {
 export function RowMenu({ items, label, small, disabled, testId, markerPrefix, tabIndex, returnFocusTo, onOpen }: RowMenuProps) {
   const button = useRef<HTMLButtonElement>(null)
   const [rect, setRect] = useState<Rect | null>(null)
-  // A press on the button while the menu is open closes the menu first (a press outside it), so the click that follows must not open it again.
-  const openAtPress = useRef(false)
+  const opener = useOpenerPress(rect !== null)
   // The press is the button's, not the row's (select, open). The menu keeps its own presses (`ContextMenu`).
   const stop = (e: SyntheticEvent) => e.stopPropagation()
   return (
@@ -49,9 +49,7 @@ export function RowMenu({ items, label, small, disabled, testId, markerPrefix, t
         tabIndex={tabIndex}
         aria-haspopup="menu"
         aria-expanded={rect !== null}
-        onPointerDown={() => {
-          openAtPress.current = rect !== null
-        }}
+        onPointerDown={opener.onPointerDown}
         onMouseDown={e => {
           // Disabled, no click follows here to hand the focus on, and the press itself would leave it on the button.
           if (!disabled || !returnFocusTo) return
@@ -60,8 +58,7 @@ export function RowMenu({ items, label, small, disabled, testId, markerPrefix, t
         }}
         onClick={e => {
           stop(e)
-          // `detail` 0 = Enter or Space, which no pointer press came before.
-          const closes = e.detail !== 0 && openAtPress.current
+          const closes = opener.closes(e)
           if (!closes) onOpen?.()
           // Before the menu opens: it gives the focus back to what holds it then.
           returnFocusTo?.()?.focus()

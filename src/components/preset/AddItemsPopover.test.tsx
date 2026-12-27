@@ -58,6 +58,7 @@ import EditorSection from './EditorSection'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, type SelectedRow } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
 import { TabShownContext } from '../ui/tabShown'
+import { pressButton } from '../ui/testing/pressButton'
 import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
 
@@ -124,7 +125,7 @@ function Harness({ start, selected = null, readOnly = false }: { start: DraftLis
             // Keyed by place, as the editor's rows: a relinked row keeps its element.
             <div key={index} role="listitem" tabIndex={0} aria-label={e.path}>
               {e.path}
-              {adding.relink ? <RelinkButton name={e.path} onOpen={anchor => adding.relink!(section, e.path, anchor)} /> : null}
+              {adding.relink ? <RelinkButton name={e.path} open={adding.relinkOpen(section, e.path)} onOpen={anchor => adding.relink!(section, e.path, anchor)} /> : null}
             </div>
           ))}
         </EditorSection>
@@ -635,6 +636,22 @@ describe('"+" — the add popover', () => {
     // `hidden`: closed, not merely undrawn with its tab.
     expect(screen.queryByRole('dialog', { hidden: true })).toBeNull()
     expect(view.container.contains(document.activeElement)).toBe(false)
+  })
+
+  it.each(['Add to skills', 'Relink team/gone'])('"%s": a second press closes it, the next one opens it, and only this button says it is open', async name => {
+    await mount({ start: lists({ skills: [entry('team/gone')] }) })
+    const button = screen.getByRole('button', { name })
+    const popup = () => screen.queryByRole('dialog')
+    const open = () => screen.getAllByRole('button').filter(b => b.getAttribute('aria-expanded') === 'true')
+    expect([button.getAttribute('aria-haspopup'), button.getAttribute('aria-expanded')]).toEqual(['dialog', 'false'])
+    pressButton(button)
+    expect(popup()).not.toBeNull()
+    expect(open()).toEqual([button])
+    pressButton(button)
+    expect(popup()).toBeNull()
+    expect(open()).toEqual([])
+    pressButton(button)
+    expect(popup()).not.toBeNull()
   })
 
   it('a right-click inside the popover does not reach the slot menu', async () => {

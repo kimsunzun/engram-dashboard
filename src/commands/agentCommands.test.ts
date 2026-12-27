@@ -260,11 +260,16 @@ describe('agent_list creation-family routing', () => {
     }
   })
 
-  it('createAgent (parametric): invalid outputFormat → explicit throw + no agent made', async () => {
-    // Validation comes before the dialog (open), so neither the folder pick nor the start runs.
-    await expect(run('agentlist.createAgent', { outputFormat: 'invalid' })).rejects.toThrow(/invalid outputFormat: invalid/)
+  // Failure-reporting rule b: the caller of `run` is not a person, so nothing shows on the person's screen.
+  it('createAgent (parametric): invalid outputFormat → explicit throw and a log line, no band, no dialog, no agent made', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(run('agentlist.createAgent', { outputFormat: 'in\nvalid' })).rejects.toThrow(/invalid outputFormat: in\nvalid/)
+    expect(createFailures()).toEqual([])
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('agentlist.createAgent'), expect.stringContaining('invalid outputFormat: in\\nvalid')]])
+    expect(pickMock.pickFolder).not.toHaveBeenCalled()
     expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it('answers {agent, notices}, and the start notices reach the launch-notice popup', async () => {
@@ -364,6 +369,18 @@ describe('agent_list creation-family routing', () => {
     await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
     expect(createFailures()).toHaveLength(1)
     expect(keyFailures()).toEqual([])
+    vi.mocked(console.warn).mockRestore()
+  })
+
+  // The command declares its key failures shown (`quietKeyFailures`), so the band is the only place this one shows.
+  it('run from a key with a wrong outputFormat, the refusal shows on a band, before any dialog', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    __resetKeyFailuresForTest()
+    runFromKey('agentlist.createAgent', { outputFormat: 'Json' }, { key: 'f9', target: null, repeat: false, args: {} } as unknown as KeyContext)
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
+    expect(createFailures().map(failure => String(failure.error))).toEqual([expect.stringContaining('invalid outputFormat: Json')])
+    expect(keyFailures()).toEqual([])
+    expect(pickMock.pickFolder).not.toHaveBeenCalled()
     vi.mocked(console.warn).mockRestore()
   })
 

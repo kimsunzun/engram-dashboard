@@ -1,6 +1,6 @@
 # S79 - the Chrome-style look, built
 
-Builds what the 2026-12-27 session decided: one look for the whole app, taken from Chrome, on one set of shared parts in `src/components/ui/`.
+Built what the 2026-12-27 session decided: one look for the whole app, taken from Chrome, on one set of shared parts in `src/components/ui/`.
 
 - **Rules:** `docs/conventions/ui-rules.md` R24 - R41. **Picture:** `docs/process/S37-multi-daemon/ui-all-chrome-style.html`.
 - **Tracking:** T-291 (approval popup) · T-298 (screen findings) · T-299 (create = start) · T-302 (the lost first press) · T-232 (agent tree by PC).
@@ -10,6 +10,6 @@ Builds what the 2026-12-27 session decided: one look for the whole app, taken fr
 
 | File | Status |
 |---|---|
-| `trd.md` | reviewed, being built |
+| `trd.md` | Implemented |
 
 `ui-inventory.md` = what the UI code held before the change (2026-12-27), with the file list of each piece.

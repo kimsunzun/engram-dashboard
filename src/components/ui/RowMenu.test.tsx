@@ -4,17 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ContextMenuItem } from './ContextMenu'
 import { RowMenu } from './RowMenu'
+import { pressButton as press } from './testing/pressButton'
 
 afterEach(cleanup)
 
 const menu = () => screen.queryByRole('menu')
-/** A mouse press as a browser sends it. */
-function press(el: HTMLElement) {
-  fireEvent.pointerDown(el)
-  // The focus is the default action of the mouse button going down.
-  if (fireEvent.mouseDown(el)) act(() => el.focus())
-  fireEvent.click(el, { detail: 1 })
-}
 
 describe('RowMenu', () => {
   it('opens the menu, runs a row and gives the focus back to the button', () => {

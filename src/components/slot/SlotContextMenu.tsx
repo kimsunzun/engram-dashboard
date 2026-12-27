@@ -74,6 +74,7 @@ function toRow(item: ResolvedSlotMenuItem, ctx: SlotMenuCtx, keyOf: (id: string)
     separatorBefore: item.separatorBefore,
     ...(checkedFn ? { checked: evaluate(item, 'checked', () => checkedFn(ctx)) } : {}),
     ...(enabledFn && !evaluate(item, 'enabled', () => enabledFn(ctx)) ? { disabled: true } : {}),
+    ...(item.danger ? { danger: true } : {}),
   }
   if (item.children && item.children.length > 0) return { ...row, children: item.children.map(child => toRow(child, ctx, keyOf)) }
   return { ...row, keyLabel: keyOf(item.id) ?? undefined, onSelect: () => fireAndForget(item.id, commandArgs(ctx)) }

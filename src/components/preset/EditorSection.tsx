@@ -6,6 +6,7 @@ import { ArrowLeftToLine, Plus } from 'lucide-react'
 
 import { t } from '../../i18n'
 import { IconButton } from '../ui/Button'
+import { useOpenerPress } from '../ui/openerPress'
 import type { DraftSection } from './presetDraft'
 
 /** "⇐": add the selection of the library slot whose selection changed last (piece C · ADR-0524 d4). */
@@ -19,12 +20,18 @@ export interface AddSelected {
   run: () => void
 }
 
-export interface EditorSectionProps {
-  section: DraftSection
-  title: string
+/** The buttons of a section's head. */
+export interface SectionActions {
   /** "+": search this kind (piece C) or type a folder (piece E); absent = no button. */
   onAdd?: () => void
+  /** "+" opens a popover, and whether it is open; absent = it opens none (the folder form opens in place). */
+  addOpen?: boolean
   addSelected?: AddSelected
+}
+
+export interface EditorSectionProps extends SectionActions {
+  section: DraftSection
+  title: string
   /** The conflict lines about this section's rows, already worded. */
   conflicts: readonly string[]
   children: ReactNode
@@ -41,11 +48,21 @@ export const SECTION_HEAD = 'flex h-9 min-w-0 items-center gap-1 px-1'
 export const SECTION_TITLE = 'min-w-0 flex-1 truncate text-[14px] leading-5 font-medium'
 
 /** A section header's "+" and "⇐" — each drawn only when given. Also the agent target's Presets area header. */
-export function SectionButtons({ title, onAdd, addSelected }: { title: string; onAdd?: () => void; addSelected?: AddSelected }) {
+export function SectionButtons({ title, onAdd, addOpen, addSelected }: SectionActions & { title: string }) {
+  const opener = useOpenerPress(addOpen === true)
   return (
     <>
       {onAdd ? (
-        <IconButton small label={t('presetEditor.add', { section: title })} onClick={onAdd}>
+        <IconButton
+          small
+          label={t('presetEditor.add', { section: title })}
+          aria-haspopup={addOpen === undefined ? undefined : 'dialog'}
+          aria-expanded={addOpen}
+          onPointerDown={opener.onPointerDown}
+          onClick={e => {
+            if (!opener.closes(e)) onAdd()
+          }}
+        >
           <Plus aria-hidden="true" />
         </IconButton>
       ) : null}
@@ -58,12 +75,12 @@ export function SectionButtons({ title, onAdd, addSelected }: { title: string; o
   )
 }
 
-export default function EditorSection({ section, title, onAdd, addSelected, conflicts, children }: EditorSectionProps) {
+export default function EditorSection({ section, title, conflicts, children, ...actions }: EditorSectionProps) {
   return (
     <section aria-label={title} data-editor-section={section} className="flex flex-col">
       <div className={SECTION_HEAD}>
         <h3 className={SECTION_TITLE}>{title}</h3>
-        <SectionButtons title={title} onAdd={onAdd} addSelected={addSelected} />
+        <SectionButtons title={title} {...actions} />
       </div>
       <div role="list" aria-label={title}>
         {children}

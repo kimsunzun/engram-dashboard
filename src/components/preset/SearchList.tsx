@@ -6,7 +6,7 @@
 //   empty field searches nothing and shows a hint (no full list). While a typed term waits out the pause before its search, the
 //   rows of the last term stay drawn but dimmed, and neither a click nor Enter picks them.
 
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Check } from 'lucide-react'
 
@@ -14,6 +14,7 @@ import type { LibraryKind, LibraryListOk } from '../../api/busTypes'
 import { t } from '../../i18n'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { useLibraryList } from '../../slots/library/libraryQueries'
+import { DIMMED } from '../ui/dimmed'
 import { SearchField } from '../ui/Field'
 import { failureText } from './presetWords'
 
@@ -24,9 +25,6 @@ export const SEARCH_DELAY_MS = 200
 export const SEARCH_ROW_HEIGHT = 28
 /** Rows shown before the list scrolls (about 8 — PRD R44). */
 export const SEARCH_VISIBLE_ROWS = 8
-
-/** What cannot be picked, or is not there: faded, in e-ink italic (theme.css). */
-const DIMMED: CSSProperties = { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' }
 
 export interface SearchListProps {
   kinds: readonly LibraryKind[]

@@ -34,6 +34,7 @@ vi.mock('../api/localOs', () => ({
 
 import './slotCommands' // side-effect register
 import './slotContentCommands' // side-effect register
+import './agentCommands' // side-effect register — the agent tree slot's items
 import { setLanguage } from '../i18n'
 import { list, run, runAsHuman } from './registry'
 import { askedLeave, register as registerPanel } from '../slots/settings/leaveCheck'
@@ -169,6 +170,26 @@ describe('core content (slotContentCommands) routing', () => {
     const items = buildSlotMenu('agent')
     expect(items[0].id).toBe('slot.assignRunningAgent')
     expect(items[1].id).toBe('agent.kill')
+  })
+})
+
+// ui-rules R34: red is for what removes or ends something. Closing or clearing a slot ends no agent.
+describe('the red items of the slot menus', () => {
+  type Item = ReturnType<typeof buildSlotMenu>[number]
+  const red = (items: Item[]): string[] => items.flatMap(i => [...(i.danger ? [i.id] : []), ...red(i.children ?? [])])
+
+  it('"Stop agent" in an agent slot, and no other item of any slot', () => {
+    const types = ['agent', 'empty', 'agent_list', 'usage', 'reference_graph', 'settings', 'library', 'agent_presets'] as const
+    expect(Object.fromEntries(types.map(type => [type, red(buildSlotMenu(type))]))).toEqual({
+      agent: ['agent.kill'],
+      empty: [],
+      agent_list: [],
+      usage: [],
+      reference_graph: [],
+      settings: [],
+      library: [],
+      agent_presets: [],
+    })
   })
 })
 

@@ -1495,18 +1495,18 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     expect(menuLabels()).toEqual(['Activate (spawn)', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Delete'])
   })
 
-  it('running row with a profile: Open · Stop · Presets… · Show in reference graph · Duplicate · Rename · Restart', () => {
+  it('running row with a profile: Open · Presets… · Show in reference graph · Duplicate · Rename · Restart · Stop', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(rowOf('a1'))
-    expect(menuLabels()).toEqual(['Open', 'Stop', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)'])
+    expect(menuLabels()).toEqual(['Open', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)', 'Stop'])
   })
 
   it('a running agent with no profile (ad-hoc) has no Presets… and no Duplicate', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(rowOf('a1'))
-    expect(menuLabels()).toEqual(['Open', 'Stop', 'Show in reference graph', 'Rename', 'Restart (coming soon)'])
+    expect(menuLabels()).toEqual(['Open', 'Show in reference graph', 'Rename', 'Restart (coming soon)', 'Stop'])
   })
 
   it('an agent whose summary row says takes_presets: false has no Presets… (OD9); the other items stay', async () => {
@@ -1959,6 +1959,28 @@ describe('agent tree polish (S25 edition 1)', () => {
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(document.activeElement).toBe(treeitemOf(ID1))
+  })
+
+  // ui-rules R34: the item that ends or removes the agent is red and stands apart at the end.
+  it.each([
+    [
+      'reserved',
+      { profiles: [profile(ID1, 'C:/r')] },
+      ['Activate (spawn)', '|', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', '|', 'Delete (red)'],
+    ],
+    [
+      'running',
+      { agents: [agent(ID1, 'C:/r')], profiles: [profile(ID1, 'C:/r')] },
+      ['Open', '|', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)', '|', 'Stop (red)'],
+    ],
+    // No profile: neither "Presets…" nor "Duplicate" — the group keeps its separator.
+    ['running without a profile', { agents: [agent(ID1, 'C:/r')] }, ['Open', '|', 'Show in reference graph', 'Rename', 'Restart (coming soon)', '|', 'Stop (red)']],
+  ])('a %s row: its menu in groups, the red item last', (_name, agents, expected) => {
+    useAgentStore.setState(agents)
+    render(<AgentList />)
+    fireEvent.contextMenu(rowOf(ID1))
+    const drawn = [...screen.getByRole('menu').querySelectorAll<HTMLElement>('[role="separator"], [role="menuitem"]')]
+    expect(drawn.map(el => (el.getAttribute('role') === 'separator' ? '|' : `${el.textContent}${el.dataset.danger === undefined ? '' : ' (red)'}`))).toEqual(expected)
   })
 
   it('a running row keeps its omission ⚠ while a request on it is in flight (ADR-0503 d1 — always while running)', async () => {

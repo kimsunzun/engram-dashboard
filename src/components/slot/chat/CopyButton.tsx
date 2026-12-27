@@ -4,6 +4,7 @@ import { Check, Copy } from 'lucide-react'
 import { useCallback, useState } from 'react'
 
 import { t } from '../../../i18n'
+import { copyText } from '../../../lib/copyText'
 import { IconButton } from '../../ui/Button'
 
 const COPIED_MS = 1500
@@ -20,13 +21,11 @@ export function CopyButton({ getText, label = t('common.copy') }: CopyButtonProp
   const onClick = useCallback(() => {
     const text = getText()
     if (!text) return
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), COPIED_MS)
-      })
-      .catch((err) => console.warn('[chat/CopyButton] copy failed', err))
+    void copyText(text, 'chat/CopyButton').then((ok) => {
+      if (!ok) return
+      setCopied(true)
+      setTimeout(() => setCopied(false), COPIED_MS)
+    })
   }, [getText])
 
   return (

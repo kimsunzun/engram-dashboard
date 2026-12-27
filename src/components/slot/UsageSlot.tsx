@@ -27,6 +27,7 @@ import {
   type UsageVendorEntry,
 } from '../../store/usageStore'
 import { IconButton, TextLink } from '../ui/Button'
+import { DIMMED } from '../ui/dimmed'
 import { Checkbox } from '../ui/Field'
 import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN } from '../ui/floatingPlacement'
 import { PopupFrame } from '../ui/PopupSurface'
@@ -778,9 +779,6 @@ function Bar({
     </span>
   )
 }
-
-/** The dimmed look of the theme — faded, or italic on e-ink. */
-const DIMMED: CSSProperties = { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' }
 
 /**
  * Remaining % text. `bare` = stage 3 where only the number remains (no 「%」, expiry is a short phrase). An old value dims only the number — the age phrase is only in the popup (R32). ★No symbol is attached below 20% either★ — the cue outside color is the e-ink bar shape (R10 amended).
