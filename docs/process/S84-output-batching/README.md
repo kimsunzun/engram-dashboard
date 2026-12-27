@@ -9,4 +9,4 @@ The console hands a program's output over one line at a time, and each line trav
 
 ## Documents
 
-- `trd.md` — in review.
+- `trd.md` — reviewed, being built.
