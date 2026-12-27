@@ -55,6 +55,16 @@ fn rid() -> RequestId {
     RequestId(uuid::Uuid::new_v4())
 }
 
+/// The name in a `mod x;` line, whatever its visibility.
+fn module_declared(line: &str) -> Option<&str> {
+    let line = line.trim().strip_suffix(';')?;
+    let name = line.strip_prefix("mod ").or_else(|| {
+        let (visibility, name) = line.split_once(" mod ")?;
+        visibility.starts_with("pub").then_some(name)
+    })?;
+    Some(name)
+}
+
 /// The production text of this module's files, each with LF line endings. A file missing from the list fails here, so no scan below
 /// can quietly stop reading a part of the module.
 fn production_source() -> &'static str {
@@ -80,12 +90,17 @@ fn production_source() -> &'static str {
         ];
         let declared: Vec<&str> = parent
             .lines()
-            .filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';'))
+            .filter_map(module_declared)
             .filter(|name| *name != "tests")
             .collect();
         assert_eq!(declared, parts.map(|(name, _)| name), "the module's files");
         let mut text = parent.to_string();
-        for (_, part) in parts {
+        for (name, part) in parts {
+            let child = part.lines().find_map(module_declared);
+            assert_eq!(
+                child, None,
+                "{name}.rs declares a file this list cannot see"
+            );
             text.push_str(part);
         }
         text.replace("\r\n", "\n")
@@ -6621,6 +6636,12 @@ mod launch_replies {
         let arm = by_cwd_arm_source();
         assert!(arm.contains("delivery: delivery_for(delivery)"), "{arm}");
         assert!(!arm.contains("NoticeDelivery::"), "{arm}");
+        assert!(
+            production_source().contains(
+                "self.handle_spawn_by_cwd(cwd, launch, request_id, delivery, session, sink)"
+            ),
+            "dispatch hands the request on as it came"
+        );
     }
 
     /// ★Only the `SpawnByCwd` created-asleep arm names a created agent★ — every other `Error` (incl. every

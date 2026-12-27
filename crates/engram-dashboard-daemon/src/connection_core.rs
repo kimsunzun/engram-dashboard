@@ -108,11 +108,11 @@ pub trait OutboundSink: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchFlow {
     Continue,
-    /// Close the connection — produced only by `StopDaemon`.
+    /// Close the connection — from an accepted `StopDaemon`, and from a `Subscribe` whose `ReplayComplete` could not be queued.
     Close,
 }
 
-/// Refusal wording of [`LeasePass::Denied`]; the WS commands that affect input (`Interrupt`·`WriteStdin`·`CancelQueuedInput`)
+/// Refusal wording of `LeasePass::Denied`; the WS commands that affect input (`Interrupt`·`WriteStdin`·`CancelQueuedInput`)
 /// refuse with the same characters.
 // ADR-0231
 pub(crate) const INPUT_LOCKED_REFUSAL: &str = "input locked by another viewer; acquire first";

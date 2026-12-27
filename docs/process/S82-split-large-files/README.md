@@ -11,6 +11,18 @@ Five files are changed by almost every topic and hold several subjects each, so 
 - Rules: a commit moves only; a clean-up is its own commit. The parent file stays the entry and re-exports what others use.
 - Related: T-47 (stage 4, inner cleanup) · survey `docs/refactoring/whole-codebase-refactor-survey-2026-12-22.md`.
 
+## Result (2026-12-27)
+
+| File | Lines before | After |
+|---|---|---|
+| asset-library `lib.rs` | 13,171 | 677 |
+| agent `commands.rs` | 10,955 | 2,569 (the declaration block) |
+| shell `layout/apply.rs` | 2,934 | 89 |
+| shell `layout/commands.rs` | 4,344 | 1,383 (the declaration block) |
+| daemon `connection_core.rs` | 9,441 | 479 |
+
+The 1,046-line `dispatch` is a match that calls one method per command. Not merged: the Register/Update arms (the helper came out longer). Left for a later topic: `messaging/src/service.rs`, asset-library `ops.rs`, and the tests files, which kept their module paths.
+
 ## Documents
 
 - No TRD: no behaviour changes.

@@ -105,7 +105,7 @@ pub(crate) fn dispatch_order(cmd: &AgentCommand) -> DispatchOrder {
         // ③ `Subscribe`↔`Subscribe`/`Unsubscribe` of one connection — `ReplayComplete` is queued after the core lock is released, so overlap
         //    would mix Ack/replay/Complete (R1).
         // ④ `RegisterCommands`↔`UpdateCommands` — full replacement vs a diff against it.
-        // ⑤ `StopDaemon` must be the connection's last command (the only arm returning `Close`); detached, its answer to end the
+        // ⑤ `StopDaemon` must be the connection's last command (an accepted one ends it); detached, its answer to end the
         //    connection would come after the next command had already passed.
         AgentCommand::Kill { .. }
         | AgentCommand::Interrupt { .. }
