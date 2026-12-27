@@ -84,6 +84,7 @@ src/styles/theme.css:53-55 · usage-chain · T-263
 crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · permanent
 
 # ── files that exist only as test modules (each loaded by a test-only `mod` declaration of its name) — permanent ───────────────
+crates/engram-dashboard-agent/src/commands/tests.rs · test-module · permanent
 crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
 crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent
