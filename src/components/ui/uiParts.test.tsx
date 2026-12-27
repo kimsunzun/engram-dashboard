@@ -145,7 +145,7 @@ describe('uiParts.css', () => {
 
   // An unlayered rule would beat a caller's Tailwind class; a components layer first named after Tailwind's base would lose to its button reset.
   it('sits whole in the components layer, whose place it states first', () => {
-    const [order, ...rest] = parts.trim().split('\n')
+    const [order, ...rest] = parts.trim().split(/\r?\n/)
     expect(order).toBe('@layer theme, base, components, utilities;')
     const body = rest.join('\n').replace(/@reference [^;]*;/, '').trim()
     expect(body.startsWith('@layer components {')).toBe(true)
