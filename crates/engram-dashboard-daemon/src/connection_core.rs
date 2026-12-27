@@ -64,12 +64,12 @@ use engram_dashboard_protocol::{
     EnvelopeFormat as WireEnvelopeFormat, InputCaps as WireInputCaps, ModelCaps as WireModelCaps,
     OutputCaps as WireOutputCaps, OwnerToken as WireOwnerToken,
     QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
-    QueuedInputRow as WireQueuedInputRow, RequestIdAt, RestartPolicy as WireRestartPolicy,
-    RestoreOutcome as WireRestoreOutcome, RestoreReport, RuntimeAdapterEntry, RuntimeEntry,
-    RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState, SessionCaps as WireSessionCaps,
-    SnapshotChunk as WireSnapshotChunk, SpawnDelivery, StructuredEvent as WireStructuredEvent,
-    SubscribeAction, ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
-    TurnOutcome as WireTurnOutcome, PROTOCOL_VERSION,
+    QueuedInputRow as WireQueuedInputRow, RequestId, RequestIdAt,
+    RestartPolicy as WireRestartPolicy, RestoreOutcome as WireRestoreOutcome, RestoreReport,
+    RuntimeAdapterEntry, RuntimeEntry, RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState,
+    SessionCaps as WireSessionCaps, SnapshotChunk as WireSnapshotChunk, SpawnDelivery,
+    StructuredEvent as WireStructuredEvent, SubscribeAction, ToolCategory as WireToolCategory,
+    ToolOutcome as WireToolOutcome, TurnOutcome as WireTurnOutcome, PROTOCOL_VERSION,
 };
 
 use tokio::sync::watch;
@@ -1319,416 +1319,77 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) -> DispatchFlow {
-        use engram_dashboard_protocol::RequestId;
-
-        let manager = &self.manager;
-        let multiview = &self.multiview;
-        let fanout = self.fanout.as_ref();
-        let conn_id = session.conn_id;
-        let subs = &session.subs;
-        let owned_viewports = &session.owned_viewports;
-
-        fn reply(sink: &dyn OutboundSink, request_id: RequestId, result: Result<(), String>) {
-            let ev = match result {
-                Ok(()) => AgentEvent::Ack { request_id },
-                Err(message) => error_event(Some(request_id), message),
-            };
-            let _ = sink.enqueue(Outbound::event(ev));
-        }
-
-        /// Turns a roster-operation failure into a reply, carrying the code too.
-        ///
-        /// `Error` has no typed field, so it goes out as the `CommandError` Display (`CODE: wording`); without the code the caller must
-        /// pattern-match wording (TRD §4-⑦). No reply at all would hang the sender's `request_id` wait.
-        /// A refusal is logged on the server too (the reply alone leaves the operator no trace); the normal path is quiet. The wording quotes a
-        /// client string, so it goes through `sanitize_for_log`.
-        fn reply_roster(
-            sink: &dyn OutboundSink,
-            conn_id: ConnId,
-            verb: &'static str,
-            request_id: RequestId,
-            result: Result<(), CommandError>,
-        ) {
-            if let Err(e) = &result {
-                tracing::warn!(
-                    conn = conn_id,
-                    verb,
-                    code = %e.code(),
-                    "command roster refusal: {}",
-                    sanitize_for_log(e.message())
-                );
-            }
-            reply(sink, request_id, result.map_err(|e| e.to_string()));
-        }
-
+        // ★No `_ =>`★: this exhaustive match gives a compile error per new variant, the only point asking "was the wiring forgotten".
         match cmd {
             AgentCommand::Spawn {
                 profile_id,
                 request_id,
             } => {
-                // ★Do not call `spawn_agent` directly — the activation entrance must be one★: it neither records nor clears the "last failure"
-                // (ADR-0172) and has no reactivation guard. Only difference from `SpawnProfile`: no mode derivation (always Fresh).
-                // ADR-0172
-                // A person's launch from the screen: the success is `Spawned` with the notices and, for a changed set,
-                //   the token the screen's popup acknowledges (`agent.noticesShown`) — only that records the set. A
-                //   launch block still answers with its reasons, and a person's launch keeps them.
-                // ADR-0491
-                // TRD S25 §5-2 16
-                match manager.agent_snapshot(profile_id) {
-                    Some(profile) => {
-                        // Hand this to the blocking pool, never call it here: `activate_profile` blocks until an outcome on a connection-declaring transport
-                        // (backstop 15 s) and, on a failure verdict, runs the teardown `session.kill` (pump join bounded by 5 s) — ~20 s with no yield point,
-                        // tying up an async worker (N stuck activations take N workers and stall other connections). `Kill` and `StopDaemon` do the same;
-                        // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
-                        let mgr = manager.clone();
-                        let started = tokio::task::spawn_blocking(move || {
-                            mgr.activate_profile_reporting(
-                                &profile,
-                                SpawnMode::Fresh,
-                                NoticeDelivery::OnAcknowledgement,
-                                LaunchOrigin::Screen,
-                            )
-                        })
-                        .await
-                        .unwrap_or_else(|e| {
-                            Err(PtyError::SpawnFailed(format!(
-                                "activation task failed: {e}"
-                            )))
-                        });
-                        // ★Push regardless of the outcome, even a store refusal★: an activation failure records that entry's "last failure" (ADR-0172 · ADR-0291 E2).
-                        broadcast_profile_list(fanout, manager);
-                        match started {
-                            Ok(activated) => {
-                                let _ = sink.enqueue(Outbound::event(spawned_event(
-                                    request_id, &activated,
-                                )));
-                            }
-                            Err(e) => {
-                                let _ = sink.enqueue(Outbound::event(activation_error(
-                                    conn_id,
-                                    "Spawn",
-                                    &format!("agent {profile_id} was not started"),
-                                    request_id,
-                                    e,
-                                )));
-                            }
-                        }
-                    }
-                    None => reply(
-                        sink,
-                        request_id,
-                        Err(format!("profile not found: {profile_id}")),
-                    ),
-                }
+                self.handle_spawn(profile_id, request_id, session, sink)
+                    .await
             }
-
             AgentCommand::Kill {
                 agent_id,
                 request_id,
-            } => {
-                // Off the async worker: `kill_agent` blocks until the transport shuts down, and a blocked worker starves tasks in its unstealable
-                // LIFO slot, this connection's writer included (T-79). Awaited, so the reply still follows the kill.
-                let mgr = manager.clone();
-                let result = tokio::task::spawn_blocking(move || mgr.kill_agent(agent_id))
-                    .await
-                    .map_err(|e| format!("kill task failed: {e}"))
-                    .and_then(|killed| killed.map_err(|e| e.to_string()));
-                reply(sink, request_id, result);
-            }
-
+            } => self.handle_kill(agent_id, request_id, sink).await,
             AgentCommand::Interrupt {
                 agent_id,
                 request_id,
-            } => {
-                let result = match multiview.check_input(agent_id, conn_id) {
-                    LeasePass::Allow => manager.interrupt(agent_id).map_err(|e| e.to_string()),
-                    LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
-                };
-                reply(sink, request_id, result);
-            }
-
+            } => self.handle_interrupt(agent_id, request_id, session, sink),
             AgentCommand::WriteStdin {
                 agent_id,
                 data,
                 request_id,
-            } => {
-                // ADR-0231: input typed by a viewer = human input (`User`) — mid-turn the only entrance that can reach the pending list.
-                let result = match multiview.check_input(agent_id, conn_id) {
-                    LeasePass::Allow => manager
-                        .write_stdin(agent_id, &data, InputOrigin::User)
-                        .map_err(|e| e.to_string()),
-                    LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
-                };
-                reply(sink, request_id, result);
-            }
-
+            } => self.handle_write_stdin(agent_id, data, request_id, session, sink),
             AgentCommand::Resize {
                 agent_id,
                 cols,
                 rows,
                 viewport_id,
-            } => {
-                let target = match viewport_id {
-                    Some(v) => {
-                        {
-                            let mut owned =
-                                owned_viewports.lock().expect("owned_viewports poisoned");
-                            if !owned.iter().any(|(a, vid)| *a == agent_id && vid == &v) {
-                                owned.push((agent_id, v.clone()));
-                            }
-                        }
-                        multiview
-                            .set_viewport(agent_id, v, cols, rows)
-                            .unwrap_or((cols, rows))
-                    }
-                    // No viewport_id (v1 frontend) = bypass negotiation, resize directly to that size.
-                    None => (cols, rows),
-                };
-                if let Err(e) = manager.resize(agent_id, target.0, target.1) {
-                    send_error(sink, None, format!("resize failed: {e}"));
-                }
-            }
-
+            } => self.handle_resize(agent_id, cols, rows, viewport_id, session, sink),
             AgentCommand::Subscribe {
                 agent_id,
                 epoch,
                 after_seq,
             } => {
-                if self.handle_subscribe(agent_id, epoch, after_seq, subs, sink)
+                if self.handle_subscribe(agent_id, epoch, after_seq, &session.subs, sink)
                     == DispatchFlow::Close
                 {
                     return DispatchFlow::Close;
                 }
             }
-
-            AgentCommand::Unsubscribe { agent_id } => {
-                let sink_id = subs.lock().expect("subs poisoned").remove(&agent_id);
-                if let Some(sid) = sink_id {
-                    let _ = manager.unsubscribe(agent_id, sid);
-                }
-            }
-
+            AgentCommand::Unsubscribe { agent_id } => self.handle_unsubscribe(agent_id, session),
             AgentCommand::AcquireInput {
                 agent_id,
                 request_id,
-            } => match multiview.acquire(agent_id, conn_id) {
-                Ok(true) => {
-                    broadcast_lease_changed(fanout, agent_id, true);
-                    reply(sink, request_id, Ok(()));
-                }
-                Ok(false) => reply(sink, request_id, Ok(())),
-                Err(()) => reply(
-                    sink,
-                    request_id,
-                    Err("input held by another viewer".to_string()),
-                ),
-            },
-
+            } => self.handle_acquire_input(agent_id, request_id, session, sink),
             AgentCommand::ReleaseInput {
                 agent_id,
                 request_id,
-            } => match multiview.release(agent_id, conn_id) {
-                Ok(true) => {
-                    broadcast_lease_changed(fanout, agent_id, false);
-                    reply(sink, request_id, Ok(()));
-                }
-                Ok(false) => reply(sink, request_id, Ok(())),
-                Err(()) => reply(
-                    sink,
-                    request_id,
-                    Err("input lease held by another viewer".to_string()),
-                ),
-            },
-
+            } => self.handle_release_input(agent_id, request_id, session, sink),
             AgentCommand::ListAgents { request_id } => {
                 let _ = sink.enqueue(Outbound::event(AgentEvent::AgentList {
                     request_id,
-                    agents: core_agents_to_wire(manager.list_agents()),
+                    agents: core_agents_to_wire(self.manager.list_agents()),
                 }));
             }
-
             AgentCommand::StopDaemon {
                 force,
                 kill_agents,
                 request_id,
-            } => {
-                // ADR-0350 decision 4: while a stop runs, any `StopDaemon` (any connection, any `force`) only joins — checked before the
-                //   force policy, so a joiner is not refused for the agents the running stop is ending.
-                if self.stop.stopping.load(Ordering::SeqCst) {
-                    reply(sink, request_id, Ok(()));
-                    return DispatchFlow::Close;
-                }
-
-                // ── M4: force policy ──────────────────────────────────────────────────
-                // A refusal leaves the latch unset. A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
-                let active_count = manager
-                    .list_agents()
-                    .iter()
-                    .filter(|a| matches!(a.status, CoreStatus::Running))
-                    .count();
-                if !force && active_count > 0 {
-                    send_error(
-                        sink,
-                        Some(request_id),
-                        format!(
-                            "active agents present ({active_count}); use force=true to stop the daemon"
-                        ),
-                    );
-                    return DispatchFlow::Continue;
-                }
-
-                // `kill_agents` is ignored in v1 (always kill): children sit in the daemon's KILL_ON_JOB_CLOSE Job and die with it, so detach is
-                // impossible in the current Job model. The flag stays in protocol for a future detach.
-                let _ = kill_agents;
-                // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
-                // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
-                // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
-                if !self.stop.stopping.swap(true, Ordering::SeqCst) {
-                    #[cfg(test)]
-                    self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
-                    let mgr = manager.clone();
-                    let shutdown_tx = self.shutdown_tx.clone();
-                    tokio::spawn(async move {
-                        let _ = tokio::task::spawn_blocking(move || mgr.shutdown_all()).await;
-                        let _ = shutdown_tx.send(true);
-                    });
-                }
-
-                // `Close` flushes queued frames before closing (`link::server` → `close_after_flush`), so this Ack goes out first — still best
-                // effort: bounded by the 2 s flush and refused if the outbound queue is full.
-                reply(sink, request_id, Ok(()));
-                return DispatchFlow::Close;
-            }
-
-            // ── profile CRUD + ad-hoc spawn (phase4 stage 1) ───────────────────────────────
-            // An unchosen launch is refused, not defaulted: a quiet default would bring up an agent other than the one requested. The wording
-            // names the field to fill.
+            } => return self.handle_stop_daemon(force, kill_agents, request_id, sink),
             AgentCommand::SpawnByCwd {
                 cwd,
                 launch,
                 request_id,
                 delivery,
             } => {
-                // ADR-0441: the launch shape is carried as sent — a harness with its mode and extra arguments, or a program
-                //   (resolved by its kind, never through the registry).
-                let launch = match launch {
-                    None => {
-                        reply(sink, request_id, Err(MISSING_HARNESS.to_string()));
-                        return DispatchFlow::Continue;
-                    }
-                    Some(WireSpawnCommand::Program { program, args }) => {
-                        NewLaunch::Program { program, args }
-                    }
-                    Some(WireSpawnCommand::Harness {
-                        harness,
-                        mode,
-                        extra_args,
-                    }) => {
-                        // ADR-0441: the daemon is the one authority on ids — an id the registry does not accept now is
-                        //   refused here, without waiting, with the unknown-harness wording (the shell's old unknown-backend text, reworded — ADR-0448).
-                        if self.harnesses.known(&harness).is_err() {
-                            reply(
-                                sink,
-                                request_id,
-                                Err(unknown_harness_text(
-                                    self.harnesses.as_ref(),
-                                    &harness,
-                                    "Not spawned.",
-                                )),
-                            );
-                            return DispatchFlow::Continue;
-                        }
-                        NewLaunch::Harness {
-                            harness,
-                            mode: mode.map(output_format_from_wire),
-                            extra_args,
-                        }
-                    }
-                };
-                // The body checks the launch (the id and the mode, or a blank program) before anything is registered, so
-                //   a refusal leaves no profile and writes no last failure (ADR-0172).
-                // ADR-0270
-                let harnesses = self.harnesses.clone();
-                let roster = RosterFanout::new(self.fanout.clone(), manager.clone());
-                // ★Hand it to the blocking pool★ — this verb also runs the launch-material check (it can wait on the library lock) and the real
-                //   process creation synchronously with no yield. The canonical reason is the same comment on the `Spawn` arm above.
-                // TRD S25 §5-2 4
-                let mgr = manager.clone();
-                // ADR-0348
-                let joined = tokio::task::spawn_blocking(move || {
-                    create_and_start(
-                        mgr.as_ref(),
-                        &roster,
-                        NewAgent {
-                            cwd,
-                            name: None,
-                            launch,
-                            harnesses: harnesses.as_ref(),
-                            delivery: delivery_for(delivery),
-                            origin: LaunchOrigin::Screen,
-                            attach: NewAgentAttach::Setting,
-                        },
-                    )
-                })
-                .await;
-                let event = match joined {
-                    Ok(Ok(Created { activated, .. })) => spawned_event(request_id, &activated),
-                    // The door check above already refused an id the registry does not accept; a change in between (a
-                    //   plugin switched off) is refused here with the same wording.
-                    Ok(Err(CreateRefused::UnknownHarness { word, .. })) => error_event(
-                        Some(request_id),
-                        unknown_harness_text(self.harnesses.as_ref(), &word, "Not spawned."),
-                    ),
-                    Ok(Err(CreateRefused::BlankProgram { text })) => {
-                        error_event(Some(request_id), format!("{text} Not spawned."))
-                    }
-                    Ok(Err(CreateRefused::Mode { reason })) => {
-                        error_event(Some(request_id), format!("{reason}. Not spawned."))
-                    }
-                    // Not reached: this door attaches the setting and judges no list.
-                    Ok(Err(CreateRefused::Presets(refusal))) => error_event(
-                        Some(request_id),
-                        format!("the presets were refused: {refusal:?}"),
-                    ),
-                    Ok(Err(CreateRefused::NotCreated(e))) => activation_error(
-                        conn_id,
-                        "SpawnByCwd",
-                        "the agent was not created or started",
-                        request_id,
-                        e,
-                    ),
-                    // The agent stays registered and asleep — `INTERNAL` (the bus `agent.spawn` code for the same
-                    //   end) and its id, so the caller wakes it instead of creating another.
-                    // ADR-0348 · TRD S25 step 20 (U3)
-                    Ok(Err(CreateRefused::CreatedAsleep { id, name, error })) => {
-                        AgentEvent::Error {
-                            request_id: Some(request_id),
-                            launch_blocked: launch_blocked_args(&error),
-                            message: CommandError::internal(created_but_not_started(
-                                &name, id, &error,
-                            ))
-                            .to_string(),
-                            created_agent_id: Some(id),
-                        }
-                    }
-                    Err(e) => activation_error(
-                        conn_id,
-                        "SpawnByCwd",
-                        "the agent was not created or started",
-                        request_id,
-                        PtyError::SpawnFailed(format!("spawn task failed: {e}")),
-                    ),
-                };
-                let _ = sink.enqueue(Outbound::event(event));
+                self.handle_spawn_by_cwd(cwd, launch, request_id, delivery, session, sink)
+                    .await
             }
-
             AgentCommand::ListProfiles { request_id } => {
-                let _ = sink.enqueue(Outbound::event(AgentEvent::ProfileList {
-                    request_id,
-                    profiles: core_profiles_to_wire(manager.agent_snapshots()),
-                }));
+                self.handle_list_profiles(request_id, sink)
             }
-
             AgentCommand::CreateProfile {
                 name,
                 cwd,
@@ -1737,593 +1398,1137 @@ impl ConnectionCore {
                 launch,
                 request_id,
             } => {
-                let Some(launch) = launch else {
-                    reply(sink, request_id, Err(MISSING_HARNESS.to_string()));
-                    return DispatchFlow::Continue;
-                };
-                // ADR-0441: an id the registry does not accept now is refused before anything is stored (no profile that
-                //   could never wake); a program is stored by its kind.
-                let command = match create_profile_launch(self.harnesses.as_ref(), launch) {
-                    Ok(command) => command,
-                    Err(refusal) => {
-                        reply(sink, request_id, Err(refusal));
-                        return DispatchFlow::Continue;
-                    }
-                };
-                let profile = CoreProfile::new(
+                self.handle_create_profile(
                     name,
-                    command,
-                    std::path::PathBuf::from(cwd),
+                    cwd,
                     env,
                     auto_restore,
-                );
-                // ★A version with a caller — if the store does not accept it, do not register and answer an error (no broadcast)★.
-                // ADR-0291 R17 (D3)
-                // ADR-0490: the tree's create menu is a creation path too — the setting applied is inserted only while
-                //   the registry still holds it (a rename or delete rewriting it rewrites the roster in the same lock), else
-                //   applied again.
-                // ADR-0520 decision 6: off the async worker — the default-preset check reads under the library lock, which a
-                //   write may hold; awaited, so the reply still follows the create.
-                let mgr = manager.clone();
-                let created = tokio::task::spawn_blocking(move || loop {
-                    let setting = mgr.new_agent_preset();
-                    let mut attached = profile.clone();
-                    setting.apply_to(&mut attached, mgr.default_preset_present());
-                    match mgr.try_create_agent_if(attached, |now| *now == setting) {
-                        Ok(Some(stored)) => break Ok(stored),
-                        Ok(None) => tracing::debug!(
-                            conn_id,
-                            "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
-                        ),
-                        Err(e) => break Err(e),
-                    }
-                })
-                .await;
-                let created = match created {
-                    Ok(created) => created,
-                    Err(e) => {
-                        reply(sink, request_id, Err(format!("create task failed: {e}")));
-                        return DispatchFlow::Continue;
-                    }
-                };
-                match created {
-                    Ok(stored) => {
-                        let wire = profile_to_wire(&stored);
-                        // Reply with one Created — no Ack (prevents a duplicate resolve).
-                        let _ = sink.enqueue(Outbound::event(AgentEvent::Created {
-                            request_id,
-                            profile: wire,
-                        }));
-                        broadcast_profile_list(fanout, manager);
-                    }
-                    Err(e) => reply(
-                        sink,
-                        request_id,
-                        Err(profile_error_text(
-                            conn_id,
-                            "CreateProfile",
-                            "the profile was not created",
-                            e,
-                        )),
-                    ),
-                }
+                    launch,
+                    request_id,
+                    session,
+                    sink,
+                )
+                .await
             }
-
             AgentCommand::DeleteProfile {
                 profile_id,
                 request_id,
-            } => {
-                // Delete cleanup hook (ADR-0116 decision 3): the only profile removal point. Lock-order obligation and gate axis are canonical in
-                // `handle_profile_deleted`; decision and cleanup are by profile id, the pre-removal name is for logs only (ADR-0309 decision 6).
-                // The trigger (roster absence) is the kernel's DeliveryPort decision; checking here would split it.
-                let deleted_name = manager
-                    .agent_snapshot(profile_id)
-                    .map(|p| p.canonical_name_when_live());
-                // ★If the store does not accept it nothing was deleted★: answer an error with no `Ack` · broadcast · cleanup hook, or a live profile's
-                // parked mail · contracts would be cleaned.
-                // ADR-0291 R17 (D3)
-                if let Err(e) = manager.try_delete_agent(profile_id) {
-                    let message = profile_error_text(
-                        conn_id,
-                        "DeleteProfile",
-                        &format!("profile {profile_id} was not deleted"),
-                        e,
-                    );
-                    reply(sink, request_id, Err(message));
-                    return DispatchFlow::Continue;
-                }
-                reply(sink, request_id, Ok(()));
-                broadcast_profile_list(fanout, manager);
-                if let (Some(name), Some(messaging)) = (deleted_name, self.messaging.get()) {
-                    // No child stdin blocking write on this path (queue cleanup + ledger transition + a short roster snapshot), so it runs in this
-                    // async context without spawn_blocking.
-                    let out = messaging.handle_profile_deleted(profile_id, &name);
-                    tracing::debug!(
-                        profile = %profile_id,
-                        // The name is a client-chosen string checked only for non-empty (core `profile.rs`), so shape · length are bounded here
-                        // ([`sanitize_for_log`]). The hook above gets the original.
-                        name = %sanitize_for_log(&name),
-                        skipped_live = out.skipped_live,
-                        parked_failed = out.failed_parked,
-                        contracts_failed = out.failed_contracts,
-                        "profile deleted — running the messaging delete-cleanup hook (ADR-0116 decision 3)"
-                    );
-                }
-            }
-
+            } => self.handle_delete_profile(profile_id, request_id, session, sink),
             AgentCommand::SpawnProfile {
                 profile_id,
                 resume,
                 request_id,
             } => {
-                // Mode derives from whether a session exists (ADR-0076): "agent activation = resume the existing session; for fresh, make a new
-                // agent". A stored session means Resume regardless of the wire `resume` flag (the frontend sends false); resume=true is respected even
-                // without a session.
-                // Without a handle that request does not resume (ADR-0226): for backends resuming by stored handle (claude·codex)
-                // `AgentManager::resume_no_fallback` hands it to the new-conversation path and reports `RestoreOutcome::Started` (canonical:
-                // `opens_a_new_conversation`).
-                match manager.agent_snapshot(profile_id) {
-                    Some(profile) => {
-                        // Blocking pool — reason as in the `Spawn` branch. Fresh falls here too: a connection-declaring path waits for the outcome regardless of mode (ADR-0201).
-                        // The screen shows the notices in its popup, and only its acknowledgement (`agent.noticesShown`)
-                        //   records the set — a reply lost with its window records nothing.
-                        // ADR-0341
-                        // ADR-0491
-                        // TRD S25 §5-2 16
-                        // The mode is decided inside the pool task, not on the async worker: asking the harness may wait
-                        //   for a loading one (ADR-0441). The sid branch asks the harness (ADR-0185) whether the stored sid is
-                        //   resumable by that launch; an explicit `resume` does not ride that predicate. An unavailable
-                        //   harness fails this wake with its reason (recorded — ADR-0082).
-                        let mgr = manager.clone();
-                        let profile_for_task = profile.clone();
-                        // ADR-0441: one launch budget for this wake — the mode decision and the activation answer within
-                        //   the same deadline.
-                        let started = tokio::task::spawn_blocking(move || {
-                            let call = launch_budget();
-                            let mode = mgr.activation_mode(&profile_for_task, resume, &call)?;
-                            mgr.activate_profile_within(
-                                &profile_for_task,
-                                mode,
-                                NoticeDelivery::OnAcknowledgement,
-                                LaunchOrigin::Screen,
-                                &call,
-                            )
-                        })
-                        .await
-                        .unwrap_or_else(|e| {
-                            Err(engram_dashboard_agent::types::PtyError::SpawnFailed(
-                                format!("activation task failed: {e}"),
-                            ))
-                        });
-                        // ★Push the profile list whichever way the outcome goes★ (ADR-0172/0162): activation clears the entry's "last failure" on success and
-                        //   records it on failure (a store refusal too — ADR-0291 E2), and that axis flows only through the profile list. The bus `agent.spawn`
-                        //   must do the same (CLAUDE.md 「LLM-우선 제어」). // hangul-ok
-                        //   Its pair is `core::agent::commands::{wake_existing, create_and_start}`.
-                        match started {
-                            Ok(activated) => {
-                                let _ = sink.enqueue(Outbound::event(spawned_event(
-                                    request_id, &activated,
-                                )));
-                            }
-                            Err(e) => {
-                                let _ = sink.enqueue(Outbound::event(activation_error(
-                                    conn_id,
-                                    "SpawnProfile",
-                                    &format!("agent {profile_id} was not started"),
-                                    request_id,
-                                    e,
-                                )));
-                            }
-                        }
-                        broadcast_profile_list(fanout, manager);
-                    }
-                    None => reply(
-                        sink,
-                        request_id,
-                        Err(format!("profile not found: {profile_id}")),
-                    ),
-                }
+                self.handle_spawn_profile(profile_id, resume, request_id, session, sink)
+                    .await
             }
-
-            // The three below are versions with a caller — if the store does not accept it nothing changes and an
-            //   error is answered with no broadcast.
-            // ADR-0291 R17 (D3)
             AgentCommand::SetProfileAutoRestore {
                 profile_id,
                 auto_restore,
                 request_id,
-            } => match manager.try_set_agent_auto_restore(profile_id, auto_restore) {
-                Ok(true) => {
-                    reply(sink, request_id, Ok(()));
-                    broadcast_profile_list(fanout, manager);
-                }
-                Ok(false) => reply(
-                    sink,
-                    request_id,
-                    Err(format!("profile not found: {profile_id}")),
-                ),
-                Err(e) => reply(
-                    sink,
-                    request_id,
-                    Err(profile_error_text(
-                        conn_id,
-                        "SetProfileAutoRestore",
-                        &format!("the auto-restore flag of profile {profile_id} was not changed"),
-                        e,
-                    )),
-                ),
-            },
-
+            } => self.handle_set_profile_auto_restore(
+                profile_id,
+                auto_restore,
+                request_id,
+                session,
+                sink,
+            ),
             AgentCommand::RenameProfile {
                 profile_id,
                 name,
                 request_id,
-            } => match manager.try_rename_agent(profile_id, name) {
-                Ok(CoreRenameOutcome::Renamed(_)) => {
-                    reply(sink, request_id, Ok(()));
-                    broadcast_profile_list(fanout, manager);
-                    // For a live agent the list name (`AgentInfo.name`) also changes (a dormant profile's list stays as is) — the shell's tab auto
-                    //   name · window title read the name only from this list (TRD S26-window-chrome §4-3).
-                    broadcast_agent_list(fanout, manager);
-                }
-                Ok(CoreRenameOutcome::Unchanged(_)) => {
-                    reply(sink, request_id, Ok(()));
-                    broadcast_profile_list(fanout, manager);
-                }
-                Ok(CoreRenameOutcome::NotFound) => reply(
-                    sink,
-                    request_id,
-                    Err(format!("profile not found: {profile_id}")),
-                ),
-                Ok(CoreRenameOutcome::Exhausted) => reply(
-                    sink,
-                    request_id,
-                    Err(format!(
-                        "name suffix space exhausted — cannot assign a unique name: {profile_id}"
-                    )),
-                ),
-                Err(e) => reply(
-                    sink,
-                    request_id,
-                    Err(profile_error_text(
-                        conn_id,
-                        "RenameProfile",
-                        &format!("profile {profile_id} was not renamed"),
-                        e,
-                    )),
-                ),
-            },
-
+            } => self.handle_rename_profile(profile_id, name, request_id, session, sink),
             AgentCommand::ReparentProfile {
                 child_id,
                 parent_id,
                 request_id,
-            } => match manager.try_reparent_agent(child_id, parent_id) {
-                Ok(Reparent::Moved) => {
-                    reply(sink, request_id, Ok(()));
-                    broadcast_profile_list(fanout, manager);
-                }
-                Ok(Reparent::Refused) => reply(
-                    sink,
-                    request_id,
-                    Err(format!(
-                        "reparent rejected (missing/self-parent/cycle/2-level): child={child_id}"
-                    )),
-                ),
-                // ADR-0485: the refusals the tree cannot explain — they come from agents this build does not show.
-                Ok(Reparent::RefusedForKeptChildren) => reply(
-                    sink,
-                    request_id,
-                    Err(format!("{KEPT_CHILDREN_REFUSAL} child={child_id}")),
-                ),
-                Ok(Reparent::RefusedForKeptParent) => reply(
-                    sink,
-                    request_id,
-                    Err(format!("{KEPT_PARENT_REFUSAL} child={child_id}")),
-                ),
-                Err(e) => reply(
-                    sink,
-                    request_id,
-                    Err(profile_error_text(
-                        conn_id,
-                        "ReparentProfile",
-                        &format!("profile {child_id} was not moved"),
-                        e,
-                    )),
-                ),
-            },
-
+            } => self.handle_reparent_profile(child_id, parent_id, request_id, session, sink),
             AgentCommand::GetSnapshot {
                 agent_id,
                 request_id,
-            } => {
-                // Reply with one Snapshot — no separate Ack (prevents a duplicate resolve).
-                match manager.get_snapshot(agent_id) {
-                    Ok(chunks) => {
-                        let _ = sink.enqueue(Outbound::event(AgentEvent::Snapshot {
-                            request_id,
-                            agent_id,
-                            chunks: chunks.iter().map(snapshot_chunk_to_wire).collect(),
-                        }));
-                    }
-                    Err(e) => reply(sink, request_id, Err(e.to_string())),
-                }
-            }
-
+            } => self.handle_get_snapshot(agent_id, request_id, sink),
             AgentCommand::SetEnvelopeFormat { format, request_id } => {
-                // No broadcast — global state is observed on the next message, not a list push target.
-                let core_format = match format {
-                    WireEnvelopeFormat::Colon => CoreEnvelopeFormat::Colon,
-                    WireEnvelopeFormat::Xml => CoreEnvelopeFormat::Xml,
-                };
-                self.control_registry.set_envelope_format(core_format);
-                reply(sink, request_id, Ok(()));
+                self.handle_set_envelope_format(format, request_id, sink)
             }
-
-            // ── command bus registration wire (ADR-0155/0156, TRD §3-7) ──────────────────────────────
-            //
-            // ★No `_ =>`★: this exhaustive match gives a compile error per new variant, the only point asking "was the wiring forgotten".
             AgentCommand::RegisterCommands {
                 owner: claimed,
                 decls,
                 catalog_version,
                 request_id,
-            } => {
-                // ★Do not replace `attached_owner` with the derived `CommandRoster::owner_of` — no test catches it★: today both give the same log, and a diverging
-                // state (stored ≠ derived) cannot be made at this layer (the roster table is private to `command_roster`). Replacing it would
-                // quietly let impersonation through in slice B (cause = the `note_claimed_owner` comment; the three tests calling that function
-                // directly bite the decision).
-                // ADR-0154
-                note_claimed_owner(
-                    session,
-                    &owner_from_wire(claimed),
-                    self.commands.attached_owner(conn_id).as_ref(),
-                );
-                let decls = match decls_from_wire(&decls) {
-                    Ok(decls) => decls,
-                    Err(e) => {
-                        reply_roster(
-                            sink,
-                            conn_id,
-                            "register",
-                            request_id,
-                            Err(broken_decls_refusal(&e)),
-                        );
-                        return DispatchFlow::Continue;
-                    }
-                };
-                // ★Do not refuse by `catalog_version`★: the generation number is per crate, so comparing it with the receiver's own is wrong —
-                // it is for diagnostics (TRD §4-①).
-                tracing::debug!(
-                    conn = conn_id,
-                    catalog_version,
-                    names = decls.len(),
-                    "command registration"
-                );
-                reply_roster(
-                    sink,
-                    conn_id,
-                    "register",
-                    request_id,
-                    self.refuse_names_i_answer(&decls)
-                        .and_then(|()| self.commands.register(conn_id, decls)),
-                );
-            }
-
+            } => self.handle_register_commands(
+                claimed,
+                decls,
+                catalog_version,
+                request_id,
+                session,
+                sink,
+            ),
             AgentCommand::UpdateCommands {
                 owner: claimed,
                 added,
                 removed,
                 request_id,
-            } => {
-                // Do not replace `attached_owner` with the derived `CommandRoster::owner_of` (see the same note in the registration arm).
-                // ADR-0154
-                note_claimed_owner(
-                    session,
-                    &owner_from_wire(claimed),
-                    self.commands.attached_owner(conn_id).as_ref(),
-                );
-                let added = match decls_from_wire(&added) {
-                    Ok(added) => added,
-                    Err(e) => {
-                        reply_roster(
-                            sink,
-                            conn_id,
-                            "update",
-                            request_id,
-                            Err(broken_decls_refusal(&e)),
-                        );
-                        return DispatchFlow::Continue;
-                    }
-                };
-                tracing::debug!(
-                    conn = conn_id,
-                    added = added.len(),
-                    removed = removed.len(),
-                    "command diff"
-                );
-                reply_roster(
-                    sink,
-                    conn_id,
-                    "update",
-                    request_id,
-                    self.refuse_names_i_answer(&added)
-                        .and_then(|()| self.commands.update(conn_id, added, removed)),
-                );
-            }
-
+            } => self.handle_update_commands(claimed, added, removed, request_id, session, sink),
             AgentCommand::ListCommands { request_id } => {
-                // The owner token is not passed down — the declarer is the owner, so the grade field is gone (TRD §3-7 amendment ㉠).
-                //
-                // The rule for merging the two sources rides the same function as the HTTP discovery route (`/control/commands`); writing it
-                // back here would split the two surfaces' lists (canonical: `control::catalog::merge`).
-                let entries =
-                    crate::control::catalog::merge(self.locals.decls(), self.commands.entries());
-                let _ = sink.enqueue(Outbound::event(AgentEvent::CommandList {
-                    request_id,
-                    entries,
-                }));
+                self.handle_list_commands(request_id, sink)
             }
-
-            // The reply is not given here: after the round trip the delivery task sends it to the original connection (`command_delivery::deliver`)
-            // through the frame outlet the roster holds (same single-writer queue). `sink` is used only for the broken-envelope refusal below.
-            // ★Waiting for the round trip here is forbidden★: a connection's frames are handled one at a time, so when the owner is this connection
-            // itself the `CommandOutcome` would sit in the inbound queue behind this command and never be taken out (self-deadlock, ADR-0081
-            // decision 3 amendment). Splitting socket reads from handling does not remove it (one handling lane — [`dispatch_order`]), and moving
-            // this to [`DispatchOrder::Detached`] would make classification do delivery's job (TRD §3-6).
-            // ADR-0154
-            AgentCommand::Command { envelope } => {
-                // ADR-0272 decision 6: a broken envelope means the number cannot be read — answer like the parse-failure branch
-                //   (`Error{request_id: None}`) and keep the connection alive.
-                let envelope = match envelope_from_wire(&envelope) {
-                    Ok(envelope) => envelope,
-                    Err(e) => {
-                        tracing::warn!(conn = conn_id, "cannot unpack the command envelope: {e}");
-                        send_error(sink, None, format!("invalid command envelope: {e}"));
-                        return DispatchFlow::Continue;
-                    }
-                };
-                tracing::debug!(
-                    conn = conn_id,
-                    request_id = %envelope.request_id,
-                    name = %sanitize_for_log(&envelope.name),
-                    "command request — looking up the owner in the roster and delivering"
-                );
-                tokio::spawn(crate::command_delivery::deliver(
-                    self.commands.clone(),
-                    self.deliveries.clone(),
-                    Arc::clone(&self.locals),
-                    conn_id,
-                    envelope,
-                    crate::command_delivery::ENTRANCE_SOCKET,
-                ));
-            }
-
-            // Attaches the owner's outcome to its round trip; the delivery task then sends the reply to the asking connection (`command_delivery`).
-            // ★With no place to attach it, still do not stay silent★, or the sender burns its whole deadline: answer `Error{request_id: None}` — this frame
-            //   has no correlation key of a request I issued (`command_request_id` gives `None`), and `CommandReply` would send that key's reply twice (TRD §4-⑤).
-            // The two causes (a late outcome whose seat was reaped, an outcome nobody asked for) are not told apart: the table keeps no trace of
-            //   passed keys (a growing list — why ADR-0150 dropped roster traces).
-            // ADR-0154
+            AgentCommand::Command { envelope } => self.handle_command(envelope, session, sink),
             AgentCommand::CommandOutcome { reply } => {
-                // ADR-0272 decision 6: a broken reply cannot be attached to any round trip — same disposition as the broken-envelope branch
-                //   (`Error{request_id: None}` · connection lives); that round trip answers the caller at its own deadline.
-                let reply = match reply_from_wire(&reply) {
-                    Ok(reply) => reply,
-                    Err(e) => {
-                        tracing::warn!(
-                            conn = conn_id,
-                            "cannot unpack the reply of the command outcome: {e}"
-                        );
-                        send_error(sink, None, format!("invalid command reply: {e}"));
-                        return DispatchFlow::Continue;
-                    }
-                };
-                let request_id = reply.request_id;
-                // The two causes differ in weight: "no place to attach" is a normal race (deadline passed first); "never delegated" is an impossible
-                //   frame that would drown in the former's noise.
-                let refusal = match self.deliveries.complete(reply) {
-                    OutcomeLanding::Attached => {
-                        tracing::debug!(conn = conn_id, %request_id, "attached the command outcome to its round trip");
-                        return DispatchFlow::Continue;
-                    }
-                    OutcomeLanding::NoSeat => "no round trip is waiting for this outcome — it may have passed its deadline, or nothing asked for it",
-                    OutcomeLanding::NotDelegated => "this daemon answers that command itself, so it never handed it to anyone and takes no outcome for it",
-                };
-                // Only the first is a warn, the rest debug (latch: `stray_outcome_warned` doc).
-                if !session.stray_outcome_warned.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(
-                        conn = conn_id,
-                        %request_id,
-                        refusal,
-                        "command outcome refused (logged once per connection)"
-                    );
-                } else {
-                    tracing::debug!(conn = conn_id, %request_id, refusal, "command outcome refused (repeat)");
-                }
-                send_error(sink, None, refusal.to_string());
+                self.handle_command_outcome(reply, session, sink)
             }
-
-            // Both branches call the same manager verbs as the bus `agent.listQueuedInputs` · `agent.cancelQueuedInput`; a failure puts the
-            //   error code at the head of the `Error` wording (`CODE: wording`). A list lookup is a read, so it skips the input lease.
-            // ADR-0231
             AgentCommand::ListQueuedInputs {
                 agent_id,
                 request_id,
-            } => match manager.list_queued_inputs(agent_id) {
-                Ok(listing) => {
-                    let _ = sink.enqueue(Outbound::event(queued_listing_to_wire(
-                        request_id, agent_id, listing,
-                    )));
-                }
-                Err(e) => send_error(sink, Some(request_id), list_error_text(agent_id, e)),
-            },
-
-            // The lease check is the same as `WriteStdin`: a non-holder is refused with the same wording and never reaches the manager.
-            // ADR-0231
+            } => self.handle_list_queued_inputs(agent_id, request_id, sink),
             AgentCommand::CancelQueuedInput {
                 agent_id,
                 input_id,
                 request_id,
-            } => match multiview.check_input(agent_id, conn_id) {
-                LeasePass::Denied => {
-                    send_error(sink, Some(request_id), INPUT_LOCKED_REFUSAL.to_string())
-                }
-                LeasePass::Allow => match manager.cancel_queued_input(agent_id, &input_id) {
-                    Ok(outcome) => {
-                        let _ = sink.enqueue(Outbound::event(AgentEvent::QueuedInputCancelReply {
-                            request_id,
-                            agent_id,
-                            input_id,
-                            outcome: outcome.as_str().to_string(),
-                        }));
-                    }
-                    Err(e) => send_error(
-                        sink,
-                        Some(request_id),
-                        cancel_error_text(agent_id, &input_id, e),
-                    ),
-                },
-            },
-
-            // ── usage limits (TRD S21 usage-limit-slot §1-6) ───────────────────────────────────
-            // The first sheet is sent by the service straight out this connection's outlet — it is not this line's answer.
+            } => self.handle_cancel_queued_input(agent_id, input_id, request_id, session, sink),
             AgentCommand::UsageSubscribe { vendors } => {
-                let vendors = vendors.into_iter().filter_map(usage_vendor_key).collect();
-                self.usage.replace_subscription(conn_id, vendors);
+                self.handle_usage_subscribe(vendors, session)
             }
-
             // ADR-0372: the language of the daemon's own dialogs. No answer — the shell does not wait on it.
             AgentCommand::SetUiLanguage { language } => {
                 self.control_registry.set_ui_language(&language);
                 // The app's request cards carry the question in this language too (ADR-0394) — rebuild them now.
                 self.peer_state.nudge();
             }
-
             // ADR-0394, ADR-0468: the shell's subscription (its UI is built), which also routes the questions to the app. No answer —
             //   the state goes out by broadcast.
             AgentCommand::PeerSubscribe { subscribed } => {
-                self.peer_state.replace(conn_id, subscribed);
+                self.peer_state.replace(session.conn_id, subscribed);
             }
-
-            // ★No entry is an `Error`, not an `Ack`★: a quiet `Ack` would be read by the shell as "looked up" and it would wait forever for a value.
             AgentCommand::RefreshUsageLimits { vendor, request_id } => {
-                let answered = match usage_vendor_key(vendor) {
-                    Some(key) => self
-                        .usage
-                        .request(key, RequestKind::Refresh)
-                        .await
-                        .is_some(),
-                    None => false,
-                };
-                if answered {
-                    reply(sink, request_id, Ok(()));
-                } else {
-                    send_error(sink, Some(request_id), no_usage_text(vendor));
-                }
+                self.handle_refresh_usage_limits(vendor, request_id, sink)
+                    .await
             }
         }
         DispatchFlow::Continue
+    }
+
+    async fn handle_spawn(
+        &self,
+        profile_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        // ★Do not call `spawn_agent` directly — the activation entrance must be one★: it neither records nor clears the "last failure"
+        // (ADR-0172) and has no reactivation guard. Only difference from `SpawnProfile`: no mode derivation (always Fresh).
+        // ADR-0172
+        // A person's launch from the screen: the success is `Spawned` with the notices and, for a changed set,
+        //   the token the screen's popup acknowledges (`agent.noticesShown`) — only that records the set. A
+        //   launch block still answers with its reasons, and a person's launch keeps them.
+        // ADR-0491
+        // TRD S25 §5-2 16
+        match self.manager.agent_snapshot(profile_id) {
+            Some(profile) => {
+                // Hand this to the blocking pool, never call it here: `activate_profile` blocks until an outcome on a connection-declaring transport
+                // (backstop 15 s) and, on a failure verdict, runs the teardown `session.kill` (pump join bounded by 5 s) — ~20 s with no yield point,
+                // tying up an async worker (N stuck activations take N workers and stall other connections). `Kill` and `StopDaemon` do the same;
+                // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
+                let mgr = self.manager.clone();
+                let started = tokio::task::spawn_blocking(move || {
+                    mgr.activate_profile_reporting(
+                        &profile,
+                        SpawnMode::Fresh,
+                        NoticeDelivery::OnAcknowledgement,
+                        LaunchOrigin::Screen,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    Err(PtyError::SpawnFailed(format!(
+                        "activation task failed: {e}"
+                    )))
+                });
+                // ★Push regardless of the outcome, even a store refusal★: an activation failure records that entry's "last failure" (ADR-0172 · ADR-0291 E2).
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+                match started {
+                    Ok(activated) => {
+                        let _ =
+                            sink.enqueue(Outbound::event(spawned_event(request_id, &activated)));
+                    }
+                    Err(e) => {
+                        let _ = sink.enqueue(Outbound::event(activation_error(
+                            session.conn_id,
+                            "Spawn",
+                            &format!("agent {profile_id} was not started"),
+                            request_id,
+                            e,
+                        )));
+                    }
+                }
+            }
+            None => reply(
+                sink,
+                request_id,
+                Err(format!("profile not found: {profile_id}")),
+            ),
+        }
+    }
+
+    async fn handle_kill(&self, agent_id: AgentId, request_id: RequestId, sink: &dyn OutboundSink) {
+        // Off the async worker: `kill_agent` blocks until the transport shuts down, and a blocked worker starves tasks in its unstealable
+        // LIFO slot, this connection's writer included (T-79). Awaited, so the reply still follows the kill.
+        let mgr = self.manager.clone();
+        let result = tokio::task::spawn_blocking(move || mgr.kill_agent(agent_id))
+            .await
+            .map_err(|e| format!("kill task failed: {e}"))
+            .and_then(|killed| killed.map_err(|e| e.to_string()));
+        reply(sink, request_id, result);
+    }
+
+    fn handle_interrupt(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let result = match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Allow => self.manager.interrupt(agent_id).map_err(|e| e.to_string()),
+            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
+        };
+        reply(sink, request_id, result);
+    }
+
+    fn handle_write_stdin(
+        &self,
+        agent_id: AgentId,
+        data: Vec<u8>,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        // ADR-0231: input typed by a viewer = human input (`User`) — mid-turn the only entrance that can reach the pending list.
+        let result = match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Allow => self
+                .manager
+                .write_stdin(agent_id, &data, InputOrigin::User)
+                .map_err(|e| e.to_string()),
+            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
+        };
+        reply(sink, request_id, result);
+    }
+
+    fn handle_resize(
+        &self,
+        agent_id: AgentId,
+        cols: u16,
+        rows: u16,
+        viewport_id: Option<String>,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let target = match viewport_id {
+            Some(v) => {
+                {
+                    let mut owned = session
+                        .owned_viewports
+                        .lock()
+                        .expect("owned_viewports poisoned");
+                    if !owned.iter().any(|(a, vid)| *a == agent_id && vid == &v) {
+                        owned.push((agent_id, v.clone()));
+                    }
+                }
+                self.multiview
+                    .set_viewport(agent_id, v, cols, rows)
+                    .unwrap_or((cols, rows))
+            }
+            // No viewport_id (v1 frontend) = bypass negotiation, resize directly to that size.
+            None => (cols, rows),
+        };
+        if let Err(e) = self.manager.resize(agent_id, target.0, target.1) {
+            send_error(sink, None, format!("resize failed: {e}"));
+        }
+    }
+
+    fn handle_unsubscribe(&self, agent_id: AgentId, session: &ConnectionSession) {
+        let sink_id = session
+            .subs
+            .lock()
+            .expect("subs poisoned")
+            .remove(&agent_id);
+        if let Some(sid) = sink_id {
+            let _ = self.manager.unsubscribe(agent_id, sid);
+        }
+    }
+
+    fn handle_acquire_input(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.multiview.acquire(agent_id, session.conn_id) {
+            Ok(true) => {
+                broadcast_lease_changed(self.fanout.as_ref(), agent_id, true);
+                reply(sink, request_id, Ok(()));
+            }
+            Ok(false) => reply(sink, request_id, Ok(())),
+            Err(()) => reply(
+                sink,
+                request_id,
+                Err("input held by another viewer".to_string()),
+            ),
+        }
+    }
+
+    fn handle_release_input(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.multiview.release(agent_id, session.conn_id) {
+            Ok(true) => {
+                broadcast_lease_changed(self.fanout.as_ref(), agent_id, false);
+                reply(sink, request_id, Ok(()));
+            }
+            Ok(false) => reply(sink, request_id, Ok(())),
+            Err(()) => reply(
+                sink,
+                request_id,
+                Err("input lease held by another viewer".to_string()),
+            ),
+        }
+    }
+
+    fn handle_stop_daemon(
+        &self,
+        force: bool,
+        kill_agents: bool,
+        request_id: RequestId,
+        sink: &dyn OutboundSink,
+    ) -> DispatchFlow {
+        // ADR-0350 decision 4: while a stop runs, any `StopDaemon` (any connection, any `force`) only joins — checked before the
+        //   force policy, so a joiner is not refused for the agents the running stop is ending.
+        if self.stop.stopping.load(Ordering::SeqCst) {
+            reply(sink, request_id, Ok(()));
+            return DispatchFlow::Close;
+        }
+
+        // ── M4: force policy ──────────────────────────────────────────────────
+        // A refusal leaves the latch unset. A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
+        let active_count = self
+            .manager
+            .list_agents()
+            .iter()
+            .filter(|a| matches!(a.status, CoreStatus::Running))
+            .count();
+        if !force && active_count > 0 {
+            send_error(
+                sink,
+                Some(request_id),
+                format!(
+                    "active agents present ({active_count}); use force=true to stop the daemon"
+                ),
+            );
+            return DispatchFlow::Continue;
+        }
+
+        // `kill_agents` is ignored in v1 (always kill): children sit in the daemon's KILL_ON_JOB_CLOSE Job and die with it, so detach is
+        // impossible in the current Job model. The flag stays in protocol for a future detach.
+        let _ = kill_agents;
+        // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
+        // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
+        // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
+        if !self.stop.stopping.swap(true, Ordering::SeqCst) {
+            #[cfg(test)]
+            self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
+            let mgr = self.manager.clone();
+            let shutdown_tx = self.shutdown_tx.clone();
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || mgr.shutdown_all()).await;
+                let _ = shutdown_tx.send(true);
+            });
+        }
+
+        // `Close` flushes queued frames before closing (`link::server` → `close_after_flush`), so this Ack goes out first — still best
+        // effort: bounded by the 2 s flush and refused if the outbound queue is full.
+        reply(sink, request_id, Ok(()));
+        DispatchFlow::Close
+    }
+
+    // ── profile CRUD + ad-hoc spawn (phase4 stage 1) ───────────────────────────────
+    // An unchosen launch is refused, not defaulted: a quiet default would bring up an agent other than the one requested. The wording
+    // names the field to fill.
+    async fn handle_spawn_by_cwd(
+        &self,
+        cwd: String,
+        launch: Option<WireSpawnCommand>,
+        request_id: RequestId,
+        delivery: SpawnDelivery,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let conn_id = session.conn_id;
+        // ADR-0441: the launch shape is carried as sent — a harness with its mode and extra arguments, or a program
+        //   (resolved by its kind, never through the registry).
+        let launch = match launch {
+            None => {
+                reply(sink, request_id, Err(MISSING_HARNESS.to_string()));
+                return;
+            }
+            Some(WireSpawnCommand::Program { program, args }) => {
+                NewLaunch::Program { program, args }
+            }
+            Some(WireSpawnCommand::Harness {
+                harness,
+                mode,
+                extra_args,
+            }) => {
+                // ADR-0441: the daemon is the one authority on ids — an id the registry does not accept now is
+                //   refused here, without waiting, with the unknown-harness wording (the shell's old unknown-backend text, reworded — ADR-0448).
+                if self.harnesses.known(&harness).is_err() {
+                    reply(
+                        sink,
+                        request_id,
+                        Err(unknown_harness_text(
+                            self.harnesses.as_ref(),
+                            &harness,
+                            "Not spawned.",
+                        )),
+                    );
+                    return;
+                }
+                NewLaunch::Harness {
+                    harness,
+                    mode: mode.map(output_format_from_wire),
+                    extra_args,
+                }
+            }
+        };
+        // The body checks the launch (the id and the mode, or a blank program) before anything is registered, so
+        //   a refusal leaves no profile and writes no last failure (ADR-0172).
+        // ADR-0270
+        let harnesses = self.harnesses.clone();
+        let roster = RosterFanout::new(self.fanout.clone(), self.manager.clone());
+        // ★Hand it to the blocking pool★ — this verb also runs the launch-material check (it can wait on the library lock) and the real
+        //   process creation synchronously with no yield. The canonical reason is the same comment on the `Spawn` arm above.
+        // TRD S25 §5-2 4
+        let mgr = self.manager.clone();
+        // ADR-0348
+        let joined = tokio::task::spawn_blocking(move || {
+            create_and_start(
+                mgr.as_ref(),
+                &roster,
+                NewAgent {
+                    cwd,
+                    name: None,
+                    launch,
+                    harnesses: harnesses.as_ref(),
+                    delivery: delivery_for(delivery),
+                    origin: LaunchOrigin::Screen,
+                    attach: NewAgentAttach::Setting,
+                },
+            )
+        })
+        .await;
+        let event = match joined {
+            Ok(Ok(Created { activated, .. })) => spawned_event(request_id, &activated),
+            // The door check above already refused an id the registry does not accept; a change in between (a
+            //   plugin switched off) is refused here with the same wording.
+            Ok(Err(CreateRefused::UnknownHarness { word, .. })) => error_event(
+                Some(request_id),
+                unknown_harness_text(self.harnesses.as_ref(), &word, "Not spawned."),
+            ),
+            Ok(Err(CreateRefused::BlankProgram { text })) => {
+                error_event(Some(request_id), format!("{text} Not spawned."))
+            }
+            Ok(Err(CreateRefused::Mode { reason })) => {
+                error_event(Some(request_id), format!("{reason}. Not spawned."))
+            }
+            // Not reached: this door attaches the setting and judges no list.
+            Ok(Err(CreateRefused::Presets(refusal))) => error_event(
+                Some(request_id),
+                format!("the presets were refused: {refusal:?}"),
+            ),
+            Ok(Err(CreateRefused::NotCreated(e))) => activation_error(
+                conn_id,
+                "SpawnByCwd",
+                "the agent was not created or started",
+                request_id,
+                e,
+            ),
+            // The agent stays registered and asleep — `INTERNAL` (the bus `agent.spawn` code for the same
+            //   end) and its id, so the caller wakes it instead of creating another.
+            // ADR-0348 · TRD S25 step 20 (U3)
+            Ok(Err(CreateRefused::CreatedAsleep { id, name, error })) => AgentEvent::Error {
+                request_id: Some(request_id),
+                launch_blocked: launch_blocked_args(&error),
+                message: CommandError::internal(created_but_not_started(&name, id, &error))
+                    .to_string(),
+                created_agent_id: Some(id),
+            },
+            Err(e) => activation_error(
+                conn_id,
+                "SpawnByCwd",
+                "the agent was not created or started",
+                request_id,
+                PtyError::SpawnFailed(format!("spawn task failed: {e}")),
+            ),
+        };
+        let _ = sink.enqueue(Outbound::event(event));
+    }
+
+    fn handle_list_profiles(&self, request_id: RequestId, sink: &dyn OutboundSink) {
+        let _ = sink.enqueue(Outbound::event(AgentEvent::ProfileList {
+            request_id,
+            profiles: core_profiles_to_wire(self.manager.agent_snapshots()),
+        }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_create_profile(
+        &self,
+        name: String,
+        cwd: String,
+        env: Vec<(String, String)>,
+        auto_restore: bool,
+        launch: Option<WireSpawnCommand>,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let conn_id = session.conn_id;
+        let Some(launch) = launch else {
+            reply(sink, request_id, Err(MISSING_HARNESS.to_string()));
+            return;
+        };
+        // ADR-0441: an id the registry does not accept now is refused before anything is stored (no profile that
+        //   could never wake); a program is stored by its kind.
+        let command = match create_profile_launch(self.harnesses.as_ref(), launch) {
+            Ok(command) => command,
+            Err(refusal) => {
+                reply(sink, request_id, Err(refusal));
+                return;
+            }
+        };
+        let profile = CoreProfile::new(
+            name,
+            command,
+            std::path::PathBuf::from(cwd),
+            env,
+            auto_restore,
+        );
+        // ★A version with a caller — if the store does not accept it, do not register and answer an error (no broadcast)★.
+        // ADR-0291 R17 (D3)
+        // ADR-0490: the tree's create menu is a creation path too — the setting applied is inserted only while
+        //   the registry still holds it (a rename or delete rewriting it rewrites the roster in the same lock), else
+        //   applied again.
+        // ADR-0520 decision 6: off the async worker — the default-preset check reads under the library lock, which a
+        //   write may hold; awaited, so the reply still follows the create.
+        let mgr = self.manager.clone();
+        let created = tokio::task::spawn_blocking(move || loop {
+            let setting = mgr.new_agent_preset();
+            let mut attached = profile.clone();
+            setting.apply_to(&mut attached, mgr.default_preset_present());
+            match mgr.try_create_agent_if(attached, |now| *now == setting) {
+                Ok(Some(stored)) => break Ok(stored),
+                Ok(None) => tracing::debug!(
+                    conn_id,
+                    "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
+                ),
+                Err(e) => break Err(e),
+            }
+        })
+        .await;
+        let created = match created {
+            Ok(created) => created,
+            Err(e) => {
+                reply(sink, request_id, Err(format!("create task failed: {e}")));
+                return;
+            }
+        };
+        match created {
+            Ok(stored) => {
+                let wire = profile_to_wire(&stored);
+                // Reply with one Created — no Ack (prevents a duplicate resolve).
+                let _ = sink.enqueue(Outbound::event(AgentEvent::Created {
+                    request_id,
+                    profile: wire,
+                }));
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+            }
+            Err(e) => reply(
+                sink,
+                request_id,
+                Err(profile_error_text(
+                    conn_id,
+                    "CreateProfile",
+                    "the profile was not created",
+                    e,
+                )),
+            ),
+        }
+    }
+
+    fn handle_delete_profile(
+        &self,
+        profile_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        // Delete cleanup hook (ADR-0116 decision 3): the only profile removal point. Lock-order obligation and gate axis are canonical in
+        // `handle_profile_deleted`; decision and cleanup are by profile id, the pre-removal name is for logs only (ADR-0309 decision 6).
+        // The trigger (roster absence) is the kernel's DeliveryPort decision; checking here would split it.
+        let deleted_name = self
+            .manager
+            .agent_snapshot(profile_id)
+            .map(|p| p.canonical_name_when_live());
+        // ★If the store does not accept it nothing was deleted★: answer an error with no `Ack` · broadcast · cleanup hook, or a live profile's
+        // parked mail · contracts would be cleaned.
+        // ADR-0291 R17 (D3)
+        if let Err(e) = self.manager.try_delete_agent(profile_id) {
+            let message = profile_error_text(
+                session.conn_id,
+                "DeleteProfile",
+                &format!("profile {profile_id} was not deleted"),
+                e,
+            );
+            reply(sink, request_id, Err(message));
+            return;
+        }
+        reply(sink, request_id, Ok(()));
+        broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+        if let (Some(name), Some(messaging)) = (deleted_name, self.messaging.get()) {
+            // No child stdin blocking write on this path (queue cleanup + ledger transition + a short roster snapshot), so it runs in this
+            // async context without spawn_blocking.
+            let out = messaging.handle_profile_deleted(profile_id, &name);
+            tracing::debug!(
+                profile = %profile_id,
+                // The name is a client-chosen string checked only for non-empty (core `profile.rs`), so shape · length are bounded here
+                // ([`sanitize_for_log`]). The hook above gets the original.
+                name = %sanitize_for_log(&name),
+                skipped_live = out.skipped_live,
+                parked_failed = out.failed_parked,
+                contracts_failed = out.failed_contracts,
+                "profile deleted — running the messaging delete-cleanup hook (ADR-0116 decision 3)"
+            );
+        }
+    }
+
+    async fn handle_spawn_profile(
+        &self,
+        profile_id: AgentId,
+        resume: bool,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        // Mode derives from whether a session exists (ADR-0076): "agent activation = resume the existing session; for fresh, make a new
+        // agent". A stored session means Resume regardless of the wire `resume` flag (the frontend sends false); resume=true is respected even
+        // without a session.
+        // Without a handle that request does not resume (ADR-0226): for backends resuming by stored handle (claude·codex)
+        // `AgentManager::resume_no_fallback` hands it to the new-conversation path and reports `RestoreOutcome::Started` (canonical:
+        // `opens_a_new_conversation`).
+        match self.manager.agent_snapshot(profile_id) {
+            Some(profile) => {
+                // Blocking pool — reason as in the `Spawn` branch. Fresh falls here too: a connection-declaring path waits for the outcome regardless of mode (ADR-0201).
+                // The screen shows the notices in its popup, and only its acknowledgement (`agent.noticesShown`)
+                //   records the set — a reply lost with its window records nothing.
+                // ADR-0341
+                // ADR-0491
+                // TRD S25 §5-2 16
+                // The mode is decided inside the pool task, not on the async worker: asking the harness may wait
+                //   for a loading one (ADR-0441). The sid branch asks the harness (ADR-0185) whether the stored sid is
+                //   resumable by that launch; an explicit `resume` does not ride that predicate. An unavailable
+                //   harness fails this wake with its reason (recorded — ADR-0082).
+                let mgr = self.manager.clone();
+                let profile_for_task = profile.clone();
+                // ADR-0441: one launch budget for this wake — the mode decision and the activation answer within
+                //   the same deadline.
+                let started = tokio::task::spawn_blocking(move || {
+                    let call = launch_budget();
+                    let mode = mgr.activation_mode(&profile_for_task, resume, &call)?;
+                    mgr.activate_profile_within(
+                        &profile_for_task,
+                        mode,
+                        NoticeDelivery::OnAcknowledgement,
+                        LaunchOrigin::Screen,
+                        &call,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    Err(engram_dashboard_agent::types::PtyError::SpawnFailed(
+                        format!("activation task failed: {e}"),
+                    ))
+                });
+                // ★Push the profile list whichever way the outcome goes★ (ADR-0172/0162): activation clears the entry's "last failure" on success and
+                //   records it on failure (a store refusal too — ADR-0291 E2), and that axis flows only through the profile list. The bus `agent.spawn`
+                //   must do the same (CLAUDE.md 「LLM-우선 제어」). // hangul-ok
+                //   Its pair is `core::agent::commands::{wake_existing, create_and_start}`.
+                match started {
+                    Ok(activated) => {
+                        let _ =
+                            sink.enqueue(Outbound::event(spawned_event(request_id, &activated)));
+                    }
+                    Err(e) => {
+                        let _ = sink.enqueue(Outbound::event(activation_error(
+                            session.conn_id,
+                            "SpawnProfile",
+                            &format!("agent {profile_id} was not started"),
+                            request_id,
+                            e,
+                        )));
+                    }
+                }
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+            }
+            None => reply(
+                sink,
+                request_id,
+                Err(format!("profile not found: {profile_id}")),
+            ),
+        }
+    }
+
+    // The three below are versions with a caller — if the store does not accept it nothing changes and an
+    //   error is answered with no broadcast.
+    // ADR-0291 R17 (D3)
+    fn handle_set_profile_auto_restore(
+        &self,
+        profile_id: AgentId,
+        auto_restore: bool,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self
+            .manager
+            .try_set_agent_auto_restore(profile_id, auto_restore)
+        {
+            Ok(true) => {
+                reply(sink, request_id, Ok(()));
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+            }
+            Ok(false) => reply(
+                sink,
+                request_id,
+                Err(format!("profile not found: {profile_id}")),
+            ),
+            Err(e) => reply(
+                sink,
+                request_id,
+                Err(profile_error_text(
+                    session.conn_id,
+                    "SetProfileAutoRestore",
+                    &format!("the auto-restore flag of profile {profile_id} was not changed"),
+                    e,
+                )),
+            ),
+        }
+    }
+
+    fn handle_rename_profile(
+        &self,
+        profile_id: AgentId,
+        name: Option<String>,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.manager.try_rename_agent(profile_id, name) {
+            Ok(CoreRenameOutcome::Renamed(_)) => {
+                reply(sink, request_id, Ok(()));
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+                // For a live agent the list name (`AgentInfo.name`) also changes (a dormant profile's list stays as is) — the shell's tab auto
+                //   name · window title read the name only from this list (TRD S26-window-chrome §4-3).
+                broadcast_agent_list(self.fanout.as_ref(), &self.manager);
+            }
+            Ok(CoreRenameOutcome::Unchanged(_)) => {
+                reply(sink, request_id, Ok(()));
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+            }
+            Ok(CoreRenameOutcome::NotFound) => reply(
+                sink,
+                request_id,
+                Err(format!("profile not found: {profile_id}")),
+            ),
+            Ok(CoreRenameOutcome::Exhausted) => reply(
+                sink,
+                request_id,
+                Err(format!(
+                    "name suffix space exhausted — cannot assign a unique name: {profile_id}"
+                )),
+            ),
+            Err(e) => reply(
+                sink,
+                request_id,
+                Err(profile_error_text(
+                    session.conn_id,
+                    "RenameProfile",
+                    &format!("profile {profile_id} was not renamed"),
+                    e,
+                )),
+            ),
+        }
+    }
+
+    fn handle_reparent_profile(
+        &self,
+        child_id: AgentId,
+        parent_id: Option<AgentId>,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.manager.try_reparent_agent(child_id, parent_id) {
+            Ok(Reparent::Moved) => {
+                reply(sink, request_id, Ok(()));
+                broadcast_profile_list(self.fanout.as_ref(), &self.manager);
+            }
+            Ok(Reparent::Refused) => reply(
+                sink,
+                request_id,
+                Err(format!(
+                    "reparent rejected (missing/self-parent/cycle/2-level): child={child_id}"
+                )),
+            ),
+            // ADR-0485: the refusals the tree cannot explain — they come from agents this build does not show.
+            Ok(Reparent::RefusedForKeptChildren) => reply(
+                sink,
+                request_id,
+                Err(format!("{KEPT_CHILDREN_REFUSAL} child={child_id}")),
+            ),
+            Ok(Reparent::RefusedForKeptParent) => reply(
+                sink,
+                request_id,
+                Err(format!("{KEPT_PARENT_REFUSAL} child={child_id}")),
+            ),
+            Err(e) => reply(
+                sink,
+                request_id,
+                Err(profile_error_text(
+                    session.conn_id,
+                    "ReparentProfile",
+                    &format!("profile {child_id} was not moved"),
+                    e,
+                )),
+            ),
+        }
+    }
+
+    fn handle_get_snapshot(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        sink: &dyn OutboundSink,
+    ) {
+        // Reply with one Snapshot — no separate Ack (prevents a duplicate resolve).
+        match self.manager.get_snapshot(agent_id) {
+            Ok(chunks) => {
+                let _ = sink.enqueue(Outbound::event(AgentEvent::Snapshot {
+                    request_id,
+                    agent_id,
+                    chunks: chunks.iter().map(snapshot_chunk_to_wire).collect(),
+                }));
+            }
+            Err(e) => reply(sink, request_id, Err(e.to_string())),
+        }
+    }
+
+    fn handle_set_envelope_format(
+        &self,
+        format: WireEnvelopeFormat,
+        request_id: RequestId,
+        sink: &dyn OutboundSink,
+    ) {
+        // No broadcast — global state is observed on the next message, not a list push target.
+        let core_format = match format {
+            WireEnvelopeFormat::Colon => CoreEnvelopeFormat::Colon,
+            WireEnvelopeFormat::Xml => CoreEnvelopeFormat::Xml,
+        };
+        self.control_registry.set_envelope_format(core_format);
+        reply(sink, request_id, Ok(()));
+    }
+
+    // ── command bus registration wire (ADR-0155/0156, TRD §3-7) ──────────────────────────────
+    fn handle_register_commands(
+        &self,
+        claimed: WireOwnerToken,
+        decls: Box<RawValue>,
+        catalog_version: u32,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let conn_id = session.conn_id;
+        // ★Do not replace `attached_owner` with the derived `CommandRoster::owner_of` — no test catches it★: today both give the same log, and a diverging
+        // state (stored ≠ derived) cannot be made at this layer (the roster table is private to `command_roster`). Replacing it would
+        // quietly let impersonation through in slice B (cause = the `note_claimed_owner` comment; the three tests calling that function
+        // directly bite the decision).
+        // ADR-0154
+        note_claimed_owner(
+            session,
+            &owner_from_wire(claimed),
+            self.commands.attached_owner(conn_id).as_ref(),
+        );
+        let decls = match decls_from_wire(&decls) {
+            Ok(decls) => decls,
+            Err(e) => {
+                reply_roster(
+                    sink,
+                    conn_id,
+                    "register",
+                    request_id,
+                    Err(broken_decls_refusal(&e)),
+                );
+                return;
+            }
+        };
+        // ★Do not refuse by `catalog_version`★: the generation number is per crate, so comparing it with the receiver's own is wrong —
+        // it is for diagnostics (TRD §4-①).
+        tracing::debug!(
+            conn = conn_id,
+            catalog_version,
+            names = decls.len(),
+            "command registration"
+        );
+        reply_roster(
+            sink,
+            conn_id,
+            "register",
+            request_id,
+            self.refuse_names_i_answer(&decls)
+                .and_then(|()| self.commands.register(conn_id, decls)),
+        );
+    }
+
+    fn handle_update_commands(
+        &self,
+        claimed: WireOwnerToken,
+        added: Box<RawValue>,
+        removed: Vec<String>,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let conn_id = session.conn_id;
+        // Do not replace `attached_owner` with the derived `CommandRoster::owner_of` (see the same note in the registration arm).
+        // ADR-0154
+        note_claimed_owner(
+            session,
+            &owner_from_wire(claimed),
+            self.commands.attached_owner(conn_id).as_ref(),
+        );
+        let added = match decls_from_wire(&added) {
+            Ok(added) => added,
+            Err(e) => {
+                reply_roster(
+                    sink,
+                    conn_id,
+                    "update",
+                    request_id,
+                    Err(broken_decls_refusal(&e)),
+                );
+                return;
+            }
+        };
+        tracing::debug!(
+            conn = conn_id,
+            added = added.len(),
+            removed = removed.len(),
+            "command diff"
+        );
+        reply_roster(
+            sink,
+            conn_id,
+            "update",
+            request_id,
+            self.refuse_names_i_answer(&added)
+                .and_then(|()| self.commands.update(conn_id, added, removed)),
+        );
+    }
+
+    fn handle_list_commands(&self, request_id: RequestId, sink: &dyn OutboundSink) {
+        // The owner token is not passed down — the declarer is the owner, so the grade field is gone (TRD §3-7 amendment ㉠).
+        //
+        // The rule for merging the two sources rides the same function as the HTTP discovery route (`/control/commands`); writing it
+        // back here would split the two surfaces' lists (canonical: `control::catalog::merge`).
+        let entries = crate::control::catalog::merge(self.locals.decls(), self.commands.entries());
+        let _ = sink.enqueue(Outbound::event(AgentEvent::CommandList {
+            request_id,
+            entries,
+        }));
+    }
+
+    // The reply is not given here: after the round trip the delivery task sends it to the original connection (`command_delivery::deliver`)
+    // through the frame outlet the roster holds (same single-writer queue). `sink` is used only for the broken-envelope refusal below.
+    // ★Waiting for the round trip here is forbidden★: a connection's frames are handled one at a time, so when the owner is this connection
+    // itself the `CommandOutcome` would sit in the inbound queue behind this command and never be taken out (self-deadlock, ADR-0081
+    // decision 3 amendment). Splitting socket reads from handling does not remove it (one handling lane — [`dispatch_order`]), and moving
+    // this to [`DispatchOrder::Detached`] would make classification do delivery's job (TRD §3-6).
+    // ADR-0154
+    fn handle_command(
+        &self,
+        envelope: Box<RawValue>,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let conn_id = session.conn_id;
+        // ADR-0272 decision 6: a broken envelope means the number cannot be read — answer like the parse-failure branch
+        //   (`Error{request_id: None}`) and keep the connection alive.
+        let envelope = match envelope_from_wire(&envelope) {
+            Ok(envelope) => envelope,
+            Err(e) => {
+                tracing::warn!(conn = conn_id, "cannot unpack the command envelope: {e}");
+                send_error(sink, None, format!("invalid command envelope: {e}"));
+                return;
+            }
+        };
+        tracing::debug!(
+            conn = conn_id,
+            request_id = %envelope.request_id,
+            name = %sanitize_for_log(&envelope.name),
+            "command request — looking up the owner in the roster and delivering"
+        );
+        tokio::spawn(crate::command_delivery::deliver(
+            self.commands.clone(),
+            self.deliveries.clone(),
+            Arc::clone(&self.locals),
+            conn_id,
+            envelope,
+            crate::command_delivery::ENTRANCE_SOCKET,
+        ));
+    }
+
+    // Attaches the owner's outcome to its round trip; the delivery task then sends the reply to the asking connection (`command_delivery`).
+    // ★With no place to attach it, still do not stay silent★, or the sender burns its whole deadline: answer `Error{request_id: None}` — this frame
+    //   has no correlation key of a request I issued (`command_request_id` gives `None`), and `CommandReply` would send that key's reply twice (TRD §4-⑤).
+    // The two causes (a late outcome whose seat was reaped, an outcome nobody asked for) are not told apart: the table keeps no trace of
+    //   passed keys (a growing list — why ADR-0150 dropped roster traces).
+    // ADR-0154
+    fn handle_command_outcome(
+        &self,
+        reply: Box<RawValue>,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let conn_id = session.conn_id;
+        // ADR-0272 decision 6: a broken reply cannot be attached to any round trip — same disposition as the broken-envelope branch
+        //   (`Error{request_id: None}` · connection lives); that round trip answers the caller at its own deadline.
+        let reply = match reply_from_wire(&reply) {
+            Ok(reply) => reply,
+            Err(e) => {
+                tracing::warn!(
+                    conn = conn_id,
+                    "cannot unpack the reply of the command outcome: {e}"
+                );
+                send_error(sink, None, format!("invalid command reply: {e}"));
+                return;
+            }
+        };
+        let request_id = reply.request_id;
+        // The two causes differ in weight: "no place to attach" is a normal race (deadline passed first); "never delegated" is an impossible
+        //   frame that would drown in the former's noise.
+        let refusal = match self.deliveries.complete(reply) {
+            OutcomeLanding::Attached => {
+                tracing::debug!(conn = conn_id, %request_id, "attached the command outcome to its round trip");
+                return;
+            }
+            OutcomeLanding::NoSeat => "no round trip is waiting for this outcome — it may have passed its deadline, or nothing asked for it",
+            OutcomeLanding::NotDelegated => "this daemon answers that command itself, so it never handed it to anyone and takes no outcome for it",
+        };
+        // Only the first is a warn, the rest debug (latch: `stray_outcome_warned` doc).
+        if !session.stray_outcome_warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                conn = conn_id,
+                %request_id,
+                refusal,
+                "command outcome refused (logged once per connection)"
+            );
+        } else {
+            tracing::debug!(conn = conn_id, %request_id, refusal, "command outcome refused (repeat)");
+        }
+        send_error(sink, None, refusal.to_string());
+    }
+
+    // Both branches call the same manager verbs as the bus `agent.listQueuedInputs` · `agent.cancelQueuedInput`; a failure puts the
+    //   error code at the head of the `Error` wording (`CODE: wording`). A list lookup is a read, so it skips the input lease.
+    // ADR-0231
+    fn handle_list_queued_inputs(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.manager.list_queued_inputs(agent_id) {
+            Ok(listing) => {
+                let _ = sink.enqueue(Outbound::event(queued_listing_to_wire(
+                    request_id, agent_id, listing,
+                )));
+            }
+            Err(e) => send_error(sink, Some(request_id), list_error_text(agent_id, e)),
+        }
+    }
+
+    // The lease check is the same as `WriteStdin`: a non-holder is refused with the same wording and never reaches the manager.
+    // ADR-0231
+    fn handle_cancel_queued_input(
+        &self,
+        agent_id: AgentId,
+        input_id: String,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Denied => {
+                send_error(sink, Some(request_id), INPUT_LOCKED_REFUSAL.to_string())
+            }
+            LeasePass::Allow => match self.manager.cancel_queued_input(agent_id, &input_id) {
+                Ok(outcome) => {
+                    let _ = sink.enqueue(Outbound::event(AgentEvent::QueuedInputCancelReply {
+                        request_id,
+                        agent_id,
+                        input_id,
+                        outcome: outcome.as_str().to_string(),
+                    }));
+                }
+                Err(e) => send_error(
+                    sink,
+                    Some(request_id),
+                    cancel_error_text(agent_id, &input_id, e),
+                ),
+            },
+        }
+    }
+
+    // ── usage limits (TRD S21 usage-limit-slot §1-6) ───────────────────────────────────
+    // The first sheet is sent by the service straight out this connection's outlet — it is not this line's answer.
+    fn handle_usage_subscribe(&self, vendors: Vec<WireBackendKind>, session: &ConnectionSession) {
+        let vendors = vendors.into_iter().filter_map(usage_vendor_key).collect();
+        self.usage.replace_subscription(session.conn_id, vendors);
+    }
+
+    // ★No entry is an `Error`, not an `Ack`★: a quiet `Ack` would be read by the shell as "looked up" and it would wait forever for a value.
+    async fn handle_refresh_usage_limits(
+        &self,
+        vendor: WireBackendKind,
+        request_id: RequestId,
+        sink: &dyn OutboundSink,
+    ) {
+        let answered = match usage_vendor_key(vendor) {
+            Some(key) => self
+                .usage
+                .request(key, RequestKind::Refresh)
+                .await
+                .is_some(),
+            None => false,
+        };
+        if answered {
+            reply(sink, request_id, Ok(()));
+        } else {
+            send_error(sink, Some(request_id), no_usage_text(vendor));
+        }
     }
 
     /// ★Do not predict SubscribeAck from get_snapshot★: an evict between the predicted snapshot and the one subscribe_from replays would
@@ -2425,6 +2630,39 @@ impl ConnectionCore {
         }
         DispatchFlow::Continue
     }
+}
+
+fn reply(sink: &dyn OutboundSink, request_id: RequestId, result: Result<(), String>) {
+    let ev = match result {
+        Ok(()) => AgentEvent::Ack { request_id },
+        Err(message) => error_event(Some(request_id), message),
+    };
+    let _ = sink.enqueue(Outbound::event(ev));
+}
+
+/// Turns a roster-operation failure into a reply, carrying the code too.
+///
+/// `Error` has no typed field, so it goes out as the `CommandError` Display (`CODE: wording`); without the code the caller must
+/// pattern-match wording (TRD §4-⑦). No reply at all would hang the sender's `request_id` wait.
+/// A refusal is logged on the server too (the reply alone leaves the operator no trace); the normal path is quiet. The wording quotes a
+/// client string, so it goes through `sanitize_for_log`.
+fn reply_roster(
+    sink: &dyn OutboundSink,
+    conn_id: ConnId,
+    verb: &'static str,
+    request_id: RequestId,
+    result: Result<(), CommandError>,
+) {
+    if let Err(e) = &result {
+        tracing::warn!(
+            conn = conn_id,
+            verb,
+            code = %e.code(),
+            "command roster refusal: {}",
+            sanitize_for_log(e.message())
+        );
+    }
+    reply(sink, request_id, result.map_err(|e| e.to_string()));
 }
 
 /// The owner token a registration packet writes is only an advertisement, not authority — the roster's owner is the value stored when
@@ -9248,17 +9486,16 @@ mod tests {
                 .expect("production part")
         }
 
-        /// The production text of the `SpawnByCwd` arm — from its pattern to the next arm.
+        /// The production text of the `SpawnByCwd` arm — the whole of its method.
         fn by_cwd_arm_source() -> &'static str {
             let production = production_source();
             let start = production
-                .find("AgentCommand::SpawnByCwd {\n                cwd,")
-                .or_else(|| production.find("AgentCommand::SpawnByCwd {\r\n                cwd,"))
+                .find("fn handle_spawn_by_cwd(")
                 .expect("the SpawnByCwd arm");
             let end = start
                 + production[start..]
-                    .find("AgentCommand::ListProfiles")
-                    .expect("the next arm");
+                    .find("\n    }")
+                    .expect("the end of the method");
             &production[start..end]
         }
 
