@@ -104,6 +104,7 @@ impl FakeOps {
         self.calls.lock().unwrap().clone()
     }
 
+    /// Call it with the state locked: a test that has seen the call reads the state after the change, not before it.
     fn record(&self, call: String) {
         self.calls.lock().unwrap().push(call);
     }
@@ -177,8 +178,8 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn ensure_identity(&self) -> Result<PeerId, PeerError> {
-        self.record("ensureIdentity".to_string());
         let mut state = self.state.lock().unwrap();
+        self.record("ensureIdentity".to_string());
         if state.status == PeerStatus::NoIdentityYet {
             state.status = PeerStatus::Ready;
             state.id = Some(pc(0xAA));
@@ -190,13 +191,14 @@ impl TrustOps for Arc<FakeOps> {
 
     fn add(&self, peer: TrustedPeer) -> Result<String, PeerError> {
         self.hold();
+        let mut state = self.state.lock().unwrap();
         self.record(format!("add {}", peer.name));
-        Ok(FakeOps::insert(&mut self.state.lock().unwrap(), peer))
+        Ok(FakeOps::insert(&mut state, peer))
     }
 
     fn edit(&self, id: &PeerId, edit: PeerEdit) -> Result<(), PeerError> {
-        self.record(format!("edit {id}"));
         let mut state = self.state.lock().unwrap();
+        self.record(format!("edit {id}"));
         let peer = state
             .peers
             .iter_mut()
@@ -212,8 +214,8 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn remove(&self, id: &PeerId) -> Result<Removal, PeerError> {
-        self.record(format!("remove {id}"));
         let mut state = self.state.lock().unwrap();
+        self.record(format!("remove {id}"));
         let at = state
             .peers
             .iter()
@@ -245,8 +247,8 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError> {
-        self.record("setNetwork".to_string());
         let mut state = self.state.lock().unwrap();
+        self.record("setNetwork".to_string());
         let before = state.network.clone();
         let merged = patch.applied_to(&before);
         merged
@@ -275,8 +277,8 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn ignore(&self, id: &PeerId) -> Result<(), PeerError> {
-        self.record(format!("ignore {id}"));
         let mut state = self.state.lock().unwrap();
+        self.record(format!("ignore {id}"));
         let listed = state.peers.iter().any(|peer| peer.id == *id);
         match state.knocks.ignore(id, listed) {
             Ok(()) => Ok(()),
@@ -287,8 +289,8 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
-        self.record("regenerate".to_string());
         let mut state = self.state.lock().unwrap();
+        self.record("regenerate".to_string());
         // As `PeerStore::regenerate`: not offered while the adopt question is open.
         if matches!(state.status, PeerStatus::AdoptOrFresh { .. }) {
             return Err(PeerError::NotOffered(
@@ -306,22 +308,23 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn accept_list(&self) -> Result<(), PeerError> {
+        let mut state = self.state.lock().unwrap();
         self.record("acceptList".to_string());
-        self.state.lock().unwrap().status = PeerStatus::Ready;
+        state.status = PeerStatus::Ready;
         Ok(())
     }
 
     fn adopt(&self, machine: &str) -> Result<(), PeerError> {
-        self.record(format!("adopt {machine}"));
         let mut state = self.state.lock().unwrap();
+        self.record(format!("adopt {machine}"));
         state.status = PeerStatus::Ready;
         state.id = Some(pc(0xCC));
         Ok(())
     }
 
     fn start_fresh(&self) -> Result<PeerId, PeerError> {
-        self.record("startFresh".to_string());
         let mut state = self.state.lock().unwrap();
+        self.record("startFresh".to_string());
         // As `PeerStore::start_fresh`: only while the adopt question is open.
         if !matches!(state.status, PeerStatus::AdoptOrFresh { .. }) {
             return Err(PeerError::NotOffered(
@@ -334,8 +337,8 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn redial(&self, id: &PeerId) -> Result<Redialed, PeerError> {
-        self.record(format!("redial {id}"));
         let state = self.state.lock().unwrap();
+        self.record(format!("redial {id}"));
         if !state.peers.iter().any(|p| p.id == *id) {
             return Err(PeerError::NotFound(*id));
         }
