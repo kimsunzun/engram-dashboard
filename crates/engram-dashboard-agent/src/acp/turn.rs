@@ -53,7 +53,7 @@ use crate::types::{
 ///   so a hand-driven test clock is seen within it.
 pub(super) const HOLD_POLL: Duration = Duration::from_millis(100);
 
-/// The most inputs the link holds — the codex link's limit.
+/// The most inputs the link holds; one more is refused.
 const INPUT_QUEUE_LIMIT: usize = 32;
 
 /// The most tool-call ids the refused set keeps; the oldest goes first.

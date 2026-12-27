@@ -7,8 +7,9 @@
 //   its tab stops being shown, and then moves no focus.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
-//   control (ADR-0548, `useSettingSend`). A failed write shows in the row (failure reporting rule a) and the button goes back to the daemon's
-//   value; one with no answer is read again first, and says the setting may have changed when the value read is not the one asked for.
+//   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
+//   after a second (settings-ui-conventions rule 6). A failed write shows in the row (failure reporting rule a) and the button goes back to
+//   the daemon's value; one with no answer is read again first, and says the setting may have changed when the value read is not the one asked for.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -29,6 +30,7 @@ import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
 import { SettingsRow } from '../ui/SettingsParts'
 import { SoftDisabledButton } from '../ui/SoftDisabledButton'
+import { Spinner } from '../ui/Spinner'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import { failureText } from './presetWords'
 import SearchList from './SearchList'
@@ -170,18 +172,22 @@ function Picker() {
             : value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })
         }
         control={ids => (
-          <SelectButton
-            ref={buttonRef}
-            testId="new-agent-preset-button"
-            aria-haspopup="dialog"
-            aria-labelledby={ids.nameId}
-            aria-describedby={ids.descriptionId}
-            open={anchor !== null}
-            title={current ?? undefined}
-            onClick={() => setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)}
-          >
-            {current !== undefined ? label(current) : value.status === 'loading' ? t('presetEditorC.pickerLoading') : '—'}
-          </SelectButton>
+          <>
+            {setting.showing && <Spinner />}
+            <SelectButton
+              ref={buttonRef}
+              testId="new-agent-preset-button"
+              aria-haspopup="dialog"
+              aria-labelledby={ids.nameId}
+              aria-describedby={ids.descriptionId}
+              aria-busy={setting.waiting || undefined}
+              open={anchor !== null}
+              title={current ?? undefined}
+              onClick={() => setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)}
+            >
+              {current !== undefined ? label(current) : value.status === 'loading' ? t('presetEditorC.pickerLoading') : '—'}
+            </SelectButton>
+          </>
         )}
       />
       {anchor !== null ? <Popup anchor={anchor} current={current} buttonRef={buttonRef} onChoose={choose} onClose={close} /> : null}

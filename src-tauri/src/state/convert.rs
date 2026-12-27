@@ -167,6 +167,7 @@ fn persisted_content(
             agent_id: agent_id.clone(),
         },
         SlotContent::AgentList => SlotContent::AgentList,
+        // harness-word-gate-begin persisted-usage
         SlotContent::Usage {
             show_claude,
             show_codex,
@@ -174,6 +175,7 @@ fn persisted_content(
             show_claude: *show_claude,
             show_codex: *show_codex,
         },
+        // harness-word-gate-end persisted-usage
         SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
         SlotContent::Settings { tab } => SlotContent::Settings { tab: tab.clone() },
         SlotContent::Library { number } => SlotContent::Library { number: *number },
@@ -754,6 +756,7 @@ fn known_content(content: SlotContent) -> SlotContent {
         SlotContent::Empty => SlotContent::Empty,
         SlotContent::Agent { agent_id } => SlotContent::Agent { agent_id },
         SlotContent::AgentList => SlotContent::AgentList,
+        // harness-word-gate-begin known-usage
         SlotContent::Usage {
             show_claude,
             show_codex,
@@ -761,6 +764,7 @@ fn known_content(content: SlotContent) -> SlotContent {
             show_claude,
             show_codex,
         },
+        // harness-word-gate-end known-usage
         SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
         // ADR-0462: a tab id this version does not know loads as written — the frontend shows its first openable tab.
         SlotContent::Settings { tab } => SlotContent::Settings { tab },

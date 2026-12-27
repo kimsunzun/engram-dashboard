@@ -570,8 +570,9 @@ export const StructuredTextView = memo(function StructuredTextView({
     //   Pulling them out as CSS variables is for LLM control (ADR-0051).
     // ★`contain-inline-size` keeps the conversation as wide as the slot★: the ScrollArea's `display: table` wrapper grows to the widest line that cannot
     //   wrap (a tool line, a line of code), so in a narrow slot every row ran past the right edge, out of reach, badges with it.
+    // isolate: every row is positioned, so without a stacking context here each paint of the page walks the layers of all rows.
     <div
-      className="flex flex-col pb-3 font-sans text-foreground contain-inline-size"
+      className="isolate flex flex-col pb-3 font-sans text-foreground contain-inline-size"
       style={{ fontSize: 'var(--chat-font-size)', lineHeight: 'var(--chat-line-height)' }}
     >
       {rows.map((row, i) =>

@@ -304,11 +304,12 @@ pub struct AgentProfile {
     #[serde(default)]
     pub presets: Vec<AttachedPreset>,
 
-    /// The hash of the instructions the last launch carried to the peer — codex JSON resume checks it to tell whether the instructions
-    /// changed (carried on the first turn only when different). `None` = never carried.
-    /// ★Author = a launch★ — written as a roster change with the incarnation-marker guard when the first turn carrying those instructions
-    ///   reached the peer (not on the session-id compare-and-swap — a resume's compare-and-swap writes the same value, so it does not
-    ///   write). Written at spawn, a resume after an incarnation whose first turn never went out would skip the changed instructions. Clone does not copy it.
+    /// The hash of the instructions the agent's conversation last received — a chat launch compares it with its own to tell whether the
+    /// instructions changed ([`crate::launch::LaunchArtifacts::instructions_changed`]). `None` = never carried.
+    /// ★Author = a chat's first turn★ — `ProfileRegistry::record_instructions_hash` writes it, with the incarnation-marker guard, once the
+    ///   turn that carried those instructions reached the agent; a reopened chat whose changed instructions are deferred does not write it.
+    ///   Not on the session-id compare-and-swap: a resume's writes the same value, so it does not write. Not at spawn: a resume after an
+    ///   incarnation whose first turn never went out would take the changed instructions for received. Clone does not copy it.
     // ADR-0337
     // TRD S25 §1-5 profile table · T6 · M16
     #[serde(default)]
@@ -467,7 +468,7 @@ impl AgentProfile {
     /// cannot find its owner.
     ///
     /// ★Same rule as a live session = `canonical_name_or_id_fallback` (+ the canonicalized cwd)★ — what `manager::resolve_canonical_name`
-    ///   uses. `name::resolve_display_name` is **not** it (it takes an empty/whitespace
+    ///   uses. A plain `display_name ?? basename(cwd)` is **not** it (it takes an empty/whitespace
     /// override as the name and does not degrade to the id on a placeholder basename).
     /// The cwd must have the live session's spelling too: the spawn's session.cwd is the launch's working folder
     ///   (`LaunchKitSource::working_folder` — the `dunce` canonical path, or the cwd as given when that has no answer), while the
@@ -844,7 +845,7 @@ impl ProfileRegistry {
         self.lock().map.values().cloned().collect()
     }
 
-    /// The stored profile as it is — for write-back paths; an outbound view reads [`Self::get_presented`].
+    /// The stored profile as it is — for write-back paths; an outbound view reads [`Self::list_presented`].
     pub fn get(&self, id: AgentId) -> Option<AgentProfile> {
         self.lock().map.get(&id).cloned()
     }
@@ -853,12 +854,6 @@ impl ProfileRegistry {
     // ADR-0485
     pub fn list_presented(&self) -> Vec<AgentProfile> {
         self.list().into_iter().map(|p| self.present(p)).collect()
-    }
-
-    /// [`Self::get`] as every outbound view shows it ([`Self::present`]).
-    // ADR-0485
-    pub fn get_presented(&self, id: AgentId) -> Option<AgentProfile> {
-        self.get(id).map(|p| self.present(p))
     }
 
     /// The one projection for outbound use: a stored `parent_id` that names a kept agent becomes `None`, so no view carries a parent it
@@ -966,9 +961,8 @@ impl ProfileRegistry {
     ///   profile returns and even launches its child process. One critical section
     /// closes it (same shape as `reparent` · `epoch_for_spawn`). ★Do not swallow `false`★ — the caller must read it as 「deleted in the
     ///   meantime」 and cut the spawn.
-    /// ★Not every resurrection path is closed★ — a deletion finished **before registration started** gives a `None` lookup and goes to the
-    ///   new-registration branch; telling them apart needs a 「this existed」 signal
-    /// `spawn_agent`'s signature lacks.
+    /// A deletion finished **before** the launch looked the id up is refused there (`AgentManager::ensure_registered`); only
+    ///   `AgentManager::spawn_agent` still registers an absent id, as its profile may be made on the spot.
     pub fn update_preserving_hierarchy(&self, profile: AgentProfile) -> bool {
         let mut present = false;
         self.mutate_if(|m| {
@@ -2064,7 +2058,7 @@ mod tests {
     fn canonical_name_when_live_mirrors_the_live_session_rule() {
         // ★The relative path is the core★: `PathBuf::from(".")` is raw (basename `"."`) while a live session uses the basename of the
         //   canonicalized absolute path — the two must match
-        //   (`resolve_display_name(None, ".")` gives `"."` and silently diverges).
+        //   (`cwd_basename(".")` gives `"."` and silently diverges).
         let p = sample(); // cwd = "."
         let expected = {
             let abs = dunce::canonicalize(".").expect("the cwd exists");
@@ -2085,7 +2079,7 @@ mod tests {
         assert_eq!(
             blank.canonical_name_when_live(),
             expected,
-            "a whitespace-only override is ignored (same as the live session rule — resolve_display_name lacks this guard)"
+            "a whitespace-only override is ignored (same as the live session rule)"
         );
     }
 
@@ -2889,7 +2883,6 @@ mod tests {
             Some(hidden),
             "the raw read is the stored link"
         );
-        assert_eq!(reg.get_presented(cid).unwrap().parent_id, None);
         let presented = reg.list_presented();
         assert_eq!(
             presented.iter().find(|p| p.id == cid).unwrap().parent_id,

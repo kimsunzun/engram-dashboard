@@ -40,6 +40,7 @@ import { t } from '../../i18n'
 import { installKeybindings } from '../../commands/keybindings'
 import type { ViewMeta } from '../../api/layoutTypes'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
+import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import { localDrag } from './dock/localDrag'
 import { TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
@@ -1531,6 +1532,33 @@ describe('TabBar — rename keys through the keymap', () => {
     }
     expect(screen.getByTestId('tab-rename-input')).toBe(input)
     expect(document.activeElement).toBe(input)
+  })
+})
+
+// T-282 — failure-reporting rule a: the refusal of a rename shows once, whatever committed it.
+describe('TabBar — a refused rename', () => {
+  beforeEach(() => {
+    __resetKeyFailuresForTest()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['Enter', { key: 'Enter', commandId: 'rename.commit' }, (field: HTMLElement): void => { fireEvent.keyDown(field, { key: 'Enter', code: 'Enter' }) }],
+    ['a blur', { key: null, commandId: 'tab.rename' }, (field: HTMLElement): void => { fireEvent.blur(field) }],
+  ])('committed by %s it shows exactly one failure band', async (_how, band, commit) => {
+    const refusal = Promise.reject(new Error('refused (test)'))
+    const onRename = vi.fn(() => refusal)
+    renderBar('v1').rerender({ onRename })
+    const field = openEditForV1()
+    fireEvent.change(field, { target: { value: 'Renamed' } })
+    commit(field)
+    // Every reporter of this rejection has run once a later task runs.
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect(onRename).toHaveBeenCalledTimes(1)
+    expect(keyFailures()).toEqual([expect.objectContaining({ ...band, message: 'refused (test)' })])
   })
 })
 

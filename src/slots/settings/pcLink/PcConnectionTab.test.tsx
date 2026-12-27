@@ -2503,6 +2503,77 @@ describe('the leave prompt over this panel', () => {
     expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
   })
 
+  // T-283
+  it('a leave by a key with the Name still being typed sends it and waits; Cancel gives the focus back to the field', async () => {
+    await mount(fresh())
+    render(<LeavePrompt label="main" />)
+    const frame = screen.getByTestId('panel')
+    frame.className = 'engram-slot-frame'
+    frame.dataset.slotId = 's1'
+    const name = screen.getByTestId('pc-name')
+    act(() => name.focus())
+    type('pc-name', 'study')
+    holdCommand(fresh(), 'peer.setNetwork')
+    const answer = await leave()
+    expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { lan_name: 'study' }]])
+    expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
+    expect(answer()).toBeUndefined()
+    await click(screen.getByTestId('leave-prompt-cancel'))
+    expect(answer()).toBe(false)
+    expect(document.activeElement).toBe(name)
+  })
+
+  /** Mounts the panel in slot `s1`'s frame with the focus in the Name; `text` typed there. */
+  async function typingName(text: string) {
+    await mount(fresh())
+    render(<LeavePrompt label="main" />)
+    const frame = screen.getByTestId('panel')
+    frame.className = 'engram-slot-frame'
+    frame.dataset.slotId = 's1'
+    const name = screen.getByTestId('pc-name')
+    act(() => name.focus())
+    type('pc-name', text)
+    return name
+  }
+
+  it('a leave by a key with the saved name typed again in the Name goes on unasked with the focus still there; the next blur sends nothing', async () => {
+    const name = await typingName('x')
+    type('pc-name', '')
+    const answer = await leave()
+    expect(answer()).toBe(true)
+    expect(document.activeElement).toBe(name)
+    act(() => name.blur())
+    expect(sent('peer.setNetwork')).toEqual([])
+    expect(value('pc-name')).toBe('')
+  })
+
+  // ADR-0548 decision 4: the leave would drop it.
+  it('a leave by a key with a name the name rule refuses in the Name is asked and sends nothing; Cancel gives the focus back, the text still there', async () => {
+    const name = await typingName('office pc')
+    const answer = await leave()
+    expect(answer()).toBeUndefined()
+    expect(screen.queryByTestId('leave-prompt-waiting')).toBeNull()
+    await click(screen.getByTestId('leave-prompt-cancel'))
+    expect(answer()).toBe(false)
+    expect(document.activeElement).toBe(name)
+    act(() => name.blur())
+    expect(sent('peer.setNetwork')).toEqual([])
+    expect(value('pc-name')).toBe('office pc')
+  })
+
+  it('a typed Name is sent once: the leave goes on after its answer, and neither the focus it gives back nor the panel going sends it again', async () => {
+    const name = await typingName('study')
+    const reply = holdCommand(fresh(), 'peer.setNetwork')
+    const answer = await leave()
+    await reply({ ok: { outcome: 'applied' } })
+    expect(answer()).toBe(true)
+    expect(document.activeElement).toBe(name)
+    act(() => name.blur())
+    act(() => name.focus())
+    cleanup()
+    expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { lan_name: 'study' }]])
+  })
+
   it.each([
     ['refused', () => new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'relay: not a URL' }), 'relay: not a URL'],
     ['not answered', () => noAnswer('peer.setNetwork'), en.pcLink.noAnswerMethods],

@@ -541,7 +541,7 @@ jobs:
       # ADR-0441 · ADR-0448: agent harness ids (`claude` · `codex`) stay out of the code outside the places that exist for them — the
       #   scope, the comment and test-code rules and the exception list format live in scripts/harness-word-gate.mjs; the list itself is
       #   scripts/harness-word-gate.txt (each entry = path · reason · the stage that ends it). Exit 1 = an uncovered occurrence or an entry
-      #   that covers nothing; exit 2 = the list or the file walk failed — both fail the step.
+      #   that covers nothing; exit 2 = the list, a block marker or the file walk failed — both fail the step.
       - name: 'harness-word gate: no harness id outside the excepted places'
         shell: bash
         run: node scripts/harness-word-gate.mjs
@@ -1547,7 +1547,7 @@ jobs:
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/file.rs
           crates/engram-dashboard-base/src/logging/mod.rs
-          crates/engram-dashboard-daemon/src/connection_core.rs
+          crates/engram-dashboard-daemon/src/connection_core/tests.rs
           crates/engram-dashboard-daemon/src/control/mcp_config.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-daemon/src/messaging_host.rs

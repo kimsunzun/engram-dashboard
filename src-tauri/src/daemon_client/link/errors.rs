@@ -54,7 +54,8 @@ pub fn send_error_text(err: &SendError) -> String {
     }
 }
 
-/// The text of a reply that did not come within `after` while the link stayed up.
+/// The text of a reply that did not come within `after` while the link stayed up — the daemon may have applied the command.
+/// ★The frontend matches the part before the seconds★ (`SHELL_REPLY_TIMEOUT_START` in `src/api/tauriTransport.ts`, pinned by `tauriTransport.test.ts`) to read it as outcome unknown — change both together.
 pub fn reply_timeout_text(after: Duration) -> String {
     format!(
         "daemon reply timeout — the connection is alive but the daemon sent no reply (over {}s)",

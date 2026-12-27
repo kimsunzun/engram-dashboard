@@ -1,22 +1,11 @@
-//! Tools a querier uses on upstream strings — cleanup before display fields (plan · model name) and word matching against error messages.
+//! Which characters of an upstream string must not be shown on screen as they are.
 //!
 //! ★No tool moving an upstream string into logs · [`super::ProbeError`] messages is placed here★ — upstream messages may carry account
-//!   information. A display field takes only a short name-like value; the only path carrying an error message's original text is
-//!   [`super::UpstreamText`] (a dedicated field that cannot be printed to logs).
+//!   information. The only path carrying an error message's original text is [`super::UpstreamText`] (a dedicated field that cannot be
+//!   printed to logs).
 
-/// External string → display field value. Strips surrounding whitespace, and `None` if empty or if it has a control character · format
-/// character · line/paragraph separator, and truncates to `max_chars` characters (not bytes) if it overflows.
-pub fn display_text(text: &str, max_chars: usize) -> Option<String> {
-    let text = text.trim();
-    if text.is_empty() || text.chars().any(is_unprintable) {
-        return None;
-    }
-    Some(text.chars().take(max_chars).collect())
-}
-
-/// Characters that must not be shown on screen as is — control characters (including `\n` · `\t` · ESC) + [`is_invisible_format`]. A
-/// display field drops the value if it has any, and the original-text field replaces them with a blank or U+FFFD so it stays traceable
-///   (rule = [`super::UpstreamText::new`]).
+/// Characters that must not be shown on screen as is — control characters (including `\n` · `\t` · ESC) + [`is_invisible_format`]. The
+/// original-text field replaces them with a blank or U+FFFD so it stays traceable (rule = [`super::UpstreamText::new`]).
 pub(super) fn is_unprintable(c: char) -> bool {
     c.is_control() || is_invisible_format(c)
 }
@@ -52,39 +41,15 @@ fn is_invisible_format(c: char) -> bool {
     )
 }
 
-/// Whether `piece` is at a word head in `text` (the preceding character is not ASCII alphanumeric); with `whole` the end must be a word
-/// boundary too — so the same piece inside another word · id (`rate limit` in `moderate limit` · `log in` in `catalog in` · `429` in
-/// `req_14290a`) is not read as a phrase. Case is compared as is (folding is the caller's).
-pub fn has_word(text: &str, piece: &str, whole: bool) -> bool {
-    text.match_indices(piece).any(|(at, _)| {
-        let before = text.get(..at).and_then(|head| head.chars().next_back());
-        let after = text
-            .get(at + piece.len()..)
-            .and_then(|tail| tail.chars().next());
-        !before.is_some_and(|c| c.is_ascii_alphanumeric())
-            && !(whole && after.is_some_and(|c| c.is_ascii_alphanumeric()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn display_text_trims_rejects_and_caps_by_chars() {
-        assert_eq!(display_text("  plus \n", 32).as_deref(), Some("plus"));
-        assert_eq!(display_text("", 32), None);
-        assert_eq!(display_text("   ", 32), None);
-        assert_eq!(display_text("pl\u{7}us", 32), None);
-        assert_eq!(display_text("a\nb", 32), None);
-        // hangul-ok-begin
-        assert_eq!(display_text(&"가".repeat(10), 3).as_deref(), Some("가가가"));
-        // hangul-ok-end
-    }
-
-    #[test]
-    fn display_text_rejects_invisible_format_characters() {
+    fn control_and_invisible_format_characters_are_unprintable() {
         for hidden in [
+            '\u{7}',
+            '\n',
             '\u{202E}',
             '\u{202A}',
             '\u{2066}',
@@ -101,31 +66,11 @@ mod tests {
             '\u{2028}',
             '\u{2029}',
         ] {
-            assert_eq!(
-                display_text(&format!("pl{hidden}us"), 32),
-                None,
-                "{hidden:?}"
-            );
+            assert!(is_unprintable(hidden), "{hidden:?}");
         }
         // Just outside the range is not filtered.
         for plain in ['\u{2027}', '\u{2030}', '\u{2065}', '\u{E0080}', '·'] {
-            assert_eq!(
-                display_text(&format!("pl{plain}us"), 32),
-                Some(format!("pl{plain}us")),
-                "{plain:?}"
-            );
+            assert!(!is_unprintable(plain), "{plain:?}");
         }
-    }
-
-    #[test]
-    fn has_word_matches_only_at_word_heads() {
-        assert!(has_word("please log in again", "log in", false));
-        assert!(has_word("run /login", "login", false));
-        assert!(!has_word("catalog index", "log in", false));
-        assert!(!has_word("bloglogin", "login", false));
-        assert!(has_word("status=429", "429", true));
-        assert!(!has_word("req_14290a", "429", true));
-        assert!(!has_word("4290", "429", true));
-        assert!(has_word("4290", "429", false));
     }
 }

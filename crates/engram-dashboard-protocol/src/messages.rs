@@ -36,7 +36,7 @@ use crate::peer::{PeerAgents, PeerState};
 //   ★The frontend already follows this★ — `src/api/protocolClient.ts` holds the activation Promise in a `request_id` correlation table and
 //   uses the returned `agent.id` after `await`.
 //   ★Do not revert to ordering★: queuing commands for the same id behind its activation turns that wait into a stall of the whole
-//   connection (activation typically 2s · backstop 15s).
+//   connection (activation typically 2 s · at most agent `LINK_RESOLUTION_BACKSTOP`).
 pub enum AgentCommand {
     /// Activate by profile id. ★Contract of waiting for the answer = 「the call contract of the activation set」 at the head of this enum★.
     Spawn {

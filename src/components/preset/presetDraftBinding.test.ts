@@ -210,6 +210,19 @@ describe('PresetDraftBinding — recovering a draft that cannot be opened or rea
     expect(shownSkills(binding)).toEqual(['team/b', 'team/c'])
     expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists(['team/b', 'team/c'])))
   })
+
+  it('a draft the shell no longer holds is only opened again: no error is logged, one refused for another reason is', async () => {
+    const binding = await loaded()
+    shell.refuseNext('draft_write', 'draft-gone')
+    removeFirst(binding)
+    await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
+    await waitFor(() => expect(binding.getState().open).toBe(true))
+    expect(console.error).not.toHaveBeenCalled()
+    shell.refuseNext('draft_write', 'ipc', 'the shell did not answer')
+    removeFirst(binding)
+    await waitFor(() => expect(binding.getState().failure).toBe('the shell did not answer'))
+    expect(console.error).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('PresetDraftBinding — a structural rewrite of the file under an unsaved draft', () => {

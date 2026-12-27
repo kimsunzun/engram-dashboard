@@ -10,9 +10,9 @@ import { useEffect, useState } from 'react'
 import { agentClient } from '../../api/clientFactory'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
-import { useAgentStore } from '../../store/agentStore'
 import { ScrollArea } from '../ui/scroll-area'
 import { SlotAbsenceCover } from './RuntimePanels'
+import { useAgentAbsence } from './useAgentAbsence'
 import { useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
 
@@ -56,25 +56,7 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
   const follow = useScrollFollow(viewId)
   const [phase, setPhase] = useState<ViewPhase | null>(null)
 
-  const agents = useAgentStore(s => s.agents)
-  const agent = agents.find(a => a.id === agentId) ?? null
-  // ADR-0148: did we receive the authoritative registry? — a guard so the empty registry before receipt (right after boot/reconnect) is not mistaken for "gone".
-  const agentsLoaded = useAgentStore(s => s.agentsLoaded)
-  // ★Absent = found in terminal state ∪ unresolved even after the registry is received (ADR-0148)★: the latter is what a kill really produces (the reaper removes it from the registry); without it a dead slot looks alive, and this curtain is the slot's only status surface.
-  const agentGone =
-    (agentsLoaded && agent == null) ||
-    (agent != null &&
-      (agent.status.type === 'Exited' ||
-        agent.status.type === 'Killed' ||
-        agent.status.type === 'Failed'))
-
-  // ADR-0148 decision 1 / ADR-0149 decision 4: the absent decision is the same for all three slots (RichSlot has the canonical form) — ended ∪ connection
-  //   lost ∪ the subscription cannot produce output (without 'error', a slot that exhausted the ladder becomes a blank panel with no marker).
-  const [connected, setConnected] = useState(() => agentClient.connectionState === 'connected')
-  useEffect(() => agentClient.onConnectionStateChange(s => setConnected(s === 'connected')), [])
-  const subscriptionDown = phase === 'detached' || phase === 'error'
-  // ADR-0475: a preparing agent has no session — absent from the first frame, before the subscription announces 'detached'.
-  const agentUnavailable = agentGone || !connected || subscriptionDown || agent?.status.type === 'Preparing'
+  const { connected, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
 
   useEffect(() => {
     setText('') // C2: StrictMode duplicate prevention

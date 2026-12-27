@@ -21,9 +21,11 @@ import { Lock, LockOpen, Network, Redo2, Undo2, X } from 'lucide-react'
 
 import { BusCommandError } from '../../api/agentClient'
 import type { PresetCheckArgs, ProblemRow } from '../../api/busTypes'
+import type { KeybindingsClient } from '../../api/keybindingsClient'
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { t } from '../../i18n'
+import { useKeyLabels, usePlaceChain, withKey } from '../../keymap/labels'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { failureWhy } from '../../slots/library/detail/detailWords'
@@ -48,7 +50,7 @@ import {
   type DraftSection,
 } from './presetDraft'
 import { PresetDraftBinding } from './presetDraftBinding'
-import { attachEditorKeys, registerPresetEditorCommands, type EditorKeyHandlers } from './presetEditorCommands'
+import { attachEditorKeys, PRESET_EDITOR_COMMANDS, registerPresetEditorCommands, type EditorKeyHandlers } from './presetEditorCommands'
 import { folderItem, marksByRow, splitKey, targetsOf } from './presetProblems'
 import { failureText, SECTION_TITLES } from './presetWords'
 import ProblemList from './ProblemList'
@@ -99,6 +101,8 @@ export interface PresetEditorProps {
   agentEdits?: AgentTargetEdits
   /** A library slot's lock (ADR-0524); absent = no lock (the agent preset slot, the block window). Ignored for an agent target. */
   lock?: EditorLock
+  /** The keybindings whose keys the head's tooltips show — a test plugs in a fake here (ADR-0012). Ignored for an agent target. */
+  keybindings?: KeybindingsClient
 }
 
 /** The library slot's editor lock — kept in the shell's view state of that number (`libraryView.setLock`). */
@@ -115,11 +119,11 @@ export interface EditorLock {
 }
 
 /** The editor: a preset target or an agent target, each with its own state. */
-export default function PresetEditor({ target, readOnly, agentEdits, hostRef, lock, ...shared }: PresetEditorProps) {
+export default function PresetEditor({ target, readOnly, agentEdits, hostRef, lock, keybindings, ...shared }: PresetEditorProps) {
   return target.kind === 'agent' ? (
     <AgentTargetEditor agentId={target.agentId} agentEdits={agentEdits} hostRef={hostRef} {...shared} />
   ) : (
-    <PresetTargetEditor path={target.path} readOnly={readOnly} lock={lock} {...shared} />
+    <PresetTargetEditor path={target.path} readOnly={readOnly} lock={lock} keybindings={keybindings} {...shared} />
   )
 }
 
@@ -175,6 +179,7 @@ function PresetTargetEditor({
   noCard = false,
   cardSlot,
   lock,
+  keybindings,
 }: Omit<PresetEditorProps, 'target' | 'agentEdits' | 'hostRef'> & { path: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const get = usePresetGet(path)
@@ -260,7 +265,13 @@ function PresetTargetEditor({
     save: doSave,
     closeCard: card.closeCard,
   }
-  useEffect(() => registerPresetEditorCommands(), [])
+  // Before the place chain below is read: a key label exists only for a registered command.
+  useLayoutEffect(() => registerPresetEditorCommands(), [])
+  // ADR-0535
+  const labels = useKeyLabels(keybindings)
+  const chain = usePlaceChain(rootRef)
+  const undoTitle = withKey(t('presetEditor.undo'), labels(PRESET_EDITOR_COMMANDS.undo, chain))
+  const redoTitle = withKey(t('presetEditor.redo'), labels(PRESET_EDITOR_COMMANDS.redo, chain))
   useEffect(() => {
     const root = rootRef.current
     if (!root) return
@@ -394,17 +405,23 @@ function PresetTargetEditor({
           </Button>
           {!readOnly ? (
             <>
-              <IconButton small label={t('presetEditor.undo')} disabled={view === null || !canUndo(view)} onClick={() => keys.current.undo()}>
+              <IconButton small label={undoTitle} disabled={view === null || !canUndo(view)} onClick={() => keys.current.undo()}>
                 <Undo2 aria-hidden="true" />
               </IconButton>
-              <IconButton small label={t('presetEditor.redo')} disabled={view === null || !canRedo(view)} onClick={() => keys.current.redo()}>
+              <IconButton small label={redoTitle} disabled={view === null || !canRedo(view)} onClick={() => keys.current.redo()}>
                 <Redo2 aria-hidden="true" />
               </IconButton>
               {/* ui-rules R7: [Revert] in the right group before [Save], no confirm. */}
               <Button small title={t('presetDrafts.revertTooltip')} disabled={!dirty || saving} onClick={doRevert}>
                 {t('presetDrafts.revert')}
               </Button>
-              <Button small kind="main" title={t('presetEditor.saveTooltip')} disabled={!dirty || saving} onClick={doSave}>
+              <Button
+                small
+                kind="main"
+                title={withKey(t('presetEditor.save'), labels(PRESET_EDITOR_COMMANDS.save, chain))}
+                disabled={!dirty || saving}
+                onClick={doSave}
+              >
                 {t('presetEditor.save')}
               </Button>
             </>

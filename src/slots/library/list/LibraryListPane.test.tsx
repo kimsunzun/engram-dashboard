@@ -285,7 +285,10 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
   })
 
   it('an action notice, a read failure and the not-searched lines share one box (shrink-0 · max-h-[40%] · overflow-y-auto, beside the grid), in that order', async () => {
-    listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
+    // Only the search's own answer has the lines: with them in the first answer too, they show as its placeholder while the search is
+    //   still out, and a refusal that overtakes it leaves no lines (T-292).
+    const lines: LibraryListOk['unavailable'] = [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }]
+    listAnswer = async args => answer([], [], args.query === 'x' ? lines : [])
     renderPane({ folder: null })
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
     await screen.findByText('team was not searched (missing)')

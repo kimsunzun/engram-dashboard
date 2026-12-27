@@ -8,6 +8,7 @@ import { installKeybindings } from '../../commands/keybindings'
 import '../../keymap/coreBindings'
 import { topmostOpenPopup } from '../../keymap/openPopups'
 import ContextMenu, { SUBMENU_CLOSE_DELAY_MS, type ContextMenuItem } from './ContextMenu'
+import { FLOATING_MARGIN } from './floatingPlacement'
 import { TabShownContext } from './tabShown'
 
 afterEach(cleanup)
@@ -142,6 +143,23 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
     fireEvent.click(row('folder'))
     expect(child).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  // T-280: jsdom lays nothing out, so the cap and the scroll are read off the style.
+  it('both submenu levels are capped at the window height and scroll inside', () => {
+    render(
+      <ContextMenu
+        x={10}
+        y={10}
+        onClose={() => {}}
+        items={[{ id: 'one', label: 'One', children: [{ id: 'two', label: 'Two', children: [{ id: 'three', label: 'Three' }] }] }]}
+      />,
+    )
+    for (const id of ['one', 'two']) {
+      fireEvent.mouseEnter(document.querySelector(`[data-context-menu-container="${id}"]`)!)
+      const { maxHeight, overflow } = document.querySelector<HTMLElement>(`[data-context-menu-flyout="${id}"]`)!.style
+      expect({ maxHeight, overflow }, id).toEqual({ maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN}px)`, overflow: 'auto' })
+    }
   })
 
   it('a disabled submenu row opens neither on hover nor on focus', () => {

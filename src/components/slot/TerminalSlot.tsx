@@ -7,8 +7,8 @@ import { agentClient } from '../../api/clientFactory'
 import { handleKeydown } from '../../commands/keybindings'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
-import { useAgentStore } from '../../store/agentStore'
 import { SlotAbsenceCover } from './RuntimePanels'
+import { useAgentAbsence } from './useAgentAbsence'
 
 /** ADR-0546 decision 3: `--bg` and `--text` of the dark theme (`theme.css`), as literals: xterm paints on a canvas, and the terminal stays dark in every theme. */
 const TERMINAL_BACKGROUND = '#1f1f1f'
@@ -39,25 +39,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     agentIdRef.current = agentId
   }, [agentId])
 
-  const agents = useAgentStore(s => s.agents)
-  const agent = agentId ? (agents.find(a => a.id === agentId) ?? null) : null
-  // ADR-0148: did we receive the authoritative registry? — a guard so the empty registry before receipt (right after boot/reconnect) is not mistaken for "gone".
-  const agentsLoaded = useAgentStore(s => s.agentsLoaded)
-  // ★Absent = found in terminal state ∪ unresolved even after the registry is received (ADR-0148)★: the latter is the real outcome of a kill (the reaper removes the session from the registry, so status does not show it); without it the dead agent stays as a slot with neither curtain nor input guard.
-  const agentGone =
-    (agentsLoaded && agentId != null && agent == null) ||
-    (agent != null &&
-      (agent.status.type === 'Exited' ||
-        agent.status.type === 'Killed' ||
-        agent.status.type === 'Failed'))
-
-  // ADR-0148 decision 1 / ADR-0149 decision 4: the absent decision is the same for all three slots (RichSlot has the canonical form) — ended ∪ connection lost ∪ the subscription cannot produce output. Only **reads** the connection state surface (agentClient); the subscription callback fires once with the current state, so no initial sync.
-  const [connected, setConnected] = useState(() => agentClient.connectionState === 'connected')
-  useEffect(() => agentClient.onConnectionStateChange(s => setConnected(s === 'connected')), [])
-  // ★'error' is absent too★: a view that exhausted the re-request ladder receives nothing; without this a slot alive in the registry with the connection attached stays a **blank panel with no indicator**.
-  const subscriptionDown = phase === 'detached' || phase === 'error'
-  // ADR-0475: a preparing agent has no session — absent from the first frame, before the subscription announces 'detached'.
-  const agentUnavailable = agentGone || !connected || subscriptionDown || agent?.status.type === 'Preparing'
+  const { connected, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
 
   // ★Input-blocking condition = curtain-raising condition★: the curtain (SlotUnavailableVeil) is pointer-events-none, so an xterm that kept focus keeps eating keys even with it up; blocking on exit alone lets input keep going out from a disconnected or subscription-dead slot behind a "gone" screen, and the failure is swallowed and seen as no response.
   useEffect(() => { unavailableRef.current = agentUnavailable }, [agentUnavailable])

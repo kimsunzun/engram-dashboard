@@ -18,18 +18,23 @@ export function matchDeclaredSpelling<T extends string>(
   return declared.find(d => d.toLowerCase() === folded)
 }
 
-/** The render modes an agent launches in (ADR-0044 · ADR-0078), in their declared spelling. */
-const AGENT_MODES: readonly AgentOutputFormat[] = ['Terminal', 'StreamJson']
+/**
+ * The words a render-mode argument takes and the mode each names (ADR-0044 · ADR-0078): the declared spellings, and `Chat`, the word
+ * `harness.list` lists for `StreamJson` — the wire and the stored launch keep that one name (ADR-0194). The same words as the bus
+ * declarations (`AgentModeWord` in the agent crate's `commands.rs`, `SpawnOutputFormat` in the shell's `layout/commands.rs`).
+ */
+const AGENT_MODE_WORDS = { Terminal: 'Terminal', StreamJson: 'StreamJson', Chat: 'StreamJson' } as const satisfies Record<string, AgentOutputFormat>
+const MODE_WORDS = Object.keys(AGENT_MODE_WORDS) as readonly (keyof typeof AGENT_MODE_WORDS)[]
 
 /**
  * A render-mode argument of a create command (`agent.spawn` · `agent.spawnInto` · `agentlist.createAgent`): absent (`undefined` · `null`) =
- * `undefined` — the caller decides what that means; a mode word in any letter case = its declared spelling; anything else throws before
+ * `undefined` — the caller decides what that means; a mode word in any letter case = the declared spelling of its mode; anything else throws before
  * anything is sent, as `<prefix> invalid <name>: …` — `prefix` = the command's own error prefix (`agent.spawn:` · `[agent.spawnInto]`), `name` =
  * its argument.
  */
 export function optionalModeArg(prefix: string, name: string, raw: unknown): AgentOutputFormat | undefined {
   if (raw === undefined || raw === null) return undefined
-  const matched = matchDeclaredSpelling(raw, AGENT_MODES)
-  if (matched) return matched
-  throw new Error(`${prefix} invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson')`)
+  const matched = matchDeclaredSpelling(raw, MODE_WORDS)
+  if (matched) return AGENT_MODE_WORDS[matched]
+  throw new Error(`${prefix} invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson' | 'Chat')`)
 }

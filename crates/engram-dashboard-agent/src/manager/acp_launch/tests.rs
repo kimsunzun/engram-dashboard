@@ -420,6 +420,12 @@ fn profile(dir: &Scratch, mode: AgentOutputFormat) -> AgentProfile {
     )
 }
 
+/// `profile` on `manager`'s roster — a wake never registers an agent, so a test of one starts from a registered agent.
+fn registered(manager: &AgentManager, profile: AgentProfile) -> AgentProfile {
+    manager.profiles.upsert(profile.clone());
+    profile
+}
+
 /// The incoming lines the fake recorded, as JSON-RPC messages.
 fn recorded(dir: &Scratch) -> Vec<Value> {
     std::fs::read_to_string(dir.path("record.jsonl"))
@@ -501,7 +507,7 @@ fn an_acp_launch_goes_from_spawn_through_handshake_and_a_turn_to_stop() {
         manager(profiles_in(&dir), &harness, Arc::new(NoopControlChannel))
             .with_runtime(runtime.clone()),
     );
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
 
     let activation = {
@@ -573,6 +579,7 @@ fn a_non_uuid_session_id_round_trips_through_the_profile_file_into_a_resume() {
     let id = profile.id;
     {
         let manager = manager(profiles_in(&dir), &harness, Arc::new(NoopControlChannel));
+        let profile = registered(&manager, profile);
         manager
             .activate_profile(&profile, SpawnMode::Fresh)
             .expect("the fresh launch");
@@ -640,6 +647,7 @@ fn an_acp_launch_commits_the_adapters_id_and_resumes_it_whatever_the_harness_ans
     let id = profile.id;
     let profiles = profiles_in(&dir);
     let manager = manager(profiles.clone(), &harness, Arc::new(NoopControlChannel));
+    let profile = registered(&manager, profile);
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
         .expect("the fresh launch");
@@ -731,7 +739,7 @@ fn the_mail_axes_are_provisioned_per_launch() {
 
     for mode in [AgentOutputFormat::StreamJson, AgentOutputFormat::Terminal] {
         let err = manager
-            .activate_profile(&profile(&dir, mode), SpawnMode::Fresh)
+            .activate_profile(&registered(&manager, profile(&dir, mode)), SpawnMode::Fresh)
             .expect_err("the provision is refused");
         assert!(err.to_string().contains("refused by the test"), "{err}");
     }
@@ -1084,7 +1092,7 @@ fn a_launch_that_opens_after_preparing_withholds_its_notices_and_drops_an_older_
     let runtime = Arc::new(ScriptedRuntime::default());
     let kits = Arc::new(NoticeKits::default());
     let manager = notice_manager(&dir, &harness, &runtime, Arc::new(NoopStatus), &kits);
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let screen = || {
         manager.activate_profile_reporting(
@@ -1155,7 +1163,7 @@ fn a_block_after_preparing_keeps_a_screen_launchs_rows_and_fails_the_launch() {
         let kits = Arc::new(NoticeKits::default());
         let status = Arc::new(Recorded::default());
         let manager = notice_manager(&dir, &harness, &runtime, status.clone(), &kits);
-        let profile = profile(&dir, AgentOutputFormat::StreamJson);
+        let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
         let id = profile.id;
         let waiting = manager
             .activate_profile_reporting(
@@ -1209,7 +1217,7 @@ fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
     let kits = Arc::new(NoticeKits::default());
     let status = Arc::new(Recorded::default());
     let manager = notice_manager(&dir, &harness, &runtime, status.clone(), &kits);
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let screen = || {
         manager.activate_profile_reporting(
@@ -1274,7 +1282,7 @@ fn a_deferred_open_completing_late_leaves_a_newer_launchs_notice_token() {
     let runtime = Arc::new(ScriptedRuntime::default());
     let kits = Arc::new(NoticeKits::default());
     let manager = notice_manager(&dir, &harness, &runtime, Arc::new(NoopStatus), &kits);
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let screen = |profile: &AgentProfile| {
         manager.activate_profile_reporting(
@@ -1405,7 +1413,7 @@ fn a_launch_waits_as_a_preparing_row_and_opens_under_its_epoch_once_the_adapter_
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
 
     let row = manager
@@ -1484,7 +1492,7 @@ fn a_store_change_no_notice_announces_is_read_again_right_after_the_entry() {
     runtime.set(&k, Ok(adapter(&dir)));
     *runtime.queued_reads.lock().unwrap() = 1;
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
 
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1512,7 +1520,7 @@ fn a_failed_adapter_is_queued_again_once_and_the_launch_waits() {
         }),
     );
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
 
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1582,7 +1590,7 @@ fn a_waiting_launch_whose_adapter_fails_sleeps_with_the_reason_recorded() {
     let runtime = Arc::new(ScriptedRuntime::default());
     let status = Arc::new(Recorded::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, status.clone());
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1624,7 +1632,7 @@ fn a_failure_reason_is_recorded_escaped_and_bounded() {
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1668,7 +1676,7 @@ fn a_dead_store_fails_every_waiting_launch() {
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
     let ids: Vec<AgentId> = (0..2)
         .map(|_| {
-            let p = profile(&dir, AgentOutputFormat::StreamJson);
+            let p = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
             manager
                 .activate_profile(&p, SpawnMode::Fresh)
                 .expect("preparing");
@@ -1694,7 +1702,7 @@ fn a_stop_removes_a_waiting_launch_without_a_failure() {
     let harness = AcpHarness::new(&dir, Some(key("test-adapter")));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
         .expect("preparing");
@@ -1735,7 +1743,7 @@ fn a_stop_while_the_launch_opens_cancels_it() {
     let harness = AcpHarness::gated(&dir, Some(k.clone()), gate.clone(), false);
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1787,7 +1795,7 @@ fn a_shutdown_drops_waiting_launches_and_withholds_an_opening_one() {
         let mut p = profile(&dir, AgentOutputFormat::StreamJson);
         p.command =
             AgentLaunch::harness(HARNESS, AgentOutputFormat::StreamJson, vec![adapter.into()]);
-        p
+        registered(&manager, p)
     };
     let waiting = launch("slow");
     let opening = launch("ready");
@@ -1827,6 +1835,225 @@ fn a_shutdown_drops_waiting_launches_and_withholds_an_opening_one() {
     }
 }
 
+/// ★An ordinary launch still being built when the shutdown lists the sessions publishes nothing★ — its adapter was ready, so no
+///   preparing entry stands for the shutdown to drop. The caller hears why, nothing is recorded as failed and `auto_restore` stays,
+///   so the agent is restored at the next start.
+#[test]
+fn a_shutdown_withholds_an_ordinary_launch_that_finishes_after_it() {
+    // A resume with no stored handle opens a new conversation — its own arm of the resume verb.
+    for (mode, stored) in [
+        (SpawnMode::Fresh, Some(SID)),
+        (SpawnMode::Resume, Some(SID)),
+        (SpawnMode::Resume, None),
+    ] {
+        let case = format!("{mode:?}, stored handle {stored:?}");
+        let dir = Scratch::new();
+        fresh_script(&dir, None).write_to(&dir.path("script.json"));
+        let gate = dir.path("chat-gate");
+        let k = key("test-adapter");
+        let harness = AcpHarness::gated(&dir, Some(k.clone()), gate.clone(), false);
+        let runtime = Arc::new(ScriptedRuntime::default());
+        runtime.set(&k, Ok(adapter(&dir)));
+        let manager =
+            preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
+        let mut profile = profile(&dir, AgentOutputFormat::StreamJson);
+        profile.backend_session_id = stored.map(|sid| SessionId::parse(sid).unwrap());
+        let id = profile.id;
+        manager.profiles.upsert(profile.clone());
+        let launch = {
+            let manager = manager.clone();
+            std::thread::spawn(move || manager.activate_profile(&profile, mode))
+        };
+        assert!(
+            wait_until(GUARD, || !harness.given().is_empty()),
+            "{case}: the launch never began"
+        );
+
+        manager.shutdown_all();
+        std::fs::write(&gate, b"").unwrap();
+        let answer = launch.join().unwrap();
+
+        assert_eq!(
+            manager.agent_epoch(id),
+            None,
+            "{case}: published during shutdown"
+        );
+        let err = answer.expect_err("nothing was started");
+        assert!(
+            matches!(err, PtyError::ShuttingDown(refused) if refused == id),
+            "{case}: {err}"
+        );
+        assert!(
+            err.to_string().contains("the daemon is shutting down"),
+            "{case}: {err}"
+        );
+        let stored = manager.agent_snapshot(id).unwrap();
+        assert_eq!(stored.last_failure, None, "{case}");
+        assert!(
+            stored.auto_restore,
+            "{case}: a shutdown lowered auto_restore"
+        );
+    }
+}
+
+/// ★An agent deleted while an ordinary launch of it is being built gets no session★ — the delete landed whole before the
+///   publication, or only its mark did (the profile still stands then). Every way in: both wakes, a create and the ad-hoc
+///   `spawn_agent`; the last two register their agent and publish when nobody deletes it.
+#[test]
+fn a_delete_while_an_ordinary_launch_is_built_withholds_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Delete {
+        Never,
+        /// Its mark is up, its save still to come, when the launch reaches its publication.
+        Marked,
+        Done,
+    }
+    type Launch = fn(&AgentManager, &AgentProfile) -> Result<(), PtyError>;
+    let launches: [(&str, bool, Launch); 4] = [
+        ("fresh", true, |m, p| {
+            m.activate_profile(p, SpawnMode::Fresh).map(|_| ())
+        }),
+        ("resume", true, |m, p| {
+            m.activate_profile(p, SpawnMode::Resume).map(|_| ())
+        }),
+        ("create", false, |m, p| {
+            m.create_and_activate(p, NoticeDelivery::Withheld, LaunchOrigin::Other, &|_| true)
+                .map(|_| ())
+                .map_err(|refused| refused.error)
+        }),
+        ("ad hoc", false, |m, p| {
+            m.spawn_agent(p, SpawnMode::Fresh).map(|_| ())
+        }),
+    ];
+    for (name, on_roster, launch) in launches {
+        for delete in [Delete::Never, Delete::Marked, Delete::Done] {
+            // A wake nobody deletes is every other test's.
+            if on_roster && delete == Delete::Never {
+                continue;
+            }
+            let case = format!("{name}, delete {delete:?}");
+            let dir = Scratch::new();
+            fresh_script(&dir, None).write_to(&dir.path("script.json"));
+            let gate = dir.path("chat-gate");
+            let k = key("test-adapter");
+            let harness = AcpHarness::gated(&dir, Some(k.clone()), gate.clone(), false);
+            let runtime = Arc::new(ScriptedRuntime::default());
+            runtime.set(&k, Ok(adapter(&dir)));
+            let status = Arc::new(Recorded::default());
+            let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, status.clone());
+            let mut profile = profile(&dir, AgentOutputFormat::StreamJson);
+            let id = profile.id;
+            if on_roster {
+                profile.backend_session_id = Some(SessionId::parse(SID).unwrap());
+                manager.profiles.upsert(profile.clone());
+            }
+            let launched = {
+                let manager = manager.clone();
+                std::thread::spawn(move || launch(&manager, &profile))
+            };
+            assert!(
+                wait_until(GUARD, || !harness.given().is_empty()),
+                "{case}: the launch never began"
+            );
+
+            let (reached, go) = hold_at(&manager, &[PendingPoint::DeleteMarked]);
+            let deleting = (delete != Delete::Never).then(|| {
+                let deleting = {
+                    let manager = manager.clone();
+                    std::thread::spawn(move || manager.try_delete_agent(id))
+                };
+                assert_eq!(
+                    reached.recv_timeout(GUARD),
+                    Ok(PendingPoint::DeleteMarked),
+                    "{case}: the delete never put its mark"
+                );
+                deleting
+            });
+            let deleting = match delete {
+                Delete::Done => {
+                    go.send(()).unwrap();
+                    deleting.unwrap().join().unwrap().expect("deleted");
+                    None
+                }
+                Delete::Never | Delete::Marked => deleting,
+            };
+            std::fs::write(&gate, b"").unwrap();
+            let answer = launched.join().unwrap();
+            let published = manager.agent_epoch(id);
+            if let Some(deleting) = deleting {
+                go.send(()).unwrap();
+                deleting.join().unwrap().expect("deleted");
+            }
+
+            if delete == Delete::Never {
+                answer.unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert!(published.is_some(), "{case}: nothing was published");
+                assert!(manager.agent_snapshot(id).is_some(), "{case}");
+                stop(&manager, id);
+                continue;
+            }
+            assert_eq!(published, None, "{case}: published an agent being deleted");
+            let err = answer.expect_err("nothing was started");
+            assert!(
+                err.to_string().contains("vanished mid-spawn"),
+                "{case}: {err}"
+            );
+            assert!(manager.agent_snapshot(id).is_none(), "{case}");
+            assert!(manager.list_agents().is_empty(), "{case}");
+            assert!(!status.failed(id), "{case}: {:?}", status.heard());
+        }
+    }
+}
+
+/// ★An agent deleted while it is being woken does not come back★ — every wake holds a copy taken before the delete: the caller's
+///   activation (Fresh, Resume) and the boot restore, with a usable adapter and with one still being prepared.
+#[test]
+fn a_wake_of_an_agent_deleted_meanwhile_does_not_put_it_back() {
+    type Wake = fn(&AgentManager, &AgentProfile) -> String;
+    let wakes: [(&str, Wake); 3] = [
+        ("fresh", |m, p| {
+            format!("{:?}", m.activate_profile(p, SpawnMode::Fresh).map(|_| ()))
+        }),
+        ("resume", |m, p| {
+            format!("{:?}", m.activate_profile(p, SpawnMode::Resume).map(|_| ()))
+        }),
+        ("boot restore", |m, p| format!("{:?}", m.restore_one(p))),
+    ];
+    for usable in [true, false] {
+        for (name, wake) in wakes {
+            let dir = Scratch::new();
+            fresh_script(&dir, None).write_to(&dir.path("script.json"));
+            let k = key("test-adapter");
+            let harness = AcpHarness::new(&dir, Some(k.clone()));
+            let runtime = Arc::new(ScriptedRuntime::default());
+            if usable {
+                runtime.set(&k, Ok(adapter(&dir)));
+            }
+            let manager =
+                preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
+            let profile = profile(&dir, AgentOutputFormat::StreamJson);
+            let id = profile.id;
+            manager.profiles.upsert(profile.clone());
+            let copy = manager.agent_snapshot(id).expect("on the roster");
+            manager.try_delete_agent(id).expect("deleted");
+
+            let answer = wake(&manager, &copy);
+
+            let case = format!("{name}, usable={usable}");
+            assert!(
+                manager.agent_snapshot(id).is_none(),
+                "{case}: the wake registered the deleted agent again ({answer})"
+            );
+            assert!(
+                manager.list_agents().is_empty(),
+                "{case}: something launched"
+            );
+            assert!(harness.given().is_empty(), "{case}: a launch was built");
+            assert!(answer.contains("vanished mid-spawn"), "{case}: {answer}");
+        }
+    }
+}
+
 /// ★A profile edited while its launch waits opens for its new adapter★: the opener re-reads the key from the profile, finds
 ///   another adapter and goes back to waiting for it — no chat launch is built for the old one.
 #[test]
@@ -1838,6 +2065,7 @@ fn a_profile_edited_while_waiting_goes_back_to_waiting_for_its_new_adapter() {
     let mut profile = profile(&dir, AgentOutputFormat::StreamJson);
     profile.command =
         AgentLaunch::harness(HARNESS, AgentOutputFormat::StreamJson, vec!["first".into()]);
+    let profile = registered(&manager, profile);
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1882,7 +2110,7 @@ fn a_delete_removes_a_waiting_launch_and_a_refused_one_leaves_it() {
     });
     let profiles = Arc::new(ProfileRegistry::new(store.clone()));
     let manager = preparing_manager(profiles, &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -1957,7 +2185,7 @@ fn opening_with_delete(points: &[PendingPoint], refuse_save: bool) -> OpeningWit
         &runtime,
         status.clone(),
     );
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2145,7 +2373,7 @@ fn an_opener_publishing_while_a_delete_waits_for_the_lock_publishes_first() {
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2204,7 +2432,7 @@ fn a_stale_pending_failure_does_not_lower_a_newer_activations_auto_restore() {
     let runtime = Arc::new(ScriptedRuntime::default());
     let status = Arc::new(Recorded::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, status.clone());
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2261,7 +2489,7 @@ fn an_adapter_refusing_session_new_after_the_wait_records_the_failure() {
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2300,7 +2528,7 @@ fn an_open_failing_after_the_flip_records_the_failure() {
         status.clone(),
         Arc::new(RefusingControl::default()),
     );
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2337,7 +2565,7 @@ fn a_withheld_fresh_open_keeps_the_stored_handle_and_a_published_one_retires_it(
     let harness = AcpHarness::gated(&dir, Some(k.clone()), gate.clone(), false);
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2402,6 +2630,7 @@ fn a_failed_stale_key_moves_a_waiting_entry_to_the_adapter_its_profile_names() {
     let mut profile = profile(&dir, AgentOutputFormat::StreamJson);
     profile.command =
         AgentLaunch::harness(HARNESS, AgentOutputFormat::StreamJson, vec!["first".into()]);
+    let profile = registered(&manager, profile);
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2448,7 +2677,7 @@ fn a_pending_launch_opening_without_a_link_clears_the_runtime_failure() {
     let harness = AcpHarness::with_terminal(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2497,7 +2726,7 @@ fn a_stop_while_the_next_launch_of_a_stopped_pending_agent_opens_is_not_acknowle
     let harness = AcpHarness::gated(&dir, Some(k.clone()), gate.clone(), false);
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2538,7 +2767,7 @@ fn a_start_failing_before_it_publishes_leaves_no_stop_to_answer_for() {
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2611,6 +2840,7 @@ fn a_ready_pending_open_clears_the_runtime_failure() {
         if mode == SpawnMode::Resume {
             profile.backend_session_id = Some(SessionId::parse(SID).unwrap());
         }
+        let profile = registered(&manager, profile);
         let id = profile.id;
         let row = retried_after_a_runtime_failure(&manager, &runtime, &profile, mode);
 
@@ -2660,7 +2890,7 @@ fn a_ready_pending_open_leaves_a_failure_of_another_kind() {
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     let row = manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2695,7 +2925,7 @@ fn a_stop_once_a_start_holds_its_reservation_does_not_answer_for_an_earlier_stop
     let harness = AcpHarness::new(&dir, Some(k.clone()));
     let runtime = Arc::new(ScriptedRuntime::default());
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
-    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let id = profile.id;
     manager
         .activate_profile(&profile, SpawnMode::Fresh)
@@ -2805,7 +3035,7 @@ fn a_pending_resume_opening_without_a_link_leaves_a_failure_of_another_kind() {
 }
 
 /// ★A launch entering its preparing phase after the shutdown began is refused★ — the shutdown's sweep of waiting entries already
-///   ran, so an entry inserted after it would stand with no thread to serve it.
+///   ran, so an entry inserted after it would stand with no thread to serve it. No failure is recorded.
 #[test]
 fn a_launch_entering_after_the_shutdown_began_is_refused() {
     let dir = Scratch::new();
@@ -2814,12 +3044,14 @@ fn a_launch_entering_after_the_shutdown_began_is_refused() {
     let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
     manager.shutdown_all();
 
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
     let err = manager
-        .activate_profile(
-            &profile(&dir, AgentOutputFormat::StreamJson),
-            SpawnMode::Fresh,
-        )
+        .activate_profile(&profile, SpawnMode::Fresh)
         .expect_err("no entry after the shutdown began");
     assert!(err.to_string().contains("shutting down"), "{err}");
     assert!(manager.list_agents().is_empty());
+    assert_eq!(
+        manager.agent_snapshot(profile.id).unwrap().last_failure,
+        None
+    );
 }

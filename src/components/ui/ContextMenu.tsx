@@ -109,8 +109,15 @@ const MENU_CLASS = 'ui-popup-frame ui-menu'
 //   right edge would never flip.
 const MENU_STYLE: CSSProperties = { width: 'max-content' }
 const ROW_STYLE: CSSProperties = { display: 'flex' }
-/** A submenu is never wider than the window (its labels wrap), so placement can keep it inside; the menu itself is capped by `FloatingLayer`. */
-const FLYOUT_MAX_WIDTH = `calc(100vw - ${2 * FLOATING_MARGIN}px)`
+/**
+ * A submenu is never wider (its labels wrap) or taller (it scrolls inside) than the window, so placement can keep it inside; the menu
+ * itself is capped by `FloatingLayer`.
+ */
+const FLYOUT_CAP: CSSProperties = {
+  maxWidth: `calc(100vw - ${2 * FLOATING_MARGIN}px)`,
+  maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN}px)`,
+  overflow: 'auto',
+}
 
 /** The rows of `menu` itself (not of a submenu inside it) that can be focused. */
 function enabledRows(menu: Element): HTMLElement[] {
@@ -516,7 +523,7 @@ function MenuRow({
           className={MENU_CLASS}
           style={{
             ...MENU_STYLE,
-            maxWidth: FLYOUT_MAX_WIDTH,
+            ...FLYOUT_CAP,
             position: 'fixed',
             top: flyoutPos?.top ?? 0,
             left: flyoutPos?.left ?? 0,

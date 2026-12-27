@@ -12,10 +12,10 @@ import { CreateFailureNotices } from './CreateFailureNotices'
 import { KeybindingsFileNotice, KeyFailureNotices } from './KeybindingNotices'
 
 /**
- * `children` = the notices to stack, in order from the top; the bands of a failed "Create agent" and the keymap's (key-run failures, the
- * keybindings file) follow them in every window, so a call site does not list them. No drawn notice (all `null`) → height 0.
+ * `children` = the notices to stack, in order from the top; the bands of a failed "Create agent", the command-failure bands and the
+ * keybindings-file band follow them in every window, so a call site does not list them. No drawn notice (all `null`) → height 0.
  * ★A notice row must have an opaque background★ — the layer lays none, so the canvas under it would show through.
- * ★The notice's text area must wrap at any position (`wrap-anywhere`)★ — Radix Viewport wraps children in `display: table; min-width: 100%` (`@radix-ui/react-scroll-area` 1.2.11); a long word with no break point (a path) would widen the table beyond the window, clip the horizontal side and push the ✕ off screen (static read — not measured in the GUI).
+ * ★The notice's text area must wrap at any position (`wrap-anywhere`)★ — Radix Viewport wraps children in `display: table; min-width: 100%` (`@radix-ui/react-scroll-area`); a long word with no break point (a path) would widen the table beyond the window, clip the horizontal side and push the ✕ off screen (static read — not measured in the GUI).
  */
 export default function NoticeOverlay({ children }: { children: ReactNode }) {
   return (

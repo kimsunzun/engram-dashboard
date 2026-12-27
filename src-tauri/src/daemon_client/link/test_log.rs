@@ -3,6 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 /// Runs `f` with [`Lines`] as this thread's subscriber.
+pub(crate) fn capture<R>(lines: Arc<Mutex<Vec<String>>>, f: impl FnOnce() -> R) -> R {
+    with_subscriber(Lines(lines), f)
+}
+
+/// Runs `f` with `subscriber` as this thread's subscriber.
 ///
 /// ★Callsite interest is a process-wide cache★ (tracing-core 0.1.36 `callsite.rs`): while a `with_default`
 /// subscriber is the only registered dispatcher, a callsite another test thread hits first is registered through
@@ -10,10 +15,13 @@ use std::sync::{Arc, Mutex};
 /// one failure in a few full `lib_unit` runs). A second dispatcher kept alive for the whole process makes every
 /// registration and rebuild consult all live dispatchers, this one included; rebuilding just before `f` closes the
 /// window in which the pin itself was the only one.
-pub(crate) fn capture<R>(lines: Arc<Mutex<Vec<String>>>, f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_subscriber<R>(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+    f: impl FnOnce() -> R,
+) -> R {
     static PIN: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
     PIN.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
-    tracing::subscriber::with_default(Lines(lines), || {
+    tracing::subscriber::with_default(subscriber, || {
         tracing::callsite::rebuild_interest_cache();
         f()
     })

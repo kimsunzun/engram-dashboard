@@ -177,7 +177,7 @@ describe('⟳ = only the enabled vendors that are not a visible refusal · re-ch
     expect(refreshSpy).not.toHaveBeenCalled()
   })
 
-  it('a press in the gap after ⟳ is drawn and a refusal arrives — the fireAndForget the button calls catches the throw, only logs, and the state stays', () => {
+  it('a press in the gap after ⟳ is drawn and a refusal arrives — the fireAndForget the button calls catches the throw, and the state stays', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     seed({ claude: 'Rejected' })
     const before = useUsageStore.getState().vendors

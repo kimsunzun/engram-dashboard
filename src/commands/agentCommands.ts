@@ -55,9 +55,6 @@ function newAgentIn(cwd: string): (() => boolean) | undefined {
   return () => useAgentStore.getState().profiles.some(({ id, cwd: at }) => !before.has(id) && slashed(at) === slashed(cwd))
 }
 
-/** ADR-0237: a key run of a create command adds no key band — `createAndStart` and `createAgentMode` show every failure themselves. */
-const shownByCreate = (): boolean => true
-
 async function startNew(cwd: string, harness: string, outputFormat: AgentOutputFormat) {
   try {
     const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, harness, outputFormat))
@@ -255,7 +252,7 @@ register({
   id: 'agentlist.createAgent',
   title: () => t('agent.create'),
   category: 'agent',
-  quietKeyFailures: shownByCreate,
+  showsFailures: true, // `createAndStart`, `createAgentMode`
   // ★ADR-0064★: parametric §5 LLM primitive of the agent_list (tree) slot pane menu "Create agent" family — picks a cwd with the folder
   //   dialog, then makes a claude agent there and starts it. `agent.spawn` is the same without a dialog.
   // ★ADR-0078★: outputFormat is taken from args.outputFormat, defaulting to 'StreamJson' when unspecified (back-compat — old
@@ -272,7 +269,7 @@ register({
   id: 'agentlist.createTerminal',
   title: () => t('agent.createTerminal'),
   category: 'agent',
-  quietKeyFailures: shownByCreate,
+  showsFailures: true, // `createAndStart`
   // ★ADR-0078★: creation with the render mode fixed to Terminal (xterm PTY) — submenu leaf. The mode is settled at creation time and immutable afterwards.
   run: async () => createAndStart(BUILTIN_HARNESS.claude, 'Terminal'),
 })
@@ -281,7 +278,7 @@ register({
   id: 'agentlist.createCodex',
   title: () => t('agent.createCodex'),
   category: 'agent',
-  quietKeyFailures: shownByCreate,
+  showsFailures: true, // `createAndStart`
   // ★The door where a human picks the codex interactive TUI★ — it launches codex in the picked folder.
   //   ★In a first-visit folder, codex's own trust confirmation modal shows on screen as is and the human gets past it (user decision 2026-09-07 — we do not plant trust ahead to bypass it). That modal exists **only on the TUI
   //   path** — so it was no reason to keep this door closed to the LLM, and on 2026-09-22
@@ -293,7 +290,7 @@ register({
   id: 'agentlist.createCodexJson',
   title: () => t('agent.createCodexJson'),
   category: 'agent',
-  quietKeyFailures: shownByCreate,
+  showsFailures: true, // `createAndStart`
   // ★The door where a human picks codex chat★ — the same harness as the sibling `createCodex`; only the output mode tells them
   //   apart. Chat mode runs over ACP: the agent crate's `acp/` (`engram-dashboard-agent`) carries the link, the input framing and
   //   the output mapping.
@@ -307,7 +304,7 @@ register({
   id: 'agentlist.createJson',
   title: () => t('agent.createJson'),
   category: 'agent',
-  quietKeyFailures: shownByCreate,
+  showsFailures: true, // `createAndStart`
   // ★ADR-0078★: creation with the render mode fixed to StreamJson (headless NDJSON→RichSlot) — submenu leaf. Settled at creation time, immutable.
   run: async () => createAndStart(BUILTIN_HARNESS.claude, 'StreamJson'),
 })
@@ -324,8 +321,10 @@ registerSlotMenu('agent_list', [
     children: [
       { commandId: 'agentlist.createJson', group: 'content', order: 10 },
       { commandId: 'agentlist.createTerminal', group: 'content', order: 20 },
+      // harness-word-gate-begin create-menu
       { commandId: 'agentlist.createCodex', group: 'content', order: 30 },
       { commandId: 'agentlist.createCodexJson', group: 'content', order: 40 },
+      // harness-word-gate-end create-menu
     ],
   },
 ])

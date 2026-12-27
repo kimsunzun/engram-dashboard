@@ -29,7 +29,7 @@ import type { PeerStateRequest } from '../../../../crates/engram-dashboard-proto
 import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
 import { Button, type ButtonProps } from '../../../components/ui/Button'
-import { useDaemonWait, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
+import { tagged, useDaemonWait, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { PressHoldContext } from '../../../components/ui/pressHold'
@@ -339,18 +339,10 @@ export function RunLine({ result }: { result: RunResult }) {
   return label === undefined ? null : <>{t(label)}</>
 }
 
-/**
- * Calls one peer command as operation `op`. A rejection is rethrown as the same object — its class and fields kept, so the
- * `instanceof` and `code` checks still work — with `tag` = `op`, which [`refusalOf`] reads; one that is not an object becomes an
- * `Error` with its text.
- */
+/** Calls one peer command as operation `op`: its rejection carries `tag` = `op` ([`tagged`]). */
 // ADR-0519
-export async function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T>> {
-  try {
-    return await call()
-  } catch (e) {
-    throw Object.assign(typeof e === 'object' && e !== null ? e : new Error(String(e)), { tag: op })
-  }
+export function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T>> {
+  return tagged(op, call)
 }
 
 /**

@@ -1115,10 +1115,13 @@ mod tests {
     }
 
     /// ★The whole tree ends★ — down to the shell's children (grandchild `ping` · console host). It is spawned suspended, put into the
-    ///   tree, then woken, so even a grandchild spawned right away does not leave the tree, and drop returns after all of it has ended.
+    ///   tree, then woken, so even a grandchild spawned right away does not leave the tree. Drop waits for the exits only up to
+    ///   [`KILL_WAIT`], so the test waits on the pinned processes themselves; the limit here is a hang guard, shorter than the
+    ///   grandchild's own life (~29 s), so a tree nobody killed fails it.
     #[cfg(windows)]
     #[test]
     fn drop_kills_the_whole_tree() {
+        use engram_dashboard_base::testing::wait_until;
         use engram_dashboard_platform::process::{process_creation_time, subtree, ProcessIdentity};
         use engram_dashboard_platform::testing::{is_ping, HeldProcess};
 
@@ -1159,15 +1162,17 @@ mod tests {
         );
 
         drop(child);
-        assert!(held_root.exited(), "the direct child is alive after drop");
-        let alive: Vec<u32> = held
-            .iter()
-            .filter(|h| !h.exited())
-            .map(HeldProcess::pid)
-            .collect();
+        let alive = || -> Vec<u32> {
+            std::iter::once(&held_root)
+                .chain(&held)
+                .filter(|h| !h.exited())
+                .map(HeldProcess::pid)
+                .collect()
+        };
         assert!(
-            alive.is_empty(),
-            "descendants alive after drop returned: {alive:?}"
+            wait_until(Duration::from_secs(10), || alive().is_empty()),
+            "alive after drop: {:?} (root {pid})",
+            alive()
         );
     }
 

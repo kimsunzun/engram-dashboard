@@ -20,7 +20,7 @@ const FOLDER_ITEM_PREFIX = 'folder:'
 const WORKING_FOLDER_PREFIX = 'working-folder:'
 const COMMAND_LINE_PREFIX = 'command-line:'
 
-/** The two repair hints of a `tag-key-renamed` row — agent `library_commands.rs` `tag_key_fix`, restated (a test reads them from there). */
+/** The two repair hints of a `tag-key-renamed` row — agent `library_commands/preset_verbs.rs` `tag_key_fix`, restated (a test reads them from there). */
 export const TAG_KEY_FIX_RENAME = 'rename the key to harness'
 export const TAG_KEY_FIX_REMOVE = 'remove the key — this list takes no tag'
 
@@ -145,6 +145,7 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
       return t('launch.acpInstructionsDeferred')
     case 'acp-resumed-without-history':
       return t('launch.acpResumedWithoutHistory')
+    // harness-word-gate-begin notice-cases
     // ADR-0337
     case 'codex-terminal-omitted': {
       const instructions = texts(args, 'instructions')
@@ -189,6 +190,7 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
     }
     // ADR-0420
     case 'codex-hooks-untrusted':
+      // harness-word-gate-end notice-cases
       return hooksUntrusted(args)
     // ADR-0364
     case 'folder-listing-partial': {
@@ -279,7 +281,7 @@ function subjectOf(row: ProblemRow): string {
     : t('launch.subjectViaLine', { subject, via: chain, line })
 }
 
-/** The daemon's repair hint of a `tag-key-renamed` row (agent `library_commands.rs` `tag_key_fix`) in the UI language; another hint as sent. */
+/** The daemon's repair hint of a `tag-key-renamed` row (agent `library_commands/preset_verbs.rs` `tag_key_fix`) in the UI language; another hint as sent. */
 function tagKeyFix(fix: string | null): string | null {
   switch (fix) {
     case TAG_KEY_FIX_RENAME:
@@ -374,6 +376,7 @@ function reasonOf(row: ProblemRow): string {
     // ADR-0420
     case 'hooks-not-loaded':
       return t('launch.hooksNotLoaded')
+    // harness-word-gate-begin refusal-cases
     // ADR-0420
     case 'codex-passthrough-hooks': {
       const arg = text(args, 'arg')
@@ -413,6 +416,7 @@ function reasonOf(row: ProblemRow): string {
       return t('launch.codexSkillDescriptionEmpty')
     case 'codex-working-folder-unsafe':
       return t('launch.codexWorkingFolderUnsafe')
+    // harness-word-gate-end refusal-cases
     default:
       return t('launch.blockUnknown', { code: escapeControls(row.code) })
   }

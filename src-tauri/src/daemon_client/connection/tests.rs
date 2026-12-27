@@ -31,6 +31,7 @@ use crate::daemon_client::link::endpoint::{Current, Endpoint};
 use crate::daemon_client::link::route::{AUTH_REFUSED, VERSION_REFUSED};
 use crate::daemon_client::link::stop::{RecordRead, RecordReader};
 use crate::daemon_client::op::DaemonOp;
+use crate::daemon_client::output_batch::{frames_in, OUTPUT_WAIT};
 use crate::daemon_client::refusal::RecordingRefusals;
 use crate::daemon_client::replay_flight::MARKER_TAG;
 use crate::daemon_client::shutdown::TargetProcess;
@@ -52,6 +53,8 @@ use crate::output_router::DropCause;
 use crate::ui_windows::{for_each_ui_window, LayoutUsageVisibility, UsageVisibility};
 use engram_dashboard_platform::process::{Presence, ProcessIdentity};
 use engram_dashboard_protocol::DaemonInfo;
+
+mod output_batching;
 
 const TOKEN: &str = "cccc2222cccc2222cccc2222cccc2222cccc2222cccc2222cccc2222cccc2222";
 
@@ -1219,13 +1222,13 @@ async fn a_retryable_refusal_of_a_replaced_handle_leaves_the_current_peer_alone(
 
 // ── subscribe · unsubscribe · replay · output (3-2 U3b) ──────────────────────────────────────────
 
-/// A window channel registered as the main window — it records what the actor relays to it.
+/// A window channel registered as the main window — it records the frames the actor relays to it, taken out of their messages.
 fn recording_window(client: &DaemonClient) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let got = Arc::new(Mutex::new(Vec::new()));
     let sink = got.clone();
     let channel = Channel::new(move |body| {
         if let InvokeResponseBody::Raw(bytes) = body {
-            sink.lock().unwrap().push(bytes);
+            sink.lock().unwrap().extend(frames_in(&bytes));
         }
         Ok(())
     });
@@ -1301,10 +1304,16 @@ async fn a_replay_goes_out_once_its_completion_marks_the_window_and_the_merged_r
     wait_for("the success marker", || !markers(&window).is_empty()).await;
     assert_eq!(markers(&window), [(first, false)]);
 
+    // The second marker comes inside the output wait the first one opened (`output_batch`).
+    wait_for("the output timer is armed", || {
+        h.clock.sleeper_due_in(OUTPUT_WAIT)
+    })
+    .await;
     endpoint.push(text(&AgentEvent::SubscribeFailed {
         agent_id: agent,
         reason: "no such agent".into(),
     }));
+    h.clock.advance(OUTPUT_WAIT);
     wait_for("the failure marker", || markers(&window).len() == 2).await;
     assert_eq!(markers(&window), [(first, false), (merged, true)]);
 }

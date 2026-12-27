@@ -64,7 +64,8 @@ export function subscribeModals(listener: () => void): () => void {
   return () => openListeners.delete(listener)
 }
 
-function modalOpen(): boolean {
+/** Whether a modal is open in this window now. */
+export function modalOpen(): boolean {
   return stack.length > 0
 }
 

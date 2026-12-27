@@ -3,9 +3,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { LaunchRefusedError } from '../api/agentClient'
+import { BusCommandError, LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
-import { fireAndForget, runFromKey } from './dispatch'
+import { fireAndForget, reportClickFailure, runAutomatic, runFromKey } from './dispatch'
 import { __resetRegistryForTest, register, type KeyContext } from './registry'
 
 beforeEach(() => {
@@ -74,6 +74,97 @@ describe('fireAndForget (ADR-0055 fire-and-forget safety net)', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(warn).toHaveBeenCalled()
+  })
+})
+
+describe('fireAndForget (failure band — failure-reporting rule a)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  it('a synchronous throw and an async reject each show a band with the command id and the error, and no key', async () => {
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error('nope') } })
+    register({ id: 'later', title: () => 'Later', run: () => Promise.reject('refused') })
+    fireAndForget('boom')
+    expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'boom', message: 'nope' })])
+    fireAndForget('later')
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(2))
+    expect(keyFailures()[1]).toMatchObject({ key: null, commandId: 'later', message: 'refused' })
+  })
+
+  it('one band per command: a repeat replaces its text; the same command run by a key keeps its own band', () => {
+    let n = 0
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error(`n${++n}`) } })
+    fireAndForget('boom')
+    fireAndForget('boom')
+    expect(keyFailures().map(f => f.message)).toEqual(['n2'])
+    runFromKey('boom', {}, { key: 'f2', area: 'global', args: {}, target: null, areaElement: document, repeat: false })
+    expect(keyFailures().map(f => f.key)).toEqual([null, 'F2'])
+  })
+
+  it('reportClickFailure (work the caller runs itself) warns and shows the same band', () => {
+    reportClickFailure('tab.switch', new Error('gone'))
+    expect(console.warn).toHaveBeenCalledWith("[commands] 'tab.switch' failed:", expect.any(Error))
+    expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'tab.switch', message: 'gone' })])
+  })
+})
+
+// settings-ui rule 6: an unknown outcome is no answer, not a failure — the command may have been applied.
+describe('a lost answer (outcome unknown)', () => {
+  const key: KeyContext = { key: 'ctrl+k', area: 'global', args: {}, target: null, areaElement: document, repeat: false }
+
+  it.each<[string, () => unknown]>([
+    ['a connection lost after the send', () => new OutcomeUnknownError('connection lost')],
+    ["the daemon's TIMEOUT", () => new BusCommandError({ code: 'TIMEOUT', message: 'no outcome yet' })],
+    ["the daemon's OUTCOME_UNKNOWN", () => new BusCommandError({ code: 'OUTCOME_UNKNOWN', message: 'lost' })],
+  ])('%s: the click, caller-run and key bands carry no error, and no log line says failed', async (_label, lost) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    register({ id: 'send', title: () => 'Send', run: () => Promise.reject(lost()) })
+    fireAndForget('send')
+    reportClickFailure('own', lost())
+    runFromKey('send', {}, key)
+    runAutomatic('send')
+    // Only this file's lines: a module it loads may warn on its own.
+    const lines = () => warn.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('[commands]'))
+    await vi.waitFor(() => expect(lines()).toHaveLength(4))
+    const bands = keyFailures().map(f => [f.key, f.commandId, f.message])
+    expect(bands).toHaveLength(3)
+    expect(bands).toEqual(expect.arrayContaining([[null, 'own', null], [null, 'send', null], ['Ctrl+K', 'send', null]]))
+    for (const line of lines()) {
+      expect(line).toContain('no answer')
+      expect(line).not.toContain('failed')
+    }
+  })
+
+  it('a refusal of the daemon is still a failure with its text', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    reportClickFailure('own', new BusCommandError({ code: 'CONFLICT', message: 'taken' }))
+    expect(keyFailures()[0].message).toBe('CONFLICT: taken')
+  })
+
+  it('a lost answer the command declares expected (quietKeyFailures) shows no band', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    register({ id: 'send', title: () => 'Send', quietKeyFailures: () => true, run: () => Promise.reject(new OutcomeUnknownError('connection lost')) })
+    runFromKey('send', {}, key)
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("'send'"), expect.anything()))
+    expect(keyFailures()).toEqual([])
+  })
+})
+
+describe('runAutomatic (nobody acted — failure-reporting rule c)', () => {
+  it('runs with the human mark; a throw and a reject are only warned — no band', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = vi.fn()
+    register({ id: 'ok', title: () => 'ok', run: spy })
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error('nope') } })
+    register({ id: 'later', title: () => 'Later', run: () => Promise.reject('refused') })
+    runAutomatic('ok', { a: 1 })
+    expect(spy).toHaveBeenCalledWith({ a: 1 }, { human: true })
+    runAutomatic('boom')
+    runAutomatic('later')
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[commands] 'later' failed (async):", 'refused'))
+    expect(warn).toHaveBeenCalledWith("[commands] 'boom' failed:", expect.any(Error))
+    expect(keyFailures()).toEqual([])
   })
 })
 

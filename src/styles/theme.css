@@ -1,10 +1,12 @@
 :root[data-theme='dark']  { --bg: #1f1f1f; --bg-secondary: #1f1f1f; --surface-elevated: #2a2a2a; --text: #ececec; --text-muted: #a9a9a9; --border: #3a3a3a; --accent: #4a9eff; --status-running: #3fb950; /* active (Running) glyph color — green readable on the dark bg (ADR-0062 color revision) */ --status-blocked: #e3b341; /* warning color, also for an item that cannot be opened due to its last failure (ADR-0173) */ --scrollbar-thumb: rgba(255, 255, 255, 0.24); /* light translucent thumb on the dark bg */ --status-danger: #f08a84; /* danger text, error text and border; a danger button's fill is --danger-fill */ }
 :root[data-theme='light'] { --bg: #ffffff; --bg-secondary: #ffffff; --surface-elevated: #ffffff; --text: #1f1f1f; --text-muted: #474747; --border: #e0e0e0; --accent: #0b57d0; --status-running: #188038; /* active (Running) glyph color — green readable on the light bg (ADR-0062 color revision) */ --status-blocked: #a25900; /* warning color, also for an item that cannot be opened due to its last failure (ADR-0173) — #b06000 darkened until it is 4.5:1 on a hovered, a selected and an unfocused selected row */ --scrollbar-thumb: rgba(0, 0, 0, 0.28); /* dark translucent thumb on the light bg */ --status-danger: #b3261e; }
 :root[data-theme='e-ink']  { --bg: #ffffff; --bg-secondary: #ffffff; --surface-elevated: #ffffff; --text: #000000; --text-muted: #000000; --border: #000; --accent: #000; --status-running: var(--text-muted); /* e-ink neutralizes color — Running is also muted (neutral), leaving only the shape (keeps the ADR-0062 e-ink intent, exception to the color revision) */ --status-blocked: var(--text); /* e-ink neutralizes color — the forbidden marker uses the body color so only the shape remains */ --scrollbar-thumb: rgba(0, 0, 0, 0.32); /* dark translucent thumb on the white high-contrast bg (e-ink emphasis) */ --status-danger: var(--text); /* e-ink neutralizes color — danger is told apart by bar shape */ }
-/* Company (harness vendor) marker colors — the vendor block, kept on rows of its own (the harness-word gate excepts these lines). */
+/* Company (harness vendor) marker colors — the vendor block. */
+/* harness-word-gate-begin vendor-colors */
 :root[data-theme='dark']  { --vendor-claude: #d97757; --vendor-codex: #c9c9c9; /* company marker color — the icon shape is a placeholder until finalized (user decision 2026-09-29) */ }
 :root[data-theme='light'] { --vendor-claude: #d97757; --vendor-codex: var(--text-muted); /* the dark theme's light gray is invisible on a white bg */ }
 :root[data-theme='e-ink']  { --vendor-claude: var(--text); --vendor-codex: var(--text); /* e-ink neutralizes color — company is told apart by icon shape */ }
+/* harness-word-gate-end vendor-colors */
 
 /* Native scrollbars and form controls follow the theme through `color-scheme`, set once on :root so it also covers portals and the
    launch-block window — WebView2 draws them light unless told the scheme. e-ink is a light scheme. */
@@ -50,9 +52,11 @@
 :root[data-theme='light'] { --usage-ok: var(--status-running); --usage-warn: var(--status-blocked); --usage-danger: var(--status-danger); --usage-none: var(--text-muted); --usage-badge: var(--status-blocked); --usage-ok-fill: var(--usage-ok); --usage-warn-fill: var(--usage-warn); --usage-danger-fill: var(--usage-danger); --usage-track: color-mix(in srgb, var(--text-muted) 25%, transparent); --usage-bar-border: 0 solid transparent; --usage-danger-border: 0 solid transparent; --usage-stale: var(--status-blocked); }
 :root[data-theme='e-ink']  { --usage-ok: var(--status-running); --usage-warn: var(--status-blocked); --usage-danger: var(--status-danger); --usage-none: var(--text-muted); --usage-badge: var(--text); --usage-ok-fill: color-mix(in srgb, var(--text) 73%, var(--bg)); /* gray: black is the danger fill */ --usage-warn-fill: repeating-linear-gradient(45deg, var(--text) 0 1px, transparent 1px 4px); --usage-danger-fill: var(--text); --usage-track: transparent; --usage-bar-border: 1px solid var(--text); --usage-danger-border: 2px solid var(--text); --usage-stale: var(--status-blocked); }
 /* Usage-slot company icon colors — aliases of the vendor block. */
+/* harness-word-gate-begin usage-vendor-colors */
 :root[data-theme='dark']  { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
 :root[data-theme='light'] { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
 :root[data-theme='e-ink']  { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
+/* harness-word-gate-end usage-vendor-colors */
 
 /* Raised surfaces, fields and buttons (ADR-0546). `--bg` = page and field fill; `--bg-secondary` = a panel beside the content, the same surface
    as the page and parted from it by `--border`; anything that floats or is raised (card, dialog, menu, popup, chat box, code block) = `--surface-elevated`.

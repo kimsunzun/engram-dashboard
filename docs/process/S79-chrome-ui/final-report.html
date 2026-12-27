@@ -87,7 +87,7 @@ details{margin:12px 0;background:#262626;border:1px solid #3a3a3a;border-radius:
 <h2 id="left">남은 문제</h2>
 <p>모두 추적 문서에 적었고 고치지 않았습니다.</p>
 <div class="q"><h3>되돌린 프리셋이 계속 “저장 안 됨”으로 보임 (T-329)</h3><p>프리셋을 고치고 설정 톱니를 누른 뒤 돌아와 바로 [되돌리기]를 누르면, 내용은 되돌아갔는데 “저장 안 됨 1”과 ● 표시가 남습니다. 라이브러리를 다시 읽으면 사라지고 <b>파일 내용은 잘못되지 않습니다.</b> 관련 코드는 이번에 바꾸지 않았으므로 전부터 있던 버그로 보입니다.</p><div class="r one sm"><figure><figcaption>되돌린 뒤에도 “1 unsaved”가 남은 화면 (실제 앱)</figcaption><a href="final-report/live/f3-stale-unsaved-after-revert.webp" target="_blank"><img loading="lazy" src="final-report/live/f3-stale-unsaved-after-revert.webp" alt="되돌린 뒤에도 “1 unsaved”가 남은 화면 (실제 앱)"></a></figure></div></div>
-<ul><li>막힌 프리셋을 고쳐도 에이전트를 다시 켤 때까지 트리에 막힘 표시가 남습니다. (T-320)</li><li>e-ink에서는 틀린 입력칸이 정상 칸과 거의 같아 보입니다. (T-320)</li><li>라이트에서는 참조 그래프의 흐린 항목과 작은 전체 지도의 테두리가 거의 안 보입니다. (T-320)</li><li>라이브러리가 깨진 프리셋을 <code>yaml-syntax</code>라는 내부 이름으로 알립니다. (T-320)</li></ul>
+<ul><li>막힌 프리셋을 고쳐도 에이전트를 다시 켤 때까지 트리에 막힘 표시가 남습니다. (T-340)</li><li>e-ink에서는 틀린 입력칸이 정상 칸과 거의 같아 보입니다. (T-340)</li><li>라이트에서는 참조 그래프의 흐린 항목과 작은 전체 지도의 테두리가 거의 안 보입니다. (T-340)</li><li>라이브러리가 깨진 프리셋을 <code>yaml-syntax</code>라는 내부 이름으로 알립니다. (T-340)</li></ul>
 </main><script>
 document.querySelectorAll('.sw button').forEach(b=>b.onclick=()=>{const t=b.dataset.t;document.querySelectorAll('.sw button').forEach(x=>x.setAttribute('aria-pressed',x===b));document.querySelectorAll('a[data-n]').forEach(a=>{const s='final-report/'+t+'/'+a.dataset.n+'.webp';a.href=s;a.firstElementChild.src=s})})
 </script></body></html>

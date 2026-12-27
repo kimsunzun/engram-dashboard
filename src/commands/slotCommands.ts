@@ -8,7 +8,8 @@ import { closeAsking, slotFrame } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { useViewStore, readWindowLabelFromHash } from '../store/viewStore'
 import type { SplitDir } from '../api/layoutTypes'
-import { register, type CommandArgs, type LeaveTarget } from './registry'
+import { leavesSlot } from './leavesSlot'
+import { register } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
 /** The execution context argument of the common slot-op commands (a single bag, ADR-0055). */
@@ -27,11 +28,6 @@ function requireCoords(args: SlotCtx | undefined, cmd: string): { viewId: string
   if (typeof viewId !== 'string' || viewId.length === 0) throw new Error(`[${cmd}] viewId required`)
   if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${cmd}] slotId required`)
   return { viewId, slotId }
-}
-
-/** ADR-0512: a person's call removes the slot's panel from the page — asked about with the coordinates as given. */
-function leavesSlot(args?: CommandArgs): LeaveTarget | null {
-  return args !== undefined && typeof args.slotId === 'string' ? { slots: [args.slotId], args } : null
 }
 
 function registerSplit(id: string, title: () => string, dir: SplitDir): void {

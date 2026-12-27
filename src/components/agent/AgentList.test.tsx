@@ -1591,6 +1591,52 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     vi.mocked(console.error).mockRestore()
   })
 
+  // T-249 (6)
+  it.each<['spawnProfile' | 'deleteProfile' | 'renameProfile', 'agent.activateMayFinish' | 'agent.cancelReservedMayFinish' | 'agent.renameMayFinish', () => void]>([
+    ['spawnProfile', 'agent.activateMayFinish', () => fireEvent.doubleClick(rowOf('p1'))],
+    ['deleteProfile', 'agent.cancelReservedMayFinish', () => {
+      fireEvent.contextMenu(rowOf('p1'))
+      fireEvent.click(screen.getByText(t('agent.rowCancelReserved')))
+    }],
+    ['renameProfile', 'agent.renameMayFinish', () => {
+      fireEvent.contextMenu(rowOf('p1'))
+      fireEvent.click(screen.getByText(t('agent.rowRename')))
+      const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
+      fireEvent.change(input, { target: { value: 'new name' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    }],
+  ])('%s whose answer was lost says it may still finish, marks no refusal, and re-reads the profiles', async (call, key, act_) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    clientMock[call].mockRejectedValueOnce(new OutcomeUnknownError('connection lost'))
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    refreshProfilesMock.mockClear()
+    act_()
+    await flush()
+    expect(errorOf('p1')).toBe(t(key))
+    expect(document.querySelector('[data-agent-row="p1"] [data-agent-glyph]')?.getAttribute('data-agent-glyph-shape')).not.toBe('blocked')
+    expect(refreshProfilesMock).toHaveBeenCalledTimes(1)
+    error.mockRestore()
+  })
+
+  it('stop whose answer was lost says it may still finish; one the daemon refused says it failed', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    const stop = async () => {
+      fireEvent.contextMenu(rowOf('a1'))
+      fireEvent.click(screen.getByText('Stop'))
+      await flush()
+    }
+    clientMock.killAgent.mockRejectedValueOnce(new OutcomeUnknownError('connection lost'))
+    await stop()
+    expect(errorOf('a1')).toBe(t('agent.killMayFinish'))
+    clientMock.killAgent.mockRejectedValueOnce(new Error('no such agent'))
+    await stop()
+    expect(errorHoverOf('a1')).toBe(t('agent.killFailed', { err: 'Error: no such agent' }))
+    error.mockRestore()
+  })
+
   it('a made copy whose profile re-read fails is not "Duplicate failed" — the re-read failure is only logged', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     clientMock.busCommand.mockImplementation(async (name: string) =>

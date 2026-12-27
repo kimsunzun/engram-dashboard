@@ -69,6 +69,14 @@ type RowMenu = {
   kind: 'running' | 'reserved' | 'remote'
 }
 
+/** The line of an agent action whose answer was lost, by action. */
+type MayFinishKey =
+  | 'agent.activateMayFinish'
+  | 'agent.killMayFinish'
+  | 'agent.cancelReservedMayFinish'
+  | 'agent.renameMayFinish'
+  | 'agent.reparentMayFinish'
+
 /** A row's action failure, untranslated — the message is made where shown (`rowErrorText`) so it follows a language switch (ADR-0373). `err` is the raw error as text. */
 type RowError =
   | {
@@ -78,6 +86,7 @@ type RowError =
         | 'agentTree.duplicateMayFinish'
         // On a row of another PC's agent.
         | 'agentTree.copyMailAddressFailed'
+        | MayFinishKey
     }
   | {
       key:
@@ -705,6 +714,17 @@ export default function AgentList() {
       return next
     })
 
+  /**
+   * Whether `e` is a lost answer (past the shell's wait, the connection dropped): the action may have been applied, so the row says that
+   * instead of "failed" and the profile list is read again. `false` = a real failure, left to the caller.
+   */
+  const answerLost = (agentId: string, tag: string, e: unknown, key: MayFinishKey): boolean => {
+    if (!isNoAnswer(e)) return false
+    setError(agentId, { key })
+    refreshProfiles().catch(err => console.error(`[refreshProfiles] after ${tag} agent=${agentId}`, err))
+    return true
+  }
+
   // Activate a reserved node (spawnProfile) — same restore UX as AgentTree.
   // ★Make the row say what the answer says★: double-click → `pending` (spinner) until the answer arrives → on refusal `rejected` (forbidden marker) at once, on success drop the marker and return to the usual status glyph. Green only after activation actually succeeded.
   const activateReserved = (agentId: string) => {
@@ -727,6 +747,7 @@ export default function AgentList() {
       e => {
         endLaunch()
         console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
+        if (answerLost(agentId, 'spawnProfile', e, 'agent.activateMayFinish')) return
         launchRefused(agentId, e, true)
       },
     )
@@ -896,6 +917,7 @@ export default function AgentList() {
       .killAgent(agentId)
       .catch(e => {
         console.error('[kill]', e)
+        if (answerLost(agentId, 'kill', e, 'agent.killMayFinish')) return
         setError(agentId, { key: 'agent.killFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
@@ -910,6 +932,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[deleteProfile]', e)
+        if (answerLost(agentId, 'deleteProfile', e, 'agent.cancelReservedMayFinish')) return
         setError(agentId, { key: 'agent.cancelReservedFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
@@ -928,6 +951,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[reparentProfile]', e)
+        if (answerLost(childId, 'reparentProfile', e, 'agent.reparentMayFinish')) return
         setError(childId, { key: 'agent.reparentFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(childId))
@@ -956,6 +980,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[renameProfile]', e)
+        if (answerLost(node.id, 'renameProfile', e, 'agent.renameMayFinish')) return
         setError(node.id, { key: 'agent.renameFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(node.id))

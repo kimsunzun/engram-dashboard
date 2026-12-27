@@ -512,7 +512,17 @@ pub(crate) fn quiet(port: u16) -> NetworkSettings {
 
 /// A started PC with its key made and its helpers off — its ID and the address it will listen on.
 pub(crate) async fn test_pc(dir: &TempDir, host: Option<Host>) -> (PeerLink, PeerId, SocketAddr) {
-    let link = start_test_link(dir.path(), &Locks::default(), &Arc::default(), host).await;
+    test_pc_on(dir, host, Arc::new(SystemClock)).await
+}
+
+/// [`test_pc`] on `clock`.
+pub(crate) async fn test_pc_on(
+    dir: &TempDir,
+    host: Option<Host>,
+    clock: Arc<dyn engram_dashboard_transport::Clock>,
+) -> (PeerLink, PeerId, SocketAddr) {
+    let link =
+        start_test_link_on(dir.path(), &Locks::default(), &Arc::default(), host, clock).await;
     let port = free_port();
     link.set_network(quiet(port)).unwrap();
     let id = link.ensure_identity().unwrap();
