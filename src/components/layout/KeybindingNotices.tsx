@@ -16,6 +16,7 @@ import NoticeBand from './NoticeBand'
 
 function failureSentence({ key, commandId, message }: KeyFailure): string {
   const command = getCommand(commandId)?.title() ?? commandId
+  if (message === null) return key === null ? t('commandFailure.mayFinish', { command }) : t('keybindings.keyRunMayFinish', { key, command })
   return key === null
     ? t('commandFailure.failed', { command, error: message })
     : t('keybindings.keyRunFailed', { key, command, error: message })
@@ -30,7 +31,7 @@ export function KeyFailureNotices() {
       {failures.map(f => (
         <NoticeBand
           key={f.id}
-          severity="danger"
+          severity={f.message === null ? 'warning' : 'danger'}
           role="alert"
           data-key-failure={f.commandId}
           dismissLabel={f.key === null ? t('commandFailure.dismiss') : t('keybindings.dismissKeyRunFailed')}

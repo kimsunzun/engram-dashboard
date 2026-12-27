@@ -2177,7 +2177,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
 
   it.each<[string, () => unknown, string]>([
     ['the input lease refusal (a bare string)', () => INPUT_LOCKED_REFUSAL, INPUT_LOCKED_REFUSAL],
-    ['a connection dropped during the write', () => new Error('connection lost'), 'connection lost'],
+    ['an Error', () => new Error('write failed'), 'write failed'],
   ])('a failed send — %s — shows one failure band naming the key and the command, and the waiting state reverts', async (_label, error, text) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientMock.writeStdin = vi.fn(async () => {
@@ -2197,6 +2197,20 @@ describe('RichSlot(live) — Enter through the keymap', () => {
     // Nothing went out, so the first-run screen is back and nothing is awaited.
     expect(document.querySelector('[data-rich-empty="1"]')).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  it('a send whose answer was lost shows one band saying it may still finish, not a failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.writeStdin = vi.fn(async () => {
+      throw new OutcomeUnknownError('connection lost')
+    })
+    render(<KeyFailureNotices />)
+    await mountWithDraft()
+    fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
+    await flush()
+    expect(screen.getAllByRole('alert').map((b) => b.firstElementChild?.textContent)).toEqual([
+      t('keybindings.keyRunMayFinish', { key: 'Enter', command: t('chat.sendCommand') }),
+    ])
   })
 
   it('a send that goes out shows no failure band', async () => {

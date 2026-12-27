@@ -43,6 +43,23 @@ describe('KeyFailureNotices', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  // settings-ui rule 6: no answer is not a failure.
+  it.each(['en', 'ko'] as const)('no answer (%s): a warning band says the command may still finish, for a click and a key; a later failure replaces it', language => {
+    act(() => setLanguage(language))
+    render(<KeyFailureNotices />)
+    act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: null }))
+    act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: null }))
+    const bands = screen.getAllByRole('alert')
+    expect(bands.map(b => b.firstElementChild?.textContent)).toEqual([
+      t('commandFailure.mayFinish', { command: t('tab.next') }),
+      t('keybindings.keyRunMayFinish', { key: 'Ctrl+Tab', command: t('tab.next') }),
+    ])
+    for (const band of bands) expect(band.className).toContain('bg-[var(--band-warning-bg)]')
+    act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: 'refused' }))
+    expect(screen.getAllByRole('alert')).toHaveLength(2)
+    expect(screen.getAllByRole('alert')[0].className).toContain('bg-[var(--band-danger-bg)]')
+  })
+
   it('switching ui.language with a band open redraws the sentence and the command title in the new language', () => {
     act(() => setLanguage('en'))
     render(<KeyFailureNotices />)

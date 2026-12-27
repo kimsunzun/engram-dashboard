@@ -4,11 +4,13 @@
 //   - runFromKey(id, args, key) ← the keymap: a failure is a warn and a band naming the key.
 //   - runAutomatic(id, args)   ← the screen itself, nobody acted: a failure is only a warn (rule c).
 //   - run(id, args)            ← cdp/__engramCmd/await call sites: expose the return · throw as is (await · error observation).
+//   A lost answer is no failure (settings-ui rule 6): the band says the command may still finish (`bandMessage`).
 //   Click/key consumers must reuse these helpers (do not reimplement the safety net — this file is the copy template).
 
 import { reportKeyFailure } from '../keymap/keyFailures'
 import { keyLabel } from '../keymap/labels'
 import { loggable } from '../lib/launchFeedback'
+import { isNoAnswer } from '../lib/refusalCode'
 import { getCommand, runAsHuman } from './registry'
 import type { CommandArgs, KeyContext } from './registry'
 
@@ -31,7 +33,11 @@ function runGuarded(id: string, args: CommandArgs | undefined, failed: (err: unk
 
 function warnFailure(id: string, err: unknown, how: string): void {
   // ADR-0348: a launch refusal is logged without the rows it carries (`loggable`).
-  console.warn(`[commands] '${id}' failed${how}:`, loggable(err))
+  console.warn(`[commands] '${id}' ${outcomeWord(err)}${how}:`, loggable(err))
+}
+
+function outcomeWord(err: unknown): string {
+  return isNoAnswer(err) ? 'no answer' : 'failed'
 }
 
 /** For a person's click that does not await the result: a failure is a warn line and a band naming the command, one band per command. */
@@ -45,7 +51,7 @@ export function fireAndForget(id: string, args?: CommandArgs): void {
  */
 export function reportClickFailure(id: string, err: unknown, how = ''): void {
   warnFailure(id, err, how)
-  reportKeyFailure({ key: null, commandId: id, message: errorText(err) })
+  reportKeyFailure({ key: null, commandId: id, message: bandMessage(err) })
 }
 
 /** For a run the screen starts itself, with nobody waiting on it: as [`fireAndForget`], but a failure is only a warn line (rule c). */
@@ -53,7 +59,9 @@ export function runAutomatic(id: string, args?: CommandArgs): void {
   runGuarded(id, args, (err, how) => warnFailure(id, err, how))
 }
 
-function errorText(err: unknown): string {
+/** `KeyFailure.message` of `err`: its text, or `null` when the answer was lost. */
+function bandMessage(err: unknown): string | null {
+  if (isNoAnswer(err)) return null
   return err instanceof Error ? err.message : String(err)
 }
 
@@ -71,14 +79,14 @@ function expectedFailure(id: string, err: unknown): boolean {
 
 /**
  * The keymap's run: as [`fireAndForget`] (human path, nothing propagates), with the key context handed to the run, and a failure —
- * sync throw or async reject — shown as a band naming the key, the command title and the error, one band per key and command,
+ * sync throw or async reject — shown as a band naming the key, the command title and the error (a lost answer: that it may still finish), one band per key and command,
  * unless the command declares that failure expected (`quietKeyFailures`, ADR-0237), which keeps only the warn line.
  */
 export function runFromKey(id: string, args: CommandArgs, key: KeyContext): void {
   const fail = (err: unknown): void => {
-    console.warn(`[commands] '${id}' failed (key ${key.key}):`, loggable(err))
+    console.warn(`[commands] '${id}' ${outcomeWord(err)} (key ${key.key}):`, loggable(err))
     if (expectedFailure(id, err)) return
-    reportKeyFailure({ key: keyLabel(key.key), commandId: id, message: errorText(err) })
+    reportKeyFailure({ key: keyLabel(key.key), commandId: id, message: bandMessage(err) })
   }
   try {
     Promise.resolve(runAsHuman(id, args, key)).catch(fail)

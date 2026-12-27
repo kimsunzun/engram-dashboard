@@ -11,10 +11,13 @@ import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
 import { CommandFailure, run, runAsHuman } from './registry'
-import { LaunchRefusedError } from '../api/agentClient'
+import { LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
+import { SHELL_SENT_OUTCOME_UNKNOWN } from '../api/tauriTransport'
 import { useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
 import { useViewStore } from '../store/viewStore'
 import type { CachedView, WindowTabsPayload } from '../store/viewStore'
+import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
+import { fireAndForget } from './dispatch'
 import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
 import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from '../slots/settings/settingsTabs'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
@@ -656,6 +659,44 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     expect(err).not.toBeInstanceOf(LaunchRefusedError)
     expect(err).not.toBeInstanceOf(CommandFailure)
     expect((err as Error).message).toBe('no such window')
+  })
+
+  // The timeout text is `reply_timeout_text` of `src-tauri/src/daemon_client/link/errors.rs` (`tauriTransport.test.ts` pins the two together).
+  it.each([
+    ['the link dropped after the send', SHELL_SENT_OUTCOME_UNKNOWN],
+    ['the reply timeout', 'daemon reply timeout — the connection is alive but the daemon sent no reply (over 150s)'],
+  ])("a lost answer (%s) is an OutcomeUnknownError that reads as the plain Error did; a click's band shows no error", async (_label, message) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    shellSpawn(() => {
+      throw { message, launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
+    })
+    const args = { cwd: 'C:/w', harness: 'claude', window: 'main' }
+    const err = await (run('agent.spawnInto', args) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
+    expect((err as Error).message).toBe(message)
+    expect(String(err)).toBe(`Error: ${message}`)
+    __resetKeyFailuresForTest()
+    fireAndForget('agent.spawnInto', args)
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()[0]).toMatchObject({ commandId: 'agent.spawnInto', message: null })
+    __resetKeyFailuresForTest()
+    warn.mockRestore()
+  })
+
+  it('a spawn that was not sent stays a plain Error', async () => {
+    const message = 'daemon disconnected — command not sent (safe to resend)'
+    shellSpawn(() => {
+      throw { message, launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', harness: 'claude', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((err as Error).message).toBe(message)
+    expect(err).not.toBeInstanceOf(OutcomeUnknownError)
   })
 
   it("a start that was not placed is a CONFLICT with the live agent and its rows; the rows go over, unacknowledged", async () => {

@@ -31,7 +31,7 @@ vi.mock('../api/localOs', () => ({
 
 import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
-import { INPUT_LOCKED_REFUSAL, LaunchRefusedError } from '../api/agentClient'
+import { INPUT_LOCKED_REFUSAL, LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { fireAndForget, runFromKey } from './dispatch'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import type { KeyContext } from './registry'
@@ -396,6 +396,18 @@ describe('agent.cancelQueuedInput', () => {
     fireAndForget('agent.cancelQueuedInput', { agentId: 'a1', inputId: 'q2' })
     await Promise.resolve()
     expect(clientMock.cancelQueuedInput).toHaveBeenCalledWith('a1', 'q2')
+  })
+
+  // settings-ui rule 6: the band says no answer came, not that the cancel failed.
+  it('a ✕ whose answer was lost shows a band without an error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    __resetKeyFailuresForTest()
+    clientMock.cancelQueuedInput.mockRejectedValueOnce(new OutcomeUnknownError('connection lost'))
+    fireAndForget('agent.cancelQueuedInput', { agentId: 'a1', inputId: 'q2' })
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()[0]).toMatchObject({ key: null, commandId: 'agent.cancelQueuedInput', message: null })
+    __resetKeyFailuresForTest()
+    warn.mockRestore()
   })
 })
 

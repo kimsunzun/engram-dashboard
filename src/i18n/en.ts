@@ -408,6 +408,7 @@ export const en = {
     setCommand: 'Set keyboard shortcut',
     resetCommand: 'Reset keyboard shortcuts',
     keyRunFailed: 'Shortcut {key} ({command}) failed: {error}',
+    keyRunMayFinish: 'Shortcut {key} ({command}) may still finish — check before trying again.', // Its answer was lost.
     dismissKeyRunFailed: 'Dismiss shortcut notice',
     rowsSkipped:
       'Some entries in keybindings.json were not applied ({count}). Ask an agent to check them with keybindings.list.',
@@ -1198,9 +1199,10 @@ export const en = {
     title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.
     close: 'Close',
   },
-  // The band of a click whose command failed (`KeybindingNotices.tsx`); a key's is `keybindings.keyRunFailed`.
+  // The band of a click whose command failed or whose answer was lost (`KeybindingNotices.tsx`); a key's are `keybindings.keyRunFailed` · `keyRunMayFinish`.
   commandFailure: {
     failed: '{command} failed: {error}',
+    mayFinish: '{command} may still finish — check before trying again.',
     dismiss: 'Dismiss notice',
   },
 } as const

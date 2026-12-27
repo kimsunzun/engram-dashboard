@@ -360,6 +360,7 @@ export const ko = {
     setCommand: '단축키 지정',
     resetCommand: '단축키 초기화',
     keyRunFailed: '단축키 {key}({command}) 실행 실패: {error}',
+    keyRunMayFinish: '단축키 {key}({command}) 실행이 아직 끝날 수 있습니다 — 다시 시도하기 전에 확인하세요.',
     dismissKeyRunFailed: '단축키 알림 닫기',
     rowsSkipped: 'keybindings.json의 일부 항목이 적용되지 않았습니다({count}개). 에이전트에게 keybindings.list로 확인해 달라고 하세요.',
     fileNewer: 'keybindings.json이 이 앱의 더 새 버전으로 저장되어 단축키 변경이 적용되지 않았습니다. 파일은 그대로 둡니다.',
@@ -1119,6 +1120,7 @@ export const ko = {
   },
   commandFailure: {
     failed: '{command} 실패: {error}',
+    mayFinish: '{command} 실행이 아직 끝날 수 있습니다 — 다시 시도하기 전에 확인하세요.',
     dismiss: '알림 닫기',
   },
 } as const

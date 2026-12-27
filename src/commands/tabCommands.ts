@@ -13,6 +13,7 @@ import type {
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
+import { shellOutcomeUnknown } from '../api/tauriTransport'
 import { closeAsking, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { registerDefaultKeybindings } from '../keymap/rows'
@@ -399,7 +400,7 @@ function isSpawnIntoRefusal(e: unknown): e is SpawnIntoRefusal {
  * A `spawn_into` refusal handed to the screen's launch consumer, then made the thrown error: a launch block or a created-asleep agent
  * is a [`LaunchRefusedError`]; a start that was not placed is a `CONFLICT` [`CommandFailure`] with `{agent_id, notices}` — the shell
  * bus `agent.spawnInto`'s placement refusal — and its notices reach the consumer too, shown and never acknowledged (a refusal
- * carries no token, so the set shows again on the next launch). Any other rejection passes as is.
+ * carries no token, so the set shows again on the next launch); a lost answer is an `OutcomeUnknownError`. Any other rejection passes as is.
  */
 // ADR-0348
 // ADR-0491
@@ -410,7 +411,7 @@ function spawnIntoFailure(e: unknown): unknown {
     receiveLaunchNotices(e.live_agent_id, notices, null, false)
     return new CommandFailure('CONFLICT', e.message, { agent_id: e.live_agent_id, notices })
   }
-  if (e.launch_blocked == null && e.created_agent_id == null) return new Error(e.message)
+  if (e.launch_blocked == null && e.created_agent_id == null) return shellOutcomeUnknown(e.message) ?? new Error(e.message)
   const refusal = new LaunchRefusedError(e.message, readLaunchBlocked(e.launch_blocked), e.created_agent_id)
   receiveLaunchRefusal(null, refusal)
   return refusal

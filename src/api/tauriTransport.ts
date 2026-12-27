@@ -39,9 +39,14 @@ export const SHELL_SENT_OUTCOME_UNKNOWN =
  */
 const SHELL_REPLY_TIMEOUT_START = 'daemon reply timeout — the connection is alive but the daemon sent no reply (over '
 
-/** Whether a rejection of the shell's `forward_daemon_command` is one of its two texts that leave the outcome unknown. */
-function isShellOutcomeUnknown(e: unknown): e is string {
-  return typeof e === 'string' && (e === SHELL_SENT_OUTCOME_UNKNOWN || e.startsWith(SHELL_REPLY_TIMEOUT_START))
+/**
+ * The text of a shell command that waited on the daemon, typed: an `OutcomeUnknownError` when it is one of the shell's two texts that
+ * leave the outcome unknown, else `null`. ★A direct invoke whose rejection carries that text goes through this too★ (`spawn_into`) —
+ * untyped, its lost answer reads as a failure. `bare` as in `OutcomeUnknownError`.
+ */
+export function shellOutcomeUnknown(text: unknown, opts: { bare?: boolean } = {}): OutcomeUnknownError | null {
+  if (typeof text !== 'string') return null
+  return text === SHELL_SENT_OUTCOME_UNKNOWN || text.startsWith(SHELL_REPLY_TIMEOUT_START) ? new OutcomeUnknownError(text, opts) : null
 }
 
 // Field names of the two usage payloads the shell gives the webview — no ts bindings (elements are protocol types), so matched by hand. Canonical =
@@ -522,7 +527,7 @@ export class TauriTransport implements Transport {
         }
       },
       (e: unknown) => {
-        throw isShellOutcomeUnknown(e) ? new OutcomeUnknownError(e, { bare: true }) : e
+        throw shellOutcomeUnknown(e, { bare: true }) ?? e
       },
     )
   }
