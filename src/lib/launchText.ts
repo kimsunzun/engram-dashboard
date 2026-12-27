@@ -20,7 +20,7 @@ const FOLDER_ITEM_PREFIX = 'folder:'
 const WORKING_FOLDER_PREFIX = 'working-folder:'
 const COMMAND_LINE_PREFIX = 'command-line:'
 
-/** The two repair hints of a `tag-key-renamed` row — agent `library_commands.rs` `tag_key_fix`, restated (a test reads them from there). */
+/** The two repair hints of a `tag-key-renamed` row — agent `library_commands/preset_verbs.rs` `tag_key_fix`, restated (a test reads them from there). */
 export const TAG_KEY_FIX_RENAME = 'rename the key to harness'
 export const TAG_KEY_FIX_REMOVE = 'remove the key — this list takes no tag'
 
@@ -281,7 +281,7 @@ function subjectOf(row: ProblemRow): string {
     : t('launch.subjectViaLine', { subject, via: chain, line })
 }
 
-/** The daemon's repair hint of a `tag-key-renamed` row (agent `library_commands.rs` `tag_key_fix`) in the UI language; another hint as sent. */
+/** The daemon's repair hint of a `tag-key-renamed` row (agent `library_commands/preset_verbs.rs` `tag_key_fix`) in the UI language; another hint as sent. */
 function tagKeyFix(fix: string | null): string | null {
   switch (fix) {
     case TAG_KEY_FIX_RENAME:

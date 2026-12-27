@@ -13,6 +13,15 @@ Six items from `../../refactoring/refactor-survey-2026-12-27.md` ("Do now"), non
 
 Later, by the user's word 「나중에 하면되고」: the items under "do with the next change there" and the frontend split (T-148).
 
+## Result (2026-12-28)
+
+| File | Lines before | After |
+|---|---|---|
+| asset-library `edit.rs` | 5,408 | 413 |
+| agent `library_commands.rs` | 5,690 | 44 |
+
+`CommandTable::plug` (command crate) puts a handler into its table and names the command in its refusal; the agent, library and shell tables use it. The daemon's peer table follows later (T-334).
+
 ## Documents
 
 - No TRD: no behaviour changes and no open decision.

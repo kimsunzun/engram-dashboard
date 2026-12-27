@@ -148,6 +148,8 @@ crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · p
 
 # ── files that exist only as test modules (each loaded by a test-only `mod` declaration of its name) — permanent ───────────────
 crates/engram-dashboard-agent/src/commands/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/library_commands/fake.rs · test-module · permanent
+crates/engram-dashboard-agent/src/library_commands/tests.rs · test-module · permanent
 crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
 crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent

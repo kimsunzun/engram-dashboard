@@ -116,6 +116,18 @@ impl CommandTable {
         Ok(())
     }
 
+    /// Plugs one command in while a `make_table` assembles the table — [`CommandTable::insert`] whose refusal is a panic naming the
+    ///   command.
+    ///
+    /// ★Blows up at assembly★: the three things `insert` bounces (name not in the declaration set · duplicate · non-JSON declaration
+    ///   schema) are values the build decides, so they never vary at runtime; the accompanying [`TableError`] says which.
+    /// ★It takes the finished handler, not the body★ — which wrapper runs the body ([`blocking_handler`] and its blocking contract, or
+    ///   another) stays readable at the call site.
+    pub fn plug(&mut self, name: &'static str, handler: Arc<dyn CommandHandler>) {
+        self.insert(name, handler)
+            .unwrap_or_else(|e| panic!("could not plug {name} into the table: {e}"));
+    }
+
     /// Runs one name **by the advertised contract** — not in the table → `None`, `args` untouched (the registry, the next step, carries it
     ///   as is).
     ///
@@ -567,6 +579,61 @@ mod tests {
         assert!(
             serde_json::from_str::<serde_json::Value>(&crate::spec_item_json(&BROKEN_OK)).is_err()
         );
+    }
+
+    /// Each of the three refusals of `insert` stops the assembly with a message naming the command and the refusal.
+    #[test]
+    fn a_plug_the_table_refuses_panics_naming_the_command_and_the_refusal() {
+        static BROKEN: CommandSpec = CommandSpec {
+            name: "fixture.broken",
+            effect: Effect::Read,
+            since: 1,
+            summary: "broken schema",
+            args_schema: "{not json",
+            ok_schema: "{\"type\":\"object\",\"properties\":{}}",
+            errors: &[],
+            args_type: "BrokenArgs",
+            ok_type: "BrokenOk",
+            agent_args: &[],
+            deadline: crate::DeadlineClass::Ordinary,
+        };
+        static WITH_BROKEN: &[&CommandSpec] = &[&PING, &BROKEN];
+
+        for (name, refusal) in [
+            (
+                "fixture.ping",
+                "command already in this table: fixture.ping",
+            ),
+            (
+                "tab.create",
+                "command not declared by this crate: tab.create",
+            ),
+            (
+                "fixture.broken",
+                "declared args/ok schema is not JSON: fixture.broken",
+            ),
+        ] {
+            let mut table = CommandTable::new(WITH_BROKEN);
+            table.plug("fixture.ping", handler());
+            assert!(table.contains("fixture.ping"));
+
+            let payload = crate::testing::with_quiet_panic_hook(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    table.plug(name, handler())
+                }))
+            })
+            .expect_err("a refused plug stops the assembly");
+
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some(format!("could not plug {name} into the table: {refusal}").as_str())
+            );
+            assert_eq!(
+                table.len(),
+                1,
+                "{name}: the refused command is not plugged in"
+            );
+        }
     }
 
     #[test]

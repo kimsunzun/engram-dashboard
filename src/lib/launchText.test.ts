@@ -9,7 +9,7 @@ import { blockReasonText, FOLDER_LISTING_CAP, launchNoticeText, TAG_KEY_FIX_REMO
 import launchTextSource from './launchText.ts?raw'
 import agentLaunchSource from '../../crates/engram-dashboard-agent/src/launch.rs?raw'
 import hookAssemblySource from '../../plugins/builtin-agent-harnesses/src/codex/hook_assembly.rs?raw'
-import libraryCommandsSource from '../../crates/engram-dashboard-agent/src/library_commands.rs?raw'
+import libraryCommandsSource from '../../crates/engram-dashboard-agent/src/library_commands/preset_verbs.rs?raw'
 import backendHooksSource from '../../crates/engram-dashboard-agent/src/backend/hooks.rs?raw'
 import resolveSource from '../../crates/engram-dashboard-asset-library/src/resolve.rs?raw'
 import formatReadSource from '../../crates/engram-dashboard-asset-library/src/format/read.rs?raw'

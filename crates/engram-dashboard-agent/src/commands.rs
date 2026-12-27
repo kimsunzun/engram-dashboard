@@ -12,7 +12,7 @@
 //!
 //! ★`library.*`, `preset.*` and the agent-preset commands are declared here too — their bodies are asset-library's★: this
 //!   crate owns the command vocabulary (ADR-0155 decision 1 · ADR-0311); the handlers and the third port,
-//!   [`LibraryCommandHost`], are in `library_commands.rs` (one `declare_commands!` block per module, so the
+//!   [`LibraryCommandHost`], are in `library_commands/` (one `declare_commands!` block per module, so the
 //!   declarations stay in this block). `agent.new`'s `presets` are judged through that port too. `library.emptyTrash` is
 //!   declared in the same block but is shell only ([`SHELL_ONLY`]): the daemon's entrance refuses it to every control route
 //!   and the control route's list omits it (ADR-0419).
@@ -1569,7 +1569,7 @@ declare_commands! {
         create: Option<bool>,
     } -> ok LibraryAddMountOk {
         // ★The status fields must not differ by a character from `LibraryStatusOk`★ — the pairing destructures it
-        //   (`library_commands.rs`); field meanings: `library.status`.
+        //   (`library_commands/answers.rs`); field meanings: `library.status`.
         daemon_id: String,
         mounts: Vec<MountStatusRow>,
         config: String,
@@ -1591,7 +1591,7 @@ declare_commands! {
         mount: String,
     } -> ok LibraryRemoveMountOk {
         // ★The status fields must not differ by a character from `LibraryStatusOk`★ — the pairing destructures it
-        //   (`library_commands.rs`); field meanings: `library.status`.
+        //   (`library_commands/answers.rs`); field meanings: `library.status`.
         daemon_id: String,
         mounts: Vec<MountStatusRow>,
         config: String,
@@ -1615,7 +1615,7 @@ declare_commands! {
         create: Option<bool>,
     } -> ok LibraryRelocateMountOk {
         // ★The status fields must not differ by a character from `LibraryStatusOk`★ — the pairing destructures it
-        //   (`library_commands.rs`); field meanings: `library.status`.
+        //   (`library_commands/answers.rs`); field meanings: `library.status`.
         daemon_id: String,
         mounts: Vec<MountStatusRow>,
         config: String,
@@ -1667,7 +1667,7 @@ declare_commands! {
         plan_digest: Option<String>,
     } -> ok LibraryRenameMountOk {
         // ★The status fields must not differ by a character from `LibraryStatusOk`★ — the pairing destructures it
-        //   (`library_commands.rs`); field meanings: `library.status`.
+        //   (`library_commands/answers.rs`); field meanings: `library.status`.
         daemon_id: String,
         mounts: Vec<MountStatusRow>,
         config: String,
@@ -1984,7 +1984,7 @@ declare_commands! {
         root_generation: Option<u64>,
     } -> ok LibraryRenameOk {
         // ★The fields must not differ by a character from `LibraryMoveOk`★ — the pairing destructures it
-        //   (`library_commands.rs`); field meanings: `library.move`.
+        //   (`library_commands/answers.rs`); field meanings: `library.move`.
         items: Vec<MoveItemRow>,
         mapping: Vec<MovePairRow>,
         detached: Vec<String>,

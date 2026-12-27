@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use engram_dashboard_command::{blocking_handler, CommandHandler, CommandTable};
+use engram_dashboard_command::{blocking_handler, CommandTable};
 
 use super::handlers::{offloaded_handler, targeted_handler};
 use super::layout_rows::verb_layout_get;
@@ -51,62 +51,43 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
     let mut table = CommandTable::new(COMMAND_SPECS);
 
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "tab.create",
         blocking_handler(move |args: TabCreateArgs| verb_tab_create(&p, args)),
     );
-    plug(
-        &mut table,
-        "tab.switch",
-        targeted_handler(&ports, verb_tab_switch),
-    );
-    plug(
-        &mut table,
-        "tab.close",
-        targeted_handler(&ports, verb_tab_close),
-    );
-    plug(
-        &mut table,
-        "tab.rename",
-        targeted_handler(&ports, verb_tab_rename),
-    );
+    table.plug("tab.switch", targeted_handler(&ports, verb_tab_switch));
+    table.plug("tab.close", targeted_handler(&ports, verb_tab_close));
+    table.plug("tab.rename", targeted_handler(&ports, verb_tab_rename));
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "tab.list",
         blocking_handler(move |args: TabListArgs| verb_tab_list(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.create",
         blocking_handler(move |_: WindowCreateArgs| verb_window_create(&p)),
     );
     // Verbs calling the window state port: the real object waits on main thread work (`window.close` waits for hiding all when it is main; `window.list` reads the OS state per window). (TRD S26-window-chrome §5-2)
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.close",
         offloaded_handler(move |args: WindowCloseArgs| verb_window_close(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.list",
         offloaded_handler(move |_: WindowListArgs| verb_window_list(&p)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.minimize",
         offloaded_handler(move |args: WindowMinimizeArgs| {
             verb_window_act(&p, &args.window, WindowAction::Minimize).map(|_| WindowMinimizeOk {})
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.maximize",
         offloaded_handler(move |args: WindowMaximizeArgs| {
             verb_window_act(&p, &args.window, WindowAction::Maximize).map(|applied| {
@@ -117,8 +98,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.unmaximize",
         offloaded_handler(move |args: WindowUnmaximizeArgs| {
             verb_window_act(&p, &args.window, WindowAction::Unmaximize).map(|applied| {
@@ -129,8 +109,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.raise",
         offloaded_handler(move |args: WindowRaiseArgs| {
             verb_window_act(&p, &args.window, WindowAction::Raise).map(|applied| WindowRaiseOk {
@@ -141,8 +120,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.hideAll",
         offloaded_handler(move |_: WindowHideAllArgs| {
             p.control.hide_all(HideOrigin::Command);
@@ -150,184 +128,128 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.showAll",
         offloaded_handler(move |_: WindowShowAllArgs| {
             show_all_reply(p.control.show_all(Activation::NoSteal))
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.unloadAll",
         offloaded_handler(move |_: WindowUnloadAllArgs| unload_all_reply(p.control.unload_all())),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.getTheme",
         blocking_handler(move |args: WindowGetThemeArgs| verb_window_get_theme(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "window.setTheme",
         blocking_handler(move |args: WindowSetThemeArgs| verb_window_set_theme(&p, args)),
     );
-    plug(
-        &mut table,
-        "slot.split",
-        targeted_handler(&ports, verb_slot_split),
-    );
-    plug(
-        &mut table,
-        "slot.close",
-        targeted_handler(&ports, verb_slot_close),
-    );
+    table.plug("slot.split", targeted_handler(&ports, verb_slot_split));
+    table.plug("slot.close", targeted_handler(&ports, verb_slot_close));
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "split.setRatio",
         blocking_handler(move |args: SplitSetRatioArgs| verb_split_set_ratio(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "split.list",
         blocking_handler(move |args: SplitListArgs| verb_split_list(&p, args)),
     );
-    plug(
-        &mut table,
-        "slot.popout",
-        targeted_handler(&ports, verb_slot_popout),
-    );
-    plug(
-        &mut table,
-        "slot.focus",
-        targeted_handler(&ports, verb_slot_focus),
-    );
-    plug(
-        &mut table,
+    table.plug("slot.popout", targeted_handler(&ports, verb_slot_popout));
+    table.plug("slot.focus", targeted_handler(&ports, verb_slot_focus));
+    table.plug(
         "slot.assignAgent",
         targeted_handler(&ports, verb_slot_assign_agent),
     );
-    plug(
-        &mut table,
+    table.plug(
         "layout.setSlotContent",
         targeted_handler(&ports, verb_set_slot_content),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "slot.resolveSpatial",
         blocking_handler(move |args: SlotResolveSpatialArgs| verb_resolve_spatial(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "settings.get",
         blocking_handler(move |args: SettingsGetArgs| verb_settings_get(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "settings.set",
         offloaded_handler(move |args: SettingsSetArgs| verb_settings_set(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "settings.reset",
         offloaded_handler(move |args: SettingsResetArgs| verb_settings_reset(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "settings.schema",
         blocking_handler(move |args: SettingsSchemaArgs| verb_settings_schema(&p, args)),
     );
     // Blocking pool: a new settings window is built on this path (as `tab.detach` · new-window `slot.popout`).
-    plug(
-        &mut table,
+    table.plug(
         "settings.open",
         targeted_handler(&ports, verb_settings_open),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "restore.status",
         blocking_handler(move |_: RestoreStatusArgs| Ok(verb_restore_status(&p))),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "restore.answer",
         offloaded_handler(move |args: RestoreAnswerArgs| verb_restore_answer(&p, args)),
     );
     // Spawning is a daemon round trip, so it cannot use `blocking_handler` (that adapter requires the body to run to the end on the first poll).
-    plug(
-        &mut table,
+    table.plug(
         "agent.spawnInto",
         Arc::new(SpawnInto {
             ports: Arc::clone(&ports),
         }),
     );
-    plug(
-        &mut table,
-        "tab.move",
-        targeted_handler(&ports, verb_tab_move),
-    );
-    plug(
-        &mut table,
-        "tab.dock",
-        targeted_handler(&ports, verb_tab_dock),
-    );
-    plug(
-        &mut table,
-        "tab.detach",
-        targeted_handler(&ports, verb_tab_detach),
-    );
-    plug(
-        &mut table,
-        "layout.get",
-        targeted_handler(&ports, verb_layout_get),
-    );
+    table.plug("tab.move", targeted_handler(&ports, verb_tab_move));
+    table.plug("tab.dock", targeted_handler(&ports, verb_tab_dock));
+    table.plug("tab.detach", targeted_handler(&ports, verb_tab_detach));
+    table.plug("layout.get", targeted_handler(&ports, verb_layout_get));
     // Blocking pool: these bring a window forward through the window state port (as `settings.open`).
-    plug(
-        &mut table,
+    table.plug(
         "slot.openUnique",
         targeted_handler(&ports, verb_slot_open_unique),
     );
-    plug(
-        &mut table,
+    table.plug(
         "slot.focusLast",
         targeted_handler(&ports, verb_slot_focus_last),
     );
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.open",
         targeted_handler(&ports, verb_library_open),
     );
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.reveal",
         targeted_handler(&ports, verb_library_reveal),
     );
-    plug(
-        &mut table,
+    table.plug(
         "agentPresets.open",
         targeted_handler(&ports, verb_agent_presets_open),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.navigate",
         blocking_handler(move |args: LibraryViewNavigateArgs| verb_library_navigate(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.back",
         blocking_handler(move |args: LibraryViewBackArgs| {
             verb_library_step(&p, args.number, false)
@@ -335,8 +257,7 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.forward",
         blocking_handler(move |args: LibraryViewForwardArgs| {
             verb_library_step(&p, args.number, true)
@@ -344,48 +265,41 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.select",
         blocking_handler(move |args: LibraryViewSelectArgs| verb_library_select(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.setLock",
         blocking_handler(move |args: LibraryViewSetLockArgs| verb_library_set_lock(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.setLayout",
         blocking_handler(move |args: LibraryViewSetLayoutArgs| verb_library_set_layout(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.get",
         blocking_handler(move |args: LibraryViewGetArgs| verb_library_get(&p, args)),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "libraryView.setCollapse",
         blocking_handler(move |args: LibraryViewSetCollapseArgs| {
             verb_library_set_collapse(&p, args)
         }),
     );
     // A daemon round trip, as `agent.spawnInto`.
-    plug(
-        &mut table,
+    table.plug(
         "agentPresets.showBlocked",
         Arc::new(ShowBlocked {
             ports: Arc::clone(&ports),
         }),
     );
     let p = Arc::clone(&ports);
-    plug(
-        &mut table,
+    table.plug(
         "agentPresets.setCollapse",
         blocking_handler(move |args: AgentPresetsSetCollapseArgs| {
             verb_agent_presets_set_collapse(&p, args)
@@ -393,11 +307,4 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
     );
 
     table
-}
-
-/// ★Blows up at assembly★: the three things `insert` bounces (name not in the declaration set · duplicate · non-JSON declaration schema) are values the build decides, so they never vary at runtime; the accompanying `TableError` says which.
-fn plug(table: &mut CommandTable, name: &'static str, handler: Arc<dyn CommandHandler>) {
-    table
-        .insert(name, handler)
-        .unwrap_or_else(|e| panic!("could not plug {name} into the table: {e}"));
 }
