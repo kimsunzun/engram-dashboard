@@ -12,6 +12,8 @@
 2. A defect of the test: an adapter that exits by itself is reported without waiting for its tree (ADR-0199), and its console host leaves 4 – 7 ms later.
 3. A defect of the test: its fake added an agent without ringing the directory bell, which the daemon always does. No path was found, by reading, on which the product loses a directory copy for good.
 
+QA 2026-12-28 on the release build: the last short block shows (20 of 20), blanks stand as in xterm, and the covers of the terminal, DOM and chat slots (S86) are right when an agent ends, is killed, deleted or prepared and when the daemon stops. Found on the way: T-341, T-342, T-343.
+
 ## Documents
 
 - No TRD: bug fixes.
