@@ -100,6 +100,7 @@ export default function AgentMonitoringPicker() {
       fill
       padding={12}
       onEscape={dismiss}
+      onBack={dismiss}
       lightDismiss={dismiss}
       initialFocus={inputRef}
       // When a modal stacked over the picker closes, put the focus back on the search input — a stacked modal whose host returns no

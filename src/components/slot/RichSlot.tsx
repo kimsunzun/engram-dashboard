@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { agentClient } from '../../api/clientFactory'
+import { TOUCH_SELECTS } from '../../device/pointer'
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
@@ -398,7 +399,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     >
       {/* Conversation render (scroll) — ScrollArea seam (ADR-0053). The seam forwards the ref to the real scroll node (Radix Viewport); scroll-follow (ADR-0242) measures and writes it. */}
       {!showEmpty && (
-        <ScrollArea ref={follow.viewportRef} className="min-h-0 flex-1">
+        <ScrollArea {...TOUCH_SELECTS} ref={follow.viewportRef} className="min-h-0 flex-1">
           <StructuredTextView
             items={items}
             streaming={streaming}

@@ -17,6 +17,7 @@ import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
+import { longPress, mainPointer } from '../../device/testing/finger'
 
 const ROOT = 'team/p.yaml'
 
@@ -204,6 +205,56 @@ describe('ReorderHandle — Alt+↑ / Alt+↓ on a focused row', () => {
     expect(names('Instructions')).toEqual(['a.md', 'b.md', 'c.md'])
     expect(names('Skills')).toEqual(['s1', 's2'])
     expect(unsaved()).toBeNull()
+  })
+})
+
+describe('Move up and Move down in the row menu, where a finger does not drag', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  const item = (name: string) => screen.queryByRole('menuitem', { name })
+
+  it('move the row one place and keep the focus on it, also on a folder row, which has no menu otherwise', async () => {
+    mainPointer('finger')
+    await mount()
+    longPress(row('b.md'))
+    fireEvent.click(item('Move up')!)
+    await advance()
+    expect(names('Instructions')).toEqual(['b.md', 'a.md', 'c.md'])
+    expect(document.activeElement).toBe(row('b.md'))
+    longPress(row('D:\\f1'))
+    expect(screen.getAllByRole('menuitem').map(el => el.textContent)).toEqual(['Move up', 'Move down'])
+    fireEvent.click(item('Move down')!)
+    await advance()
+    expect(names('Folders')).toEqual(['D:\\f2', 'D:\\f1'])
+  })
+
+  it('are off at the end of the list, and absent on a skill, on a row of an expanded preset and in a read-only editor', async () => {
+    mainPointer('finger')
+    await mount()
+    longPress(row('a.md'))
+    expect(item('Move up')!.getAttribute('aria-disabled')).toBe('true')
+    expect(item('Move down')!.getAttribute('aria-disabled')).toBeNull()
+    longPress(row('s1'))
+    expect(item('Show in reference graph')).not.toBeNull()
+    expect(item('Move up')).toBeNull()
+    fireEvent.click(row('inner.yaml'))
+    await advance()
+    longPress(row('n.md'))
+    expect(item('Move up')).toBeNull()
+    cleanup()
+    await mount({ readOnly: true })
+    longPress(row('b.md'))
+    expect(item('Show in reference graph')).not.toBeNull()
+    expect(item('Move up')).toBeNull()
+  })
+
+  it('are not in the menu with a mouse', async () => {
+    mainPointer('mouse')
+    await mount()
+    fireEvent.contextMenu(row('b.md'))
+    expect(item('Show in reference graph')).not.toBeNull()
+    expect(item('Move up')).toBeNull()
   })
 })
 

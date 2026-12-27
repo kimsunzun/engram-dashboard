@@ -194,7 +194,7 @@ describe('LeavePrompt — the focus', () => {
     mount('s1', panel({ pending: true }).reg)
     await leave(['s1'])
     render(
-      <Modal testId="above" labelledBy="above-title">
+      <Modal onBack="must-answer" testId="above" labelledBy="above-title">
         <p id="above-title">above</p>
       </Modal>,
     )

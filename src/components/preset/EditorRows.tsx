@@ -20,7 +20,7 @@ import { DRAFT_SECTIONS, listsOf, TAGGED_SECTIONS, type DraftEdit, type DraftEnt
 import { folderItem, rowKey, splitKey, stateProblem, worstInside } from './presetProblems'
 import { failureText } from './presetWords'
 import type { SelectedRow } from './PresetEditor'
-import { ReorderHandle } from './ReorderHandle'
+import { ReorderHandle, useRowMoves } from './ReorderHandle'
 import TagChip from './TagChip'
 import { REORDER_SECTIONS } from './useSectionReorder'
 
@@ -137,6 +137,7 @@ export function ListRow({
       <RelinkButton name={name} open={view.relinkOpen(section, entry.path)} onOpen={anchor => relink(section, entry.path, anchor)} />
     ) : null
   const removeRow = view.removeRow
+  const moves = useRowMoves(section, view.orderable ? index : null, key)
   return (
     <>
       <EditorRow
@@ -171,7 +172,7 @@ export function ListRow({
         flashing={view.flashKey === key}
         focusRequested={view.focusKey === key}
         onFocused={() => view.onFocused(key)}
-        {...view.gestures({ key, path: entry.path, section, chain, index }, missing)}
+        {...view.gestures({ key, path: entry.path, section, chain, index }, missing, moves)}
         onPress={() => {
           view.select({ key, path: entry.path, section, chain, index })
           if (expandable) view.toggle(key)

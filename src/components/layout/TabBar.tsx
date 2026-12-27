@@ -23,9 +23,12 @@ import {
 import { Plus, X } from 'lucide-react'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
+import { byTouch } from '../../device/pointer'
+import TabMenu from '../../device/TabMenu'
 import { t } from '../../i18n'
 import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
+import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
 import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_HEAD_GAP, TAB_HEAD_PAD, TAB_MIN_ACTIVE_W, TAB_STANDARD_W } from './tabStrip/layout'
@@ -109,6 +112,9 @@ export default function TabBar({
   const cancelEdit = () => setEditingId(null)
   // The tab that the last head press turned active (a press that changed nothing = `null`) — a narrow inactive head has no close button, so that tab's close button may appear under the cursor on the head widened after the press.
   const activatedBy = useRef<string | null>(null)
+  // A finger's menu for a tab. `before` = the tab shown before the press: the press itself shows the pressed one.
+  const [menu, setMenu] = useState<{ view: string; before: string | null; at: ContextMenuPlace } | null>(null)
+  const activeBeforePress = useRef<string | null>(null)
   // The blur that fires when the input is removed after Enter does not reach React — React 19 turns off event delivery during commit (`_enabled=false` in react-dom `prepareForCommit`), and a later blur fires on a detached node that does not reach the root listener.
   //   The `editingId` check on the first line is still a safeguard so onRename is not sent twice if commitEdit is called twice.
   // `deliberate` = Enter. Only Enter sends the same text — committing an auto-named tab (`named` false) unchanged via Enter means the user chose that name (TRD S26-window-chrome §3-1); focus loss · a press on a covered neighbor are not meant to commit and send only changed text,
@@ -328,7 +334,10 @@ export default function TabBar({
               data-active={isActive ? 'true' : 'false'}
               draggable={source.draggable(id)}
               // The press is recorded in the capture phase — a drag started on the close button (which stops bubbling) can still be told apart, and since it precedes the switch (bubble handler below), the active tab before the press becomes that drag's `initial`.
-              onPointerDownCapture={e => source.onPointerDown(e, id)}
+              onPointerDownCapture={e => {
+                activeBeforePress.current = active
+                source.onPointerDown(e, id)
+              }}
               // Active at the moment of press (TRD §2-3 ①). A press on a head being edited is not a drag candidate, and a press on a covered neighbor's area commits the edit and only switches to that neighbor.
               onPointerDown={e => {
                 if (editing) {
@@ -340,6 +349,11 @@ export default function TabBar({
                   return
                 }
                 activate(id, e.button)
+              }}
+              onContextMenu={e => {
+                if (!byTouch(e) || editing) return
+                e.preventDefault()
+                setMenu({ view: id, before: activeBeforePress.current, at: { x: e.clientX, y: e.clientY } })
               }}
               onDragStart={e => source.onDragStart(e, id)}
               onDragEnd={e => source.onDragEnd(e, id)}
@@ -488,6 +502,16 @@ export default function TabBar({
           />
         )}
       </div>
+      {menu !== null && metaById.has(menu.view) && (
+        <TabMenu
+          {...menu}
+          label={label}
+          tabs={tabs}
+          onRename={() => beginEdit(metaById.get(menu.view)!)}
+          onCloseTab={() => onClose(menu.view)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   )
 }

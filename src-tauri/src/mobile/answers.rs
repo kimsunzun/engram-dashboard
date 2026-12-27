@@ -89,7 +89,7 @@ mod tests {
         );
     }
 
-    // The other end is `src/device/startReport.ts`.
+    // The other end is `src/device/phone.ts`.
     #[test]
     fn the_device_script_plants_the_word_the_page_reads() {
         assert_eq!(
@@ -97,7 +97,7 @@ mod tests {
             2,
             "both when the root element exists and when it attaches"
         );
-        assert!(include_str!("../../../src/device/startReport.ts")
+        assert!(include_str!("../../../src/device/phone.ts")
             .contains("document.documentElement.dataset.device === 'phone'"));
     }
 

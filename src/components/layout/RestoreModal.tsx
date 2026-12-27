@@ -70,6 +70,7 @@ export default function RestoreModal({ status, onAnswer }: Props) {
       title={t('restore.title')}
       maxWidth={440}
       appearedByItself
+      onBack="must-answer"
       actions={
         <>
           {busy !== null && <span className="mr-auto text-muted">{t('restore.working')}</span>}

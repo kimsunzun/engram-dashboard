@@ -38,7 +38,7 @@ import { t, type StringKey } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { displayOsPath } from '../../lib/osPath'
-import ContextMenu, { type ContextMenuPlace } from '../ui/ContextMenu'
+import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { IconButton } from '../ui/Button'
 import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
@@ -197,6 +197,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
       ref={setRef}
       anchor={{ kind: 'fullHeight', side, rect, area: rect }}
       gap={0}
+      onBack="not-a-layer"
       role="dialog"
       aria-label={t('presetEditorB.cardLabel', { name })}
       tabIndex={-1}
@@ -318,9 +319,10 @@ export interface DetailCard {
   closeCard: () => void
   /**
    * An item row's menu and double-click (in `agent` mode a folder row's and a missing nested preset row's double-click too); `missing` = the row's item
-   * was not found. A row with a card is also recorded for ↑ / ↓.
+   * was not found. A row with a card is also recorded for ↑ / ↓. `moves` = the menu items that move the row (`useRowMoves`); with some, a row that
+   * has no menu otherwise gets one.
    */
-  gestures: (row: SelectedRow, missing: boolean) => Pick<EditorRowProps, 'onMenu' | 'onDoubleClick'>
+  gestures: (row: SelectedRow, missing: boolean, moves?: ContextMenuItem[]) => Pick<EditorRowProps, 'onMenu' | 'onDoubleClick'>
   /** The card, the row menu and the failure line — the editor renders this once. */
   layer: ReactNode
   /** Whether the focus is in the open card — read before a fold hides its row, to put the focus somewhere better than the editor's root. */
@@ -339,7 +341,7 @@ export function useDetailCard({
 }: DetailCardOptions): DetailCard {
   const agentMode = mode === 'agent'
   const [open, setOpen] = useState<SelectedRow | null>(null)
-  const [menu, setMenu] = useState<{ at: ContextMenuPlace; path: string } | null>(null)
+  const [menu, setMenu] = useState<{ at: ContextMenuPlace; items: ContextMenuItem[] } | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const menuFrom = useRef<HTMLElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -472,21 +474,30 @@ export function useDetailCard({
       setNote(t('presetEditorB.revealFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })),
     )
   }
-  const gestures = (row: SelectedRow, missing: boolean): Pick<EditorRowProps, 'onMenu' | 'onDoubleClick'> => {
+  const menuOf = (items: ContextMenuItem[]): Pick<EditorRowProps, 'onMenu'> =>
+    items.length === 0
+      ? {}
+      : {
+          onMenu: (at, from) => {
+            menuFrom.current = from
+            setMenu({ at, items })
+          },
+        }
+  const gestures = (row: SelectedRow, missing: boolean, moves: ContextMenuItem[] = []): Pick<EditorRowProps, 'onMenu' | 'onDoubleClick'> => {
     if (CARD_SECTIONS.has(row.section)) rows.current.set(row.key, row)
     // PRD R31 addendum: in an agent slot a folder entry (no library item), a missing item and a missing nested preset go to the
     //   preset that holds them.
     const holder = row.chain.length > 0 ? row.chain[row.chain.length - 1] : null
     if (agentMode && (row.section === 'folders' || (row.section === 'presets' && missing))) {
-      return holder === null ? {} : { onDoubleClick: () => reveal(holder) }
+      return { ...menuOf(moves), ...(holder === null ? {} : { onDoubleClick: () => reveal(holder) }) }
     }
-    if (!ITEM_SECTIONS.has(row.section)) return {}
+    if (!ITEM_SECTIONS.has(row.section)) return menuOf(moves)
     const target = agentMode && missing ? holder : row.path
     return {
-      onMenu: (at, from) => {
-        menuFrom.current = from
-        setMenu({ at, path: row.path })
-      },
+      ...menuOf([
+        { id: 'show-in-graph', label: t('presetEditorB.showInGraph'), onSelect: () => showInGraph(row.path) },
+        ...moves.map((item, i) => (i === 0 ? { ...item, separatorBefore: true } : item)),
+      ]),
       onDoubleClick: target === null ? undefined : () => reveal(target),
     }
   }
@@ -525,7 +536,7 @@ export function useDetailCard({
             // A row hidden since the menu opened (a fold from elsewhere) cannot take the focus back.
             focusFallback={() => rootRef.current}
             onClose={closeMenu}
-            items={[{ id: 'show-in-graph', label: t('presetEditorB.showInGraph'), onSelect: () => showInGraph(menu.path) }]}
+            items={menu.items}
           />
         ) : null}
       </div>

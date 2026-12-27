@@ -30,6 +30,7 @@ import { installKeybindings } from '../../../commands/keybindings'
 import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
 import { classSpecificity, selectionFills } from '../../../styles/testing/selectionFills'
 import listCss from './libraryList.css?raw'
+import { tap } from '../../../device/testing/finger'
 
 type Row = LibraryListOk['rows'][number]
 
@@ -393,6 +394,17 @@ describe('LibraryListPane — selection and opening', () => {
     fireEvent.doubleClick(rowOf('m/b.md'))
     fireEvent.doubleClick(rowOf('m/a.yaml'))
     expect(shell.invoke.mock.calls).toEqual([['os_open_path', { file: { path: 'm/b.md', skill_folder: null } }]])
+  })
+
+  it('one tap selects a folder and enters it; the rest of a double tap does nothing', async () => {
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    tap(rowOf('m/sub'), 1000)
+    tap(rowOf('m/b.md'), 1100)
+    fireEvent.doubleClick(rowOf('m/b.md'))
+    expect(actions.select.mock.calls.map(([paths]) => paths)).toEqual([['m/sub']])
+    expect(actions.navigate.mock.calls).toEqual([['m/sub']])
+    expect(shell.invoke).not.toHaveBeenCalled()
   })
 
   it('a refused view write shows its reason in a line that can be dismissed', async () => {

@@ -43,6 +43,7 @@ import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { localDrag } from './dock/localDrag'
 import { TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
+import { longPress } from '../../device/testing/finger'
 
 afterEach(cleanup)
 
@@ -92,6 +93,86 @@ function openEdit(id: string) {
 }
 
 const openEditForV1 = () => openEdit('v1')
+
+describe('the menu a long press opens on a tab', () => {
+  const three: ViewMeta[] = [...TABS, { id: 'v3', name: 'View 3', named: true }]
+  const item = (name: string) => screen.getByRole('menuitem', { name })
+  const drops = () => invokeMock.mock.calls.filter(([cmd]) => cmd === 'tab_drop').map(([, args]) => (args as { drop: TabDrop }).drop)
+  const answer = invokeMock.getMockImplementation()!
+  beforeEach(() => {
+    invokeMock.mockClear()
+    invokeMock.mockImplementation(async (cmd, args) => (cmd === 'tab_drop' ? { type: 'applied' } : answer(cmd, args)))
+  })
+  afterEach(() => {
+    invokeMock.mockImplementation(answer)
+  })
+  /** Presses `id` as a finger does: the press shows the tab, the menu comes after. */
+  const press = (bar: ReturnType<typeof renderBar>, id: string) => {
+    const e = longPress(head(id))
+    bar.rerender({ active: id })
+    return e
+  }
+
+  it('has none with a mouse', () => {
+    renderBar('v1', three)
+    fireEvent.contextMenu(head('v2'))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('Rename opens the name field, Close closes that tab', () => {
+    const bar = renderBar('v1', three)
+    expect(press(bar, 'v2').defaultPrevented).toBe(true)
+    fireEvent.click(item('Close'))
+    expect(bar.onClose).toHaveBeenCalledWith('v2')
+    press(bar, 'v2')
+    fireEvent.click(item('Rename'))
+    expect((screen.getByTestId('tab-rename-input') as HTMLInputElement).value).toBe('View 2')
+    expect(document.activeElement).toBe(screen.getByTestId('tab-rename-input'))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('Move left and Move right drop it one place further in the tab bar; at an end that way is off', () => {
+    const bar = renderBar('v1', three)
+    press(bar, 'v2')
+    fireEvent.click(item('Move left'))
+    press(bar, 'v2')
+    fireEvent.click(item('Move right'))
+    expect(drops().map(({ view, from, to }) => ({ view, from, to }))).toEqual([
+      { view: 'v2', from: 'main', to: { type: 'tab_bar', index: 0 } },
+      { view: 'v2', from: 'main', to: { type: 'tab_bar', index: 2 } },
+    ])
+    press(bar, 'v1')
+    expect(item('Move left').getAttribute('aria-disabled')).toBe('true')
+    press(bar, 'v3')
+    expect(item('Move right').getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('Move into split goes on to four sides of the tab that was shown before the press', () => {
+    const bar = renderBar('v3', three)
+    press(bar, 'v1')
+    fireEvent.click(item('Move into split…'))
+    expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Which side of “View 3”?')
+    fireEvent.click(item('Bottom'))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(drops()).toMatchObject([
+      { view: 'v1', from: 'main', initial: 'v3', to: { type: 'seam', target: 'v3', anchor: { type: 'outer' }, side: 'Bottom', share: 0.5 } },
+    ])
+  })
+
+  it('pressed while it is the shown one, it goes into the neighbour a drag would show', () => {
+    const bar = renderBar('v2', three)
+    press(bar, 'v2')
+    fireEvent.click(item('Move into split…'))
+    fireEvent.click(item('Left'))
+    expect(drops()).toMatchObject([{ view: 'v2', to: { type: 'seam', target: 'v3', side: 'Left' } }])
+  })
+
+  it('a tab alone has nothing to go into', () => {
+    const bar = renderBar('v1', TABS.slice(0, 1))
+    press(bar, 'v1')
+    expect(screen.queryByRole('menuitem', { name: 'Move into split…' })).toBeNull()
+  })
+})
 
 describe('TabBar', () => {
   it('draws a small dot after the name of a tab showing an unsaved preset draft (SD9)', () => {

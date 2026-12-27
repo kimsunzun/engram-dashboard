@@ -51,6 +51,8 @@ export interface ScrollAreaProps {
   orientation?: 'vertical' | 'horizontal'
   /** Marker to check mount presence and target in cdp eval and tests. */
   'data-testid'?: string
+  /** `TOUCH_SELECTS` (`device/pointer.ts`). */
+  'data-touch-selects'?: string
 }
 
 // ADR-0053: the ref is forwarded to the Viewport (the real scroll node) — RichSlot/DomSlot plug scroll-follow (ADR-0242)
@@ -67,6 +69,7 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
       className={cn('relative overflow-hidden', className)}
       style={style}
       data-testid={rest['data-testid']}
+      data-touch-selects={rest['data-touch-selects']}
     >
       <RadixScrollArea.Viewport
         ref={viewportRef}

@@ -46,6 +46,10 @@ export type MoveSink = (section: DraftSection, from: number, to: number, rowKey:
 export interface SectionReorder {
   /** One `move` edit (or `onMove`); nothing when `from` = `to`. */
   move(section: DraftSection, from: number, to: number, rowKey: string, drop?: DropAt): void
+  /** Moves the row at `from` one place; nothing at the list's end. The focus follows the row. */
+  step(section: DraftSection, from: number, by: -1 | 1, rowKey: string): void
+  /** Whether the drawn list has a place one step further. */
+  canStep(section: DraftSection, from: number, by: -1 | 1): boolean
   /** Alt+↑ / Alt+↓ on a focused row (or anything inside it) of an orderable section moves that row one place (VS Code's Move Line). */
   onKeyDown(e: KeyboardEvent<HTMLElement>): void
 }
@@ -80,24 +84,29 @@ export function useSectionReorder(
     setRefocus(null)
   }, [refocus, scope])
 
+  const step = (section: DraftSection, from: number, by: -1 | 1, rowKey: string) => {
+    if (lists === null) return
+    // A move sink's list may be behind a move still in flight, so its end is judged when the move's turn comes (the sink clamps —
+    //   `useAgentPresetEdits` `reorder`); a draft's list is the one drawn.
+    const to = onMove ? from + by : stepTarget(from, by, lists[section].length)
+    if (to === null) return
+    move(section, from, to, rowKey)
+    setRefocus({ section, rowKey })
+  }
+  const canStep = (section: DraftSection, from: number, by: -1 | 1) => lists !== null && stepTarget(from, by, lists[section].length) !== null
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return
-    const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : null
-    if (step === null || lists === null) return
+    const by = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : null
+    if (by === null || lists === null) return
     const row = (e.target as Element).closest('[data-row-key]')
     const handle = row?.querySelector(`[${HANDLE_INDEX_ATTR}]`)
     if (!row || !handle) return
     const section = handle.getAttribute(HANDLE_SECTION_ATTR) as DraftSection
     const from = Number(handle.getAttribute(HANDLE_INDEX_ATTR))
     e.preventDefault()
-    // A move sink's list may be behind a move still in flight, so its end is judged when the move's turn comes (the sink clamps —
-    //   `useAgentPresetEdits` `reorder`); a draft's list is the one drawn.
-    const to = onMove ? from + step : stepTarget(from, step, lists[section].length)
-    if (to === null) return
-    const rowKey = row.getAttribute('data-row-key') ?? ''
-    move(section, from, to, rowKey)
-    setRefocus({ section, rowKey })
+    step(section, from, by, row.getAttribute('data-row-key') ?? '')
   }
 
-  return { move, onKeyDown }
+  return { move, step, canStep, onKeyDown }
 }

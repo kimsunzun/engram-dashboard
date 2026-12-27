@@ -783,7 +783,7 @@ describe('the window', () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     render(
-      <Modal testId="above" labelledBy="above-title">
+      <Modal onBack="must-answer" testId="above" labelledBy="above-title">
         <p id="above-title">above</p>
       </Modal>,
     )

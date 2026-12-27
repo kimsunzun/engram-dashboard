@@ -26,12 +26,14 @@ import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
 import { RuntimeFailurePanel } from '../slot/RuntimePanels'
 import { buildSlotMenu } from '../../commands/slotMenu'
 import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
+import { longPressSelects, useCoarsePointer } from '../../device/pointer'
+import SlotMoreButton from '../../device/SlotMoreButton'
+import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 
 type SlotNode = Extract<LayoutNode, { type: 'slot' }>
-type MenuAnchor = { x: number; y: number }
 /** Display of an agent slot — the verdict is the ADR-0149 block in SlotBody. `view` = the concrete renderer (a view that is live or kept alive by memory). */
 type AgentSlotState = 'view' | 'connecting' | 'stopped' | 'noTarget'
 
@@ -56,7 +58,7 @@ function LayoutLeaf({
   // ADR-0373: memo boundary over `t()` text — re-render on a language change.
   useLanguage()
   // ★Right-click slot menu state (§5)★: a leaf exists once per slot, so this is that slot's menu coordinates; when open, SlotContextMenu is mounted directly inside this leaf.
-  const [contextMenu, setContextMenu] = useState<MenuAnchor | null>(null)
+  const [contextMenu, setContextMenu] = useState<ContextMenuPlace | null>(null)
   // The reference must be stable for SlotBody's memo to hold.
   const closeMenu = useCallback(() => setContextMenu(null), [])
   // ★The View coordinates this menu operates on (ADR-0064)★: lifted here (where ctx is assembled) from the old SlotContextMenu internal fallback.
@@ -99,6 +101,7 @@ function LayoutLeaf({
       }}
       // ADR-0064: menu items run only by command id — the menu does not call the store directly, so a human right-click and the LLM share one entry point (§5).
       onContextMenu={e => {
+        if (longPressSelects(e)) return
         e.preventDefault()
         setContextMenu({ x: e.clientX, y: e.clientY })
       }}
@@ -109,6 +112,7 @@ function LayoutLeaf({
         isForeign={isForeign}
         targetViewId={targetViewId}
         contextMenu={contextMenu}
+        onOpenMenu={setContextMenu}
         onCloseMenu={closeMenu}
       />
     </div>
@@ -122,17 +126,20 @@ const SlotBody = memo(function SlotBody({
   isForeign,
   targetViewId,
   contextMenu,
+  onOpenMenu,
   onCloseMenu,
 }: {
   node: SlotNode
   isFocused: boolean
   isForeign: boolean
   targetViewId: string | null
-  contextMenu: MenuAnchor | null
+  contextMenu: ContextMenuPlace | null
+  onOpenMenu: (at: ContextMenuPlace) => void
   onCloseMenu: () => void
 }) {
   // ADR-0373: memo boundary over `t()` text, the slot menu titles included — re-render on a language change.
   useLanguage()
+  const coarse = useCoarsePointer()
   const renderModeOverride = useViewStore(s => s.renderModeOverride)
   // ★M2 caps branch (ADR-0044)★: the renderer of an agent-assigned slot is chosen by that agent's output caps (already in AgentInfo in the store — a lookup only).
   const agents = useAgentStore(s => s.agents)
@@ -325,6 +332,7 @@ const SlotBody = memo(function SlotBody({
           <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 0.5 }} />
         )}
       </SlotErrorBoundary>
+      {coarse && node.content.type !== 'empty' && <SlotMoreButton open={contextMenu !== null} onOpen={onOpenMenu} />}
       {contextMenu && (
         // ADR-0064: unified slot menu — buildSlotMenu(content.type) deterministically sorts and resolves command references (content-specific ∪ common '*') into items and passes ctx (viewId/slotId/agentId/content);
         //   command.run flows through those to the backend-authoritative path (viewStore/agentClient) (§5). The content kind is the visibility gate.
@@ -378,7 +386,7 @@ function SlotMenu({
   slotAgentId,
   onClose,
 }: {
-  anchor: MenuAnchor
+  anchor: ContextMenuPlace
   node: SlotNode
   targetViewId: string | null
   slotAgentId: string | null
@@ -387,8 +395,7 @@ function SlotMenu({
   const content = node.content
   return (
     <SlotContextMenu
-      x={anchor.x}
-      y={anchor.y}
+      {...anchor}
       items={buildSlotMenu(content.type)}
       ctx={{ viewId: targetViewId, slotId: node.id, agentId: slotAgentId, content }}
       onClose={onClose}

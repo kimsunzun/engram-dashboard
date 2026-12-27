@@ -174,6 +174,7 @@ function PopupDialog({
       appearedByItself
       questionKey={askingOf(request)}
       onEscape={deny}
+      onBack={deny}
       onKeyDown={onKeyDown}
       actions={
         gone && !wait.waiting ? (

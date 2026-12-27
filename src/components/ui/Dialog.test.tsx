@@ -15,14 +15,14 @@ const description = (el: HTMLElement) => document.getElementById(el.getAttribute
 describe('Dialog', () => {
   it('is named by its title; a question is described by its body, a form is not', () => {
     render(
-      <Dialog testId="ask" role="alertdialog" title="Remove it?" actions={<Button>Remove</Button>}>
+      <Dialog onBack="must-answer" testId="ask" role="alertdialog" title="Remove it?" actions={<Button>Remove</Button>}>
         <p>No files will be deleted.</p>
       </Dialog>,
     )
     expect(description(screen.getByRole('alertdialog', { name: 'Remove it?' }))).toBe('No files will be deleted.')
     cleanup()
     render(
-      <Dialog testId="form" title="Add PC" actions={<Button>Add</Button>}>
+      <Dialog onBack="must-answer" testId="form" title="Add PC" actions={<Button>Add</Button>}>
         <p>Copy the ID.</p>
       </Dialog>,
     )
@@ -31,7 +31,7 @@ describe('Dialog', () => {
 
   it('without a body there is no empty box between the title and the buttons, and nothing to describe it', () => {
     render(
-      <Dialog testId="ask" role="alertdialog" title="Save changes?" actions={<Button>Save</Button>}>
+      <Dialog onBack="must-answer" testId="ask" role="alertdialog" title="Save changes?" actions={<Button>Save</Button>}>
         {false}
       </Dialog>,
     )
@@ -42,7 +42,7 @@ describe('Dialog', () => {
 
   it('draws the buttons in the order given, after the body', () => {
     render(
-      <Dialog
+      <Dialog onBack="must-answer"
         testId="ask"
         title="Save changes?"
         actions={
@@ -64,7 +64,7 @@ describe('Dialog', () => {
     function Ask({ appearedByItself }: { appearedByItself?: boolean }) {
       const main = useRef<HTMLButtonElement>(null)
       return (
-        <Dialog
+        <Dialog onBack="must-answer"
           testId="ask"
           title="Go on?"
           maxWidth={440}

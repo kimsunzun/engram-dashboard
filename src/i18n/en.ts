@@ -1238,6 +1238,29 @@ export const en = {
     noPcAdded: 'No PC added yet.',
     cannotSave: 'Engram cannot save on this phone. Tabs are lost when the app closes, and settings cannot be changed.',
   },
+  // Menus a finger opens where the PC drags, right-clicks or double-clicks (`src/device/`).
+  touch: {
+    // A tab's menu. "Move left" / "Move right" = Windows Terminal's tab menu.
+    tabRename: 'Rename',
+    tabMoveLeft: 'Move left',
+    tabMoveRight: 'Move right',
+    tabIntoSplit: 'Move into split…', // Goes on to the four sides.
+    splitHeading: 'Which side of “{name}”?', // Above the four sides; {name} = the tab it goes into.
+    // The words of VS Code's "Panel Position".
+    sideLeft: 'Left',
+    sideRight: 'Right',
+    sideTop: 'Top',
+    sideBottom: 'Bottom',
+    tabClose: 'Close',
+    // An agent row's way under another agent, and the list it opens.
+    moveUnder: 'Move under…',
+    moveUnderTitle: 'Where should “{name}” go?',
+    topLevel: 'Top level',
+    topLevelHint: 'Not under any agent',
+    // A preset editor row's (Chrome's language list).
+    rowUp: 'Move up',
+    rowDown: 'Move down',
+  },
 } as const
 
 export type EnTable = typeof en

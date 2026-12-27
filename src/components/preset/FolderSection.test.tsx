@@ -19,6 +19,7 @@ import FolderSection, { refusalText, type FolderSectionProps } from './FolderSec
 import PresetEditor from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
 import type { DraftEdit } from './presetDraft'
+import { answerBack } from '../../device/backLayers'
 
 function accepted(path: string): PresetPreviewFolderOk {
   return { path, refused: null, loads: [], truncated: false, skipped: [] }
@@ -222,6 +223,15 @@ describe('FolderSection add form', () => {
     await flush()
     expect(previewCalls()).toEqual([['preset.previewFolder', { folder: 'F:/picked' }]])
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ entries: [{ path: 'F:/picked', backend: null }] }))
+  })
+
+  it('Back closes the open form', () => {
+    mountSection()
+    expect(answerBack()).toBe(false)
+    fireEvent.click(plus())
+    act(() => void answerBack())
+    expect(screen.queryByRole('textbox', { name: 'Folder path' })).toBeNull()
+    expect(document.activeElement).toBe(plus())
   })
 
   it('Escape in the path input closes the form and drops the check in flight', async () => {

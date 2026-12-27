@@ -116,6 +116,7 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
       questionKey={phase.kind}
       initialFocus={cancelButton}
       onEscape={cancel}
+      onBack={cancel}
       title={
         waiting ? (
           <span role="status" data-testid="leave-prompt-waiting" className="inline-flex items-center gap-2">

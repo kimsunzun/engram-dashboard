@@ -33,7 +33,7 @@ function Dialog({
   children?: ReactNode
 }) {
   return (
-    <Modal
+    <Modal onBack="must-answer"
       testId="overlay"
       labelledBy="title"
       maxWidth={420}
@@ -202,7 +202,7 @@ describe("the caller's policy", () => {
   it('with lightDismiss a primary press on the backdrop calls it once; a right press and a press inside the box do not', () => {
     const dismiss = vi.fn()
     render(
-      <Modal testId="overlay" labelledBy="title" lightDismiss={dismiss}>
+      <Modal onBack="must-answer" testId="overlay" labelledBy="title" lightDismiss={dismiss}>
         <h2 id="title">Title</h2>
       </Modal>,
     )
@@ -223,7 +223,7 @@ describe("the caller's policy", () => {
 
   it('Tab stays inside the box and skips disabled, hidden and tabIndex -1 controls — from the box itself too', () => {
     render(
-      <Modal testId="overlay" labelledBy="title">
+      <Modal onBack="must-answer" testId="overlay" labelledBy="title">
         <h2 id="title">Title</h2>
         <button type="button" data-testid="first">
           First

@@ -12,10 +12,13 @@ import {
 } from 'react'
 
 import type { SplitDir, SplitRect } from '../../api/layoutTypes'
+import { useCoarsePointer } from '../../device/pointer'
 import { lockBody, unlockBody } from '../ui/dragBodyLock'
 import { ratioFromPointer } from './splitPreview'
 
 const HIT_PX = 8
+/** What a finger needs (WCAG 2.2, 2.5.8). */
+const TOUCH_HIT_PX = 24
 const HOVER_DELAY_MS = 300
 
 /**
@@ -242,6 +245,7 @@ export default function Splitter(props: SplitterProps) {
     [drag],
   )
 
+  const hit = useCoarsePointer() ? TOUCH_HIT_PX : HIT_PX
   const leftRight = split.dir === 'left_right'
   const active = !locked && (dragging || hovered)
   const style: CSSProperties & Record<`--${string}`, number> = {
@@ -257,14 +261,14 @@ export default function Splitter(props: SplitterProps) {
     cursor: locked ? 'default' : leftRight ? 'col-resize' : 'row-resize',
     ...(leftRight
       ? {
-          left: `calc(var(--at) * 100% - ${HIT_PX / 2}px)`,
-          width: HIT_PX,
+          left: `calc(var(--at) * 100% - ${hit / 2}px)`,
+          width: hit,
           top: 'calc(var(--y0) * 100%)',
           height: 'calc((var(--y1) - var(--y0)) * 100%)',
         }
       : {
-          top: `calc(var(--at) * 100% - ${HIT_PX / 2}px)`,
-          height: HIT_PX,
+          top: `calc(var(--at) * 100% - ${hit / 2}px)`,
+          height: hit,
           left: 'calc(var(--x0) * 100%)',
           width: 'calc((var(--x1) - var(--x0)) * 100%)',
         }),

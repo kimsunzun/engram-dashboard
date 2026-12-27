@@ -550,6 +550,7 @@ export function AddPcDialog({
       onEscape={() => {
         if (dismissible) onClose()
       }}
+      onBack={dismissible ? onClose : 'must-answer'}
     >
       {body}
       <NoticeLine notice={refusal} />

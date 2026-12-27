@@ -29,6 +29,7 @@ import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefOb
 import { createPortal } from 'react-dom'
 
 import { pauseKeybindings } from '../../commands/keybindings'
+import { useBackLayer, type BackAnswer } from '../../device/backLayers'
 import { useInputGate } from './inputGate'
 import { TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
 import { PressHoldContext } from './pressHold'
@@ -61,6 +62,8 @@ export interface ModalProps {
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
   /** Esc inside the dialog box, unless `onKeyDown` prevented it; absent = Esc does nothing here. */
   onEscape?: () => void
+  /** A phone's Back: what [Cancel] does, or `must-answer` where only an answer closes it. The modal ignores Back while it holds presses. */
+  onBack: BackAnswer
   /**
    * ADR-0518 · ADR-0531: for a picker that holds no unsaved input — closes it on a primary press outside the box. ★Never on a dialog★:
    * a dialog does not close on an outside press.
@@ -90,6 +93,7 @@ export function Modal({
   fill,
   onKeyDown,
   onEscape,
+  onBack,
   lightDismiss,
   onTopAgain,
   initialFocus,
@@ -115,6 +119,13 @@ export function Modal({
     onOutsidePress: lightDismiss,
     focusOnBox: appearedByItself,
   })
+  useBackLayer(
+    onBack === 'must-answer'
+      ? onBack
+      : () => {
+          if (!gate.holding()) onBack()
+        },
+  )
   useLayoutEffect(() => pauseKeybindings(), [])
   useLayoutEffect(() => {
     // A question that changes while another modal covers this one: the focus is that modal's.

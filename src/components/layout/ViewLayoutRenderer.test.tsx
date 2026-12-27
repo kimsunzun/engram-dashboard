@@ -165,6 +165,7 @@ import type { AgentInfo, Capabilities } from '../../api/types'
 import { useViewStore } from '../../store/viewStore'
 import { rectsFor } from './testing/rects'
 import { __resetUiMetricsReportForTest } from './uiMetricsReport'
+import { longPress, mainPointer } from '../../device/testing/finger'
 
 // When a leaf mounts it sends the area frame metrics once per webview (module state) — cleared every time so test order does not decide whether it was reported.
 beforeEach(() => {
@@ -1464,5 +1465,51 @@ describe('ViewLayoutRenderer — language switch', () => {
     expect(document.querySelector('[data-slot-menu-flyout="container:slot.newContent"]')).toBe(flyout)
     expect(screen.getByText('에이전트 트리 열기')).toBeTruthy() // hangul-ok
     expect(screen.queryByText('New content')).toBeNull()
+  })
+})
+
+describe('the slot menu by finger', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  const more = () => screen.queryByRole('button', { name: 'More actions' })
+  const usage = contentSlotNode('s1', { type: 'usage', show_claude: true, show_codex: true })
+
+  it('a filled slot shows ⋮, which opens the slot menu and closes it again; an empty slot and a mouse have none', () => {
+    mainPointer('mouse')
+    const { unmount } = render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    expect(more()).toBeNull()
+    unmount()
+    mainPointer('finger')
+    render(<ViewLayoutRenderer node={slotNode('s0', null)} focusedSlotId={null} viewIdOverride="v1" />)
+    expect(more()).toBeNull()
+    cleanup()
+    render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    const press = () => {
+      fireEvent.pointerDown(more()!)
+      fireEvent.mouseDown(more()!)
+      fireEvent.click(more()!, { detail: 1 })
+    }
+    press()
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    press()
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('a long press on text to read or a field keeps the selection of the system; elsewhere, and with a mouse, the menu opens', () => {
+    render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    const text = frameOf('s1').appendChild(document.createElement('p'))
+    text.setAttribute('data-touch-selects', '')
+    expect(longPress(text).defaultPrevented).toBe(false)
+    expect(longPress(frameOf('s1').appendChild(document.createElement('textarea'))).defaultPrevented).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(longPress(screen.getByTestId('usage-slot')).defaultPrevented).toBe(true)
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    cleanup()
+    render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    const again = frameOf('s1').appendChild(document.createElement('p'))
+    again.setAttribute('data-touch-selects', '')
+    fireEvent.contextMenu(again)
+    expect(screen.queryByRole('menu')).not.toBeNull()
   })
 })

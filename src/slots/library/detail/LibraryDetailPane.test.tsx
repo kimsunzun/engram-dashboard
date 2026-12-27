@@ -29,6 +29,7 @@ import fileLinesCss from './fileLines.css?raw'
 import LibraryDetailPane, { ItemDetail } from './LibraryDetailPane'
 import detailPaneSource from './LibraryDetailPane.tsx?raw'
 import { KEEP_OLD_MS, READ_SETTLE_MS } from './useDetailRead'
+import { tap } from '../../../device/testing/finger'
 
 
 function text(body: string, over: Partial<FileTextRow> = {}): FileTextRow {
@@ -565,6 +566,19 @@ describe('LibraryDetailPane — the body by kind (PRD R15 · SD27 · SD33)', () 
     expect(screen.queryByRole('button', { name: 'Open in editor' })).toBeNull()
   })
 
+  it('on a phone nothing opens a file: no "Open in editor"', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      readsFrom({ 'team/bin.md': readOk('team/bin.md', { text: text('', { text: null, size: 2048 }) }) })
+      renderPane(view(['team/bin.md'], ['instruction']))
+      await advance(READ_SETTLE_MS)
+      expect(screen.getByText('Not a text file — 2 KB.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Open in editor' })).toBeNull()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
   it('a refused open is worded', async () => {
     readsFrom({ 'team/big.md': readOk('team/big.md', { text: text('# Big', { truncated: true }) }) })
     os.openPath.mockImplementation(async () => {
@@ -640,6 +654,22 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
     fireEvent.doubleClick(screen.getByRole('option', { name: 'refs/a.md' }))
     await advance(0)
     expect(os.openPath).toHaveBeenCalledWith({ path: 'team/review/refs/a.md', skill_folder: 'team/review' })
+  })
+
+  it('on a phone a tap shows the file and opens it nowhere else', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      skillDaemon()
+      renderPane(view(['team/review'], ['skill']))
+      await openToggles(['detail.files'])
+      await advance(READ_SETTLE_MS)
+      tap(screen.getByRole('option', { name: 'refs/a.md' }), 1000)
+      await advance(0)
+      expect(screen.getByRole('option', { name: 'refs/a.md' }).getAttribute('aria-selected')).toBe('true')
+      expect(os.openPath).not.toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
   })
 
   it("another file already read does not take over the code block element of the file shown before (its scroll and copied mark)", async () => {

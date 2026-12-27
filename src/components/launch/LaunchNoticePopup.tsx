@@ -13,6 +13,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { TriangleAlert, X } from 'lucide-react'
 
+import { useBackLayer } from '../../device/backLayers'
 import { t } from '../../i18n'
 import { launchNoticeText } from '../../lib/launchText'
 import {
@@ -156,6 +157,8 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
     if (box?.contains(document.activeElement)) returnFocusFrom(box)
     dismissLaunchNotice(entry.agentId)
   }
+
+  useBackLayer(underModal ? null : close)
 
   // Focus inside = where the document's focus is, not the last blur: the window losing the focus blurs the element but keeps it
   //   the document's active element, and the popup stays held. The check waits for the blur to finish moving the focus.

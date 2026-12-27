@@ -1157,6 +1157,25 @@ export const ko = {
     noPcAdded: '아직 추가한 PC가 없습니다.',
     cannotSave: '이 휴대폰에 저장할 수 없습니다. 앱이 닫히면 탭이 사라지고, 설정은 바꿀 수 없습니다.',
   },
+  // Menus a finger opens where the PC drags, right-clicks or double-clicks (`src/device/`).
+  touch: {
+    tabRename: '이름 변경',
+    tabMoveLeft: '왼쪽으로 이동',
+    tabMoveRight: '오른쪽으로 이동',
+    tabIntoSplit: '분할 화면으로 이동…',
+    splitHeading: '「{name}」 탭의 어느 쪽에 둘까요?',
+    sideLeft: '왼쪽',
+    sideRight: '오른쪽',
+    sideTop: '위',
+    sideBottom: '아래',
+    tabClose: '닫기',
+    moveUnder: '다른 에이전트 아래로 이동…',
+    moveUnderTitle: '「{name}」을(를) 어디로 옮길까요?',
+    topLevel: '맨 위',
+    topLevelHint: '어느 에이전트 아래에도 두지 않음',
+    rowUp: '위로 이동',
+    rowDown: '아래로 이동',
+  },
 } as const
 
 ko satisfies Translation<typeof ko>

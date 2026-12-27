@@ -34,7 +34,7 @@ export function CopyButton({ getText, label = t('common.copy') }: CopyButtonProp
       small
       label={copied ? t('common.copied') : label}
       onClick={onClick}
-      className="absolute top-1.5 right-1.5 border-button-border-raised bg-elevated opacity-0 transition-opacity group-hover:opacity-100 hover:bg-button-raised focus-visible:opacity-100"
+      className="absolute top-1.5 right-1.5 border-button-border-raised bg-elevated opacity-0 transition-opacity group-hover:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-button-raised focus-visible:opacity-100"
     >
       {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
     </IconButton>

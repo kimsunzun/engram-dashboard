@@ -123,6 +123,7 @@ describe('applyParticles', () => {
       'presetDrafts.openFailed',
       'presetDrafts.stillSavingTitle',
       'presetEditorB.revealFailed',
+      'touch.moveUnderTitle',
     ])
   })
 })

@@ -61,6 +61,7 @@ import { TabShownContext } from '../ui/tabShown'
 import { pressButton } from '../ui/testing/pressButton'
 import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
+import { answerBack } from '../../device/backLayers'
 
 // The virtual window draws the rows that fit the scroll box's height; jsdom lays nothing out.
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
@@ -604,6 +605,15 @@ describe('"+" — the add popover', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(plus)
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(plus)
+  })
+
+  it('Back closes it and puts the focus back on the "+"', async () => {
+    await mount({ start: lists() })
+    const plus = screen.getByRole('button', { name: 'Add to skills' })
+    fireEvent.click(plus)
+    act(() => void answerBack())
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(plus)
   })

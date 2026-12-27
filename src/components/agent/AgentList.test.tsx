@@ -108,6 +108,9 @@ import type { LayoutNode } from '../../api/layoutTypes'
 import { blockReasonText, launchNoticeText } from '../../lib/launchText'
 import { CommandFailure, run, runAsHuman } from '../../commands/registry'
 import { failureLine } from './failureKinds'
+import { longPress, mainPointer, tap } from '../../device/testing/finger'
+import { resetTapsForTest } from '../../device/tapOpen'
+import { resetModalCloseForTest } from '../ui/modalStack'
 
 const caps = (): Capabilities => ({
   input: { raw: true, message: false, attachment: false },
@@ -139,6 +142,9 @@ function profile(
 }
 
 beforeEach(() => {
+  resetTapsForTest()
+  // One test's dialog is not one the next test's follows (ADR-0547).
+  resetModalCloseForTest()
   clientMock.spawnProfile.mockClear()
   clientMock.killAgent.mockClear()
   clientMock.deleteProfile.mockClear()
@@ -525,6 +531,80 @@ describe('AgentList tree render', () => {
       expect(look()).toEqual(['row-selected'])
     }
     usePeerStore.setState({ listedPcs: [], agentsByPc: new Map() })
+  })
+
+  it('a tap on a reserved row selects and starts it; on its arrow it does neither', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/a'), { ...profile('p2', 'C:/b'), parent_id: 'p1' }] })
+    render(<AgentList />)
+    const row = document.querySelector('[data-agent-row="p1"]') as HTMLElement
+    tap(row.querySelector('[data-agent-toggle]')!, 1000)
+    expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+    expect(useAgentStore.getState().selectedAgentId).toBeNull()
+    expect(document.querySelector('[data-agent-row="p2"]')).toBeNull()
+    tap(row, 2000)
+    expect(useAgentStore.getState().selectedAgentId).toBe('p1')
+    expect(clientMock.spawnProfile).toHaveBeenCalledWith('p1', false)
+  })
+
+  describe('"Move under…", where a finger does not drag', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const setup = () => {
+      useAgentStore.setState({
+        profiles: [profile('p1', 'C:/lead'), { ...profile('p2', 'C:/child'), parent_id: 'p1' }, profile('p3', 'C:/other')],
+        agents: [agent('adhoc', 'C:/adhoc')],
+      })
+      render(<AgentList />)
+    }
+    const moveItem = (id: string) => {
+      longPress(document.querySelector(`[data-agent-row="${id}"]`)!)
+      return document.querySelector<HTMLElement>('[data-agent-row-menu-item="moveUnder"]')
+    }
+    const targets = () => [...document.querySelectorAll<HTMLElement>('[data-move-target]')]
+
+    it('is not in the menu with a mouse', () => {
+      mainPointer('mouse')
+      setup()
+      fireEvent.contextMenu(document.querySelector('[data-agent-row="p3"]')!)
+      expect(document.querySelector('[data-agent-row-menu-item="rename"]')).not.toBeNull()
+      expect(document.querySelector('[data-agent-row-menu-item="moveUnder"]')).toBeNull()
+    })
+
+    it('is not offered to an agent with agents under it, or without a profile: it could not be dropped anywhere', () => {
+      mainPointer('finger')
+      setup()
+      expect(moveItem('p1')).toBeNull()
+      expect(moveItem('adhoc')).toBeNull()
+    })
+
+    it('lists the top level and the agents it can go under, marks the present place, and moves on one press', () => {
+      mainPointer('finger')
+      setup()
+      fireEvent.click(moveItem('p2')!)
+      expect(targets().map(el => el.dataset.moveTarget)).toEqual(['', 'p1', 'p3'])
+      expect(targets().map(el => el.getAttribute('aria-current'))).toEqual([null, 'true', null])
+      fireEvent.click(targets()[2], { detail: 0 })
+      expect(clientMock.reparentProfile).toHaveBeenLastCalledWith('p2', 'p3')
+      expect(targets()).toEqual([])
+    })
+
+    it('the top level takes it out', () => {
+      mainPointer('finger')
+      setup()
+      fireEvent.click(moveItem('p2')!)
+      fireEvent.click(targets()[0], { detail: 0 })
+      expect(clientMock.reparentProfile).toHaveBeenLastCalledWith('p2', null)
+    })
+
+    it('the place it has already changes nothing', () => {
+      mainPointer('finger')
+      setup()
+      fireEvent.click(moveItem('p2')!)
+      fireEvent.click(targets()[1], { detail: 0 })
+      expect(targets()).toEqual([])
+      expect(clientMock.reparentProfile).not.toHaveBeenCalled()
+    })
   })
 
   it('reserved row double-click → spawnProfile (restore UX kept)', () => {

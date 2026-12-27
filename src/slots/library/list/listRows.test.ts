@@ -170,6 +170,16 @@ describe('row helpers', () => {
     expect(doubleClickAction(item(null, { problem: { code: 'path-through-link', args: {} } }))).toBeNull()
   })
 
+  it('on a phone a file has nothing to open it with; a folder is entered', () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      expect(doubleClickAction(item('SkillFile'))).toBeNull()
+      expect(doubleClickAction(item('Folder'))).toBe('enter')
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
   it('parentFolder: a mount has none', () => {
     expect(parentFolder('team/a/b.md')).toBe('team/a')
     expect(parentFolder('team')).toBeNull()

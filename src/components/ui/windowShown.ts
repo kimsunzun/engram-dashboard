@@ -6,12 +6,17 @@
 // ★An answer is about the moment it was asked, not about now★: it says when it was asked and when it came, and who counts shown time counts only
 //   between two answers that said shown (`inputGate.ts`). Nothing tells the page of a window shown without being activated, so the caller also
 //   asks on a timer of its own.
+// ★A phone's page speaks for itself★: Android keeps `visibilityState` right, and Tauri's getters do not answer there — `isVisible` is false for a window
+//   in full view, `isMinimized` fails.
 // ADR-0547
 
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
-/** The shell's answer; `null` = no shell to ask (a plain browser, a test). */
+import { isPhone } from '../../device/phone'
+
+/** The shell's answer; `null` = nothing to ask (a phone, a plain browser, a test). */
 function askShell(): Promise<boolean> | null {
+  if (isPhone()) return null
   try {
     const win = getCurrentWindow()
     return Promise.all([win.isVisible(), win.isMinimized()]).then(([visible, minimized]) => visible && !minimized)

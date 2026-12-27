@@ -76,8 +76,8 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
         aria-haspopup="menu"
         aria-expanded={menuAt !== null}
         title={t('presetEditorD.tagLabel', { name, tag: label })}
-        // A common row shows its chip only on hover or focus — the mark is for rows kept to one backend (SD10).
-        className={backend === null && menuAt === null ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : undefined}
+        // A common row shows its chip only on hover or focus, always where nothing can hover — the mark is for rows kept to one backend (SD10).
+        className={backend === null && menuAt === null ? 'opacity-0 group-hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100' : undefined}
         onPointerDown={opener.onPointerDown}
         onClick={open}
       >

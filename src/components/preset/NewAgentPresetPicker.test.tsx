@@ -23,6 +23,7 @@ import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
+import { answerBack } from '../../device/backLayers'
 
 // The virtual window draws the rows that fit the scroll box's height; jsdom lays nothing out.
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
@@ -418,6 +419,14 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     none.focus()
     // A button runs its click on Enter; jsdom does not, so the click stands for it.
     fireEvent.click(none)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(button())
+  })
+
+  it('Back closes it and puts the focus back on the button', async () => {
+    await mount()
+    fireEvent.click(button())
+    act(() => void answerBack())
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(button())
   })

@@ -57,6 +57,10 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
 
   if (daemonId === null || (rows.length === 0 && !unwritten)) return dialog
 
+  const closeList = () => {
+    setOpen(null)
+    buttonRef.current?.focus()
+  }
   const toggle = () => {
     if (open !== null) {
       setOpen(null)
@@ -151,12 +155,12 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
           className="p-1.5"
           style={{ minWidth: 240, maxWidth: 420, zIndex: 1000, fontSize: '13px' }}
           onTabHidden={() => setOpen(null)}
+          onBack={closeList}
           onContextMenu={e => e.stopPropagation()}
           onKeyDown={e => {
             if (e.key !== 'Escape') return
             e.stopPropagation()
-            setOpen(null)
-            buttonRef.current?.focus()
+            closeList()
           }}
         >
           {unwritten ? (
