@@ -1,7 +1,9 @@
-// How the person points, for the components: a finger gets menus, areas and taps a mouse does not need. ★Never the device★ (ADR-0551): a tablet with
-//   a mouse drags, a PC with a touch screen as its main pointer gets the touch look. CSS asks the same with `pointer: coarse` and `hover: none` (`touch.css`).
+// How the person points, for the components: a finger gets menus, areas and taps a mouse does not need. ★Never the device★ (ui-conventions C32): a tablet
+//   with a mouse drags, a PC with a touch screen as its main pointer gets the touch look. CSS asks the same with `pointer: coarse` and `hover: none` (`touch.css`).
+// ★A press counts as a finger's only where the main pointer is one (`presses.ts`)★: a laptop with a mouse and a touch screen has no ⋮ and no
+//   menu items for dragging, so a touch there does what it does without this layer. ui-rules R42 says which rule asks for the press.
 
-import { useSyncExternalStore, type SyntheticEvent } from 'react'
+import { useSyncExternalStore } from 'react'
 
 const COARSE = '(pointer: coarse)'
 
@@ -27,18 +29,4 @@ export const TOUCH_ROW_PX = 48
 /** The height of a virtual list's rows: `px`, or a finger's. */
 export function useRowHeight(px: number): number {
   return useCoarsePointer() ? Math.max(px, TOUCH_ROW_PX) : px
-}
-
-/** Whether a finger made this click or contextmenu — Chromium sends both as pointer events; a synthetic one says nothing. */
-export function byTouch(e: SyntheticEvent): boolean {
-  return (e.nativeEvent as Partial<PointerEvent>).pointerType === 'touch'
-}
-
-/** Marks text a long press selects instead of opening the menu around it. */
-export const TOUCH_SELECTS = { 'data-touch-selects': '' } as const
-
-/** A long press on text to read or to type in: the system's selection, not our menu. */
-export function longPressSelects(e: SyntheticEvent): boolean {
-  if (!byTouch(e) || !(e.target instanceof Element)) return false
-  return e.target.closest('[data-touch-selects], input, textarea') !== null
 }

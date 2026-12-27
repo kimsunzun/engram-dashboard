@@ -1175,6 +1175,8 @@ export const ko = {
     topLevelHint: '어느 에이전트 아래에도 두지 않음',
     rowUp: '위로 이동',
     rowDown: '아래로 이동',
+    tabMoveFailed: '탭을 옮기지 못했습니다: {err}',
+    dismissTabMoveFailed: '탭 알림 닫기',
   },
 } as const
 

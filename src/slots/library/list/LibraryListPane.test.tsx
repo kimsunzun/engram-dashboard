@@ -30,7 +30,7 @@ import { installKeybindings } from '../../../commands/keybindings'
 import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
 import { classSpecificity, selectionFills } from '../../../styles/testing/selectionFills'
 import listCss from './libraryList.css?raw'
-import { tap } from '../../../device/testing/finger'
+import { letGoOfHandle, longPress, mainPointer, tap, tapAgain } from '../../../device/testing/finger'
 
 type Row = LibraryListOk['rows'][number]
 
@@ -396,15 +396,46 @@ describe('LibraryListPane — selection and opening', () => {
     expect(shell.invoke.mock.calls).toEqual([['os_open_path', { file: { path: 'm/b.md', skill_folder: null } }]])
   })
 
-  it('one tap selects a folder and enters it; the rest of a double tap does nothing', async () => {
-    const { actions } = renderPane()
-    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
-    tap(rowOf('m/sub'), 1000)
-    tap(rowOf('m/b.md'), 1100)
-    fireEvent.doubleClick(rowOf('m/b.md'))
-    expect(actions.select.mock.calls.map(([paths]) => paths)).toEqual([['m/sub']])
-    expect(actions.navigate.mock.calls).toEqual([['m/sub']])
-    expect(shell.invoke).not.toHaveBeenCalled()
+  describe('by finger', () => {
+    beforeEach(() => mainPointer('finger'))
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('one tap selects a folder and enters it; the rest of a double tap does nothing', async () => {
+      const { actions } = renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      tap(rowOf('m/sub'), 1000)
+      tapAgain(rowOf('m/b.md'), 1000)
+      expect(actions.select.mock.calls.map(([paths]) => paths)).toEqual([['m/sub']])
+      expect(actions.navigate.mock.calls).toEqual([['m/sub']])
+      expect(shell.invoke).not.toHaveBeenCalled()
+    })
+
+    it("a double tap on a hit's location goes there and opens neither that row nor the one that comes under the finger", async () => {
+      listAnswer = async () => answer([row('m/sub/x.md', 'Instruction')])
+      const { actions } = renderPane()
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'x' } })
+      const link = await screen.findByRole('button', { name: 'm/sub' }, { timeout: 5000 })
+      tap(link, 1000)
+      tapAgain(link, 1000)
+      expect(actions.navigate.mock.calls.every(([to]) => to === 'm/sub')).toBe(true)
+      expect(actions.select).not.toHaveBeenCalled()
+      tap(rowOf('m/sub/x.md'), 1200)
+      expect(shell.invoke).not.toHaveBeenCalled()
+      tap(rowOf('m/sub/x.md'), 2000)
+      expect(shell.invoke.mock.calls).toEqual([['os_open_path', { file: { path: 'm/sub/x.md', skill_folder: null } }]])
+    })
+
+    it('a tap that closes a menu does not enter the folder it lands on', async () => {
+      const { actions } = renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      longPress(rowOf('m/b.md'))
+      expect(screen.queryByRole('menu')).not.toBeNull()
+      tap(rowOf('m/sub'), 1000)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(actions.navigate).not.toHaveBeenCalled()
+    })
   })
 
   it('a refused view write shows its reason in a line that can be dismissed', async () => {
@@ -1054,6 +1085,28 @@ describe('LibraryListPane — review round 1', () => {
     await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.rename', { path: 'm/New markdown.md', name: 'rules.md', root_generation: 1n }))
     expect(rowOf('m/New markdown.md')).toBeUndefined()
     expect(rowPaths()).toEqual(['m/a.yaml'])
+  })
+
+  it("a long press in the name field keeps the system's paste menu; with a mouse the row's menu opens there", async () => {
+    madeListing(() => [])
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.contextMenu(body())
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    fireEvent.click(menuItem('markdown'))
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    try {
+      mainPointer('finger')
+      expect(longPress(field).defaultPrevented).toBe(false)
+      expect(letGoOfHandle(field).defaultPrevented).toBe(false)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(slotMenu).not.toHaveBeenCalled()
+      mainPointer('mouse')
+      expect(longPress(field).defaultPrevented).toBe(true)
+      expect(screen.queryByRole('menu')).not.toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('an item made past the drawn window is scrolled to, so its name field shows', async () => {

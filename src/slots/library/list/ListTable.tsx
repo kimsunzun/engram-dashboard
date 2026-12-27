@@ -9,6 +9,7 @@ import { ArrowDown, ArrowUp, TriangleAlert } from 'lucide-react'
 import { TextLink } from '../../../components/ui/Button'
 import type { ContextMenuItem } from '../../../components/ui/ContextMenu'
 import { useRowHeight } from '../../../device/pointer'
+import { longPressSelects } from '../../../device/presses'
 import { tapOpens } from '../../../device/tapOpen'
 import { TextField } from '../../../components/ui/Field'
 import { RowMenu } from '../../../components/ui/RowMenu'
@@ -212,8 +213,9 @@ function Row(props: ListTableProps & { item: ListItem; top: number; height: numb
       style={{ position: 'absolute', top, left: 0, right: 0, height, gridTemplateColumns: columns }}
       {...tapOpens(e => props.onRowClick(item, e), () => props.onRowDoubleClick(item))}
       onContextMenu={e => {
-        e.preventDefault()
         e.stopPropagation()
+        if (longPressSelects(e)) return
+        e.preventDefault()
         props.onRowContextMenu(item, e)
       }}
     >

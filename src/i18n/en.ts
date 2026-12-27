@@ -1260,6 +1260,9 @@ export const en = {
     // A preset editor row's (Chrome's language list).
     rowUp: 'Move up',
     rowDown: 'Move down',
+    // The band of a refused move of a tab's menu.
+    tabMoveFailed: 'Could not move the tab: {err}',
+    dismissTabMoveFailed: 'Dismiss tab notice',
   },
 } as const
 

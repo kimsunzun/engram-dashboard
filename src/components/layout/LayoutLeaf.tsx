@@ -26,7 +26,8 @@ import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
 import { RuntimeFailurePanel } from '../slot/RuntimePanels'
 import { buildSlotMenu } from '../../commands/slotMenu'
 import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
-import { longPressSelects, useCoarsePointer } from '../../device/pointer'
+import { TOUCH_ROW_PX, useCoarsePointer } from '../../device/pointer'
+import { longPressSelects } from '../../device/presses'
 import SlotMoreButton from '../../device/SlotMoreButton'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { t } from '../../i18n'
@@ -76,6 +77,9 @@ function LayoutLeaf({
     position: 'absolute',
     overflow: 'hidden',
   }
+  // ★The ⋮ has a strip of its own above the slot, not a corner over it★: whatever a slot of any kind draws at its top right stays free to press,
+  //   and the slot does not have to know. The frame keeps the shell's rectangle; only the border element inside it starts lower.
+  const moreAbove = useCoarsePointer() && node.content.type !== 'empty'
   return (
     <div
       className="engram-slot-frame"
@@ -106,13 +110,14 @@ function LayoutLeaf({
         setContextMenu({ x: e.clientX, y: e.clientY })
       }}
     >
+      {moreAbove && <SlotMoreButton open={contextMenu !== null} onOpen={setContextMenu} />}
       <SlotBody
         node={node}
         isFocused={node.id === focusedSlotId}
         isForeign={isForeign}
         targetViewId={targetViewId}
         contextMenu={contextMenu}
-        onOpenMenu={setContextMenu}
+        belowMore={moreAbove}
         onCloseMenu={closeMenu}
       />
     </div>
@@ -126,7 +131,7 @@ const SlotBody = memo(function SlotBody({
   isForeign,
   targetViewId,
   contextMenu,
-  onOpenMenu,
+  belowMore,
   onCloseMenu,
 }: {
   node: SlotNode
@@ -134,12 +139,12 @@ const SlotBody = memo(function SlotBody({
   isForeign: boolean
   targetViewId: string | null
   contextMenu: ContextMenuPlace | null
-  onOpenMenu: (at: ContextMenuPlace) => void
+  /** The ⋮ stands above: leave its strip free. */
+  belowMore: boolean
   onCloseMenu: () => void
 }) {
   // ADR-0373: memo boundary over `t()` text, the slot menu titles included — re-render on a language change.
   useLanguage()
-  const coarse = useCoarsePointer()
   const renderModeOverride = useViewStore(s => s.renderModeOverride)
   // ★M2 caps branch (ADR-0044)★: the renderer of an agent-assigned slot is chosen by that agent's output caps (already in AgentInfo in the store — a lookup only).
   const agents = useAgentStore(s => s.agents)
@@ -236,7 +241,7 @@ const SlotBody = memo(function SlotBody({
       data-slot-border=""
       style={{
         position: 'absolute',
-        inset: 0,
+        inset: belowMore ? `${TOUCH_ROW_PX}px 0 0` : 0,
         background: 'var(--bg)',
         // Border width always fixed at 1px to remove layout shift on focus move.
         ...SLOT_FRAME_BORDER,
@@ -332,7 +337,6 @@ const SlotBody = memo(function SlotBody({
           <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 0.5 }} />
         )}
       </SlotErrorBoundary>
-      {coarse && node.content.type !== 'empty' && <SlotMoreButton open={contextMenu !== null} onOpen={onOpenMenu} />}
       {contextMenu && (
         // ADR-0064: unified slot menu — buildSlotMenu(content.type) deterministically sorts and resolves command references (content-specific ∪ common '*') into items and passes ctx (viewId/slotId/agentId/content);
         //   command.run flows through those to the backend-authoritative path (viewStore/agentClient) (§5). The content kind is the visibility gate.

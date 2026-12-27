@@ -2,7 +2,7 @@ import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { installFingerDragOff } from './fingerDrag'
-import { mainPointer } from './testing/finger'
+import { mainPointer } from './testing/finger' // Its `mainPointer` starts the page's press listener too.
 
 const source = vi.fn()
 let el: HTMLElement

@@ -1,4 +1,4 @@
-// The ⋮ in the corner of a filled slot: a finger's way to the slot's menu — a long press on what a slot shows can mean something else there
+// The ⋮ above a filled slot (the strip is `LayoutLeaf`'s): a finger's way to the slot's menu — a long press on what a slot shows can mean something else there
 //   (it selects chat text, a row has a menu of its own).
 
 import { EllipsisVertical } from 'lucide-react'
@@ -17,8 +17,6 @@ export default function SlotMoreButton({ open, onOpen }: { open: boolean; onOpen
       aria-haspopup="menu"
       aria-expanded={open}
       className="absolute top-0 right-0"
-      // Above what the slot shows and its absence veil, below the connection notice (z 40).
-      style={{ zIndex: 25 }}
       onPointerDown={opener.onPointerDown}
       onClick={e => {
         if (opener.closes(e)) return

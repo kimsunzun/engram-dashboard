@@ -16,6 +16,7 @@ vi.mock('../../commands/keybindings', async importOriginal => ({
   },
 }))
 
+import { letGoOfHandle, longPress, mainPointer, rightClick } from '../../device/testing/finger'
 import { Modal } from './Modal'
 import { useModalLayer } from './modalStack'
 
@@ -147,6 +148,29 @@ describe('the top layer, the stack and the shortcut pause', () => {
     fireEvent.pointerDown(field)
     fireEvent.keyDown(field, { key: 'a' })
     for (const spy of Object.values(around)) expect(spy).not.toHaveBeenCalled()
+  })
+})
+
+describe('a long press on a field', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps the system's paste menu, and still goes no further than the overlay; elsewhere in the dialog, and by touch beside a mouse, none opens", () => {
+    const around = vi.fn()
+    mainPointer('finger')
+    render(
+      <div onContextMenu={around}>
+        <Dialog />
+      </div>,
+    )
+    expect(longPress(screen.getByTestId('field')).defaultPrevented).toBe(false)
+    expect(letGoOfHandle(screen.getByTestId('field')).defaultPrevented).toBe(false)
+    expect(longPress(screen.getByTestId('text')).defaultPrevented).toBe(true)
+    expect(rightClick(screen.getByTestId('field'))).toBe(false)
+    mainPointer('mouse')
+    expect(longPress(screen.getByTestId('field')).defaultPrevented).toBe(true)
+    expect(around).not.toHaveBeenCalled()
   })
 })
 

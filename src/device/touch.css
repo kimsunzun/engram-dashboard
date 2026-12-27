@@ -1,4 +1,4 @@
-/* What a finger needs of the shared parts and rows. ★By the pointer, never by the device★ (ADR-0551): a tablet with a mouse as its main pointer keeps the PC's sizes.
+/* What a finger needs of the shared parts and rows. ★By the main pointer, never by the device★ (ui-conventions C32): a tablet with a mouse as its main pointer keeps the PC's sizes.
    Row heights of the virtual lists are script's (`pointer.ts` `useRowHeight`), the splitter's area too (`Splitter.tsx`).
    `:root` in front: this file can load before the parts' own sheets, which are as specific. */
 
@@ -66,7 +66,7 @@
       inset: 0 -10px;
     }
     /* A long press opens a menu here; the system selects the text under the finger all the same (measured, WebView 124). What is there to be read
-       or typed in keeps the selection instead (`pointer.ts` `longPressSelects`). */
+       or typed in keeps the selection instead (`presses.ts` `longPressSelects`). */
     :root :is(.engram-slot-frame, [data-testid='tab']) {
       -webkit-user-select: none;
       user-select: none;

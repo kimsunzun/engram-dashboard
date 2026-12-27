@@ -108,8 +108,7 @@ import type { LayoutNode } from '../../api/layoutTypes'
 import { blockReasonText, launchNoticeText } from '../../lib/launchText'
 import { CommandFailure, run, runAsHuman } from '../../commands/registry'
 import { failureLine } from './failureKinds'
-import { longPress, mainPointer, tap } from '../../device/testing/finger'
-import { resetTapsForTest } from '../../device/tapOpen'
+import { longPress, mainPointer, tap, tapAgain } from '../../device/testing/finger'
 import { resetModalCloseForTest } from '../ui/modalStack'
 
 const caps = (): Capabilities => ({
@@ -142,7 +141,6 @@ function profile(
 }
 
 beforeEach(() => {
-  resetTapsForTest()
   // One test's dialog is not one the next test's follows (ADR-0547).
   resetModalCloseForTest()
   clientMock.spawnProfile.mockClear()
@@ -533,17 +531,62 @@ describe('AgentList tree render', () => {
     usePeerStore.setState({ listedPcs: [], agentsByPc: new Map() })
   })
 
-  it('a tap on a reserved row selects and starts it; on its arrow it does neither', () => {
-    useAgentStore.setState({ profiles: [profile('p1', 'C:/a'), { ...profile('p2', 'C:/b'), parent_id: 'p1' }] })
-    render(<AgentList />)
-    const row = document.querySelector('[data-agent-row="p1"]') as HTMLElement
-    tap(row.querySelector('[data-agent-toggle]')!, 1000)
-    expect(clientMock.spawnProfile).not.toHaveBeenCalled()
-    expect(useAgentStore.getState().selectedAgentId).toBeNull()
-    expect(document.querySelector('[data-agent-row="p2"]')).toBeNull()
-    tap(row, 2000)
-    expect(useAgentStore.getState().selectedAgentId).toBe('p1')
-    expect(clientMock.spawnProfile).toHaveBeenCalledWith('p1', false)
+  describe('a tap on a reserved row', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+    const setup = (pointer: 'finger' | 'mouse') => {
+      mainPointer(pointer)
+      useAgentStore.setState({ profiles: [profile('p1', 'C:/a'), { ...profile('p2', 'C:/b'), parent_id: 'p1' }, profile('p3', 'C:/c')] })
+      render(<AgentList />)
+    }
+
+    it('selects and starts it; on its arrow, tapped once or twice, it does neither', () => {
+      setup('finger')
+      const arrow = () => rowOf('p1').querySelector('[data-agent-toggle]')!
+      tap(arrow(), 1000)
+      expect(rowOf('p2')).toBeNull()
+      tapAgain(arrow(), 1000)
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+      expect(useAgentStore.getState().selectedAgentId).toBeNull()
+      tap(rowOf('p1'), 2000)
+      expect(useAgentStore.getState().selectedAgentId).toBe('p1')
+      expect(clientMock.spawnProfile).toHaveBeenCalledWith('p1', false)
+    })
+
+    it('that closes the menu of another row only selects; the next one starts it', () => {
+      setup('finger')
+      longPress(rowOf('p1'))
+      expect(screen.queryByRole('menu')).not.toBeNull()
+      tap(rowOf('p3'), 1000)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+      expect(useAgentStore.getState().selectedAgentId).toBe('p3')
+      tap(rowOf('p3'), 2000)
+      expect(clientMock.spawnProfile).toHaveBeenCalledWith('p3', false)
+    })
+
+    it('that ends the rename of another row keeps the name and does not start it', () => {
+      setup('finger')
+      longPress(rowOf('p1'))
+      fireEvent.click(document.querySelector('[data-agent-row-menu-item="rename"]')!)
+      const field = document.querySelector<HTMLInputElement>('[data-agent-rename-input]')!
+      fireEvent.change(field, { target: { value: 'renamed' } })
+      tap(rowOf('p3'), 1000)
+      expect(document.querySelector('[data-agent-rename-input]')).toBeNull()
+      expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'renamed')
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+    })
+
+    it('where the main pointer is a mouse only selects it, and a double tap starts it, as without this layer', () => {
+      setup('mouse')
+      tap(rowOf('p3'), 1000)
+      expect(useAgentStore.getState().selectedAgentId).toBe('p3')
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+      tapAgain(rowOf('p3'), 1000)
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('"Move under…", where a finger does not drag', () => {

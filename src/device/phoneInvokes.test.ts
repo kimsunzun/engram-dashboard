@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Every invoke the page names exists on a phone, or stands here with what the page does instead. A new one that only a PC has fails this test until its
-//   caller is dealt with on a phone. Read from the sources: neither side can be asked at run time.
+//   caller is dealt with on a phone. Read from the sources: neither side can be asked at run time. A name that cannot be read (built
+//   at run time) fails it too.
 // ADR-0551
 
 import ts from 'typescript'
@@ -42,20 +43,60 @@ const SOURCES = ts.sys
   .map(path => path.replace(/\\/g, '/').slice(ROOT.length))
   .filter(path => !/\.test\.|\/testing\/|\/__tests__\//.test(path))
 
+/** The string constants of the page, by name: a name can stand in one of another file. */
+const CONSTANTS = new Map(SOURCES.flatMap(path => [...read(path).matchAll(/\bconst (\w+)(?::[^=\n]+)? = '(\w+)'/g)].map(m => [m[1], m[2]] as const)))
+
+const walk = (node: ts.Node, visit: (node: ts.Node) => void) => {
+  visit(node)
+  node.forEachChild(child => walk(child, visit))
+}
+
+/** The function around `node` that has a parameter `name`. */
+function takes(node: ts.Node, name: string): ts.SignatureDeclaration | undefined {
+  for (let up = node.parent; up !== undefined; up = up.parent) {
+    if (ts.isFunctionLike(up) && up.parameters.some(p => ts.isIdentifier(p.name) && p.name.text === name)) return up
+  }
+}
+
+/** The invokes one source names, through its own functions that hand a name on too; `unread` = calls whose name is not to be seen. */
+function invokes(path: string): { names: string[]; unread: string[] } {
+  const source = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true)
+  const names: string[] = []
+  const unread: string[] = []
+  const callers = new Set(['invoke'])
+  // A set takes in what is added while it is walked.
+  for (const caller of callers) {
+    walk(source, node => {
+      if (!ts.isCallExpression(node) || node.arguments.length === 0) return
+      const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression
+      if (!ts.isIdentifier(callee) || callee.text !== caller) return
+      const read = (arg: ts.Expression): void => {
+        if (ts.isStringLiteral(arg)) names.push(arg.text)
+        else if (ts.isConditionalExpression(arg)) [arg.whenTrue, arg.whenFalse].forEach(read)
+        else if (ts.isIdentifier(arg) && CONSTANTS.has(arg.text)) names.push(CONSTANTS.get(arg.text)!)
+        else {
+          const on = ts.isIdentifier(arg) ? takes(node, arg.text) : undefined
+          const own = on?.name ?? (on?.parent && (ts.isVariableDeclaration(on.parent) || ts.isPropertyAssignment(on.parent)) ? on.parent.name : undefined)
+          if (own !== undefined && ts.isIdentifier(own)) callers.add(own.text)
+          else unread.push(`${path}: ${node.getText().slice(0, 80)}`)
+        }
+      }
+      read(node.arguments[0])
+    })
+  }
+  return { names, unread }
+}
+
 it('the page calls no invoke a phone does not have, but for the ones dealt with', () => {
   const phone = new Set([
     ...handlers(read('src-tauri/src/shell.rs'), 'tauri::generate_handler!['),
     ...handlers(read('src-tauri/src/mobile/run.rs'), 'shell::invoke_handler!['),
   ])
-  const called = new Set(
-    SOURCES.flatMap(path => {
-      const text = read(path)
-      const direct = [...text.matchAll(/\binvoke(?:<[^(]*>)?\(\s*'(\w+)'/g)]
-      const named = [...text.matchAll(/\bCMD_\w+ = '(\w+)'/g)]
-      return [...direct, ...named].map(m => m[1])
-    }),
-  )
-  expect(called.size).toBeGreaterThan(50)
+  const found = SOURCES.filter(path => /\binvoke\b/.test(read(path))).map(invokes)
+  expect(found.flatMap(f => f.unread)).toEqual([])
+  const called = new Set(found.flatMap(f => f.names))
+  // One of each way a name is written: outright, one of two, a constant, through a function of the file.
+  for (const name of ['switch_tab', 'daemon_connect', 'daemon_ensure', 'tab_drop', 'reference_graph_open']) expect([...called]).toContain(name)
   const missing = [...called].filter(name => !phone.has(name)).sort()
   expect(missing).toEqual(Object.keys(PC_ONLY).sort())
 })

@@ -13,6 +13,7 @@ import { installChatStyleApplier } from "./store/chatStyleStore";
 import { installLanguageApplier } from "./i18n/languageSetting";
 import { installBackButton } from "./device/backButton";
 import { installFingerDragOff } from "./device/fingerDrag";
+import { installPresses } from "./device/presses";
 
 // ADR-0265: take the shell settings and paint the chat style — independent of daemon bootstrap (the owner of the settings is the shell), hooked before the first render.
 // Values arrive asynchronously, and the first paint before that is the `--chat-*` fallback in `theme.css` (TRD S21-storage §10 F6 (a)).
@@ -24,6 +25,7 @@ installLanguageApplier();
 settingsClient.install();
 // ADR-0527: the user's keybindings from the shell — same once-per-page rule; until the first snapshot only the default rows apply.
 keybindingsClient.install();
+installPresses();
 installBackButton();
 installFingerDragOff();
 

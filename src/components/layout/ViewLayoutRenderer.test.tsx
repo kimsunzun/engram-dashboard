@@ -165,7 +165,7 @@ import type { AgentInfo, Capabilities } from '../../api/types'
 import { useViewStore } from '../../store/viewStore'
 import { rectsFor } from './testing/rects'
 import { __resetUiMetricsReportForTest } from './uiMetricsReport'
-import { longPress, mainPointer } from '../../device/testing/finger'
+import { letGoOfHandle, longPress, mainPointer, rightClick } from '../../device/testing/finger'
 
 // When a leaf mounts it sends the area frame metrics once per webview (module state) — cleared every time so test order does not decide whether it was reported.
 beforeEach(() => {
@@ -1496,11 +1496,34 @@ describe('the slot menu by finger', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('a long press on text to read or a field keeps the selection of the system; elsewhere, and with a mouse, the menu opens', () => {
+  it.each<SlotContent>([
+    { type: 'agent', agent_id: 'gone' },
+    { type: 'agent_list' },
+    { type: 'usage', show_claude: true, show_codex: true },
+    { type: 'reference_graph' },
+    { type: 'settings', tab: 'pc_connection' },
+    { type: 'library', number: 1 },
+    { type: 'agent_presets', agent_id: 'gone' },
+    { type: 'of a later version' } as unknown as SlotContent,
+  ])('⋮ stands above the slot, outside all it draws: $type', content => {
+    mainPointer('finger')
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', content)} focusedSlotId={null} viewIdOverride="v1" />)
+    // Its size is the shared icon button's under a finger (`touch.css`).
+    expect(borderOf('s1').style.inset).toBe('48px 0 0')
+    expect(more()!.parentElement).toBe(frameOf('s1'))
+    cleanup()
+    mainPointer('mouse')
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', content)} focusedSlotId={null} viewIdOverride="v1" />)
+    expect(borderOf('s1').style.inset).toBe('0px')
+  })
+
+  it('a long press on text to read or a field keeps the selection of the system; elsewhere, with a mouse, and by touch beside a mouse, the menu opens', () => {
+    mainPointer('finger')
     render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
     const text = frameOf('s1').appendChild(document.createElement('p'))
     text.setAttribute('data-touch-selects', '')
     expect(longPress(text).defaultPrevented).toBe(false)
+    expect(letGoOfHandle(text).defaultPrevented).toBe(false)
     expect(longPress(frameOf('s1').appendChild(document.createElement('textarea'))).defaultPrevented).toBe(false)
     expect(screen.queryByRole('menu')).toBeNull()
     expect(longPress(screen.getByTestId('usage-slot')).defaultPrevented).toBe(true)
@@ -1509,7 +1532,12 @@ describe('the slot menu by finger', () => {
     render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
     const again = frameOf('s1').appendChild(document.createElement('p'))
     again.setAttribute('data-touch-selects', '')
-    fireEvent.contextMenu(again)
+    expect(rightClick(again)).toBe(false)
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).toBeNull()
+    mainPointer('mouse')
+    expect(longPress(again).defaultPrevented).toBe(true)
     expect(screen.queryByRole('menu')).not.toBeNull()
   })
 })

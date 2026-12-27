@@ -23,7 +23,7 @@ import {
 import { Plus, X } from 'lucide-react'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
-import { byTouch } from '../../device/pointer'
+import { fingerPress } from '../../device/presses'
 import TabMenu from '../../device/TabMenu'
 import { t } from '../../i18n'
 import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
@@ -351,7 +351,7 @@ export default function TabBar({
                 activate(id, e.button)
               }}
               onContextMenu={e => {
-                if (!byTouch(e) || editing) return
+                if (!fingerPress() || editing) return
                 e.preventDefault()
                 setMenu({ view: id, before: activeBeforePress.current, at: { x: e.clientX, y: e.clientY } })
               }}

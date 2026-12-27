@@ -29,7 +29,7 @@ import fileLinesCss from './fileLines.css?raw'
 import LibraryDetailPane, { ItemDetail } from './LibraryDetailPane'
 import detailPaneSource from './LibraryDetailPane.tsx?raw'
 import { KEEP_OLD_MS, READ_SETTLE_MS } from './useDetailRead'
-import { tap } from '../../../device/testing/finger'
+import { mainPointer, tap } from '../../../device/testing/finger'
 
 
 function text(body: string, over: Partial<FileTextRow> = {}): FileTextRow {
@@ -658,6 +658,7 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
 
   it('on a phone a tap shows the file and opens it nowhere else', async () => {
     document.documentElement.dataset.device = 'phone'
+    mainPointer('finger')
     try {
       skillDaemon()
       renderPane(view(['team/review'], ['skill']))
@@ -668,6 +669,7 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
       expect(screen.getByRole('option', { name: 'refs/a.md' }).getAttribute('aria-selected')).toBe('true')
       expect(os.openPath).not.toHaveBeenCalled()
     } finally {
+      vi.unstubAllGlobals()
       delete document.documentElement.dataset.device
     }
   })

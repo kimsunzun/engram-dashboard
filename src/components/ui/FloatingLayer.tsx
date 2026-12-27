@@ -100,7 +100,7 @@ export default function FloatingLayer({
 
   // A layout effect, so a closing popup is gone before the other tab is painted.
   const tabShown = useTabShown()
-  useBackLayer(onBack === 'not-a-layer' || !tabShown ? null : onBack)
+  useBackLayer(tooltip || !tabShown ? null : onBack)
   const tabHidden = useRef(onTabHidden)
   tabHidden.current = onTabHidden
   useLayoutEffect(() => {

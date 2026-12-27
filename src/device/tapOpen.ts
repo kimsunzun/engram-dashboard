@@ -1,16 +1,11 @@
 // One tap does what a double click does: a row that a click selects and a double click opens does both on a tap; with a mouse nothing changes.
-// ★One memory for the whole page★: a tap that enters a folder puts another row under the finger, and the second half of a double tap, or the
-//   dblclick after it, would open that one.
+// ★A tap that dismisses does not open★: closing a popup or a name field by a tap beside it lands on a row most of the time, and opening an agent's
+//   row starts the agent. It selects, as a mouse's click there does.
+// ★The rest of a double tap opens nothing★, wherever its first half was: a tap that enters a folder puts another row under the finger.
 
 import type { MouseEvent } from 'react'
 
-import { byTouch } from './pointer'
-
-/** Android's double-tap timeout (`ViewConfiguration.getDoubleTapTimeout`). */
-export const DOUBLE_TAP_MS = 300
-
-let tappedAt = -Infinity
-let lastByTouch = false
+import { byFinger, fingerPress, pressDismissed, secondTap } from './presses'
 
 /** The click and double-click handlers of such a row. */
 export function tapOpens<E extends HTMLElement>(
@@ -19,26 +14,17 @@ export function tapOpens<E extends HTMLElement>(
 ): { onClick: (e: MouseEvent<E>) => void; onDoubleClick: () => void } {
   return {
     onClick: e => {
-      lastByTouch = byTouch(e)
-      if (!lastByTouch) {
+      if (!byFinger(e)) {
         select(e)
         return
       }
-      const second = e.timeStamp - tappedAt < DOUBLE_TAP_MS
-      tappedAt = e.timeStamp
-      if (second) return
+      if (secondTap()) return
       select(e)
-      open()
+      if (!pressDismissed()) open()
     },
-    // A dblclick does not say what made it, so the click before it does.
+    // A control inside the row stops its click, not the dblclick after it.
     onDoubleClick: () => {
-      if (!lastByTouch) open()
+      if (!fingerPress()) open()
     },
   }
-}
-
-/** Tests only: forget the last tap. */
-export function resetTapsForTest(): void {
-  tappedAt = -Infinity
-  lastByTouch = false
 }

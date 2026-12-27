@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { agentClient } from '../../api/clientFactory'
-import { TOUCH_SELECTS } from '../../device/pointer'
+import { TOUCH_SELECTS } from '../../device/presses'
 import { FRAME_TAG_STRUCTURED_EVENT } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'

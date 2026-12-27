@@ -43,7 +43,9 @@ import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { localDrag } from './dock/localDrag'
 import { TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
-import { longPress } from '../../device/testing/finger'
+import { longPress, mainPointer } from '../../device/testing/finger'
+import { clearTabMoveFailure } from '../../device/tabMoveFailure'
+import NoticeOverlay from './NoticeOverlay'
 
 afterEach(cleanup)
 
@@ -100,10 +102,13 @@ describe('the menu a long press opens on a tab', () => {
   const drops = () => invokeMock.mock.calls.filter(([cmd]) => cmd === 'tab_drop').map(([, args]) => (args as { drop: TabDrop }).drop)
   const answer = invokeMock.getMockImplementation()!
   beforeEach(() => {
+    mainPointer('finger')
     invokeMock.mockClear()
     invokeMock.mockImplementation(async (cmd, args) => (cmd === 'tab_drop' ? { type: 'applied' } : answer(cmd, args)))
   })
   afterEach(() => {
+    vi.unstubAllGlobals()
+    clearTabMoveFailure()
     invokeMock.mockImplementation(answer)
   })
   /** Presses `id` as a finger does: the press shows the tab, the menu comes after. */
@@ -171,6 +176,53 @@ describe('the menu a long press opens on a tab', () => {
     const bar = renderBar('v1', TABS.slice(0, 1))
     press(bar, 'v1')
     expect(screen.queryByRole('menuitem', { name: 'Move into split…' })).toBeNull()
+  })
+
+  it('has none by touch where the main pointer is a mouse: there the tab is dragged', () => {
+    mainPointer('mouse')
+    renderBar('v1', three)
+    expect(longPress(head('v2')).defaultPrevented).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('closes when the other tabs go while the sides are asked, and opens as usual when they are back', () => {
+    const bar = renderBar('v1', TABS)
+    press(bar, 'v2')
+    fireEvent.click(item('Move into split…'))
+    expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Which side of “View 1”?')
+    bar.rerender({ tabs: TABS.slice(1) })
+    expect(screen.queryByRole('menu')).toBeNull()
+    bar.rerender({ tabs: TABS })
+    expect(screen.queryByRole('menu')).toBeNull()
+    press(bar, 'v2')
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it.each([
+    ['a refusal', async () => ({ type: 'rejected', kind: 'TabNotFound', reason: 'the tab is gone' }), 'the tab is gone'],
+    ['a call that failed', async () => Promise.reject('no answer from the shell'), 'no answer from the shell'],
+  ])('tells %s of a move on a band, until it is dismissed or the next move', async (_what, reply, why) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<NoticeOverlay>{null}</NoticeOverlay>)
+    const bar = renderBar('v1', three)
+    const refused = () => invokeMock.mockImplementation(async (cmd, args) => (cmd === 'tab_drop' ? reply() : answer(cmd, args)))
+    const move = async () => {
+      press(bar, 'v2')
+      fireEvent.click(item('Move left'))
+      await act(async () => {})
+    }
+    refused()
+    await move()
+    expect(screen.getByRole('alert').textContent).toContain(`Could not move the tab: ${why}`)
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss tab notice' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    await move()
+    expect(screen.queryByRole('alert')).not.toBeNull()
+    invokeMock.mockImplementation(async (cmd, args) => (cmd === 'tab_drop' ? { type: 'applied' } : answer(cmd, args)))
+    await move()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
 

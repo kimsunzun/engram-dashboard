@@ -30,6 +30,7 @@ import { createPortal } from 'react-dom'
 
 import { pauseKeybindings } from '../../commands/keybindings'
 import { useBackLayer, type BackAnswer } from '../../device/backLayers'
+import { longPressSelects } from '../../device/presses'
 import { useInputGate } from './inputGate'
 import { TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
 import { PressHoldContext } from './pressHold'
@@ -161,7 +162,8 @@ export function Modal({
       onMouseDown={e => e.stopPropagation()}
       onClick={e => e.stopPropagation()}
       onContextMenu={e => {
-        e.preventDefault()
+        // A finger pastes into a field by its long press.
+        if (!longPressSelects(e)) e.preventDefault()
         e.stopPropagation()
       }}
       onPointerDown={e => e.stopPropagation()}

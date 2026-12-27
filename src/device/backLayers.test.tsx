@@ -125,10 +125,23 @@ it('a floating box is a layer unless it says it is none, and not while its tab i
     </TabShownContext>
   )
   const { rerender } = render(box('not-a-layer', true))
+  expect(backLayerOpen()).toBe(false)
   expect(back()).toBe(false)
   rerender(box(onBack, false))
   expect(back()).toBe(false)
   rerender(box(onBack, true))
+  expect(back()).toBe(true)
+  expect(onBack).toHaveBeenCalledTimes(1)
+})
+
+it('a layer Back passes by leaves it to the one beneath', () => {
+  const onBack = vi.fn()
+  render(
+    <>
+      <Layer answer={onBack} />
+      <FloatingLayer anchor={{ kind: 'point', x: 0, y: 0 }} onBack="not-a-layer" />
+    </>,
+  )
   expect(back()).toBe(true)
   expect(onBack).toHaveBeenCalledTimes(1)
 })
