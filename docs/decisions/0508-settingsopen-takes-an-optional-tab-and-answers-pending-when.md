@@ -1,7 +1,7 @@
 # ADR-0508: settings.open takes an optional tab and answers pending when the reused window has not painted yet
 
-- Status: Accepted (2026-12-13, basis: S37 batched questions 2026-12-09, Q10 (main) + as built in S37 PC-link UI U3 (`src-tauri/src/layout/apply.rs` `open_settings`, `layout/commands.rs` generation 30 — read) + S37 PC-link follow-ups TRD §7 "Known ADR edits")
-- Related: Amends ADR-0462 (decision 3 settings.open tab and answer) · ADR-0447 (no-UI refusals) · `src-tauri/src/layout/apply.rs` · `src-tauri/src/layout/commands.rs` · `docs/process/S37-multi-daemon/trd-pc-link-ui.md` (§3-3 · §7 Q10 · U3) · `docs/process/S37-multi-daemon/trd-pc-link-followups.md` (§7 Known ADR edits)
+- Status: Accepted (2026-12-13, basis: S37 batched questions 2026-12-09, Q10 (main) + as built in S37 PC-link UI U3 (`src-tauri/src/layout/apply.rs` `open_settings`, `layout/commands.rs` generation 30 — read) + S37 PC-link follow-ups TRD §7 "Known ADR edits") · partly replaced by ADR-0558 (decision 3 where no second window can open)
+- Related: Amends ADR-0462 (decision 3 settings.open tab and answer) · ADR-0447 (no-UI refusals) · `src-tauri/src/layout/apply.rs` · `src-tauri/src/layout/commands.rs` · `docs/process/S37-multi-daemon/trd-pc-link-ui.md` (§3-3 · §7 Q10 · U3) · `docs/process/S37-multi-daemon/trd-pc-link-followups.md` (§7 Known ADR edits) · Amended by ADR-0558 (decision 3 where no second window can open)
 
 ## Context
 ADR-0462 decision 3 writes the open action as `settings.open --tab <id>`: the tab is given, and a reused settings slot is set to it. U3 built `--tab` as optional, and the reuse path raises the slot's window through the same window control as `window.raise`, which does nothing to a window still waiting for its first paint (the first-paint gate shows it soon). ADR-0462 says neither; the TRD recorded both as an ADR-0462 decision 3 amendment to write (Q10).
