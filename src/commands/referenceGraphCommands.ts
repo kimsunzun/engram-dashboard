@@ -119,7 +119,7 @@ export function chooseViewer(places: ViewerPlace[], lastTouched: string | null):
 
 /**
  * The `reason` of the shell's `CONFLICT` when main's visible tab has no empty area for a new viewer
- * (`NO_EMPTY_SLOT_REASON` in `src-tauri/src/layout/apply.rs` — the two strings are a pair).
+ * (`NO_EMPTY_SLOT_REASON` in `src-tauri/src/layout/apply/show.rs` — the two strings are a pair).
  */
 // ADR-0503 d7 · ADR-0059
 const NO_EMPTY_SLOT = 'no-empty-slot'
