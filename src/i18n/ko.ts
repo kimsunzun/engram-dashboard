@@ -1217,6 +1217,7 @@ export const ko = {
     refusedRename: '휴대폰 이름을 바꾸지 못했습니다.',
     refusedRemove: '휴대폰을 제거하지 못했습니다.',
     refusedIgnore: '휴대폰을 무시하지 못했습니다.',
+    notPc: '휴대폰의 ID입니다. 휴대폰은 이 페이지의 휴대폰 항목에 따로 있습니다.',
   },
 } as const
 

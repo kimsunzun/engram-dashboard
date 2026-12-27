@@ -14,6 +14,7 @@ const wiring = vi.hoisted(() => ({
   getAgents: vi.fn(async () => []),
   listProfiles: vi.fn(async () => []),
   installPhoneLink: vi.fn(() => () => {}),
+  installNetworkCheck: vi.fn(() => () => {}),
 }))
 
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: wiring.installUiSettings }))
@@ -28,6 +29,7 @@ vi.mock('./api/clientFactory', () => ({
   agentClient: { getAgents: wiring.getAgents, listProfiles: wiring.listProfiles },
 }))
 vi.mock('./store/phoneLinkStore', () => ({ installPhoneLink: wiring.installPhoneLink }))
+vi.mock('./store/networkCheck', () => ({ installNetworkCheck: wiring.installNetworkCheck }))
 vi.mock('./store/eventBus', () => ({ initEventBus: wiring.initEventBus }))
 vi.mock('./commands/contributions', () => ({}))
 // The layout stand-in renders a table string and has no language subscription of its own — only `App` re-renders it.
@@ -57,10 +59,11 @@ describe('App — boot wiring', () => {
     render(<App />)
     expect(screen.getByTestId('app-layout')).toBeTruthy()
     await waitFor(() => expect(wiring.getAgents).toHaveBeenCalled())
-    // `installPhoneLink` and the wait of its own are a phone's.
-    const { waitForTransportInit, installPhoneLink, ...everywhere } = wiring
+    // `installPhoneLink`, `installNetworkCheck` and the wait of its own are a phone's.
+    const { waitForTransportInit, installPhoneLink, installNetworkCheck, ...everywhere } = wiring
     for (const [name, fn] of Object.entries(everywhere)) expect(fn, name).toHaveBeenCalled()
     expect(installPhoneLink).not.toHaveBeenCalled()
+    expect(installNetworkCheck).not.toHaveBeenCalled()
     expect(waitForTransportInit).not.toHaveBeenCalled()
   })
 
@@ -73,6 +76,7 @@ describe('App — boot wiring', () => {
       render(<App />)
       await waitFor(() => expect(wiring.initEventBus).toHaveBeenCalled())
       expect(wiring.installPhoneLink).toHaveBeenCalled()
+      expect(wiring.installNetworkCheck).toHaveBeenCalled()
     } finally {
       delete document.documentElement.dataset.device
     }

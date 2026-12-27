@@ -19,6 +19,11 @@ export function PhoneLinkDialogHost() {
     // The PC as it was when Edit… was pressed: what is typed stays while the state changes under it.
     shown.current = { dialog, key: shown.current.key + 1, pc: dialog?.kind === 'edit' ? (link?.pc ?? null) : null }
   }
+  // Edit… is about one PC: when the phone uses another one by now, saving would put the old one back.
+  const outdated = dialog?.kind === 'edit' && link !== null && link.pc?.id !== shown.current.pc?.id
+  useEffect(() => {
+    if (outdated) close()
+  }, [outdated, close])
   const open = dialog !== null
   useEffect(() => {
     if (open) return
@@ -26,6 +31,6 @@ export function PhoneLinkDialogHost() {
     returnTo.current = null
     if (mayTakeFocus(el)) el.focus()
   }, [open])
-  if (dialog === null || link === null) return null
+  if (dialog === null || link === null || outdated) return null
   return <PhonePcDialog key={shown.current.key} pc={shown.current.pc} ownId={link.id} onClose={close} />
 }

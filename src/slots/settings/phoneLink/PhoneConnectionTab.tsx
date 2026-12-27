@@ -10,8 +10,9 @@ import type { PhoneLinkMethods } from '../../../../src-tauri/bindings/PhoneLinkM
 import type { PhoneLinkPc } from '../../../../src-tauri/bindings/PhoneLinkPc'
 import type { PhoneLinkState } from '../../../../src-tauri/bindings/PhoneLinkState'
 import { agentClient } from '../../../api/clientFactory'
-import { causeText, headText, shownBand } from '../../../api/connectionBand'
+import { causeText, headText, shownBand, type BandView } from '../../../api/connectionBand'
 import { runAsHuman } from '../../../commands/registry'
+import { askNowAction, useBandPress } from '../../../components/layout/bandAction'
 import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
@@ -40,10 +41,11 @@ export default function PhoneConnectionTab() {
       <SettingsPage testId="settings-phone-connection">
         {link !== null && (
           <>
-            <PcSection link={link} page={page} />
+            {/* What is asked or opened about one PC goes with it: the key makes both sections new for another one. */}
+            <PcSection key={`pc:${link.pc?.id}`} link={link} page={page} />
             <ThisPhoneSection link={link} page={page} />
             <MethodsSection methods={link.methods} />
-            {link.pc !== null && <PcsOfThePc pc={link.pc} page={page} />}
+            {link.pc !== null && <PcsOfThePc key={`others:${link.pc.id}`} pc={link.pc} page={page} />}
           </>
         )}
       </SettingsPage>
@@ -51,11 +53,14 @@ export default function PhoneConnectionTab() {
   )
 }
 
-/** The PC the phone uses: its state in the words of the band, and ⋮. */
+/** The PC the phone uses: its state in the words of the band with the band's button for asking it again — a closed band must not take that along —, and ⋮. */
 function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLElement | null> }) {
   const [line, setLine] = useState<Notice | undefined>(undefined)
   const [asking, setAsking] = useState(false)
   const { pc } = link
+  const view = usePcView(link)
+  const { busy, refused, press } = useBandPress('PhoneConnectionTab', JSON.stringify(view))
+  const askNow = view === null ? null : askNowAction(view)
   useSaysNoPc(pc === null)
   const add = () => usePhoneLinkStore.getState().openDialog('add')
   return (
@@ -77,23 +82,41 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
         <SettingsRow
           testId="phone-pc-row"
           name={<Outside>{pc.name}</Outside>}
-          description={<PcState link={link} />}
-          error={link.id_changed && <Sentence text={t('phone.idChanged', { pc: '{pc}' })} values={{ pc: pc.name }} />}
+          description={<PcState view={view} />}
+          error={
+            (link.id_changed || refused !== null) && (
+              <>
+                {link.id_changed && <Sentence text={t('phone.idChanged', { pc: '{pc}' })} values={{ pc: pc.name }} />}
+                {refused !== null && (
+                  <div role="status">
+                    <Sentence text={t('phone.problem', { error: '{error}' })} values={{ error: refused }} />
+                  </div>
+                )}
+              </>
+            )
+          }
           control={
-            <RowMenu
-              testId="phone-pc-more"
-              label={t('ui.moreActionsFor', { name: pc.name })}
-              markerPrefix="phone-pc-menu"
-              items={[
-                { id: 'edit', label: t('pcLink.edit'), onSelect: () => usePhoneLinkStore.getState().openDialog('edit') },
-                {
-                  id: 'copy-id',
-                  label: t('pcLink.copyId'),
-                  onSelect: () => void copyText(pc.id, 'phoneLink').then(ok => setLine(ok ? undefined : { kind: 'line', key: 'pcLink.copyFailed' })),
-                },
-                { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, onSelect: () => setAsking(true) },
-              ]}
-            />
+            <>
+              {askNow !== null && (
+                <Button testId="phone-pc-ask" busy={busy} onClick={() => void press(askNow)}>
+                  {busy ? askNow.busyLabel : askNow.label}
+                </Button>
+              )}
+              <RowMenu
+                testId="phone-pc-more"
+                label={t('ui.moreActionsFor', { name: pc.name })}
+                markerPrefix="phone-pc-menu"
+                items={[
+                  { id: 'edit', label: t('pcLink.edit'), onSelect: () => usePhoneLinkStore.getState().openDialog('edit') },
+                  {
+                    id: 'copy-id',
+                    label: t('pcLink.copyId'),
+                    onSelect: () => void copyText(pc.id, 'phoneLink').then(ok => setLine(ok ? undefined : { kind: 'line', key: 'pcLink.copyFailed' })),
+                  },
+                  { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, onSelect: () => setAsking(true) },
+                ]}
+              />
+            </>
           }
         />
       )}
@@ -109,9 +132,13 @@ function useConnection() {
   return connection
 }
 
-function PcState({ link }: { link: PhoneLinkState }) {
+function usePcView(link: PhoneLinkState): BandView | null {
   const { state, band, error } = useConnection()
-  const view = shownBand(state, band, error, link)
+  const pcSilent = usePhoneLinkStore(s => s.pcSilent)
+  return shownBand(state, band, error, { link, pcSilent })
+}
+
+function PcState({ view }: { view: BandView | null }) {
   const online = view === null ? 'online' : view.kind === 'not_added' || view.kind === 'access_off' || view.kind === 'other_version' ? 'refused' : 'offline'
   return (
     <>
@@ -311,6 +338,7 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
 /** The other PCs of the PC in use, read from it; what was read stays while the connection is down. */
 function PcsOfThePc({ pc, page }: { pc: PhoneLinkPc; page: RefObject<HTMLElement | null> }) {
   const state = usePeerStore(s => s.state)
+  const readFailed = usePeerStore(s => s.readFailed)
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
   const connected = useConnection().state === 'connected'
   useEffect(() => {
@@ -320,12 +348,17 @@ function PcsOfThePc({ pc, page }: { pc: PhoneLinkPc; page: RefObject<HTMLElement
   if (state === null) {
     return (
       <SettingsGroup title={title} testId="pc-others">
-        <SettingsRow name={<span className="text-muted">{connected ? t('peers.loading') : t('phone.otherPcsLater')}</span>} />
+        <SettingsRow name={<span className="text-muted">{!connected ? t('phone.otherPcsLater') : readFailed ? t('peers.readFailed') : t('peers.loading')}</span>} />
       </SettingsGroup>
     )
   }
   return (
     <>
+      {readFailed && (
+        <p role="status" data-testid="pc-read-failed" className="mb-3 text-muted">
+          {t('pcLink.readFailedStale')}
+        </p>
+      )}
       <OtherPcsSection state={state} page={page} openDialog={setDialog} readFrom={title} />
       <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
     </>

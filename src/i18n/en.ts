@@ -1302,6 +1302,8 @@ export const en = {
     refusedRename: 'Couldn’t rename the phone.',
     refusedRemove: 'Couldn’t remove the phone.',
     refusedIgnore: 'Couldn’t ignore the phone.',
+    // Under the ID field of [Add PC].
+    notPc: 'That ID belongs to a phone. Phones have their own section on this page.',
   },
 } as const
 

@@ -1,7 +1,8 @@
 // ADR-0463: the add dialog of the PC connection tab (PRD R6) — "Add PC", a nearby PC's [Add] or a tried-to-connect PC's [Add]
 //   open it, empty or prefilled.
 // ★Nothing is sent for an ID or a name the dialog can tell is wrong★: the ID is checked in the daemon's `PeerId::parse` forms (spaces
-//   dropped, 64 hex digits in either case), then against this PC's own ID and the listed PCs; the name against the daemon's name rule
+//   dropped, 64 hex digits in either case), then against this PC's own ID, the listed PCs and the phones on the list or asking to connect
+//   (a phone added as a PC could only send mail, and could not be added as a phone until it is removed); the name against the daemon's name rule
 //   (`pcName.ts`). Every other refusal is the daemon's, shown in the dialog (failure rule a) — also a name the daemon still refuses. An
 //   empty name becomes the ID end.
 // ★[Add] is the trust-changing step★ and works on the first press (ADR-0547); what protects it is the whole ID in the field, written in groups
@@ -112,6 +113,11 @@ function idShown(text: string): string {
 
 const NO_ANSWER: Notice = { kind: 'line', key: 'pcLink.noAnswerChange' }
 
+/** `id` is a phone's, as far as this PC knows: one on its list, or one that asked to connect this run. */
+function isPhoneId(state: PeerState, id: string): boolean {
+  return state.phones?.some(phone => phone.id === id) === true || state.knocks.some(knock => knock.kind === 'phone' && knock.id === id)
+}
+
 /** The `entry` token of a `peers.add` answer, else `null`. */
 function entryOf(answer: unknown): string | null {
   const entry = (answer as { entry?: unknown } | null)?.entry
@@ -177,7 +183,9 @@ export function AddPcDialog({
           ? t('pcLink.ownId')
           : state.pcs.some(pc => pc.id === parsed) && parsed !== submitted
             ? t('pcLink.alreadyAdded')
-            : null
+            : isPhoneId(state, parsed)
+              ? t('phones.notPc')
+              : null
   const idError =
     formError ??
     (parsed !== null && parsed === alreadyAdded && state.pcs.some(pc => pc.id === parsed) ? t('pcLink.alreadyAdded') : null)

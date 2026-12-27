@@ -8,12 +8,12 @@
 
 import { useEffect, useState } from 'react'
 
-import { agentClient, getDaemonControl } from '../../api/clientFactory'
+import { agentClient } from '../../api/clientFactory'
 import { causeText, headText, shownBand, waitingText, type BandView } from '../../api/connectionBand'
-import { runAsHuman } from '../../commands/registry'
 import { t } from '../../i18n'
 import { groupId } from '../../slots/settings/pcLink/peerUi'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import { bandAction, useBandPress } from './bandAction'
 import NoticeBand from './NoticeBand'
 
 /** A short loss of the PC on a phone — a walk past a lift — is not worth a band; one that lasts this long is. */
@@ -26,43 +26,12 @@ function readStatus() {
 /** What went wrong or needs the person is red; what is on its way, or ends by itself, is not. */
 const WAITING = new Set<BandView['kind']>(['no_pc_added', 'connecting', 'reconnecting', 'offline', 'access_off'])
 
-interface BandAction {
-  label: string
-  busyLabel: string
-  run: () => unknown
-}
-
-/** The band's one button. A phone's bands that end by themselves, or at the PC, have none. */
-function actionOf(view: BandView, phone: boolean): BandAction | null {
-  if (!phone) {
-    // Nothing failed and a reconnect has nothing to reach.
-    if (view.kind === 'no_pc_added') return null
-    return { label: t('connection.reconnect'), busyLabel: t('connection.reconnecting'), run: () => getDaemonControl().start() }
-  }
-  switch (view.kind) {
-    case 'no_pc_added':
-      return { label: t('pcLink.addPc'), busyLabel: t('pcLink.addPc'), run: () => usePhoneLinkStore.getState().openDialog('add') }
-    case 'unreachable':
-    case 'link_failed':
-      return { label: t('pcLink.tryAgain'), busyLabel: t('pcLink.retrying'), run: () => getDaemonControl().start() }
-    case 'not_added':
-      // Asking a PC that took this phone off its list is a step of its own: a plain new try would only hear the same answer.
-      return view.removed
-        ? { label: t('phone.askAgain'), busyLabel: t('phone.askAgain'), run: () => runAsHuman('phoneLink.askAgain') }
-        : { label: t('peers.cancel'), busyLabel: t('pcLink.cancelling'), run: () => runAsHuman('phoneLink.removePc') }
-    default:
-      return null
-  }
-}
-
 /** `actions` = draw the band's button — the main window only. */
 export default function ConnectionNotice({ actions = false }: { actions?: boolean }) {
   const [status, setStatus] = useState(readStatus)
   const [dismissed, setDismissed] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  // The refusal of the band's own button, with the band it was pressed in.
-  const [failed, setFailed] = useState<{ key: string; why: string } | null>(null)
   const link = usePhoneLinkStore(s => s.link)
+  const pcSilent = usePhoneLinkStore(s => s.pcSilent)
   const saidElsewhere = usePhoneLinkStore(s => s.saying > 0)
 
   useEffect(
@@ -75,7 +44,10 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
     [],
   )
 
-  const view = shownBand(status.state, status.band, status.error, link)
+  const view = shownBand(status.state, status.band, status.error, { link, pcSilent })
+  // `shownBand` builds the object in a fixed field order, so equal views give equal keys. The same band about another PC is a new one.
+  const key = JSON.stringify([view, link?.pc?.id])
+  const { busy, refused, press } = useBandPress('ConnectionNotice', key)
   const reconnecting = view?.kind === 'reconnecting'
   const [lasts, setLasts] = useState(false)
   useEffect(() => {
@@ -86,34 +58,16 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
   }, [reconnecting])
 
   if (view === null || (reconnecting && !lasts) || (view.kind === 'no_pc_added' && saidElsewhere)) return null
-  // `shownBand` builds the object in a fixed field order, so equal views give equal keys. The same band about another PC is a new one.
-  const key = JSON.stringify([view, link?.pc?.id])
   if (key === dismissed) return null
 
-  const action = actions ? actionOf(view, link !== null) : null
-  const press = async (run: () => unknown): Promise<void> => {
-    setBusy(true)
-    setFailed(null)
-    try {
-      await run()
-    } catch (err: unknown) {
-      // A failed start's cause comes back with the shell's status as `connectionError`, which shows only under a plain ①; under ②, the account
-      //   band, the volume band or ① `refused` it is not read and the band itself is the signal.
-      console.warn('[ConnectionNotice] reconnect failed:', err)
-      // The shell of a phone says nothing more of a change it could not save, and a new try of the PC answers with the band.
-      if (view.kind === 'not_added') setFailed({ key, why: err instanceof Error ? err.message : String(err) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
+  const action = actions ? bandAction(view, link !== null) : null
   const how = waitingText(view)
   return (
     <NoticeBand
       severity={WAITING.has(view.kind) || how !== null ? 'warning' : 'danger'}
       role="alert"
       data-band={view.kind}
-      action={action === null ? undefined : { label: busy ? action.busyLabel : action.label, busy, onClick: () => void press(action.run) }}
+      action={action === null ? undefined : { label: busy ? action.busyLabel : action.label, busy, onClick: () => void press(action) }}
       dismissLabel={t('connection.dismiss')}
       onDismiss={() => setDismissed(key)}
     >
@@ -130,9 +84,9 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
           {groupId(view.id)}
         </div>
       )}
-      {failed?.key === key && (
+      {refused !== null && (
         <div role="status" style={{ color: 'var(--status-danger)' }}>
-          {t('phone.problem', { error: failed.why })}
+          {t('phone.problem', { error: refused })}
         </div>
       )}
     </NoticeBand>

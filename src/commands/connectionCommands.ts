@@ -29,7 +29,7 @@ export interface ConnectionCommandDeps {
 
 function statusReply(client: AgentClient): ConnectionStatusReply {
   const band = client.connectionBand
-  const view = shownBand(client.connectionState, band, client.connectionError, usePhoneLinkStore.getState().link)
+  const view = shownBand(client.connectionState, band, client.connectionError, usePhoneLinkStore.getState())
   return { state: client.connectionState, band, text: view === null ? null : bandText(view) }
 }
 

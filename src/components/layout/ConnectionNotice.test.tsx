@@ -79,7 +79,7 @@ afterEach(() => {
   fake.connectionState = 'down'
   fake.connectionBand = null
   fake.connectionError = null
-  usePhoneLinkStore.setState({ link: null, dialog: null, saying: 0 })
+  usePhoneLinkStore.setState({ link: null, pcSilent: false, dialog: null, saying: 0 })
 })
 
 describe('ConnectionNotice — what the band says', () => {
@@ -343,7 +343,9 @@ describe('ConnectionNotice — on a phone', () => {
     ['connecting', 'down', null, {}, []],
     ['no network', 'down', PLAIN, { online: false }, []],
     ['access off', 'down', { kind: 'access_off' }, {}, []],
-    ['another version', 'down', { kind: 'other_version', older: 'pc' }, {}, []],
+    ['a PC to update', 'down', { kind: 'other_version', older: 'pc' }, {}, ['Try again']],
+    ['one of the two to update', 'down', { kind: 'other_version', older: null }, {}, ['Try again']],
+    ['this app to update', 'down', { kind: 'other_version', older: 'app' }, {}, []],
     ['not reached', 'down', PLAIN, { failed_tries: 3 }, ['Try again']],
     ['the phone cannot link', 'down', PLAIN, { endpoint: 'failed' }, ['Try again']],
     ['waiting to be added', 'down', NOT_ADDED, {}, ['Cancel']],
@@ -378,14 +380,24 @@ describe('ConnectionNotice — on a phone', () => {
     render(<ConnectionNotice actions />)
     emit('down', NOT_ADDED)
     expect(screen.getByTestId('band-phone-id').textContent!.replace(/ /g, '')).toBe(PHONE_ID)
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     commands.removePc.mockRejectedValueOnce('disk full')
     await press('Cancel')
+    expect(warn).toHaveBeenCalledWith('[ConnectionNotice] cancel failed:', 'disk full')
     expect(screen.getByRole('status').textContent).toBe('A problem on this phone: disk full')
     await press('Cancel')
     expect(commands.removePc).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('status')).toBeNull()
     vi.restoreAllMocks()
+  })
+
+  it('a link that is up says nothing on Android\'s word alone; with a silent PC it says there is no internet', () => {
+    phone({ online: false })
+    render(<ConnectionNotice actions />)
+    emit('connected', null)
+    expect(screen.queryByRole('alert')).toBeNull()
+    act(() => usePhoneLinkStore.setState({ pcSilent: true }))
+    expect(screen.getByRole('alert').textContent).toContain('No internet connection.')
   })
 
   it('a loss shows only once it has lasted; a shorter one never does', () => {

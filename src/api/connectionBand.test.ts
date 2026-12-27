@@ -84,8 +84,8 @@ describe('the volume band', () => {
 // ADR-0554: a phone's page words its own link, never the daemon's; what each answer of the PC means there = table 5.1 of the phone link's design.
 describe('phoneBandView', () => {
   const PLAIN: Band = { kind: 'not_connected', refused: false }
-  const says = (state: ConnectionState, band: Band | null, link: Partial<PhoneLinkState> = {}) => {
-    const view = phoneBandView(state, band, phoneState(link))
+  const says = (state: ConnectionState, band: Band | null, link: Partial<PhoneLinkState> = {}, pcSilent = false) => {
+    const view = phoneBandView(state, band, phoneState(link), pcSilent)
     return view === null ? null : [view.kind, bandText(view)]
   }
 
@@ -99,7 +99,7 @@ describe('phoneBandView', () => {
     ['three tries failed', 'reconnecting', PLAIN, { failed_tries: 3 }, ['unreachable', 'Could not connect to desk. Check that the PC is on and Engram is running.']],
     ['refused without a word about this phone', 'down', { kind: 'not_connected', refused: true }, {}, ['unreachable', 'Could not connect to desk. Check that the PC is on and Engram is running.']],
     ['no network', 'reconnecting', PLAIN, { online: false, failed_tries: 9 }, ['offline', 'No internet connection.']],
-    ['no network while the link still reads as up', 'connected', null, { online: false }, ['offline', 'No internet connection.']],
+    ['Android sees no network and the link is up', 'connected', null, { online: false }, null],
     ['Android has not said yet', 'down', null, { online: null }, ['connecting', 'Connecting to desk…']],
     ['removed', 'down', { kind: 'not_added', removed: true }, {}, ['not_added', 'This phone was removed on the PC.']],
     ['access off', 'down', { kind: 'access_off' }, {}, ['access_off', 'Phone access is turned off on the PC.']],
@@ -109,6 +109,11 @@ describe('phoneBandView', () => {
     ['the PC is older', 'down', { kind: 'other_version', older: 'pc' }, {}, ['other_version', 'Update Engram on the PC to connect.']],
   ])('%s', (_name, state, band, link, expected) => {
     expect(says(state, band, link)).toEqual(expected)
+  })
+
+  it('no network while the link still reads as up is said once the PC is silent too, and never with a network', () => {
+    expect(says('connected', null, { online: false }, true)).toEqual(['offline', 'No internet connection.'])
+    expect(says('connected', null, { online: true }, true)).toBeNull()
   })
 
   it('waiting to be added says how, with the ID to look for', () => {
@@ -131,7 +136,7 @@ describe('phoneBandView', () => {
   })
 
   it('a PC has no such side and keeps its own words', () => {
-    expect(shownBand('down', PLAIN, 'why', null)).toEqual(bandView(PLAIN, 'why'))
-    expect(shownBand('down', PLAIN, 'why', phoneState())?.kind).toBe('connecting')
+    expect(shownBand('down', PLAIN, 'why', { link: null, pcSilent: false })).toEqual(bandView(PLAIN, 'why'))
+    expect(shownBand('down', PLAIN, 'why', { link: phoneState(), pcSilent: false })?.kind).toBe('connecting')
   })
 })

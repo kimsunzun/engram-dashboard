@@ -11,6 +11,8 @@ import { retryAsync } from '../util/retryInvoke'
 
 interface PhoneLinkStore {
   link: PhoneLinkState | null
+  /** Android reports no network while the link reads as up, and the PC has not answered since (`networkCheck.ts` writes it). */
+  pcSilent: boolean
   /** The dialog about the phone's PC, asked for from the settings, the empty screen or the band. A new object is a new dialog. */
   dialog: { kind: 'add' | 'edit' } | null
   /** Screens in sight that say "No PC added yet" themselves (`useSaysNoPc`) — the band then does not. */
@@ -22,6 +24,7 @@ interface PhoneLinkStore {
 
 export const usePhoneLinkStore = create<PhoneLinkStore>()(set => ({
   link: null,
+  pcSilent: false,
   dialog: null,
   saying: 0,
   receive: link => set(s => (s.link !== null && link.version < s.link.version ? s : { link })),

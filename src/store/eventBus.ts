@@ -81,7 +81,7 @@ export function initEventBus(): Promise<void> {
           unlistenFns.forEach(fn => fn())
           unlistenFns = []
           initPromise = null
-          // ★__engramCmd is not removed here★: the reinstall happens in initEventBus, which App runs only after attachDaemonAtBoot answers (App.tsx), so removing it would make cdp calls in between hit undefined until that attach answers. A dev-only HMR quirk; a full refresh clears it.
+          // ★__engramCmd is not removed here★: the reinstall happens in initEventBus, which App runs only after attachDaemonAtBoot answers — on a phone once the transport is up (App.tsx) — so removing it would make cdp calls in between hit undefined until then. A dev-only HMR quirk; a full refresh clears it.
         })
       }
 
@@ -141,7 +141,7 @@ export function initEventBus(): Promise<void> {
         }),
       )
 
-      // Usage (TRD S21 usage-limit-slot §1-8): ★hook up the broadcast first, pull later★ — an inversion is resolved by the store's revision. ★Do not remove this pull★: this function runs after the daemon ensure (App.tsx), so a usage slot can mount earlier and its mount pull misses broadcasts before the hookup.
+      // Usage (TRD S21 usage-limit-slot §1-8): ★hook up the broadcast first, pull later★ — an inversion is resolved by the store's revision. ★Do not remove this pull★: this function runs after the daemon attach, on a phone after the transport is up (App.tsx), so a usage slot can mount earlier and its mount pull misses broadcasts before the hookup.
       unlistenFns.push(
         agentClient.onUsageLimitsUpdated((snapshot, socketEpoch) => {
           useUsageStore.getState().merge(snapshot, socketEpoch)

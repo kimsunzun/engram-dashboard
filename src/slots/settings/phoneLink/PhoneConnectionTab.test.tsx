@@ -32,7 +32,8 @@ const client = vi.hoisted(() => {
     peerCommand: ReturnType<typeof vi.fn<(name: string, args: Record<string, unknown>) => Promise<unknown>>>
   }
 })
-vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
+const control = vi.hoisted(() => ({ start: vi.fn(async () => undefined as unknown) }))
+vi.mock('../../../api/clientFactory', () => ({ agentClient: client, getDaemonControl: () => control }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
@@ -53,7 +54,7 @@ const calls = (name: string) => shell.invoke.mock.calls.filter(c => c[0] === nam
 const refuse = (why: string) => shell.invoke.mockRejectedValueOnce(why)
 
 async function mount(link: Partial<PhoneLinkState> = {}) {
-  usePhoneLinkStore.setState({ link: phoneState(link), dialog: null })
+  usePhoneLinkStore.setState({ link: phoneState(link), pcSilent: false, dialog: null })
   render(
     <>
       <SettingsPanelHost slotId="s1">
@@ -87,6 +88,7 @@ beforeEach(() => {
     if (name === 'phone_link_set_methods') return { ...next, methods: args.methods }
     return next
   })
+  control.start.mockReset().mockResolvedValue(undefined)
   client.peerCommand.mockReset()
   daemon.install(client.peerCommand)
   client.connectionState = 'connected'
@@ -144,6 +146,77 @@ describe('the PC', () => {
     expect(el('phone-pc-row').querySelector('[data-online]')?.textContent).toBe('Phone access is turned off on the PC.')
     connection('down')
     expect(el('phone-pc-row').querySelector('[data-online]')?.textContent).toBe('Connecting to desk…')
+  })
+
+  // The band has the same buttons, but it can be closed; in these states nothing else would ask the PC again while the app stays in front.
+  it.each<[string, unknown, Partial<PhoneLinkState>, string | null]>([
+    ['removed', { kind: 'not_added', removed: true }, {}, 'Ask again'],
+    ['not reached', { kind: 'not_connected', refused: false }, { failed_tries: 3 }, 'Try again'],
+    ['refused without a word about this phone', { kind: 'not_connected', refused: true }, {}, 'Try again'],
+    ['the phone cannot link', null, { endpoint: 'failed' }, 'Try again'],
+    ['a PC to update', { kind: 'other_version', older: 'pc' }, {}, 'Try again'],
+    ['this app to update', { kind: 'other_version', older: 'app' }, {}, null],
+    ['waiting to be added', { kind: 'not_added', removed: false }, {}, null],
+    ['access off', { kind: 'access_off' }, {}, null],
+    ['connecting', null, {}, null],
+  ])('%s: its row has the way on', async (_name, band, link, button) => {
+    await mount(link)
+    connection('down', band)
+    expect(screen.queryByTestId('phone-pc-ask')?.textContent ?? null).toBe(button)
+  })
+
+  it('[Ask again] in its row asks the PC again; a change that could not be saved is told in the row', async () => {
+    await mount()
+    connection('down', { kind: 'not_added', removed: true })
+    refuse('disk full')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await click(el('phone-pc-ask'))
+    expect(within(el('phone-pc-row')).getByRole('status').textContent).toBe('A problem on this phone: disk full')
+    await click(el('phone-pc-ask'))
+    expect(calls('phone_link_ask_again')).toHaveLength(2)
+    expect(within(el('phone-pc-row')).queryByRole('status')).toBeNull()
+    expect(control.start).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  })
+
+  it('[Try again] in its row is the one start of every reconnect, and is off while it runs', async () => {
+    let done = (_: unknown) => {}
+    control.start.mockImplementation(() => new Promise(resolve => (done = resolve)))
+    await mount({ failed_tries: 3 })
+    connection('down', { kind: 'not_connected', refused: false })
+    await click(el('phone-pc-ask'))
+    expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Retrying…', true])
+    await click(el('phone-pc-ask'))
+    expect(control.start).toHaveBeenCalledTimes(1)
+    await act(async () => done(undefined))
+    expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Try again', false])
+  })
+
+  // The commands change the PC while a dialog about it is open.
+  const now = (over: Partial<PhoneLinkState>) =>
+    act(() => usePhoneLinkStore.getState().receive(phoneState({ version: usePhoneLinkStore.getState().link!.version + 1, ...over })))
+  const OTHER = thePc({ id: 'f'.repeat(64), name: 'laptop' })
+
+  it.each<[string, Partial<PhoneLinkState>[]]>([
+    ['another PC at once', [{ pc: OTHER }]],
+    ['no PC, then another one', [{ pc: null }, { pc: OTHER }]],
+  ])('the question before Remove goes with the PC it was about: %s', async (_name, steps) => {
+    await mount()
+    await menu('remove')
+    expect(screen.getByRole('alertdialog').textContent).toContain('desk')
+    for (const step of steps) now(step)
+    expect(el('phone-pc-row').textContent).toContain('laptop')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('Edit… goes with the PC it was about, so saving cannot bring that one back; new words about the same PC leave it open', async () => {
+    await mount()
+    await menu('edit')
+    now({ failed_tries: 1 })
+    expect(el('phone-pc-overlay')).toBeTruthy()
+    now({ pc: OTHER })
+    expect(screen.queryByTestId('phone-pc-overlay')).toBeNull()
+    expect(usePhoneLinkStore.getState().dialog).toBeNull()
   })
 
   it('Edit… changes the name and the address of the same ID', async () => {
@@ -225,5 +298,35 @@ describe('the other PCs of the PC', () => {
     expect(el('pc-others').textContent).toContain('office')
     expect(screen.queryByTestId('pc-add')).toBeNull()
     expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
+  })
+
+  it('a list that could not be read says so, not "Loading…" for good; one read before says it may be old', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    client.peerCommand.mockRejectedValue(new Error('no answer'))
+    await mount()
+    expect(el('pc-others').textContent).toBe('Other PCs of deskCould not read the PC list.')
+    act(() => usePeerStore.getState().receive(state({ pcs: [pc('online')] })))
+    expect(el('pc-others').textContent).toContain('office')
+    expect(screen.queryByTestId('pc-read-failed')).toBeNull()
+    await act(async () => void (await usePeerStore.getState().read()))
+    expect(el('pc-others').textContent).toContain('office')
+    expect(el('pc-read-failed').textContent).toBe('Could not read the latest state. What shows here may be out of date.')
+    vi.restoreAllMocks()
+  })
+
+  it("a dialog about one of them does not come back over the next PC's list", async () => {
+    daemon.listed = state({ pcs: [pc('online')] })
+    await mount()
+    await click(screen.getByTestId('pc-more'))
+    await click(document.querySelector<HTMLElement>('[data-pc-menu-item="edit"]')!)
+    expect(screen.getByTestId('pc-edit-overlay')).toBeTruthy()
+    act(() => {
+      usePeerStore.getState().daemonReplaced()
+      usePhoneLinkStore.setState({ link: phoneState({ version: 9, pc: thePc({ id: 'f'.repeat(64), name: 'laptop' }) }) })
+    })
+    await act(async () => {})
+    act(() => usePeerStore.getState().receive(state({ pcs: [pc('online')] })))
+    expect(el('pc-others').textContent).toContain('office')
+    expect(screen.queryByTestId('pc-edit-overlay')).toBeNull()
   })
 })

@@ -6,6 +6,7 @@ import PopoutPage from './pages/PopoutPage'
 import { initEventBus } from './store/eventBus'
 import { agentClient, attachDaemonAtBoot, waitForTransportInit } from './api/clientFactory'
 import { isPhone } from './device/phone'
+import { installNetworkCheck } from './store/networkCheck'
 import { installPhoneLink } from './store/phoneLinkStore'
 import { retryAsync } from './util/retryInvoke'
 import { useAgentStore } from './store/agentStore'
@@ -57,6 +58,7 @@ function App() {
   useEffect(() => installNativeScrollActivity(), [])
 
   useEffect(() => (isPhone() ? installPhoneLink() : undefined), [])
+  useEffect(() => (isPhone() ? installNetworkCheck() : undefined), [])
 
   useEffect(() => {
     // ADR-0442: a window's boot only attaches — the app process starts the daemon at launch (setting `daemon.startOnLaunch`), and no

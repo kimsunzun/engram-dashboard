@@ -67,15 +67,16 @@ const TRIES_BEFORE_UNREACHABLE = 3
 
 /**
  * What a phone's page says about its connection, or null while it has nothing to say. The shell's band names what the PC answered; how the way
- * to the PC stands comes from the phone's own side (`link`). No text of the PC's daemon is shown, and none of the words for a daemon on this device.
+ * to the PC stands comes from the phone's own side (`link`, and `pcSilent` = the PC did not answer in time when Android said there is no network —
+ * `store/networkCheck.ts`). No text of the PC's daemon is shown, and none of the words for a daemon on this device.
  */
 // ADR-0554
-export function phoneBandView(state: ConnectionState, band: Band | null, link: PhoneLinkState): BandView | null {
+export function phoneBandView(state: ConnectionState, band: Band | null, link: PhoneLinkState, pcSilent: boolean): BandView | null {
   if (link.pc === null || band?.kind === 'no_pc_added') return { kind: 'no_pc_added', cause: null }
   const standing = band !== null && ((band.kind === 'not_added' && band.removed) || band.kind === 'other_version')
-  // What the PC said for good stays true without a network; everything else waits for one. Said while still connected too: the link is noticed as
-  //   lost only half a minute later.
-  if (link.online === false && !standing) return { kind: 'offline', cause: null }
+  // What the PC said for good stays true without a network; everything else waits for one. A link that is up can work without what Android calls a
+  //   network (the PC on this phone's own hotspot), and one that broke is noticed as lost only half a minute later — so the PC's silence decides.
+  if (link.online === false && !standing && (state !== 'connected' || pcSilent)) return { kind: 'offline', cause: null }
   if (state === 'connected') return null
   if (band !== null && band.kind !== 'not_connected') {
     const view = bandView(band, null)
@@ -90,8 +91,13 @@ export function phoneBandView(state: ConnectionState, band: Band | null, link: P
 }
 
 /** The band of this device: a phone's by its own side of the link, a PC's by the shell's band. */
-export function shownBand(state: ConnectionState, band: Band | null, connectionError: string | null, link: PhoneLinkState | null): BandView | null {
-  return link === null ? bandView(band, connectionError) : phoneBandView(state, band, link)
+export function shownBand(
+  state: ConnectionState,
+  band: Band | null,
+  connectionError: string | null,
+  { link, pcSilent }: { link: PhoneLinkState | null; pcSilent: boolean },
+): BandView | null {
+  return link === null ? bandView(band, connectionError) : phoneBandView(state, band, link, pcSilent)
 }
 
 /** The cause in the current UI language — a raw start error is shown as it came. */

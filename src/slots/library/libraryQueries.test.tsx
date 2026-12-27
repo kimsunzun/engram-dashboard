@@ -7,6 +7,7 @@ vi.mock('../../api/clientFactory', () => ({
 }))
 
 import type { AgentPresetsOk, LibraryKind } from '../../api/busTypes'
+import { dropDaemonCopies } from '../../store/daemonReplaced'
 import {
   clearLibraryQueriesForTest,
   invalidateLibrary,
@@ -308,5 +309,74 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
     })
     expect(calls('library.status')).toHaveLength(2)
     visibility.mockRestore()
+  })
+})
+
+// A phone was given another PC (ADR-0554): the link stands for a daemon that has none of what was read.
+describe('libraryQueries — another daemon', () => {
+  const text = (name: string) => screen.getByTestId(name).textContent
+  const settle = () => act(async () => new Promise<void>(resolve => setTimeout(resolve, 0)))
+
+  /** A daemon that answers when the test says; `answer` answers every read of `name` still out. */
+  function slowDaemon() {
+    const out: { name: string; resolve: (v: unknown) => void }[] = []
+    busMock.busCommand.mockImplementation(name => new Promise(resolve => out.push({ name, resolve })))
+    return (name: string, value: unknown) =>
+      act(async () => {
+        const due = out.filter(read => read.name === name)
+        expect(due.length).toBeGreaterThan(0)
+        for (const read of due) read.resolve(value)
+        // TanStack tells its observers in a later task.
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+      })
+  }
+
+  it('nothing read from the first one is shown while the second does not answer, and a read still out lands nowhere', async () => {
+    const answerA = slowDaemon()
+    const screens = (
+      <LibraryQueryProvider>
+        <Status />
+      </LibraryQueryProvider>
+    )
+    const { rerender } = render(screens)
+    await answerA('library.status', { of: 'A' })
+    expect(text('status')).toBe('{"of":"A"}')
+    // Asked again: this read is still out when the PC changes.
+    act(() => void invalidateLibrary())
+    await settle()
+    expect(calls('library.status')).toHaveLength(2)
+
+    const answerB = slowDaemon()
+    act(() => dropDaemonCopies())
+    await settle()
+    expect(text('status')).toBe('none')
+    expect(calls('library.status')).toHaveLength(3)
+    await answerA('library.status', { of: 'A, late' })
+    expect(text('status')).toBe('none')
+    // A screen opened only now does not get it from the cache either.
+    rerender(<p />)
+    rerender(screens)
+    expect(text('status')).toBe('none')
+
+    await answerB('library.status', { of: 'B' })
+    expect(text('status')).toBe('{"of":"B"}')
+  })
+
+  it("an agent's view put after an edit does not stand in for the next daemon's answer", async () => {
+    putAgentPresetsView('a', { of: 'A' } as unknown as AgentPresetsOk)
+    dropDaemonCopies()
+    function View() {
+      return <Show name="view" q={useAgentPresetsView('a')} />
+    }
+    const answerB = slowDaemon()
+    render(
+      <LibraryQueryProvider>
+        <View />
+      </LibraryQueryProvider>,
+    )
+    await settle()
+    expect(text('view')).toBe('none')
+    await answerB('agent.presets', { of: 'B' })
+    expect(text('view')).toBe('{"of":"B"}')
   })
 })

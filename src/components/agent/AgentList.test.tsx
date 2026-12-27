@@ -1708,6 +1708,26 @@ describe('roster marks (agent.rosterSummary — main default Q7)', () => {
     expect(glyphOf('p1').dataset.agentGlyphShape).toBe('warning')
     warn.mockRestore()
   })
+
+  // ADR-0554
+  it("another daemon's rows never carry the marks of the first one, also when its own summary cannot be read", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.busCommand.mockImplementation(async () => ({ agents: [row('p1', { severity: 'warning', skipped: [skipped] })] }))
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
+    render(<AgentList />)
+    await flush()
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('warning')
+    clientMock.busCommand.mockImplementation(async () => {
+      throw new Error('link down')
+    })
+    act(() => {
+      useAgentStore.getState().daemonReplaced()
+      useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [profile('p1', 'C:/a')], profilesLoaded: true })
+    })
+    await flush()
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+    warn.mockRestore()
+  })
 })
 
 describe('block window on a refused launch (12a hand-over · ADR-0497)', () => {
