@@ -1,11 +1,11 @@
-//! Layout invoke shell + the Tauri adapters of its ports — §5 LLM control surface (ADR-0035/0057). No logic in this file: every `#[tauri::command]` is a thin shell calling the transport-neutral apply service (`crate::layout::apply`), where lock discipline · order · validation live (ADR-0081 decision 3 — a human click and a relayed LLM call land on the same function). What remains is 3 kinds of translation into the Tauri world (notification emit (+ OS window title — `crate::shell_surface`) · subscription resync · daemon spawn; the window host and control arrive as state), the window label of measurement reports (from the injected `Window`), and unpacking the window argument (same resolver as the bus — [`resolve_window`]).
+//! Layout invoke shell + the Tauri adapters of its ports — §5 LLM control surface (ADR-0035/0057). No logic in this file: every `#[tauri::command]` is a thin shell calling the transport-neutral apply service (`crate::layout::apply`), where lock discipline · order · validation live (ADR-0081 decision 3 — a human click and a relayed LLM call land on the same function). What remains is 3 kinds of translation into the Tauri world (notification emit (+ OS window title — `crate::shell_surface`) · subscription resync · daemon spawn; the window host and control arrive as state) and unpacking the window argument (same resolver as the bus — [`resolve_window`]).
 //! Event: per-window `window:tabs-updated` (ADR-0057); `view:closed` is retired end to end (§5-2/G2); `layout:updated` (view snapshot) is kept.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager, State, Window};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 use engram_dashboard_protocol::{
@@ -22,12 +22,11 @@ use crate::layout::window_arg;
 use crate::layout::window_ctl::WindowControl;
 use crate::layout::{
     AgentSpawner, LayoutEvents, LayoutState, NewWindow, SlotContent, SlotMove, SpawnChoice,
-    SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync, UiMetrics,
-    ViewManager, ViewSnapshot, WindowHost, WindowTabsPayload,
+    SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SubscriptionSync, ViewManager,
+    ViewSnapshot, WindowHost, WindowTabsPayload,
 };
 use crate::output_router::{OutputRouter, SubscriptionDelta};
 use crate::settings::SettingsService;
-use crate::spare::SpareState;
 use crate::state::restore::RestoreCoordinator;
 use crate::theme::ThemeControl;
 
@@ -713,34 +712,6 @@ pub async fn spawn_into(
     .await
     .map(|placed| SpawnIntoAnswer::from(placed.out))
     .map_err(SpawnIntoRefusal::from)
-}
-
-// ── measurement reports (webview → shell) ─────────────────────────────────────────────────────
-// Neither is a bus command — on the bus the LLM could forge the canvas · metrics. They neither raise nor announce the version.
-// ADR-0227
-// For a window of the spare window pool (outside the model) both are recorded in the pool instead of the model (TRD S21-slot-docking §3-9 「pool」) — the model rejects an unknown label, and unrecorded there would be no measurement to move over when it is taken in.
-
-/// The window webview tells the size of its own tab content area (integer CSS px) — `invoke('report_window_canvas', { w, h })`. It does not take the window label as an argument: one wrongly written label would overwrite another window's canvas; the injected [`Window`] is the sole authority (same rule as `report_view_commands`). `w` or `h` 0 is ignored and the previous value kept (`Ok`). A window in neither the tab model nor the spare window pool is `Err`.
-#[tauri::command]
-pub fn report_window_canvas(
-    window: Window,
-    state: State<'_, LayoutState>,
-    spare: State<'_, Arc<SpareState>>,
-    w: u32,
-    h: u32,
-) -> Result<(), String> {
-    spare.report_canvas(&state, window.label(), w, h)
-}
-
-/// The window webview tells the basic metrics of the area frame — `invoke('report_ui_metrics', { metrics })`. The contract (units · range) is canonical in the [`UiMetrics`] docs; out of range is `Err` with the previous value kept. The window label comes, as in `report_window_canvas`, from the injected [`Window`].
-#[tauri::command]
-pub fn report_ui_metrics(
-    window: Window,
-    state: State<'_, LayoutState>,
-    spare: State<'_, Arc<SpareState>>,
-    metrics: UiMetrics,
-) -> Result<(), String> {
-    spare.report_metrics(&state, window.label(), metrics)
 }
 
 // ── read-only queries ───────────────────────────────────────────────────────────

@@ -1095,7 +1095,7 @@ pub async fn run() -> Result<(), i32> {
     let expected_token = Arc::new(token);
 
     // 8) Write daemon.json — no token (it is in the token file of 4.1); the owner account is a hint only (ADR-0395).
-    //   ★Everything before this publish counts against the shell's start wait★ (src-tauri `daemon_client/start.rs` `START_TIMEOUT`) — put
+    //   ★Everything before this publish counts against the shell's start wait★ (src-tauri `pc/daemon/start.rs` `START_TIMEOUT`) — put
     //   slow work after the publish or leave it unawaited.
     let start_time = engram_dashboard_platform::process::current_process_start_time().unwrap_or(0);
     let info = crate::portfile::DaemonInfo {

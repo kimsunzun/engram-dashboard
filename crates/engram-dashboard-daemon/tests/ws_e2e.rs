@@ -2929,7 +2929,7 @@ mod real_process {
 
     // ── case3: stale daemon.json → the daemon detects stale and overwrites with its own info ────────────────
     //
-    // The src-tauri ensure_daemon (WMI spawn) path is filled by a separate test (shell discovery::tests::real_wmi_spawn_smoke) — a src-tauri function cannot be called from the daemon crate.
+    // The src-tauri ensure_daemon (WMI spawn) path is filled by a separate test (shell pc::discovery::tests::real_wmi_spawn_smoke) — a src-tauri function cannot be called from the daemon crate.
     #[tokio::test]
     #[ignore = "needs a real process + file discovery — run with `-- --ignored` (Windows only)"]
     async fn ignored_stale_daemon_json_discovery() {

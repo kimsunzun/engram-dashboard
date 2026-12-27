@@ -66,7 +66,7 @@ export class DaemonDaemonControl implements DaemonControl {
         timeoutMs: opts?.timeoutMs ?? null,
       })
     } catch (err) {
-      // The shell's rejection is a `StartFailure` (`commands/discovery.rs`); anything else (an IPC error string) passes as is.
+      // The shell's rejection is a `StartFailure` (`pc/commands/discovery.rs`); anything else (an IPC error string) passes as is.
       throw isStartFailure(err) ? new DaemonStartError(err) : err
     }
     // 2) ★Explicit connect★ (ADR-0021 §1): client.connect → transport.start (closedByUser/attempt reset) — undoes a user close of this window's transport.

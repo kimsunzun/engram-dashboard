@@ -169,7 +169,7 @@ pub(crate) struct Listening {
 impl Listening {
     /// Binds `127.0.0.1` on a port the kernel picks. Call it inside the tokio runtime.
     ///
-    /// ★IPv4 loopback is load-bearing (ADR-0395)★: both account checks (`account_gate::AccountGate`, the shell's `daemon_client::link::account::verify_server`) look up IPv4 ends only and refuse any other link.
+    /// ★IPv4 loopback is load-bearing (ADR-0395)★: both account checks (`account_gate::AccountGate`, the shell's `pc::daemon::account::verify_server`) look up IPv4 ends only and refuse any other link.
     /// `run()` writes the same address into `daemon.json` as a literal — change both together.
     pub(crate) fn bind_loopback() -> Result<Self, LinkError> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);

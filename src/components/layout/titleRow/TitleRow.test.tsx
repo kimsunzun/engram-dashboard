@@ -394,7 +394,7 @@ describe('TitleRow — minimum window size report', () => {
   })
 
   // The shell withdraws the open mark set when it opened the window at that window's next report — if a report during waiting withdraws the adoption-time mark first, the adopted window is not
-  //   pulled wider (`TitleRow` head · head of `src-tauri/src/chrome/book.rs`).
+  //   pulled wider (`TitleRow` head · head of `src-tauri/src/pc/chrome/book.rs`).
   it('with no number (waiting · loading · boot failure) it does not send · once a number is received it sends the first time carrying marker · buttons', async () => {
     const f = fakeFrame()
     const view = render(rowWith(null, f.source, true))

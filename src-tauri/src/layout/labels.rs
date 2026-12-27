@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(run, run_marker());
     }
 
-    // Boot · runtime restore line pop-outs up by (length, characters) order to recover issue order (`state::placement` · `state::restore`) — with the run marker attached that is still issue order, including when the digit count grows (9 → 10).
+    // Boot · runtime restore line pop-outs up by (length, characters) order to recover issue order (`pc::windows::placement` · `state::restore`) — with the run marker attached that is still issue order, including when the digit count grows (9 → 10).
     #[test]
     fn popup_labels_sorted_by_length_then_text_come_back_in_issue_order() {
         let c = PopupCounter::default();

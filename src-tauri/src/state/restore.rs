@@ -477,7 +477,7 @@ impl fmt::Display for AnswerError {
     }
 }
 
-/// OS window port for runtime restore acceptance (TRD §6-7 ② ④) — production = `placement::TauriRestoreWindows`, test = fake. All of it is called holding no lock: window creation · setters wait for the event loop, and `destroy`'s `Destroyed` handling (usage-interest notification) · `record_placement` · `set_shown` take the layout lock (same discipline as `layout::WindowHost`).
+/// OS window port for runtime restore acceptance (TRD §6-7 ② ④) — production = `pc::windows::placement::TauriRestoreWindows`, test = fake. All of it is called holding no lock: window creation · setters wait for the event loop, and `destroy`'s `Destroyed` handling (usage-interest notification) · `record_placement` · `set_shown` take the layout lock (same discipline as `layout::WindowHost`).
 pub trait RestoreWindows: Send + Sync {
     fn app_has_focus(&self) -> bool;
     fn monitors(&self) -> Vec<MonitorArea>;
@@ -492,7 +492,7 @@ pub trait RestoreWindows: Send + Sync {
     fn visibility(&self, label: &str) -> Option<bool>;
     /// Apply the copy's normal placement (`at`; `None` = leave current) and maximize to main; maximize is followed both ways (`false` unmaximizes and clears the deferred maximize). A hidden main's maximize is deferred until first shown — set the deferral before applying the placement, else the `Moved` · `Resized` it emits are recorded as 「not maximized」. A visible main uses the same deferral, cleared only if applied: if it could not be applied it stays, main's placement is not recorded meanwhile (including [`Self::record_placement`]) and the next show applies it again.
     fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool);
-    /// Show (`true`) or hide, and tell usage interest — same order as a show or hide of all windows (ADR-0229 · `ui_windows::for_each_ui_window`). The show comes after that window's first paint (at once if already notified, else at the time limit — `first_paint`) and applies the deferred maximize; it activates and fronts the window (`placement::show_placed`). Hiding withdraws the first-paint wait. No window: nothing.
+    /// Show (`true`) or hide, and tell usage interest — same order as a show or hide of all windows (ADR-0229 · `pc::windows::ui_windows::for_each_ui_window`). The show comes after that window's first paint (at once if already notified, else at the time limit — `first_paint`) and applies the deferred maximize; it activates and fronts the window (`pc::windows::placement::show_placed`). Hiding withdraws the first-paint wait. No window: nothing.
     fn set_shown(&self, label: &str, shown: bool);
     /// Record that window's current placement in the model — after the window is in the model (an earlier `Moved` is dropped). A window with a deferred maximize is not recorded.
     fn record_placement(&self, label: &str);
@@ -806,14 +806,14 @@ impl RestoreCoordinator {
             .iter()
             .partition(|(label, _)| windows.visibility(label).is_none());
         let kept = live.len();
-        // Give main focus first so restored popouts, shown at first paint, come above it (user decision 2026-10-20 — main is big; TRD S21-storage §6-7 ④). The popout show activates, so even if its first paint already came it follows this, and popouts end on top in either arrival order (`set_shown` → `first_paint::reveal_held`). A hidden-built popout may have taken focus (`focused(true)` — `commands::popout`, defensive — [unverified — inference]); fronting main returns it before the person who pressed 「Restore」. With no popouts remaining it does not pull (none built: focus did not move; vanished: the person already touched it).
+        // Give main focus first so restored popouts, shown at first paint, come above it (user decision 2026-10-20 — main is big; TRD S21-storage §6-7 ④). The popout show activates, so even if its first paint already came it follows this, and popouts end on top in either arrival order (`set_shown` → `pc::windows::first_paint::reveal_held`). A hidden-built popout may have taken focus (`focused(true)` — `pc::windows::popout`, defensive — [unverified — inference]); fronting main returns it before the person who pressed 「Restore」. With no popouts remaining it does not pull (none built: focus did not move; vanished: the person already touched it).
         // Only when our window had focus before the answer and still has it now: if another app is in front, the focus-giving fires a fake Alt key at it and steals its focus (tao 0.35.3 Windows `set_focus` → `force_window_active`) — the person may be working elsewhere while the LLM answers. Read again right before the call (the earlier sample still matters: a hidden-built popout taking focus would otherwise hide that another app was in front before the answer).
         if desktop.app_had_focus && main_shown && kept > 0 && windows.app_has_focus() {
             windows.focus(MAIN_WINDOW_LABEL);
         }
         for (label, attrs) in live {
             windows.set_shown(label, main_shown);
-            // A maximized popout kept hidden is not recorded: ② deferred its maximize until shown, and recording the current (normal) placement would erase the copy's maximize from the model. A window that will be shown gets its maximize and placement record at the first-paint show; earlier recording is blocked by the deferral (`placement::record`).
+            // A maximized popout kept hidden is not recorded: ② deferred its maximize until shown, and recording the current (normal) placement would erase the copy's maximize from the model. A window that will be shown gets its maximize and placement record at the first-paint show; earlier recording is blocked by the deferral (`pc::windows::placement::record`).
             if main_shown || !attrs.maximized {
                 windows.record_placement(label);
             }
@@ -827,7 +827,7 @@ impl RestoreCoordinator {
         kept
     }
 
-    // Remove from the model a new popout whose OS window vanished — same job as window destruction cleanup (`popout::drop_window_in_model`: window removal + subscription recompute in one lock); like that path, the frontend is not told.
+    // Remove from the model a new popout whose OS window vanished — same job as window destruction cleanup (`pc::windows::popout::drop_window_in_model`: window removal + subscription recompute in one lock); like that path, the frontend is not told.
     fn forget_vanished(&self, ports: &RestorePorts, labels: &[WindowLabel]) {
         if labels.is_empty() {
             return;

@@ -118,7 +118,7 @@ struct TauriThemeWindows {
 }
 
 impl ThemeWindows for TauriThemeWindows {
-    // The list comes from Tauri, not the layout registry — the two diverge both ways: a new window (slot pop-out `move_slot_to_window` · empty new window `create_window` · docking new window) and restore acceptance (TRD S21-storage §6-7 ②) make the webview first and the model later, while boot restore (`state::placement::open_restored_popouts`) makes the webview of a pop-out already in the model later. This counts the webviews alive now; why its label equals the label the webview subscribes with is in the same clause of `view_commands`.
+    // The list comes from Tauri, not the layout registry — the two diverge both ways: a new window (slot pop-out `move_slot_to_window` · empty new window `create_window` · docking new window) and restore acceptance (TRD S21-storage §6-7 ②) make the webview first and the model later, while boot restore (`pc::windows::placement::open_restored_popouts`) makes the webview of a pop-out already in the model later. This counts the webviews alive now; why its label equals the label the webview subscribes with is in the same clause of `view_commands`.
     fn labels(&self) -> Vec<String> {
         self.app.webview_windows().into_keys().collect()
     }

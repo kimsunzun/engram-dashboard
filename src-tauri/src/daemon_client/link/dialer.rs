@@ -123,7 +123,7 @@ impl LocalDaemonDialer {
         }
     }
 
-    /// Registers one `Registry::add` of `key` and returns the logical address, the handshake to pass to it and the registration's [`RefusalSlot`]; every call makes a new registration, also for a key registered before. `found` = the endpoint the one start's search just returned (`daemon_client::start`) — the registration starts with it as its last-known endpoint, so a record held busy right after the search (a daemon it just spawned) still dials that daemon. Every dial still reads the record first.
+    /// Registers one `Registry::add` of `key` and returns the logical address, the handshake to pass to it and the registration's [`RefusalSlot`]; every call makes a new registration, also for a key registered before. `found` = the endpoint the one start's search just returned (`pc::daemon::start`) — the registration starts with it as its last-known endpoint, so a record held busy right after the search (a daemon it just spawned) still dials that daemon. Every dial still reads the record first.
     pub fn register(
         &self,
         key: &DaemonKey,
@@ -331,10 +331,10 @@ mod tests {
         PeerState, Policy, Registry, TransportEvent,
     };
 
-    use super::super::endpoint::LocalEndpointSource;
     use super::super::wire::ShellWire;
     use crate::data_layout::DataLayout;
-    use crate::discovery::PidLiveness;
+    use crate::pc::daemon::endpoint::LocalEndpointSource;
+    use crate::pc::discovery::PidLiveness;
 
     const TOKEN_A: &str = "aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000";
     const TOKEN_B: &str = "bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111";
@@ -758,8 +758,8 @@ mod tests {
                 DaemonKey::new("local"),
                 dir.path().to_path_buf(),
                 Dead,
-                Arc::new(super::super::account::fakes::FixedAccounts(Some(
-                    super::super::account::fakes::OWN,
+                Arc::new(crate::pc::daemon::account::fakes::FixedAccounts(Some(
+                    crate::pc::daemon::account::fakes::OWN,
                 ))),
             ));
             let mut h = Harness::start(source);

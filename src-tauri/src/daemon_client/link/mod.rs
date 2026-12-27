@@ -1,4 +1,4 @@
-//! The shell's daemon link on the transport crate (ADR-0177 · ADR-0310 · TRD S21 trd-3 §6-2 U2): the shell's edge of the transport — the packet vocabulary ([`wire::ShellWire`]), the handshake ([`handshake::ShellHandshake`]), the dialer ([`dialer::LocalDaemonDialer`]), the endpoint source ([`endpoint::EndpointSource`]), the check of the listener's OS account before the token goes out ([`account`]), the inbox consumer ([`pump`]), the routing of what it delivers ([`route`]), the failure texts callers see ([`errors`]) and the one-shot stop client ([`stop`]). The connection machine itself (dial · backoff · keepalive · pending replies · per-peer lossless inbox) is the transport crate's; this module only adapts it. The shell's connection driver (`daemon_client::connection`) runs on it in every build; the one item whose signature names a crate-private port (`route::emit_broadcast` — `events::DaemonEvents`) is `pub(crate)`.
+//! The shell's daemon link on the transport crate (ADR-0177 · ADR-0310 · TRD S21 trd-3 §6-2 U2): the shell's edge of the transport — the packet vocabulary ([`wire::ShellWire`]), the handshake ([`handshake::ShellHandshake`]), the dialer ([`dialer::LocalDaemonDialer`]), the endpoint source ([`endpoint::EndpointSource`]), why the check of the listener's OS account refused a connection ([`account`]), the inbox consumer ([`pump`]), the routing of what it delivers ([`route`]) and the failure texts callers see ([`errors`]). The endpoint source and account check of this machine's daemon and the one-shot stop client are the PC's (`pc::daemon`). The connection machine itself (dial · backoff · keepalive · pending replies · per-peer lossless inbox) is the transport crate's; this module only adapts it. The shell's connection driver (`daemon_client::connection`) runs on it in every build; the one item whose signature names a crate-private port (`route::emit_broadcast` — `events::DaemonEvents`) is `pub(crate)`.
 //! Vocabulary wall: no `tauri` path and no agent crate in this directory (CI `shell gate 4`); frontend emits reach this module only through the ports in the parent module (`events::DaemonEvents` · `AgentNamesSink`), never as Tauri types.
 // ADR-0310
 
@@ -9,7 +9,6 @@ pub mod errors;
 pub mod handshake;
 pub mod pump;
 pub mod route;
-pub mod stop;
 #[cfg(test)]
 pub(crate) mod test_log;
 pub mod wire;

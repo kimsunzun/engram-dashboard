@@ -20,7 +20,7 @@
 # The wrapper console always comes up minimized and inactive (exception = the ShowWindow=7 comment below). This script cannot decide the app window's first show state (see the `$appLine` comment below).
 # ★If an app with the same bundle identifier is already running (release = `com.engram.dashboard` — e.g. a release the user has installed and uses),
 #   the new app does not come up★ — the new instance, through the single-instance callback, makes the **existing** window show·unminimize·focus and ends itself
-#   (`tauri_plugin_single_instance::init` in `src-tauri/src/lib.rs` → `show_main_ui` in `src-tauri/src/ui_windows.rs` ·
+#   (`tauri_plugin_single_instance::init` in `src-tauri/src/lib.rs` → `show_main_ui` in `src-tauri/src/pc/windows/ui_windows.rs` ·
 #   `std::process::exit(0)` in `platform_impl/windows.rs` of tauri-plugin-single-instance 2.4.2). Then the foreground window
 #   changes, and the 20-second polling below catches the pid of that new instance that is about to vanish, or emits `LAUNCH_FAILED`.
 #   Debug is the same — the dev identifier `com.engram.dashboard.dev` is the same for all worktrees (`src-tauri/tauri.dev.conf.json`), so
@@ -141,7 +141,7 @@ try {
   #   ★Do not change it to 0 (SW_HIDE)★ — keeping the taskbar button is the requirement (user decision 2026-09-25).
   #   The exception where 7 takes the foreground when there is no foreground window, and the alternatives reviewed and discarded = the ShowWindow=7 comment in `run-detached.ps1`.
   #   ★Do not put CREATE_NO_WINDOW (0x08000000) in `CreateFlags`★ — WMI rejects it with ReturnValue 21
-  #   (measured source of truth = the `spawn_outside_job` comment in `crates/engram-dashboard-platform/src/spawn.rs` · `real_wmi_spawn_flag_matrix` in the shell's `src-tauri/src/discovery/tests.rs`).
+  #   (measured source of truth = the `spawn_outside_job` comment in `crates/engram-dashboard-platform/src/spawn.rs` · `real_wmi_spawn_flag_matrix` in the shell's `src-tauri/src/pc/discovery/tests.rs`).
   #   Unverified: the new process is assumed to follow the caller's token and session — called from outside the interactive desktop (SSH etc.) the window may not
   #   be visible, and called from an elevated shell the app also comes up elevated.
   $startup = ([WMIClass]"\\.\root\cimv2:Win32_ProcessStartup").CreateInstance()

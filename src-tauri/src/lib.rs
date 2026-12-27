@@ -1,15 +1,7 @@
-// Quitting the app — drafts, exiting flag, the daemon, the exit; `pub` for the real-daemon run (`tests/stop_smoke.rs`).
-pub mod app_exit;
-// Window chrome — the OS window title (TRD S26-window-chrome §4-4).
-mod chrome;
 pub mod commands;
 pub mod daemon_client;
 pub mod data_layout;
-// The PC's shell surface — window titles and the tray (ADR-0551).
-mod desktop_surface;
-pub mod discovery;
 mod file_hooks;
-mod first_paint;
 // The user's keybindings file — stored, checked against the disk and broadcast; rows are the frontend's (ADR-0528).
 pub mod keybindings;
 // The launch-block window — the reasons of the last refused screen launch per agent, the show decision and the window ledger.
@@ -17,25 +9,21 @@ pub mod launch_block;
 pub mod layout;
 pub mod output_channel;
 pub mod output_router;
+// The parts only a PC has; shared code never names a path into it (ADR-0551).
+#[cfg(desktop)]
+pub mod pc;
 pub mod settings;
 // What shared code tells the parts only a PC has — window titles and the tray (ADR-0551).
 mod shell_surface;
-// Start at sign-in — one per-install `Run` value (ADR-0455).
-mod sign_in;
-pub mod spare;
 pub mod state;
 // The shell's part of tab drop — the one drop command after a drag ends (ADR-0296).
 pub mod tab_drop;
 pub mod theme;
-mod tray;
 // The parts of a UI build that do not make a window — usage marks, titles, subscription resync, restore ports.
 mod ui_build;
-mod ui_host;
 // The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
 mod ui_language;
 pub mod ui_text;
-// Showing and hiding the app's windows, for every caller, and the record of which are on screen (ADR-0229).
-mod ui_windows;
 // ADR-0155: the shell-side leg of commands owned by the webview (registration proxy + the last hop of the two-stage delivery).
 pub mod view_commands;
 mod webview_env;
@@ -86,7 +74,7 @@ fn on_relaunch(argv: &[String], show: impl FnOnce()) {
 
 /// `RunEvent::ExitRequested`: `code: None` calls `prevent`, then `windows_gone`; `code: Some(_)` calls only `mark_exiting` and the exit goes on.
 // ADR-0443: zero windows never end the app — `None` is raised only when the last window is destroyed (tauri-runtime-wry 2.11.3), and a prevented request is not an exit, so it sets no exiting marker (the spare pool keeps rebuilding). Only `app.exit` (tray Quit · boot main failure) exits.
-// ADR-0460 decision 4: that same `None` is the "every window is gone" signal Close windows waits for (`ui_host::UiHost::windows_gone` — a no-op unless unloading).
+// ADR-0460 decision 4: that same `None` is the "every window is gone" signal Close windows waits for (`pc::windows::ui_host::UiHost::windows_gone` — a no-op unless unloading).
 fn on_exit_request(
     code: Option<i32>,
     prevent: impl FnOnce(),
@@ -203,17 +191,17 @@ pub fn run() {
     // ── Shell settings load — before the boot stage plugin, which reads the UI language (ADR-0373) ──
     // ★Only reads here★: loading creates or changes no files or folders; writes open after setup's `enable_writes`. The single-instance gate decides inside build, so changing the disk here would let a second instance that is about to exit change it too.
     let settings = std::sync::Arc::new(crate::settings::SettingsService::load_from_dir(
-        &crate::discovery::resolve_data_layout().shell_config_dir(),
+        &crate::pc::discovery::resolve_data_layout().shell_config_dir(),
     ));
     // Read-only too, for the same reason; writes open after setup's `enable_writes`.
     let keybindings = std::sync::Arc::new(crate::keybindings::KeybindingsService::load_from_dir(
-        &crate::discovery::resolve_data_layout().shell_config_dir(),
+        &crate::pc::discovery::resolve_data_layout().shell_config_dir(),
     ));
 
     let mut builder = tauri::Builder::default();
     // Managed before any plugin; it gets the app handle first thing in the boot plugin's setup.
     // ADR-0551
-    let surface = std::sync::Arc::new(crate::desktop_surface::DesktopSurface::new());
+    let surface = std::sync::Arc::new(crate::pc::surface::DesktopSurface::new());
     let boot_surface = surface.clone();
     builder = builder.manage(surface as std::sync::Arc<dyn crate::shell_surface::ShellSurface>);
     // The single-instance plugin is registered first (plugin convention), always (ADR-0029).
@@ -221,10 +209,10 @@ pub fn run() {
     // A second run without `--hidden` is a person running the app again — the same show as a tray click (`on_relaunch`). (TRD S26-window-chrome §6-2)
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         on_relaunch(&argv, || {
-            crate::ui_windows::show_main_ui(
+            crate::pc::windows::ui_windows::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
-                crate::ui_windows::AskedBy::Person,
+                crate::pc::windows::ui_windows::AskedBy::Person,
             );
         });
     }));
@@ -237,10 +225,11 @@ pub fn run() {
             restore: restore.clone(),
             settings: settings.clone(),
         },
+        crate::pc::discovery::resolve_data_layout(),
         move |app| boot_surface.attach(app.clone()),
     ));
     builder = builder.plugin(tauri_plugin_opener::init());
-    // Native folder picker — the shell's invoke `os_pick_folder` (`commands/local_os.rs`, ADR-0492) calls it through the Rust API; the webview holds no dialog permission.
+    // Native folder picker — the shell's invoke `os_pick_folder` (`pc/commands/local_os.rs`, ADR-0492) calls it through the Rust API; the webview holds no dialog permission.
     // ★Not a plugin only for folder picking★: the command refusal box (`daemon_client/refusal.rs`) uses it through the Rust API, and `dialog()` panics without this registration — do not remove it even if folder picking goes.
     builder = builder.plugin(tauri_plugin_dialog::init());
 
@@ -257,21 +246,23 @@ pub fn run() {
     let setup_layout = layout.clone();
     builder = builder.manage(layout);
     builder = builder.manage(labels.clone());
-    builder = builder.manage(crate::state::placement::DeferredMaximize::default());
+    builder = builder.manage(crate::pc::windows::placement::DeferredMaximize::default());
     // The restore status, for the same reason (ADR-0102): a window's first `restore_status` pull sees the value boot stage ⑥ decided.
     builder = builder.manage(restore);
     // The coordinator, for the same reason (ADR-0102). The window port, notices and subscription source need an `AppHandle`, so they are plugged in by the UI build after the restored pop-outs (`ui_host`); an accept before that is `INTERNAL` (copy kept, can answer again) and a refusal stands without the port (`RestoreCoordinator` docs).
     let setup_restore = restore_coordinator.clone();
     builder = builder.manage(restore_coordinator);
     // Windows built hidden that wait for the first-paint notice; must exist before any window is created (otherwise they show right away) and before the prewarm pool, which holds its handle (the app handle is plugged in at the start of setup).
-    let first_paint = std::sync::Arc::new(crate::first_paint::FirstPaintGate::default());
-    let spare_paint_gate =
-        std::sync::Arc::new(crate::first_paint::SparePaintGate::new(first_paint.clone()));
+    let first_paint =
+        std::sync::Arc::new(crate::pc::windows::first_paint::FirstPaintGate::default());
+    let spare_paint_gate = std::sync::Arc::new(
+        crate::pc::windows::first_paint::SparePaintGate::new(first_paint.clone()),
+    );
     let setup_spare_paint_gate = spare_paint_gate.clone();
     builder = builder.manage(first_paint);
     // The prewarm window state (pool · exit marker), for the same reason (ADR-0102): the webview's first measurement reports and `window_role` see it. (TRD S21-slot-docking §3-9)
-    builder = builder.manage(std::sync::Arc::new(crate::spare::SpareState::new(
-        crate::spare::SpareSeams::new(spare_paint_gate),
+    builder = builder.manage(std::sync::Arc::new(crate::pc::spare::SpareState::new(
+        crate::pc::spare::SpareSeams::new(spare_paint_gate),
     )));
     // The tab drop ledger and the window facts last emitted per window (ADR-0296), for the same reason (ADR-0102): the webview's `window_frame` pull on mount and the first position record see them. (TRD S21-slot-docking §3-4 · §3-8)
     builder = builder.manage(std::sync::Arc::new(crate::tab_drop::DropBook::default()));
@@ -279,7 +270,7 @@ pub fn run() {
         crate::window_facts::FrameBook::default(),
     ));
     // The OS title version last applied per window — must exist before any tab notice arrives (titles arriving while it is absent are passed over unapplied). (TRD S26-window-chrome §4-4)
-    builder = builder.manage(crate::chrome::ChromeState::default());
+    builder = builder.manage(crate::pc::chrome::ChromeState::default());
 
     // ── Shell settings + effective theme (TRD S21-storage §5-3 · §5-6) ─────────────────────────────
     // ★Managed in the builder for the same reason as LayoutState (ADR-0102)★: without the state at the webview's first `get_ui_settings` / `settings_get`, that window freezes on the defaults.
@@ -299,8 +290,8 @@ pub fn run() {
     // ── Webview environment (TRD S21-storage §4) — all code that creates windows gets folders · arguments from this instance ──
     // ★Managed in the builder (same reason as LayoutState above — ADR-0102)★ — it must exist before the invoke that creates a popout.
     let webview_env = std::sync::Arc::new(crate::webview_env::WebviewEnv::new(
-        crate::discovery::resolve_data_layout().webview_dir(),
-        crate::discovery::webview_dir::fs_check,
+        crate::pc::discovery::resolve_data_layout().webview_dir(),
+        crate::pc::discovery::webview_dir::fs_check,
     ));
     let setup_webview_env = webview_env.clone();
     builder = builder.manage(webview_env);
@@ -311,7 +302,7 @@ pub fn run() {
     builder = builder.manage(launch_reasons.clone());
 
     // ADR-0443 · ADR-0460: whether the UI exists, its build entry and Close windows — managed before any window; setup hands it the build inputs.
-    let ui_host = std::sync::Arc::new(crate::ui_host::UiHost::default());
+    let ui_host = std::sync::Arc::new(crate::pc::windows::ui_host::UiHost::default());
     let setup_ui_host = ui_host.clone();
     let exit_ui_host = ui_host.clone();
     builder = builder.manage(ui_host);
@@ -345,18 +336,18 @@ pub fn run() {
             // ── ADR-0026 step 2: native tray wiring ─────────────────────────────────────
             // ADR-0029: the app always has a tray (no mode gate).
             // ADR-0028: the single owned state of the daemon liveness push; it is managed first so build_tray's initial refresh goes through publish (duplicate blocking, suppression window).
-            app.manage(tray::actions::LivenessState::default());
+            app.manage(pc::tray::actions::LivenessState::default());
             // ADR-0444: the windows on screen (the tray Start failure's routing) and the 「Start at sign-in」 write lock.
-            app.manage(crate::ui_windows::ShownWindows::default());
-            app.manage(crate::sign_in::autostart::AutostartLock::default());
+            app.manage(crate::pc::windows::ui_windows::ShownWindows::default());
+            app.manage(crate::pc::sign_in::autostart::AutostartLock::default());
             // ADR-0455: reconcile steps 1–2 inline, before the tray and any window — no tray click, render or invoke can race them.
-            app.manage(crate::sign_in::start(
+            app.manage(crate::pc::sign_in::start(
                 app.handle(),
-                &crate::discovery::resolve_data_layout().shell_config_dir(),
+                &crate::pc::discovery::resolve_data_layout().shell_config_dir(),
             ));
             // ADR-0456: the first-hide notice flag, read once before any window can hide.
-            app.manage(tray::notices::Notices::load(
-                &crate::discovery::resolve_data_layout().shell_state_dir(),
+            app.manage(pc::tray::notices::Notices::load(
+                &crate::pc::discovery::resolve_data_layout().shell_state_dir(),
             ));
 
             // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
@@ -378,11 +369,11 @@ pub fn run() {
             // Managed before the first window and with or without a daemon client: the drawn caption buttons work without a daemon.
             // ADR-0551
             let windows: std::sync::Arc<dyn crate::layout::WindowHost> =
-                std::sync::Arc::new(crate::commands::popout::OwnedWindowHost {
+                std::sync::Arc::new(crate::pc::windows::popout::OwnedWindowHost {
                     app: app.handle().clone(),
                 });
             let window_control: std::sync::Arc<dyn crate::layout::window_ctl::WindowControl> =
-                std::sync::Arc::new(crate::commands::window_ctl::TauriWindowControl::new(
+                std::sync::Arc::new(crate::pc::windows::window_ctl::TauriWindowControl::new(
                     app.handle().clone(),
                 ));
             app.manage(windows.clone());
@@ -393,7 +384,7 @@ pub fn run() {
             // Only the cmd plane is wired here; the launch start (or attach) runs after the tray below — windows only attach (ADR-0442).
             match crate::daemon_client::client_runtime() {
                 Ok(rt) => {
-                    let local = crate::daemon_client::local::LocalDaemon::new_real(
+                    let local = crate::pc::daemon::local::LocalDaemon::new_real(
                         rt,
                         router.clone(),
                         registry.clone(),
@@ -411,7 +402,7 @@ pub fn run() {
                         std::sync::Arc::new(crate::commands::launch_block::DaemonBlockedSource {
                             client: client.clone(),
                         }),
-                        std::sync::Arc::new(crate::commands::launch_block::TauriBlockWindows {
+                        std::sync::Arc::new(crate::pc::windows::block_window::TauriBlockWindows {
                             app: app.handle().clone(),
                         }),
                     ));
@@ -424,10 +415,10 @@ pub fn run() {
                         }),
                         std::sync::Arc::new(crate::commands::preset_drafts::TauriDraftEvents {
                             app: app.handle().clone(),
-                            held_quit: crate::app_exit::held_quit(app.handle()),
+                            held_quit: crate::pc::app_exit::held_quit(app.handle()),
                         }),
                         std::sync::Arc::new(crate::layout::preset_drafts::DirDisk::new(
-                            crate::discovery::resolve_data_layout()
+                            crate::pc::discovery::resolve_data_layout()
                                 .shell_state_dir()
                                 .join("drafts"),
                         )),
@@ -482,7 +473,7 @@ pub fn run() {
 
             // ── Boot stages ⑧ ⑨ ⑩, the restore ports and the spare: the UI build (`ui_host`) ──
             // The first window is created here or by the first show (`"create": false` in the config). (TRD S21-storage §4 · §6-5)
-            setup_ui_host.provide(crate::ui_host::UiBuildInputs {
+            setup_ui_host.provide(crate::pc::windows::ui_host::UiBuildInputs {
                 app: app.handle().clone(),
                 webview_env: setup_webview_env.clone(),
                 layout: setup_layout.clone(),
@@ -497,7 +488,7 @@ pub fn run() {
             match boot_ui(hidden) {
                 BootUi::Build => {
                     if setup_ui_host.build_ui()
-                        == Err(crate::ui_host::BuildUiError::MainWindowFailed)
+                        == Err(crate::pc::windows::ui_host::BuildUiError::MainWindowFailed)
                     {
                         // ADR-0283
                         // If main cannot be created the app ends: an exit request, not a panic, so the exit event (`RunEvent::Exit`, `run` below) does the writer `Final` and the shell run lock release, and the set marker decides the exit code. Setup ends here since the remaining stages are of no use to an app about to end.
@@ -515,19 +506,19 @@ pub fn run() {
                     }
                 }
             }
-            if let Err(e) = tray::build_tray(app) {
+            if let Err(e) = pc::tray::build_tray(app) {
                 tracing::warn!("failed to create the tray (the app continues): {e}");
             }
             // ADR-0455: reconcile step 3 (other installs' dead entries) once on a worker, after the tray.
-            crate::sign_in::spawn_cleanup(app.handle());
+            crate::pc::sign_in::spawn_cleanup(app.handle());
             // ADR-0028: daemon liveness cycle (external changes reach the tray and emit too); after build_tray settles the initial icon it pushes only changes.
-            tray::spawn_daemon_observer(&app.handle().clone());
+            pc::tray::spawn_daemon_observer(&app.handle().clone());
             // ADR-0444: every stop flight's end reaches the tray icon, whatever the stop's origin.
-            tray::spawn_daemon_op_watch(&app.handle().clone());
+            pc::tray::spawn_daemon_op_watch(&app.handle().clone());
 
             // ADR-0442: the app process starts the daemon at launch in every launch mode when `daemon.startOnLaunch` is on — the token is taken here on the main thread, the start runs on a worker and refreshes the tray icon when it answered; off → it only attaches to a daemon left running. After the command table (the first `LinkUp` registers the shell commands) and after the tray.
             if let Some(daemon) =
-                app.try_state::<std::sync::Arc<crate::daemon_client::local::LocalDaemon>>()
+                app.try_state::<std::sync::Arc<crate::pc::daemon::local::LocalDaemon>>()
             {
                 let daemon = daemon.inner().clone();
                 match launch_daemon_plan(settings.starts_daemon_on_launch()) {
@@ -536,7 +527,7 @@ pub fn run() {
                         let app = app.handle().clone();
                         tauri::async_runtime::spawn_blocking(move || {
                             daemon.launch_start_blocking(token);
-                            crate::tray::actions::refresh_tray_icon(&app);
+                            crate::pc::tray::actions::refresh_tray_icon(&app);
                         });
                     }
                     LaunchDaemon::AttachOnly => daemon.attach_at_launch(),
@@ -552,9 +543,9 @@ pub fn run() {
                     // ADR-0229: there is one hide path — hiding the window separately here would split which windows each entry hides.
                     if label == crate::layout::MAIN_WINDOW_LABEL {
                         api.prevent_close();
-                        crate::ui_windows::hide_main_ui(
+                        crate::pc::windows::ui_windows::hide_main_ui(
                             window.app_handle(),
-                            crate::ui_windows::AskedBy::Person,
+                            crate::pc::windows::ui_windows::AskedBy::Person,
                         );
                     } else if crate::layout::labels::is_popup_label(label) {
                         // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main branch above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 1 line (the main branch above). (TRD S21-slot-docking 5.8th edition §1-2)
@@ -565,7 +556,7 @@ pub fn run() {
                             app.try_state::<std::sync::Arc<crate::output_router::OutputRouter>>(),
                             app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>(),
                         ) {
-                            crate::commands::popout::close_requested_popup_window(
+                            crate::pc::windows::popout::close_requested_popup_window(
                                 label, &state, &router, &client,
                             );
                         }
@@ -574,15 +565,15 @@ pub fn run() {
                 // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the three lines after it (launch-block, preset-draft view and spare cleanup) run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
-                    crate::ui_windows::note_shown(window.app_handle(), &label, false);
+                    crate::pc::windows::ui_windows::note_shown(window.app_handle(), &label, false);
                     // Outside the popout/state conditions below, so even if those filter the window out its title ledger entry does not remain (TRD S26-window-chrome §4-4).
-                    crate::chrome::forget(window.app_handle(), &label);
+                    crate::pc::chrome::forget(window.app_handle(), &label);
                     // Main too: a main destroyed by Close windows before its first paint would leave its hold armed.
-                    crate::first_paint::cancel_hold(window.app_handle(), &label);
+                    crate::pc::windows::first_paint::cancel_hold(window.app_handle(), &label);
                     if crate::layout::labels::is_popup_label(&label) {
                         let app = window.app_handle();
-                        crate::state::placement::forget_deferred_maximize(app, &label);
-                        crate::commands::tab_drop::forget_window_frame(app, &label);
+                        crate::pc::windows::placement::forget_deferred_maximize(app, &label);
+                        crate::pc::commands::tab_drop::forget_window_frame(app, &label);
                         // The cleanup frees the window number inside one lock with the tombstone and subscription cleanup. If one is missing (extreme init failure) the cleanup is skipped and only the number is freed, or it would stay taken until the run ends (TRD S26-window-chrome §4-1).
                         if let (Some(state), Some(router), Some(registry), Some(client)) = (
                             app.try_state::<crate::layout::LayoutState>(),
@@ -590,50 +581,50 @@ pub fn run() {
                             app.try_state::<crate::output_channel::WindowChannelRegistry>(),
                             app.try_state::<std::sync::Arc<crate::daemon_client::DaemonClient>>(),
                         ) {
-                            crate::commands::popout::cleanup_popup_window(
+                            crate::pc::windows::popout::cleanup_popup_window(
                                 &label,
                                 &state,
                                 &router,
                                 &registry,
                                 &client,
-                                || crate::ui_host::is_unloading(app),
+                                || crate::pc::windows::ui_host::is_unloading(app),
                             );
                         } else if let Some(state) = app.try_state::<crate::layout::LayoutState>() {
                             crate::layout::release_window_number(&state, &label, || {
-                                crate::ui_host::is_unloading(app)
+                                crate::pc::windows::ui_host::is_unloading(app)
                             });
                         }
                     }
                     // A gone block window leaves its agent's ledger entry, so the next show opens a new one (`crate::launch_block`).
-                    crate::commands::launch_block::on_window_destroyed(window.app_handle(), &label);
+                    crate::pc::windows::block_window::on_window_destroyed(window.app_handle(), &label);
                     // A gone window's preset draft views go with it (`crate::layout::preset_drafts`) — main's too, after Close windows.
                     crate::commands::preset_drafts::on_window_destroyed(window.app_handle(), &label);
                     // Prewarm pool: a pool window is removed and rebuilt, and an adopted window waiting to be shown completes that rebuild (same completion as the handed-over show and the safety deadline — once per label). (TRD S21-slot-docking §3-9)
-                    crate::commands::spare::on_spare_window_destroyed(window.app_handle(), &label);
+                    crate::pc::commands::spare::on_spare_window_destroyed(window.app_handle(), &label);
                 }
                 // Window position record — reads the getters again instead of the event value (minimized/maximized are needed too). Spare-pool windows are outside the model and not written.
                 // ADR-0295 (TRD S21-storage §6-3; TRD S21-slot-docking §3-9)
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
-                    if !crate::commands::spare::is_spare_window(window.app_handle(), window.label()) {
-                        crate::state::placement::record(window);
+                    if !crate::pc::commands::spare::is_spare_window(window.app_handle(), window.label()) {
+                        crate::pc::windows::placement::record(window);
                     }
-                    // Applies the recorded OS minimum size to a window that returned to normal size from maximized/minimized (not applied while maximized/minimized; reason = the head of the `crate::chrome` ledger). Prewarm windows report too, so they are not excluded. (TRD S26-window-chrome §7-7)
+                    // Applies the recorded OS minimum size to a window that returned to normal size from maximized/minimized (not applied while maximized/minimized; reason = the head of the `crate::pc::chrome` ledger). Prewarm windows report too, so they are not excluded. (TRD S26-window-chrome §7-7)
                     if matches!(event, tauri::WindowEvent::Resized(_)) {
-                        crate::chrome::on_resized(window);
+                        crate::pc::chrome::on_resized(window);
                     }
                 }
                 // The foreground field of the window facts (title bar dimming): pushed with the event's value. When another of our windows comes to the front, both its `Focused(true)` and the old one's `Focused(false)` arrive and each pushes. Windows outside the model (prewarm) are skipped by the pushing side. (TRD S26-window-chrome §6-5)
                 tauri::WindowEvent::Focused(focused) => {
-                    crate::commands::tab_drop::push_window_focus(window, *focused);
+                    crate::pc::commands::tab_drop::push_window_focus(window, *focused);
                 }
                 _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
-            commands::discover_daemon,
-            commands::daemon_start,
-            commands::daemon_status,
-            commands::read_daemon_info,
+            pc::commands::discovery::discover_daemon,
+            pc::commands::discovery::daemon_start,
+            pc::commands::discovery::daemon_status,
+            pc::commands::discovery::read_daemon_info,
             commands::daemon_connect,
             commands::daemon_ensure,
             commands::daemon_close,
@@ -641,10 +632,10 @@ pub fn run() {
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
             commands::peer_state_cached,
-            commands::window_ctl::show_main_ui,
-            commands::window_ctl::hide_main_ui,
-            commands::set_autostart,
-            commands::get_autostart,
+            pc::commands::main_ui::show_main_ui,
+            pc::commands::main_ui::hide_main_ui,
+            pc::commands::autostart::set_autostart,
+            pc::commands::autostart::get_autostart,
             commands::create_tab,
             commands::create_window,
             commands::switch_tab,
@@ -667,22 +658,22 @@ pub fn run() {
             commands::list_windows,
             commands::resolve_spatial,
             // Measurement reports (webview → shell) — not bus commands (ADR-0227).
-            commands::report_window_canvas,
-            commands::report_ui_metrics,
+            pc::commands::window_measures::report_window_canvas,
+            pc::commands::window_measures::report_ui_metrics,
             // First-paint notice (webview → shell) — not a bus command (`first_paint`).
-            commands::webview_painted,
+            pc::commands::first_paint::webview_painted,
             // The calling window's role (spare pool) — wiring inside the webview, not a bus command. (TRD S21-slot-docking §3-9)
-            commands::window_role,
+            pc::commands::spare::window_role,
             // Tab drop · window facts (webview → shell, ADR-0296) — not bus commands (end of a mouse drop, wiring inside the webview — TRD S21-slot-docking §3-6). The LLM command for the same action is T-65 `tab.dock`.
-            commands::tab_drop::tab_drop,
-            commands::tab_drop::window_frame,
+            pc::commands::tab_drop::tab_drop,
+            pc::commands::tab_drop::window_frame,
             // Window state (human path — web buttons · registry) — the same service as the bus `window.*`. ★No separate window-close-only invoke★: main's close is hiding all windows (§5-4), so two close paths would split that decision. (TRD S26-window-chrome §6-4)
             commands::window_ctl::window_control,
             // Minimum window size report (webview → shell) — a measurement report, not a bus command (ADR-0227). (TRD S26-window-chrome §7-7)
-            commands::window_ctl::report_window_min_width,
+            pc::commands::window_measures::report_window_min_width,
             // Maximize button rectangle report (webview → shell) — places the snap layout overlay there; a measurement report, not a bus command (ADR-0227). ★Behind the shell feature `snap-overlay` (default off)★. (TRD S26-window-chrome §8-4)
             #[cfg(feature = "snap-overlay")]
-            commands::snap_overlay::report_max_button_rect,
+            pc::commands::snap_overlay::report_max_button_rect,
             // Boot query — the pushing side (`window.setTheme` · writing `theme.default` · boot · restore accept) is separate
             //   (`commands/settings.rs` 「why there are two places that read the per-window theme」).
             commands::get_ui_settings,
@@ -714,13 +705,13 @@ pub fn run() {
             // The library screen's view-state writes and its "Library n" open — the shell table's own handlers, not new verbs.
             commands::library_screen_command,
             // ADR-0492: local OS requests (webview → shell) — screen only, not bus commands.
-            commands::local_os::os_pick_folder,
-            commands::local_os::os_open_path,
-            commands::local_os::os_reveal,
+            pc::commands::local_os::os_pick_folder,
+            pc::commands::local_os::os_open_path,
+            pc::commands::local_os::os_reveal,
             // The launch-block window: the human show request (the same service as the bus `agentPresets.showBlocked`), its page's read and close.
-            commands::launch_block::show_launch_blocked,
-            commands::launch_block::launch_blocked_view,
-            commands::launch_block::close_launch_blocked,
+            pc::commands::launch_block::show_launch_blocked,
+            pc::commands::launch_block::launch_blocked_view,
+            pc::commands::launch_block::close_launch_blocked,
             // ADR-0525: the preset edit drafts — screen only, not bus commands (the LLM cannot reach a person's draft, G52).
             commands::preset_drafts::draft_open,
             commands::preset_drafts::draft_refresh,
@@ -734,8 +725,8 @@ pub fn run() {
             commands::preset_drafts::draft_forget,
             commands::preset_drafts::draft_list,
             // The quit held for unwritten drafts — its read and its [Cancel] (it goes on by itself once answered; no invoke quits).
-            commands::preset_drafts::draft_quit_held,
-            commands::preset_drafts::draft_quit_cancel,
+            pc::commands::quit_drafts::draft_quit_held,
+            pc::commands::quit_drafts::draft_quit_cancel,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,
@@ -760,13 +751,13 @@ pub fn run() {
                     },
                     || exit_ui_host.windows_gone(),
                     || {
-                        crate::commands::spare::on_app_exiting(handle);
+                        crate::pc::commands::spare::on_app_exiting(handle);
                         exit_ui_host.mark_exiting();
                     },
                 );
             }
             if let tauri::RunEvent::Exit = event {
-                crate::commands::spare::on_app_exiting(handle);
+                crate::pc::commands::spare::on_app_exiting(handle);
                 exit_ui_host.mark_exiting();
                 exit_session.shutdown();
                 // An exit request's code does not become the process exit code (tauri-runtime-wry 2.11.3 ends it with `ControlFlow::Exit`, tao 0.35 = code 0), so exit directly here. Plugins' exit handling (releasing the single-instance mutex) ran before this callback; the only thing skipped is Tauri's later `cleanup_before_exit` (tray icon removal, hiding windows), and this path ends setup before creating the tray and has no main, so there is nothing to remove.
@@ -816,7 +807,7 @@ mod tests {
         let list =
             &production[start..start + production[start..].find("])").expect("the list ends")];
         assert!(
-            list.contains("commands::window_ctl::show_main_ui,"),
+            list.contains("pc::commands::main_ui::show_main_ui,"),
             "{list}"
         );
         for name in ["quit_app", "daemon_shutdown", "daemon_stop", "stop_daemon"] {
@@ -840,7 +831,7 @@ mod tests {
                     .find("tauri::WindowEvent::Moved")
                     .expect("the next arm")];
         let cleanup = arm
-            .find("crate::commands::launch_block::on_window_destroyed(")
+            .find("crate::pc::windows::block_window::on_window_destroyed(")
             .expect("the block window cleanup is called");
         let popup_gate = arm
             .find("if crate::layout::labels::is_popup_label(")

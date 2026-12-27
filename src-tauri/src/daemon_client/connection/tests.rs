@@ -25,33 +25,33 @@ use tokio::task::JoinHandle;
 use engram_dashboard_command::{CommandDecl, CommandTable, OwnerLookup, OwnerToken};
 
 use crate::commands::layout::RouterSubs;
-use crate::commands::popout::{close_requested_popup_window, drop_window_in_model};
 use crate::daemon_client::inbound::{BoxedTask, InboundReceiver, TaskSpawner, ViewCommandPort};
 use crate::daemon_client::link::endpoint::{Current, Endpoint};
 use crate::daemon_client::link::route::{AUTH_REFUSED, VERSION_REFUSED};
-use crate::daemon_client::link::stop::{RecordRead, RecordReader};
-use crate::daemon_client::local::LocalDaemon;
-use crate::daemon_client::op::DaemonOp;
 use crate::daemon_client::refusal::RecordingRefusals;
 use crate::daemon_client::replay_flight::MARKER_TAG;
-use crate::daemon_client::shutdown::TargetProcess;
-use crate::daemon_client::start::{
-    DaemonEnsure, SpawnOptions, StartOrigin, StartPorts, LAUNCH_RETRY_GAPS,
-};
 use crate::daemon_client::test_support::{
     active_slot, bus_request, bus_table, relayout, state_edges, status_lines, usage_update,
     wire_agent, NoLayoutEvents, OpenWindows, RecordingEvents, POPUP,
 };
 use crate::daemon_client::usage_interest::{InterestAction, USAGE_INTEREST_SHRINK_DELAY};
 use crate::daemon_client::{Band, ConnectionState, ConnectionStatus, DaemonClient, NoAttachedSink};
-use crate::discovery::tests::FakeVolume;
-use crate::discovery::{check_data_dir_volume, DiscoveryError, LaunchGate};
 use crate::layout::commands::CATALOG_VERSION;
 use crate::layout::labels::PopupCounter;
 use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;
 use crate::output_router::DropCause;
-use crate::ui_windows::{for_each_ui_window, LayoutUsageVisibility, UsageVisibility};
+use crate::pc::daemon::link_stop::{RecordRead, RecordReader};
+use crate::pc::daemon::local::LocalDaemon;
+use crate::pc::daemon::op::DaemonOp;
+use crate::pc::daemon::shutdown::TargetProcess;
+use crate::pc::daemon::start::{
+    DaemonEnsure, SpawnOptions, StartOrigin, StartPorts, LAUNCH_RETRY_GAPS,
+};
+use crate::pc::discovery::tests::FakeVolume;
+use crate::pc::discovery::{check_data_dir_volume, DiscoveryError, LaunchGate};
+use crate::pc::windows::popout::{close_requested_popup_window, drop_window_in_model};
+use crate::pc::windows::ui_windows::{for_each_ui_window, LayoutUsageVisibility, UsageVisibility};
 use engram_dashboard_platform::process::{Presence, ProcessIdentity};
 use engram_dashboard_protocol::DaemonInfo;
 
@@ -175,8 +175,8 @@ impl Harness {
             events.clone(),
             events.clone(),
             refusals.clone(),
-            crate::daemon_client::shutdown::inert_ports(dialer),
-            crate::daemon_client::start::inert_ports(),
+            crate::pc::daemon::shutdown::inert_ports(dialer),
+            crate::pc::daemon::start::inert_ports(),
         ));
         Self {
             net,
@@ -4767,7 +4767,7 @@ const REFUSING_DRIVES: [(Result<bool, std::io::ErrorKind>, Band, &str); 2] = [
     ),
 ];
 
-/// A search refused by the drive check on `answer` — what `discovery::ensure_daemon` returns for it.
+/// A search refused by the drive check on `answer` — what `pc::discovery::ensure_daemon` returns for it.
 fn refused_start(answer: Result<bool, std::io::ErrorKind>) -> Result<(), DiscoveryError> {
     Err(
         check_data_dir_volume(std::path::Path::new(DRIVE_ROOT), &FakeVolume::new(answer))
@@ -5309,7 +5309,7 @@ impl Harness {
             events.clone(),
             events.clone(),
             refusals.clone(),
-            crate::daemon_client::shutdown::inert_ports(net.dialer()),
+            crate::pc::daemon::shutdown::inert_ports(net.dialer()),
             StartPorts {
                 ensure: search.clone(),
                 reader: Arc::new(RecordFile(record.clone())),
@@ -5694,7 +5694,7 @@ async fn quit_waits_for_a_start_in_flight_before_its_stop() {
     let quit = {
         let daemon = h.daemon.clone();
         tokio::task::spawn_blocking(move || {
-            crate::app_exit::stop_before_exit(Some(daemon.as_ref()))
+            crate::pc::app_exit::stop_before_exit(Some(daemon.as_ref()))
         })
     };
     wait_for("Quit closed the admission", || {
@@ -5711,7 +5711,7 @@ async fn quit_waits_for_a_start_in_flight_before_its_stop() {
     release.send(()).unwrap();
     assert_eq!(
         joined("Quit", quit).await,
-        Some(crate::daemon_client::shutdown::StopOutcome::NoTarget)
+        Some(crate::pc::daemon::shutdown::StopOutcome::NoTarget)
     );
     assert!(op.borrow().last_stop.is_some(), "stopped after it");
     assert!(joined("start", start).await.is_err());
@@ -5816,7 +5816,7 @@ async fn a_tray_start_queued_on_a_blocking_worker_is_refused_after_the_close() {
     assert_eq!(search.launches(), 0);
 }
 
-/// A tray start as `tray::spawn_daemon_action` runs it: the token on this thread, `start_blocking` on a blocking worker.
+/// A tray start as `pc::tray::spawn_daemon_action` runs it: the token on this thread, `start_blocking` on a blocking worker.
 fn tray_start(h: &Harness) -> JoinHandle<Result<DaemonInfo, DiscoveryError>> {
     let daemon = h.daemon.clone();
     let token = daemon.start_token();

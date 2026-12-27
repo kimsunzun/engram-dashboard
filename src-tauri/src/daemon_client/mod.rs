@@ -1,13 +1,11 @@
 //! DaemonClient — the shell's single authority over the daemon WS connection (S14 module ①, ADR-0036): one connection however many windows (the frontend reaches the daemon through the shell, not a WS per window — `src/api/wsTransport.ts`); owns its setup, handshake and life.
 //! Protocol semantics are `protocol_state.rs`; output routing is `output_router` / `output_channel`.
 //! - The connection runs on the driver in `connection.rs` over the transport crate (`link/`); its module doc holds the concurrency model (one actor owns the routing; callers' round trips run on their own tasks).
-//! - It owns the link only: `connect` and `ensure` attach, and nothing on it starts or ends a daemon. That is [`local::LocalDaemon`] (ADR-0551), whose one start (`start` — token, serialization, launch admission) is the only path that spawns the daemon — ADR-0442.
+//! - It owns the link only: `connect` and `ensure` attach, and nothing on it starts or ends a daemon. That is `pc::daemon::local::LocalDaemon` (ADR-0551), whose one start (`start` — token, serialization, launch admission) is the only path that spawns the daemon — ADR-0442.
 //! - States: connected / down / reconnecting — no connecting state.
 
 // ADR-0310: the driver on the transport crate (TRD S21 trd-3 §6-2 U3) — every client runs on it.
-mod connection;
-// The daemon on / off calls the tray and the app's quit share (ADR-0012 seam).
-pub mod control;
+pub(crate) mod connection;
 // ADR-0012: the seam for the connection's emits to the frontend (real AppHandle / recording fake / no-op); the reasons and contract live in that file's header.
 // `pub(crate)` on purpose: its consumers are the connection drivers inside this crate; opening it would leak the `AppHandle` carrier onto the lib surface.
 pub(crate) mod events;
@@ -17,24 +15,16 @@ mod frame_relay;
 pub mod inbound;
 // ADR-0310: the daemon link on the transport crate (TRD S21 trd-3 §6-2 U2).
 pub mod link;
-// ADR-0551: the daemon on this machine — starting and stopping it, around the client.
-pub mod local;
-// ADR-0444: the daemon operation in flight (starting · stopping) and the last stop flight's end, for the tray.
-pub mod op;
 pub mod protocol_state;
 pub(crate) mod refusal;
 // ADR-0046 M1: the daemon's replay events applied to the single-flight state — no socket, no Tauri.
 pub mod replay_events;
 // ADR-0046 M1: single-flight replay numbering/fence state machine + replay boundary marker encoding (pure — zero socket/Tauri dependencies).
 pub mod replay_flight;
-// ADR-0343: the one stop path (single flight · identity-checked kill) — TRD S21 trd-3-2-u5 §3-3.
-pub mod shutdown;
 // ADR-0468: the last peer state relayed to the webviews — what a page reads when it starts listening.
 pub(crate) mod peer_cache;
 // ADR-0468: what the daemon is told about the app — whether its UI is built (pure).
 pub mod peer_watch;
-// ADR-0442 · ADR-0445: the one start (token · serialization · launch admission · spawned identities).
-pub mod start;
 // Usage interest (layout → daemon subscription set) + subscription reconciliation · cache state machine (pure — TRD S21 usage-limit-slot §1-7).
 pub mod usage_interest;
 
@@ -186,7 +176,7 @@ impl AttachedSink for NoAttachedSink {
 }
 
 #[cfg(test)]
-struct NoDaemonAnywhere;
+pub(crate) struct NoDaemonAnywhere;
 
 #[cfg(test)]
 impl link::endpoint::EndpointSource for NoDaemonAnywhere {
@@ -204,11 +194,11 @@ impl link::endpoint::EndpointSource for NoDaemonAnywhere {
     }
 }
 
-/// Thread name of the client's own runtime — blocking waits on that runtime must not run on its threads (`local::LocalDaemon::stop_daemon_blocking`).
+/// Thread name of the client's own runtime — blocking waits on that runtime must not run on its threads (`pc::daemon::local::LocalDaemon::stop_daemon_blocking`).
 pub(crate) const CLIENT_THREAD_NAME: &str = "engram-daemon-client";
 
 // TRD S21 trd-3 §5 15 (C10): one ws message or frame on the daemon link is at most 16 MiB (the shell's side; the daemon's accept side takes the same value in stage 3-3). The largest legitimate message is not measured.
-const DAEMON_MESSAGE_MAX_BYTES: usize = 16 << 20;
+pub(crate) const DAEMON_MESSAGE_MAX_BYTES: usize = 16 << 20;
 
 /// The text a caller gets when no connection takes commands right now (ADR-0195) — "never connected", "lost and reconnecting" and "explicitly closed" all fall into this one, since the caller's next step is the same.
 /// It does not say "connect first": while reconnecting, a caller following that would re-add the link and cut the recovery in progress. This text reaches LLM callers through the control surface (§5), so a wrong next step here is one they would take; ADR-0195 leaves the retry timing to the caller.
@@ -225,9 +215,9 @@ pub(crate) const REPLAY_UNSENT: &str =
 pub(crate) const NO_REQUEST_ID: &str =
     "send_command: a command without a request_id cannot expect a reply";
 
-// The single handle to the daemon connection, shared by invoke handlers, [`local::LocalDaemon`] and state subscribers (`Arc<DaemonClient>`). The link driver (`connection`) owns the connection (its actor the routing, the transport peer the socket); this struct holds the driver's caller side (`link`) and the status watch (`status_rx`) — never the stream.
+// The single handle to the daemon connection, shared by invoke handlers, `pc::daemon::local::LocalDaemon` and state subscribers (`Arc<DaemonClient>`). The link driver (`connection`) owns the connection (its actor the routing, the transport peer the socket); this struct holds the driver's caller side (`link`) and the status watch (`status_rx`) — never the stream.
 pub struct DaemonClient {
-    rt: Handle,
+    pub(crate) rt: Handle,
     // The dedicated runtime of production ([`client_runtime`] says why), kept alive here — dropping it invalidates the Handle and kills the connection task. Tied to the `DaemonClient` lifetime (`Arc<DaemonClient>` = app lifetime). `None` = external handle injected (tests = current runtime).
     _owned_rt: Option<Arc<tokio::runtime::Runtime>>,
     /// Filter for the command-registration refusal box (ADR-0281). Production = `refusal::TauriRefusalBox`, harness = `refusal::NoRefusalNotice` or a recording fake ([`Self::new_on_link`]). One per client, shared with the driver — never one per connection: repeat suppression lives as long as the shell process (`RefusalAlerts`), so per-connection filters would re-show the box on every reconnect with the same refusal.
@@ -248,7 +238,7 @@ pub struct DaemonClient {
     /// The last relayed peer state — the driver writes it, a page's read takes a copy ([`peer_cache`]).
     peer_cache: Arc<PeerStateCache>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
-    link: connection::LinkClient,
+    pub(crate) link: connection::LinkClient,
 }
 
 /// What a client's link is made with besides its ports: how it dials, where it finds its daemon and who hears of the daemon each

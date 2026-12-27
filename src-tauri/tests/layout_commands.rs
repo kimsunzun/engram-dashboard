@@ -146,7 +146,7 @@ struct Windows {
     no_ui: AtomicBool,
 }
 
-/// The refusal text this fake port answers with no UI (the real one is the shell's `ui_host::UI_NOT_OPEN`).
+/// The refusal text this fake port answers with no UI (the real one is the shell's `pc::windows::ui_host::UI_NOT_OPEN`).
 const NO_UI: &str =
     "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
@@ -4055,7 +4055,7 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
 //
 // The coordinator is real (only ports are fake) and the test holds the same instance as the table. Measured: the envelope reaches it, answer shape, error kinds → `CONFLICT` · `INTERNAL`, and the blocking acceptance body runs off the runtime thread. Screen-swap order · rollback are measured beside the coordinator (`--test lib_unit`).
 
-/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread. `not_built` = the UI is not built (the real port's `ui_host::built_gate` refusal).
+/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread. `not_built` = the UI is not built (the real port's `pc::windows::ui_host::built_gate` refusal).
 #[derive(Default)]
 struct RestoreScreen {
     opened: Mutex<Vec<String>>,
@@ -9161,7 +9161,7 @@ async fn with_no_ui_tab_detach_is_refused_whether_it_creates_a_window_or_reuses_
     );
 }
 
-/// The real window-state port refuses with the UI text before its main-thread job (`commands::window_ctl`); the verb carries that text, not "no OS window".
+/// The real window-state port refuses with the UI text before its main-thread job (`pc::windows::window_ctl`); the verb carries that text, not "no OS window".
 #[tokio::test]
 async fn with_no_ui_a_window_action_answers_the_ports_text() {
     let (world, queue, receiver) = queued();

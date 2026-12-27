@@ -1,5 +1,5 @@
 //! The shell-side layout of a data folder — the folder and file names below its root ([`DataLayout`]). Where the root is comes from the caller.
-//! The `daemon.json` place · `logs\` are copies of the daemon's `data_dir` — the shell has no production dependency on the daemon crate, so it keeps its own, and a same-path test (in `discovery::layout`) binds whether the two copies yield the same path (ADR-0271 decision 4). Changing it changes both copies in the same change.
+//! The `daemon.json` place · `logs\` are copies of the daemon's `data_dir` — the shell has no production dependency on the daemon crate, so it keeps its own, and a same-path test (in `pc::discovery::layout`) binds whether the two copies yield the same path (ADR-0271 decision 4). Changing it changes both copies in the same change.
 //! The shell folder names (`shell\…` · `webview\`) are canonical here and a disk contract — changed, the data of existing folders is left unread; no code moves it over (ADR-0264 — old data is discarded).
 // ADR-0271 · ADR-0264
 

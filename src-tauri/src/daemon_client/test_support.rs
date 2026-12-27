@@ -11,9 +11,7 @@ use engram_dashboard_protocol::{
     UsageLimitSnapshot, UsageVendorState,
 };
 
-use super::control::DaemonControl;
 use super::events::DaemonEvents;
-use super::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use super::usage_interest::InterestAction;
 use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageInterest};
 use crate::commands::layout::OwnedSubs;
@@ -27,6 +25,8 @@ use crate::layout::{
     SpawnRefusal, SpawnedAgent, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
     WindowTabsPayload, MAIN_WINDOW_LABEL,
 };
+use crate::pc::daemon::control::DaemonControl;
+use crate::pc::daemon::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::settings::{SettingsEvents, SettingsService, SettingsSnapshot};
 use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload};
 

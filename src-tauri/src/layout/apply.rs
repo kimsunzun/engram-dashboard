@@ -76,7 +76,7 @@ pub struct WindowTabsPayload {
     pub window_id: String,
     /// Window number — main = 1, popouts ≥ 2. Does not change while the window entry is in the model. (TRD S26-window-chrome §4-1)
     pub number: u32,
-    /// That window's OS title, built from the active tab's visible name and the number. The web does not read it; the shell's notice adapter applies it to the OS window together with `version` (`crate::chrome`). (TRD S26-window-chrome §4-4)
+    /// That window's OS title, built from the active tab's visible name and the number. The web does not read it; the shell's notice adapter applies it to the OS window together with `version` (`crate::pc::chrome`). (TRD S26-window-chrome §4-4)
     pub title: String,
     pub tabs: Vec<ViewMeta>,
     pub active: Uuid,
@@ -112,7 +112,7 @@ pub trait SubscriptionSync: Send + Sync {
     fn resync(&self, mgr: &ViewManager);
 }
 
-/// The frontend notice port — the production implementation also applies the tab list's `title` to the OS window (`crate::chrome`). ★Called only while not holding the lock★ (ADR-0006). The implementation swallows failures: a lost notice is no reason to revert a layout mutation (the frontend recovers by a read-only pull; the OS title is fixed by that window's next tab notice). (TRD S26-window-chrome §4-4)
+/// The frontend notice port — the production implementation also applies the tab list's `title` to the OS window (`crate::pc::chrome`). ★Called only while not holding the lock★ (ADR-0006). The implementation swallows failures: a lost notice is no reason to revert a layout mutation (the frontend recovers by a read-only pull; the OS title is fixed by that window's next tab notice). (TRD S26-window-chrome §4-4)
 pub trait LayoutEvents: Send + Sync {
     fn layout_updated(&self, snapshot: &ViewSnapshot);
     fn window_tabs_updated(&self, tabs: &WindowTabsPayload);
@@ -159,10 +159,10 @@ pub struct SpareClaim {
 /// - `open`: the window build requires the event loop · lock.
 /// - `record_placement`: the implementation calls the window getters (OS calls) and then takes the same ViewManager lock to record.
 /// - `committed`: the implementation takes the same ViewManager lock and moves the measurements the handed-over window holds into the model.
-/// - `close`: when the implementation destroys the OS window, that window's `Destroyed` handler takes **the same ViewManager lock** again (`popout::destroy_window` → `Destroyed` → `cleanup_popup_window` → `state.0.lock()`); a worker thread calling it holding the guard makes destroy wait for the event loop while the event loop waits for the guard. An already closed label is a no-op.
+/// - `close`: when the implementation destroys the OS window, that window's `Destroyed` handler takes **the same ViewManager lock** again (`pc::windows::popout::destroy_window` → `Destroyed` → `cleanup_popup_window` → `state.0.lock()`); a worker thread calling it holding the guard makes destroy wait for the event loop while the event loop waits for the guard. An already closed label is a no-op.
 /// - `is_open`: whether the **OS window** is alive, not the model. The two can diverge (the OS window vanished without a close request but the `Destroyed` cleanup has not removed the model entry yet); only this answer filters that moment, and the model re-validation of `insert_tab_into` lets that state pass.
 ///
-/// Pop-out releases the lock once between the window check and the model mutation. No debris remains if the user closes the target window in that gap because a popout's close request first removes the window from the model and tombstones the label in one lock (`commands::popout::close_requested_popup_window`; `window.close` of a window outside the model does the same — `window_ctl::close`). An existing-window target then fails at phase C's `insert_tab_into`, a new-window target at `attach_view_as_new_window`, and both roll back (the slot to move stays at the source). That premise (a popout's close request is not reverted) and its check command are in the `CloseRequested` handler of `lib.rs`.
+/// Pop-out releases the lock once between the window check and the model mutation. No debris remains if the user closes the target window in that gap because a popout's close request first removes the window from the model and tombstones the label in one lock (`pc::windows::popout::close_requested_popup_window`; `window.close` of a window outside the model does the same — `window_ctl::close`). An existing-window target then fails at phase C's `insert_tab_into`, a new-window target at `attach_view_as_new_window`, and both roll back (the slot to move stays at the source). That premise (a popout's close request is not reverted) and its check command are in the `CloseRequested` handler of `lib.rs`.
 ///
 /// ★No default body for `open_at` · `move_window` · the three prewarm ones (`claim_spare` · `committed` · `release_spare`) · `require_ui`★: the forwarding adapter (`OwnedWindowHost`) would inherit it and silently drop position · size · activation · prewarm windows · the no-UI refusal. (TRD S21-slot-docking §3-9; TRD S21-slot-docking 5.8th edition §1-2)
 pub trait WindowHost: Send + Sync {

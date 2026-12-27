@@ -8,7 +8,7 @@
 //! ★★The wire is frozen — the bytes must not move★★: an externally-tagged serde enum with **no** `#[serde(tag=…)]` override, so the frame
 //!   is exactly
 //! `{"Auth":{"token":"…","protocol_version":N}}` ([`Secret`] is `serde(transparent)`).
-//! Senders: the shell client (`daemon_client/link/handshake.rs`), the stop path (shell `daemon_client/link/stop.rs`), the frontend
+//! Senders: the shell client (`daemon_client/link/handshake.rs`), the stop path (shell `pc/daemon/link_stop.rs`), the frontend
 //!   `wsTransport`, `scripts/engram.mjs`.
 //! ★The last two are hand-assembled JS the compiler cannot catch★ (untyped object literals; `scripts/engram.mjs` has no test coverage),
 //!   so the golden string test below keeps the contract.

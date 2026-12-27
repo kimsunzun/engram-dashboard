@@ -20,9 +20,9 @@ export interface ModeChange {
   generation: number | null
 }
 
-/** Shell `spare::wire::EVT_SPARE_ADOPTED` — body = `SpareAdopted`. */
+/** Shell `pc::spare::wire::EVT_SPARE_ADOPTED` — body = `SpareAdopted`. */
 export const EVT_SPARE_ADOPTED = 'spare:adopted'
-/** Shell `commands::spare::window_role` — argument `{ adoptable }` = `spare:adopted` listening was attached. */
+/** Shell `pc::commands::spare::window_role` — argument `{ adoptable }` = `spare:adopted` listening was attached. */
 export const CMD_WINDOW_ROLE = 'window_role'
 
 /**

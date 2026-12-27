@@ -1257,7 +1257,7 @@ jobs:
           slot_label_gate
 
       # TRD S21 trd-3 §2-4 (edge vocabulary gate ①, shell half — 3-2 U2 · ADR-0310): the shell's daemon link
-      #   (`src-tauri/src/daemon_client/link/`) names no `tauri` crate path and no agent crate. It adapts the transport and
+      #   (`src-tauri/src/daemon_client/link/`, and its PC side in `src-tauri/src/pc/daemon/`: `account` · `endpoint` · `link_stop`) names no `tauri` crate path and no agent crate. It adapts the transport and
       #   reaches the frontend only through the parent module's ports. PASS = 0 matches outside `//` comments.
       # Name (`$n`) = `tauri` · `tauri_<plugin>` · `engram_dashboard_agent`, optionally raw (`r#tauri`). Any of four forms is a
       #   hit: ① the name followed by `::` (also `::tauri::` · `tauri :: Emitter`) ② `use` · `extern crate` of the name, with
@@ -1266,8 +1266,9 @@ jobs:
       #   A plain `tauri::` search would miss `tauri_plugin_dialog::` · `use tauri;` · every alias form.
       #   The `(?:[^/]|/[^/])*?` prefix means "no `//` yet on this line", so comments that name the wall do not count (same
       #   guard as the replay_flight purity step). Keep the `\s*` before `::` (same reason as that step).
-      # ★Do not drop the two existence checks★ — if the directory moves, rg matches 0 and 0 reads as PASS; a module root at
-      #   `daemon_client/link.rs` (instead of `link/mod.rs`) would sit outside the scanned directory.
+      # ★Do not drop the existence checks★ — if the directory or a file moves, rg matches 0 and 0 reads as PASS; a module root at
+      #   `daemon_client/link.rs` (instead of `link/mod.rs`) would sit outside the scanned directory. The PC side is scanned by
+      #   name prefix (`account*` · `endpoint*` · `link_stop*`, folders included), so a new file under one of the three is covered.
       # ★Known limits★ — block comments (the directory uses `//` only) · names reached through another module
       #   (`super::events::…` — the wall is on names, not on the graph) · a file pulled in from elsewhere with
       #   `#[path = …]` · a macro defined outside the directory that expands to such a path · a `//` inside a string
@@ -1275,15 +1276,19 @@ jobs:
       #   across lines · a nested group earlier in a one-line `use {…}` group (`use {std::{fmt}, tauri};` — `[^}]*`
       #   stops at the inner `}`).
       # The daemon half = `daemon gate 1`.
-      - name: 'shell gate 4: daemon link vocabulary — no tauri or agent crate paths in daemon_client/link'
+      - name: 'shell gate 4: daemon link vocabulary — no tauri or agent crate paths in daemon_client/link and its PC side'
         shell: bash
         run: |
           set +e
           d=src-tauri/src/daemon_client/link
           if [ ! -d "$d" ]; then echo "FAIL — gate target directory is missing: $d (renamed or moved?)"; exit 1; fi
           if [ ! -f "$d/mod.rs" ]; then echo "FAIL — module root is not $d/mod.rs (a root outside the directory escapes the scan)"; exit 1; fi
+          p=src-tauri/src/pc/daemon
+          for f in "$p/account.rs" "$p/endpoint.rs" "$p/link_stop.rs" "$p/link_stop/tests.rs"; do
+            if [ ! -f "$f" ]; then echo "FAIL — gate target file is missing: $f (renamed or moved?)"; exit 1; fi
+          done
           n='(?:r#)?(?:tauri(?:_[a-z0-9_]+)?|engram_dashboard_agent)'
-          hits=$(rg -n "^(?:[^/]|/[^/])*?(?:\b$n\s*::|\b(?:use|extern\s+crate)\s+(?:::)?$n\b|\b$n\s+as\b|\buse\s+(?:::)?\{[^}]*\b$n\b)" "$d/")
+          hits=$(rg -n "^(?:[^/]|/[^/])*?(?:\b$n\s*::|\b(?:use|extern\s+crate)\s+(?:::)?$n\b|\b$n\s+as\b|\buse\s+(?:::)?\{[^}]*\b$n\b)" "$d/" "$p"/account* "$p"/endpoint* "$p"/link_stop*)
           rc=$?
           set -e
           case "$rc" in
@@ -1340,7 +1345,7 @@ jobs:
           if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — was the feature renamed? (then the 0 check above passes blind)"; printf '%s\n' "$tree"; exit 1; fi
           echo "PASS"
 
-      # TRD S21 trd-3-2-u5 §3-5 (S11 — 3-2 U5a): the shell's stop client runs on the transport (`daemon_client::link::stop`),
+      # TRD S21 trd-3-2-u5 §3-5 (S11 — 3-2 U5a): the shell's stop client runs on the transport (`pc::daemon::link_stop`),
       #   so the shell names no `tungstenite` among its direct normal dependencies — the sync client it once used for the stop
       #   must not come back beside the transport. PASS = 0 `tungstenite` lines at depth 1 of the shell's normal graph.
       # ★Do not drop the pair (the same graph without the depth limit → at least 1)★ — the shell still links `tungstenite`
@@ -1553,7 +1558,7 @@ jobs:
           crates/engram-dashboard-daemon/src/messaging_host.rs
           crates/engram-dashboard-daemon/src/portfile.rs
           crates/engram-dashboard-plugin-host/src/settings_view.rs
-          src-tauri/src/discovery/tests.rs
+          src-tauri/src/pc/discovery/tests.rs
           # integration tests (`tests/`)
           crates/engram-dashboard-agent/tests/activation.rs
           crates/engram-dashboard-agent/tests/common/mod.rs

@@ -76,8 +76,8 @@ impl ShellHandshake {
     }
 }
 
-/// The daemon's text as it may be logged — masked (`mask_reason`), or `None` when it carries `token` (the one we sent), as it is or once the hidden characters masking drops are gone (they can split a token that masking then joins). Both checks run before masking truncates — a token past the cut would survive in part. The stop handshake (`link::stop`) logs its refusals through this too.
-pub(super) fn loggable(token: Option<&Secret>, message: &str) -> Option<String> {
+/// The daemon's text as it may be logged — masked (`mask_reason`), or `None` when it carries `token` (the one we sent), as it is or once the hidden characters masking drops are gone (they can split a token that masking then joins). Both checks run before masking truncates — a token past the cut would survive in part. The stop handshake (`pc::daemon::link_stop`) logs its refusals through this too.
+pub(crate) fn loggable(token: Option<&Secret>, message: &str) -> Option<String> {
     if let Some(token) = token.filter(|t| !t.expose().is_empty()) {
         let token = token.expose();
         if message.contains(token) || without_hidden(message).contains(token) {

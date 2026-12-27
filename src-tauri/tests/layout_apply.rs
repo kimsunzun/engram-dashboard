@@ -737,7 +737,7 @@ fn create_window_registers_model_and_opens_os_window() {
     assert!(notified.version > version, "notified with a new version");
 }
 
-// TRD S21-slot-docking §8-1 ⑬ — fresh-build order: `open` → into the model → tab notification → `record_placement`. Opening before entering the model is measured by the fake `open`; the rejected-put branch (tombstone) is measured by the `commands::popout` unit test (the tombstone setter is not reachable from this crate).
+// TRD S21-slot-docking §8-1 ⑬ — fresh-build order: `open` → into the model → tab notification → `record_placement`. Opening before entering the model is measured by the fake `open`; the rejected-put branch (tombstone) is measured by the `pc::windows::popout` unit test (the tombstone setter is not reachable from this crate).
 #[test]
 fn create_window_opens_then_inserts_then_records_the_placement() {
     let w = World::new();
@@ -4048,7 +4048,7 @@ fn reads_observe_writes_immediately() {
 
 // ── dock_tab (TRD S21-slot-docking §3-3) ──────────────────────
 //
-// Not measured here: a new window's place straddling no monitor going to the default place (Tauri window port → `lib_unit` test of `resolve_place` in `state::landing`); the new window closed before attaching with a tombstone, and a window closing during the reuse move (model part of the close request → `commands::popout` tests in `lib_unit`).
+// Not measured here: a new window's place straddling no monitor going to the default place (Tauri window port → `lib_unit` test of `resolve_place` in `state::landing`); the new window closed before attaching with a tombstone, and a window closing during the reuse move (model part of the close request → `pc::windows::popout` tests in `lib_unit`).
 
 // ADR-0057 ①–④ — the ownership pair matches on both sides · one owner window per View · the active one is a tab of that window · main tabs ≥ 1.
 fn assert_invariants(w: &World) {

@@ -1,5 +1,5 @@
 // The shell's local OS requests (ADR-0492) — screen-only invokes, not bus commands: the native folder picker and opening or
-//   revealing a library file (`os_pick_folder` · `os_open_path` · `os_reveal`, `src-tauri/src/commands/local_os.rs`). The
+//   revealing a library file (`os_pick_folder` · `os_open_path` · `os_reveal`, `src-tauri/src/pc/commands/local_os.rs`). The
 //   webview holds no dialog or opener permission for these; the shell calls the plugins' Rust API.
 
 import { invoke } from '@tauri-apps/api/core'

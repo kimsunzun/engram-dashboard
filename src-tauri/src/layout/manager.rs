@@ -1609,7 +1609,7 @@ impl ViewManager {
         })
     }
 
-    /// Puts a tombstone on window `label`: afterwards [`Self::dock`] (`NewWindow`) · [`Self::attach_view_as_new_window`] · [`Self::create_window`] attaching a new window with that label get `WindowClosed`, and `Seam` · `TabBar` into that window get "missing" (`TabNotFound` · `WindowNotFound`), with no change. The window entry and `version` are not touched (removing is the caller's job: `commands::popout::drop_window_in_model` calls it inside the same lock that removes the window, and `window_ctl::close` calls it for a window outside the model before the OS window is reaped).
+    /// Puts a tombstone on window `label`: afterwards [`Self::dock`] (`NewWindow`) · [`Self::attach_view_as_new_window`] · [`Self::create_window`] attaching a new window with that label get `WindowClosed`, and `Seam` · `TabBar` into that window get "missing" (`TabNotFound` · `WindowNotFound`), with no change. The window entry and `version` are not touched (removing is the caller's job: `pc::windows::popout::drop_window_in_model` calls it inside the same lock that removes the window, and `window_ctl::close` calls it for a window outside the model before the OS window is reaped).
     // ADR-0302 — window state commands
     pub(crate) fn mark_closed(&mut self, label: &str) {
         self.closed_labels.insert(label.to_string());
@@ -1890,12 +1890,12 @@ impl ViewManager {
     }
 }
 
-// The accepted value of a canvas report: `None` if either `w`·`h` is 0 (not recorded) — zero-size observations are real, and storing one would make all of that window's areas 0 px. Reports of windows outside the model (`spare::pool`) follow the same rule.
+// The accepted value of a canvas report: `None` if either `w`·`h` is 0 (not recorded) — zero-size observations are real, and storing one would make all of that window's areas 0 px. Reports of windows outside the model (`pc::spare::pool`) follow the same rule.
 pub(crate) fn reported_canvas(w: u32, h: u32) -> Option<CanvasPx> {
     (w != 0 && h != 0).then_some(CanvasPx { w, h })
 }
 
-// `RangeInclusive::contains` is false for NaN, so NaN · ±∞ are caught together by this one check (also used for reports of windows outside the model, `spare::pool`).
+// `RangeInclusive::contains` is false for NaN, so NaN · ±∞ are caught together by this one check (also used for reports of windows outside the model, `pc::spare::pool`).
 pub(crate) fn check_metrics(m: &UiMetrics) -> Result<(), LayoutError> {
     let i = &m.frame_insets;
     for (name, v) in [("t", i.t), ("r", i.r), ("b", i.b), ("l", i.l)] {

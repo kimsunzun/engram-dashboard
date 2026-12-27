@@ -28,7 +28,6 @@ use engram_dashboard_protocol::{AgentCommand, AgentEvent};
 use serde_json::Value;
 
 use crate::daemon_client::protocol_state::CommandFailure;
-use crate::state::landing::MonitorArea;
 
 /// The label prefix of every block window — the `Destroyed` arm and the close invoke recognise a block window by it, and
 /// `capabilities/launch-blocked.json` grants these windows their IPC by the same glob (change them together).
@@ -42,9 +41,6 @@ pub const EVT_BLOCK_VIEW: &str = "launch-blocked:updated";
 
 /// The logical size of a block window — room for the agent's preset editor (problem list, working folder, presets).
 pub const BLOCK_WINDOW_SIZE: (f64, f64) = (420.0, 520.0);
-
-/// The CSS px between the anchoring row and the window.
-const ANCHOR_GAP: f64 = 4.0;
 
 pub fn is_block_label(label: &str) -> bool {
     label.starts_with(BLOCK_LABEL_PREFIX)
@@ -273,7 +269,7 @@ pub struct OpenBlockWindow {
     pub focus: bool,
 }
 
-/// The OS-window side. Real one = `commands::launch_block::TauriBlockWindows`.
+/// The OS-window side. Real one = `pc::windows::block_window::TauriBlockWindows`.
 pub trait BlockWindowHost: Send + Sync {
     /// ADR-0447: `Err` = no UI (its text is the refusal).
     fn require_ui(&self) -> Result<(), String>;
@@ -466,7 +462,7 @@ impl LaunchBlocks {
     /// side by side.
     ///
     /// Never call it on the main thread or block the main thread on it: the reuse awaits a closure posted to the main thread
-    /// (`commands::launch_block::TauriBlockWindows::raise`), which would then never run.
+    /// (`pc::windows::block_window::TauriBlockWindows::raise`), which would then never run.
     // ADR-0497
     pub async fn show(
         &self,
@@ -618,125 +614,6 @@ impl LaunchBlocks {
             .entries
             .retain(|_, entry| entry.label != label);
     }
-}
-
-// ── Placement ──────────────────────────────────────────────────────────────────────────────
-
-/// A window's client area in physical px and its scale factor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ClientFrame {
-    pub x: i32,
-    pub y: i32,
-    pub w: u32,
-    pub h: u32,
-    pub scale: f64,
-}
-
-fn usable(m: &MonitorArea) -> bool {
-    m.scale.is_finite() && m.scale > 0.0 && m.w > 0 && m.h > 0
-}
-
-fn holds(m: &MonitorArea, (x, y): (f64, f64)) -> bool {
-    x >= f64::from(m.x)
-        && x < f64::from(m.x) + f64::from(m.w)
-        && y >= f64::from(m.y)
-        && y < f64::from(m.y) + f64::from(m.h)
-}
-
-/// The usable monitor holding `point`, else the one nearest to it.
-fn nearest(monitors: &[MonitorArea], point: (f64, f64)) -> Option<MonitorArea> {
-    let distance = |m: &MonitorArea| {
-        let dx = (f64::from(m.x) - point.0)
-            .max(point.0 - (f64::from(m.x) + f64::from(m.w)))
-            .max(0.0);
-        let dy = (f64::from(m.y) - point.1)
-            .max(point.1 - (f64::from(m.y) + f64::from(m.h)))
-            .max(0.0);
-        dx * dx + dy * dy
-    };
-    let usable = monitors.iter().filter(|m| usable(m));
-    usable
-        .clone()
-        .find(|m| holds(m, point))
-        .or_else(|| usable.min_by(|a, b| distance(a).total_cmp(&distance(b))))
-        .copied()
-}
-
-/// The physical top-left of a block window of logical `size`, always inside a monitor (`None` = no usable monitor known — the
-/// builder's own place stands).
-/// - With a usable `frame` and an `anchor`: on the monitor of the row's own rectangle (nearest if none holds it), right of the
-///   row, or left of it when that monitor has no room on the right; top aligned with the row.
-/// - With a usable `frame` and no anchor: centred on the frame.
-/// - With no usable frame — none given, a minimized window (its client area reads about (-32000, -32000) and 0×0) or one no
-///   monitor holds: centred on `primary` (else the first usable monitor), and the anchor is dropped with its frame.
-/// The anchor unfolds with the frame's scale; the window is sized with its monitor's scale, so a row on a monitor with another
-/// DPI than the frame's is still met. Last, the window is clamped into its monitor — a huge but finite anchor lands at an edge.
-pub fn place_block_window(
-    anchor: Option<BlockAnchor>,
-    frame: Option<ClientFrame>,
-    monitors: &[MonitorArea],
-    primary: Option<MonitorArea>,
-    size: (f64, f64),
-) -> Option<(i32, i32)> {
-    let frame = frame.filter(|f| {
-        let centre = (
-            f64::from(f.x) + f64::from(f.w) / 2.0,
-            f64::from(f.y) + f64::from(f.h) / 2.0,
-        );
-        f.w > 0
-            && f.h > 0
-            && f.scale.is_finite()
-            && f.scale > 0.0
-            && monitors.iter().any(|m| usable(m) && holds(m, centre))
-    });
-    let (monitor, at) = match frame {
-        Some(f) => {
-            let s = f.scale;
-            match anchor {
-                Some(a) => {
-                    let left = f64::from(f.x) + a.x * s;
-                    let right = f64::from(f.x) + (a.x + a.w) * s;
-                    let top = f64::from(f.y) + a.y * s;
-                    let m = nearest(monitors, ((left + right) / 2.0, top + a.h * s / 2.0))?;
-                    let pw = size.0 * m.scale;
-                    let gap = ANCHOR_GAP * s;
-                    let x = if right + gap + pw <= f64::from(m.x) + f64::from(m.w) {
-                        right + gap
-                    } else {
-                        left - gap - pw
-                    };
-                    (m, (x, top))
-                }
-                None => {
-                    let centre = (
-                        f64::from(f.x) + f64::from(f.w) / 2.0,
-                        f64::from(f.y) + f64::from(f.h) / 2.0,
-                    );
-                    let m = nearest(monitors, centre)?;
-                    let at = (
-                        centre.0 - size.0 * m.scale / 2.0,
-                        centre.1 - size.1 * m.scale / 2.0,
-                    );
-                    (m, at)
-                }
-            }
-        }
-        None => {
-            let m = primary
-                .filter(usable)
-                .or_else(|| monitors.iter().find(|m| usable(m)).copied())?;
-            let at = (
-                f64::from(m.x) + (f64::from(m.w) - size.0 * m.scale) / 2.0,
-                f64::from(m.y) + (f64::from(m.h) - size.1 * m.scale) / 2.0,
-            );
-            (m, at)
-        }
-    };
-    let (pw, ph) = (size.0 * monitor.scale, size.1 * monitor.scale);
-    let (left, top) = (f64::from(monitor.x), f64::from(monitor.y));
-    let x = at.0.min(left + f64::from(monitor.w) - pw).max(left);
-    let y = at.1.min(top + f64::from(monitor.h) - ph).max(top);
-    Some((x.round() as i32, y.round() as i32))
 }
 
 #[cfg(test)]
@@ -1348,187 +1225,6 @@ mod tests {
         ] {
             assert_eq!(ShowBlockedRefusal::from(refusal).code, "INTERNAL");
         }
-    }
-
-    // ── Placement ──
-
-    fn monitor(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorArea {
-        MonitorArea { x, y, w, h, scale }
-    }
-
-    const FRAME: ClientFrame = ClientFrame {
-        x: 100,
-        y: 50,
-        w: 1200,
-        h: 800,
-        scale: 1.0,
-    };
-    const SIZE: (f64, f64) = BLOCK_WINDOW_SIZE;
-
-    fn screen() -> MonitorArea {
-        monitor(0, 0, 1920, 1080, 1.0)
-    }
-
-    fn row_at(x: f64, y: f64, w: f64) -> BlockAnchor {
-        BlockAnchor { x, y, w, h: 24.0 }
-    }
-
-    #[test]
-    fn an_anchored_window_sits_right_of_the_row_top_aligned() {
-        let at = place_block_window(
-            Some(row_at(0.0, 200.0, 250.0)),
-            Some(FRAME),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((100 + 250 + 4, 50 + 200)));
-    }
-
-    #[test]
-    fn an_anchored_window_with_no_room_on_the_right_goes_left_of_the_row() {
-        let frame = ClientFrame {
-            x: 1000,
-            w: 800,
-            ..FRAME
-        };
-        let at = place_block_window(
-            Some(row_at(500.0, 0.0, 200.0)),
-            Some(frame),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((1000 + 500 - 4 - 420, 50)));
-    }
-
-    // A row ending at the monitor's right edge: the monitor is the row's own, so the window flips left and stays on screen.
-    #[test]
-    fn a_row_ending_at_the_monitors_right_edge_flips_the_window_left_on_that_monitor() {
-        let frame = ClientFrame {
-            x: 0,
-            y: 0,
-            w: 1920,
-            h: 1040,
-            scale: 1.0,
-        };
-        let at = place_block_window(
-            Some(row_at(1700.0, 300.0, 218.0)),
-            Some(frame),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((1700 - 4 - 420, 300)));
-    }
-
-    #[test]
-    fn without_an_anchor_the_window_is_centred_on_the_frame() {
-        let at = place_block_window(None, Some(FRAME), &[screen()], None, SIZE);
-        assert_eq!(at, Some((100 + 600 - 210, 50 + 400 - 260)));
-    }
-
-    // DPI: the anchor is unfolded with the frame's scale, the window is sized with the scale of the monitor it lands on.
-    #[test]
-    fn the_anchor_uses_the_frames_scale_and_the_size_the_landing_monitors() {
-        let frame = ClientFrame {
-            scale: 1.5,
-            ..FRAME
-        };
-        let monitors = [
-            monitor(0, 0, 1920, 1080, 1.5),
-            monitor(1920, 0, 1920, 1080, 1.0),
-        ];
-        let at = place_block_window(
-            Some(row_at(0.0, 100.0, 200.0)),
-            Some(frame),
-            &monitors,
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((100 + 306, 50 + 150)));
-
-        let frame = ClientFrame {
-            scale: 2.0,
-            ..FRAME
-        };
-        let (_, y) = place_block_window(
-            Some(row_at(0.0, 950.0, 200.0)),
-            Some(frame),
-            &[monitor(0, 0, 3840, 2160, 2.0)],
-            None,
-            SIZE,
-        )
-        .unwrap();
-        assert_eq!(y, 2160 - 1040);
-    }
-
-    // A minimized main reads about (-32000, -32000) and 0×0: treated as no frame — centred on the primary monitor, on screen.
-    #[test]
-    fn a_minimized_or_unheld_frame_centres_the_window_on_the_primary_monitor() {
-        let primary = monitor(1920, 0, 2560, 1440, 1.0);
-        let monitors = [screen(), primary];
-        let centred = Some((1920 + (2560 - 420) / 2, (1440 - 520) / 2));
-        let minimized = ClientFrame {
-            x: -32000,
-            y: -32000,
-            w: 0,
-            h: 0,
-            scale: 1.0,
-        };
-        let anchor = Some(row_at(10.0, 10.0, 100.0));
-        assert_eq!(
-            place_block_window(anchor, Some(minimized), &monitors, Some(primary), SIZE),
-            centred
-        );
-        let unheld = ClientFrame {
-            x: -32000,
-            y: -32000,
-            ..FRAME
-        };
-        assert_eq!(
-            place_block_window(None, Some(unheld), &monitors, Some(primary), SIZE),
-            centred
-        );
-        assert_eq!(
-            place_block_window(None, None, &monitors, Some(primary), SIZE),
-            centred
-        );
-        // No primary known: the first usable monitor.
-        assert_eq!(
-            place_block_window(None, None, &monitors, None, SIZE),
-            Some(((1920 - 420) / 2, (1080 - 520) / 2))
-        );
-        assert_eq!(place_block_window(None, None, &[], None, SIZE), None);
-    }
-
-    #[test]
-    fn a_huge_but_finite_anchor_is_clamped_into_the_nearest_monitor() {
-        let at = place_block_window(
-            Some(row_at(1.0e7, 1.0e7, 10.0)),
-            Some(FRAME),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((1920 - 420, 1080 - 520)));
-        let frame = ClientFrame {
-            x: 0,
-            y: 10,
-            w: 100,
-            h: 100,
-            scale: 1.0,
-        };
-        assert_eq!(
-            place_block_window(
-                None,
-                Some(frame),
-                &[monitor(0, 0, 1000, 1000, 1.0)],
-                None,
-                SIZE
-            ),
-            Some((0, 0))
-        );
     }
 
     #[test]

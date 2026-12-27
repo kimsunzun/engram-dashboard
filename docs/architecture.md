@@ -70,14 +70,14 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 | Node and adapter install | the agent crate's `runtime/` · daemon `runtime_wiring.rs` · release bundle = `scripts/build-release.ps1` |
 | Presets and library | `crates/engram-dashboard-asset-library/` · screens = `src/slots/library/` · `src/slots/agent-presets/` · `src/slots/reference-graph/` |
 | Daemon boot and shutdown order | `crates/engram-dashboard-daemon/src/lib.rs` `run` |
-| Shell ↔ daemon link | daemon `link/` → `conn_port.rs` → `agent_conn.rs` · `connection_core.rs` · shell `src-tauri/src/daemon_client/` · finding and launching the daemon = `src-tauri/src/discovery/` |
+| Shell ↔ daemon link | daemon `link/` → `conn_port.rs` → `agent_conn.rs` · `connection_core.rs` · shell `src-tauri/src/daemon_client/` · finding, launching and stopping the daemon = `src-tauri/src/pc/discovery/` · `src-tauri/src/pc/daemon/` |
 | Message types between shell and daemon | `crates/engram-dashboard-protocol/` |
 | Reconnect, keepalive, queues, handshake | `crates/engram-dashboard-transport/` |
 | Links to other PCs | daemon `link/peer/` · `peer_state.rs` · screen = `src/slots/settings/pcLink/` |
 | Command bus | `crates/engram-dashboard-command/` · daemon `command_roster.rs` · `command_delivery.rs` · `control/` |
 | Mail | `crates/engram-dashboard-messaging/` · daemon `messaging_host.rs` · `control/ingress.rs` |
 | Approval questions to the user | daemon `ask_user.rs` · OS dialog = `crates/engram-dashboard-platform/` |
-| Windows, tabs, slots | `src-tauri/src/layout/` · `src-tauri/src/commands/` · `src-tauri/src/ui_host.rs` · tray = `src-tauri/src/tray/` |
+| Windows, tabs, slots | `src-tauri/src/layout/` · `src-tauri/src/commands/` · `src-tauri/src/pc/windows/` · `src-tauri/src/pc/commands/` · tray = `src-tauri/src/pc/tray/` |
 | Saving the screen · settings | `src-tauri/src/state/` · `src-tauri/src/settings/` |
 | Page side of the shell and daemon | `src/api/` (clients) · `src/store/` (mirrors of shell and daemon state) |
 | Screens | main window = `src/components/layout/AppLayout.tsx` · `src/pages/` (pop-out and launch-block windows) · `src/components/layout/` (window frame, tabs, docking) · `src/components/slot/` (terminal, chat, usage) · `src/slots/` (library, graph, settings, presets) |

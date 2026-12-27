@@ -19,7 +19,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 | Shell change that alters a Tauri command · IPC response format | affected set | on · GUI |
 | Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | affected set | on · GUI |
 | claude · codex lane paths ("Local lanes") | affected set + that lane | per row |
-| `src-tauri/src/discovery/**` · `src-tauri/src/data_layout.rs` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` · `src-tauri/src/daemon_client/start.rs` · `src-tauri/src/daemon_client/local.rs` · `src-tauri/src/daemon_client/control.rs` · `src-tauri/src/app_exit.rs` | affected set + shell real-daemon lane | per row |
+| `src-tauri/src/pc/discovery/**` · `src-tauri/src/data_layout.rs` · `src-tauri/src/pc/daemon/shutdown.rs` · `src-tauri/src/pc/daemon/link_stop.rs` · `src-tauri/src/pc/daemon/start.rs` · `src-tauri/src/pc/daemon/local.rs` · `src-tauri/src/pc/daemon/control.rs` · `src-tauri/src/pc/app_exit.rs` | affected set + shell real-daemon lane | per row |
 | `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | affected set + real host runtime lane | off |
 | Anything else | affected set | off |
 | Cannot decide what a change reaches | affected set + full CI run | per row |
@@ -168,14 +168,14 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 
 | Lane | Change that turns it on | Command |
 |---|---|---|
-| shell real daemon | the `discovery` · `shutdown.rs` · `link/stop.rs` · `daemon_client/start.rs` · `daemon_client/local.rs` · `daemon_client/control.rs` · `app_exit.rs` row of the table | `cargo build -p engram-dashboard-daemon --features runtime-fixtures` then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` |
+| shell real daemon | the `discovery` · `pc/daemon/shutdown.rs` · `pc/daemon/link_stop.rs` · `pc/daemon/start.rs` · `pc/daemon/local.rs` · `pc/daemon/control.rs` · `app_exit.rs` row of the table | `cargo build -p engram-dashboard-daemon --features runtime-fixtures` then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` |
 | real host runtime | the `runtime/**` · `runtime.lock.toml` rows of the table | `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture` |
 | real process Job | `crates/engram-dashboard-platform/src/group/**` · `crates/engram-dashboard-agent/src/reaper.rs` | `cargo test -p engram-dashboard-daemon --test ws_e2e -- --ignored --test-threads=4` · `cargo test -p engram-dashboard-platform -- --ignored msys --test-threads=4` (needs Git Bash) |
 
 - The real process Job lane has a known failure — "Known failures".
 - The shell real-daemon lane's `stop_smoke` launches only a daemon built with `runtime-fixtures` (a plain build is refused unrun). Afterwards the daemon in `target/debug` stays a test build — note it in the report, and restore a normal build with `scripts/rebuild-run-debug.bat`.
 - The real host runtime lane downloads about 120 MB from nodejs.org · registry.npmjs.org (needs the network · `codex` on PATH) — announce it as a costly check and proceed. Put the `LongPathsEnabled` value from the output in the report — when it is on, the 260-character limit was not measured.
-- The shell real-daemon lane's cross-version test (`stop_flight_makes_an_older_daemon_exit`) runs only if `ENGRAM_OLD_DAEMON_EXE` is given the path of a daemon exe built at tag `v0.3.2` — without it, it prints `SKIPPED` and ends as a pass (nothing was measured — write it in the report as "skipped"). Build and run it only when the change touches the handshake of `src-tauri/src/daemon_client/link/stop.rs` (connecting matched to the daemon version) (user decision 2026-11-09). Build = unpack `git archive v0.3.2` under `$QA_TMP` and run `cargo build --offline -p engram-dashboard-daemon` there.
+- The shell real-daemon lane's cross-version test (`stop_flight_makes_an_older_daemon_exit`) runs only if `ENGRAM_OLD_DAEMON_EXE` is given the path of a daemon exe built at tag `v0.3.2` — without it, it prints `SKIPPED` and ends as a pass (nothing was measured — write it in the report as "skipped"). Build and run it only when the change touches the handshake of `src-tauri/src/pc/daemon/link_stop.rs` (connecting matched to the daemon version) (user decision 2026-11-09). Build = unpack `git archive v0.3.2` under `$QA_TMP` and run `cargo build --offline -p engram-dashboard-daemon` there.
 - The table does not turn on the real WMI test of `lib_unit` (`--ignored real_wmi`) — it touches the production data folder `.engram-dev`. Main asks the user whether to run it; if run, before launching the app: `cargo test -p engram-dashboard --test lib_unit -- --ignored real_wmi --test-threads=1`.
 - Do not use a bare `--ignored` on `lib_unit` — the real WMI and the golden regeneration (`regenerate_bands_golden`) run together.
 

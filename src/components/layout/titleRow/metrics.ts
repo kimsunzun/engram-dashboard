@@ -38,7 +38,7 @@ export interface MinWindowSizeInput {
 }
 
 /**
- * Minimum window size (TRD §7-7 · integer CSS px, rounded up). Width = left margin + one active tab + `+` box + empty draggable area + badge + three buttons · height = normal state row height + area minimum. Based on normal state — the shell applies it as the OS minimum size only to a normal-size window and widens once on opening (`src-tauri/src/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
+ * Minimum window size (TRD §7-7 · integer CSS px, rounded up). Width = left margin + one active tab + `+` box + empty draggable area + badge + three buttons · height = normal state row height + area minimum. Based on normal state — the shell applies it as the OS minimum size only to a normal-size window and widens once on opening (`src-tauri/src/pc/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
  */
 export function minWindowSize(input: MinWindowSizeInput): { width: number; height: number } {
   const marker = input.markerW === null ? 0 : Math.max(MARKER_MIN_W, input.markerW)
