@@ -74,14 +74,14 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engram_dashboard_agent::launch::{escape_controls, Reason};
-use engram_dashboard_base::file::{is_temp_name, temp_path, temp_target};
+use engram_dashboard_base::file::{is_temp_name, temp_path, temp_target, write_atomic};
 use engram_dashboard_base::sync::lock;
 use engram_dashboard_platform::fs::{is_busy, path_key, PathKey};
 use serde::{Deserialize, Serialize};
@@ -1941,7 +1941,7 @@ pub fn exclude_trash(mount_folder: &Path, serial: &Mutex<()>) -> Excluded {
     }
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');
-    match replace_file(&file, &bytes) {
+    match write_atomic(&file, &bytes, OS_HOOKS) {
         Ok(()) => Excluded::Added { file },
         Err(e) => skip(format!("{} not written: {e}", file.display())),
     }
@@ -1951,49 +1951,6 @@ pub fn exclude_trash(mount_folder: &Path, serial: &Mutex<()>) -> Excluded {
 fn is_git_folder(path: &Path) -> bool {
     let folder = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
     folder && fs::symlink_metadata(path.join("HEAD")).is_ok_and(|meta| meta.is_file())
-}
-
-/// Replaces `file` with `bytes`: a fresh base temp name beside it made create-new (a taken name — a file or a link
-/// planted there — draws another, never opened), filled and synced, then renamed over `file`.
-fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut made = None;
-    for _ in 0..DRAWS {
-        let temp = temp_path(file)?;
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(handle) => {
-                made = Some((temp, handle));
-                break;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let (temp, mut handle) = made.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "every temp name drawn was taken",
-        )
-    })?;
-    let written = handle
-        .write_all(bytes)
-        .and_then(|()| handle.sync_all())
-        .and_then(|()| {
-            drop(handle);
-            (OS_HOOKS.retry)(&mut || fs::rename(&temp, file))
-        });
-    if let Err(e) = written {
-        // The temp this call made, beside the exclude file.
-        let _ = fs::remove_file(&temp);
-        return Err(e);
-    }
-    if let Some(folder) = file.parent() {
-        let _ = (OS_HOOKS.sync_dir)(folder);
-    }
-    Ok(())
 }
 
 /// The nearest repository at or above `folder`: (its working-tree top, its git folder). `Err` = a `.git` that cannot be
