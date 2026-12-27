@@ -276,7 +276,7 @@ export interface LaunchBlocked {
  * (`null` = none). `message` is the daemon's text as is.
  * `code` and `args` follow the bus `agent.spawn` refusal (failure-reporting rule e — an LLM that launched through a webview command
  * reads the same rows): `CONFLICT` with `{reasons}` when nothing was created (a blocked create or wake), `INTERNAL` with
- * `{agent_id, reasons?}` when the created agent is asleep (`spawn_create_refusal` in `crates/engram-dashboard-agent/src/commands.rs`).
+ * `{agent_id, reasons?}` when the created agent is asleep (`spawn_create_refusal` in `crates/engram-dashboard-agent/src/commands/spawn.rs`).
  * Approximate: the bus answers a created-asleep store failure through `store_error`, whose code this class does not see.
  */
 export class LaunchRefusedError extends Error {
