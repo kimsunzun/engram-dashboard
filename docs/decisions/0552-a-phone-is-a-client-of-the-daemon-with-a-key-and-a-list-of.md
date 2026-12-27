@@ -1,7 +1,7 @@
 # ADR-0552: A phone is a client of the daemon with a key and a list of its own over one shared iroh endpoint
 
 - Status: Accepted (2026-12-27, basis: user approval of the structure page 2026-12-27 + the user's order that stages 1 to 3 run without questions; the list shape, the switches and the door are the main session's judgment, reviewed deep by two model families)
-- Related: Amends ADR-0463 (decision 1 one switch means the endpoint runs) · Amends ADR-0390 (decision 1 the reserved control permission) · ADR-0388 (decision 2 reserved `engram/shell/1`) · ADR-0389 (identity = the node key) · ADR-0394 · ADR-0395 (trust boundary = the OS account) · ADR-0464 (unsigned file for last connected) · ADR-0506 (knock rows) · ADR-0551 · `docs/process/S75-mobile-client/trd-phone-link.md`
+- Related: Amends ADR-0463 (decision 1 one switch means the endpoint runs) · Amends ADR-0390 (decision 1 the reserved control permission) · ADR-0388 (decision 2 reserved `engram/shell/1`) · ADR-0389 (identity = the node key) · ADR-0394 · ADR-0395 (trust boundary = the OS account) · ADR-0464 (unsigned file for last connected) · ADR-0506 (knock rows) · ADR-0551 · `docs/process/S75-mobile-client/trd-phone-link.md` · Amends ADR-0266 (decision 1 for iroh on Android)
 
 ## Context
 
