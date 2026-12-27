@@ -16,9 +16,9 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use super::{
-    launch_budget, profile_vanished_mid_spawn, AgentManager, Entry, HeldLaunch, LaunchNotices,
-    LaunchOrigin, NoticeDelivery, OpenFailure, ReservationHolder, SpawnOutcome, SpawnReservation,
-    RESTORE_STAGGER,
+    fresh_spawn_release_session_id, launch_budget, profile_vanished_mid_spawn, AgentManager, Entry,
+    HeldLaunch, LaunchNotices, LaunchOrigin, NoticeDelivery, OpenFailure, ReservationHolder,
+    SpawnOutcome, SpawnReservation, RESTORE_STAGGER,
 };
 use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::failure::AgentFailureKind;
@@ -139,6 +139,11 @@ impl AgentManager {
     ///   right after the insert cannot turn this answer into a failure. The thread is rung after the insert, so a store change
     ///   between the gate and the insert is read again — the lost wake-up. No session, no transport, no provision, no token; the
     ///   caller drops the reservation.
+    /// ★A launch whose open will clear the stored session id is refused here when the store cannot be written (caller entries)★: the
+    ///   open has no caller to answer, so a clearing that did not reach the file would bring the old conversation back after a daemon
+    ///   restart. The id itself is cleared only at the publication ([`AgentManager::spawn_session`]) — an open an earlier event
+    ///   withholds keeps it. A store that breaks later, while the launch waits, is not caught.
+    // ADR-0291 R17 (E3)
     // ADR-0475
     pub(super) fn enter_pending(
         &self,
@@ -167,6 +172,17 @@ impl AgentManager {
             .profiles
             .epoch_for_spawn(profile.id)
             .ok_or_else(|| profile_vanished_mid_spawn(profile.id, "drawing the preparing tag"))?;
+        // After the tag, which shuts out a late record of the previous incarnation's id.
+        if fresh_spawn_release_session_id(harness, &profile.command, mode)
+            && self
+                .profiles
+                .get(profile.id)
+                .is_some_and(|current| current.backend_session_id.is_some())
+        {
+            entry
+                .require_a_save(&self.profiles)
+                .map_err(PtyError::Store)?;
+        }
         let mut transport = crate::acp::link::transport_caps();
         transport.input.message = false;
         let capabilities = Capabilities::compose(transport, harness.capabilities(&profile.command));

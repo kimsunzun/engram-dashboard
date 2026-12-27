@@ -1139,11 +1139,11 @@ pub struct SubscribeOutcome {
     pub sink_id: SinkId,
     pub oldest_seq: u64,
     pub latest_seq: u64,
-    /// The seq of the chunk actually sent first. If nothing was sent — for an empty ring, the next seq to issue (the value read under the
-    ///   replay lock
-    /// · ADR-0231); if there is no tail to continue, `after_seq+1`.
+    /// The seq of the first chunk selected for the replay, fixed before `on_ready` (a sink that refuses it received none). If nothing was
+    ///   selected — for an empty ring, the next seq to issue (the value read under the replay lock · ADR-0231); if there is no tail to
+    ///   continue, `after_seq+1`.
     pub replay_from: u64,
-    /// Number of chunks actually sent (can be 0).
+    /// Number of chunks selected for the replay (can be 0) — a sink that refused a frame received fewer.
     pub replayed: usize,
 }
 
@@ -1227,6 +1227,8 @@ pub trait OutputSink: Send + Sync + 'static {
     ///   「send without holding a lock」): the replay of `OutputCore::subscribe` · `subscribe_from` (the subscribers lock) and the ACP link's
     ///   emit lane (`acp/link.rs` `Lane`, at times with its state lock); an implementation waiting here stops that incarnation's output,
     ///   input and cancellation together.
+    /// ★`Err` is final for this sink★: a running replay ends there and the next emit removes the sink, so never return it for a frame that
+    ///   may be skipped.
     // ADR-0231
     fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError>;
     fn sink_id(&self) -> SinkId;
