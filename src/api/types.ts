@@ -15,14 +15,6 @@ export type AgentStatus =
   | { type: 'Failed'; message: string }
   | { type: 'Killed' }
 
-export interface PtyEvent {
-  agent_id: string
-  seq: number
-  /** Session epoch — same as the WS binary frame header. */
-  epoch: number
-  data_b64: string
-}
-
 // ── Capabilities (Rust Capabilities mirror, snake_case) ──────────────────────────
 
 export interface InputCaps {
@@ -80,13 +72,6 @@ export interface AgentInfo {
    */
   epoch: number
   capabilities: Capabilities
-}
-
-export interface AgentStatusChanged {
-  id: string
-  status: AgentStatus
-  /** The marker of the incarnation that issued this notification — used to drop delayed notifications of an old session (match/mismatch only, AgentInfo.epoch). */
-  epoch: number
 }
 
 // ── S9: profiles + restore ──────────────────────────────────────────────────────────

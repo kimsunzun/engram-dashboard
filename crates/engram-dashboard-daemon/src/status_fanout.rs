@@ -19,8 +19,8 @@ use engram_dashboard_protocol::AgentEvent;
 
 use crate::conn_port::FrameFanout;
 use crate::connection_core::{
-    core_agents_to_wire, core_profiles_to_wire, core_report_to_wire, core_status_to_wire,
-    event_json,
+    broadcast_event, core_agents_to_wire, core_profiles_to_wire, core_report_to_wire,
+    status_to_wire,
 };
 use std::sync::Arc;
 
@@ -40,30 +40,24 @@ impl StatusSink for DaemonStatusSink {
     fn status_changed(&self, id: AgentId, status: CoreStatus, epoch: u32) {
         let ev = AgentEvent::StatusChanged {
             agent_id: id,
-            status: core_status_to_wire(status),
+            status: status_to_wire(&status),
             epoch,
         };
-        if let Some(text) = event_json(&ev) {
-            self.fanout.broadcast_text(text);
-        }
+        broadcast_event(self.fanout.as_ref(), &ev);
     }
 
     fn agent_list_updated(&self, agents: Vec<CoreAgentInfo>) {
         let ev = AgentEvent::AgentListUpdated {
             agents: core_agents_to_wire(agents),
         };
-        if let Some(text) = event_json(&ev) {
-            self.fanout.broadcast_text(text);
-        }
+        broadcast_event(self.fanout.as_ref(), &ev);
     }
 
     fn restore_result(&self, report: CoreRestoreReport) {
         let ev = AgentEvent::RestoreResult {
             report: core_report_to_wire(report),
         };
-        if let Some(text) = event_json(&ev) {
-            self.fanout.broadcast_text(text);
-        }
+        broadcast_event(self.fanout.as_ref(), &ev);
     }
 
     // ADR-0475: a preparing launch's failure record reaches every window through the profile list.
@@ -71,9 +65,7 @@ impl StatusSink for DaemonStatusSink {
         let ev = AgentEvent::ProfileListUpdated {
             profiles: core_profiles_to_wire(profiles),
         };
-        if let Some(text) = event_json(&ev) {
-            self.fanout.broadcast_text(text);
-        }
+        broadcast_event(self.fanout.as_ref(), &ev);
     }
 }
 

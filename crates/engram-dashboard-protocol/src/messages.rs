@@ -442,6 +442,68 @@ pub struct QueuedInputCancel {
     pub vendor_closed: bool,
 }
 
+/// Where [`AgentCommand::request_id_at`] finds a command's pairing number.
+#[derive(Debug, Clone, Copy)]
+pub enum RequestIdAt<'a> {
+    /// The command's own field.
+    Own(RequestId),
+    /// Inside this envelope, which the shell · daemon edge unwraps (ADR-0272 decision 4).
+    InEnvelope(&'a RawValue),
+    /// The sender waits for no answer.
+    Absent,
+}
+
+impl AgentCommand {
+    /// Where the number pairing this command with its answer is — one list for the shell's pairing and the daemon's refusal: a refusal wakes
+    /// the sender's wait slot only with that slot's key.
+    /// ★No `_ =>`★: a silent `Absent` for a new variant would hang the sender until its deadline.
+    // ADR-0272
+    pub fn request_id_at(&self) -> RequestIdAt<'_> {
+        match self {
+            Self::Spawn { request_id, .. }
+            | Self::Kill { request_id, .. }
+            | Self::Interrupt { request_id, .. }
+            | Self::WriteStdin { request_id, .. }
+            | Self::AcquireInput { request_id, .. }
+            | Self::ReleaseInput { request_id, .. }
+            | Self::ListAgents { request_id }
+            | Self::StopDaemon { request_id, .. }
+            | Self::SpawnByCwd { request_id, .. }
+            | Self::ListProfiles { request_id }
+            | Self::CreateProfile { request_id, .. }
+            | Self::DeleteProfile { request_id, .. }
+            | Self::SpawnProfile { request_id, .. }
+            | Self::SetProfileAutoRestore { request_id, .. }
+            // ADR-0061
+            | Self::RenameProfile { request_id, .. }
+            // ADR-0072
+            | Self::ReparentProfile { request_id, .. }
+            | Self::GetSnapshot { request_id, .. }
+            // ADR-0096
+            | Self::SetEnvelopeFormat { request_id, .. }
+            // ADR-0155 · ADR-0156: an Ack answers the registration and the diff, `CommandList` the query.
+            | Self::RegisterCommands { request_id, .. }
+            | Self::UpdateCommands { request_id, .. }
+            | Self::ListCommands { request_id }
+            // ADR-0231
+            | Self::ListQueuedInputs { request_id, .. }
+            | Self::CancelQueuedInput { request_id, .. }
+            | Self::RefreshUsageLimits { request_id, .. } => RequestIdAt::Own(*request_id),
+            Self::Command { envelope } => RequestIdAt::InEnvelope(envelope),
+            Self::Resize { .. }
+            | Self::Subscribe { .. }
+            | Self::Unsubscribe { .. }
+            | Self::UsageSubscribe { .. }
+            | Self::SetUiLanguage { .. }
+            // ADR-0394: a full replacement with no answer.
+            | Self::PeerSubscribe { .. }
+            // The sender's reply: the key inside belongs to a request the receiver issued, so the sender has no wait slot — a number here would
+            // leave an empty one until the connection drops.
+            | Self::CommandOutcome { .. } => RequestIdAt::Absent,
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub enum AgentEvent {

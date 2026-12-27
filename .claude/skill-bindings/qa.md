@@ -142,8 +142,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 | Lane | Paths |
 |---|---|
-| claude | `crates/engram-dashboard-agent/src/backend/claude/**` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-daemon/src/control/**` · `crates/engram-dashboard-messaging/src/**` · `crates/engram-dashboard-daemon/tests/control_send.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
-| codex | `crates/engram-dashboard-agent/src/backend/codex/**` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-agent/tests/backend_contract.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-agent/tests/codex_launch_live.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
+| claude | `plugins/builtin-agent-harnesses/src/claude/**` · `plugins/builtin-agent-harnesses/src/*.rs` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-daemon/src/control/**` · `crates/engram-dashboard-messaging/src/**` · `crates/engram-dashboard-daemon/tests/control_send.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
+| codex | `plugins/builtin-agent-harnesses/src/codex/**` · `plugins/builtin-agent-harnesses/src/*.rs` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
 
 claude lane — the name on the first line = the CI `--skip` list entries that are not `#[ignore]` (if the list changes, fix it here too):
 
@@ -157,12 +157,10 @@ codex lane:
 
 ```bash
 cargo test -p engram-dashboard-plugin-host --test usage_probe_smoke -- --ignored --test-threads=1 codex_
-cargo test -p engram-dashboard-agent --test backend_contract -- --ignored --test-threads=4
-cargo test -p engram-dashboard-agent --test codex_launch_live -- --ignored --test-threads=1 --nocapture
 cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture codex_
 ```
 
-- `codex_launch_live` and the `codex_` runs of `launch_kits_live` each leave one conversation in the user's real `~/.codex` — put the id printed in the output into the report. The `claude_` runs of `launch_kits_live` leave a session record under the user's real `~/.claude/projects/` every turn — report that they were left. Delete neither (deleting is the user's job).
+- The `codex_` runs of `launch_kits_live` each leave one conversation in the user's real `~/.codex` — put the id printed in the output into the report. The `claude_` runs of `launch_kits_live` leave a session record under the user's real `~/.claude/projects/` every turn — report that they were left. Delete neither (deleting is the user's job).
 
 ### Free `#[ignore]` lanes
 
