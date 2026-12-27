@@ -12,7 +12,7 @@
 //!   token. The door is chosen by the protocol the link came in on, never by an empty token.
 // ADR-0552, ADR-0553
 
-use engram_dashboard_transport::{Peer, Wire};
+use engram_dashboard_transport::{Close, Peer, Wire};
 
 use super::peer::id::PeerId;
 use crate::phone::admission::PhoneCut;
@@ -24,22 +24,29 @@ pub(crate) trait PhoneGate: Send + Sync {
 
 /// ★The one place that chooses how a phone is told why it is refused★.
 ///
-/// Today's transport carries one terminal refusal ([`CloseCode::HANDSHAKE_REJECTED`]; the iroh dialer reads every other code as "could not
-///   connect"), so "not added", "access off" and "version" share it and differ in the close text only, which a phone does not read. Codes of their
-///   own, and the daemon's version number with the version refusal, come with the transport's piece (S75 L1) and are chosen here.
+/// Each reason has a close code of its own, which the phone reads back as a [`LinkRefusal`]; no text of ours decides anything there.
+// ADR-0554, ADR-0342
 pub(crate) mod refusal {
-    use engram_dashboard_transport::{CloseCode, RejectKind};
+    use engram_dashboard_transport::LinkRefusal;
 
+    use crate::link::auth::Refusal;
     use crate::phone::admission::PhoneCut;
 
-    /// The first frame was refused — the version, or not a first frame at all.
-    pub(crate) const FIRST_FRAME: RejectKind = RejectKind::Terminal;
-
-    pub(crate) fn of(why: PhoneCut) -> (CloseCode, &'static str) {
+    pub(crate) fn of(why: PhoneCut) -> LinkRefusal {
         match why {
-            PhoneCut::NotAdded => (CloseCode::HANDSHAKE_REJECTED, "not added"),
-            PhoneCut::AccessOff => (CloseCode::HANDSHAKE_REJECTED, "access off"),
-            PhoneCut::GoingAway => (CloseCode::GOING_AWAY, "going away"),
+            PhoneCut::NotAdded => LinkRefusal::NotAdded,
+            PhoneCut::AccessOff => LinkRefusal::AccessOff,
+            PhoneCut::GoingAway => LinkRefusal::GoingAway,
+        }
+    }
+
+    /// The first frame was refused — the version, or not a first frame at all (no phone of ours sends that).
+    pub(crate) fn of_first_frame(refused: &Refusal) -> LinkRefusal {
+        match refused.server_version {
+            Some(number) => LinkRefusal::Version {
+                number: Some(number),
+            },
+            None => LinkRefusal::NotAccepted,
         }
     }
 }
@@ -47,7 +54,7 @@ pub(crate) mod refusal {
 /// Closes a phone's link that lost its rights. What was already sent goes out first only when the daemon itself is leaving; a phone that is not
 ///   let in any more gets nothing further.
 pub(crate) fn close<W: Wire>(peer: &Peer<W>, why: PhoneCut) {
-    let (code, reason) = refusal::of(why);
+    let Close { code, reason } = refusal::of(why).close();
     match why {
         PhoneCut::NotAdded | PhoneCut::AccessOff => peer.abort(code, reason),
         PhoneCut::GoingAway => {

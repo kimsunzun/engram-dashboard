@@ -2410,23 +2410,11 @@ async fn handshake_once(
         match step {
             HandshakeStep::Done => return Ok((tx, rx)),
             HandshakeStep::Reject { kind, last, reason } => {
-                let code = kind.close_code();
-                let mut link_usable = true;
-                if let Some(frame) = last {
-                    // Nothing more is written after a half-sent frame; the channel is simply dropped.
-                    link_usable = matches!(
-                        with_deadline(&*clock, left(&*clock), tx.send(frame)).await,
-                        Ok(Ok(()))
-                    );
-                }
-                if link_usable {
-                    let close = Close::new(code, reason.clone());
-                    let _ = with_deadline(&*clock, left(&*clock), tx.close(close)).await;
-                }
-                return Err(HandshakeFailed {
-                    failure: ConnectFailure::Rejected { kind, code, reason },
-                    end: DisconnectCause::Explicit,
-                });
+                let close = Close::new(kind.close_code(), reason);
+                return Err(say_no(&mut tx, close, last, &*clock, deadline).await);
+            }
+            HandshakeStep::Refuse { why, last } => {
+                return Err(say_no(&mut tx, why.close(), last, &*clock, deadline).await);
             }
             HandshakeStep::Send(frame) => {
                 match with_deadline(&*clock, left(&*clock), tx.send(frame)).await {
@@ -2454,15 +2442,10 @@ async fn handshake_once(
                 //   a silent drop is 「failed to attach」 and uses budget (a restarting daemon attaches next attempt).
                 Ok(Ok(LinkRead::Closed(close))) => {
                     let failure = match close {
-                        Some(close) => match RejectKind::of(close.code) {
-                            Some(kind) => ConnectFailure::Rejected {
-                                kind,
-                                code: close.code,
-                                reason: close.reason,
-                            },
-                            None => peer_closed_during_handshake(),
-                        },
-                        None => peer_closed_during_handshake(),
+                        Some(close) => closed_with(close),
+                        None => {
+                            ConnectFailure::Unreachable(LinkError::new(CLOSED_DURING_HANDSHAKE))
+                        }
                     };
                     return Err(HandshakeFailed {
                         failure,
@@ -2486,8 +2469,47 @@ async fn handshake_once(
     }
 }
 
-fn peer_closed_during_handshake() -> ConnectFailure {
-    ConnectFailure::Unreachable(LinkError::new("peer closed during handshake"))
+const CLOSED_DURING_HANDSHAKE: &str = "peer closed during handshake";
+
+/// What a close that ended the handshake makes of the attempt, whichever side said it.
+fn closed_with(close: Close) -> ConnectFailure {
+    match RejectKind::of(close.code) {
+        Some(kind) => ConnectFailure::Rejected {
+            kind,
+            code: close.code,
+            reason: close.reason,
+        },
+        None if close.code == CloseCode::GOING_AWAY => {
+            ConnectFailure::Unreachable(LinkError::going_away(CLOSED_DURING_HANDSHAKE))
+        }
+        None => ConnectFailure::Unreachable(LinkError::new(CLOSED_DURING_HANDSHAKE)),
+    }
+}
+
+/// Our handshake refuses: sends `last`, then closes with `close` — both within the handshake's deadline.
+async fn say_no(
+    tx: &mut Box<dyn LinkTx>,
+    close: Close,
+    last: Option<Frame>,
+    clock: &dyn Clock,
+    deadline: Instant,
+) -> HandshakeFailed {
+    let left = || deadline.saturating_duration_since(clock.now());
+    let mut link_usable = true;
+    if let Some(frame) = last {
+        // Nothing more is written after a half-sent frame; the channel is simply dropped.
+        link_usable = matches!(
+            with_deadline(clock, left(), tx.send(frame)).await,
+            Ok(Ok(()))
+        );
+    }
+    if link_usable {
+        let _ = with_deadline(clock, left(), tx.close(close.clone())).await;
+    }
+    HandshakeFailed {
+        failure: closed_with(close),
+        end: DisconnectCause::Explicit,
+    }
 }
 
 /// Reads from the channel and hands it to the supervisor.
@@ -2526,6 +2548,7 @@ async fn read_link(mut rx: Box<dyn LinkRx>, out: mpsc::Sender<LinkMsg>, ledger: 
 mod tests {
     use super::*;
     use crate::budget::split;
+    use crate::link::LinkRefusal;
     use crate::policy::ReconnectPolicy;
     use crate::testing::{
         settle, settle_until, ClientMsg, HelloHandshake, ImmediateHandshake, ListeningHandshake,
@@ -4230,7 +4253,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_close_code_other_than_the_terminal_one_is_a_retryable_rejection() {
-        // ★A reject with only a code★ — only 4001 is terminal; a reconnect code · unknown code uses budget and dials again.
+        // ★A reject with only a code★ — only 4001 and the codes of a `LinkRefusal` are terminal; a reconnect code · unknown code uses budget and dials again.
         for code in [
             CloseCode::HANDSHAKE_RETRYABLE,
             CloseCode(1008),
@@ -4277,6 +4300,91 @@ mod tests {
             Some(ConnectFailure::Unreachable(LinkError::new(
                 "peer closed during handshake"
             )))
+        );
+    }
+
+    // ── Typed refusals (ADR-0554) ──
+    /// A terminal refusal stops the peer after one dial whichever side of the handshake reads it, and its reason comes up typed.
+    #[tokio::test]
+    async fn each_terminal_refusal_reaches_the_dialer_as_itself_and_is_not_retried() {
+        for refusal in [
+            LinkRefusal::NotAccepted,
+            LinkRefusal::NotAdded,
+            LinkRefusal::AccessOff,
+            LinkRefusal::Version { number: Some(41) },
+        ] {
+            let mut h = build(Policy::default(), Arc::new(ListeningHandshake));
+            settle_until("waiting for handshake", || {
+                h.peer.peer_state() == PeerState::Handshaking
+            })
+            .await;
+            h.net.accept().unwrap().reject(refusal.close());
+            settle_until("give up", || h.peer.peer_state().is_terminal()).await;
+            h.clock.advance(Duration::from_secs(60));
+            settle().await;
+            assert_eq!(h.net.dials(), 1, "{refusal:?}");
+            let read: Vec<_> = h.events().iter().filter_map(|e| e.refusal()).collect();
+            assert_eq!(read, [refusal]);
+        }
+    }
+
+    /// "Going away" is told apart from a peer that was not reached, and is retried like one.
+    #[tokio::test]
+    async fn going_away_during_the_handshake_is_typed_and_retried() {
+        let mut h = build(Policy::default(), Arc::new(ListeningHandshake));
+        settle_until("waiting for handshake", || {
+            h.peer.peer_state() == PeerState::Handshaking
+        })
+        .await;
+        h.net
+            .accept()
+            .unwrap()
+            .reject(LinkRefusal::GoingAway.close());
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        let events = h.events();
+        assert!(!events.iter().any(|e| e.kind() == "Rejected"));
+        assert_eq!(
+            events.iter().find_map(|e| e.refusal()),
+            Some(LinkRefusal::GoingAway)
+        );
+
+        h.net.fail_next(1);
+        h.clock.advance(Duration::from_millis(500));
+        settle_until("the redial fails", || h.net.dials() == 2).await;
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        let events = h.events();
+        assert!(events.iter().any(|e| e.kind() == "ConnectFailed"));
+        assert_eq!(
+            events.iter().find_map(|e| e.refusal()),
+            None,
+            "not reached is no refusal"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusing_handshake_sends_its_last_frame_and_the_refusals_close() {
+        struct Refuses(LinkRefusal);
+        impl Handshake for Refuses {
+            fn start(&self) -> HandshakeStep {
+                HandshakeStep::Refuse {
+                    why: self.0,
+                    last: Some(Frame::Text("why".into())),
+                }
+            }
+            fn on_frame(&self, _frame: &Frame) -> HandshakeStep {
+                self.start()
+            }
+        }
+        let why = LinkRefusal::Version { number: Some(41) };
+        let h = build(Policy::default(), Arc::new(Refuses(why)));
+        settle_until("give up", || h.peer.peer_state().is_terminal()).await;
+        let endpoint = h.net.accept().expect("the link must have opened");
+        assert_eq!(
+            endpoint.drain()[..2],
+            [
+                ClientMsg::Frame(Frame::Text("why".into())),
+                ClientMsg::Close(why.close())
+            ]
         );
     }
 

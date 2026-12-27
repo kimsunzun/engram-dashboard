@@ -120,7 +120,7 @@
 //!   gives up; both use [`ReconnectPolicy::max_attempts`].
 //! - ★**The upward line is separate per handle; full = stop reading that peer (no discard, no disconnect)**★ ([`Registry::add`] sets up one line per call;
 //!   [`Policy::inbound_queue`]). A noisy peer cannot push out a quiet one (ADR-0180 decision 8). Bytes per supervisor are bounded by 16 MiB + one message (`budget.rs`);
-//!   the one-message cap is the adapter's job (`ws::AcceptPolicy::max_message_bytes` · `ws::WsDialer::new` · `iroh::IrohConfig::max_payload`; TRD 3 §5 15). On our-side link discard, what the
+//!   the one-message cap is the adapter's job (`ws::AcceptPolicy::max_message_bytes` · `ws::WsDialer::new` · `iroh::IrohProtocol::max_payload`; TRD 3 §5 15). On our-side link discard, what the
 //!   read-ahead queue already holds is delivered before the disconnect event, the rest unread is discarded uncounted (`Supervisor::salvage_read_ahead`); under
 //!   backpressure the peer's close may be noticed first as a write failure — the cause is [`DisconnectCause::PeerClosed`] only if it was already read-ahead.
 //! - ★**[`Peer::close`] has no completion signal**★ — to wait use the future [`Peer::close_after_flush`] returns. Re-raising a label overlaps harmlessly via the
@@ -137,7 +137,7 @@
 //! - ★**An accepted peer's label is assumed not reused**★ — accepted peers stay out of the generation table, so a label never `add`ed and absent from the registry
 //!   restarts at generation 1 on re-attach or [`Registry::add`] ([`Registry::attach_with_policy`] · [`Registry::add_with_policy`]); fine with a new label per
 //!   connection (the daemon labels `accepted-<n>`, `link/server.rs`).
-//! - ★**Two adapters, both opt-in**★ — `ws` (feature `ws`: the loopback shell link) and `iroh` (feature `iroh`: the daemon-to-daemon QUIC link, ADR-0388); their
+//! - ★**Two adapters, both opt-in**★ — `ws` (feature `ws`: the loopback shell link) and `iroh` (feature `iroh`: the QUIC link between daemons, and between a phone and a daemon, ADR-0388, ADR-0552); their
 //!   limits are canonical in the `src/ws.rs` and `src/iroh.rs` headers 「known limits」 · 「link properties」, not copied here.
 //!
 //! ## Standalone verification (ADR-0012)
@@ -192,7 +192,7 @@ pub use event::{Arrival, Direction, Incoming, PeerId, TransportEvent};
 pub use frame::{Close, CloseCode, Frame};
 pub use link::{
     Accepted, Address, ConnPermit, DialFailure, Dialer, Handshake, HandshakeStep, LinkError,
-    LinkInfo, LinkRead, LinkRx, LinkTx, Listener, PermitPool, RejectKind, SocketEnds,
+    LinkInfo, LinkRead, LinkRefusal, LinkRx, LinkTx, Listener, PermitPool, RejectKind, SocketEnds,
 };
 pub use machine::{
     Action, ConnectFailure, DisconnectCause, GaveUpReason, Generation, Input, Machine,

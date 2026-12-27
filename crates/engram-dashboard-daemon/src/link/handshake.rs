@@ -45,12 +45,14 @@ impl DaemonHandshake {
 fn reject(handlers: &dyn ConnectionHandlerFactory, refusal: Refusal) -> HandshakeStep {
     HandshakeStep::Reject {
         kind: refusal.kind,
-        // `None` = the upper layer could not encode the text — close with no body.
-        last: handlers
-            .handshake_error_frame(&refusal.message)
-            .map(Frame::Text),
+        last: error_frame(handlers, &refusal.message),
         reason: refusal.message,
     }
+}
+
+/// `None` = the upper layer could not encode the text — close with no body.
+fn error_frame(handlers: &dyn ConnectionHandlerFactory, message: &str) -> Option<Frame> {
+    handlers.handshake_error_frame(message).map(Frame::Text)
 }
 
 /// The handshake of a phone's link: the same first frame, of which only the version is checked — the transport proved the phone's key before the
@@ -92,13 +94,10 @@ impl Handshake for PhoneHandshake {
             // The transport answers keepalives itself and never hands one here.
             Frame::Keepalive => return HandshakeStep::Await,
         };
-        reject(
-            self.handlers.as_ref(),
-            Refusal {
-                kind: refusal::FIRST_FRAME,
-                ..refused
-            },
-        )
+        HandshakeStep::Refuse {
+            why: refusal::of_first_frame(&refused),
+            last: error_frame(self.handlers.as_ref(), &refused.message),
+        }
     }
 }
 
@@ -155,7 +154,7 @@ mod tests {
 
     use engram_dashboard_protocol::handshake::AuthFrame;
     use engram_dashboard_protocol::Secret;
-    use engram_dashboard_transport::RejectKind;
+    use engram_dashboard_transport::{LinkRefusal, RejectKind};
 
     use crate::conn_port::{ConnId, ConnOrigin, ConnectionHandler};
 
@@ -212,6 +211,41 @@ mod tests {
             handshake().on_frame(&auth("tok")),
             HandshakeStep::Done
         ));
+    }
+
+    /// ADR-0554: a phone is told a version mismatch with the daemon's number; a first frame that is none has no reason of its own.
+    #[test]
+    fn a_phones_first_frame_is_refused_with_a_typed_reason_after_the_error_frame() {
+        let phone = PhoneHandshake::new(
+            AuthCheck::new("tok".into(), 8).version_check(),
+            Arc::new(EchoFactory),
+            "phone".into(),
+        );
+        for (frame, expected, text) in [
+            (
+                auth(""),
+                LinkRefusal::Version { number: Some(8) },
+                "error:protocol_version mismatch: client 7 != server 8",
+            ),
+            (
+                Frame::Binary(vec![1]),
+                LinkRefusal::NotAccepted,
+                "error:expected Auth text frame",
+            ),
+            (
+                Frame::Text("{".into()),
+                LinkRefusal::NotAccepted,
+                "error:invalid first frame",
+            ),
+        ] {
+            match phone.on_frame(&frame) {
+                HandshakeStep::Refuse { why, last } => {
+                    assert_eq!(why, expected);
+                    assert_eq!(last, Some(Frame::Text(text.into())));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

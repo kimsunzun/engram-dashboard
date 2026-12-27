@@ -34,17 +34,28 @@ impl fmt::Display for Address {
     }
 }
 
-/// Error the link itself produced. ★Human-readable text only, no code for machine branching★ — vocabularies differ per transport; the distinctions that need a branch are
-/// [`crate::ConnectFailure`] (could not connect / connected but rejected) and [`DialFailure`] (at the dialing place).
+/// Error the link itself produced. ★Human-readable text, no code for machine branching★ — vocabularies differ per transport; the distinctions that need a branch are
+/// [`crate::ConnectFailure`] (could not connect / connected but rejected), [`DialFailure`] (at the dialing place) and `going_away`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkError {
     pub message: String,
+    /// The peer closed with [`CloseCode::GOING_AWAY`] before the link was up ([`LinkRefusal::GoingAway`]) — retried like every other failure to connect, but
+    /// the peer was reached.
+    pub going_away: bool,
 }
 
 impl LinkError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            going_away: false,
+        }
+    }
+
+    pub(crate) fn going_away(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            going_away: true,
         }
     }
 }
@@ -86,7 +97,7 @@ pub enum DialFailure {
     /// ★The dialer already knows the peer would not accept★ (e.g. the local daemon info's version differs) → takes the 「connected but rejected」 path without a link: lands on
     /// [`crate::GaveUpReason::Rejected`] without budget, no redial. ★Always read as [`RejectKind::Terminal`]★ — for a retryable failure return [`DialFailure::Unreachable`].
     /// `code` = the rejection code the dialer chose, carried as is in [`crate::TransportEvent::Rejected`] (the consumer picks a fixed message from it; the kind is not re-decided).
-    /// ★It must be a terminal code★ ([`CloseCode::HANDSHAKE_REJECTED`] = 4001): a retryable one (e.g. [`CloseCode::HANDSHAKE_RETRYABLE`]) still gives up, so event and behavior
+    /// ★It must be a terminal code★ ([`RejectKind::of`]): a retryable one (e.g. [`CloseCode::HANDSHAKE_RETRYABLE`]) still gives up, so event and behavior
     /// disagree (debug asserts). `reason` = local diagnostic, masked like other rejection messages ([`crate::ConnectFailure::Rejected`]).
     Refused { code: CloseCode, reason: String },
 }
@@ -199,6 +210,9 @@ pub struct LinkInfo {
     /// The TCP ends of the accepted connection (`peer` = the observed client address) — the typed accessor for a consumer that looks the
     ///   connection up, e.g. the account owning the client process (ADR-0395). `ws` fills it; iroh and the in-memory harness leave it `None`.
     pub socket_ends: Option<SocketEnds>,
+    /// The protocol the link came in on, by its name on the wire (iroh: the ALPN the TLS handshake settled, always one the accepting side offered). `ws` and
+    /// the in-memory harness speak one protocol per listener and leave it `None`.
+    pub protocol: Option<Vec<u8>>,
 }
 
 impl fmt::Debug for LinkInfo {
@@ -211,6 +225,10 @@ impl fmt::Debug for LinkInfo {
                 &self.peer_key.as_ref().map(|k| format!("{} bytes", k.len())),
             )
             .field("socket_ends", &self.socket_ends)
+            .field(
+                "protocol",
+                &self.protocol.as_deref().map(String::from_utf8_lossy),
+            )
             .finish()
     }
 }
@@ -355,7 +373,8 @@ pub trait Handshake: Send + Sync + 'static {
 /// closes with its code ([`RejectKind::close_code`]); the dialing side decides from the received code ([`RejectKind::of`]) — ★never from peer-given text★ (human diagnostic, changes freely).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectKind {
-    /// Redialing gives the same result (e.g. version mismatch) → [`crate::GaveUpReason::Rejected`] without budget (ADR-0180 decision 5). Code = [`CloseCode::HANDSHAKE_REJECTED`].
+    /// Redialing gives the same result (e.g. version mismatch) → [`crate::GaveUpReason::Rejected`] without budget (ADR-0180 decision 5). Code = [`CloseCode::HANDSHAKE_REJECTED`];
+    /// a [`LinkRefusal`] with a code of its own is this kind too.
     Terminal,
     /// Redialing may connect (e.g. a stale credential read from rewritten daemon info) → spends budget and redials. Code = [`CloseCode::HANDSHAKE_RETRYABLE`].
     Retryable,
@@ -373,16 +392,74 @@ impl RejectKind {
     /// Reads the code the peer carried when it closed during the handshake; `None` = not a rejection (could not connect — spends budget). ★The normal-exit family is not a rejection★ —
     /// `1000` · `1001` and [`CloseCode::GOING_AWAY`] mean 「I am leaving」; read as rejections the dialer would give up on every clean daemon exit. `0` is QUIC's close
     /// without an application code (ADR-0388) — the iroh adapter already reads it as [`LinkRead::Closed`]`(None)`, and it is no rejection here either. ★Only
-    /// [`CloseCode::HANDSHAKE_REJECTED`] is [`RejectKind::Terminal`]★; other codes are deliberate peer rejections but giving up on an unknown code would persist until user action, so they redial (spend budget).
+    /// [`CloseCode::HANDSHAKE_REJECTED`] and the codes of a [`LinkRefusal`] are [`RejectKind::Terminal`]★ (ADR-0554: when to ask again is the consumer's rule); other codes are deliberate peer rejections but giving up on an unknown code would persist until user action, so they redial (spend budget).
     pub fn of(code: CloseCode) -> Option<Self> {
         if matches!(code.0, 0 | 1000 | 1001) || code == CloseCode::GOING_AWAY {
             return None;
         }
-        Some(if code == CloseCode::HANDSHAKE_REJECTED {
-            RejectKind::Terminal
-        } else {
-            RejectKind::Retryable
+        Some(match code {
+            CloseCode::HANDSHAKE_REJECTED
+            | CloseCode::NOT_ADDED
+            | CloseCode::ACCESS_OFF
+            | CloseCode::VERSION_MISMATCH => RejectKind::Terminal,
+            _ => RejectKind::Retryable,
         })
+    }
+}
+
+/// Why the accepting side does not take a link, as the dialer reads it. Said at the accept gate (`iroh::AcceptIf`), in the handshake ([`HandshakeStep::Refuse`]) or by a
+/// consumer closing a link ([`LinkRefusal::close`]); read from [`crate::TransportEvent::refusal`]. ★The close code says which★; the close text is a fixed diagnostic,
+/// except that `Version` carries its number there ([`LinkRefusal::read`] is the only reader).
+// ADR-0554, ADR-0342
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefusal {
+    /// Not accepted, without a reason of its own — all the link between PCs says.
+    NotAccepted,
+    /// The accepting side does not know this dialer (yet).
+    NotAdded,
+    /// The accepting side knows this dialer; its access is switched off.
+    AccessOff,
+    /// The two sides speak different protocol versions. `number` = the refusing side's; `None` = its close carried no readable one.
+    Version { number: Option<u32> },
+    /// The accepting side cannot take links now (stopping, or full). ★No terminal refusal★: the transport dials again, as when the peer was not reached.
+    GoingAway,
+}
+
+impl LinkRefusal {
+    const VERSION_TEXT: &'static str = "version";
+
+    /// The close that says it.
+    pub fn close(self) -> Close {
+        match self {
+            LinkRefusal::NotAccepted => Close::new(CloseCode::HANDSHAKE_REJECTED, "not accepted"),
+            LinkRefusal::NotAdded => Close::new(CloseCode::NOT_ADDED, "not added"),
+            LinkRefusal::AccessOff => Close::new(CloseCode::ACCESS_OFF, "access off"),
+            LinkRefusal::Version { number } => Close::new(
+                CloseCode::VERSION_MISMATCH,
+                match number {
+                    Some(number) => format!("{} {number}", Self::VERSION_TEXT),
+                    None => Self::VERSION_TEXT.to_string(),
+                },
+            ),
+            LinkRefusal::GoingAway => Close::going_away(),
+        }
+    }
+
+    /// Reads a close code and its text back; `None` = the code is no refusal of this list. ★The text is peer-given★: a number it does not hold is `None`, never a
+    /// different refusal.
+    pub fn read(code: CloseCode, reason: &str) -> Option<Self> {
+        match code {
+            CloseCode::HANDSHAKE_REJECTED => Some(LinkRefusal::NotAccepted),
+            CloseCode::NOT_ADDED => Some(LinkRefusal::NotAdded),
+            CloseCode::ACCESS_OFF => Some(LinkRefusal::AccessOff),
+            CloseCode::VERSION_MISMATCH => Some(LinkRefusal::Version {
+                number: reason
+                    .strip_prefix(Self::VERSION_TEXT)
+                    .and_then(|number| number.trim_start().parse().ok()),
+            }),
+            CloseCode::GOING_AWAY => Some(LinkRefusal::GoingAway),
+            _ => None,
+        }
     }
 }
 
@@ -407,6 +484,12 @@ pub enum HandshakeStep {
         last: Option<Frame>,
         reason: String,
     },
+    /// As [`HandshakeStep::Reject`], with a reason the dialer reads as itself — closes with `why`'s code and text ([`LinkRefusal::close`]).
+    // ADR-0554
+    Refuse {
+        why: LinkRefusal,
+        last: Option<Frame>,
+    },
 }
 
 /// The frame carried prints only through [`Frame`]'s `Debug` (branch + byte length) — `Send` carries the auth token (TRD 3 §5 5). `reason` is the one line sent to the peer as close text, printed as is
@@ -422,6 +505,11 @@ impl fmt::Debug for HandshakeStep {
                 .field("kind", kind)
                 .field("last", last)
                 .field("reason", reason)
+                .finish(),
+            Self::Refuse { why, last } => f
+                .debug_struct("Refuse")
+                .field("why", why)
+                .field("last", last)
                 .finish(),
         }
     }
@@ -529,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_terminal_code_gives_up_and_a_graceful_close_is_no_rejection() {
+    fn only_the_terminal_codes_give_up_and_a_graceful_close_is_no_rejection() {
         for graceful in [
             CloseCode(0),
             CloseCode(1000),
@@ -538,10 +626,18 @@ mod tests {
         ] {
             assert_eq!(RejectKind::of(graceful), None, "{graceful:?}");
         }
-        assert_eq!(
-            RejectKind::of(CloseCode::HANDSHAKE_REJECTED),
-            Some(RejectKind::Terminal)
-        );
+        for terminal in [
+            CloseCode::HANDSHAKE_REJECTED,
+            CloseCode::NOT_ADDED,
+            CloseCode::ACCESS_OFF,
+            CloseCode::VERSION_MISMATCH,
+        ] {
+            assert_eq!(
+                RejectKind::of(terminal),
+                Some(RejectKind::Terminal),
+                "{terminal:?}"
+            );
+        }
         // Unknown codes · other codes of the crate · the consumer range dial again.
         for other in [
             CloseCode(1008),
@@ -556,6 +652,61 @@ mod tests {
                 "{other:?}"
             );
         }
+    }
+
+    #[test]
+    fn each_refusal_travels_as_a_close_and_comes_back_as_itself() {
+        let all = [
+            LinkRefusal::NotAccepted,
+            LinkRefusal::NotAdded,
+            LinkRefusal::AccessOff,
+            LinkRefusal::Version { number: Some(0) },
+            LinkRefusal::Version {
+                number: Some(u32::MAX),
+            },
+            LinkRefusal::Version { number: None },
+            LinkRefusal::GoingAway,
+        ];
+        for refusal in all {
+            let close = refusal.close();
+            assert_eq!(
+                LinkRefusal::read(close.code, &mask_reason(&close.reason)),
+                Some(refusal),
+                "{close:?}"
+            );
+        }
+        for other in [
+            CloseCode(0),
+            CloseCode(1000),
+            CloseCode::HANDSHAKE_RETRYABLE,
+            CloseCode::PROTOCOL_ERROR,
+            CloseCode(CloseCode::CONSUMER_BASE),
+        ] {
+            assert_eq!(LinkRefusal::read(other, "not added"), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_refusal_without_a_readable_number_is_still_a_version_refusal() {
+        for text in [
+            "",
+            "version",
+            "version -1",
+            "version 4294967296",
+            "version 7x",
+            "7",
+        ] {
+            assert_eq!(
+                LinkRefusal::read(CloseCode::VERSION_MISMATCH, text),
+                Some(LinkRefusal::Version { number: None }),
+                "{text:?}"
+            );
+        }
+        // The code decides, never the text.
+        assert_eq!(
+            LinkRefusal::read(CloseCode::NOT_ADDED, "version 7"),
+            Some(LinkRefusal::NotAdded)
+        );
     }
 
     #[test]
@@ -605,14 +756,15 @@ mod tests {
                 local: "127.0.0.1:80".parse().unwrap(),
                 peer: "127.0.0.1:5".parse().unwrap(),
             }),
+            protocol: Some(b"engram/peer/1".to_vec()),
         };
         assert_eq!(
             format!("{info:?}"),
-            r#"LinkInfo { remote: Some("127.0.0.1:5[2J"), origin: Some("http://evilx"), peer_key: Some("32 bytes"), socket_ends: Some(SocketEnds { local: 127.0.0.1:80, peer: 127.0.0.1:5 }) }"#
+            r#"LinkInfo { remote: Some("127.0.0.1:5[2J"), origin: Some("http://evilx"), peer_key: Some("32 bytes"), socket_ends: Some(SocketEnds { local: 127.0.0.1:80, peer: 127.0.0.1:5 }), protocol: Some("engram/peer/1") }"#
         );
         assert_eq!(
             format!("{:?}", LinkInfo::default()),
-            "LinkInfo { remote: None, origin: None, peer_key: None, socket_ends: None }"
+            "LinkInfo { remote: None, origin: None, peer_key: None, socket_ends: None, protocol: None }"
         );
     }
 

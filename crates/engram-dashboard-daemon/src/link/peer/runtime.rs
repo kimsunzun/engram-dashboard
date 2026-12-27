@@ -63,12 +63,12 @@ use std::time::{Duration, Instant, SystemTime};
 use engram_dashboard_base::sync::{lock, read, write};
 use engram_dashboard_transport::iroh::{
     self as adapter, IrohAcceptPolicy, IrohConfig, IrohDialer, IrohEndpoint, IrohListener,
-    LanConfig, LanEvent, LinkPath, LinkPaths,
+    IrohProtocol, LanConfig, LanEvent, LinkPath, LinkPaths,
 };
 use engram_dashboard_transport::{
     with_deadline, Accepted, Address, Clock, CloseCode, DialFailure, Dialer, GaveUpReason,
-    Generation, Inbox, Incoming, LinkError, LinkRx, LinkTx, Listener, Peer, PeerId as Label,
-    PeerState, Policy, ReconnectPolicy, Registry, SystemClock, TransportEvent,
+    Generation, Inbox, Incoming, LinkError, LinkRefusal, LinkRx, LinkTx, Listener, Peer,
+    PeerId as Label, PeerState, Policy, ReconnectPolicy, Registry, SystemClock, TransportEvent,
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -1569,7 +1569,7 @@ fn adapter_helper(helper: Option<&Helper>) -> adapter::Helper {
 fn iroh_config(want: &Want, secret: &Secret, loopback_only: bool, name: &str) -> IrohConfig {
     IrohConfig {
         secret_key: *secret.expose(),
-        alpn: ALPN.to_vec(),
+        protocols: vec![peer_protocol()],
         listen_port: want.listen_port,
         loopback_only,
         relay: adapter_helper(want.relay.as_ref()),
@@ -1579,6 +1579,13 @@ fn iroh_config(want: &Want, secret: &Secret, loopback_only: bool, name: &str) ->
             service_name: LAN_SERVICE.to_string(),
             name: name.to_string(),
         }),
+    }
+}
+
+/// The protocol of the link between PCs.
+fn peer_protocol() -> IrohProtocol {
+    IrohProtocol {
+        alpn: ALPN.to_vec(),
         max_payload: MAX_FRAME_BYTES,
     }
 }
@@ -2216,7 +2223,13 @@ impl Actor {
         let config = iroh_config(&want, &secret, self.core.settings.loopback_only, &name);
         let gate = self.core.clone();
         let accept = IrohAcceptPolicy {
-            accept_if: Arc::new(move |key: &[u8; 32]| gate.gate(key)),
+            accept_if: Arc::new(move |key: &[u8; 32], _protocol: &[u8]| {
+                if gate.gate(key) {
+                    Ok(())
+                } else {
+                    Err(LinkRefusal::NotAccepted)
+                }
+            }),
             handshake_timeout: HANDSHAKE_TIMEOUT,
             stream_accept_timeout: STREAM_ACCEPT_TIMEOUT,
             max_pending: ACCEPT_PERMITS,
@@ -2308,7 +2321,7 @@ impl Actor {
         let registry = Registry::new(
             Arc::new(PeerWire),
             Arc::new(PeerDialer {
-                iroh: endpoint.dialer(),
+                iroh: endpoint.dialer(peer_protocol()),
                 core: self.core.clone(),
             }),
             self.core.clock.clone(),

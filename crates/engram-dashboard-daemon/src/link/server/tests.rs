@@ -1489,7 +1489,9 @@ mod phones {
     use engram_dashboard_transport::testing::{
         settle, settle_until, ClientMsg, MemoryEndpoint, MemoryNetwork,
     };
-    use engram_dashboard_transport::{Close, Frame as LinkFrame, LinkInfo, PermitPool};
+    use engram_dashboard_transport::{
+        Close, Frame as LinkFrame, LinkInfo, LinkRefusal, PermitPool,
+    };
 
     use crate::link::peer::id::PeerId as PhoneId;
     use crate::phone::admission::PhoneCut;
@@ -1697,8 +1699,13 @@ mod phones {
         let rig = rig(FakeHandler::new(None));
         let mut phone = rig.dial_in().await;
         phone.auth("tok", TEST_WIRE_VERSION + 1);
-        let close = phone.close().await;
-        assert_eq!(close.code, CloseCode::HANDSHAKE_REJECTED);
+        assert_eq!(
+            phone.close().await,
+            LinkRefusal::Version {
+                number: Some(TEST_WIRE_VERSION)
+            }
+            .close()
+        );
         assert!(phone.heard(&format!(
             "protocol_version mismatch: client {} != server {TEST_WIRE_VERSION}",
             TEST_WIRE_VERSION + 1
@@ -1711,16 +1718,8 @@ mod phones {
     #[tokio::test]
     async fn a_phone_the_gate_refuses_is_closed_with_its_reason_and_never_greeted() {
         for (why, code, reason) in [
-            (
-                PhoneCut::NotAdded,
-                CloseCode::HANDSHAKE_REJECTED,
-                "not added",
-            ),
-            (
-                PhoneCut::AccessOff,
-                CloseCode::HANDSHAKE_REJECTED,
-                "access off",
-            ),
+            (PhoneCut::NotAdded, CloseCode::NOT_ADDED, "not added"),
+            (PhoneCut::AccessOff, CloseCode::ACCESS_OFF, "access off"),
             (PhoneCut::GoingAway, CloseCode::GOING_AWAY, "going away"),
         ] {
             let rig = rig_with_gate(
@@ -1759,8 +1758,7 @@ mod phones {
         );
         let mut phone = late.dial_in().await;
         phone.auth("", TEST_WIRE_VERSION);
-        let close = phone.close().await;
-        assert_eq!(close.code, CloseCode::HANDSHAKE_REJECTED);
+        assert_eq!(phone.close().await, LinkRefusal::NotAdded.close());
         phone.end_ungreeted(&late).await;
         assert_eq!(late.gate.asked.load(Ordering::SeqCst), 1);
     }
@@ -1778,10 +1776,7 @@ mod phones {
 
         rig.book.cut(&phone_id(), PhoneCut::NotAdded);
 
-        assert_eq!(
-            phone.close().await,
-            Close::new(CloseCode::HANDSHAKE_REJECTED, "not added")
-        );
+        assert_eq!(phone.close().await, LinkRefusal::NotAdded.close());
         phone.end().await;
         assert_eq!(rig.fake.calls(), ["disconnect:1"], "no frame was read");
         assert!(!rig.conns.contains(1));
@@ -1844,7 +1839,7 @@ mod phones {
 
         assert_eq!(
             phone.close().await,
-            Close::new(CloseCode::HANDSHAKE_REJECTED, "not added"),
+            LinkRefusal::NotAdded.close(),
             "the link does not wait for the frame in progress"
         );
         assert!(

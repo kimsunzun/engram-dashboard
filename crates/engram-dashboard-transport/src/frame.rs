@@ -55,6 +55,13 @@ impl CloseCode {
     pub const PROTOCOL_ERROR: Self = Self(4005);
     /// Rejected in the handshake, but ★dialing again may connect★ ([`crate::RejectKind::Retryable`], e.g. a stale credential): the dialer spends reconnect budget and redials (TRD 3 §3-0 ⑤ · D20 ①).
     pub const HANDSHAKE_RETRYABLE: Self = Self(4006);
+    /// Refused: the accepting side does not know the dialer yet ([`crate::LinkRefusal::NotAdded`]).
+    // ADR-0554: the three codes a phone tells apart; each is terminal to the transport, and the consumer decides when to ask again.
+    pub const NOT_ADDED: Self = Self(4007);
+    /// Refused: the accepting side knows the dialer and has its access switched off ([`crate::LinkRefusal::AccessOff`]).
+    pub const ACCESS_OFF: Self = Self(4008);
+    /// Refused: the two sides speak different protocol versions ([`crate::LinkRefusal::Version`]).
+    pub const VERSION_MISMATCH: Self = Self(4009);
     /// Start of the consumer-only range. ★The crate uses only 4000~4099★ — a consumer using anything below collides.
     pub const CONSUMER_BASE: u16 = 4100;
 
@@ -64,7 +71,8 @@ impl CloseCode {
     }
 }
 
-/// Close — a code and a human-readable message. ★Branch only on `code`★ — `reason` is for humans and changes without notice.
+/// Close — a code and a human-readable message. ★Branch only on `code`★ — `reason` is for humans and changes without notice (one exception: the number beside
+/// [`CloseCode::VERSION_MISMATCH`], written and read only by [`crate::LinkRefusal`]).
 ///
 /// ★Few places let this code actually reach the peer (external fact)★ — RFC 6455 §7.4.1 reserves `1006` (never sent; §7.1.5: synthesized locally), and on a **congested socket** ([`CloseCode::QUEUE_FULL`] ·
 /// [`CloseCode::WRITE_DEADLINE`]) there is no room to push a close frame. [`CloseCode::HANDSHAKE_REJECTED`] is not guaranteed either: the dialing side pushes the close only within the remaining handshake deadline, and
@@ -110,6 +118,9 @@ mod tests {
             CloseCode::QUEUE_FULL,
             CloseCode::PROTOCOL_ERROR,
             CloseCode::HANDSHAKE_RETRYABLE,
+            CloseCode::NOT_ADDED,
+            CloseCode::ACCESS_OFF,
+            CloseCode::VERSION_MISMATCH,
         ] {
             assert!(code.0 < CloseCode::CONSUMER_BASE, "{code:?}");
         }

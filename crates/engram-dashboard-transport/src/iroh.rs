@@ -1,4 +1,5 @@
-//! Real-socket iroh adapter — behind feature `iroh` (ADR-0388). The daemon-to-daemon link: QUIC over iroh, peers authenticated by their 32-byte node key.
+//! Real-socket iroh adapter — behind feature `iroh` (ADR-0388). The link between daemons and between a phone and a daemon (ADR-0552): QUIC over iroh, peers
+//! authenticated by their 32-byte node key.
 //!
 //! Owns one iroh endpoint ([`IrohEndpoint`], built from plain values in [`IrohConfig`]), its dialing side ([`IrohDialer`]), its accepting side
 //! ([`IrohListener`] with [`IrohAcceptPolicy`]) and the framing of one link onto one QUIC stream. ★iroh types never leave this file★ — consumers see plain
@@ -9,14 +10,16 @@
 //!
 //! - One QUIC connection per link and one long-lived bi-stream on it, opened by the dialer, which writes the one-byte [`PREAMBLE`] at once (QUIC shows the
 //!   peer a stream only after its first byte). Separate QUIC streams are not ordered with each other, so everything rides that one stream.
-//! - Frame = kind byte (text · binary · keepalive) + u32 big-endian payload length + payload. The payload cap is the consumer's ([`IrohConfig::max_payload`],
-//!   both directions). Inbound framing that breaks the format — unknown kind, length over the cap, a keepalive with a payload, text that is not UTF-8, the
+//! - Frame = kind byte (text · binary · keepalive) + u32 big-endian payload length + payload. The payload cap is the consumer's, one per protocol
+//!   ([`IrohProtocol::max_payload`], both directions). Inbound framing that breaks the format — unknown kind, length over the cap, a keepalive with a payload, text that is not UTF-8, the
 //!   stream ending inside a frame, the stream reset, the stream ending at a frame boundary with no connection close within [`FIN_CLOSE_GRACE`], a wrong
 //!   preamble or a stream that ends before it — closes the connection with [`CloseCode::PROTOCOL_ERROR`].
 //! - ★A keepalive frame is one-way★ — nothing answers it. A supervisor silence cut over this link therefore needs both ends pinging with an `idle_timeout`
 //!   above the peer's `ping_interval`; the peer link turns the supervisor keepalive off on both ends instead.
 //! - ★[`LinkTx::send`] of a frame over the cap fails as a value★ (as `ws`), never a panic and never a write.
-//! - One ALPN per endpoint ([`IrohConfig::alpn`]), used for both directions; a dialer offering another is refused by the QUIC handshake itself.
+//! - An endpoint offers a list of protocols by ALPN ([`IrohConfig::protocols`], [`IrohEndpoint::set_protocols`]) and a dialer speaks one
+//!   ([`IrohEndpoint::dialer`]) — offered or not: an endpoint that offers none only dials. A dialer of a protocol the other side does not offer is refused by the
+//!   QUIC handshake itself: no gate, and [`DialFailure::Unreachable`] at the dialer.
 //! - Each side lets its peer open one bidirectional stream and no unidirectional one (QUIC stream credit), so a peer cannot park streams on us.
 //!
 //! ## Close mapping (ADR-0388 decision 5)
@@ -39,20 +42,20 @@
 //!
 //! One task takes QUIC connections; each runs on its own task: QUIC + TLS handshake under [`IrohAcceptPolicy::handshake_timeout`] (ALPN and the peer key are
 //! checked there; missed → the half-open connection is dropped) → the consumer's
-//! [`IrohAcceptPolicy::accept_if`] with the authenticated key, ★before any stream is accepted★ — `false` closes with [`CloseCode::HANDSHAKE_REJECTED`] (the dialer
-//! reads it as terminal through [`crate::RejectKind::of`]) → an accept permit ([`IrohAcceptPolicy::max_pending`]; none free → closed with
+//! [`IrohAcceptPolicy::accept_if`] with the authenticated key and the protocol, ★before any stream is accepted★ — a [`LinkRefusal`] closes with its own code (the
+//! dialer reads it back through [`crate::TransportEvent::refusal`]) → an accept permit, shared by all protocols ([`IrohAcceptPolicy::max_pending`]; none free → closed with
 //! [`CloseCode::GOING_AWAY`], not a refusal) → bi-stream accept and the preamble under [`IrohAcceptPolicy::stream_accept_timeout`] (missed, wrong, or the
 //! stream ended or reset first → closed with [`CloseCode::PROTOCOL_ERROR`], permit released) → the ready queue that [`Listener::accept`] reads, so `accept` stays cancel-safe. Neither a refused nor a
-//! silent dialer holds a permit past that timeout. [`LinkInfo::peer_key`] = the authenticated 32-byte key; [`LinkInfo::remote`] = the observed address
-//! (diagnostics only).
+//! silent dialer holds a permit past that timeout. [`LinkInfo::peer_key`] = the authenticated 32-byte key; [`LinkInfo::protocol`] = the ALPN it came
+//! in on; [`LinkInfo::remote`] = the observed address (diagnostics only).
 //!
 //! ## Dialing
 //!
 //! [`IrohDialer`] reads the target from [`dial_address`]: the remote key and optional direct socket addresses, and adds every relay of this endpoint's relay
 //! map (ADR-0464); iroh verifies the key during the TLS handshake, so a different node at that address fails the dial. ★No 0-RTT★ (ADR-0388 decision 3):
 //! `Connecting::into_0rtt` is never called — 0-RTT data is replayable.
-//! A peer that closes with [`CloseCode::HANDSHAKE_REJECTED`] while the dial is still connecting gives [`DialFailure::Refused`] with that code, the same terminal
-//! outcome the handshake would read.
+//! A peer that closes with a terminal code ([`RejectKind::of`]) while the dial is still connecting gives [`DialFailure::Refused`] with that code and text, the same
+//! outcome the handshake would read; [`CloseCode::GOING_AWAY`] is marked in the [`LinkError`].
 //!
 //! ## Helpers and the same network (ADR-0464, ADR-0465)
 //!
@@ -63,6 +66,7 @@
 //! - ★The endpoint's user data stays empty★ (iroh would hand it to every lookup service, a lookup server included). The LAN name rides mDNS only: a
 //!   wrapper around iroh's mDNS lookup puts [`LanConfig::name`] into what mDNS publishes, under the consumer's own service name, and republishes on
 //!   [`IrohEndpoint::set_lan_name`].
+//! - ★On Android iroh sees no network change by itself★ — the app reports it ([`IrohEndpoint::network_change`]).
 //! - What the consumer can watch, all plain values: other endpoints on the LAN ([`IrohEndpoint::lan_events`]), this endpoint's own direct addresses
 //!   changing ([`IrohEndpoint::local_addr_changes`]), the direct addresses a live peer is reached on ([`IrohEndpoint::remote_direct_addrs`]), and
 //!   whether each live link runs directly or over a relay now ([`IrohEndpoint::link_paths`]).
@@ -111,7 +115,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ::iroh::address_lookup::{
@@ -119,9 +123,9 @@ use ::iroh::address_lookup::{
     PkarrPublisher, PkarrResolver, UserData,
 };
 use ::iroh::endpoint::{
-    presets, BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError,
-    IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig, ReadError, ReadExactError,
-    RecvStream, SendStream, TransportAddrUsage, VarInt, WriteError,
+    presets, ApplicationClose, BindOpts, Builder, ConnectError, ConnectingError, Connection,
+    ConnectionError, IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig, ReadError,
+    ReadExactError, RecvStream, SendStream, TransportAddrUsage, VarInt, WriteError,
 };
 use ::iroh::{
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr,
@@ -136,8 +140,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::clock::{with_deadline, Clock, Elapsed};
 use crate::frame::{Close, CloseCode, Frame};
 use crate::link::{
-    Accepted, Address, DialFailure, Dialer, LinkError, LinkInfo, LinkRead, LinkRx, LinkTx,
-    Listener, PermitPool,
+    Accepted, Address, DialFailure, Dialer, LinkError, LinkInfo, LinkRead, LinkRefusal, LinkRx,
+    LinkTx, Listener, PermitPool, RejectKind,
 };
 use crate::mask::mask_reason;
 
@@ -192,13 +196,49 @@ pub struct LanConfig {
 /// The most bytes of [`LanConfig::name`] that go out — iroh's cap on the data it carries beside a record (`UserData::MAX_LENGTH`).
 pub const LAN_NAME_MAX_BYTES: usize = UserData::MAX_LENGTH;
 
+/// One protocol spoken over an endpoint. Both ends must use the same values.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IrohProtocol {
+    /// Its name on the wire — the ALPN of the TLS handshake (e.g. `engram/peer/1`). Must not be empty.
+    pub alpn: Vec<u8>,
+    /// Byte cap of one frame payload on its links, both directions — the receive cap and the point where an outgoing frame becomes an error. At most
+    /// `u32::MAX`.
+    pub max_payload: usize,
+}
+
+impl fmt::Debug for IrohProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IrohProtocol")
+            .field("alpn", &String::from_utf8_lossy(&self.alpn))
+            .field("max_payload", &self.max_payload)
+            .finish()
+    }
+}
+
+fn check_protocol(protocol: &IrohProtocol) -> Result<(), LinkError> {
+    if protocol.alpn.is_empty() {
+        return Err(LinkError::new("iroh protocol: the ALPN is empty"));
+    }
+    if u32::try_from(protocol.max_payload).is_err() {
+        return Err(LinkError::new(format!(
+            "iroh protocol: max_payload {} does not fit the u32 frame length",
+            protocol.max_payload
+        )));
+    }
+    Ok(())
+}
+
+fn alpns(protocols: &[IrohProtocol]) -> Vec<Vec<u8>> {
+    protocols.iter().map(|one| one.alpn.clone()).collect()
+}
+
 /// Everything the endpoint is built from — plain values only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct IrohConfig {
     /// The node's 32-byte secret key; its public half is the node id ([`IrohEndpoint::id`]).
     pub secret_key: [u8; 32],
-    /// The one ALPN this endpoint accepts and dials with (e.g. `engram/peer/1`). Must not be empty.
-    pub alpn: Vec<u8>,
+    /// The protocols this endpoint accepts at first ([`IrohEndpoint::set_protocols`] changes them live). Empty = it accepts nothing and only dials.
+    pub protocols: Vec<IrohProtocol>,
     /// UDP port on every interface (IPv4 required, IPv6 when available); 0 = the OS picks one per family.
     pub listen_port: u16,
     /// Bind 127.0.0.1 only (IPv4) instead of every interface — for in-process suites: no other machine can reach it and Windows raises no firewall prompt.
@@ -212,34 +252,30 @@ pub struct IrohConfig {
     /// Announce and discover nodes on the LAN by mDNS (`iroh-mdns-address-lookup`); `None` = off. ★It announces this node's id, LAN addresses and
     /// [`LanConfig::name`] to the whole LAN★.
     pub lan: Option<LanConfig>,
-    /// Byte cap of one frame payload, both directions — the receive cap and the point where an outgoing frame becomes an error. Both sides must use the same
-    /// value. At most `u32::MAX`.
-    pub max_payload: usize,
 }
 
 /// `secret_key` is never printed.
 impl fmt::Debug for IrohConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IrohConfig")
-            .field("alpn", &String::from_utf8_lossy(&self.alpn))
+            .field("protocols", &self.protocols)
             .field("listen_port", &self.listen_port)
             .field("loopback_only", &self.loopback_only)
             .field("relay", &self.relay)
             .field("address_lookup", &self.address_lookup)
             .field("lan", &self.lan)
-            .field("max_payload", &self.max_payload)
             .finish_non_exhaustive()
     }
 }
 
-/// The key gate of [`IrohAcceptPolicy::accept_if`] — the peer's authenticated 32-byte key in, accept or refuse out.
-pub type AcceptIf = dyn Fn(&[u8; 32]) -> bool + Send + Sync;
+/// The gate of [`IrohAcceptPolicy::accept_if`] — the peer's authenticated 32-byte key and the protocol (its ALPN) in, accept or why not out.
+pub type AcceptIf = dyn Fn(&[u8; 32], &[u8]) -> Result<(), LinkRefusal> + Send + Sync;
 
 /// The accepting side's policy. ★No `Default`★ — like `ws::AcceptPolicy`, every value is the consumer's choice.
 #[derive(Clone)]
 pub struct IrohAcceptPolicy {
-    /// Called once per authenticated connection with the peer's 32-byte key, before any stream is accepted; `false` closes it with
-    /// [`CloseCode::HANDSHAKE_REJECTED`]. ★Runs on each incoming connection's own gate task — keep it quick and non-blocking★ (a lookup in the consumer's own list).
+    /// Called once per authenticated connection with the peer's 32-byte key and the protocol it came in on, before any stream is accepted; a refusal
+    /// closes it with that refusal's code ([`LinkRefusal::close`]). ★Runs on each incoming connection's own gate task — keep it quick and non-blocking★ (a lookup in the consumer's own list).
     pub accept_if: Arc<AcceptIf>,
     /// From the first packet to the end of the QUIC + TLS handshake; past it the half-open connection is dropped. ★QUIC has no handshake deadline of its own★ —
     /// every packet of a dialer that never finishes resets the idle timer.
@@ -323,14 +359,31 @@ pub struct IrohEndpoint {
 
 struct Shared {
     endpoint: Endpoint,
-    alpn: Vec<u8>,
-    max_payload: usize,
+    offered: Offered,
     /// Every relay of the relay map this endpoint was built with — added to each dial (`dial_target`).
     relays: Vec<RelayUrl>,
     /// The mDNS lookup when [`IrohConfig::lan`] is on — kept for the live name and the LAN events. ★Taken out at [`IrohEndpoint::close`]★: iroh drops its
     /// own handle on close, and a clone kept here (every dialer shares `Shared`) would keep the mDNS service announcing after it.
     lan: Mutex<Option<Arc<LanNamed>>>,
     paths: PathBook,
+}
+
+/// The protocols an endpoint offers now, shared with its accepting side.
+#[derive(Clone)]
+struct Offered(Arc<Mutex<Vec<IrohProtocol>>>);
+
+impl Offered {
+    fn lock(&self) -> MutexGuard<'_, Vec<IrohProtocol>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `None` = not offered (any more).
+    fn max_payload(&self, alpn: &[u8]) -> Option<usize> {
+        self.lock()
+            .iter()
+            .find(|one| one.alpn == alpn)
+            .map(|one| one.max_payload)
+    }
 }
 
 impl IrohEndpoint {
@@ -358,15 +411,7 @@ impl IrohEndpoint {
         clock: Arc<dyn Clock>,
         lan_service: impl FnOnce(&LanConfig, PublicKey) -> Result<Box<dyn LanService>, LinkError>,
     ) -> Result<(Self, IrohListener), LinkError> {
-        if config.alpn.is_empty() {
-            return Err(LinkError::new("iroh config: the ALPN is empty"));
-        }
-        if u32::try_from(config.max_payload).is_err() {
-            return Err(LinkError::new(format!(
-                "iroh config: max_payload {} does not fit the u32 frame length",
-                config.max_payload
-            )));
-        }
+        config.protocols.iter().try_for_each(check_protocol)?;
         let relay = relay_mode(&config.relay)?;
         let relays = relay.relay_map().urls();
         let lan = match &config.lan {
@@ -385,10 +430,10 @@ impl IrohEndpoint {
             .await
             .map_err(|e| LinkError::new(format!("iroh bind: {}", chain(&e))))?;
         let paths = PathBook::new();
+        let offered = Offered(Arc::new(Mutex::new(config.protocols)));
         let shared = Arc::new(Shared {
             endpoint: endpoint.clone(),
-            alpn: config.alpn,
-            max_payload: config.max_payload,
+            offered: offered.clone(),
             relays,
             lan: Mutex::new(lan),
             paths: paths.clone(),
@@ -400,7 +445,7 @@ impl IrohEndpoint {
             policy: accept,
             permits: permits.clone(),
             clock,
-            max_payload: config.max_payload,
+            offered,
             paths,
         });
         let driver = tokio::spawn(drive(endpoint, gate, ready_tx));
@@ -424,10 +469,33 @@ impl IrohEndpoint {
         self.inner.endpoint.bound_sockets()
     }
 
-    pub fn dialer(&self) -> IrohDialer {
+    /// A dialer that speaks `protocol` — whether this endpoint also accepts it does not matter. A `protocol` with an empty name or a cap over `u32::MAX` fails
+    /// every dial.
+    pub fn dialer(&self, protocol: IrohProtocol) -> IrohDialer {
         IrohDialer {
             inner: self.inner.clone(),
+            protocol,
         }
+    }
+
+    /// Changes the protocols this endpoint accepts, at once. ★Only new connections are affected★: a live link keeps its protocol and its cap — closing the
+    /// links of a protocol taken off the list is the consumer's, including one that passes the gate while the list changes. `Err` = a protocol that cannot be
+    /// offered; the list stays as it was. Does nothing on a closed endpoint.
+    // ADR-0552
+    pub fn set_protocols(&self, protocols: Vec<IrohProtocol>) -> Result<(), LinkError> {
+        protocols.iter().try_for_each(check_protocol)?;
+        // Both under the guard: a connection that came in on the new list finds its cap, and two calls cannot leave the two lists apart.
+        let mut offered = self.inner.offered.lock();
+        self.inner.endpoint.set_alpns(alpns(&protocols));
+        *offered = protocols;
+        Ok(())
+    }
+
+    /// Tells iroh that this machine's network may have changed, so that it binds anew and looks for paths again now. ★Needed on Android★, where native code
+    /// cannot see it (`Endpoint::network_change` docs); harmless when nothing changed. Live links stay; a peer waiting out a backoff is the registry's
+    /// ([`crate::Peer::reconnect_if_waiting`]).
+    pub async fn network_change(&self) {
+        self.inner.endpoint.network_change().await;
     }
 
     /// Closes every connection (code 0) and the endpoint; the listener then returns `Err`. Waits briefly for the closes to be acknowledged. ★The same-network
@@ -523,6 +591,28 @@ impl fmt::Debug for IrohEndpoint {
     }
 }
 
+/// Hands iroh the app's JVM and application context, from which its DNS resolver reads the system's name servers. Call it before the first
+/// [`IrohEndpoint::bind`]: without it the resolver panics inside iroh, which catches that and falls back to other name servers — but a process whose panic hook
+/// ends it (ADR-0292) does not get that far. A second call does nothing (the crate that keeps the context asserts it is set once, and an app's activity can
+/// start anew in one process); the first context stays.
+///
+/// # Safety
+///
+/// `java_vm` must be the process's `JavaVM` and `application_context` a global reference to its `android.content.Context`; both must stay valid until the process
+/// exits. Nothing else in the process may set `ndk-context`.
+// ADR-0266: OS code outside the platform crate — it is iroh's own function, and the platform crate takes no iroh (ADR-0388: iroh stays in this file).
+#[cfg(target_os = "android")]
+pub unsafe fn install_android_jni_context(
+    java_vm: *mut std::ffi::c_void,
+    application_context: *mut std::ffi::c_void,
+) {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the caller's contract is the callee's.
+    INSTALLED.call_once(|| unsafe {
+        ::iroh::dns::install_android_jni_context(java_vm, application_context);
+    });
+}
+
 /// Whether `url` is accepted as a relay server by the endpoint build ([`IrohEndpoint::bind`]) — the same parse, so a consumer that checks
 ///   its settings with this never stores one the build would refuse. The text is the error.
 pub fn check_relay_url(url: &str) -> Result<(), String> {
@@ -597,7 +687,7 @@ fn builder(config: &IrohConfig, relay: RelayMode) -> Result<Builder, LinkError> 
         .build();
     Ok(builder
         .secret_key(SecretKey::from_bytes(&config.secret_key))
-        .alpns(vec![config.alpn.clone()])
+        .alpns(alpns(&config.protocols))
         .transport_config(transport))
 }
 
@@ -1003,16 +1093,19 @@ impl DirectSet {
 
 // ── Dialing side ──────────────────────────────────────────────────────────────
 
-/// A [`Dialer`] over the endpoint's QUIC connections; [`Address`] = [`dial_address`]. ★Failures are [`DialFailure::Unreachable`]★, except a peer close with
-/// [`CloseCode::HANDSHAKE_REJECTED`] that lands while connecting ([`DialFailure::Refused`], see the file header).
+/// A [`Dialer`] of one protocol over the endpoint's QUIC connections; [`Address`] = [`dial_address`]. ★Failures are [`DialFailure::Unreachable`]★, except a peer
+/// close with a terminal code that lands while connecting ([`DialFailure::Refused`], see the file header).
 #[derive(Clone)]
 pub struct IrohDialer {
     inner: Arc<Shared>,
+    protocol: IrohProtocol,
 }
 
 impl fmt::Debug for IrohDialer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IrohDialer").finish_non_exhaustive()
+        f.debug_struct("IrohDialer")
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1024,13 +1117,19 @@ impl Dialer for IrohDialer {
         let target = parse_dial_address(addr);
         Box::pin(async move {
             // ★The connection is made inside the future★ ([`Dialer`] contract: cancelled, nothing is left behind).
+            check_protocol(&self.protocol)?;
             let (key, direct) = target?;
             let id = PublicKey::from_bytes(&key).map_err(|e| {
                 LinkError::new(format!("iroh dial: invalid peer key: {}", chain(&e)))
             })?;
             let remote = dial_target(id, &direct, &self.inner.relays);
             // `connect` awaits the full handshake — `Connecting::into_0rtt` is never reached (ADR-0388 decision 3).
-            let conn = match self.inner.endpoint.connect(remote, &self.inner.alpn).await {
+            let conn = match self
+                .inner
+                .endpoint
+                .connect(remote, &self.protocol.alpn)
+                .await
+            {
                 Ok(conn) => conn,
                 Err(err) => return Err(dial_failure(&err)),
             };
@@ -1048,7 +1147,7 @@ impl Dialer for IrohDialer {
                 }
             }
             self.inner.paths.follow(&conn);
-            Ok(split_link(conn, send, recv, self.inner.max_payload))
+            Ok(split_link(conn, send, recv, self.protocol.max_payload))
         })
     }
 }
@@ -1083,28 +1182,31 @@ fn dial_failure(err: &ConnectError) -> DialFailure {
         } => Some(close),
         _ => None,
     };
+    let text = format!("iroh connect: {}", chain(err));
     match closed {
-        Some(close) if close.error_code == close_code(CloseCode::HANDSHAKE_REJECTED) => {
-            DialFailure::Refused {
-                code: CloseCode::HANDSHAKE_REJECTED,
-                reason: String::from_utf8_lossy(&close.reason).into_owned(),
-            }
-        }
-        _ => LinkError::new(format!("iroh connect: {}", chain(err))).into(),
+        Some(close) => closed_while_dialing(close, text),
+        None => LinkError::new(text).into(),
     }
 }
 
 fn lost_while_dialing(err: &ConnectionError) -> DialFailure {
+    let text = format!("iroh dial: open stream: {err}");
     match err {
-        ConnectionError::ApplicationClosed(close)
-            if close.error_code == close_code(CloseCode::HANDSHAKE_REJECTED) =>
-        {
-            DialFailure::Refused {
-                code: CloseCode::HANDSHAKE_REJECTED,
-                reason: String::from_utf8_lossy(&close.reason).into_owned(),
-            }
-        }
-        _ => LinkError::new(format!("iroh dial: open stream: {err}")).into(),
+        ConnectionError::ApplicationClosed(close) => closed_while_dialing(close, text),
+        _ => LinkError::new(text).into(),
+    }
+}
+
+/// The peer closed before the dial was done: a terminal code is a refusal, every other one (`text` says it) a failure to connect.
+fn closed_while_dialing(close: &ApplicationClose, text: String) -> DialFailure {
+    let code = u16::try_from(close.error_code.into_inner()).map(CloseCode);
+    match code {
+        Ok(code) if RejectKind::of(code) == Some(RejectKind::Terminal) => DialFailure::Refused {
+            code,
+            reason: String::from_utf8_lossy(&close.reason).into_owned(),
+        },
+        Ok(CloseCode::GOING_AWAY) => LinkError::going_away(text).into(),
+        _ => LinkError::new(text).into(),
     }
 }
 
@@ -1165,7 +1267,7 @@ struct Gate {
     policy: IrohAcceptPolicy,
     permits: PermitPool,
     clock: Arc<dyn Clock>,
-    max_payload: usize,
+    offered: Offered,
     paths: PathBook,
 }
 
@@ -1201,8 +1303,15 @@ async fn admit(incoming: Incoming, gate: Arc<Gate>, ready: mpsc::Sender<Accepted
         return;
     };
     let key = *conn.remote_id().as_bytes();
-    if !(gate.policy.accept_if)(&key) {
-        conn.close(close_code(CloseCode::HANDSHAKE_REJECTED), b"not accepted");
+    let protocol = conn.alpn().to_vec();
+    // Taken off the list while this handshake ran — told as leaving, not as a refusal: the next dial finds the protocol gone.
+    let Some(max_payload) = gate.offered.max_payload(&protocol) else {
+        conn.close(close_code(CloseCode::GOING_AWAY), b"protocol not offered");
+        return;
+    };
+    if let Err(why) = (gate.policy.accept_if)(&key, &protocol) {
+        let close = why.close();
+        conn.close(close_code(close.code), close.reason.as_bytes());
         return;
     }
     let Some(permit) = gate.permits.try_take() else {
@@ -1237,9 +1346,10 @@ async fn admit(incoming: Incoming, gate: Arc<Gate>, ready: mpsc::Sender<Accepted
         origin: None,
         peer_key: Some(key.to_vec()),
         socket_ends: None,
+        protocol: Some(protocol),
     };
     gate.paths.follow(&conn);
-    let (tx, rx) = split_link(conn, send, recv, gate.max_payload);
+    let (tx, rx) = split_link(conn, send, recv, max_payload);
     let accepted = Accepted::new(tx, rx, info, upgraded_at, permit);
     // Full is unreachable (capacity comment in `IrohEndpoint::bind`); Closed = the listener was dropped. Either way the link closes here.
     let _ = ready.try_send(accepted);
@@ -1971,16 +2081,22 @@ mod tests {
         );
     }
 
+    fn peer_protocol() -> IrohProtocol {
+        IrohProtocol {
+            alpn: b"engram/peer/1".to_vec(),
+            max_payload: 8,
+        }
+    }
+
     fn loopback(seed: u8) -> IrohConfig {
         IrohConfig {
             secret_key: [seed; 32],
-            alpn: b"engram/peer/1".to_vec(),
+            protocols: vec![peer_protocol()],
             listen_port: 0,
             loopback_only: true,
             relay: Helper::Disabled,
             address_lookup: Helper::Disabled,
             lan: None,
-            max_payload: 8,
         }
     }
 
@@ -2042,7 +2158,7 @@ mod tests {
     /// [`IrohEndpoint::bind`]'s own path with `recorder` standing in for iroh's mDNS service.
     async fn bind_with_lan(config: IrohConfig, recorder: &Arc<Recorder>) -> IrohEndpoint {
         let accept = IrohAcceptPolicy {
-            accept_if: Arc::new(|_: &[u8; 32]| true),
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(())),
             handshake_timeout: Duration::from_secs(10),
             stream_accept_timeout: Duration::from_secs(10),
             max_pending: 4,
@@ -2113,7 +2229,7 @@ mod tests {
         let endpoint = bind_with_lan(lan_on(6, "office"), &recorder).await;
         first_publish(&recorder).await;
         let mut events = endpoint.lan_events().await.expect("lan on");
-        let dialer = endpoint.dialer();
+        let dialer = endpoint.dialer(peer_protocol());
 
         endpoint.close().await;
         assert_eq!(
@@ -2199,7 +2315,7 @@ mod tests {
             ..loopback(7)
         };
         let accept = IrohAcceptPolicy {
-            accept_if: Arc::new(|_: &[u8; 32]| true),
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(())),
             handshake_timeout: Duration::from_secs(10),
             stream_accept_timeout: Duration::from_secs(10),
             max_pending: 4,
@@ -2210,7 +2326,7 @@ mod tests {
                 .expect("bind");
         let peer = public_key(&[8; 32]);
         let id = PublicKey::from_bytes(&peer).unwrap();
-        let dialer = endpoint.dialer();
+        let dialer = endpoint.dialer(peer_protocol());
         let target = dial_address(&peer, &[]);
         let dialing = tokio::spawn(async move { dialer.dial(&target).await.is_ok() });
         let expected = TransportAddr::Relay(relay.parse().unwrap());
@@ -2234,13 +2350,7 @@ mod tests {
     fn the_config_debug_never_shows_the_secret_key() {
         let config = IrohConfig {
             secret_key: [0x5a; 32],
-            alpn: b"engram/peer/1".to_vec(),
-            listen_port: 0,
-            loopback_only: true,
-            relay: Helper::Disabled,
-            address_lookup: Helper::Disabled,
-            lan: None,
-            max_payload: 8,
+            ..loopback(1)
         };
         let shown = format!("{config:?}");
         assert!(!shown.contains("90"), "{shown}");

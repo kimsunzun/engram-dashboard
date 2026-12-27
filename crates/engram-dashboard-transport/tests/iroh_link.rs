@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_transport::iroh::{
     dial_address, public_key, Helper, IrohAcceptPolicy, IrohConfig, IrohEndpoint, IrohListener,
-    LinkPath, LinkPaths, FIN_CLOSE_GRACE, PREAMBLE, QUIC_IDLE_TIMEOUT,
+    IrohProtocol, LinkPath, LinkPaths, FIN_CLOSE_GRACE, PREAMBLE, QUIC_IDLE_TIMEOUT,
 };
 use engram_dashboard_transport::policy::MIN_BACKOFF;
 use engram_dashboard_transport::testing::{
@@ -26,12 +26,13 @@ use engram_dashboard_transport::testing::{
 };
 use engram_dashboard_transport::{
     Accepted, Address, Clock, Close, CloseCode, ConnectFailure, DialFailure, Dialer,
-    DisconnectCause, Frame, GaveUpReason, Handshake, HandshakeStep, LinkError, LinkRead, LinkRx,
-    LinkTx, Listener, PeerId, PeerState, Policy, ReconnectPolicy, RejectKind, SystemClock,
-    TransportEvent,
+    DisconnectCause, Frame, GaveUpReason, Handshake, HandshakeStep, LinkError, LinkRead,
+    LinkRefusal, LinkRx, LinkTx, Listener, PeerId, PeerState, Policy, ReconnectPolicy, RejectKind,
+    SystemClock, TransportEvent,
 };
 
 const ALPN: &[u8] = b"engram/peer/1";
+const SHELL_ALPN: &[u8] = b"engram/shell/1";
 
 /// A 512 KiB frame cap for these suites (a 64 KiB body under worst-case JSON escaping, plus headroom); the peer link itself uses 4 MiB
 /// (`MAX_FRAME_BYTES`, ADR-0411).
@@ -42,16 +43,30 @@ const LONG: Duration = Duration::from_secs(60);
 
 type Ends = (Box<dyn LinkTx>, Box<dyn LinkRx>);
 
+fn peer_protocol() -> IrohProtocol {
+    IrohProtocol {
+        alpn: ALPN.to_vec(),
+        max_payload: MAX_PAYLOAD,
+    }
+}
+
+/// The second protocol of these suites, with a cap of its own.
+fn shell_protocol() -> IrohProtocol {
+    IrohProtocol {
+        alpn: SHELL_ALPN.to_vec(),
+        max_payload: 2 * MAX_PAYLOAD,
+    }
+}
+
 fn config(seed: u8) -> IrohConfig {
     IrohConfig {
         secret_key: [seed; 32],
-        alpn: ALPN.to_vec(),
+        protocols: vec![peer_protocol()],
         listen_port: 0,
         loopback_only: true,
         relay: Helper::Disabled,
         address_lookup: Helper::Disabled,
         lan: None,
-        max_payload: MAX_PAYLOAD,
     }
 }
 
@@ -64,9 +79,9 @@ fn gate(
 ) -> IrohAcceptPolicy {
     let calls = calls.clone();
     IrohAcceptPolicy {
-        accept_if: Arc::new(move |_key: &[u8; 32]| {
+        accept_if: Arc::new(move |_key: &[u8; 32], _protocol: &[u8]| {
             calls.fetch_add(1, Ordering::AcqRel);
-            verdict
+            verdict.then_some(()).ok_or(LinkRefusal::NotAccepted)
         }),
         handshake_timeout: common::PATIENCE,
         stream_accept_timeout: timeout,
@@ -93,7 +108,15 @@ fn address_of(node: &IrohEndpoint) -> Address {
 }
 
 async fn dial(from: &IrohEndpoint, to: &Address) -> Result<Ends, DialFailure> {
-    tokio::time::timeout(common::PATIENCE, from.dialer().dial(to))
+    dial_on(from, to, peer_protocol()).await
+}
+
+async fn dial_on(
+    from: &IrohEndpoint,
+    to: &Address,
+    protocol: IrohProtocol,
+) -> Result<Ends, DialFailure> {
+    tokio::time::timeout(common::PATIENCE, from.dialer(protocol).dial(to))
         .await
         .expect("dial cap")
 }
@@ -177,11 +200,19 @@ async fn raw_endpoint(seed: u8) -> iroh::Endpoint {
 }
 
 async fn raw_connect(raw: &iroh::Endpoint, to: &IrohEndpoint) -> iroh::endpoint::Connection {
+    raw_connect_on(raw, to, ALPN).await
+}
+
+async fn raw_connect_on(
+    raw: &iroh::Endpoint,
+    to: &IrohEndpoint,
+    alpn: &[u8],
+) -> iroh::endpoint::Connection {
     let mut addr = iroh::EndpointAddr::new(iroh::PublicKey::from_bytes(&to.id()).expect("key"));
     for one in to.bound_addrs() {
         addr = addr.with_ip_addr(one);
     }
-    tokio::time::timeout(common::PATIENCE, raw.connect(addr, ALPN))
+    tokio::time::timeout(common::PATIENCE, raw.connect(addr, alpn))
         .await
         .expect("raw connect cap")
         .expect("raw connect")
@@ -205,13 +236,13 @@ async fn an_accepted_link_attaches_and_frames_cross_both_ways() {
     let (a, _a_listener) = node(1, open_gate()).await;
     let (b, mut b_listener) = node(2, open_gate()).await;
 
-    let a_registry = common::registry(Arc::new(a.dialer()), Policy::default());
+    let a_registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
     let (a_peer, mut a_inbox) = a_registry.add(
         PeerId::new("b"),
         address_of(&b),
         Arc::new(ImmediateHandshake),
     );
-    let b_registry = common::registry(Arc::new(b.dialer()), Policy::default());
+    let b_registry = common::registry(Arc::new(b.dialer(peer_protocol())), Policy::default());
     let (b_peer, mut b_inbox) = b_registry.attach(
         PeerId::new("conn-1"),
         accept(&mut b_listener).await,
@@ -588,7 +619,7 @@ async fn a_refused_key_gives_the_dialer_a_terminal_rejection_and_reaches_no_stre
     let (b, b_listener) = node(9, gate(false, &calls, LONG, 8)).await;
 
     // ★The default budget★ — a refusal that spent it would dial again after 500 ms and call the gate twice.
-    let registry = common::registry(Arc::new(a.dialer()), Policy::default());
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -683,7 +714,7 @@ async fn a_terminal_reject_code_crosses_and_spends_no_budget() {
             drop((tx, rx));
         })
     });
-    let registry = common::registry(Arc::new(a.dialer()), Policy::default());
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -719,7 +750,10 @@ async fn a_retryable_reject_code_crosses_and_spends_budget() {
             drop((tx, rx));
         })
     });
-    let registry = common::registry(Arc::new(a.dialer()), spends_budget_without_waiting());
+    let registry = common::registry(
+        Arc::new(a.dialer(peer_protocol())),
+        spends_budget_without_waiting(),
+    );
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -762,7 +796,10 @@ async fn an_implicit_close_is_not_a_rejection() {
             drop(ends);
         })
     });
-    let registry = common::registry(Arc::new(a.dialer()), spends_budget_without_waiting());
+    let registry = common::registry(
+        Arc::new(a.dialer(peer_protocol())),
+        spends_budget_without_waiting(),
+    );
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -862,7 +899,7 @@ async fn a_peer_that_stops_answering_ends_the_link_as_a_read_error_at_the_connec
         ..Policy::default()
     };
     assert_eq!(policy.check(), Ok(()));
-    let registry = common::registry(Arc::new(a.dialer()), policy);
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), policy);
     let (peer, mut inbox) = registry.attach(
         PeerId::new("conn-1"),
         accept(&mut a_listener).await,
@@ -919,7 +956,7 @@ async fn the_supervisor_ping_stays_on_by_default_and_arrives_as_a_keepalive_fram
         ..Policy::default()
     };
     assert!(policy.supervisor_keepalive);
-    let registry = common::registry(Arc::new(a.dialer()), policy);
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), policy);
     let (_peer, _inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -1110,7 +1147,7 @@ async fn close_after_flush_delivers_every_frame_and_then_the_close_code() {
     const FRAMES: usize = 64;
     let (a, _a_listener) = node(47, open_gate()).await;
     let (b, mut b_listener) = node(48, open_gate()).await;
-    let registry = common::registry(Arc::new(a.dialer()), Policy::default());
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -1232,7 +1269,7 @@ async fn frozen_link(seed_a: u8, seed_b: u8) -> FrozenLink {
     tokio::task::spawn_blocking(move || dialed_rx.recv().expect("dialed"))
         .await
         .expect("join");
-    let registry = common::registry(Arc::new(a.dialer()), Policy::default());
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
     let (peer, mut inbox) = registry.attach(
         PeerId::new("conn-1"),
         accept(&mut a_listener).await,
@@ -1324,7 +1361,7 @@ async fn a_rejections_last_frame_reaches_the_dialer_before_the_close() {
     let (a, _a_listener) = node(49, open_gate()).await;
     let (b, mut b_listener) = node(50, open_gate()).await;
     let (_tx, mut rx) = dial(&a, &address_of(&b)).await.expect("dial");
-    let b_registry = common::registry(Arc::new(b.dialer()), Policy::default());
+    let b_registry = common::registry(Arc::new(b.dialer(peer_protocol())), Policy::default());
     let (_peer, mut b_inbox) = b_registry.attach(
         PeerId::new("conn-1"),
         accept(&mut b_listener).await,
@@ -1361,7 +1398,10 @@ async fn a_full_permit_pool_closes_with_going_away_and_the_dialer_spends_budget(
         u64::from(CloseCode::GOING_AWAY.0)
     );
 
-    let registry = common::registry(Arc::new(a.dialer()), spends_budget_without_waiting());
+    let registry = common::registry(
+        Arc::new(a.dialer(peer_protocol())),
+        spends_budget_without_waiting(),
+    );
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -1451,17 +1491,10 @@ async fn a_wrong_preamble_is_closed_before_the_link_is_queued() {
 
 #[tokio::test]
 async fn an_alpn_mismatch_is_refused_by_the_quic_handshake() {
-    let (a, _a_listener) = node_with(
-        IrohConfig {
-            alpn: b"engram/shell/1".to_vec(),
-            ..config(37)
-        },
-        open_gate(),
-    )
-    .await;
+    let (a, _a_listener) = node(37, open_gate()).await;
     let calls = Arc::new(AtomicUsize::new(0));
     let (b, b_listener) = node(38, gate(true, &calls, LONG, 8)).await;
-    match dial(&a, &address_of(&b)).await {
+    match dial_on(&a, &address_of(&b), shell_protocol()).await {
         Err(DialFailure::Unreachable(err)) => {
             assert!(err.message.contains("iroh connect"), "{err}")
         }
@@ -1513,7 +1546,10 @@ async fn a_hello_version_mismatch_is_terminal() {
     let (a, _a_listener) = node(39, open_gate()).await;
     let (b, b_listener) = node(40, open_gate()).await;
     let accepted = Arc::new(AtomicUsize::new(0));
-    let b_registry = Arc::new(common::registry(Arc::new(b.dialer()), Policy::default()));
+    let b_registry = Arc::new(common::registry(
+        Arc::new(b.dialer(peer_protocol())),
+        Policy::default(),
+    ));
     let server = {
         let accepted = accepted.clone();
         let b_registry = b_registry.clone();
@@ -1531,7 +1567,7 @@ async fn a_hello_version_mismatch_is_terminal() {
             }
         })
     };
-    let registry = common::registry(Arc::new(a.dialer()), Policy::default());
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
     let (peer, mut inbox) = registry.add(
         PeerId::new("b"),
         address_of(&b),
@@ -1561,7 +1597,7 @@ async fn accept_is_cancel_safe() {
     let (a, _a_listener) = node(41, open_gate()).await;
     let (b, mut b_listener) = node(42, open_gate()).await;
     let target = address_of(&b);
-    let dialer = a.dialer();
+    let dialer = a.dialer(peer_protocol());
     let dials = tokio::spawn(async move {
         let mut held = Vec::new();
         for _ in 0..3 {
@@ -1692,4 +1728,435 @@ async fn an_endpoint_without_the_same_network_has_no_lan_events() {
     assert!(a.lan_events().await.is_none());
     a.set_lan_name("office");
     a.close().await;
+}
+
+// ── Several protocols on one endpoint (ADR-0552) ──
+
+fn offering(seed: u8, protocols: Vec<IrohProtocol>) -> IrohConfig {
+    IrohConfig {
+        protocols,
+        ..config(seed)
+    }
+}
+
+/// Reads one binary frame and gives its length.
+async fn recv_len(rx: &mut Box<dyn LinkRx>) -> usize {
+    match recv(rx).await {
+        Ok(LinkRead::Frame(Frame::Binary(bytes))) => bytes.len(),
+        other => panic!("expected a binary frame, got {other:?}"),
+    }
+}
+
+/// Both links are dialed by an endpoint that offers nothing itself; each says its protocol and holds both ends to that protocol's cap.
+#[tokio::test]
+async fn two_protocols_share_one_endpoint_each_with_its_own_cap() {
+    let (a, _a_listener) = node_with(offering(80, Vec::new()), open_gate()).await;
+    let (b, mut b_listener) = node_with(
+        offering(81, vec![peer_protocol(), shell_protocol()]),
+        open_gate(),
+    )
+    .await;
+    for protocol in [peer_protocol(), shell_protocol()] {
+        let cap = protocol.max_payload;
+        let (mut tx, mut rx) = dial_on(&a, &address_of(&b), protocol.clone())
+            .await
+            .expect("dial");
+        let accepted = accept(&mut b_listener).await;
+        assert_eq!(accepted.info().protocol, Some(protocol.alpn.clone()));
+        let (mut b_tx, mut b_rx) = accepted_ends(accepted);
+        for (tx, rx) in [(&mut tx, &mut b_rx), (&mut b_tx, &mut rx)] {
+            tx.send(Frame::Binary(vec![1; cap + 1]))
+                .await
+                .expect_err("over this protocol's cap");
+            // Sent and read side by side — a frame larger than QUIC's window needs a reader.
+            let (sent, len) = tokio::join!(tx.send(Frame::Binary(vec![1; cap])), recv_len(rx));
+            sent.expect("at this protocol's cap");
+            assert_eq!(len, cap);
+        }
+    }
+}
+
+/// A frame only the larger protocol allows is refused by the receiving end of the smaller one, whatever the sender's own cap says.
+#[tokio::test]
+async fn the_receive_cap_is_that_of_the_links_protocol() {
+    let (b, mut b_listener) = node_with(
+        offering(82, vec![peer_protocol(), shell_protocol()]),
+        open_gate(),
+    )
+    .await;
+    let raw = raw_endpoint(83).await;
+    let len = u32::try_from(MAX_PAYLOAD + 1).expect("fits");
+    let mut frame = vec![PREAMBLE, 2];
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.resize(frame.len() + MAX_PAYLOAD + 1, 7);
+
+    let conn = raw_connect_on(&raw, &b, SHELL_ALPN).await;
+    let (mut send, _recv) = conn.open_bi().await.expect("open");
+    send.write_all(&frame[..1]).await.expect("preamble");
+    let (_b_tx, mut b_rx) = accepted_ends(accept(&mut b_listener).await);
+    let (sent, len) = tokio::join!(send.write_all(&frame[1..]), recv_len(&mut b_rx));
+    sent.expect("written");
+    assert_eq!(len, MAX_PAYLOAD + 1);
+
+    let conn = raw_connect_on(&raw, &b, ALPN).await;
+    let (mut send, _recv) = conn.open_bi().await.expect("open");
+    // The header alone — the receiver decides by it.
+    send.write_all(&frame[..6]).await.expect("written");
+    let (_b_tx, mut b_rx) = accepted_ends(accept(&mut b_listener).await);
+    assert!(recv(&mut b_rx).await.is_err());
+    assert_eq!(
+        closed_with(&conn, "over the smaller cap").await,
+        u64::from(CloseCode::PROTOCOL_ERROR.0)
+    );
+}
+
+#[tokio::test]
+async fn an_endpoint_that_offers_nothing_is_not_dialed_and_can_start_to_offer() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (a, _a_listener) = node(84, open_gate()).await;
+    let (b, mut b_listener) =
+        node_with(offering(85, Vec::new()), gate(true, &calls, LONG, 8)).await;
+    assert!(matches!(
+        dial(&a, &address_of(&b)).await,
+        Err(DialFailure::Unreachable(_))
+    ));
+    assert_eq!(calls.load(Ordering::Acquire), 0, "the gate was asked");
+
+    b.set_protocols(vec![peer_protocol()]).expect("set");
+    let _ends = dial(&a, &address_of(&b)).await.expect("dial");
+    let _ = accept(&mut b_listener).await;
+}
+
+/// The list changes while a link of each kind is live: new dials follow it at once, the live links keep their protocol and cap.
+#[tokio::test]
+async fn a_changed_protocol_list_applies_to_new_connections_only() {
+    let (a, _a_listener) = node(86, open_gate()).await;
+    let (b, mut b_listener) = node(87, open_gate()).await;
+    let to = address_of(&b);
+    let (mut old_tx, _old_rx) = dial(&a, &to).await.expect("dial");
+    let (_b_tx, mut b_rx) = accepted_ends(accept(&mut b_listener).await);
+    assert!(dial_on(&a, &to, shell_protocol()).await.is_err());
+
+    b.set_protocols(vec![shell_protocol()]).expect("set");
+    let _shell = dial_on(&a, &to, shell_protocol())
+        .await
+        .expect("offered now");
+    assert_eq!(
+        accept(&mut b_listener).await.info().protocol.as_deref(),
+        Some(SHELL_ALPN)
+    );
+    match dial(&a, &to).await {
+        Err(DialFailure::Unreachable(_)) => {}
+        Err(other) => panic!("not unreachable: {other}"),
+        Ok(_) => panic!("a protocol taken off the list was accepted"),
+    }
+    let (sent, len) = tokio::join!(
+        old_tx.send(Frame::Binary(vec![1; MAX_PAYLOAD])),
+        recv_len(&mut b_rx)
+    );
+    sent.expect("the live link of the protocol taken off");
+    assert_eq!(len, MAX_PAYLOAD);
+}
+
+#[tokio::test]
+async fn a_protocol_that_cannot_be_offered_leaves_the_list_as_it_was() {
+    let (a, _a_listener) = node(88, open_gate()).await;
+    let (b, mut b_listener) = node(89, open_gate()).await;
+    let nameless = IrohProtocol {
+        alpn: Vec::new(),
+        max_payload: 8,
+    };
+    b.set_protocols(vec![shell_protocol(), nameless.clone()])
+        .expect_err("a protocol without a name");
+    let _ends = dial(&a, &address_of(&b)).await.expect("still offered");
+    let _ = accept(&mut b_listener).await;
+    assert!(matches!(
+        dial_on(&a, &address_of(&b), nameless.clone()).await,
+        Err(DialFailure::Unreachable(_))
+    ));
+    IrohEndpoint::bind(
+        offering(90, vec![nameless]),
+        open_gate(),
+        Arc::new(SystemClock),
+    )
+    .await
+    .expect_err("bind refuses it too");
+}
+
+/// What the gate was asked: the dialer's key and the protocol.
+type Asked = Arc<std::sync::Mutex<Vec<([u8; 32], Vec<u8>)>>>;
+
+/// ★Decided before any stream★ — neither dialer opens one. One key is accepted on one protocol and refused on the other; only the accepted one takes a permit.
+#[tokio::test]
+async fn the_gate_decides_by_key_and_protocol_before_any_stream() {
+    let asked: Asked = Arc::default();
+    let policy = IrohAcceptPolicy {
+        accept_if: {
+            let asked = asked.clone();
+            Arc::new(move |key: &[u8; 32], protocol: &[u8]| {
+                asked.lock().unwrap().push((*key, protocol.to_vec()));
+                if protocol == SHELL_ALPN {
+                    Err(LinkRefusal::NotAdded)
+                } else {
+                    Ok(())
+                }
+            })
+        },
+        ..open_gate()
+    };
+    let (b, b_listener) = node_with(
+        offering(91, vec![peer_protocol(), shell_protocol()]),
+        policy,
+    )
+    .await;
+    let raw = raw_endpoint(92).await;
+    let key = *raw.id().as_bytes();
+    let refused = raw_connect_on(&raw, &b, SHELL_ALPN).await;
+    assert_eq!(
+        closed_with(&refused, "refused").await,
+        u64::from(CloseCode::NOT_ADDED.0)
+    );
+    assert_eq!(b_listener.permits_in_use(), 0);
+    let _accepted = raw_connect_on(&raw, &b, ALPN).await;
+    wait_until("the accepted key takes a permit", || {
+        b_listener.permits_in_use() == 1
+    })
+    .await;
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [(key, SHELL_ALPN.to_vec()), (key, ALPN.to_vec())]
+    );
+}
+
+// ── Typed refusals (ADR-0554) ──
+
+fn refusing(why: LinkRefusal, calls: &Arc<AtomicUsize>) -> IrohAcceptPolicy {
+    let calls = calls.clone();
+    IrohAcceptPolicy {
+        accept_if: Arc::new(move |_: &[u8; 32], _: &[u8]| {
+            calls.fetch_add(1, Ordering::AcqRel);
+            Err(why)
+        }),
+        ..open_gate()
+    }
+}
+
+/// The refusal of the first event that carries one.
+async fn first_refusal(
+    inbox: &mut engram_dashboard_transport::Inbox<engram_dashboard_transport::testing::TestWire>,
+) -> LinkRefusal {
+    common::wait_incoming(inbox, "a refusal", |msg| {
+        msg.as_event().and_then(|event| event.refusal())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn each_terminal_refusal_of_the_gate_reaches_the_dialer_as_itself_and_is_not_retried() {
+    let (a, _a_listener) = node(93, open_gate()).await;
+    for (seed, why) in [
+        (94, LinkRefusal::NotAccepted),
+        (95, LinkRefusal::NotAdded),
+        (96, LinkRefusal::AccessOff),
+        (
+            97,
+            LinkRefusal::Version {
+                number: Some(4_000_000_000),
+            },
+        ),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (b, _b_listener) = node(seed, refusing(why, &calls)).await;
+        let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
+        let (peer, mut inbox) = registry.add(
+            PeerId::new("b"),
+            address_of(&b),
+            Arc::new(ListeningHandshake),
+        );
+        assert_eq!(first_refusal(&mut inbox).await, why);
+        assert_eq!(
+            common::wait_state(&peer, "give up", |s| matches!(s, PeerState::GaveUp(_))).await,
+            PeerState::GaveUp(GaveUpReason::Rejected),
+            "{why:?}"
+        );
+        assert_eq!(calls.load(Ordering::Acquire), 1, "{why:?} was retried");
+    }
+}
+
+#[tokio::test]
+async fn going_away_at_the_gate_is_typed_and_retried() {
+    let (a, _a_listener) = node(98, open_gate()).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (b, _b_listener) = node(99, refusing(LinkRefusal::GoingAway, &calls)).await;
+    let registry = common::registry(
+        Arc::new(a.dialer(peer_protocol())),
+        spends_budget_without_waiting(),
+    );
+    let (peer, mut inbox) = registry.add(
+        PeerId::new("b"),
+        address_of(&b),
+        Arc::new(ListeningHandshake),
+    );
+    assert_eq!(first_refusal(&mut inbox).await, LinkRefusal::GoingAway);
+    assert_eq!(
+        common::wait_state(&peer, "give up", |s| matches!(s, PeerState::GaveUp(_))).await,
+        PeerState::GaveUp(GaveUpReason::BudgetExhausted)
+    );
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        2,
+        "the first try and one more"
+    );
+}
+
+/// The dialer waits for the close and does not decide on the frame before it.
+struct WaitsForTheClose;
+
+impl Handshake for WaitsForTheClose {
+    fn start(&self) -> HandshakeStep {
+        HandshakeStep::Send(Frame::Text("hello v1".into()))
+    }
+
+    fn on_frame(&self, _frame: &Frame) -> HandshakeStep {
+        HandshakeStep::Await
+    }
+}
+
+struct RefusesVersion;
+
+impl Handshake for RefusesVersion {
+    fn start(&self) -> HandshakeStep {
+        HandshakeStep::Await
+    }
+
+    fn on_frame(&self, _frame: &Frame) -> HandshakeStep {
+        HandshakeStep::Refuse {
+            why: LinkRefusal::Version { number: Some(41) },
+            last: Some(Frame::Text("why: version 1 != 41".into())),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_version_refused_in_the_handshake_reaches_the_dialer_with_its_number() {
+    let (a, _a_listener) = node(100, open_gate()).await;
+    let (b, mut b_listener) = node(101, open_gate()).await;
+    let registry = common::registry(Arc::new(a.dialer(peer_protocol())), Policy::default());
+    let (peer, mut inbox) =
+        registry.add(PeerId::new("b"), address_of(&b), Arc::new(WaitsForTheClose));
+    let b_registry = common::registry(Arc::new(b.dialer(peer_protocol())), Policy::default());
+    let (_b_peer, _b_inbox) = b_registry.attach(
+        PeerId::new("conn-1"),
+        accept(&mut b_listener).await,
+        Arc::new(RefusesVersion),
+    );
+    assert_eq!(
+        first_refusal(&mut inbox).await,
+        LinkRefusal::Version { number: Some(41) }
+    );
+    assert_eq!(
+        common::wait_state(&peer, "give up", |s| matches!(s, PeerState::GaveUp(_))).await,
+        PeerState::GaveUp(GaveUpReason::Rejected)
+    );
+}
+
+// ── The network changed ──
+
+#[tokio::test]
+async fn a_live_link_survives_a_reported_network_change() {
+    let (a, _a_listener) = node(102, open_gate()).await;
+    let (b, mut b_listener) = node(103, open_gate()).await;
+    let (mut tx, mut rx) = dial(&a, &address_of(&b)).await.expect("dial");
+    let (mut b_tx, mut b_rx) = accepted_ends(accept(&mut b_listener).await);
+    tokio::time::timeout(common::PATIENCE, a.network_change())
+        .await
+        .expect("the call returns");
+    tx.send(Frame::Text("after".into())).await.expect("send");
+    assert_eq!(recv_text(&mut b_rx).await, "after");
+    b_tx.send(Frame::Text("back".into())).await.expect("send");
+    assert_eq!(recv_text(&mut rx).await, "back");
+}
+
+/// Counts the dials it passes on.
+struct CountedDialer {
+    inner: engram_dashboard_transport::iroh::IrohDialer,
+    dials: Arc<AtomicUsize>,
+}
+
+impl Dialer for CountedDialer {
+    fn dial(
+        &self,
+        addr: &Address,
+    ) -> futures_util::future::BoxFuture<'_, Result<Ends, DialFailure>> {
+        self.dials.fetch_add(1, Ordering::AcqRel);
+        self.inner.dial(addr)
+    }
+}
+
+/// What a consumer does when it comes back and its link is presumed dead: `drop_link_in`, and `reconnect_if_waiting` once the peer backs off. The other end does
+/// not answer, so the drop costs the write deadline (its close waits for the tail) and not QUIC's idle timeout; the backoff (a minute here) is skipped.
+#[tokio::test]
+async fn a_link_dropped_as_lost_is_dialed_again_without_the_idle_timeout_or_the_backoff() {
+    let (address_tx, address_rx) = tokio::sync::oneshot::channel::<Address>();
+    let (frozen_tx, frozen_rx) = tokio::sync::oneshot::channel::<()>();
+    let (thaw_tx, thaw_rx) = std::sync::mpsc::channel::<()>();
+    let frozen = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async move {
+            let (b, mut b_listener) = node(104, open_gate()).await;
+            address_tx.send(address_of(&b)).expect("signal");
+            let (tx, mut rx) = accepted_ends(accept(&mut b_listener).await);
+            assert!(matches!(recv(&mut rx).await, Ok(LinkRead::Frame(_))));
+            frozen_tx.send(()).expect("signal");
+            // ★Blocks this runtime's only thread★ — B's QUIC stack stops reading and sending.
+            thaw_rx.recv().expect("thaw");
+            drop((tx, rx));
+            b.close().await;
+        });
+    });
+    let (a, _a_listener) = node(105, open_gate()).await;
+    let dials = Arc::new(AtomicUsize::new(0));
+    let policy = Policy {
+        supervisor_keepalive: false,
+        write_deadline: Duration::from_millis(300),
+        reconnect: ReconnectPolicy {
+            base: LONG,
+            cap: LONG,
+            ..ReconnectPolicy::default()
+        },
+        ..Policy::default()
+    };
+    let registry = common::registry(
+        Arc::new(CountedDialer {
+            inner: a.dialer(peer_protocol()),
+            dials: dials.clone(),
+        }),
+        policy,
+    );
+    let (peer, _inbox) = registry.add(
+        PeerId::new("b"),
+        address_rx.await.expect("address"),
+        Arc::new(ImmediateHandshake),
+    );
+    common::wait_state(&peer, "live", |s| s == PeerState::Live).await;
+    peer.notify(TestOut::Notice("freeze".into()))
+        .expect("notify");
+    frozen_rx.await.expect("frozen");
+    peer.notify(TestOut::Notice("unacknowledged".into()))
+        .expect("notify");
+
+    let started = Instant::now();
+    peer.drop_link_in(peer.generation(), DisconnectCause::Idle);
+    common::wait_state(&peer, "backoff", |s| s == PeerState::Backoff).await;
+    // Published before the old link is closed; the wait below covers that close.
+    peer.reconnect_if_waiting();
+    wait_until("the second dial", || dials.load(Ordering::Acquire) == 2).await;
+    let took = started.elapsed();
+
+    thaw_tx.send(()).expect("thaw");
+    frozen.join().expect("frozen peer thread");
+    assert!(took < QUIC_IDLE_TIMEOUT / 2, "took {took:?}");
 }

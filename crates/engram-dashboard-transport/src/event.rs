@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::frame::CloseCode;
+use crate::link::LinkRefusal;
 use crate::machine::{ConnectFailure, DisconnectCause, GaveUpReason, Generation};
 use crate::wire::Wire;
 
@@ -254,6 +255,24 @@ impl<W: Wire> TransportEvent<W> {
             | Self::Dropped { peer, .. }
             | Self::DecodeFailed { peer, .. }
             | Self::AmbiguousRole { peer } => peer,
+        }
+    }
+
+    /// Why the other side did not take this attempt, when it said so — the typed reading of [`TransportEvent::Rejected`] and of a failed attempt
+    /// ([`TransportEvent::ConnectFailed`]). `None` = no refusal, or one outside [`LinkRefusal`] (its code is in the event).
+    // ADR-0554
+    pub fn refusal(&self) -> Option<LinkRefusal> {
+        match self {
+            Self::Rejected { code, reason, .. }
+            | Self::ConnectFailed {
+                cause: ConnectFailure::Rejected { code, reason, .. },
+                ..
+            } => LinkRefusal::read(*code, reason),
+            Self::ConnectFailed {
+                cause: ConnectFailure::Unreachable(err),
+                ..
+            } => err.going_away.then_some(LinkRefusal::GoingAway),
+            _ => None,
         }
     }
 

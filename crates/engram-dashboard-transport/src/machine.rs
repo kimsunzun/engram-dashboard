@@ -106,9 +106,10 @@ impl ConnectFailure {
                 code,
                 reason: mask_reason(&reason),
             },
-            ConnectFailure::Unreachable(err) => {
-                ConnectFailure::Unreachable(LinkError::new(mask_reason(&err.message)))
-            }
+            ConnectFailure::Unreachable(err) => ConnectFailure::Unreachable(LinkError {
+                message: mask_reason(&err.message),
+                ..err
+            }),
         }
     }
 }
