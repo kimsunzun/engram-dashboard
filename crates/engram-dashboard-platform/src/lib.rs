@@ -29,7 +29,7 @@
 //!   a pseudo console whose one child starts from a command line given as is — Windows ConPTY) · [`account`] (current account id,
 //!   machine id, computer name, the account owning one end of a local TCP connection) · [`secret`] (sealing a secret for the current
 //!   account — DPAPI) · [`owner_only`] (creating and checking files only the current account can open, whether a folder's volume
-//!   stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
+//!   stores file ACLs) · [`approval`] (the native approval dialog: allow, deny and an optional third answer) ·
 //!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID) ·
 //!   [`startup`] (sign-in start values of the current user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared
 //!   by the signed-in user's processes in one session) · [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog,
@@ -135,7 +135,8 @@
 //!   comments inside a predicate, `windows_subsystem = "windows"`. rg on Windows prints `\` paths; they are normalized to `/` and sorted
 //!   before comparing with the list.
 //! - **The list holds** files with only test branches (`#[cfg(test)]` modules, `#[cfg(all(test, …))]` items), `tests/`, test harness bins,
-//!   `examples/`. **Two-way decision** — red if a file outside the list is caught (move a production
+//!   `examples/` — and one production file, transport's `iroh.rs`, whose Android function needs iroh (its comment; this crate takes no iroh).
+//!   **Two-way decision** — red if a file outside the list is caught (move a production
 //!   branch here; list a test/harness) and red if a listed file is not caught (the branch moved — delist it, keeping the list from going stale).
 //! - **Pair** — the same matcher must bite 1+ files inside this crate; otherwise a broken regex would read as "both lists empty".
 //! - ★**Limits — a rough gate for common shapes, not a guarantee** (decided: string level is enough)★: only new files outside the list are

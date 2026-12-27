@@ -8,4 +8,6 @@ pub(crate) mod rights;
 pub(crate) mod size_notice;
 
 #[cfg(test)]
-mod tests;
+mod link_tests;
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1587,6 +1587,8 @@ jobs:
           if [ -z "$own" ]; then echo "FAIL — the same matcher hits 0 files inside platform — is the regex broken? (then the comparison below goes blind)"; exit 1; fi
           actual=$(os_cfg_files crates src-tauri -g '*.rs' -g '!crates/engram-dashboard-platform/**') || { echo "FAIL — rg errored"; exit 1; }
           expected=$(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' <<'OS_CFG_FILES' | LC_ALL=C sort
+          # production: one Android function that is iroh's own - platform takes no iroh (ADR-0388)
+          crates/engram-dashboard-transport/src/iroh.rs
           # test branches only
           crates/engram-dashboard-agent/src/acp/births.rs
           crates/engram-dashboard-agent/src/acp/tests.rs

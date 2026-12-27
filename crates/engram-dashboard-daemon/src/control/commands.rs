@@ -647,8 +647,8 @@ fn may_start(name: &str, caller: &Caller) -> Result<(), CommandError> {
 // ADR-0394
 fn peer_caller(table: &DaemonTable, caller: &Caller) -> PeerCaller {
     match caller {
-        // A phone is a person's; what of `peer.*` it may run was decided before (`phone::rights`).
-        Caller::Shell(_) | Caller::Phone(..) => PeerCaller::Human,
+        Caller::Shell(_) => PeerCaller::Human,
+        Caller::Phone(..) => PeerCaller::Phone,
         Caller::Agent(identity) => PeerCaller::Agent(Requester {
             name: table
                 .roster

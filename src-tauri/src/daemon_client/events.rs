@@ -5,18 +5,23 @@
 // ADR-0012
 
 use engram_dashboard_protocol::{
-    AgentId, AgentInfo, AgentProfile, AgentStatus, PeerState, RestoreReport, RuntimeSnapshot,
-    UsageLimitSnapshot,
+    AgentId, AgentInfo, AgentProfile, AgentStatus, PeerAgents, PeerState, RestoreReport,
+    RuntimeSnapshot, UsageLimitSnapshot,
 };
 use tauri::Emitter;
 
 use super::ConnectionStatus;
 
 /// Notification port from the daemon connection to the frontend. Called only while no lock is held (ADR-0006). The implementation swallows failures: a window that does not exist yet or a closed channel is no reason to roll back the connection; the frontend recovers on the next broadcast or re-query (same contract as `crate::layout::LayoutEvents`).
-/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] and [`Self::harnesses_changed`] are; so is [`Self::peer_state_updated`], ADR-0394). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
+/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only for what the driver itself does to the link ([`Self::connection_status`], [`Self::daemon_replaced`]) or as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] and [`Self::harnesses_changed`] are; so are [`Self::peer_state_updated`], ADR-0394, and [`Self::peer_agents_updated`], ADR-0550). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
 pub(crate) trait DaemonEvents: Send + Sync {
     /// The link's connection status changed — `(state, band, cause)`, any part. The payload is the frontend contract: the serialized [`ConnectionStatus`] (`src/api/tauriTransport.ts` parses it; the `daemon_connection_state` pull returns the same value).
     fn connection_status(&self, status: &ConnectionStatus);
+
+    /// The link stands for another daemon from now on, with the old one's end already shown: every copy of the old daemon's agents, output, library and settings goes, and
+    /// with it every mark that they were loaded. Nothing of the old daemon follows, nothing of the new one came before.
+    // ADR-0554
+    fn daemon_replaced(&self);
 
     /// The full agent list was updated. The frontend's terminal decision stands on this alone (not status_changed — ADR-0005 「status notification split」).
     fn agent_list_updated(&self, agents: &[AgentInfo]);
@@ -54,6 +59,10 @@ pub(crate) trait DaemonEvents: Send + Sync {
 
     /// The peer state — once per daemon broadcast, to every webview (main's approval popup and any PC connection tab read it).
     fn peer_state_updated(&self, state: &PeerState);
+
+    /// The other PCs' agent rows, a whole snapshot — once per daemon broadcast, to every webview (any window can show an agent tree).
+    // ADR-0550
+    fn peer_agents_updated(&self, agents: &PeerAgents);
 }
 
 /// Payload of `"usage-limits-updated"` — the field names are the contract with the webview (`{labels, socket_epoch, snapshot}` of TRD S21 usage-limit-slot §1-8); change the receiving side together.
@@ -79,6 +88,10 @@ pub(crate) struct TauriEmitter(pub(super) tauri::AppHandle);
 impl DaemonEvents for TauriEmitter {
     fn connection_status(&self, status: &ConnectionStatus) {
         let _ = self.0.emit("daemon-connection-state", status);
+    }
+
+    fn daemon_replaced(&self) {
+        let _ = self.0.emit("daemon-replaced", ());
     }
 
     fn agent_list_updated(&self, agents: &[AgentInfo]) {
@@ -147,6 +160,11 @@ impl DaemonEvents for TauriEmitter {
     fn peer_state_updated(&self, state: &PeerState) {
         let _ = self.0.emit("peer-state-updated", state);
     }
+
+    // The payload is the protocol `PeerAgents` as is (same reader).
+    fn peer_agents_updated(&self, agents: &PeerAgents) {
+        let _ = self.0.emit("peer-agents-updated", agents);
+    }
 }
 
 /// Assembly that drops notifications — harness only. Dropping is the contract: a harness plugged with this does not measure emit content (to measure firing pass a recording fake through `super::DaemonClient::new_on_link`); losing notifications touches no invariant of connection, reconnection or command round trip — frontend notifications are one-way and the connection task does not read their success (the real adapter swallows `Err` too).
@@ -157,6 +175,7 @@ pub(crate) struct NoDaemonEvents;
 #[cfg(test)]
 impl DaemonEvents for NoDaemonEvents {
     fn connection_status(&self, _status: &ConnectionStatus) {}
+    fn daemon_replaced(&self) {}
     fn agent_list_updated(&self, _agents: &[AgentInfo]) {}
     fn status_changed(&self, _agent_id: &AgentId, _status: &AgentStatus, _epoch: u32) {}
     fn restore_result(&self, _report: &RestoreReport) {}
@@ -172,6 +191,7 @@ impl DaemonEvents for NoDaemonEvents {
     ) {
     }
     fn peer_state_updated(&self, _state: &PeerState) {}
+    fn peer_agents_updated(&self, _agents: &PeerAgents) {}
 }
 
 #[cfg(test)]
@@ -310,6 +330,32 @@ mod tests {
                     cause: None,
                 },
                 r#"{"state":"down","band":{"kind":"volume","unreadable":true},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::NotAdded { removed: true }),
+                    cause: None,
+                },
+                r#"{"state":"down","band":{"kind":"not_added","removed":true},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::AccessOff),
+                    cause: None,
+                },
+                r#"{"state":"down","band":{"kind":"access_off"},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::OtherVersion {
+                        older: Some(crate::daemon_client::OlderSide::Pc),
+                    }),
+                    cause: None,
+                },
+                r#"{"state":"down","band":{"kind":"other_version","older":"pc"},"cause":null}"#,
             ),
         ];
         for (status, wire) in golden {

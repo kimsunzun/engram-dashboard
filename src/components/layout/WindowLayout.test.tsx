@@ -357,12 +357,12 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     reportFirstPaintMock.mockImplementation(() => void order.push('first-paint'))
 
     render(<WindowLayout label="main" />)
-    await waitFor(() => expect(order).toEqual(['report:286x64']))
+    await waitFor(() => expect(order).toEqual(['report:314x64']))
     await new Promise(res => setTimeout(res, MIN_SIZE_WAIT_CAP_MS / 3))
     expect(reportFirstPaintMock).not.toHaveBeenCalled()
 
     await act(async () => answerReport())
-    await waitFor(() => expect(order).toEqual(['report:286x64', 'first-paint']))
+    await waitFor(() => expect(order).toEqual(['report:314x64', 'first-paint']))
   })
 
   it('even if the report does not answer or is refused the notice goes out after the cap', async () => {
@@ -1285,14 +1285,13 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
   })
 
   // ADR-0512: the tab ✕ is an in-page leave — the prompt this window mounts asks about the tab's panels with pending edits.
-  it('tab × of a tab holding a panel with pending edits asks: Cancel keeps the tab and gives the focus back to its ×, Discard closes it', async () => {
+  it('tab × of a tab holding a panel with pending edits asks: Cancel keeps the tab and gives the focus back to its ×, Leave closes it', async () => {
     // Only the clock a dialog's hold reads.
     vi.useFakeTimers({ toFake: ['performance'] })
     const unregister = registerPanel('s-v1', {
+      commit: () => {},
       hasPendingEdits: () => true,
-      patch: () => ({ port: '1' }),
       inFlight: () => [],
-      save: async () => ({ outcome: 'ok' }),
     })
     try {
       render(<WindowLayout label="main" />)
@@ -1312,7 +1311,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       vi.advanceTimersByTime(MODAL_GUARD_MS)
       fireEvent.click(screen.getAllByTestId('tab-close')[0])
       await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
-      fireEvent.click(screen.getByTestId('leave-prompt-discard'))
+      fireEvent.click(screen.getByTestId('leave-prompt-leave'))
       await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' }))
     } finally {
       unregister()
@@ -1360,10 +1359,9 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
       // ADR-0512: with unsaved settings in the same tab, that question comes first, then the draft's — never both at once.
       const unregister = registerPanel('s-v1', {
+        commit: () => {},
         hasPendingEdits: () => true,
-        patch: () => ({ port: '1' }),
         inFlight: () => [],
-        save: async () => ({ outcome: 'ok' }),
       })
       try {
         await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
@@ -1372,9 +1370,14 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
         fireEvent.click(closeOf('v1'))
         await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
         expect(screen.queryByTestId('draft-close-overlay')).toBeNull()
-        fireEvent.click(screen.getByTestId('leave-prompt-discard'))
+        fireEvent.click(screen.getByTestId('leave-prompt-leave'))
         await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
         expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
+        // This question follows the leave prompt: its first second is held. Its timers are real here, so the window focus has it look at the
+        //   clock halfway: a longer gap than half a second counts as half a second.
+        vi.advanceTimersByTime(MODAL_GUARD_MS / 2)
+        act(() => void window.dispatchEvent(new Event('focus')))
+        vi.advanceTimersByTime(MODAL_GUARD_MS / 2)
         fireEvent.click(screen.getByTestId('draft-close-cancel'))
         await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
         expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())

@@ -1,5 +1,5 @@
-// Test helper: the two selection-fill rules of a row stylesheet read as raw text (`?raw`) — the rule that sets
-//   `--row-selected-bg` (active) and the one that sets `--row-selected-inactive-bg` (inactive) — and a class-level specificity, so a test
+// Test helper: the two selection rules of a row stylesheet read as raw text (`?raw`) — the rule that applies the selected look of
+//   `rowStates.css` (active) and the one that applies its unfocused look (inactive) — and a class-level specificity, so a test
 //   can check that the active rule wins where both match.
 
 export interface SelectionFills {
@@ -7,15 +7,15 @@ export interface SelectionFills {
   inactive: string
 }
 
-/** The selector of each fill rule; throws unless each fill is set by exactly one selector. */
+/** The selector of each rule; throws unless each look is applied by exactly one selector. */
 export function selectionFills(css: string): SelectionFills {
-  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
-  const one = (fill: string) => {
-    const selectors = rules.filter(m => m[2].includes(fill)).flatMap(m => m[1].split(',').map(s => s.trim()))
-    if (selectors.length !== 1) throw new Error(`expected one selector setting ${fill}, found ${selectors.length}`)
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\/|@reference[^;]*;/g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
+  const one = (look: string) => {
+    const selectors = rules.filter(m => m[2].includes(`@apply ${look};`)).flatMap(m => m[1].split(',').map(s => s.trim()))
+    if (selectors.length !== 1) throw new Error(`expected one selector applying ${look}, found ${selectors.length}`)
     return selectors[0]
   }
-  return { active: one('var(--row-selected-bg)'), inactive: one('var(--row-selected-inactive-bg)') }
+  return { active: one('row-selected-look'), inactive: one('row-selected-inactive-look') }
 }
 
 /**

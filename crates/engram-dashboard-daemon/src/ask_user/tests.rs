@@ -20,9 +20,9 @@ fn text(heading: &str, lang: &str) -> QuestionText {
         title: "Engram — test".to_string(),
         heading: heading.to_string(),
         body: format!("body of {heading} ({lang})"),
-        approve: format!("Allow ({lang})"),
+        approve: Some(format!("Allow ({lang})")),
         deny: "Deny".to_string(),
-        deny_and_stop: "Deny && don't ask again".to_string(),
+        third: Some("Another way".to_string()),
     }
 }
 
@@ -155,7 +155,7 @@ fn without_the_app_a_question_goes_to_the_dialog_and_each_choice_comes_back() {
     for (id, click, wanted) in [
         (1, ApprovalAnswer::Approve, Answer::Approve),
         (2, ApprovalAnswer::Deny, Answer::Deny),
-        (3, ApprovalAnswer::DenyAndStop, Answer::DenyAndStop),
+        (3, ApprovalAnswer::Third, Answer::Third),
     ] {
         // One kind per question, so the per-kind dialog rate does not hold the next one back.
         let kind: &'static str = ["a", "b", "c"][id as usize - 1];
@@ -168,12 +168,36 @@ fn without_the_app_a_question_goes_to_the_dialog_and_each_choice_comes_back() {
             [
                 "Allow (en)".to_string(),
                 "Deny".to_string(),
-                "Deny && don't ask again".to_string()
+                "Another way".to_string()
             ]
         );
         shown.answer(click);
         assert_eq!(next_answer(&rig), (id, wanted));
     }
+}
+
+/// A question whose yes is given in the app only reaches the dialog without that button, and no answer of the dialog is a yes.
+#[test]
+fn a_question_without_a_yes_is_never_approved_by_the_dialog() {
+    let rig = rig();
+    let mut later_only = question("a", "q1");
+    later_only.en.approve = None;
+    later_only.en.third = None;
+    rig.ask.ask(1, later_only);
+    let shown = next_dialog(&rig.shown);
+    assert_eq!(shown.labels, ["Deny"]);
+    shown.answer(ApprovalAnswer::Approve);
+    assert_eq!(next_answer(&rig), (1, Answer::Deny));
+}
+
+/// ADR-0549 d3: a question without a third answer reaches the dialog with two buttons.
+#[test]
+fn a_question_with_two_answers_shows_two_buttons() {
+    let rig = rig();
+    let mut two = question("a", "q1");
+    two.en.third = None;
+    rig.ask.ask(1, two);
+    assert_eq!(next_dialog(&rig.shown).labels, ["Allow (en)", "Deny"]);
 }
 
 /// ADR-0394 d6: deny is the default — closing the dialog without a choice is a deny.

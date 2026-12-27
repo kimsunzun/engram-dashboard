@@ -4,6 +4,7 @@
 //   failing line and no problem text (SD27 — the problem list says it); not text = its size and "Open in editor"; past the 64 KB
 //   cut, the start and "Open in editor".
 
+import { TextLink } from '../../../components/ui/Button'
 import { Markdown } from '../../../components/slot/chat/Markdown'
 import type { FileTextRow } from '../../../api/busTypes'
 import { t } from '../../../i18n'
@@ -11,12 +12,10 @@ import { formatSize } from './detailWords'
 import { splitFrontMatter } from './frontMatter'
 
 const CODE_BOX_STYLE = {
-  background: 'var(--bg-secondary)',
+  background: 'var(--surface-elevated)',
   border: '1px solid var(--border)',
   fontFamily: 'var(--font-code)',
 } as const
-
-const BUTTON_CLASS = 'rounded px-1 underline enabled:hover:bg-[var(--row-hover-bg)]'
 
 export function FileBody({
   text,
@@ -29,11 +28,7 @@ export function FileBody({
   /** "Open in editor"; `null` = the file has no place the OS may open (the read answered no `open`). */
   onOpen: (() => void) | null
 }) {
-  const openButton = onOpen ? (
-    <button type="button" className={BUTTON_CLASS} onClick={onOpen}>
-      {t('libraryDetail.openInEditor')}
-    </button>
-  ) : null
+  const openButton = onOpen ? <TextLink onClick={onOpen}>{t('libraryDetail.openInEditor')}</TextLink> : null
   if (text.text == null) {
     return (
       <div className="flex flex-col items-start gap-1">
@@ -68,7 +63,7 @@ function MarkdownText({ text }: { text: string }) {
   return (
     <>
       {split ? (
-        <pre aria-label={t('libraryDetail.frontMatter')} data-front-matter="" className="overflow-auto rounded p-1 whitespace-pre-wrap" style={CODE_BOX_STYLE}>
+        <pre aria-label={t('libraryDetail.frontMatter')} data-front-matter="" className="m-0 overflow-auto rounded-[var(--radius-control)] px-2 py-1.5 whitespace-pre-wrap" style={CODE_BOX_STYLE}>
           {split.yaml}
         </pre>
       ) : null}

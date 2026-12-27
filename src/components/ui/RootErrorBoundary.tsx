@@ -11,6 +11,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 
 import { reportStart } from '../../device/startReport'
 import { t } from '../../i18n'
+import { Button } from './Button'
 
 interface RootErrorBoundaryProps {
   children: ReactNode
@@ -55,20 +56,10 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
       >
         <div>{t('window.renderFailed')}</div>
         <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={this.redraw}
-            className="rounded border border-border bg-surface px-3 py-1 hover:bg-elevated"
-          >
-            {t('window.redraw')}
-          </button>
-          <button
-            type="button"
-            onClick={this.reload}
-            className="rounded border border-border bg-surface px-3 py-1 hover:bg-elevated"
-          >
+          <Button onClick={this.redraw}>{t('window.redraw')}</Button>
+          <Button kind="main" onClick={this.reload}>
             {t('window.reload')}
-          </button>
+          </Button>
         </div>
       </div>
     )

@@ -2,8 +2,10 @@
 //   (Enter or [Apply]) or with "Browse…" (the shell's folder picker — `os_pick_folder`, screen-only, ADR-0496); a change is one
 //   `agent.setWorkspace` (the LLM's command), then the agent's reads go again. Locked (`agent.presets` `workspace_lock`) = read-only
 //   with the reason in one line; while a change is out, Apply and Browse… do nothing and a line says so (a pick that lands then
-//   waits in the field). A refusal shows at the field from its code + args (`workspace-locked {reason}` — `changing` is known only
-//   from such a refusal — and `workspace-not-found {cwd, why}`, a timeout included); it stays until the next try.
+//   waits in the field). A refusal is worded from its code + args (`workspace-locked {reason}` — `changing` is known only from such a
+//   refusal — and `workspace-not-found {cwd, why}`, a timeout included). One that refuses the folder still in the field is the field's error
+//   and goes when that text is edited or given up (Esc); any other failure, a timeout too, is a line of its own under the field, until
+//   the next try.
 // ADR-0386
 
 import { useEffect, useRef, useState } from 'react'
@@ -16,6 +18,9 @@ import { escapeControls } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
 import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { refreshAgentPresets } from '../../slots/library/libraryQueries'
+import { Button } from '../ui/Button'
+import { TextField } from '../ui/Field'
+import { FIELD_ROW_BUTTONS, FIELD_ROW_FAILURE } from './EditorSection'
 import { failureText } from './presetWords'
 
 /** `workspace-not-found`'s `why` when the folder did not answer in time (agent `launch.rs` `STAT_TIMED_OUT`). */
@@ -67,8 +72,11 @@ export function refusalText(e: unknown): string {
   return t('agentPresets.setFailed', { why: failureText(e) })
 }
 
-const BUTTON =
-  'shrink-0 rounded px-1 enabled:hover:bg-[var(--row-hover-bg)] disabled:opacity-40 aria-disabled:opacity-40 aria-disabled:hover:bg-transparent'
+/** The daemon looked at the folder and will not take it — a folder that did not answer in time may be fine. */
+function refusesFolder(e: unknown): boolean {
+  const args = (e instanceof BusCommandError ? e.args?.args : null) as Record<string, unknown> | null | undefined
+  return reasonCode(e) === 'workspace-not-found' && args?.why !== STAT_TIMED_OUT
+}
 
 export interface WorkspaceFieldProps {
   agentId: string
@@ -90,9 +98,11 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
   const setTypedNow = (now: string | null) => {
     typedRef.current = now
     setTyped(now)
+    setFailure(was => (was?.ofText ? null : was))
   }
   const [busy, setBusy] = useState(false)
-  const [refusal, setRefusal] = useState<string | null>(null)
+  /** Why the last try did not go through; `ofText` = it is about the text in the field. */
+  const [failure, setFailure] = useState<{ text: string; ofText: boolean } | null>(null)
   const locked = lock !== null
 
   useEffect(() => {
@@ -110,7 +120,7 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
   const apply = (next: string) => {
     if (busyRef.current || locked) return
     setBusyNow(true)
-    setRefusal(null)
+    setFailure(null)
     agentClient
       .busCommand('agent.setWorkspace', { target: agentId, cwd: next })
       .then(
@@ -123,13 +133,14 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
           }
           void refreshAgentPresets(agentId)
         },
-        (e: unknown) => setRefusal(refusalText(e)),
+        (e: unknown) =>
+          setFailure({ text: refusalText(e), ofText: refusesFolder(e) && typedRef.current?.trim() === next }),
       )
       .finally(() => setBusyNow(false))
   }
   const browse = () => {
     if (busyRef.current || locked) return
-    setRefusal(null)
+    setFailure(null)
     pickFolder(t('agentPresets.pickTitle')).then(
       picked => {
         if (picked === null) return
@@ -138,7 +149,8 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
         setTypedNow(picked)
         if (!busyRef.current) apply(picked)
       },
-      (e: unknown) => setRefusal(t('agentPresets.pickFailed', { why: escapeControls(e instanceof Error ? e.message : String(e)) })),
+      (e: unknown) =>
+        setFailure({ text: t('agentPresets.pickFailed', { why: escapeControls(e instanceof Error ? e.message : String(e)) }), ofText: false }),
     )
   }
   // The field shows the stored folder with the OS's separators; what is typed goes out as typed.
@@ -146,17 +158,14 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
   const changed = typed !== null && typed.trim() !== '' && typed !== cwd && typed !== shown
 
   return (
-    <div className="flex flex-col gap-0.5 px-1 py-0.5" data-workspace-field="">
-      <div className="flex min-w-0 items-center gap-1">
-        <input
+    <div data-workspace-field="">
+      <div className="flex min-w-0 items-start gap-1.5 px-1 pb-1">
+        <TextField
           ref={inputRef}
-          type="text"
           aria-label={t('agentPresets.folderPath')}
-          className="min-w-0 flex-1 rounded px-1"
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)', color: 'var(--text)' }}
           value={typed ?? shown}
-          // Read-only, not disabled, while the change is out — a disabled field would drop the focus to <body>.
-          readOnly={locked || busy}
+          disabled={locked}
+          readOnly={busy}
           spellCheck={false}
           onChange={e => setTypedNow(e.target.value)}
           onKeyDown={e => {
@@ -170,44 +179,38 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
               setTypedNow(null)
             }
           }}
+          error={failure?.ofText ? failure.text : undefined}
+          help={
+            busy || locked ? (
+              <>
+                {busy ? (
+                  <p role="status" data-workspace-busy="">
+                    {t('agentPresets.lockChanging')}
+                  </p>
+                ) : null}
+                {locked ? (
+                  <p role="status" data-workspace-lock={lock}>
+                    {lockText(lock)}
+                  </p>
+                ) : null}
+              </>
+            ) : undefined
+          }
         />
-        {changed && !locked ? (
-          // aria-disabled, not disabled, while a change is out: a disabled button would drop its focus to <body>.
-          <button
-            ref={applyRef}
-            type="button"
-            aria-disabled={busy}
-            className={BUTTON}
-            style={{ border: '1px solid var(--border)' }}
-            onClick={() => apply(typed.trim())}
-          >
-            {t('agentPresets.apply')}
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={BUTTON}
-          style={{ border: '1px solid var(--border)' }}
-          disabled={locked}
-          aria-disabled={busy}
-          onClick={browse}
-        >
-          {t('agentPresets.browse')}
-        </button>
+        <div className={FIELD_ROW_BUTTONS}>
+          {changed && !locked ? (
+            <Button small ref={applyRef} disabled={busy} onClick={() => apply(typed.trim())}>
+              {t('agentPresets.apply')}
+            </Button>
+          ) : null}
+          <Button small disabled={locked || busy} onClick={browse}>
+            {t('agentPresets.browse')}
+          </Button>
+        </div>
       </div>
-      {busy ? (
-        <p role="status" className="text-muted" data-workspace-busy="">
-          {t('agentPresets.lockChanging')}
-        </p>
-      ) : null}
-      {locked ? (
-        <p role="status" className="text-muted" data-workspace-lock={lock}>
-          {lockText(lock)}
-        </p>
-      ) : null}
-      {refusal !== null ? (
-        <p role="alert" style={{ color: 'var(--cue-warning)' }}>
-          {refusal}
+      {failure !== null && !failure.ofText ? (
+        <p role="alert" className={FIELD_ROW_FAILURE}>
+          {failure.text}
         </p>
       ) : null}
     </div>

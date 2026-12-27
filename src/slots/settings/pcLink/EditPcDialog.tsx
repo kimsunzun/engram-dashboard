@@ -1,6 +1,9 @@
-// ADR-0463: the edit dialog of one listed PC (PRD R6a) — its ID (read-only), its name and, while External direct is on, its direct
-//   address; [Close] and [Save] at the right. Removing a PC is its row's [Remove] (`PcConnectionTab.tsx`), never this dialog's — one
+// ADR-0463: the edit dialog of one listed PC (PRD R6a) — its name, its direct address, its ID and, while it is linked, how the link runs (both
+//   read-only); [Cancel] and [Save] at the right. Removing a PC is its row's Remove… (`PcConnectionTab.tsx`), never this dialog's — one
 //   dialog at a time (ADR-0518 d2).
+// ★The address field is always there★ (ui-rules R37): unavailable, with the reason, while External direct is off. The address the link runs on
+//   shows under it, said to be found automatically unless it is the one typed in. ★The route is what the daemon says now★ (R36): a link can start
+//   over the relay and turn direct while the dialog is open; nothing said = nothing shown.
 // ★[Save] sends only the values on screen, and only those that differ★ (`peers.rename`, then `peers.setAddress` — an empty address
 //   clears it), as one lock group (`useDaemonWait`) across both, each with its own deadline; the fields are read-only meanwhile.
 //   ★A typed value is a draft only while its word differs from the saved value★ (ADR-0512's card rule, PRD O15): it ends when the
@@ -8,26 +11,29 @@
 //   elsewhere to something else keeps a pending draft on screen and pending — [Save] then sends it over that value. ★After a refusal★ the dialog reads the
 //   list (`peerStore.read`): its own answer brings the saved values, so a field that landed is no longer pending and [Save] then sends
 //   only the rest; a read that failed or was overtaken says the state may be out of date. ★After no answer★ it infers nothing: the
-//   line says the change may or may not have been made, the fields stay and [Save] and [Close] are on again. Nothing here turns
+//   line says the change may or may not have been made, the fields stay and both buttons are on again. Nothing here turns
 //   exposure on.
 // ★A name the daemon's name rule refuses (`pcName.ts`) is never sent★: its line shows under the field and [Save] stays off; a name the
 //   daemon still refuses shows its refusal.
 // A PC removed while the dialog is open → it says so and offers only [Close].
-// ★While [Save] waits, Esc does nothing★; [Close] closes (what landed stays, the outcome is then only logged — `daemonWait.tsx`). A
+// ★While [Save] waits, Esc does nothing★; the way out says Close, as after a [Save] that did not land whole — it takes nothing back (what
+//   landed stays, the outcome is then only logged — `daemonWait.tsx`). A
 //   press on the backdrop never closes it (`Modal`).
 // ADR-0394
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { runAsHuman } from '../../../commands/registry'
-import { useDaemonWait, WaitLabel } from '../../../components/ui/daemonWait'
+import { Button } from '../../../components/ui/Button'
+import { useDaemonWait } from '../../../components/ui/daemonWait'
+import { Dialog } from '../../../components/ui/Dialog'
+import { TextField } from '../../../components/ui/Field'
 import { t } from '../../../i18n'
-import { Modal } from '../../../components/ui/Modal'
 import { usePeerStore } from '../../../store/peerStore'
-import { DialogField, PlainButton } from './dialogParts'
+import { ReadOnlyValue } from './dialogParts'
 import { pcNameError } from './pcName'
-import { Btn, groupId, input, muted, NoticeLine, Outside, peerCall, Sentence, type Notice } from './peerUi'
+import { groupId, NoticeLine, Outside, peerCall, SendButton, Sentence, type Notice } from './peerUi'
 
 /**
  * A field's value: what the person typed, else the saved value (`null` = the PC is gone). Typed text whose word equals the saved
@@ -77,9 +83,6 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const nameField = useRef<HTMLInputElement>(null)
   const modalBox = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const titleId = useId()
-  const nameInput = useId()
-  const addressInput = useId()
 
   useEffect(() => {
     mounted.current = true
@@ -90,8 +93,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   }, [])
 
   const gone = pc === null
-  // A PC gone takes [Save] away, and a push turning External direct off takes the address field away: when the focus went with them,
-  //   it goes to [Close] once gone, else to the name field — never to the body, where Esc would miss the dialog. The focus on the
+  // A PC gone takes [Save] away: when the focus went with it, it goes to [Close] — never to the body, where Esc would miss the dialog. The focus on the
   //   dialog box itself (a press on its text) stays. While a modal above (main's approval popup) makes this dialog inert it cannot take
   //   the focus; it is placed when this dialog is on top again.
   const lead = () => {
@@ -100,18 +102,23 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
     if (gone) closeButton.current?.focus()
     else nameField.current?.focus()
   }
-  useEffect(lead, [gone, direct]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(lead, [gone]) // eslint-disable-line react-hooks/exhaustive-deps
   const newName = name.pending()
   const newAddress = direct ? address.pending() : undefined
   const nameError = newName !== undefined ? pcNameError(newName) : null
   const canSave =
     !wait.waiting && !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== '' && nameError === null
 
+  // A [Save] was sent: what it changed is not taken back by leaving.
+  const [sent, setSent] = useState(false)
+  const inUse = pc?.route === 'direct' ? (pc.address_in_use ?? null) : null
+
   const save = async () => {
     const result = await wait.run(
       async () => {
         setRefusal(undefined)
         setReadFailed(false)
+        setSent(true)
         // ADR-0519: an address refused after the rename landed says the name was saved.
         let renamed = false
         if (newName !== undefined) {
@@ -140,90 +147,96 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   }
 
   return (
-    <Modal
+    <Dialog
       testId="pc-edit-overlay"
-      labelledBy={titleId}
-      maxWidth={460}
-      fill
+      title={<Sentence text={t('pcLink.editTitle', { name: '{name}' })} values={{ name: lastName.current }} />}
+      maxWidth={440}
       boxRef={modalBox}
       onTopAgain={lead}
-      onKeyDown={e => {
-        if (e.key === 'Escape') {
-          e.preventDefault()
-          e.stopPropagation()
-          if (!wait.waiting) onClose()
-        }
+      onEscape={() => {
+        if (!wait.waiting) onClose()
       }}
-    >
-      <div data-testid="pc-edit-dialog">
-        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-          <Sentence text={t('pcLink.editTitle', { name: '{name}' })} values={{ name: lastName.current }} />
-        </h2>
-        <div style={{ margin: '0 0 8px' }}>
-          <div style={muted}>{t('pcLink.id')}</div>
-          <div data-testid="pc-edit-id">
-            <Outside mono>{groupId(id)}</Outside>
-          </div>
-        </div>
-        <DialogField label={t('pcLink.name')} inputId={nameInput}>
-          <input
-            ref={nameField}
-            id={nameInput}
-            data-testid="pc-edit-name"
-            aria-invalid={!gone && nameError !== null ? true : undefined}
-            readOnly={gone || wait.waiting}
-            style={input}
-            value={name.text}
-            onBlur={name.blur}
-            onChange={e => {
-              name.set(e.target.value)
-              setRefusal(undefined)
-            }}
-          />
-          {!gone && nameError !== null && (
-            <div role="alert" data-testid="pc-edit-name-error" style={{ color: 'var(--status-danger)' }}>
-              {t(nameError)}
-            </div>
-          )}
-        </DialogField>
-        {direct && (
-          <DialogField label={t('peers.address')} inputId={addressInput}>
-            <input
-              id={addressInput}
-              data-testid="pc-edit-address"
-              readOnly={gone || wait.waiting}
-              style={input}
-              value={address.text}
-              onBlur={address.blur}
-              onChange={e => {
-                address.set(e.target.value)
-                setRefusal(undefined)
-              }}
-            />
-          </DialogField>
-        )}
-        {gone && (
-          <div role="alert" data-testid="pc-edit-gone" style={{ margin: '0 0 8px' }}>
-            {t('pcLink.alreadyRemoved')}
-          </div>
-        )}
-        <NoticeLine notice={refusal} />
-        {readFailed && (
-          <div role="status" data-testid="pc-edit-read-failed" style={{ ...muted, marginTop: 4 }}>
-            {t('pcLink.readFailedStale')}
-          </div>
-        )}
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
-          <PlainButton buttonRef={closeButton} testId="pc-edit-close" onClick={onClose}>
-            {t('pcLink.close')}
-          </PlainButton>
+      actions={
+        <>
+          <Button ref={closeButton} testId="pc-edit-close" onClick={onClose}>
+            {gone || sent ? t('pcLink.close') : t('peers.cancel')}
+          </Button>
           {!gone && (
-            <Btn testId="pc-edit-save" off={!canSave} onClick={() => void save()}>
-              <WaitLabel wait={wait} tag="save" label={t('peers.save')} busyLabel={t('pcLink.saving')} />
-            </Btn>
+            <SendButton
+              kind="main"
+              testId="pc-edit-save"
+              wait={wait}
+              tag="save"
+              disabled={!canSave}
+              label={t('peers.save')}
+              busyLabel={t('pcLink.saving')}
+              onClick={() => void save()}
+            />
           )}
-        </div>
+        </>
+      }
+    >
+      {/* The space a field has above it further down: here there is no line between the title and it. */}
+      <div className="pt-2.5">
+        <TextField
+          ref={nameField}
+          testId="pc-edit-name"
+          label={t('pcLink.name')}
+          help={<Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: name.text.trim() }} />}
+          error={!gone && nameError !== null && t(nameError)}
+          readOnly={gone || wait.waiting}
+          value={name.text}
+          onBlur={name.blur}
+          onChange={e => {
+            name.set(e.target.value)
+            setRefusal(undefined)
+          }}
+        />
       </div>
-    </Modal>
+      <TextField
+        testId="pc-edit-address"
+        label={t('pcLink.addressOptional')}
+        help={
+          <>
+            <div>{direct ? t('pcLink.addressHelp') : t('pcLink.addressOff')}</div>
+            {inUse !== null && (
+              <div data-testid="pc-edit-address-in-use">
+                <Sentence
+                  text={inUse === pc?.address ? t('pcLink.addressInUse', { address: '{address}' }) : t('pcLink.addressFound', { address: '{address}' })}
+                  values={{ address: inUse }}
+                />
+              </div>
+            )}
+          </>
+        }
+        disabled={!direct}
+        readOnly={gone || wait.waiting}
+        value={address.text}
+        onBlur={address.blur}
+        onChange={e => {
+          address.set(e.target.value)
+          setRefusal(undefined)
+        }}
+      />
+      <ReadOnlyValue label={t('pcLink.id')} testId="pc-edit-id">
+        <Outside mono>{groupId(id)}</Outside>
+      </ReadOnlyValue>
+      {(pc?.route === 'direct' || pc?.route === 'relay') && (
+        <ReadOnlyValue label={t('pcLink.route')} testId="pc-edit-route">
+          {pc.route === 'direct' ? t('pcLink.routeDirect') : t('pcLink.routeRelay')}
+        </ReadOnlyValue>
+      )}
+      {gone && (
+        <p role="alert" data-testid="pc-edit-gone">
+          {t('pcLink.alreadyRemoved')}
+        </p>
+      )}
+      <NoticeLine notice={refusal} />
+      {readFailed && (
+        <p role="status" data-testid="pc-edit-read-failed">
+          {t('pcLink.readFailedStale')}
+        </p>
+      )}
+    </Dialog>
   )
 }

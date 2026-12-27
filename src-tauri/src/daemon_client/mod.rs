@@ -34,12 +34,12 @@ use std::time::Instant;
 use engram_dashboard_base::sync;
 use engram_dashboard_command::{CommandError, CommandFuture, ErrorCode};
 use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, AgentInfo};
-use engram_dashboard_transport::{Clock, Dialer};
+use engram_dashboard_transport::{Clock, Dialer, Policy};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use connection::AttachedSink;
-pub use connection::{HandshakeError, PinnedFailure, StartAttempt};
+pub use connection::{HandshakeError, LinkChange, PinnedFailure, StartAttempt};
 pub use connection::{
     LAUNCH_CALLER_WAIT, LAUNCH_CLASS_ENVELOPES, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS,
 };
@@ -114,9 +114,27 @@ pub enum Band {
     Account { unverified: bool },
     /// This device has no PC to connect to yet, so nothing was dialed and nothing is retried.
     NoPcAdded,
+    /// The PC does not have this device on its list. `removed` = it let the device in before, so it took it off, and nothing asks again by itself; otherwise the
+    /// PC has not added it yet, and the app keeps asking while it is in front.
+    // ADR-0554
+    NotAdded { removed: bool },
+    /// The PC has this device on its list, but lets no phone connect now. The app keeps asking while it is in front.
+    AccessOff,
+    /// The PC speaks another protocol version. `older` = the side to update; `null` = the PC's answer did not say which.
+    OtherVersion { older: Option<OlderSide> },
     /// The last daemon start was refused before a spawn: the data folder's drive does not store file ACLs (FAT / exFAT), or
     /// `unreadable` = whether it does could not be read (ADR-0399).
     Volume { unreadable: bool },
+}
+
+/// The side with the older protocol version ([`Band::OtherVersion`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum OlderSide {
+    /// This app.
+    App,
+    Pc,
 }
 
 /// Why the data folder's drive refused Engram before a spawn (ADR-0399) — the typed cause the shell band shows, translated where shown
@@ -237,7 +255,7 @@ pub struct DaemonClient {
     /// The peer watch — what the daemon is told about the app; the UI phase changes it. A leaf lock; the want is queued to the driver
     ///   inside it, so the queue order is the order of the wants.
     peer: Arc<Mutex<PeerWatch>>,
-    /// The last relayed peer state — the driver writes it, a page's read takes a copy ([`peer_cache`]).
+    /// The last relayed peer state and agent rows — the driver writes them, a page's read takes a copy ([`peer_cache`]).
     peer_cache: Arc<PeerStateCache>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
     pub(crate) link: connection::LinkClient,
@@ -250,6 +268,26 @@ pub(crate) struct LinkParts {
     pub dialer: Arc<dyn Dialer>,
     pub source: Arc<dyn link::endpoint::EndpointSource>,
     pub attached: Arc<dyn AttachedSink>,
+    pub rules: LinkRules,
+}
+
+/// What a runner decides about the link itself.
+pub(crate) struct LinkRules {
+    /// What follows when the daemon refuses.
+    // ADR-0554
+    pub refusals: Arc<dyn link::after_refusal::RefusalRule>,
+    pub policy: Policy,
+}
+
+impl LinkRules {
+    /// For the daemon of this machine: a refusal ends the attempts, everything else is retried without limit.
+    // ADR-0346
+    pub(crate) fn local() -> Self {
+        Self {
+            refusals: Arc::new(link::after_refusal::StopAtOnce),
+            policy: connection::link_policy(),
+        }
+    }
 }
 
 /// The client's own runtime, handed to its production constructor. `setup` may run outside a tokio context where `Handle::current()` panics, so it is a dedicated multi-thread runtime (spike §2). `Err` = it could not be built; the caller reports it and goes on without daemon commands.
@@ -294,6 +332,7 @@ impl DaemonClient {
                 dialer: engram_dashboard_transport::testing::MemoryNetwork::new().dialer(),
                 source: Arc::new(NoDaemonAnywhere),
                 attached: Arc::new(NoAttachedSink),
+                rules: LinkRules::local(),
             },
             Arc::new(NoDaemonEvents),
             Arc::new(NoAgentNames),
@@ -318,11 +357,13 @@ impl DaemonClient {
             dialer,
             source,
             attached,
+            rules,
         } = link;
         Self::around_link(
             rt,
             owned_rt,
             attached,
+            rules,
             events,
             names,
             refusals,
@@ -338,6 +379,7 @@ impl DaemonClient {
         rt: Handle,
         owned_rt: Option<Arc<tokio::runtime::Runtime>>,
         attached: Arc<dyn AttachedSink>,
+        rules: LinkRules,
         events: Arc<dyn DaemonEvents>,
         names: Arc<dyn AgentNamesSink>,
         refusals: Arc<RefusalAlerts>,
@@ -360,6 +402,7 @@ impl DaemonClient {
                 usage: usage.clone(),
                 peer_cache: peer_cache.clone(),
                 attached,
+                rules,
             },
         );
         Self {
@@ -482,6 +525,31 @@ impl DaemonClient {
         self.link.close();
     }
 
+    /// The app left the front. Contract of these three: `LinkClient`. A runner whose app is always there (a PC's) calls none of them.
+    // ADR-0554
+    pub fn app_hidden(&self) {
+        self.link.app_hidden();
+    }
+
+    /// The app is in front again after `away`, by the wall clock.
+    pub fn app_in_front(&self, away: std::time::Duration) {
+        self.link.app_in_front(away);
+    }
+
+    pub fn network_changed(&self) {
+        self.link.network_changed();
+    }
+
+    /// Ends the link, runs `change` and connects anew, in one step no other connect can enter; for [`LinkChange::AnotherDaemon`] what the shell and the pages keep of this daemon goes
+    /// ([`events::DaemonEvents::daemon_replaced`]). Requests that wait for an answer fail as after any lost link. Contract: `LinkClient::replace_link`.
+    pub fn replace_link(
+        &self,
+        what: LinkChange,
+        change: Box<dyn FnOnce() + Send>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        self.link.replace_link(what, change)
+    }
+
     // ── T6a: invoke command request/reply plane (spawn/kill/interrupt/write/resize/…) ─────────
     /// Sends a side-effect command through the driver and awaits the daemon's reply (matched by request_id); failure as text only — contract · flow in [`Self::send_command_with_origin`].
     pub async fn send_command(&self, cmd: AgentCommand) -> Result<AgentEvent, String> {
@@ -591,6 +659,11 @@ impl DaemonClient {
     /// The last peer state relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
     pub(crate) fn peer_state_cached(&self) -> Option<engram_dashboard_protocol::PeerState> {
         self.peer_cache.current()
+    }
+
+    /// The last agent rows of the other PCs relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
+    pub(crate) fn peer_agents_cached(&self) -> Option<engram_dashboard_protocol::PeerAgents> {
+        self.peer_cache.current_agents()
     }
 
     /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under

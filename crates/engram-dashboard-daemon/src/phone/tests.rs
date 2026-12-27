@@ -43,7 +43,7 @@ fn phone_id() -> PeerId {
 }
 
 #[derive(Default)]
-struct MemStore(Mutex<StoredProfiles>);
+pub(crate) struct MemStore(Mutex<StoredProfiles>);
 
 impl ProfileStore for MemStore {
     fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {

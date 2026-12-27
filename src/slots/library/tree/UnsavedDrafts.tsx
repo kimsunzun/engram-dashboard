@@ -9,33 +9,21 @@
 // Screen only: the LLM cannot reach a person's draft (G52).
 // ADR-0525 · ADR-0338 decision 10
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, TriangleAlert } from 'lucide-react'
 
 import { runLibraryScreenCommand } from '../../../api/libraryScreenCommand'
 import { draftFailureText, presetDrafts } from '../../../api/presetDrafts'
 import { useUnsavedDrafts, watchDrafts } from '../../../components/preset/draftSummary'
 import { draftRefusalText, saveOutcomeText } from '../../../components/preset/presetWords'
+import { Button } from '../../../components/ui/Button'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
-import FloatingLayer from '../../../components/ui/FloatingLayer'
 import type { Rect } from '../../../components/ui/floatingPlacement'
+import { PopupSurface } from '../../../components/ui/PopupSurface'
+import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
 import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
 import { pathKey } from '../../../lib/libraryPath'
-
-const POPOVER_STYLE: CSSProperties = {
-  minWidth: 240,
-  maxWidth: 420,
-  padding: 6,
-  background: 'var(--bg-secondary)',
-  border: '1px solid var(--border)',
-  borderRadius: 4,
-  boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
-  boxSizing: 'border-box',
-  zIndex: 1000,
-}
-
-const BUTTON = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
 /** Shows `path` as a preset in the library slot the shell picks, an unlocked one first (ADR-0524). */
 async function showPreset(path: string): Promise<void> {
@@ -137,29 +125,31 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
 
   return (
     <>
-      <button
-        ref={buttonRef}
-        type="button"
-        data-testid="drafts-unsaved"
-        className="flex shrink-0 items-center gap-0.5 rounded px-0.5 hover:bg-[var(--row-hover-bg)]"
-        aria-haspopup="dialog"
-        aria-expanded={open !== null}
-        title={unwritten ? t('presetDrafts.unwritten') : t('presetDrafts.unsavedList')}
-        style={{ color: unwritten ? 'var(--cue-warning)' : 'var(--cue-unsaved)' }}
-        onClick={toggle}
-      >
-        {unwritten ? <TriangleAlert size={12} aria-label={t('presetDrafts.unwritten')} /> : null}
-        {rows.length > 0 ? <span>{t('presetDrafts.unsavedCount', { n: String(rows.length) })}</span> : null}
-        <ChevronDown size={12} aria-hidden="true" />
-      </button>
+      {/* A line of its own under the head's name and buttons: beside them it left no room for the name. */}
+      <div className="flex basis-full px-1">
+        <Button
+          small
+          ref={buttonRef}
+          testId="drafts-unsaved"
+          aria-haspopup="dialog"
+          aria-expanded={open !== null}
+          title={unwritten ? t('presetDrafts.unwritten') : t('presetDrafts.unsavedList')}
+          onClick={toggle}
+        >
+          {unwritten ? <TriangleAlert aria-label={t('presetDrafts.unwritten')} style={{ color: 'var(--cue-warning)' }} /> : null}
+          {rows.length > 0 ? <span>{t('presetDrafts.unsavedCount', { n: String(rows.length) })}</span> : null}
+          <ChevronDown aria-hidden="true" />
+        </Button>
+      </div>
       {open !== null ? (
-        <FloatingLayer
+        <PopupSurface
           ref={popRef}
           anchor={{ kind: 'side', rect: open, side: 'bottom' }}
           role="dialog"
           aria-label={t('presetDrafts.unsavedList')}
           data-engram-overlay="1"
-          style={POPOVER_STYLE}
+          className="p-1.5"
+          style={{ minWidth: 240, maxWidth: 420, zIndex: 1000, fontSize: '13px' }}
           onTabHidden={() => setOpen(null)}
           onContextMenu={e => e.stopPropagation()}
           onKeyDown={e => {
@@ -170,8 +160,8 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
           }}
         >
           {unwritten ? (
-            <p role="alert" className="m-0 flex items-center gap-1 pb-1" style={{ color: 'var(--cue-warning)' }}>
-              <TriangleAlert size={12} aria-hidden="true" className="shrink-0" />
+            <p role="alert" className="m-0 flex items-center gap-1.5 px-2 py-1" style={{ color: 'var(--cue-warning)' }}>
+              <TriangleAlert size={14} aria-hidden="true" className="shrink-0" />
               {t('presetDrafts.unwritten')}
             </p>
           ) : null}
@@ -180,12 +170,17 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
               const why = failed.get(pathKey(row.path))
               return (
                 <li key={row.path} className="flex flex-col">
-                  <button type="button" data-autofocus className={`${BUTTON} truncate text-left`} title={row.path} onClick={() => openRow(row.path)}>
+                  <SoftDisabledButton
+                    data-autofocus
+                    className="truncate rounded-[var(--radius-control)] px-2 py-1.5 text-left leading-5 hover:bg-[var(--row-hover-bg)] focus-visible:-outline-offset-2"
+                    title={row.path}
+                    onClick={() => openRow(row.path)}
+                  >
                     {row.path}
                     {row.saving ? <span className="text-muted"> · {t('presetDrafts.rowSaving')}</span> : null}
-                  </button>
+                  </SoftDisabledButton>
                   {why !== undefined ? (
-                    <span role="alert" className="px-1 wrap-anywhere" style={{ color: 'var(--cue-warning)' }}>
+                    <span role="alert" className="px-2 pb-1 wrap-anywhere" style={{ color: 'var(--cue-warning)' }}>
                       {why}
                     </span>
                   ) : null}
@@ -194,19 +189,19 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
             })}
           </ul>
           {line !== null ? (
-            <p role="alert" className="m-0 py-1 wrap-anywhere" style={{ color: 'var(--cue-warning)' }}>
+            <p role="alert" className="m-0 px-2 py-1 wrap-anywhere" style={{ color: 'var(--cue-warning)' }}>
               {line}
             </p>
           ) : null}
-          <div className="flex justify-end gap-1 pt-1">
-            <button type="button" className={BUTTON} style={{ border: '1px solid var(--border)' }} disabled={busy || rows.length === 0} onClick={() => void discardAll()}>
+          <div className="mt-1.5 flex flex-wrap justify-end gap-2 border-t border-border px-1 pt-2 pb-1">
+            <Button small danger disabled={busy || rows.length === 0} onClick={() => void discardAll()}>
               {t('presetDrafts.discardAll')}
-            </button>
-            <button type="button" className={BUTTON} style={{ border: '1px solid var(--accent)', color: 'var(--accent)' }} disabled={busy || rows.length === 0} onClick={saveAll}>
+            </Button>
+            <Button small kind="main" disabled={busy || rows.length === 0} onClick={saveAll}>
               {t('presetDrafts.saveAll')}
-            </button>
+            </Button>
           </div>
-        </FloatingLayer>
+        </PopupSurface>
       ) : null}
       {dialog}
     </>

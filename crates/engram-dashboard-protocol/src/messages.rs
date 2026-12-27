@@ -12,7 +12,7 @@ use crate::domain::{
     EnvelopeFormat, RestoreReport, RuntimeSnapshot, SnapshotChunk, UsageLimitSnapshot,
 };
 use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId};
-use crate::peer::PeerState;
+use crate::peer::{PeerAgents, PeerState};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
@@ -387,9 +387,15 @@ pub enum AgentCommand {
     ///   [`AgentEvent::PeerStateUpdated`] to this connection now and whenever the peer state or the waiting requests change, and its
     ///   "ask the user" seam routes questions to the app (its in-app popup) instead of the OS dialog while any connection holds it
     ///   (ADR-0468).
+    /// `agents` = the daemon also sends [`AgentEvent::PeerAgentsUpdated`] to this connection, now and whenever the other PCs' agent rows
+    ///   change (ADR-0550). It does not take part in routing the questions. Absent = false (a shell built before it).
     /// ★The shell sends it, never the webview★ — it is the shell's UI phase (the shell's `forward_daemon_command` drops a webview
     ///   copy), so one page cannot keep the OS dialog away.
-    PeerSubscribe { subscribed: bool },
+    PeerSubscribe {
+        subscribed: bool,
+        #[serde(default)]
+        agents: bool,
+    },
 }
 
 /// One row of the daemon registry's **client projection** (an element of [`AgentEvent::CommandList`]).
@@ -821,6 +827,14 @@ pub enum AgentEvent {
         state: PeerState,
     },
 
+    // ADR-0550
+    /// The other PCs' agent rows — goes only to connections that asked for them ([`AgentCommand::PeerSubscribe`] `agents`). Not an answer
+    /// to a request. ★A whole snapshot★: it replaces the one before. Sent on subscribing — once the daemon knows its list — and on every
+    /// change, apart from [`Self::PeerStateUpdated`] so that an approval question never waits behind a long list.
+    PeerAgentsUpdated {
+        agents: PeerAgents,
+    },
+
     /// With request_id, a specific command failed.
     Error {
         request_id: Option<RequestId>,
@@ -1170,6 +1184,7 @@ pub enum OutputChunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peer::{PeerAgentsPc, PeerStateAgent};
     use uuid::Uuid;
 
     #[test]
@@ -2055,10 +2070,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
     }
 
-    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v15, S52).
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v16, S79).
     #[test]
     fn the_protocol_version_is_the_last_listed_bump() {
-        assert_eq!(crate::PROTOCOL_VERSION, 15);
+        assert_eq!(crate::PROTOCOL_VERSION, 16);
     }
 
     #[test]
@@ -2963,13 +2978,56 @@ mod tests {
 
     #[test]
     fn peer_subscribe_json_golden_and_roundtrip() {
-        let cmd = AgentCommand::PeerSubscribe { subscribed: true };
+        let cmd = AgentCommand::PeerSubscribe {
+            subscribed: true,
+            agents: true,
+        };
         let json = serde_json::to_string(&cmd).unwrap();
-        assert_eq!(json, r#"{"PeerSubscribe":{"subscribed":true}}"#);
+        assert_eq!(
+            json,
+            r#"{"PeerSubscribe":{"subscribed":true,"agents":true}}"#
+        );
         let back: AgentCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(json, serde_json::to_string(&back).unwrap());
         // The field is required — an empty frame must not fold into a default.
         assert!(serde_json::from_str::<AgentCommand>(r#"{"PeerSubscribe":{}}"#).is_err());
+        // ADR-0550: a shell built before the rows does not name them — it gets none.
+        assert!(matches!(
+            serde_json::from_str::<AgentCommand>(r#"{"PeerSubscribe":{"subscribed":true}}"#),
+            Ok(AgentCommand::PeerSubscribe {
+                subscribed: true,
+                agents: false
+            })
+        ));
+    }
+
+    // ADR-0550
+    #[test]
+    fn peer_agents_updated_json_golden_and_roundtrip() {
+        let ev = AgentEvent::PeerAgentsUpdated {
+            agents: PeerAgents {
+                pcs: vec![PeerAgentsPc {
+                    id: "def".into(),
+                    agents: vec![PeerStateAgent {
+                        name: "worker".into(),
+                        id: "a1".into(),
+                        state: "sleeping".into(),
+                    }],
+                    omitted: 3,
+                }],
+            },
+        };
+        let json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "PeerAgentsUpdated": { "agents": { "pcs": [{
+                "id": "def",
+                "agents": [{ "name": "worker", "id": "a1", "state": "sleeping" }],
+                "omitted": 3
+            }] } } })
+        );
+        let back: AgentEvent = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), json);
     }
 
     /// The canonical state shape is the golden in `peer` — this measures the event envelope.

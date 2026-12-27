@@ -1,79 +1,33 @@
-// peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab and its
-// dialogs): the hold (`useHold`), what counts as a move (`useGeometry` and the move stamp), the guarded and the fixed-width
-// button (`Btn`) and the two-step button (`ConfirmBtn`), and which notice a new ID gets — by the operation the daemon's answer names
+// peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab, its dialogs and the
+// approval popup): the button that waits (`SendButton`), the two-step button (`ConfirmButton`), the question drawn from the daemon's fields
+// (`RequestBody`), the answers that name its asking, and which notice a new ID gets — by the operation the daemon's answer names
 // (`id_change`), not by the button pressed or the state (`noticeOf`, `NoticeLine`); and a refusal's line by its tagged operation, code
 // and reason (`peerCall`, `refusalLine` — ADR-0519).
 
-import { StrictMode, useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { BusCommandError } from '../../../api/agentClient'
+import type { DaemonWait } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import {
-  Btn,
   CONFIRM_MS,
-  ConfirmBtn,
+  ConfirmButton,
+  fieldNotSaved,
   HOLD_MS,
-  MoveClockContext,
   NoticeLine,
+  ProblemText,
+  RequestBody,
+  RequestButtons,
+  SendButton,
   groupId,
   noticeOf,
   peerCall,
   refusalLine,
-  useGeometry,
-  useHold,
-  type MoveClock,
   type PeerOp,
 } from './peerUi'
-
-/** A fake ResizeObserver; `observers` = every observer made, each with the boxes it watches and whether it was disconnected. */
-function fakeResizeObserver() {
-  const observers: { cb: ResizeObserverCallback; targets: Element[]; disconnected: boolean }[] = []
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      private entry: { cb: ResizeObserverCallback; targets: Element[]; disconnected: boolean }
-      constructor(cb: ResizeObserverCallback) {
-        this.entry = { cb, targets: [], disconnected: false }
-        observers.push(this.entry)
-      }
-      observe(target: Element) {
-        this.entry.targets.push(target)
-      }
-      disconnect() {
-        this.entry.disconnected = true
-      }
-      unobserve() {}
-    },
-  )
-  /** Reports `box` at `width` to every live observer watching it — outside `act`, as the browser does. */
-  const resize = (box: Element, width: number) => {
-    for (const o of observers.filter(o => !o.disconnected && o.targets.includes(box))) {
-      o.cb([{ target: box, contentRect: { width, height: 40 } } as unknown as ResizeObserverEntry], {} as ResizeObserver)
-    }
-  }
-  return { observers, resize }
-}
-
-/** A scroll viewport whose content holds the root, and one marked box (a card) inside the root. */
-function GeometryProbe({ clock, seen }: { clock: MoveClock; seen: number[] }) {
-  const root = useRef<HTMLDivElement>(null)
-  const viewport = useRef<HTMLDivElement>(null)
-  seen.push(useGeometry(root, viewport, clock))
-  return (
-    <div ref={viewport} data-testid="viewport">
-      <div data-testid="content">
-        <div ref={root}>
-          <div data-peers-geom="" data-testid="card" />
-        </div>
-      </div>
-    </div>
-  )
-}
-
-const recent = (clock: MoveClock) => performance.now() - clock.last < HOLD_MS
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -81,224 +35,54 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
-  vi.unstubAllGlobals()
 })
 
-describe('useHold', () => {
-  it('is held in the very render whose key changed — not one commit later', async () => {
-    const log: [string, boolean][] = []
-    function Probe({ k }: { k: string }) {
-      log.push([k, useHold(k)])
-      return null
-    }
-    const { rerender } = render(<Probe k="a" />)
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS)
-    })
-    expect(log[log.length - 1]).toEqual(['a', false])
-    rerender(<Probe k="b" />)
-    // Every render of the new key until its own timer settles it is held — including the first.
-    const renders = log.filter(([k]) => k === 'b')
-    expect(renders[0]).toEqual(['b', true])
-    // A timer started for an older key does not settle the new one.
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS / 2)
-    })
-    expect(log[log.length - 1]).toEqual(['b', true])
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS / 2)
-    })
-    expect(log[log.length - 1]).toEqual(['b', false])
-  })
+const waitOf = (over: Partial<DaemonWait> = {}): DaemonWait => ({ run: vi.fn(), waiting: false, showing: false, tag: null, ...over })
 
-  it('a return to an already settled key (A → B → A) is held again — the hold counts changes, not values', async () => {
-    const log: [string, boolean][] = []
-    function Probe({ k }: { k: string }) {
-      log.push([k, useHold(k)])
-      return null
-    }
-    const { rerender } = render(<Probe k="a" />)
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS)
-    })
-    expect(log[log.length - 1]).toEqual(['a', false])
-    rerender(<Probe k="b" />)
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS / 2)
-    })
-    rerender(<Probe k="a" />)
-    expect(log[log.length - 1]).toEqual(['a', true])
-    // B's timer would have settled by now; A's own revision is not settled until HOLD_MS after the return.
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS / 2)
-    })
-    expect(log[log.length - 1]).toEqual(['a', true])
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS / 2)
-    })
-    expect(log[log.length - 1]).toEqual(['a', false])
-  })
+describe('SendButton', () => {
+  const button = (wait: DaemonWait) => <SendButton wait={wait} tag="yes" label="Allow" busyLabel="Allowing…" testId="btn" onClick={() => {}} />
 
-  it('a key change stamps the move clock in that render — before any effect runs', async () => {
-    const clock: MoveClock = { last: -Infinity }
-    const log: [string, boolean][] = []
-    function Probe({ k }: { k: string }) {
-      useHold(k, clock)
-      // Read during render, after the hook: an effect (or a timer) that stamped the clock would not have run yet.
-      log.push([k, recent(clock)])
-      return null
-    }
-    const { rerender } = render(<Probe k="a" />)
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS)
-    })
-    expect(recent(clock)).toBe(false)
-    rerender(<Probe k="b" />)
-    expect(log.find(([k]) => k === 'b')).toEqual(['b', true])
+  it('is off while its group waits, and says so only once its own run shows', () => {
+    const { rerender } = render(button(waitOf({ waiting: true, tag: 'yes' })))
+    const btn = screen.getByTestId('btn')
+    expect([btn.textContent, btn.getAttribute('aria-disabled'), btn.getAttribute('aria-busy')]).toEqual(['Allow', 'true', 'true'])
+    rerender(button(waitOf({ waiting: true, showing: true, tag: 'yes' })))
+    expect(btn.textContent).toBe('Allowing…')
+    rerender(button(waitOf({ waiting: true, showing: true, tag: 'no' })))
+    expect([btn.textContent, btn.getAttribute('aria-disabled'), btn.getAttribute('aria-busy')]).toEqual(['Allow', 'true', null])
   })
 })
 
-describe('useGeometry — what counts as a move', () => {
-  it.each([
-    ['the viewport scrolls', () => screen.getByTestId('viewport').dispatchEvent(new Event('scroll'))],
-    ['the window is resized', () => window.dispatchEvent(new Event('resize'))],
-    ['the window comes to the front', () => window.dispatchEvent(new Event('focus'))],
-    ['the window becomes visible', () => document.dispatchEvent(new Event('visibilitychange'))],
-  ])('%s: the clock is stamped at once, before React renders, and the counter moves', async (_name, fire) => {
-    const clock: MoveClock = { last: -Infinity }
-    const seen: number[] = []
-    render(<GeometryProbe clock={clock} seen={seen} />)
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS)
-    })
-    expect(recent(clock)).toBe(false)
-    const before = seen[seen.length - 1]
-    fire() // outside act — React has not rendered yet
-    expect(recent(clock)).toBe(true)
-    await act(async () => {})
-    expect(seen[seen.length - 1]).toBeGreaterThan(before)
-  })
-
-  it("a box's first size is not a move; a change of it is", async () => {
-    const ro = fakeResizeObserver()
-    const clock: MoveClock = { last: -Infinity }
-    const seen: number[] = []
-    render(<GeometryProbe clock={clock} seen={seen} />)
-    await act(async () => {})
-    const card = screen.getByTestId('card')
-    act(() => ro.resize(card, 300))
-    expect(recent(clock)).toBe(false)
-    const before = seen[seen.length - 1]
-    ro.resize(card, 200) // the card re-wrapped
-    expect(recent(clock)).toBe(true)
-    await act(async () => {})
-    expect(seen[seen.length - 1]).toBeGreaterThan(before)
-  })
-
-  it('the scroll content is watched — a row added above moves everything below it', async () => {
-    const ro = fakeResizeObserver()
-    const clock: MoveClock = { last: -Infinity }
-    render(<GeometryProbe clock={clock} seen={[]} />)
-    await act(async () => {})
-    const content = screen.getByTestId('content')
-    expect(ro.observers.some(o => !o.disconnected && o.targets.includes(content))).toBe(true)
-    act(() => ro.resize(content, 400)) // first size seen — not a move
-    expect(recent(clock)).toBe(false)
-    ro.resize(content, 430)
-    expect(recent(clock)).toBe(true)
-  })
-
-  it('under Strict Mode the observer that survives still watches every box', async () => {
-    const ro = fakeResizeObserver()
-    const clock: MoveClock = { last: -Infinity }
-    render(
-      <StrictMode>
-        <GeometryProbe clock={clock} seen={[]} />
-      </StrictMode>,
-    )
-    await act(async () => {})
-    expect(ro.observers.some(o => o.disconnected)).toBe(true)
-    const card = screen.getByTestId('card')
-    act(() => ro.resize(card, 300))
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS)
-    })
-    expect(recent(clock)).toBe(false)
-    ro.resize(card, 200)
-    expect(recent(clock)).toBe(true)
-  })
-})
-
-describe('Btn', () => {
-  it('a guarded press within the hold of the last move is refused, whatever the look says; after it the press acts', async () => {
-    const clock: MoveClock = { last: -Infinity }
-    const onClick = vi.fn()
-    render(
-      <MoveClockContext.Provider value={clock}>
-        <Btn guarded onClick={onClick} testId="yes">
-          yes
-        </Btn>
-      </MoveClockContext.Provider>,
-    )
-    clock.last = performance.now()
-    fireEvent.click(screen.getByTestId('yes'))
-    expect(onClick).not.toHaveBeenCalled()
-    await act(async () => {
-      vi.advanceTimersByTime(HOLD_MS)
-    })
-    fireEvent.click(screen.getByTestId('yes'))
-    expect(onClick).toHaveBeenCalledTimes(1)
-  })
-
-  it('a focused button that becomes unavailable keeps the keyboard focus — aria-disabled, not disabled — and its press does nothing', () => {
-    const onClick = vi.fn()
-    const { rerender } = render(
-      <Btn onClick={onClick} testId="btn">
-        btn
-      </Btn>,
-    )
-    const button = screen.getByTestId('btn')
-    button.focus()
-    expect(document.activeElement).toBe(button)
-    rerender(
-      <Btn off onClick={onClick} testId="btn">
-        btn
-      </Btn>,
-    )
-    expect(document.activeElement).toBe(button)
-    expect(button.hasAttribute('disabled')).toBe(false)
-    expect(button.getAttribute('aria-disabled')).toBe('true')
-    // ui-rules R16
-    expect(button.style.cursor).toBe('default')
-    fireEvent.click(button)
-    expect(onClick).not.toHaveBeenCalled()
-  })
-
-  it('a fixed-width answer button never grows past a narrow slot', () => {
-    render(
-      <Btn fixed onClick={() => {}} testId="fixed">
-        answer
-      </Btn>,
-    )
-    expect(screen.getByTestId('fixed').style.width).not.toBe('')
-    expect(screen.getByTestId('fixed').style.maxWidth).toBe('100%')
-  })
-})
-
-describe('ConfirmBtn', () => {
-  function mountConfirm(clock: MoveClock = { last: -Infinity }) {
+describe('ConfirmButton', () => {
+  function mountConfirm() {
     const onConfirm = vi.fn()
     render(
-      <MoveClockContext.Provider value={clock}>
-        <ConfirmBtn onConfirm={onConfirm} warning="warning" testId="two-step">
-          act
-        </ConfirmBtn>
-      </MoveClockContext.Provider>,
+      <ConfirmButton onConfirm={onConfirm} warning="warning" testId="two-step">
+        act
+      </ConfirmButton>,
     )
     return onConfirm
   }
 
-  it('the first click arms it; a second click within the hold is not taken; an unhurried one acts', async () => {
+  // A browser clicks a button on every keydown of a held Enter unless that keydown is prevented.
+  it('a held Enter arms it and never confirms: its repeats make no click, however long it is held', async () => {
+    const onConfirm = mountConfirm()
+    const button = screen.getByTestId('two-step')
+    const enter = (repeat: boolean) => {
+      if (fireEvent.keyDown(button, { key: 'Enter', repeat })) fireEvent.click(button, { detail: 0 })
+    }
+    enter(false)
+    expect(button.textContent).toBe(t('peers.confirmAgain'))
+    await act(async () => {
+      vi.advanceTimersByTime(HOLD_MS)
+    })
+    enter(true)
+    expect(onConfirm).not.toHaveBeenCalled()
+    enter(false)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('the first click arms it; a second click within HOLD_MS is not taken; an unhurried one acts', async () => {
     const onConfirm = mountConfirm()
     fireEvent.click(screen.getByTestId('two-step'))
     expect(screen.getByTestId('two-step').textContent).toBe(t('peers.confirmAgain'))
@@ -324,13 +108,69 @@ describe('ConfirmBtn', () => {
     expect(screen.getByTestId('two-step').textContent).toBe(t('peers.confirmAgain'))
   })
 
-  it('a press right after a move is refused — it does not even arm', async () => {
-    const clock: MoveClock = { last: -Infinity }
-    mountConfirm(clock)
-    clock.last = performance.now()
-    fireEvent.click(screen.getByTestId('two-step'))
-    await act(async () => {})
-    expect(screen.getByTestId('two-step').textContent).toBe('act')
+})
+
+const question = (over: Partial<PeerStateRequest> = {}): PeerStateRequest => ({
+  request: 'r1',
+  kind: 'add',
+  summary: 'summary',
+  agent_id: 'a1',
+  agent_name: '"builder"',
+  origin: null,
+  asked_at_ms: 0,
+  expires_in_s: 100,
+  title: 'Engram — approval needed',
+  heading: 'Agent “builder” wants to add a PC',
+  lines: ['the finished text'],
+  popup: false,
+  ...over,
+})
+
+describe('RequestBody (ADR-0549)', () => {
+  const ID = 'ab12cd34'.repeat(8)
+  const fields = question({
+    title_text: 'Agent “builder” wants to add a PC',
+    changes: [
+      { label: 'PC name', to: '"office"' },
+      { label: 'Same network', from: 'off', to: 'on' },
+    ],
+    compare_id: groupId(ID),
+    consequence: 'It may link to this PC.',
+    notes: ['It asks after mail from PC "laptop".'],
+    details: [{ label: 'Request', value: 'r1' }],
+  })
+
+  it('shows what changes, the whole ID to compare, what follows and the notes; the details only once opened', () => {
+    render(<RequestBody request={fields} />)
+    expect(screen.getByTestId('peers-request-changes').textContent).toBe(`PC name "office"Same network off → on${groupId(ID)}`)
+    expect(screen.getByTestId('peers-request-compare-id').textContent).toBe(groupId(ID))
+    expect(screen.getByText('It may link to this PC.')).toBeTruthy()
+    expect(screen.getByText('It asks after mail from PC "laptop".')).toBeTruthy()
+    expect(screen.queryByText('the finished text')).toBeNull()
+    expect(screen.queryByTestId('peers-request-details')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: t('pcLink.details') }))
+    expect(screen.getByTestId('peers-request-details').textContent).toBe('Request r1')
+  })
+
+  it('a daemon without the fields: its finished lines and who asks', () => {
+    render(<RequestBody request={question()} />)
+    expect(screen.getByTestId('peers-request-lines').textContent).toBe('the finished text')
+    expect(screen.queryByTestId('peers-request-body')).toBeNull()
+  })
+
+  it.each([
+    ['with a number the answer names it', { presentation: 7 }, { request: 'r1', presentation: 7 }],
+    ['without one nothing is added — an older daemon refuses it', {}, { request: 'r1' }],
+    ['an absent one sent as null is none', { presentation: null }, { request: 'r1' }],
+  ])('%s', (_name, over, args) => {
+    const answer = vi.fn()
+    render(<RequestButtons request={question(over)} wait={waitOf()} answer={answer} />)
+    fireEvent.click(screen.getByTestId('peers-approve'))
+    fireEvent.click(screen.getByTestId('peers-deny'))
+    expect(answer.mock.calls.map(([given]) => given)).toEqual([
+      { command: 'peers.approve', tag: 'yes', args },
+      { command: 'peers.deny', tag: 'no', args },
+    ])
   })
 })
 
@@ -398,6 +238,33 @@ describe('a refusal line (ADR-0519)', () => {
     ['not_asked', 'pcLink.reaskedNotAsked'],
   ] as const)('a re-asked request (%s) replaces the head and has no action', (reask, head) => {
     expect(refusalLine({ code: 'CONFLICT', args: { reason: 'reasked', reask, request: 'r2' }, detail: 'x', tag: 'answer' })).toStrictEqual({ head })
+  })
+
+  it('an answer to a question that changed replaces the head, has no action and shows no cause', () => {
+    const refusal = { code: 'CONFLICT', args: { reason: 'question_changed' }, detail: 'another asking', tag: 'answer' }
+    expect(refusalLine(refusal)).toStrictEqual({ head: 'pcLink.questionChanged' })
+    render(<NoticeLine notice={{ kind: 'failed', refusal }} />)
+    expect(screen.getByRole('status').textContent).toBe(en.pcLink.questionChanged)
+  })
+
+  it.each([
+    [true, 'switchHeldBack'],
+    [false, 'switchNotConfirmed'],
+  ] as const)('the switch held back names the field; refused %s', (wrong, key) => {
+    const { code, args } = fieldNotSaved('relay', wrong)
+    render(<ProblemText problem={{ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } }} noAnswer="pcLink.noAnswerSwitch" />)
+    expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.methodRelay))
+  })
+
+  // The Name is not under Connection methods, where the other lines send the person.
+  it.each([
+    [true, 'switchNameHeldBack'],
+    [false, 'switchNameNotConfirmed'],
+  ] as const)('the switch held back by the Name names it under This PC; refused %s', (wrong, key) => {
+    const { code, args } = fieldNotSaved('lan_name', wrong)
+    render(<ProblemText problem={{ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } }} noAnswer="pcLink.noAnswerSwitch" />)
+    expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.name))
+    expect(document.body.textContent).toContain(en.pcLink.thisPc)
   })
 
   const answer = (code: string | undefined, args?: Record<string, unknown>, tag: PeerOp = 'add') =>

@@ -126,6 +126,11 @@ arc-swap = "1"
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 
+# The phone's link to its PC runs over iroh; the PC's shell reaches its daemon over ws only.
+# ADR-0552
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["iroh"] }
+
 [dev-dependencies]
 # `tests/pc_boundary.rs` reads this package's sources as syntax (ADR-0551). `span-locations` = the line numbers in its findings.
 syn = { version = "2", features = ["full", "visit"] }
@@ -153,7 +158,8 @@ engram-dashboard-platform = { path = "../crates/engram-dashboard-platform", feat
 # Feature re-declaration — the link tests drive `daemon_client::link` over the transport's in-memory harness
 #   (`MemoryNetwork` · `ManualClock`). The request stays in the dev graph, so release binaries do not get it
 #   (CI `shell gate 5` checks the resolved normal graph; the `--all-targets` caveat above applies the same way).
-engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["test-support", "ws"] }
+#   `iroh` = the phone's link (`mobile/link/`), whose tests run in this package's test build on a PC (ADR-0551).
+engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["test-support", "ws", "iroh"] }
 # Temp data folder isolation for the real daemon graceful-stop round-trip test (`tests/stop_smoke.rs` · `#[ignore]`).
 tempfile = "3"
 # feature-only re-declaration — reads the docking golden (`src/layout/bands_golden.json`) bit-exactly. Without this feature serde_json

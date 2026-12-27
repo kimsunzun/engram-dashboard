@@ -5,17 +5,26 @@
 //   window takes the shell's copy of the last broadcast instead (`fetchCached`, no daemon call). While the daemon connection is not up
 //   the waiting requests are dropped (`dropRequests`). A read answer that comes back
 //   after a broadcast arrived is dropped: the broadcast is newer (copies of one connection come in order). The read leaves the agent
-//   rows out (`--agents false`), as the broadcast does: the app does not show them, and every PC's rows could grow one answer past
-//   the shell's message cap.
+//   rows out (`--agents false`), as the broadcast does: every PC's rows could grow one answer past the shell's message cap.
+// The agent tree's two values (ADR-0550): `listedPcs` = the PCs of the state, which alone says who is listed, under what name and in what
+//   state; `agentsByPc` = their agent rows, a message of its own whose every push is a whole snapshot. The rows can be behind the state, so
+//   they only fill the PCs the state lists. Both stay while the connection is not up; the next one starts from pushes of its own.
+// ★A daemon still loading its peer link does not know its list yet★ (`not_started`, no PC): `listedPcs` keeps the ones it had, none of them
+//   connected.
 // The store calls only `agentClient` (ADR-0011).
 // ADR-0394
 
 import { create } from 'zustand'
 
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
+import type { PeerAgentsPc } from '../../crates/engram-dashboard-protocol/bindings/PeerAgentsPc'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PeerStatePc } from '../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import { agentClient } from '../api/clientFactory'
 
-/** What [`PeerStoreState.read`] came to: `ok` = its own answer, also kept; `failed` = the call failed, or a broadcast or a drop came meanwhile. */
+export type ListedPc = Pick<PeerStatePc, 'id' | 'name' | 'online'>
+
+/** What [`PeerStoreState.read`] came to: `ok` = its own answer, also kept; `failed` = the call failed, or a broadcast, a drop or the answer of a later read came meanwhile. */
 export type PeerRead = { ok: PeerState } | { failed: true }
 
 interface PeerStoreState {
@@ -27,10 +36,18 @@ interface PeerStoreState {
   readFailed: boolean
   /** Times the waiting requests were dropped — a read started before the latest drop does not bring them back. */
   drops: number
+  /** The other PCs on the list, in its order; empty = none, or nothing has come yet. */
+  listedPcs: readonly ListedPc[]
+  /** The last agent rows by PC id. */
+  agentsByPc: ReadonlyMap<string, PeerAgentsPc>
   receive(state: PeerState): void
+  receiveAgents(agents: PeerAgents): void
+  /** [`fetchCached`] for the agent rows — kept unless a push or a drop came meanwhile. Does not throw. */
+  fetchCachedAgents(): Promise<void>
   /**
-   * Reads `peer.list` (the human path) and keeps the answer unless a broadcast or a drop came meanwhile; a failure is kept as
-   * `readFailed` unless a broadcast came meanwhile — a newer state is not marked stale, but one left after a drop is. Does not throw.
+   * Reads `peer.list` (the human path) and keeps the answer unless a broadcast, a drop or the answer of a later read came meanwhile; a
+   * failure is kept as `readFailed` unless a broadcast or that answer came — a newer state is not marked stale, but one left after a drop
+   * is. Does not throw.
    */
   read(): Promise<PeerRead>
   /**
@@ -46,25 +63,55 @@ interface PeerStoreState {
   dropRequests(): void
 }
 
+function byId({ pcs }: PeerAgents): ReadonlyMap<string, PeerAgentsPc> {
+  return new Map(pcs.map(pc => [pc.id, pc]))
+}
+
+/** The state and the list it names (module head). */
+function withList(state: PeerState, { listedPcs }: PeerStoreState): Pick<PeerStoreState, 'state' | 'listedPcs'> {
+  const unknown = state.state === 'not_started'
+  return { state, listedPcs: unknown ? listedPcs.map(pc => ({ ...pc, online: 'offline' })) : state.pcs }
+}
+
+/** Reads sent, and the latest whose outcome was taken: one sent before it is older, whenever its answer comes. */
+let sent = 0
+let taken = 0
+
 export const usePeerStore = create<PeerStoreState>()((set, get) => ({
   state: null,
   broadcasts: 0,
   readFailed: false,
   drops: 0,
+  listedPcs: [],
+  agentsByPc: new Map(),
 
-  receive: state => set(s => ({ state, broadcasts: s.broadcasts + 1, readFailed: false })),
+  receiveAgents: agents => set({ agentsByPc: byId(agents) }),
+
+  fetchCachedAgents: async () => {
+    const { agentsByPc: before, drops } = get()
+    try {
+      const cached = await agentClient.getCachedPeerAgents()
+      if (cached !== null && get().agentsByPc === before && get().drops === drops) set({ agentsByPc: byId(cached) })
+    } catch (e) {
+      console.warn('[peerStore] getCachedPeerAgents failed:', e)
+    }
+  },
+
+  receive: state => set(s => ({ ...withList(state, s), broadcasts: s.broadcasts + 1, readFailed: false })),
 
   read: async () => {
     const { broadcasts: before, drops } = get()
+    const n = ++sent
     try {
       const answer = (await agentClient.peerCommand('peer.list', { agents: false })) as PeerState
-      if (get().broadcasts !== before || get().drops !== drops) return { failed: true }
-      set({ state: answer, readFailed: false })
+      if (get().broadcasts !== before || get().drops !== drops || n < taken) return { failed: true }
+      taken = n
+      set(s => ({ ...withList(answer, s), readFailed: false }))
       return { ok: answer }
     } catch (e) {
       console.warn('[peerStore] peer.list failed:', e)
       // A drop meanwhile still marks it: the state left on screen is stale then too.
-      if (get().broadcasts === before) set({ readFailed: true })
+      if (get().broadcasts === before && n >= taken) set({ readFailed: true })
       return { failed: true }
     }
   },
@@ -73,7 +120,9 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
     const { broadcasts: before, drops } = get()
     try {
       const cached = await agentClient.getCachedPeerState()
-      if (cached !== null && get().broadcasts === before && get().drops === drops) set({ state: cached, readFailed: false })
+      if (cached !== null && get().broadcasts === before && get().drops === drops) {
+        set(s => ({ ...withList(cached, s), readFailed: false }))
+      }
     } catch (e) {
       console.warn('[peerStore] getCachedPeerState failed:', e)
     }

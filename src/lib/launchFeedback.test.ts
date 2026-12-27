@@ -9,7 +9,7 @@ import { LaunchRefusedError, type SpawnAnswer } from '../api/agentClient'
 import type { ProblemRow } from '../api/busTypes'
 import type { AgentInfo } from '../api/types'
 import { useLaunchNoticeQueue } from './launchNoticeQueue'
-import { handOverLaunch, handOverLaunchAnswer, loggable, receiveLaunchRefusal } from './launchFeedback'
+import { handOverLaunch, handOverLaunchAnswer, loggable, onRefusedCreate, receiveLaunchRefusal, reportRefusedCreate } from './launchFeedback'
 
 beforeEach(() => {
   busCommand.mockClear()
@@ -148,5 +148,25 @@ describe('what the launch entry points log', () => {
     )
     const plain = new Error('x')
     expect(loggable(plain)).toBe(plain)
+  })
+})
+
+// ADR-0550 decision 1
+describe('reportRefusedCreate', () => {
+  it('reaches every listener; one that throws does not keep it from the next, and a withdrawn one hears nothing', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const refusal = new LaunchRefusedError('refused', null, 'a9')
+    const heard = vi.fn(() => true)
+    const offBroken = onRefusedCreate(() => {
+      throw new Error('broken')
+    })
+    const off = onRefusedCreate(heard)
+    expect(reportRefusedCreate('a9', refusal)).toBe(true)
+    expect(heard).toHaveBeenCalledExactlyOnceWith('a9', refusal)
+    off()
+    offBroken()
+    // No tree shows the row: the caller has to show it elsewhere.
+    expect(reportRefusedCreate('a9', refusal)).toBe(false)
+    expect(heard).toHaveBeenCalledTimes(1)
   })
 })

@@ -577,6 +577,7 @@ async fn upgrade<S: WsStream>(
         origin,
         peer_key: None,
         socket_ends: ends,
+        protocol: None,
     };
     let accepted = Accepted::new(tx, rx, info, upgraded_at, permit);
     match ready.try_send(accepted) {

@@ -3,9 +3,9 @@
 // ★Empty content case (load-bearing)★: the opus family emits encrypted thinking — only a signature comes and there is no plain-text
 //   reasoning text (the basis section of ADR-0049). Even then the existence of thinking "having happened" must show, so the collapsed label is
 //   drawn but, with nothing to expand, kept non-interactive.
-import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 
+import { DisclosureButton } from '@/components/ui/DisclosureButton'
 import { cn } from '@/lib/utils'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { t } from '../../../i18n'
@@ -22,25 +22,14 @@ export function ThoughtRow({ content, streaming = false, label = 'Thought' }: Th
   const interactive = hasContent
 
   return (
-    <div className="my-1">
-      <button
-        type="button"
-        onClick={interactive ? () => setExpanded((o) => !o) : undefined}
-        aria-expanded={interactive ? expanded : undefined}
+    <div>
+      <DisclosureButton
+        open={interactive ? expanded : null}
+        onClick={() => setExpanded((o) => !o)}
         title={interactive ? undefined : t('common.contentPrivate')}
-        className={cn(
-          'flex items-center gap-1 text-[13px] text-muted select-none',
-          interactive ? 'cursor-pointer' : 'cursor-default',
-        )}
       >
-        {interactive &&
-          (expanded ? (
-            <ChevronDown className="size-3 flex-none" />
-          ) : (
-            <ChevronRight className="size-3 flex-none" />
-          ))}
         <span className={cn(streaming && 'animate-pulse')}>{label}</span>
-      </button>
+      </DisclosureButton>
 
       {interactive && expanded && (
         // ★max-h goes on the Viewport (the real scroll node), not the Root★: the Radix Viewport has overflowY:scroll
@@ -54,7 +43,7 @@ export function ThoughtRow({ content, streaming = false, label = 'Thought' }: Th
           className="mt-1 border-l border-border pl-3"
           viewportClassName="max-h-[200px]"
         >
-          <div className="text-[13px] text-muted whitespace-pre-wrap break-words">{content}</div>
+          <div className="text-[0.923em] text-muted whitespace-pre-wrap break-words">{content}</div>
         </ScrollArea>
       )}
     </div>

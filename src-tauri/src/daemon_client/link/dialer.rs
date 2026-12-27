@@ -100,6 +100,8 @@ struct Registration {
     last_known: Mutex<Option<Endpoint>>,
     /// The address of the last dials whose listener vanished, and how many in a row; any other outcome clears it.
     vanished: Mutex<Option<(Address, u32)>>,
+    /// How many dials began ([`LocalDaemonDialer::dials`]).
+    dials: AtomicU64,
 }
 
 impl Registration {
@@ -122,6 +124,8 @@ impl Registration {
 /// See the module doc. `inner` dials the resolved address — the transport's ws dialer in production.
 pub struct LocalDaemonDialer {
     inner: Arc<dyn Dialer>,
+    /// Handed to every registration's handshake ([`ShellHandshake`]).
+    waits_for_code: bool,
     next: AtomicU64,
     registrations: Mutex<HashMap<Address, Arc<Registration>>>,
 }
@@ -130,9 +134,17 @@ impl LocalDaemonDialer {
     pub fn new(inner: Arc<dyn Dialer>) -> Self {
         Self {
             inner,
+            waits_for_code: false,
             next: AtomicU64::new(0),
             registrations: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// With a rule that asks some refusals again (`RefusalRule::asks_again`), so an `Error` frame in the handshake does not end it.
+    // ADR-0554
+    pub fn waiting_for_codes(mut self, on: bool) -> Self {
+        self.waits_for_code = on;
+        self
     }
 
     /// Registers one `Registry::add` of `key` and returns the logical address, the handshake to pass to it and the registration's [`RefusalSlot`]; every call makes a new registration, also for a key registered before. `found` = the endpoint the one start's search just returned (`pc::daemon::start`) — the registration starts with it as its last-known endpoint, so a record held busy right after the search (a daemon it just spawned) still dials that daemon. Every dial still reads the record first.
@@ -152,12 +164,20 @@ impl LocalDaemonDialer {
             refusal: refusal.clone(),
             last_known: Mutex::new(found),
             vanished: Mutex::new(None),
+            dials: AtomicU64::new(0),
         });
         self.registrations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(address.clone(), registration);
-        (address, Arc::new(ShellHandshake::new(credential)), refusal)
+        let handshake = ShellHandshake::new(credential, self.waits_for_code);
+        (address, Arc::new(handshake), refusal)
+    }
+
+    /// How many dials of `address` have begun; 0 when it is not registered (any more).
+    pub(crate) fn dials(&self, address: &Address) -> u64 {
+        self.registration(address)
+            .map_or(0, |registration| registration.dials.load(Ordering::SeqCst))
     }
 
     /// Drops a registration once its peer has ended. A dial of it still running finishes against what it already holds; later dials of the address fail as unreachable.
@@ -285,6 +305,7 @@ impl Dialer for LocalDaemonDialer {
         let addr = addr.clone();
         Box::pin(async move {
             let registration = self.registration(&addr)?;
+            registration.dials.fetch_add(1, Ordering::SeqCst);
             let dialed = match self.resolve(&registration).await {
                 Ok(endpoint) => self
                     .inner
@@ -470,12 +491,18 @@ mod tests {
 
     impl Harness {
         fn start(source: Arc<dyn EndpointSource>) -> Self {
+            Self::with(source, false)
+        }
+
+        fn with(source: Arc<dyn EndpointSource>, waits_for_code: bool) -> Self {
             let net = MemoryNetwork::new();
             let recording = Arc::new(Recording {
                 net: net.clone(),
                 dialed: Mutex::new(Vec::new()),
             });
-            let dialer = Arc::new(LocalDaemonDialer::new(recording.clone()));
+            let dialer = Arc::new(
+                LocalDaemonDialer::new(recording.clone()).waiting_for_codes(waits_for_code),
+            );
             let key = DaemonKey::new("local");
             let (address, handshake, _) = dialer.register(&key, source, None);
             let clock = ManualClock::new();
@@ -685,6 +712,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_error_frame_before_a_4006_close_gives_up_instead_of_retrying() {
+        let source = ScriptedSource::new([live(5123, TOKEN_A), live(5123, TOKEN_B)]);
+        let mut h = Harness::start(source.clone());
+        let (endpoint, _) = h.next_link().await;
+
+        endpoint.push(daemon_error());
+        endpoint.reject(Close::new(CloseCode::HANDSHAKE_RETRYABLE, "stale token"));
+        assert_gave_up_rejected_after_one_dial(&mut h, &source).await;
+    }
+
+    #[tokio::test]
+    async fn an_awaited_close_code_after_an_error_frame_gives_up_when_it_is_terminal() {
+        let source = ScriptedSource::new([live(5123, TOKEN_A)]);
+        let mut h = Harness::with(source.clone(), true);
+        let (endpoint, _) = h.next_link().await;
+
+        endpoint.push(daemon_error());
+        wait_for("the frame is read", || endpoint.unread() == 0).await;
+        settle().await;
+        assert_eq!(h.state(), PeerState::Handshaking);
+        endpoint.reject(Close::new(CloseCode::HANDSHAKE_REJECTED, "auth"));
+        assert_gave_up_rejected_after_one_dial(&mut h, &source).await;
+    }
+
+    #[tokio::test]
     async fn a_bare_close_4001_gives_up_rejected_without_spending_budget() {
         let source = ScriptedSource::new([live(5123, TOKEN_A)]);
         let mut h = Harness::start(source.clone());
@@ -695,14 +747,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_frame_before_a_4006_close_gives_up_instead_of_retrying() {
-        let source = ScriptedSource::new([live(5123, TOKEN_A), live(5123, TOKEN_B)]);
-        let mut h = Harness::start(source.clone());
+    async fn an_awaited_close_code_after_an_error_frame_says_the_kind_of_the_refusal() {
+        let source = ScriptedSource::new([live(5123, TOKEN_A)]);
+        let mut h = Harness::with(source.clone(), true);
         let (endpoint, _) = h.next_link().await;
 
         endpoint.push(daemon_error());
         endpoint.reject(Close::new(CloseCode::HANDSHAKE_RETRYABLE, "stale token"));
-        assert_gave_up_rejected_after_one_dial(&mut h, &source).await;
+        // Whether that one is asked again is the driver's (`connection`).
+        wait_for("backoff", || h.state() == PeerState::Backoff).await;
+        assert!(matches!(
+            h.connect_failures().as_slice(),
+            [ConnectFailure::Rejected {
+                code: CloseCode::HANDSHAKE_RETRYABLE,
+                ..
+            }]
+        ));
     }
 
     #[tokio::test]

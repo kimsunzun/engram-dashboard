@@ -8,6 +8,7 @@ import { X } from 'lucide-react'
 
 import { fireAndForget } from '../../commands/dispatch'
 import { t } from '../../i18n'
+import { IconButton, TextLink } from '../ui/Button'
 import type { QueuedEntry } from './queuedInputReducer'
 import { keepFocusInSlot } from './slotFocus'
 
@@ -47,18 +48,17 @@ export function QueuedInputList({
       : entries.slice(entries.length - collapsedCount)
   const more = hidden > 0 && (
     <li>
-      <button
-        type="button"
+      <TextLink
         data-queued-more="1"
         // ADR-0237: expanding makes this button vanish — leave the held focus inside the area so Esc reaches that area.
         onClick={(e) => {
           setExpanded(true)
           keepFocusInSlot(e.currentTarget)
         }}
-        className="rounded px-1 text-[12px] text-muted hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+        className="text-[12px]"
       >
         {t('chat.queuedMore', { count: String(hidden) })}
-      </button>
+      </TextLink>
     </li>
   )
 
@@ -86,20 +86,18 @@ export function QueuedInputList({
               {entry.text}
             </span>
             {!handedOver && (
-              <button
-                type="button"
-                title={t('chat.queuedRemove')}
-                aria-label={t('chat.queuedRemove')}
+              <IconButton
+                small
+                label={t('chat.queuedRemove')}
                 disabled={asking}
                 // ADR-0237: this button soon locks (awaiting the cancel reply) or leaves with its row — keep the held focus inside the area so Esc reaches it.
                 onClick={(e) => {
                   fireAndForget('agent.cancelQueuedInput', { agentId, inputId: entry.id })
                   keepFocusInSlot(e.currentTarget)
                 }}
-                className="flex-none rounded p-0.5 text-muted hover:text-foreground disabled:opacity-40 disabled:hover:text-muted focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
               >
-                <X size={12} aria-hidden="true" />
-              </button>
+                <X aria-hidden="true" />
+              </IconButton>
             )}
           </li>
         )

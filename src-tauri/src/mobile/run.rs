@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use tauri::plugin::PluginApi;
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry};
 
 use super::answers::DEVICE_SCRIPT;
@@ -60,7 +61,11 @@ fn check_writable(root: &Path) -> std::io::Result<()> {
     engram_dashboard_base::writable::probe_write_in(root)
 }
 
-fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
+fn start(
+    app: &AppHandle,
+    api: &PluginApi<Wry, ()>,
+    shown: Arc<Shown>,
+) -> Result<Started, Box<dyn std::error::Error>> {
     // Nothing falls back to another folder: an app that saves somewhere else, or nowhere, without a word is worse than one that does not start.
     let root = app.path().app_data_dir()?;
     let unwritable = check_writable(&root).err().map(|e| e.to_string());
@@ -81,10 +86,11 @@ fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
     shell.boot(app, unwritable, Box::new(move || counting.begin(writable)));
     let settling = starts.clone();
     tauri::async_runtime::spawn(async move { settling.settle_in_time().await });
+    let phone_link = super::link::start(app, api, &state_dir)?;
     let connected = shell.connect(
         app,
         ConnectParts {
-            link: |_: &tokio::runtime::Handle, _| super::no_link::parts(),
+            link: |rt: &tokio::runtime::Handle, _| phone_link.parts(rt),
             windows: Arc::new(OneWindow),
             window_control: Arc::new(PhoneWindow { shown }),
             block_windows: Arc::new(NoBlockWindows),
@@ -98,6 +104,7 @@ fn start(app: &AppHandle, shown: Arc<Shown>) -> tauri::Result<Started> {
     if let Some(client) = &connected.client {
         // ADR-0372
         client.set_ui_language(crate::ui_text::Lang::from_settings(&shell.settings).code());
+        phone_link.attach(client.clone());
     }
     Ok(Started {
         shell,
@@ -154,8 +161,8 @@ pub(crate) fn run() {
     let plugin_shown = shown.clone();
     let plugin_started = started.clone();
     let start_plugin = tauri::plugin::Builder::<Wry>::new(START_PLUGIN_NAME)
-        .setup(move |app, _api| {
-            let made = start(app, plugin_shown)?;
+        .setup(move |app, api| {
+            let made = start(app, &api, plugin_shown)?;
             // A plugin's setup runs once.
             let _ = plugin_started.set(made);
             Ok(())
@@ -172,20 +179,20 @@ pub(crate) fn run() {
             let started = setup_started.get().ok_or("the start-up did not run")?;
             open_window(app.handle(), started)
         })
-        .on_window_event(move |window, event| match event {
-            WindowEvent::Resumed => {
-                shown.set(true);
-                if let Some(started) = window_started.get() {
-                    started.starts.set_suspended(false);
-                }
+        .on_window_event(move |window, event| {
+            let in_front = match event {
+                WindowEvent::Resumed => true,
+                WindowEvent::Suspended => false,
+                _ => return,
+            };
+            shown.set(in_front);
+            // Before the writes of a suspend: no dial may begin once the app left the front.
+            super::link::front(window, in_front);
+            match window_started.get() {
+                Some(started) if in_front => started.starts.set_suspended(false),
+                Some(started) => started.suspended(window.app_handle()),
+                None => {}
             }
-            WindowEvent::Suspended => {
-                shown.set(false);
-                if let Some(started) = window_started.get() {
-                    started.suspended(window.app_handle());
-                }
-            }
-            _ => {}
         })
         // The invokes a phone has beside the shared ones. What only a PC has is absent, and the page has to treat that.
         // ADR-0551
@@ -201,6 +208,12 @@ pub(crate) fn run() {
             super::invokes::window_frame,
             super::invokes::tab_drop,
             super::background::app_to_background,
+            super::link::invokes::phone_link_state,
+            super::link::invokes::phone_link_set_pc,
+            super::link::invokes::phone_link_remove_pc,
+            super::link::invokes::phone_link_ask_again,
+            super::link::invokes::phone_link_set_methods,
+            super::link::invokes::phone_link_new_id,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

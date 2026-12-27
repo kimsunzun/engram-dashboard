@@ -67,15 +67,16 @@ describe('AgentsTab', () => {
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
   })
 
-  it('shows the confirmation section and the preset attached to new agents with its grey line and its picker', async () => {
+  it('shows the confirmation section and the preset attached to new agents with its line and its picker', async () => {
     render(<AgentsTab />)
     expect(screen.getByRole('region', { name: t('settings.confirmations') })).toBeTruthy()
-    const presetSection = screen.getByRole('region', { name: t('settings.newAgentPreset') })
-    expect(screen.getByTestId('settings-new-agent-preset').textContent).toBe(t('presetEditorC.pickerHint'))
+    const presetSection = screen.getByRole('region', { name: t('settings.newAgents') })
+    expect(presetSection.textContent).toContain(t('settings.newAgentPreset') + t('presetEditorC.pickerHint'))
     const picker = screen.getByTestId('new-agent-preset-button')
     expect(presetSection.contains(picker)).toBe(true)
     await waitFor(() => expect(picker.textContent).toContain(t('presetEditorC.pickerDefault')))
-    expect(button().textContent).toBe(t('settings.resetHidden'))
+    expect(button().textContent).toBe(t('settings.reset'))
+    expect(screen.getByTestId('settings-reset').textContent).toContain(t('settings.resetHidden'))
   })
 
   it('with none hidden the button is disabled and says "None hidden"', () => {
@@ -124,7 +125,7 @@ describe('AgentsTab', () => {
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
   })
 
-  it('a refused reset shows the reason under the button and leaves it usable', async () => {
+  it('a refused reset shows the reason in its row and leaves the button usable', async () => {
     push('detach-default')
     render(<AgentsTab />)
     ipc.invoke.mockImplementationOnce(async () => {

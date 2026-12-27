@@ -42,6 +42,8 @@ export function bandView(band: Band | null, connectionError: string | null): Ban
     return { kind: 'volume', cause: { kind: band.unreadable ? 'volume_unreadable' : 'unprotected_volume' } }
   }
   if (band.kind === 'no_pc_added') return { kind: 'no_pc_added', cause: null }
+  // The bands of a phone's PC (not added · access off · other version) have no words here yet, and `parseBand` hands none on.
+  if (band.kind !== 'not_connected') return { kind: 'not_connected', cause: null }
   if (band.refused) return { kind: 'not_connected', cause: { kind: 'refused' } }
   return { kind: 'not_connected', cause: connectionError ? { kind: 'error', message: connectionError } : null }
 }

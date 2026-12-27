@@ -1,7 +1,7 @@
 // ApprovalPopup (ADR-0468) — main's in-app approval popup over the real peer store, the real `peers.*` commands and the real modal
 // stack; only the daemon call, the shortcut pause and the window API are fakes. Measures: one question at a time (only the `popup` row)
-// with "{n} more waiting", the modal's 1 s guard on every button and Esc after each attention event (the focus on the box, no layout-move
-// hold), ✕ / Esc = deny, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
+// with "{n} more waiting", the modal's 1 s hold on every button and Esc once per question (the focus on the box, nothing the window does holds it again),
+// Esc = deny, the question from the daemon's fields and the asking its answer names, one put off left out, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
 // topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise, and the answers on the waiting piece — each
 // reply settling only its own answer, no answer never kept as a refusal, `NOT_FOUND` said as "no longer waiting" (T-206).
 
@@ -129,9 +129,9 @@ const popup = () => screen.queryByTestId('approval-popup-overlay')
 const box = () => within(screen.getByTestId('approval-popup-overlay')).getByRole('alertdialog')
 const inPopup = () => within(box())
 const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
-/** The answer buttons of the shown question, in order (the ✕ is not one). */
-const answers = () =>
-  Array.from(box().querySelectorAll<HTMLButtonElement>('[data-request] button')).map(b => b.textContent)
+/** The answer buttons of the shown question, in order. */
+const answerButtons = () => Array.from(box().querySelectorAll<HTMLButtonElement>('.ui-dialog-actions button'))
+const answers = () => answerButtons().map(b => b.textContent)
 const answerCalls = () => client.peerCommand.mock.calls.filter(([name]) => name !== 'peer.list')
 
 beforeEach(() => {
@@ -165,11 +165,32 @@ describe('what it shows', () => {
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
     expect(inPopup().getByText('second')).toBeTruthy()
     expect(inPopup().queryByText('first')).toBeNull()
-    expect(screen.getByRole('alertdialog', { name: 'Engram — approval needed' })).toBeTruthy()
+    expect(screen.getByRole('alertdialog', { name: 'second' })).toBeTruthy()
     expect(screen.getByTestId('approval-popup-more').textContent).toBe(t('pcLink.moreWaiting', { count: '2' }))
 
     push([request('rename', { request: 'r2', heading: 'second', popup: true })])
     expect(screen.queryByTestId('approval-popup-more')).toBeNull()
+  })
+
+  // ADR-0549 decision 6
+  it('a question put off is neither shown nor counted', () => {
+    render(<ApprovalPopup />)
+    const later = system('acceptList', { request: 's1', put_off: true })
+    push([request('add', { popup: true }), later])
+    expect(screen.queryByTestId('approval-popup-more')).toBeNull()
+    push([{ ...later, popup: true }])
+    expect(popup()).toBeNull()
+  })
+
+  it('draws the question from the daemon\'s fields: who wants to do what as the title, the change, the ID to compare; the buttons outside what scrolls', () => {
+    render(<ApprovalPopup />)
+    const id = 'ab12 '.repeat(16).trim()
+    push([request('add', { popup: true, title_text: 'Agent “builder” wants to add a PC', changes: [{ label: 'PC name', to: '"office"' }], compare_id: id, consequence: 'c' })])
+    expect(screen.getByRole('alertdialog', { name: 'Agent “builder” wants to add a PC' })).toBe(box())
+    expect(inPopup().getByTestId('peers-request-compare-id').textContent).toBe(id)
+    const scrolls = inPopup().getByTestId('peers-request-body').parentElement!
+    expect(scrolls.style.overflowY).toBe('auto')
+    expect(answerButtons().some(b => scrolls.contains(b))).toBe(false)
   })
 
   it('goes when the daemon moves the flag off, and shows the next flagged question in its place', () => {
@@ -183,23 +204,42 @@ describe('what it shows', () => {
 })
 
 describe('answers', () => {
-  it('Allow, the third answer, the plain no and ✕ all wait out the 1 s hold when the question appears; the focus stays on the box', async () => {
+  it('Allow and Deny wait out the 1 s hold when the question appears; the focus stays on the box', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     const allow = inPopup().getByTestId('peers-approve')
     const deny = inPopup().getByTestId('peers-deny')
-    const stop = inPopup().getByTestId('peers-deny-stop')
-    const close = screen.getByTestId('approval-popup-close')
     expect(document.activeElement).toBe(box())
-    expect([isOff(allow), isOff(deny), isOff(stop), isOff(close)]).toEqual([true, true, true, true])
-    for (const b of [allow, deny, stop, close]) await click(b)
+    expect([isOff(allow), isOff(deny)]).toEqual([true, true])
+    for (const b of [allow, deny]) await click(b)
     expect(answerCalls()).toEqual([])
 
     await pastHold()
-    expect([isOff(allow), isOff(deny), isOff(stop), isOff(close)]).toEqual([false, false, false, false])
+    expect([isOff(allow), isOff(deny)]).toEqual([false, false])
     expect(document.activeElement).toBe(box())
-    await click(stop)
-    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1', stop_asking: true }]])
+    await click(deny)
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
+  })
+
+  // ADR-0549: the answer names the asking on screen.
+  it('an answer to a question that changed meanwhile is refused: the same dialog shows the new one, held for its first second, and the next answer names it', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true, title_text: 'old question', presentation: 1 })])
+    await pastHold()
+    const changed = state([request('add', { popup: true, title_text: 'new question', presentation: 2 })])
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.approve') throw new BusCommandError({ code: 'CONFLICT', message: 'another asking', args: { reason: 'question_changed' } })
+      return name === 'peer.list' ? changed : {}
+    })
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1', presentation: 1 }]])
+    // The read after the refusal brought it.
+    expect(screen.getByRole('alertdialog', { name: 'new question' })).toBe(box())
+    expect(inPopup().getByRole('status').textContent).toBe(en.pcLink.questionChanged)
+    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(true)
+    await pastHold()
+    await click(inPopup().getByTestId('peers-deny'))
+    expect(answerCalls()[1]).toEqual(['peer.deny', { request: 'r1', presentation: 2 }])
   })
 
   it('a new question is held again — the hold starts when it appears', async () => {
@@ -213,17 +253,6 @@ describe('answers', () => {
     await pastHold()
     await click(allow)
     expect(answerCalls()).toEqual([['peer.approve', { request: 'r2' }]])
-  })
-
-  it('✕ denies — once its hold is over (a click aimed at main can land on it)', async () => {
-    render(<ApprovalPopup />)
-    push([request('add', { popup: true })])
-    await click(screen.getByTestId('approval-popup-close'))
-    expect(answerCalls()).toEqual([])
-    await pastHold()
-    await click(screen.getByTestId('approval-popup-close'))
-    expect(screen.getByTestId('approval-popup-close').getAttribute('aria-label')).toBe(t('pcLink.popupClose'))
-    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
   })
 
   it('Esc does nothing for 1 s after the question appears and denies after it; the focus stays on the box', async () => {
@@ -263,65 +292,50 @@ describe('answers', () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     const deny = inPopup().getByTestId('peers-deny')
-    const stop = inPopup().getByTestId('peers-deny-stop')
-    const close = screen.getByTestId('approval-popup-close')
     const allow = inPopup().getByTestId('peers-approve')
     expect(fireEvent.keyDown(box(), { key: 'Tab' })).toBe(false)
     expect(document.activeElement).toBe(deny)
     box().focus()
     fireEvent.keyDown(box(), { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(allow)
-    // From a button the modal's trap goes by page order: ✕ first, the third answer last.
-    stop.focus()
-    fireEvent.keyDown(stop, { key: 'Tab' })
-    expect(document.activeElement).toBe(close)
-    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(stop)
+    // From a button the modal's trap goes by page order.
+    fireEvent.keyDown(allow, { key: 'Tab' })
+    expect(document.activeElement).toBe(deny)
+    fireEvent.keyDown(deny, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(allow)
   })
 
-  it('every attention event rearms the guard: the box takes the focus, every button and Esc are held again for 1 s', async () => {
+  // ADR-0547: the click that brings Engram to the front acts.
+  it.each([
+    ['the window gets the focus', () => window.dispatchEvent(new Event('focus'))],
+    ['the page becomes visible', () => document.dispatchEvent(new Event('visibilitychange'))],
+    ['the window is resized', () => window.dispatchEvent(new Event('resize'))],
+  ])('%s after its first second: nothing is held, the focus stays where the person put it, and Allow acts at once', async (_name, happen) => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
     fireEvent.keyDown(box(), { key: 'Tab' })
-    const deny = inPopup().getByTestId('peers-deny')
-    expect(document.activeElement).toBe(deny)
-    for (const event of ['focus', 'visibilitychange'] as const) {
-      act(() => {
-        ;(event === 'focus' ? window : document).dispatchEvent(new Event(event))
-      })
-      expect(document.activeElement).toBe(box())
-      const allow = inPopup().getByTestId('peers-approve')
-      const close = screen.getByTestId('approval-popup-close')
-      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([true, true, true])
-      for (const b of [allow, deny, close]) await click(b)
-      expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
-      await act(async () => {})
-      expect(answerCalls()).toEqual([])
-      await pastHold()
-      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([false, false, false])
-      fireEvent.keyDown(box(), { key: 'Tab' })
-      expect(document.activeElement).toBe(deny)
-    }
-  })
-
-  it('a layout move holds nothing — Allow acts at once', async () => {
-    render(<ApprovalPopup />)
-    push([request('add', { popup: true })])
-    await pastHold()
-    act(() => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(false)
+    act(() => void happen())
+    expect(document.activeElement).toBe(inPopup().getByTestId('peers-deny'))
     await click(inPopup().getByTestId('peers-approve'))
     expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
   })
 
-  it('the question\'s heading describes the dialog', () => {
+  it('a push that changes the rows around the question does not hold it again', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    push([request('add', { popup: true }), request('rename', { request: 'r2' })])
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
+  })
+
+  it('the question describes the dialog its heading names', () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true, heading: 'Allow it?' })])
+    expect(screen.getByRole('alertdialog', { name: 'Allow it?' })).toBe(box())
     const described = document.getElementById(box().getAttribute('aria-describedby') as string)
-    expect(described?.textContent).toBe('Allow it?')
+    expect(described?.textContent).toContain('Approving adds it.')
   })
 
   it('a press on the backdrop answers nothing and keeps the focus inside', async () => {
@@ -351,7 +365,7 @@ describe('answers', () => {
     expect(popup()).toBeNull()
   })
 
-  it('a refusal that comes after a push took the row away still shows — the answers off, ✕ closes it and sends nothing', async () => {
+  it('a refusal that comes after a push took the row away still shows — [Close] in place of the answers closes it and sends nothing', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -363,9 +377,8 @@ describe('answers', () => {
     push([])
     await act(async () => refuse(new Error('INTERNAL: could not save the decision')))
     expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    expect(answers()).toEqual([t('pcLink.close')])
     const close = inPopup().getByTestId('approval-popup-close')
-    expect(close.getAttribute('aria-label')).toBe(t('pcLink.close'))
     const sentBefore = answerCalls().length
     await click(close)
     expect(popup()).toBeNull()
@@ -410,6 +423,34 @@ describe('answers', () => {
     push([request('add')])
     expect(popup()).toBeNull()
     push([])
+    expect(popup()).toBeNull()
+  })
+
+  // ADR-0549 decision 6
+  it('a question put off in another window after an answer here was refused: only the outcome and [Close] stay', async () => {
+    render(<ApprovalPopup />)
+    const question = (over: Partial<PeerStateRequest>) => system('acceptList', { presentation: 1, ...over })
+    push([question({ popup: true })])
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.approve') throw new BusCommandError({ code: 'INTERNAL', message: 'not saved' })
+      return name === 'peer.list' ? state([question({ popup: true })]) : {}
+    })
+    await click(inPopup().getByTestId('peers-accept'))
+    expect(answers()).toEqual([t('peers.notNow'), t('peers.acceptList')])
+    push([question({ put_off: true, presentation: 2 })])
+    expect(inPopup().getByRole('status').textContent).toContain('not saved')
+    expect(answers()).toEqual([t('pcLink.close')])
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(popup()).toBeNull()
+    expect(answerCalls()).toHaveLength(1)
+  })
+
+  it('a question put off in another window while it is only shown goes', async () => {
+    render(<ApprovalPopup />)
+    push([system('acceptList', { popup: true, presentation: 1 })])
+    push([system('acceptList', { put_off: true, presentation: 2 })])
     expect(popup()).toBeNull()
   })
 
@@ -498,22 +539,20 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
   const noAnswer = () => new CommandDeadlineError('peer.deny', 10_000)
   const notFound = () => new BusCommandError({ code: 'NOT_FOUND', message: 'no request r1 is waiting' })
 
-  it('the answers and ✕ are off at once while an answer waits; only the pressed one says Denying… after 1 s', async () => {
+  it('the answers are off at once while an answer waits; only the pressed one says Denying… after 1 s', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
     holdCommand('peer.deny')
     await click(inPopup().getByTestId('peers-deny'))
-    for (const id of ['peers-approve', 'peers-deny', 'peers-deny-stop', 'approval-popup-close']) expect(isOff(inPopup().getByTestId(id))).toBe(true)
+    for (const id of ['peers-approve', 'peers-deny']) expect(isOff(inPopup().getByTestId(id))).toBe(true)
     expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
-    await click(inPopup().getByTestId('approval-popup-close'))
     expect(answerCalls()).toHaveLength(1)
     await act(async () => {
       vi.advanceTimersByTime(SHOW_AFTER_MS)
     })
     expect(inPopup().getByTestId('peers-deny').textContent).toBe(t('pcLink.denying'))
     expect(inPopup().getByTestId('peers-approve').textContent).toBe(t('peers.approve'))
-    expect(inPopup().getByTestId('peers-deny-stop').textContent).toBe(t('peers.denyAndStop'))
   })
 
   it('no answer: the line stays and the answers come back on while the request is listed; its row going then closes the popup', async () => {
@@ -524,23 +563,22 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     await click(inPopup().getByTestId('peers-deny'))
     await reply({ error: noAnswer() })
     expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
-    for (const id of ['peers-approve', 'peers-deny', 'peers-deny-stop', 'approval-popup-close']) expect(isOff(inPopup().getByTestId(id))).toBe(false)
+    for (const id of ['peers-approve', 'peers-deny']) expect(isOff(inPopup().getByTestId(id))).toBe(false)
     // Not a refusal: nothing keeps the question up once the daemon no longer lists it.
     pushOnly([])
     expect(popup()).toBeNull()
   })
 
-  it('after no answer ✕ still denies; a repeat to a question already answered says it is no longer waiting, and that stays when the row goes', async () => {
+  it('after no answer Esc still denies; a repeat to a question already answered says it is no longer waiting, and that stays when the row goes', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
     const first = holdCommand('peer.deny')
     await click(inPopup().getByTestId('peers-deny'))
     await first({ error: noAnswer() })
-    const close = inPopup().getByTestId('approval-popup-close')
-    expect(close.getAttribute('aria-label')).toBe(t('pcLink.popupClose'))
     const repeat = holdCommand('peer.deny')
-    await click(close)
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
     expect(answerCalls()).toEqual([
       ['peer.deny', { request: 'r1' }],
       ['peer.deny', { request: 'r1' }],
@@ -549,13 +587,12 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
     pushOnly([])
     expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
-    expect(inPopup().getByTestId('approval-popup-close').getAttribute('aria-label')).toBe(t('pcLink.close'))
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
     expect(answerCalls()).toHaveLength(2)
   })
 
-  it('a refusal that comes before the push removing the row survives that push — ✕ then closes it', async () => {
+  it('a refusal that comes before the push removing the row survives that push — [Close] then closes it', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -567,7 +604,7 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(false)
     pushOnly([])
     expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    expect(inPopup().queryByTestId('peers-approve')).toBeNull()
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
   })
@@ -597,15 +634,15 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
 
 describe('buttons per kind (the tab\'s, in their dialog form)', () => {
   it.each<[string, PeerStateRequest, string[], string]>([
-    ['an agent request', request('add', { popup: true }), [t('peers.approve'), t('peers.deny'), t('peers.denyAndStop')], t('peers.deny')],
-    ['the trusted-list question', system('acceptList', { popup: true }), [t('peers.acceptList'), t('peers.notNow'), t('peers.notThisRun')], t('peers.notNow')],
-    ['the adopt question', system('adopt', { popup: true }), [t('peers.adopt'), t('peers.notThisRun'), t('peers.startFresh')], t('peers.notThisRun')],
+    ['an agent request', request('add', { popup: true }), [t('peers.deny'), t('peers.approve')], t('peers.deny')],
+    ['the trusted-list question', system('acceptList', { popup: true }), [t('peers.notNow'), t('peers.acceptList')], t('peers.notNow')],
+    ['the adopt question', system('adopt', { popup: true }), [t('peers.startFresh'), t('peers.notThisRun'), t('peers.adopt')], t('peers.notThisRun')],
   ])('%s', async (_name, r, labels, plainNo) => {
     render(<ApprovalPopup />)
     push([r])
     expect(answers()).toEqual(labels)
     // Every answer is held when the question appears; after the hold all are open and the first Tab lands on the plain no.
-    const buttons = Array.from(box().querySelectorAll<HTMLButtonElement>('[data-request] button'))
+    const buttons = answerButtons()
     expect(buttons.map(b => isOff(b))).toEqual(labels.map(() => true))
     await pastHold()
     expect(buttons.map(b => isOff(b))).toEqual(labels.map(() => false))
@@ -613,14 +650,16 @@ describe('buttons per kind (the tab\'s, in their dialog form)', () => {
     expect((document.activeElement as HTMLElement).textContent).toBe(plainNo)
   })
 
-  it('the trusted-list question: "Not this run" (its third answer) waits out the hold too', async () => {
+  it('the adopt question offers no yes the daemon would refuse — its other answers stand', () => {
     render(<ApprovalPopup />)
-    push([system('acceptList', { popup: true })])
-    await click(inPopup().getByText(t('peers.notThisRun')))
-    expect(answerCalls()).toEqual([])
-    await pastHold()
-    await click(inPopup().getByText(t('peers.notThisRun')))
-    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1', stop_asking: true }]])
+    push([system('adopt', { popup: true, takes_yes: false })])
+    expect(answers()).toEqual([t('peers.startFresh'), t('peers.notThisRun')])
+  })
+
+  it('none of them is filled or takes the accent — nothing invites an unread press (ADR-0549 decision 3)', () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    expect(answerButtons().map(b => b.dataset.kind)).toEqual(['ordinary', 'ordinary'])
   })
 
   it('Start fresh is behind its confirm — a second click no sooner than the hold', async () => {
@@ -663,7 +702,7 @@ describe('the window', () => {
     expect(confirm.hasAttribute('inert')).toBe(false)
   })
 
-  it('on top again when a modal above it closes — the box takes the focus and the hold starts over', async () => {
+  it('on top again when a modal above it closes — the box takes the focus, the rest of a multi-click answers nothing, and the next press acts', async () => {
     function Above() {
       const ref = useRef<HTMLDivElement>(null)
       useModalLayer(ref)
@@ -686,13 +725,14 @@ describe('the window', () => {
     above.unmount()
     expect(screen.getByTestId('approval-popup-overlay').hasAttribute('inert')).toBe(false)
     expect(document.activeElement).toBe(box())
-    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
-    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(true)
-    fireEvent.keyDown(box(), { key: 'Escape' })
+    const allow = inPopup().getByTestId('peers-approve')
+    expect(isOff(allow)).toBe(false)
+    fireEvent.mouseDown(allow, { detail: 2 })
+    fireEvent.click(allow, { detail: 2 })
+    fireEvent.keyDown(box(), { key: 'Escape', repeat: true })
     await act(async () => {})
     expect(answerCalls()).toEqual([])
-    await pastHold()
-    expect(document.activeElement).toBe(box())
+    fireEvent.keyUp(box(), { key: 'Escape' })
     fireEvent.keyDown(box(), { key: 'Escape' })
     await act(async () => {})
     expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])

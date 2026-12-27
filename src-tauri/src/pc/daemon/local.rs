@@ -22,7 +22,7 @@ use crate::daemon_client::connection::DAEMON;
 use crate::daemon_client::link::DaemonKey;
 #[cfg(test)]
 use crate::daemon_client::AgentNamesSink;
-use crate::daemon_client::{DaemonClient, LinkParts, DAEMON_MESSAGE_MAX_BYTES};
+use crate::daemon_client::{DaemonClient, LinkParts, LinkRules, DAEMON_MESSAGE_MAX_BYTES};
 
 /// One per process (`Arc<LocalDaemon>`, managed in setup) — absent, like the client, when the client's runtime could not be made.
 pub struct LocalDaemon {
@@ -52,6 +52,7 @@ impl LocalLink {
                 data_dir.to_path_buf(),
             )),
             attached: admission.clone(),
+            rules: LinkRules::local(),
         };
         let local = Self {
             data_dir: data_dir.to_path_buf(),
@@ -126,11 +127,40 @@ impl LocalDaemon {
         stop: StopPorts,
         start: StartPorts,
     ) -> Self {
+        Self::new_with_rules(
+            rt,
+            dialer,
+            source,
+            clock,
+            events,
+            names,
+            refusal_notice,
+            stop,
+            start,
+            LinkRules::local(),
+        )
+    }
+
+    /// [`Self::new_on_link`] with another runner's rules for the link.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_rules(
+        rt: Handle,
+        dialer: Arc<dyn engram_dashboard_transport::Dialer>,
+        source: Arc<dyn crate::daemon_client::link::endpoint::EndpointSource>,
+        clock: Arc<dyn Clock>,
+        events: Arc<dyn crate::daemon_client::events::DaemonEvents>,
+        names: Arc<dyn AgentNamesSink>,
+        refusal_notice: Arc<dyn crate::daemon_client::refusal::RefusalNotice>,
+        stop: StopPorts,
+        start: StartPorts,
+        rules: LinkRules,
+    ) -> Self {
         let admission = Arc::new(LaunchAdmission::new(rt.clone(), clock.clone()));
         let link = LinkParts {
             dialer,
             source,
             attached: admission.clone(),
+            rules,
         };
         let client = DaemonClient::new_on_link(rt, clock, link, events, names, refusal_notice);
         Self::around(Arc::new(client), stop, start, admission)

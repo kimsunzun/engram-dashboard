@@ -30,6 +30,8 @@ mod ids;
 mod messages;
 // ADR-0394: the peer state the app shows (the PC connection tab, the approval popup).
 mod peer;
+// ADR-0389 · ADR-0552: the ID of a PC or a phone and its text forms.
+pub mod peer_id;
 // ADR-0231: placeholder for the seq of an output event that could not be carried — the daemon sink and the shell relay share one set.
 mod placeholder;
 mod secret;
@@ -54,7 +56,8 @@ pub use messages::{
     StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
-    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
+    PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
+    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStatePhone,
     PeerStateRequest,
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
@@ -146,8 +149,33 @@ pub use secret::Secret;
 ///   [`AgentFailureKind::RuntimeFailed`] and the profile's `last_failure_reason`. Old shell + new daemon: a list carrying
 ///   a preparing row fails to decode as a whole, so every agent vanishes from the tree.
 ///
+/// - v16: the other PCs' agents (ADR-0550) — `AgentCommand::PeerSubscribe.agents` + [`AgentEvent::PeerAgentsUpdated`]. Same axis as v9:
+///   an old daemon drops the unknown field and never sends the rows, and the new agent tree then shows every other PC as one without
+///   agents, with nothing loud. (New daemon + old shell: the field is absent = false, no rows
+///   are sent and the old tree shows what it always did — not a reason.)
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 15;
+/// The question fields and the put-off mark of [`PeerStateRequest`], and `route` · `address_in_use` of [`PeerStatePc`] (ADR-0549) — every
+/// one is absent-tolerant and says less, never something else: a new page behind an old daemon shows the old lines and no route; an old
+/// page behind a new daemon drops the unknown keys, and lists a question put off as one more waiting, which it is. `presentation` goes back
+/// with an answer only when the row had one, so an old daemon never gets the argument; without it the answer counts as before. The switch turning
+/// Same network on (ADR-0548 decision 5) is decided and reported by the daemon — either page shows the methods that daemon has on.
+/// Phones (ADR-0552) — `PeerState::phone_access` · `phones` and `PeerStateKnock::kind`, and the `phone.*` bus commands: a new page behind
+/// an old daemon reads "access off, no phones", which is so there; an old page behind a new daemon drops the keys. Its one wrong reading is
+/// loud enough: a phone asking to connect shows there as a PC, and adding it as one gives it no more than mail.
+pub const PROTOCOL_VERSION: u32 = 16;
+
+/// The name of the protocol a phone speaks to a daemon over iroh: the messages of this crate, one JSON message per text frame, as the
+/// PC app sends them (ADR-0552, the name ADR-0388 reserved). The other protocol of the same endpoint, between PCs, is the daemon's own.
+pub const PHONE_LINK_PROTOCOL: &[u8] = b"engram/shell/1";
+
+/// Engram's own mDNS service: a PC announces itself on the same network under it, and phones and other PCs look there for its addresses. Both ends must use it.
+// ADR-0465
+pub const LAN_SERVICE: &str = "engram-peer";
+
+/// The byte cap of one message on a phone's link, both directions — the cap of the PC app's link, so nothing passes on one and not on the
+/// other. Both ends must use it.
+pub const PHONE_LINK_MAX_MESSAGE_BYTES: usize = 16 << 20;

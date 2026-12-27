@@ -1,5 +1,5 @@
 // The title row's share of TRD S26-window-chrome §10-3 — layout order · draggable area attributes · number badge · window buttons (registry commands · state · accessibility ·
-//   main/popout third) · dimming · waiting mode · chrome shape. The tab bar itself is a placeholder child (the tab bar's share = `TabBar.test.tsx`).
+//   main/popout third) · settings button · dimming · waiting mode · chrome shape. The tab bar itself is a placeholder child (the tab bar's share = `TabBar.test.tsx`).
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +17,9 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) =
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
 
+import '../../../commands/settingsCommands' // `settings.open` (ADR-0462), which the settings button runs
 import '../../../commands/tabCommands' // Registration of `window.*` that the buttons call (in production `commands/contributions.ts`)
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../../api/testing/fakeKeybindingsClient'
 import type { WindowFrame, WindowFrameSource } from '../dock/windowFrame'
 import { __resetMinSizeReportForTest, minWindowSizeSettled } from './minSizeReport'
 import TitleRow from './TitleRow'
@@ -26,6 +28,8 @@ import { en } from '../../../i18n/en'
 import { askedLeave, register as registerPanel } from '../../../slots/settings/leaveCheck'
 import LeavePrompt from '../../../slots/settings/LeavePrompt'
 import { useViewStore, type CachedView } from '../../../store/viewStore'
+import type { KeybindingsClient } from '../../../api/keybindingsClient'
+import { t } from '../../../i18n'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
 declare function require(id: string): { readFileSync(p: string, enc: string): string }
@@ -62,13 +66,14 @@ function fakeFrame(initial: WindowFrame | null = FRAME) {
   }
 }
 
-function renderRow(o: { label?: string; number?: number | null; standby?: boolean; frame?: WindowFrameSource } = {}) {
+function renderRow(o: { label?: string; number?: number | null; standby?: boolean; frame?: WindowFrameSource; keybindings?: KeybindingsClient } = {}) {
   return render(
     <TitleRow
       label={o.label ?? 'main'}
       number={o.number === undefined ? 1 : o.number}
       standby={o.standby}
       frame={o.frame ?? fakeFrame().source}
+      keybindings={o.keybindings}
     >
       <div data-testid="tab-bar" />
     </TitleRow>,
@@ -76,6 +81,10 @@ function renderRow(o: { label?: string; number?: number | null; standby?: boolea
 }
 
 const row = () => screen.getByTestId('title-row')
+const gear = () => screen.getByTestId('tab-settings')
+/** The row's parts in order — a cell that only holds a button counts as that button. */
+const parts = () =>
+  [...row().children].map(el => (el as HTMLElement).dataset.testid ?? (el.firstElementChild as HTMLElement).dataset.testid)
 const button = (id: 'caption-minimize' | 'caption-maximize' | 'caption-close') => screen.getByTestId(id)
 const controlCalls = () => invokeMock.mock.calls.filter(c => c[0] === 'window_control')
 const DRAG = 'data-tauri-drag-region'
@@ -90,14 +99,10 @@ afterEach(() => {
 })
 
 describe('TitleRow — layout · drag spot', () => {
-  it('row order = tab bar → empty drag spot → number marker → window buttons (minimize → maximize → third)', () => {
+  // ui-rules R41: the settings button is at the right end, next to the window number.
+  it('row order = tab bar → empty drag spot → settings → number marker → window buttons (minimize → maximize → third)', () => {
     renderRow({ number: 4 })
-    expect([...row().children].map(el => (el as HTMLElement).dataset.testid)).toEqual([
-      'tab-bar',
-      'title-grab-gap',
-      'window-number',
-      'caption-buttons',
-    ])
+    expect(parts()).toEqual(['tab-bar', 'title-grab-gap', 'tab-settings', 'window-number', 'caption-buttons'])
     expect([...screen.getByTestId('caption-buttons').children].map(el => (el as HTMLElement).dataset.testid)).toEqual([
       'caption-minimize',
       'caption-maximize',
@@ -105,23 +110,34 @@ describe('TitleRow — layout · drag spot', () => {
     ])
   })
 
-  it('drag spot = the row itself · empty drag spot (a valueless attribute — itself only) · absent on marker · button · tab bar spot', () => {
+  it('drag spot = the row itself · empty drag spot (a valueless attribute — itself only) · absent on settings · marker · button · tab bar spot', () => {
     renderRow()
     expect(row().getAttribute(DRAG)).toBe('')
     expect(screen.getByTestId('title-grab-gap').getAttribute(DRAG)).toBe('')
-    for (const id of ['window-number', 'caption-buttons', 'caption-minimize', 'caption-maximize', 'caption-close', 'tab-bar']) {
+    for (const id of ['tab-settings', 'window-number', 'caption-buttons', 'caption-minimize', 'caption-maximize', 'caption-close', 'tab-bar']) {
       expect(screen.getByTestId(id).hasAttribute(DRAG), id).toBe(false)
     }
   })
 
-  it('only the tab bar shrinks — empty drag spot (42) · marker · buttons do not shrink', () => {
+  it('only the tab bar shrinks — empty drag spot (42) · settings (28) · marker · buttons do not shrink', () => {
     renderRow()
     const gap = screen.getByTestId('title-grab-gap').style
     expect([gap.flexGrow, gap.flexShrink, gap.flexBasis]).toEqual(['0', '0', '42px'])
+    const settings = gear().parentElement!.style
+    expect([settings.flexGrow, settings.flexShrink, settings.flexBasis]).toEqual(['0', '0', '28px'])
     for (const id of ['window-number', 'caption-buttons']) {
       const s = screen.getByTestId(id).style
       expect([s.flexGrow, s.flexShrink], id).toEqual(['0', '0'])
     }
+  })
+
+  // ui-rules R41: one line — each takes the whole row height and centres in it. The settings button stood lower than the window buttons.
+  it('settings · marker · window buttons stand on one line — all three stretch over the row and centre their content', () => {
+    renderRow()
+    const marker = screen.getByTestId('window-number')
+    for (const el of [gear().parentElement!, marker, button('caption-minimize')]) expect(el.style.alignItems).toBe('center')
+    for (const el of [gear().parentElement!, marker, screen.getByTestId('caption-buttons')]) expect([el.style.alignSelf, el.style.height]).toEqual(['stretch', ''])
+    expect(marker.style.paddingTop).toBe('0px')
   })
 
   it('height = normal top margin 6 + tab bar 28 · maximized margin 0 · data-maximized · left margin of the chrome shape', () => {
@@ -179,6 +195,38 @@ describe('TitleRow — number marker', () => {
       ])
       view.unmount()
     }
+  })
+})
+
+// ADR-0462 · ui-rules R41
+describe('TitleRow — settings button', () => {
+  it('named "Open settings" · click → settings.open → invoke open_settings with no tab (a reused settings slot keeps its tab)', () => {
+    renderRow()
+    invokeMock.mockClear()
+    expect(gear().getAttribute('aria-label')).toBe('Open settings')
+    fireEvent.click(gear())
+    expect(invokeMock.mock.calls).toEqual([['open_settings', { tab: null }]])
+  })
+
+  it('the tooltip shows the key that runs it — live, and one a tab bar row takes there still counts (it is outside the tab bar)', () => {
+    const keys = fakeKeybindingsClient(null)
+    renderRow({ keybindings: keys.client })
+    expect(gear().title).toBe(t('settings.open'))
+    act(() =>
+      keys.set(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+shift+s', command: 'settings.open' },
+          { key: 'ctrl+shift+s', area: 'tabbar', command: 'tab.close' },
+        ]),
+      ),
+    )
+    expect(gear().title).toBe(`${t('settings.open')} (Ctrl+Shift+S)`)
+  })
+
+  it('takes the glyph colour of the window buttons, so it dims with an inactive window', () => {
+    renderRow()
+    expect(gear().className.split(' ')).toContain('text-[color:var(--caption-fg)]')
+    expect([gear().style.color, gear().style.background]).toEqual(['', ''])
   })
 })
 
@@ -321,14 +369,14 @@ describe('TitleRow — dimming · waiting mode', () => {
     }
   })
 
-  it('waiting mode (standby · number null) = only row · empty drag spot without marker · buttons — the tab bar stays as a child', () => {
+  it('waiting mode (standby · number null) = only row · empty drag spot without settings · marker · buttons — the tab bar stays as a child', () => {
     renderRow({ number: null, standby: true })
     expect([...row().children].map(el => (el as HTMLElement).dataset.testid)).toEqual(['tab-bar', 'title-grab-gap'])
     expect(row().getAttribute(DRAG)).toBe('')
   })
 
   // Loading · boot failure screens — with no OS frame, this row is the only place to move and close the window (`WindowLayout`).
-  it('a normal screen with no number yet = draws the window buttons, only the marker omitted', () => {
+  it('a normal screen with no number yet = draws the window buttons, only settings and the marker omitted', () => {
     renderRow({ number: null })
     expect([...row().children].map(el => (el as HTMLElement).dataset.testid)).toEqual([
       'tab-bar',
@@ -375,7 +423,7 @@ describe('TitleRow — minimum window size report', () => {
     await settle()
     f.set({ ...FRAME, focused: false })
     await settle()
-    expect(minReports()).toEqual([{ width: 286, height: 64 }])
+    expect(minReports()).toEqual([{ width: 314, height: 64 }])
   })
 
   it('if the number of digits changes it re-measures the marker width and sends (one · two · three digits)', async () => {
@@ -387,9 +435,9 @@ describe('TitleRow — minimum window size report', () => {
     view.rerender(rowWith(100))
     await settle()
     expect(minReports()).toEqual([
-      { width: 286, height: 64 },
-      { width: 288, height: 64 },
-      { width: 295, height: 64 },
+      { width: 314, height: 64 },
+      { width: 316, height: 64 },
+      { width: 323, height: 64 },
     ])
   })
 
@@ -404,7 +452,7 @@ describe('TitleRow — minimum window size report', () => {
     expect(minReports()).toEqual([])
     view.rerender(rowWith(3, f.source))
     await settle()
-    expect(minReports()).toEqual([{ width: 286, height: 64 }])
+    expect(minReports()).toEqual([{ width: 314, height: 64 }])
   })
 
   it('if the chrome shape changes it sends again — if the OS draws the buttons the button share is subtracted · the left margin is added', async () => {
@@ -416,9 +464,9 @@ describe('TitleRow — minimum window size report', () => {
     f.set({ ...FRAME, caption: { ...FRAME.caption, leading_inset: 80 } })
     await settle()
     expect(minReports()).toEqual([
-      { width: 286, height: 64 },
-      { width: 148, height: 64 },
-      { width: 366, height: 64 },
+      { width: 314, height: 64 },
+      { width: 176, height: 64 },
+      { width: 394, height: 64 },
     ])
   })
 
@@ -428,7 +476,7 @@ describe('TitleRow — minimum window size report', () => {
     await settle()
     f.set({ ...FRAME, maximized: true })
     await settle()
-    expect(minReports()).toEqual([{ width: 286, height: 64 }])
+    expect(minReports()).toEqual([{ width: 314, height: 64 }])
   })
 })
 
@@ -437,10 +485,9 @@ describe('TitleRow — the window close and the leave seam', () => {
   let unregister: () => void = () => {}
   beforeEach(() => {
     unregister = registerPanel('ps1', {
+      commit: () => {},
       hasPendingEdits: () => true,
-      patch: () => ({ port: '1' }),
       inFlight: () => [],
-      save: async () => ({ outcome: 'ok' }),
     })
     const tab = (id: string) => [{ id, name: id, named: true }]
     useViewStore.setState({
@@ -477,7 +524,7 @@ describe('TitleRow — the window close and the leave seam', () => {
   ])('pop-out ✕ with a send in flight on a clean panel waits ("Saving changes…"); a send that %s', async (_n, outcome, closes) => {
     let settle: (r: RunResult) => void = () => {}
     const run = new Promise<RunResult>(r => (settle = r))
-    const off = registerPanel('ps1', { hasPendingEdits: () => false, patch: () => ({}), inFlight: () => [run], save: async () => ({ outcome: 'ok' }) })
+    const off = registerPanel('ps1', { commit: () => {}, hasPendingEdits: () => false, inFlight: () => [run] })
     try {
       renderRow({ label: 'slot-popup-3', number: 2 })
       render(<LeavePrompt label="slot-popup-3" />)

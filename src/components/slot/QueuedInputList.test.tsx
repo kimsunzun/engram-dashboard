@@ -48,8 +48,8 @@ describe('QueuedInputList(ADR-0231)', () => {
   it('cancel-pending is also drawn — while waiting for the answer ✕ is locked', () => {
     render(<QueuedInputList agentId={AGENT} entries={[waiting('A'), cancelling('B'), waiting('C')]} />)
     expect(shownIds()).toEqual(['A', 'B', 'C'])
-    expect(removeButton('B')?.disabled).toBe(true)
-    expect(removeButton('A')?.disabled).toBe(false)
+    expect(removeButton('B')?.getAttribute('aria-disabled')).toBe('true')
+    expect(removeButton('A')?.getAttribute('aria-disabled')).toBeNull()
     expect(document.querySelector('[data-queued-input="B"]')?.getAttribute('data-queued-state')).toBe('cancelling')
     fireEvent.click(removeButton('B')!)
     expect(dispatchMock.fireAndForget).not.toHaveBeenCalled()

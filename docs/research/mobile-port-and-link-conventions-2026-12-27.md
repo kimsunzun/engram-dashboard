@@ -4,7 +4,7 @@
 - **Date**: 2026-12-27
 - **Method**: source read in fresh shallow clones of 2026-12-27 (commits are in the links), files of VS Code, Chromium and Signal at their main branch, older local clones of tmux, ttyd and Syncthing, issue trackers, and Android, Tauri and product documentation. Nothing was run on a device and no app was started. One collector, no cross-review.
 - **Confidence**: certain = the fact was read in source or official text · likely = follows from what was read, not traced end to end or not seen running · uncertain = thin or conflicting. The mark on a **recommendation** also covers how well it fits Engram.
-- **Builds on, not repeated**: `mobile-client-survey-2026-12-13.md` (framework, iroh, signing), `mobile-usage-patterns-2026-12-22.md` (terminal width, situations), `mobile-ui-elements-2026-12-27.md` (navigation, long press, input, touch sizes), `narrow-desktop-window-and-breakpoints-2026-12-27.md`, `pc-link-copy-2026-12-14.md` (wording), `ui-conventions.md` C1 - C31.
+- **Builds on, not repeated**: `mobile-client-survey-2026-12-13.md` (framework, iroh, signing), `mobile-usage-patterns-2026-12-22.md` (terminal width, situations), `mobile-ui-elements-2026-12-27.md` (navigation, long press, input, touch sizes), `narrow-desktop-window-and-breakpoints-2026-12-27.md`, `pc-link-copy-2026-12-14.md` (wording), `ui-conventions.md` C1 - C40.
 - **Fixed by the user before this survey**: the phone opens with the PC's screens; connects from the settings by pasting the PC's ID and pressing Add on the PC (no QR yet); long press = right click; one tap = double click; phone access off by default; registering a phone only on the PC; one PC at a time.
 
 ## Conclusion
@@ -44,7 +44,7 @@
 - **Selection**: chat text stays selectable in Paseo ([message.tsx:411](https://github.com/getpaseo/paseo/blob/239d9547c0938959bb15efb14d9f3b668695e3eb/packages/app/src/components/message.tsx#L411)); long press there selects and does not open an app menu. zedra's terminal does the same: long press on output selects, on an empty cell it offers paste ([view.rs:1257](https://github.com/deltaqdev/zedra/blob/809a12dee561175af93379d34599e2511a1ccf64/crates/zedra-terminal/src/view.rs#L1257), test names).
 - **Scrolling**: every implementation drops the hold once the finger moves past the tolerance; the browser takes the scroll.
 
-**Recommendation.** On rows, tabs and slot heads use the native `contextmenu` event, so time and tolerance are the phone's own. Do not cancel it on chat text and terminal output: selection wins there, and the menu stays reachable from a visible "⋮" (C28). Mark rows `user-select: none` on touch so that no selection starts with the menu. One haptic tick when the menu opens (three of three native agent apps do). iOS later needs a timer; dockview's shape (500 ms, 8 px, dispatch `contextmenu`) fits. **likely**
+**Recommendation.** On rows, tabs and slot heads use the native `contextmenu` event, so time and tolerance are the phone's own. Do not cancel it on chat text and terminal output: selection wins there, and the menu stays reachable from a visible "⋮" (C37). Mark rows `user-select: none` on touch so that no selection starts with the menu. One haptic tick when the menu opens (three of three native agent apps do). iOS later needs a timer; dockview's shape (500 ms, 8 px, dispatch `contextmenu`) fits. **likely**
 
 ### 2. One tap where the PC needs a double click
 

@@ -17,11 +17,13 @@ pub(crate) struct AuthCheck {
     protocol_version: u32,
 }
 
-/// Why the first frame was refused. `message` goes to the client as the handshake `Error` text and the close reason; `kind` picks the close code (`RejectKind::close_code`).
+/// Why the first frame was refused. `message` goes to the client as the handshake `Error` text; at the PC app's door also as the close reason, and there `kind` picks the close code (`RejectKind::close_code`). The phones' door closes with a reason of its own ([`super::client::refusal`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) kind: RejectKind,
     pub(crate) message: String,
+    /// The daemon's protocol version when a client of another version is why. A phone is told it ([`super::client::refusal`]); this PC's app reads `kind`.
+    pub(crate) server_version: Option<u32>,
 }
 
 impl Refusal {
@@ -29,6 +31,7 @@ impl Refusal {
         Self {
             kind: RejectKind::Terminal,
             message: message.into(),
+            server_version: None,
         }
     }
 }
@@ -51,6 +54,7 @@ impl AuthCheck {
             return Err(Refusal {
                 kind: RejectKind::Retryable,
                 message: "auth failed".into(),
+                server_version: None,
             });
         }
         same_version(peer, protocol_version, self.protocol_version)?;
@@ -133,9 +137,12 @@ fn same_version(peer: &str, client: u32, server: u32) -> Result<(), Refusal> {
         server,
         "auth failed: protocol_version mismatch — close"
     );
-    Err(Refusal::terminal(format!(
-        "protocol_version mismatch: client {client} != server {server}"
-    )))
+    Err(Refusal {
+        server_version: Some(server),
+        ..Refusal::terminal(format!(
+            "protocol_version mismatch: client {client} != server {server}"
+        ))
+    })
 }
 
 /// Exposing the length is harmless: the token length is fixed (64 hex chars).
@@ -289,6 +296,6 @@ mod tests {
             .check_text("phone", &auth_text("tok", TEST_WIRE_VERSION + 1))
             .unwrap_err();
         assert_eq!(refusal.kind, RejectKind::Terminal);
-        assert!(refusal.message.contains(&TEST_WIRE_VERSION.to_string()));
+        assert_eq!(refusal.server_version, Some(TEST_WIRE_VERSION));
     }
 }

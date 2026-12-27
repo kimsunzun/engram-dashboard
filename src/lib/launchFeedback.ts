@@ -1,7 +1,7 @@
 // ADR-0491: the screen's entry points for what an activation reply carries — the launch notices of a start and the block reasons
 //   of a refused one. The notices go to this window's launch-notice popup, which acknowledges the set to the daemon once it is
 //   on screen (`./launchNoticeQueue.ts`); the block reasons are only logged here — the agent tree opens the block window for its
-//   own refused launch (`src/api/launchBlocked.ts`).
+//   own refused launch and for one the create menu reports ([`reportRefusedCreate`], `src/api/launchBlocked.ts`).
 // Every webview activation path hands its reply here: the double-click (`spawnProfile`), the direct spawn (`spawnAgent`) and the
 //   shell's `spawn_into`. A hand-over never changes the caller's outcome: a failure inside one is logged and the reply stands.
 // Logs carry codes and counts only — a row's args are outside text, and a pass-through override can hold a credential.
@@ -77,6 +77,30 @@ export function handOverLaunchAnswer(agentId: string | null, reply: Promise<Spaw
 /** [`handOverLaunchAnswer`] resolving the started agent alone. */
 export function handOverLaunch(agentId: string | null, reply: Promise<SpawnAnswer>): Promise<AgentInfo> {
   return handOverLaunchAnswer(agentId, reply).then((answer) => answer.agent)
+}
+
+// ADR-0550 decision 1: "Create agent" starts what it made, so its refusal is about a row no tree has acted on yet. The mounted agent
+//   trees listen here, mark that row and say whether the person can see it.
+type RefusedCreate = (agentId: string, refusal: LaunchRefusedError) => boolean
+const refusedCreateListeners = new Set<RefusedCreate>()
+
+/** Called for every agent the create menu made whose start was refused; returns the withdrawal (on unmount). */
+export function onRefusedCreate(listener: RefusedCreate): () => void {
+  refusedCreateListeners.add(listener)
+  return () => {
+    refusedCreateListeners.delete(listener)
+  }
+}
+
+/** The start of the created agent `agentId` was refused. `false` = no tree on screen shows its row, so it must be shown elsewhere. */
+export function reportRefusedCreate(agentId: string, refusal: LaunchRefusedError): boolean {
+  let seen = false
+  for (const listener of refusedCreateListeners) {
+    handOver('refusedCreate', () => {
+      if (listener(agentId, refusal)) seen = true
+    })
+  }
+  return seen
 }
 
 /** Shown block codes of a refusal in its log line — the rest are counted. */

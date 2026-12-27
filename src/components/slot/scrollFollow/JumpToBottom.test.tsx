@@ -33,6 +33,9 @@ describe('JumpToBottom', () => {
     expect(button()).not.toBeNull()
     expect(button()!.getAttribute('aria-label')).toBe(t('slot.scrollToBottom'))
     expect(button()!.getAttribute('title')).toBe(t('slot.scrollToBottom'))
+    // The theme's shadow, which e-ink has none of — a shadow utility of Tailwind's showed there too.
+    expect(button()!.className).toContain('[box-shadow:var(--menu-shadow)]')
+    expect(button()!.className).not.toMatch(/(^| )shadow/)
   })
 
   it('if it re-attaches within 150 ms it does not appear (tab-switch flicker)', () => {

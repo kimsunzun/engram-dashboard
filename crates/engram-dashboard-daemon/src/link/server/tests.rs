@@ -1489,7 +1489,9 @@ mod phones {
     use engram_dashboard_transport::testing::{
         settle, settle_until, ClientMsg, MemoryEndpoint, MemoryNetwork,
     };
-    use engram_dashboard_transport::{Close, Frame as LinkFrame, LinkInfo, PermitPool};
+    use engram_dashboard_transport::{
+        Close, Frame as LinkFrame, LinkInfo, LinkRefusal, PermitPool,
+    };
 
     use crate::link::peer::id::PeerId as PhoneId;
     use crate::phone::admission::PhoneCut;
@@ -1505,7 +1507,11 @@ mod phones {
     struct Gate {
         refuse: Option<PhoneCut>,
         cut_while_asked: Option<AdmissionBook>,
+        /// Cuts the phone as "going away" once the door let it in, right before it is greeted.
+        cut_before_greeting: Option<AdmissionBook>,
         asked: AtomicUsize,
+        /// Held once more by every phone that counts as connected.
+        linked: Arc<()>,
     }
 
     impl PhoneGate for Gate {
@@ -1516,6 +1522,29 @@ mod phones {
                 book.cut(phone, PhoneCut::NotAdded);
             }
             self.refuse.map_or(Ok(()), Err)
+        }
+
+        fn linked(self: Arc<Self>, admission: &Admission) -> Box<dyn std::any::Any + Send> {
+            assert_eq!(*admission.phone(), phone_id());
+            Box::new(self.linked.clone())
+        }
+    }
+
+    /// Where [`Gate::cut_before_greeting`] bites: the handler is made after the door's last look.
+    struct CuttingFactory {
+        handler: FakeFactory,
+        book: Option<AdmissionBook>,
+    }
+
+    impl ConnectionHandlerFactory for CuttingFactory {
+        fn handler_for(&self, conn: ConnId, origin: ConnOrigin) -> Arc<dyn ConnectionHandler> {
+            if let Some(book) = &self.book {
+                assert_eq!(book.cut(&phone_id(), PhoneCut::GoingAway), 1);
+            }
+            self.handler.handler_for(conn, origin)
+        }
+        fn handshake_error_frame(&self, message: &str) -> Option<String> {
+            self.handler.handshake_error_frame(message)
         }
     }
 
@@ -1540,12 +1569,20 @@ mod phones {
         let fake = Arc::new(fake);
         let listening = Listening::bind_loopback().expect("bind");
         let conns = ConnRegistry::new();
-        let book = gate.cut_while_asked.clone().unwrap_or_default();
+        let cutting = gate.cut_before_greeting.clone();
+        let book = gate
+            .cut_while_asked
+            .clone()
+            .or(cutting.clone())
+            .unwrap_or_default();
         let server = Server::new(
             listening.clock(),
             conns.clone(),
-            Arc::new(FakeFactory {
-                handler: fake.clone(),
+            Arc::new(CuttingFactory {
+                handler: FakeFactory {
+                    handler: fake.clone(),
+                },
+                book: cutting,
             }),
             "tok",
             TEST_WIRE_VERSION,
@@ -1673,6 +1710,7 @@ mod phones {
         let phone = rig.greeted().await;
         assert_eq!(rig.gate.asked.load(Ordering::SeqCst), 1);
         assert!(rig.conns.contains(1), "it is in the daemon's one registry");
+        assert_eq!(Arc::strong_count(&rig.gate.linked), 2, "connected");
 
         phone.say("cmd");
         settle_until("the command runs", || {
@@ -1690,6 +1728,11 @@ mod phones {
             0,
             "nothing holds it any more"
         );
+        assert_eq!(
+            Arc::strong_count(&rig.gate.linked),
+            1,
+            "not connected any more"
+        );
     }
 
     #[tokio::test]
@@ -1697,8 +1740,13 @@ mod phones {
         let rig = rig(FakeHandler::new(None));
         let mut phone = rig.dial_in().await;
         phone.auth("tok", TEST_WIRE_VERSION + 1);
-        let close = phone.close().await;
-        assert_eq!(close.code, CloseCode::HANDSHAKE_REJECTED);
+        assert_eq!(
+            phone.close().await,
+            LinkRefusal::Version {
+                number: Some(TEST_WIRE_VERSION)
+            }
+            .close()
+        );
         assert!(phone.heard(&format!(
             "protocol_version mismatch: client {} != server {TEST_WIRE_VERSION}",
             TEST_WIRE_VERSION + 1
@@ -1711,16 +1759,8 @@ mod phones {
     #[tokio::test]
     async fn a_phone_the_gate_refuses_is_closed_with_its_reason_and_never_greeted() {
         for (why, code, reason) in [
-            (
-                PhoneCut::NotAdded,
-                CloseCode::HANDSHAKE_REJECTED,
-                "not added",
-            ),
-            (
-                PhoneCut::AccessOff,
-                CloseCode::HANDSHAKE_REJECTED,
-                "access off",
-            ),
+            (PhoneCut::NotAdded, CloseCode::NOT_ADDED, "not added"),
+            (PhoneCut::AccessOff, CloseCode::ACCESS_OFF, "access off"),
             (PhoneCut::GoingAway, CloseCode::GOING_AWAY, "going away"),
         ] {
             let rig = rig_with_gate(
@@ -1759,10 +1799,84 @@ mod phones {
         );
         let mut phone = late.dial_in().await;
         phone.auth("", TEST_WIRE_VERSION);
-        let close = phone.close().await;
-        assert_eq!(close.code, CloseCode::HANDSHAKE_REJECTED);
+        assert_eq!(phone.close().await, LinkRefusal::NotAdded.close());
         phone.end_ungreeted(&late).await;
         assert_eq!(late.gate.asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// ADR-0554: a phone cut before its link got to the door is told why, also when the link's own task runs before the door goes on: the door's first
+    ///   poll has no budget left, so it stops at its first wait.
+    #[tokio::test]
+    async fn a_phone_cut_before_the_door_is_told_why() {
+        for why in [PhoneCut::NotAdded, PhoneCut::AccessOff, PhoneCut::GoingAway] {
+            let rig = rig(FakeHandler::new(None));
+            let (accepted, far) = link().await;
+            let admission = rig.book.admit(phone_id());
+            assert_eq!(rig.book.cut(&phone_id(), why), 1);
+            let door = rig
+                .server
+                .serve_phone(accepted, admission, rig.gate.clone());
+            let mut phone = Phone {
+                far,
+                life: tokio::spawn(async move {
+                    std::future::poll_fn(|cx| {
+                        while std::pin::pin!(tokio::task::consume_budget())
+                            .poll(cx)
+                            .is_ready()
+                        {}
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                    door.await
+                }),
+                seen: Vec::new(),
+            };
+            phone.end_ungreeted(&rig).await;
+            assert_eq!(
+                phone.closed_with(),
+                Some(crate::link::client::refusal::of(why).close())
+            );
+            assert_eq!(rig.gate.asked.load(Ordering::SeqCst), 0);
+            assert_eq!(rig.book.open_of(&phone_id()), 0);
+        }
+    }
+
+    /// A cut after the door's last look: the greeting is not queued any more, although "going away" lets what is queued go out first.
+    #[tokio::test]
+    async fn a_cut_after_the_last_look_is_not_followed_by_the_greeting() {
+        let rig = rig_with_gate(
+            FakeHandler::new(None),
+            Gate {
+                cut_before_greeting: Some(AdmissionBook::new()),
+                ..Gate::default()
+            },
+        );
+        let mut phone = rig.dial_in().await;
+        phone.auth("", TEST_WIRE_VERSION);
+        assert_eq!(phone.close().await, LinkRefusal::GoingAway.close());
+        assert!(!phone.heard("greeting"));
+        phone.end().await;
+        assert_eq!(rig.fake.calls(), ["connect:1", "disconnect:1"]);
+        assert!(!rig.conns.contains(1));
+    }
+
+    /// Whoever sends — the connection's own sink or the frame for everyone — queues nothing for a phone after its cut; the PC's app is not asked.
+    #[tokio::test]
+    async fn nothing_is_queued_for_a_phone_after_its_cut() {
+        let rig = rig(FakeHandler::new(None));
+        let mut phone = rig.greeted().await;
+        rig.conns.broadcast_text("before".to_string());
+        let outlet = rig.conns.outlet(1).expect("registered");
+        let sink = ConnFrameSink::new(outlet, Arc::new(Notify::new()));
+
+        assert_eq!(rig.book.cut(&phone_id(), PhoneCut::GoingAway), 1);
+        rig.conns.broadcast_text("after, to all".to_string());
+        assert!(sink.try_send(Frame::Text("after".to_string())).is_err());
+
+        assert_eq!(phone.close().await, LinkRefusal::GoingAway.close());
+        assert!(phone.heard("before"), "what was queued goes out first");
+        assert!(!phone.heard("after") && !phone.heard("after, to all"));
+        phone.end().await;
     }
 
     /// A cut while the greeting is under way: the link closes and the connection is cleaned up without the greeting coming to its end.
@@ -1778,10 +1892,7 @@ mod phones {
 
         rig.book.cut(&phone_id(), PhoneCut::NotAdded);
 
-        assert_eq!(
-            phone.close().await,
-            Close::new(CloseCode::HANDSHAKE_REJECTED, "not added")
-        );
+        assert_eq!(phone.close().await, LinkRefusal::NotAdded.close());
         phone.end().await;
         assert_eq!(rig.fake.calls(), ["disconnect:1"], "no frame was read");
         assert!(!rig.conns.contains(1));
@@ -1844,7 +1955,7 @@ mod phones {
 
         assert_eq!(
             phone.close().await,
-            Close::new(CloseCode::HANDSHAKE_REJECTED, "not added"),
+            LinkRefusal::NotAdded.close(),
             "the link does not wait for the frame in progress"
         );
         assert!(

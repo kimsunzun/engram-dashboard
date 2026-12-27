@@ -38,7 +38,7 @@ Shared code keeps its present path. **Items that sit inside a file that moves, b
 | `DaemonBlockedSource`, `daemon_answer` | `commands/launch_block.rs` | stay; the block window's host, its placing (`place_block_window` and its types in `launch_block.rs`) and its three invokes leave |
 | `daemon_connect`, `daemon_ensure`, `daemon_close`, `daemon_connection_state` | `commands/discovery.rs` | `commands/daemon_link.rs` |
 
-**Invokes the phone will write itself** (a few lines over shared code; the PC version stays whole in `pc/commands/`): `report_window_canvas` and `report_ui_metrics` (the PC first asks the pre-warmed windows, then calls `layout/apply.rs`), `window_frame` (the phone answers "no caption buttons"), `window_role`, `webview_painted`, `report_window_min_width`, `tab_drop` (reorder and dock without the cursor of a PC), `daemon_start` and `daemon_status` (the page calls both; a phone attaches). Every other invoke of `pc/commands/` is absent on the phone; stage 2 decides how the page treats that.
+**Invokes the phone will write itself** (a few lines over shared code; the PC version stays whole in `pc/commands/`): `report_window_canvas` and `report_ui_metrics` (the PC first asks the pre-warmed windows, then calls `layout/apply.rs`), `window_frame` (the phone answers "no caption buttons"), `window_role`, `webview_painted`, `report_window_min_width`, `tab_drop` (reorder and dock without the cursor of a PC), `daemon_start` and `daemon_status` (the page calls both; a phone asks its PC). Every other invoke of `pc/commands/` is absent on the phone; stage 2 decides how the page treats that.
 
 ```text
 src-tauri/src/pc/

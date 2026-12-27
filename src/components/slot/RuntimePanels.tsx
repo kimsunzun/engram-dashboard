@@ -16,6 +16,7 @@ import { useAgentStore } from '../../store/agentStore'
 import { refreshProfiles } from '../../store/eventBus'
 import { useRuntimeStore } from '../../store/runtimeStore'
 import { failureSpec } from '../agent/failureKinds'
+import { Button } from '../ui/Button'
 import { SlotUnavailableVeil } from './SlotUnavailableVeil'
 import { t, type StringKey } from '../../i18n'
 import '../ui/loading-panel.css' // The spinner's rotation (`engram-loading-spinner` — always spins, the rule in that file).
@@ -98,7 +99,7 @@ export function RuntimePreparingPanel({ runtime }: { runtime: RuntimeRef }) {
         {progress !== null && ` · ${progress}`}
       </div>
       {fraction !== null && (
-        <div className="h-1 w-48 max-w-full overflow-hidden rounded bg-surface">
+        <div className="h-1 w-48 max-w-full overflow-hidden rounded bg-[var(--usage-track)]">
           <div className="h-full bg-accent" style={{ width: `${Math.round(fraction * 100)}%` }} />
         </div>
       )}
@@ -144,15 +145,9 @@ export function RuntimeFailurePanel({ agentId, reason }: { agentId: string; reas
           {reason}
         </div>
       )}
-      <button
-        type="button"
-        data-runtime-start=""
-        disabled={starting}
-        onClick={start}
-        className="pointer-events-auto rounded border border-border bg-surface px-3 py-1 text-[12px] text-foreground hover:border-accent disabled:opacity-50"
-      >
+      <Button kind="main" data-runtime-start="" busy={starting} onClick={start} className="pointer-events-auto">
         {t('runtime.start')}
-      </button>
+      </Button>
       {startError !== null && <div className="text-[12px]">{t('runtime.startFailed', { err: startError })}</div>}
     </div>
   )

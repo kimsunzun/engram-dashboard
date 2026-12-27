@@ -202,7 +202,16 @@ enum Ctl {
     ReconnectNow,
     /// [`Peer::reconnect_if_waiting`] — acted on only while waiting out a backoff; every other control reader keeps waiting through it.
     ReconnectIfWaiting,
+    /// [`Peer::reconnect_unless_live`]
+    ReconnectUnlessLive {
+        stale: Option<Generation>,
+    },
     Close,
+}
+
+/// The newer of two [`Ctl::ReconnectUnlessLive`] in one: the redial is one, and a link either of them called stale is stale.
+fn either_stale(newer: Option<Generation>, older: Option<Generation>) -> Option<Generation> {
+    newer.max(older)
 }
 
 /// [`Peer::abort`]'s signal: the flag the supervisor reads where it drops the link, and a wake for a close already waiting for delivery.
@@ -462,6 +471,18 @@ impl<W: Wire> Peer<W> {
             return;
         }
         let _ = self.inner.ctl_tx.send(Ctl::ReconnectIfWaiting);
+    }
+
+    /// ★「redial now unless live」★ ([`Input::ReconnectUnlessLive`]) — for a consumer that learns its path to the peer changed: a backoff ends and an attempt in progress starts over, with
+    /// the budget reset; a live link stays, so one that came up in the meantime is not cut. `stale` = a connection the consumer takes for dead: when it is still the live one it is cut
+    /// without waiting for its other end ([`LinkTx::abort`]) and dialed anew. ★A given-up peer stays parked★ — asking again after a refusal is [`Peer::reconnect_now`]. Ignored after
+    /// [`Peer::close_after_flush`] and by an accepted peer, as `reconnect_now`.
+    // ADR-0554
+    pub fn reconnect_unless_live(&self, stale: Option<Generation>) {
+        if self.flushing() || self.inner.accepted {
+            return;
+        }
+        let _ = self.inner.ctl_tx.send(Ctl::ReconnectUnlessLive { stale });
     }
 
     /// Ends connection `generation` as a lost link with `cause` — the read-failure path (`Disconnected`, flap accounting, backoff before the next dial; an accepted peer
@@ -1092,8 +1113,9 @@ impl<W: Wire> Supervisor<W> {
                         self.tx.is_none() || failed_pending,
                         "DropLink came without FailPending while holding the link"
                     );
-                    self.drop_link(code).await;
+                    self.drop_link(code, false).await;
                 }
+                Action::AbortLink { code } => self.drop_link(code, true).await,
                 Action::Dial { deadline } => follow = Some(self.dial(deadline).await),
                 Action::Handshake { deadline } => follow = Some(self.shake_hands(deadline).await),
                 Action::Wait { until } => follow = Some(self.wait(until).await),
@@ -1102,16 +1124,24 @@ impl<W: Wire> Supervisor<W> {
         follow
     }
 
-    /// Collects piled-up control signals; `Close` beats `ReconnectNow`, which beats `ReconnectIfWaiting`. ★Folding consecutive `ReconnectNow` into one is the point★ —
-    /// otherwise each press cancels the dial before it is polled and 「cut → stop mid-dial」 repeats forever. ★During a pre-close flush both reconnects are dropped★
+    /// Collects piled-up control signals; `Close` beats `ReconnectNow`, which beats `ReconnectUnlessLive`, which beats `ReconnectIfWaiting`. ★Folding consecutive `ReconnectNow` into one is the point★ —
+    /// otherwise each press cancels the dial before it is polled and 「cut → stop mid-dial」 repeats forever. ★During a pre-close flush every reconnect is dropped★
     /// (also entries from before the drain): listening would drop the channel and lose the drain's close; every control reader follows this.
     fn drain_ctl(&mut self) -> Option<Ctl> {
         let mut seen = None;
         while let Ok(signal) = self.ctl_rx.try_recv() {
             match signal {
                 Ctl::Close => return Some(Ctl::Close),
-                Ctl::ReconnectNow | Ctl::ReconnectIfWaiting if self.flushing() => {}
+                Ctl::ReconnectNow | Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. }
+                    if self.flushing() => {}
                 Ctl::ReconnectNow => seen = Some(Ctl::ReconnectNow),
+                Ctl::ReconnectUnlessLive { stale } => match &mut seen {
+                    Some(Ctl::ReconnectNow) => {}
+                    Some(Ctl::ReconnectUnlessLive { stale: older }) => {
+                        *older = either_stale(stale, *older);
+                    }
+                    _ => seen = Some(Ctl::ReconnectUnlessLive { stale }),
+                },
                 Ctl::ReconnectIfWaiting => {
                     if seen.is_none() {
                         seen = Some(Ctl::ReconnectIfWaiting);
@@ -1145,6 +1175,9 @@ impl<W: Wire> Supervisor<W> {
             }
             Connecting::Done(Err(failure)) => Input::ConnectFailed(failure),
             Connecting::Ctl(Some(Ctl::ReconnectNow)) => Input::ReconnectNow,
+            Connecting::Ctl(Some(Ctl::ReconnectUnlessLive { stale })) => {
+                Input::ReconnectUnlessLive { stale }
+            }
             Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {
                 // `connecting` keeps waiting through it; reaching this is our bug, and redialling loses nothing an attempt in progress had.
                 debug_assert!(false, "connecting returned ReconnectIfWaiting");
@@ -1197,6 +1230,9 @@ impl<W: Wire> Supervisor<W> {
                 Input::ConnectFailed(failed.failure)
             }
             Connecting::Ctl(Some(Ctl::ReconnectNow)) => Input::ReconnectNow,
+            Connecting::Ctl(Some(Ctl::ReconnectUnlessLive { stale })) => {
+                Input::ReconnectUnlessLive { stale }
+            }
             Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {
                 // `connecting` keeps waiting through it; reaching this is our bug, and redialling loses nothing an attempt in progress had.
                 debug_assert!(false, "connecting returned ReconnectIfWaiting");
@@ -1243,7 +1279,9 @@ impl<W: Wire> Supervisor<W> {
                     return Connecting::Room(false);
                 }
                 // A 「retry now」 read during a drain is dropped (`Self::drain_ctl`) — there is no connection to drain, so it folds.
-                Connecting::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {
+                Connecting::Ctl(Some(Ctl::ReconnectNow | Ctl::ReconnectUnlessLive { .. }))
+                    if self.flushing() =>
+                {
                     return Connecting::Flush;
                 }
                 // An attempt is in progress — 「redial if waiting」 leaves it running.
@@ -1277,6 +1315,7 @@ impl<W: Wire> Supervisor<W> {
             if let Some(signal) = self.drain_ctl() {
                 return match signal {
                     Ctl::ReconnectNow => Input::ReconnectNow,
+                    Ctl::ReconnectUnlessLive { stale } => Input::ReconnectUnlessLive { stale },
                     Ctl::ReconnectIfWaiting => Input::ReconnectIfWaiting,
                     Ctl::Close => Input::Close,
                 };
@@ -1303,8 +1342,12 @@ impl<W: Wire> Supervisor<W> {
             };
             match woken {
                 Down::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {}
-                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) if self.flushing() => {}
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. }))
+                    if self.flushing() => {}
                 Down::Ctl(Some(Ctl::ReconnectNow)) => return Input::ReconnectNow,
+                Down::Ctl(Some(Ctl::ReconnectUnlessLive { stale })) => {
+                    return Input::ReconnectUnlessLive { stale }
+                }
                 Down::Ctl(Some(Ctl::ReconnectIfWaiting)) => return Input::ReconnectIfWaiting,
                 Down::Ctl(Some(Ctl::Close)) | Down::Ctl(None) => return Input::Close,
                 Down::Cmd(None) => return Input::Close,
@@ -1323,11 +1366,11 @@ impl<W: Wire> Supervisor<W> {
             if self.receiver_gone() || self.flushing() {
                 return Input::Close;
             }
-            // Given up (or not started) is not waiting out a backoff — 「redial if waiting」 leaves it parked.
+            // Given up (or not started) — only 「reconnect now」 wakes it.
             match self.drain_ctl() {
                 Some(Ctl::ReconnectNow) => return Input::ReconnectNow,
                 Some(Ctl::Close) => return Input::Close,
-                Some(Ctl::ReconnectIfWaiting) | None => {}
+                Some(Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. }) | None => {}
             }
             let backlog = !self.order.is_empty();
             let woken = {
@@ -1345,7 +1388,7 @@ impl<W: Wire> Supervisor<W> {
             };
             match woken {
                 Down::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {}
-                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) => {}
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. })) => {}
                 Down::Ctl(Some(Ctl::ReconnectNow)) => return Input::ReconnectNow,
                 Down::Ctl(Some(Ctl::Close)) | Down::Ctl(None) => return Input::Close,
                 Down::Cmd(None) => return Input::Close,
@@ -1374,6 +1417,11 @@ impl<W: Wire> Supervisor<W> {
 
     fn flushing(&self) -> bool {
         self.goodbye.get().is_some()
+    }
+
+    /// `stale` names the connection this supervisor has now.
+    fn is_link(&self, stale: Option<Generation>) -> bool {
+        stale == Some(self.machine.generation())
     }
 
     fn note_flush(&mut self) {
@@ -1416,7 +1464,10 @@ impl<W: Wire> Supervisor<W> {
             match self.drain_ctl() {
                 Some(Ctl::ReconnectNow) => return Input::ReconnectNow,
                 Some(Ctl::Close) => return Input::Close,
-                Some(Ctl::ReconnectIfWaiting) | None => {}
+                Some(Ctl::ReconnectUnlessLive { stale }) if self.is_link(stale) => {
+                    return Input::ReconnectUnlessLive { stale }
+                }
+                Some(Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. }) | None => {}
             }
 
             let wake = self.wake_at();
@@ -1487,7 +1538,12 @@ impl<W: Wire> Supervisor<W> {
 
             let outcome = match woken {
                 Wake::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => None,
-                Wake::Ctl(Some(Ctl::ReconnectIfWaiting)) => None,
+                Wake::Ctl(Some(Ctl::ReconnectUnlessLive { stale }))
+                    if self.is_link(stale) && !self.flushing() =>
+                {
+                    Some(Input::ReconnectUnlessLive { stale })
+                }
+                Wake::Ctl(Some(Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. })) => None,
                 Wake::Ctl(Some(Ctl::ReconnectNow)) => Some(Input::ReconnectNow),
                 Wake::Ctl(Some(Ctl::Close)) | Wake::Ctl(None) => Some(Input::Close),
                 Wake::Link(None) | Wake::Link(Some(LinkMsg::Failed)) => {
@@ -1933,6 +1989,7 @@ impl<W: Wire> Supervisor<W> {
     ) -> Result<(), Input> {
         self.note_flush();
         let clock = self.clock.clone();
+        let link = self.machine.generation();
         if self
             .flush_deadline
             .is_some_and(|deadline| deadline <= clock.now())
@@ -1960,7 +2017,10 @@ impl<W: Wire> Supervisor<W> {
                         // Drop it and keep waiting on the same write — we are draining, so set the deadline together (`Guarded::Flush`).
                         Some(Ctl::ReconnectNow) if goodbye.get().is_some() => Guarded::Flush,
                         Some(Ctl::ReconnectNow) => Guarded::Done(Err(Input::ReconnectNow)),
-                        Some(Ctl::ReconnectIfWaiting) => Guarded::Flush,
+                        Some(Ctl::ReconnectUnlessLive { stale }) if stale == Some(link) && goodbye.get().is_none() => {
+                            Guarded::Done(Err(Input::ReconnectUnlessLive { stale }))
+                        }
+                        Some(Ctl::ReconnectIfWaiting | Ctl::ReconnectUnlessLive { .. }) => Guarded::Flush,
                         Some(Ctl::Close) | None => Guarded::Done(Err(Input::Close)),
                     },
                     () = lane.closed() => Guarded::Done(Err(Input::Close)),
@@ -1995,7 +2055,9 @@ impl<W: Wire> Supervisor<W> {
     ///
     /// ★Known limit — this wait is tied to the clock★: in a hand-advanced harness a channel dropped during a blocked write keeps the supervisor here until the clock
     /// advances by `write_deadline` or the stall is released (`testing::MemoryEndpoint::stall_writes`); the real clock always flows.
-    async fn drop_link(&mut self, code: CloseCode) {
+    ///
+    /// `cut` = do not wait for the other end at all ([`Action::AbortLink`]).
+    async fn drop_link(&mut self, code: CloseCode, cut: bool) {
         self.note_flush();
         if let Some(mut tx) = self.tx.take() {
             let clock = self.clock.clone();
@@ -2007,8 +2069,8 @@ impl<W: Wire> Supervisor<W> {
                 Some(goodbye) if !lost => goodbye.clone(),
                 _ => Close::new(code, "closing"),
             };
-            if self.abort.raised() {
-                // [`Peer::abort`]: no flush and no wait for delivery — the adapter cuts at once (the deadline only bounds a slow adapter).
+            if cut || self.abort.raised() {
+                // [`Peer::abort`] · [`Action::AbortLink`]: no flush and no wait for delivery — the adapter cuts at once (the deadline only bounds a slow adapter).
                 let _ = with_deadline(&*clock, self.policy.write_deadline, tx.abort(close)).await;
                 return self.forget_link().await;
             }
@@ -2134,7 +2196,7 @@ impl<W: Wire> Supervisor<W> {
     /// ★Draining the ordering area comes last★ — only it waits on the receiver; first, entries queued meanwhile would hang until it drains (at most [`CLOSE_DRAIN_LIMIT`]).
     async fn teardown(&mut self) {
         let cause = self.end_cause;
-        self.drop_link(CloseCode::GOING_AWAY).await;
+        self.drop_link(CloseCode::GOING_AWAY, false).await;
         self.fail_pending(cause);
         self.data_rx.close();
         // Wake the rest too — anything that comes in after the close is rejected by the channel as `Closed`.
@@ -2299,7 +2361,7 @@ impl<W: Wire> Supervisor<W> {
 
 /// The input to feed the machine on leaving the operating phase: if a reader's end was already in the read-ahead queue salvaged on channel drop ([`Supervisor::salvage_read_ahead`]),
 /// it becomes the disconnect cause instead of why we left (write failure · silence · overflow …). ★Not rewritten★ — an app close (`Input::Close`) or reconnect request
-/// (`Input::ReconnectNow`) stays `Explicit` (ADR-0180 decision 7: a reconnect must refill the budget and dial at once), and a cause already the reader's end stays.
+/// (`Input::ReconnectNow` · `Input::ReconnectUnlessLive`) stays `Explicit` (ADR-0180 decision 7: a reconnect must refill the budget and dial at once), and a cause already the reader's end stays.
 fn earlier_end(input: Input, read_end: Option<DisconnectCause>) -> Input {
     match (input, read_end) {
         (Input::LinkLost(ours), Some(theirs)) if !is_read_end(ours) => Input::LinkLost(theirs),
@@ -2410,23 +2472,11 @@ async fn handshake_once(
         match step {
             HandshakeStep::Done => return Ok((tx, rx)),
             HandshakeStep::Reject { kind, last, reason } => {
-                let code = kind.close_code();
-                let mut link_usable = true;
-                if let Some(frame) = last {
-                    // Nothing more is written after a half-sent frame; the channel is simply dropped.
-                    link_usable = matches!(
-                        with_deadline(&*clock, left(&*clock), tx.send(frame)).await,
-                        Ok(Ok(()))
-                    );
-                }
-                if link_usable {
-                    let close = Close::new(code, reason.clone());
-                    let _ = with_deadline(&*clock, left(&*clock), tx.close(close)).await;
-                }
-                return Err(HandshakeFailed {
-                    failure: ConnectFailure::Rejected { kind, code, reason },
-                    end: DisconnectCause::Explicit,
-                });
+                let close = Close::new(kind.close_code(), reason);
+                return Err(say_no(&mut tx, close, last, &*clock, deadline).await);
+            }
+            HandshakeStep::Refuse { why, last } => {
+                return Err(say_no(&mut tx, why.close(), last, &*clock, deadline).await);
             }
             HandshakeStep::Send(frame) => {
                 match with_deadline(&*clock, left(&*clock), tx.send(frame)).await {
@@ -2454,15 +2504,10 @@ async fn handshake_once(
                 //   a silent drop is 「failed to attach」 and uses budget (a restarting daemon attaches next attempt).
                 Ok(Ok(LinkRead::Closed(close))) => {
                     let failure = match close {
-                        Some(close) => match RejectKind::of(close.code) {
-                            Some(kind) => ConnectFailure::Rejected {
-                                kind,
-                                code: close.code,
-                                reason: close.reason,
-                            },
-                            None => peer_closed_during_handshake(),
-                        },
-                        None => peer_closed_during_handshake(),
+                        Some(close) => closed_with(close),
+                        None => {
+                            ConnectFailure::Unreachable(LinkError::new(CLOSED_DURING_HANDSHAKE))
+                        }
                     };
                     return Err(HandshakeFailed {
                         failure,
@@ -2486,8 +2531,47 @@ async fn handshake_once(
     }
 }
 
-fn peer_closed_during_handshake() -> ConnectFailure {
-    ConnectFailure::Unreachable(LinkError::new("peer closed during handshake"))
+const CLOSED_DURING_HANDSHAKE: &str = "peer closed during handshake";
+
+/// What a close that ended the handshake makes of the attempt, whichever side said it.
+fn closed_with(close: Close) -> ConnectFailure {
+    match RejectKind::of(close.code) {
+        Some(kind) => ConnectFailure::Rejected {
+            kind,
+            code: close.code,
+            reason: close.reason,
+        },
+        None if close.code == CloseCode::GOING_AWAY => {
+            ConnectFailure::Unreachable(LinkError::going_away(CLOSED_DURING_HANDSHAKE))
+        }
+        None => ConnectFailure::Unreachable(LinkError::new(CLOSED_DURING_HANDSHAKE)),
+    }
+}
+
+/// Our handshake refuses: sends `last`, then closes with `close` — both within the handshake's deadline.
+async fn say_no(
+    tx: &mut Box<dyn LinkTx>,
+    close: Close,
+    last: Option<Frame>,
+    clock: &dyn Clock,
+    deadline: Instant,
+) -> HandshakeFailed {
+    let left = || deadline.saturating_duration_since(clock.now());
+    let mut link_usable = true;
+    if let Some(frame) = last {
+        // Nothing more is written after a half-sent frame; the channel is simply dropped.
+        link_usable = matches!(
+            with_deadline(clock, left(), tx.send(frame)).await,
+            Ok(Ok(()))
+        );
+    }
+    if link_usable {
+        let _ = with_deadline(clock, left(), tx.close(close.clone())).await;
+    }
+    HandshakeFailed {
+        failure: closed_with(close),
+        end: DisconnectCause::Explicit,
+    }
 }
 
 /// Reads from the channel and hands it to the supervisor.
@@ -2526,6 +2610,8 @@ async fn read_link(mut rx: Box<dyn LinkRx>, out: mpsc::Sender<LinkMsg>, ledger: 
 mod tests {
     use super::*;
     use crate::budget::split;
+    use crate::link::LinkRefusal;
+    use crate::machine::GaveUpReason;
     use crate::policy::ReconnectPolicy;
     use crate::testing::{
         settle, settle_until, ClientMsg, HelloHandshake, ImmediateHandshake, ListeningHandshake,
@@ -4230,7 +4316,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_close_code_other_than_the_terminal_one_is_a_retryable_rejection() {
-        // ★A reject with only a code★ — only 4001 is terminal; a reconnect code · unknown code uses budget and dials again.
+        // ★A reject with only a code★ — only 4001 and the codes of a `LinkRefusal` except `GoingAway` are terminal; a reconnect code · unknown code uses budget and dials again.
         for code in [
             CloseCode::HANDSHAKE_RETRYABLE,
             CloseCode(1008),
@@ -4277,6 +4363,91 @@ mod tests {
             Some(ConnectFailure::Unreachable(LinkError::new(
                 "peer closed during handshake"
             )))
+        );
+    }
+
+    // ── Typed refusals (ADR-0554) ──
+    /// A terminal refusal stops the peer after one dial whichever side of the handshake reads it, and its reason comes up typed.
+    #[tokio::test]
+    async fn each_terminal_refusal_reaches_the_dialer_as_itself_and_is_not_retried() {
+        for refusal in [
+            LinkRefusal::NotAccepted,
+            LinkRefusal::NotAdded,
+            LinkRefusal::AccessOff,
+            LinkRefusal::Version { number: Some(41) },
+        ] {
+            let mut h = build(Policy::default(), Arc::new(ListeningHandshake));
+            settle_until("waiting for handshake", || {
+                h.peer.peer_state() == PeerState::Handshaking
+            })
+            .await;
+            h.net.accept().unwrap().reject(refusal.close());
+            settle_until("give up", || h.peer.peer_state().is_terminal()).await;
+            h.clock.advance(Duration::from_secs(60));
+            settle().await;
+            assert_eq!(h.net.dials(), 1, "{refusal:?}");
+            let read: Vec<_> = h.events().iter().filter_map(|e| e.refusal()).collect();
+            assert_eq!(read, [refusal]);
+        }
+    }
+
+    /// "Going away" is told apart from a peer that was not reached, and is retried like one.
+    #[tokio::test]
+    async fn going_away_during_the_handshake_is_typed_and_retried() {
+        let mut h = build(Policy::default(), Arc::new(ListeningHandshake));
+        settle_until("waiting for handshake", || {
+            h.peer.peer_state() == PeerState::Handshaking
+        })
+        .await;
+        h.net
+            .accept()
+            .unwrap()
+            .reject(LinkRefusal::GoingAway.close());
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        let events = h.events();
+        assert!(!events.iter().any(|e| e.kind() == "Rejected"));
+        assert_eq!(
+            events.iter().find_map(|e| e.refusal()),
+            Some(LinkRefusal::GoingAway)
+        );
+
+        h.net.fail_next(1);
+        h.clock.advance(Duration::from_millis(500));
+        settle_until("the redial fails", || h.net.dials() == 2).await;
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        let events = h.events();
+        assert!(events.iter().any(|e| e.kind() == "ConnectFailed"));
+        assert_eq!(
+            events.iter().find_map(|e| e.refusal()),
+            None,
+            "not reached is no refusal"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusing_handshake_sends_its_last_frame_and_the_refusals_close() {
+        struct Refuses(LinkRefusal);
+        impl Handshake for Refuses {
+            fn start(&self) -> HandshakeStep {
+                HandshakeStep::Refuse {
+                    why: self.0,
+                    last: Some(Frame::Text("why".into())),
+                }
+            }
+            fn on_frame(&self, _frame: &Frame) -> HandshakeStep {
+                self.start()
+            }
+        }
+        let why = LinkRefusal::Version { number: Some(41) };
+        let h = build(Policy::default(), Arc::new(Refuses(why)));
+        settle_until("give up", || h.peer.peer_state().is_terminal()).await;
+        let endpoint = h.net.accept().expect("the link must have opened");
+        assert_eq!(
+            endpoint.drain()[..2],
+            [
+                ClientMsg::Frame(Frame::Text("why".into())),
+                ClientMsg::Close(why.close())
+            ]
         );
     }
 
@@ -4523,6 +4694,111 @@ mod tests {
             h.peer.peer_state() == PeerState::Live
         })
         .await;
+    }
+
+    // ── reconnect_unless_live ──
+    #[tokio::test]
+    async fn reconnect_unless_live_starts_a_waiting_or_running_attempt_over_without_the_clock() {
+        let h = build(Policy::default(), Arc::new(HelloHandshake));
+        h.net.fail_next(1);
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        for (dials, state) in [(2, PeerState::Backoff), (3, PeerState::Handshaking)] {
+            assert_eq!(h.peer.peer_state(), state);
+            h.peer.reconnect_unless_live(None);
+            settle_until("a new attempt", || {
+                h.net.dials() == dials && h.peer.peer_state() == PeerState::Handshaking
+            })
+            .await;
+        }
+        let endpoint = h.net.latest().expect("a link was opened");
+        endpoint.push(Frame::Text(HelloHandshake::WELCOME.into()));
+        settle_until("live", || h.peer.peer_state() == PeerState::Live).await;
+        assert_eq!(h.net.dials(), 3);
+    }
+
+    #[tokio::test]
+    async fn reconnect_unless_live_leaves_a_live_link_alone_unless_it_is_the_stale_one() {
+        let (mut h, endpoint) = live().await;
+        let link = h.peer.generation();
+        for stale in [None, Some(Generation(link.0 + 1))] {
+            h.peer.reconnect_unless_live(stale);
+            settle().await;
+            assert_eq!(h.net.dials(), 1, "{stale:?}");
+            assert!(h.kinds().is_empty() && !endpoint.client_gone());
+        }
+
+        // Nobody at the other end takes the close: the new dial does not wait for it.
+        endpoint.stall_writes(true);
+        h.peer.reconnect_unless_live(Some(link));
+        settle_until("a new link", || {
+            h.net.dials() == 2 && h.peer.peer_state() == PeerState::Live
+        })
+        .await;
+        assert_eq!(h.kinds(), ["Disconnected", "Connected"]);
+        assert!(h.peer.generation() > link);
+    }
+
+    #[tokio::test]
+    async fn a_stale_link_is_cut_also_in_the_middle_of_a_write() {
+        let (h, endpoint) = live().await;
+        let link = h.peer.generation();
+        endpoint.stall_writes(true);
+        h.peer.notify(TestOut::Notice("held".into())).unwrap();
+        settle().await;
+        h.peer.reconnect_unless_live(None);
+        settle().await;
+        assert_eq!(h.net.dials(), 1);
+        h.peer.reconnect_unless_live(Some(link));
+        settle_until("a new link", || h.net.dials() == 2).await;
+    }
+
+    #[tokio::test]
+    async fn reconnect_unless_live_leaves_a_refused_peer_parked() {
+        let h = build(Policy::default(), Arc::new(ImmediateHandshake));
+        h.net.refuse(LinkRefusal::NotAdded.close());
+        settle_until("gave up", || h.peer.peer_state().is_terminal()).await;
+        h.net.allow();
+        h.peer.reconnect_unless_live(Some(h.peer.generation()));
+        settle().await;
+        assert!(h.peer.peer_state().is_terminal());
+        assert_eq!(h.net.dials(), 1);
+    }
+
+    #[tokio::test]
+    async fn with_retry_refused_off_the_first_refusal_of_any_kind_is_the_last_dial() {
+        let policy = Policy {
+            retry_refused: false,
+            ..Policy::default()
+        };
+        let mut h = build(policy, Arc::new(HelloHandshake));
+        settle_until("handshaking", || {
+            h.peer.peer_state() == PeerState::Handshaking
+        })
+        .await;
+        let endpoint = h.net.accept().expect("a link was opened");
+        endpoint.reject(Close::new(CloseCode::HANDSHAKE_RETRYABLE, "stale token"));
+        settle_until("gave up", || h.peer.peer_state().is_terminal()).await;
+        // Nobody read the refusal yet, and time goes on.
+        h.clock.advance(Duration::from_secs(60));
+        settle().await;
+        assert_eq!(h.net.dials(), 1);
+        assert!(matches!(
+            h.events().as_slice(),
+            [
+                TransportEvent::ConnectFailed {
+                    cause: ConnectFailure::Rejected {
+                        kind: RejectKind::Retryable,
+                        ..
+                    },
+                    retry_in: None,
+                    ..
+                },
+                TransportEvent::GaveUp {
+                    reason: GaveUpReason::Rejected,
+                    ..
+                },
+            ]
+        ));
     }
 
     #[tokio::test]

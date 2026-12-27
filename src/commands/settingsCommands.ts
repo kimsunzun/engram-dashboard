@@ -1,5 +1,5 @@
 // ADR-0462: `settings.open` — the frontend twin of the shell bus command of the same name, landing on the same shell apply function
-//   (`open_settings` → `layout::apply::open_settings`). The ⚙ button of the tab row runs it.
+//   (`open_settings` → `layout::apply::open_settings`). The ⚙ button of the title row runs it.
 // ★No `help`★: an LLM opens settings through the bus `settings.open`; advertising this one too would give one action two entries on
 //   the daemon registry (ADR-0055 · ADR-0307).
 

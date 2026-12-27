@@ -161,13 +161,38 @@ describe('LibraryTreePane — the shown folder while the focus is elsewhere (C11
   it('draws the shown folder with the active fill while the tree holds the focus, and the inactive fill otherwise', async () => {
     daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
     await shown(viewOf({ expanded: ['team'], folder: 'team/rules' }), [mount('team')], 'team/rules')
-    const look = () => ({ background: row('team/rules').style.background, weight: row('team/rules').style.fontWeight })
-    expect(look()).toEqual({ background: 'var(--row-selected-inactive-bg)', weight: 'var(--row-selected-font-weight)' })
+    const look = (id = 'team/rules') => [...row(id).classList].filter(name => name.startsWith('row-selected'))
+    expect(look()).toEqual(['row-selected-inactive'])
     act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
-    expect(look()).toEqual({ background: 'var(--row-selected-bg)', weight: 'var(--row-selected-font-weight)' })
+    expect(look()).toEqual(['row-selected'])
     act(() => (document.activeElement as HTMLElement).blur())
-    expect(look()).toEqual({ background: 'var(--row-selected-inactive-bg)', weight: 'var(--row-selected-font-weight)' })
-    expect(row('team').style.background).toBe('')
+    expect(look()).toEqual(['row-selected-inactive'])
+    expect(look('team')).toEqual([])
+    // An inline background would beat the look's stylesheet rule.
+    expect(row('team/rules').style.background).toBe('')
+  })
+
+  it('while a row menu is open the focus is in the menu, so the shown folder has the inactive fill; Esc gives the tree the focus and the active fill back', async () => {
+    daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
+    await shown(viewOf({ expanded: ['team'], folder: 'team/rules' }), [mount('team')], 'team/rules')
+    const look = () => [...row('team/rules').classList].filter(name => name.startsWith('row-selected'))
+    act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
+    expect(look()).toEqual(['row-selected'])
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for rules' }))
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!
+    await waitFor(() => expect(document.activeElement).toBe(menu))
+    expect(look()).toEqual(['row-selected-inactive'])
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    const item = row('team/rules').closest<HTMLElement>('[role="treeitem"]')!
+    expect(document.activeElement).toBe(item)
+    expect(look()).toEqual(['row-selected'])
+    // The same for a menu opened from the focused row itself, which gets the focus straight back.
+    fireEvent.contextMenu(row('team/rules'))
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    expect(look()).toEqual(['row-selected-inactive'])
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.activeElement).toBe(item)
+    expect(look()).toEqual(['row-selected'])
   })
 })
 
@@ -319,6 +344,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await shown(viewOf(), [mount('team'), mount('gone', { state: 'missing' }), builtin], 'team')
     fireEvent.contextMenu(row('team'))
     expect(menuIds()).toEqual(['change-folder', 'remove', 'rename', 'refresh'])
+    // Only what removes something is red (ui-rules R34).
+    expect(menuIds().filter(id => menuItem(id!)!.hasAttribute('data-danger'))).toEqual(['remove'])
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(row('gone'))
     expect(menuIds()).toEqual(['change-folder', 'remove'])
@@ -389,6 +416,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     expect(within(dialog).getByText("Remove 'team' from the library?")).toBeTruthy()
     expect(within(dialog).getByText('No files will be deleted.')).toBeTruthy()
     expect(screen.getByTestId('library-mount-remove-hide')).toBeTruthy()
+    // It removes something: the main button is red (ui-rules R28).
+    expect(screen.getByTestId('library-mount-remove-confirm').dataset.danger).toBe('')
     fireEvent.click(screen.getByTestId('library-mount-remove-cancel'))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(busCalls('library.removeMount')).toEqual([])
@@ -422,13 +451,13 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     const name = await screen.findByTestId('library-mount-add-name')
     expect(shell.invoke).toHaveBeenCalledWith('os_pick_folder', { title: 'Choose a folder to add to the library' })
     expect(screen.getByTestId('library-mount-add-folder').textContent).toBe('D:/rules')
-    expect((screen.getByTestId('library-mount-add-confirm') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('library-mount-add-confirm').getAttribute('aria-disabled')).toBe('true')
     fireEvent.change(name, { target: { value: ' team ' } })
     // ADR-0518: a press on the backdrop does nothing — the typed name stays.
     fireEvent.mouseDown(screen.getByTestId('library-mount-add-overlay'), { button: 0 })
     expect((screen.getByTestId('library-mount-add-name') as HTMLInputElement).value).toBe(' team ')
     fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
-    expect((await screen.findByTestId('library-mount-add-failed')).textContent).toBe('The name team is already used.')
+    expect((await screen.findByTestId('library-mount-add-name-error')).textContent).toBe('The name team is already used.')
     fireEvent.change(name, { target: { value: 'rules' } })
     fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
     await waitFor(() => expect(screen.queryByTestId('library-mount-add-overlay')).toBeNull())
@@ -550,6 +579,70 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await waitFor(() => expect(busCalls('library.folders')).toHaveLength(1))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(busCalls('library.folders')).toHaveLength(2))
+  })
+})
+
+describe('LibraryTreePane — the ⋮ button of a row (ui-rules R34)', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
+  const more = (name: string) => screen.getByRole('button', { name: `More actions for ${name}` })
+
+  it('opens what a right-click on the row opens, for a mount, the built-in and a folder', async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team'), builtin], 'team/review')
+    for (const id of ['team', 'team/review', 'built-in']) {
+      fireEvent.contextMenu(row(id))
+      const rightClick = menuIds()
+      expect(rightClick.length).toBeGreaterThan(0)
+      fireEvent.mouseDown(document.body)
+      expect(menuBox()).toBeNull()
+      fireEvent.click(more(id.split('/').pop()!))
+      expect(menuIds()).toEqual(rightClick)
+      fireEvent.mouseDown(document.body)
+    }
+  })
+
+  it('a press shows no folder; the tree keeps the keyboard focus, on that row', async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/review')
+    const tree = document.querySelector<HTMLElement>('[role="tree"]')!
+    expect(more('review').tabIndex).toBe(-1)
+    more('review').focus()
+    fireEvent.click(more('review'))
+    await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+    fireEvent.keyDown(menuBox()!, { key: 'Escape' })
+    expect(document.activeElement).toBe(row('team/review').closest('[role="treeitem"]'))
+    expect(tree.contains(document.activeElement)).toBe(true)
+    expect(actions.navigate).not.toHaveBeenCalled()
+    // The focused row is the one Enter shows.
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+    expect(actions.navigate).toHaveBeenCalledWith('team/review')
+  })
+})
+
+describe('LibraryTreePane — keys pressed in the open menu of a ⋮ button', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
+
+  it('do nothing in the tree behind it: no folder opens or closes, no letter moves the focus, no second menu opens', async () => {
+    daemon.folders = [
+      { path: 'team/review', name: 'review', skill: true, hook: false },
+      { path: 'mine/rules', name: 'rules', skill: false, hook: false },
+    ]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team'), mount('mine')], 'team/review')
+    for (const [name, key] of [['team', 'ArrowLeft'], ['mine', 'ArrowRight']]) {
+      fireEvent.click(screen.getByRole('button', { name: `More actions for ${name}` }))
+      await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+      for (const pressed of [key, 'r', '*', 'PageDown', 'ContextMenu']) {
+        fireEvent.keyDown(document.activeElement!, { key: pressed })
+        expect(menuIds()).toEqual(['change-folder', 'remove', 'rename', 'refresh'])
+      }
+      expect(rowIds()).toEqual(['team', 'team/review', 'mine'])
+      fireEvent.keyDown(menuBox()!, { key: 'Escape' })
+      // Still the row of the button: Enter shows it.
+      actions.navigate.mockClear()
+      fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+      expect(actions.navigate.mock.calls).toEqual([[name]])
+    }
+    expect(actions.setLayout).not.toHaveBeenCalled()
   })
 })
 

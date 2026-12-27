@@ -6,10 +6,13 @@
 //!   with its approval gate ([`commands`]). Mail ([`mail`]) and the agent directory ([`directory`]) ride on [`runtime::PeerLink`] in
 //!   PeerWire terms only; what they mean to the agents is the daemon's mail host behind [`mail::MailInbox`].
 //!
+//! The list, the switches, the refused knocks, the endpoint and the commands are the phones' too (`phone.*`, ADR-0552): a phone is a client of the
+//!   daemon, not a peer, so its link is only accepted here and served behind `link::client`.
+//!
 //! ★Link adapter types never come here★ — the key scheme is reached only through transport's raw-bytes `iroh` functions and the endpoint
 //!   is built from plain values, so a replaced adapter keeps every stored ID.
 
-// ADR-0388, ADR-0389, ADR-0394
+// ADR-0388, ADR-0389, ADR-0394, ADR-0552
 
 pub(crate) mod addrs;
 pub(crate) mod approvals;

@@ -18,10 +18,9 @@ use std::time::Duration;
 
 use engram_dashboard_base::sync::lock;
 use engram_dashboard_transport::Clock;
-use tokio::sync::watch;
 
 use crate::conn_port::{ConnId, Frame, FrameSink};
-use crate::phone::admission::{Admission, PhoneCut};
+use crate::phone::admission::{Admission, Mark};
 
 /// Dragging a window edge sends many sizes a second. Unverified value: too short shows as many full replays on the phone, too long as a
 ///   terminal that follows late.
@@ -40,14 +39,15 @@ pub struct PhoneSizeNotice {
 #[derive(Clone)]
 struct Phone {
     frames: Arc<dyn FrameSink>,
-    mark: watch::Receiver<Option<PhoneCut>>,
+    mark: Mark,
 }
 
 impl Phone {
-    /// The mark is read here, after the list was built: that can take a while, and a phone that was cut meanwhile gets nothing further.
+    /// The mark is read here, after the list was built: that can take a while, and a phone that was cut meanwhile gets nothing further. A cut from here
+    ///   on is the frame outlet's to see (the frame port's rule).
     // ADR-0552
     fn send(&self, list: String) {
-        if self.mark.borrow().is_some() {
+        if self.mark.get().is_some() {
             return;
         }
         // A saturated queue closes that connection (the frame port's rule); it gets the list again when it reconnects.
@@ -145,7 +145,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use crate::link::peer::id::PeerId;
-    use crate::phone::admission::AdmissionBook;
+    use crate::phone::admission::{AdmissionBook, PhoneCut};
     use crate::test_doubles::FakeFrameSink;
 
     struct Rig {

@@ -104,7 +104,7 @@ describe('AgentTargetEditor — the edits a host turns on', () => {
     const head = document.querySelector<HTMLElement>('[data-agent-area="Presets"]')!
     expect(within(head).getByRole('button', { name: 'Add to Presets' })).toBeTruthy()
     const fromLibrary = within(head).getByRole('button', { name: 'Select a preset in a library slot first' }) as HTMLButtonElement
-    expect(fromLibrary.disabled).toBe(true)
+    expect(fromLibrary.getAttribute('aria-disabled')).toBe('true')
   })
 
   it('reorder: ⋮⋮ on the attached presets only', async () => {

@@ -346,6 +346,7 @@ macro_rules! invoke_handler {
             crate::commands::forward_daemon_command,
             crate::commands::get_usage_snapshot,
             crate::commands::peer_state_cached,
+            crate::commands::peer_agents_cached,
             crate::commands::create_tab,
             crate::commands::create_window,
             crate::commands::switch_tab,

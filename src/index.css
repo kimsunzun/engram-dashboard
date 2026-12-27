@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import './styles/theme.css';
+@import './styles/rowStates.css';
 @import './styles/font.css';
 
 /* ADR-0047: mapping of Tailwind v4 color tokens ↔ the existing data-theme CSS variables.
@@ -8,17 +9,28 @@
    (the theme switching mechanism is unchanged). Only variables that actually exist are mapped (defined in styles/theme.css). */
 @theme inline {
   --color-background: var(--bg);
-  --color-surface: var(--bg-secondary);
   --color-foreground: var(--text);
   --color-muted: var(--text-muted);
   --color-border: var(--border);
   --color-accent: var(--accent);
   --color-elevated: var(--surface-elevated);
+  --color-elevated-border: var(--elevated-border);
+  --color-field-border: var(--field-border);
+  --color-button: var(--button-bg);
+  --color-button-border: var(--button-border);
+  --color-button-raised: var(--button-bg-raised);
+  --color-button-border-raised: var(--button-border-raised);
+  --color-on-accent: var(--on-accent);
+  --color-danger: var(--status-danger);
+  --color-danger-fill: var(--danger-fill);
+  --color-on-danger: var(--on-danger);
+  --color-warning: var(--status-blocked);
+  --color-running: var(--status-running);
 }
 
 /* Pin the html/body/#root background to var(--bg).
    Keeps the WebView2 default white background from showing through where no app element covers yet (before content is painted, etc.).
-   Fallback #0a0a0a = the dark --bg value. A shell-created window gets data-theme set to that window's theme before the page script
+   Fallback #1f1f1f = the dark --bg value. A shell-created window gets data-theme set to that window's theme before the page script
    (Backdrop::Theme in src-tauri/src/webview_env.rs), and for other windows main.tsx sets dark before createRoot,
    so this fallback applies only in the span before that module runs in a window the shell did not set (HTML parsing to script evaluation).
    ★Do not remove that early setter★ — the color tokens live only inside :root[data-theme='…'] in styles/theme.css with no fallback,
@@ -26,7 +38,7 @@
    screen). The shell-chosen theme (`src/theme/uiSettings.ts`) arrives after an IPC round trip so that span is not short.
    If var(--bg) already exists the fallback is ignored and the current theme background is used (all three themes define --bg). */
 html, body, #root {
-  background: var(--bg, #0a0a0a);
+  background: var(--bg, #1f1f1f);
 }
 
 /* ADR-0227: area frame position = the shell rectangle (normalized bounds --x0 --y0 --x1 --y1, carried inline by the leaf) as % of the root.

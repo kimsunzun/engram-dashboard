@@ -307,6 +307,7 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       onHarnessesChanged: off,
       onRuntimeChanged: off,
       onPeerStateUpdated: off,
+      onPeerAgentsUpdated: off,
       onConnectionStateChange: (cb: (s: ConnectionState) => void) => {
         cb('connected')
         return () => {}
@@ -476,6 +477,9 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       return Promise.resolve(1n)
     }
     getCachedPeerState(): Promise<null> {
+      return Promise.resolve(null)
+    }
+    getCachedPeerAgents(): Promise<null> {
       return Promise.resolve(null)
     }
     getUsageSnapshot(): Promise<UsageSnapshotPull> {

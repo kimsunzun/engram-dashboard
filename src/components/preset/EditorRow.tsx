@@ -11,8 +11,9 @@ import type { ProblemRow } from '../../api/busTypes'
 import { t } from '../../i18n'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
-import FloatingLayer from '../ui/FloatingLayer'
+import { IconButton } from '../ui/Button'
 import type { Rect } from '../ui/floatingPlacement'
+import { PopupSurface } from '../ui/PopupSurface'
 import { problemLine, ProblemMark } from './ProblemList'
 import './editorRow.css'
 import { worst, type Severity } from './presetProblems'
@@ -107,7 +108,7 @@ export default function EditorRow(props: EditorRowProps) {
       data-selected={props.selected ? '' : undefined}
       data-flashing={props.flashing ? '' : undefined}
       title={props.title}
-      className="group flex min-w-0 cursor-default items-center gap-1 rounded px-1 hover:bg-[var(--row-hover-bg)] focus:outline-none focus-visible:[outline:var(--row-focus-outline)]"
+      className="group flex min-h-7 min-w-0 cursor-default items-center gap-1.5 rounded-[var(--radius-control)] px-1 hover:bg-[var(--row-hover-bg)] focus:outline-none focus-visible:[outline:var(--row-focus-outline)] focus-visible:outline-offset-[-2px]"
       style={{
         paddingLeft: 4 + props.depth * INDENT_PX,
         border: props.flashing ? '1px solid var(--accent)' : missing ? '1px dotted var(--border)' : '1px solid transparent',
@@ -153,7 +154,7 @@ export default function EditorRow(props: EditorRowProps) {
     >
       {props.handle}
       {expanded !== undefined ? <Chevron size={12} aria-hidden="true" className="shrink-0" /> : null}
-      <Icon size={14} aria-hidden="true" className="shrink-0" />
+      <Icon size={16} aria-hidden="true" className="shrink-0" />
       <span className="truncate">{missingFolder ? t('presetEditor.folderNotFound', { path: props.name }) : props.name}</span>
       {props.description ? (
         <span className="truncate text-muted" data-row-description="">
@@ -184,18 +185,17 @@ export default function EditorRow(props: EditorRowProps) {
         </span>
       ) : null}
       {props.onRemove ? (
-        <button
-          type="button"
-          aria-label={t('presetEditor.remove', { name: props.name })}
-          title={t('presetEditor.remove', { name: props.name })}
-          className="ml-auto shrink-0 rounded px-0.5 opacity-60 hover:bg-[var(--row-hover-bg)] hover:opacity-100"
+        <IconButton
+          small
+          label={t('presetEditor.remove', { name: props.name })}
+          className="ml-auto"
           onClick={e => {
             e.stopPropagation()
             props.onRemove?.()
           }}
         >
-          <X size={12} aria-hidden="true" />
-        </button>
+          <X aria-hidden="true" />
+        </IconButton>
       ) : null}
       {dimmed !== null ? (
         <span id={reasonId} hidden>
@@ -210,26 +210,15 @@ export default function EditorRow(props: EditorRowProps) {
 /** The dim reason under its row — a tooltip: it takes no pointer and goes when the pointer and the focus leave the row. */
 function DimReason({ rect, text }: { rect: Rect; text: string }) {
   return (
-    <FloatingLayer
+    <PopupSurface
       tooltip
       role="tooltip"
       data-dim-reason=""
       anchor={{ kind: 'side', side: 'bottom', rect }}
       gap={2}
-      style={{
-        padding: '2px 6px',
-        background: 'var(--bg-secondary)',
-        border: '1px solid var(--border)',
-        borderRadius: '4px',
-        zIndex: 950,
-        fontFamily: 'var(--font-ui)',
-        fontSize: '11px',
-        fontStyle: 'normal',
-        color: 'var(--text)',
-        whiteSpace: 'nowrap',
-      }}
+      style={{ padding: '4px 8px', zIndex: 950, fontSize: '11px', whiteSpace: 'nowrap' }}
     >
       {text}
-    </FloatingLayer>
+    </PopupSurface>
   )
 }

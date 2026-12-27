@@ -3,6 +3,7 @@ import type { PeerStateKnock } from "./PeerStateKnock";
 import type { PeerStateNearby } from "./PeerStateNearby";
 import type { PeerStateNetwork } from "./PeerStateNetwork";
 import type { PeerStatePc } from "./PeerStatePc";
+import type { PeerStatePhone } from "./PeerStatePhone";
 import type { PeerStateRequest } from "./PeerStateRequest";
 
 /**
@@ -32,8 +33,16 @@ name: string | null,
  */
 endpoint: string, endpoint_error: string | null, pcs: Array<PeerStatePc>, knocks: Array<PeerStateKnock>, 
 /**
+ * The switch "Allow phones to connect" (ADR-0552). Absent from a daemon built before it (read as off).
+ */
+phone_access?: boolean, 
+/**
+ * The phones that may connect while that switch is on. Absent from a daemon built before them.
+ */
+phones?: Array<PeerStatePhone>, 
+/**
  * Engram PCs on the same network (this PC and the listed PCs left out), most recently heard first — at most 32; empty unless the
- * peer link runs with Same network on.
+ * peer link runs with Same network on and PCs may link ([`PeerStateNetwork::enabled`]).
  */
 nearby: Array<PeerStateNearby>, requests: Array<PeerStateRequest>, 
 /**
