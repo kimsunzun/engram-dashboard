@@ -1,7 +1,7 @@
 # ADR-0562: A terminal agent that outruns the app is paused, the app link is not closed
 
 - Status: Accepted (2026-12-28, basis: user decisions in conversation 2026-12-27/28 + survey + design review)
-- Related: Amends ADR-0310 (decision 22, the outgoing queue of 4608) · ADR-0177 (terminal bytes are never dropped for a slow consumer) · ADR-0231 (sequence and replay) · ADR-0006 (lock order) · ADR-0001 (kill order) · ADR-0003 (the core knows no transport) · `docs/process/S87-output-pause/trd.md` · `docs/research/terminal-output-backpressure-2026-12-27.md`
+- Related: Amends ADR-0310 (decision 22, the outgoing queue of 4608) · ADR-0177 (terminal bytes are never dropped for a slow consumer) · ADR-0231 (sequence and replay) · ADR-0006 (lock order) · ADR-0001 (kill order) · ADR-0003 (the core knows no transport) · `docs/process/S87-output-pause/trd.md` · `docs/research/terminal-output-backpressure-2026-12-27.md` · Amends ADR-0434 (decision 3, the group sweep on Windows)
 
 ## Context
 The app has one link to the daemon and all agents' output shares its outgoing queue. A terminal agent that wrote faster than the app took it filled the queue; the daemon closed the link, the app came back, the replay filled the queue again, and every agent's screen dropped each time (T-80: 67 reconnects in 4 s; 6 and 24 in the S78 GUI QA). The user: 「일단 보통 끊는 방식은 안한다는거잖아. 보통 국룰은 뭐임?」, then 「그 방식으로 하고」.
