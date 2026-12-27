@@ -92,6 +92,6 @@ describe('takePlainText — an unfinished sequence', () => {
 
 describe('takePlainText — cursor forward', () => {
   it('a move wider than any row is cut to a bound', () => {
-    expect(takePlainText('', 'a\x1b[99999999999999999999999Cb').text).toBe(`a${' '.repeat(500)}b`)
+    expect(takePlainText('', 'a\x1b[99999999999999999999999Cb').text).toBe(`a${' '.repeat(600)}b`)
   })
 })

@@ -3,11 +3,12 @@
 // Of the control sequences only cursor forward (CSI n C) puts something in the text; the others that are matched are dropped. So this is not shown right:
 //   - any other cursor move, an erase or a screen switch: a redrawn screen shows every drawing one after another, and columns set by CSI G/H are lost
 //   - cursor forward over cells that hold text shows blanks, not that text
-//   - sequences the pattern does not match (ESC 7, ESC ( B, CSI with > or : …) stay in the text as they came
+//   - sequences the pattern does not match (ESC 7, ESC ( B, CSI with > or : …) stay in the text as they came, and so does the body of a DCS, SOS, PM or APC
+//   - CAN, SUB and the one-byte ST do not end an open OSC here, as they do in a terminal: its text stays hidden up to the next ESC or BEL
 
 // ConPTY writes a run of blanks as an erase plus a cursor move, and TUIs step over blank cells the same way; dropping the move joins the words.
-// The cursor stops at the right edge of the row, and the row's width is not known here: a 4K-wide window holds about 490 cells of the 13px terminal font.
-const MAX_FORWARD_COLUMNS = 500
+// The cursor stops at the right edge of the row, and the row's width is not known here: a 4K-wide window at 100 % scale holds about 550 cells of the 13px terminal font.
+const MAX_FORWARD_COLUMNS = 600
 
 // Stops a CSI without a final byte from being held without end. Real ones are far shorter; a longer one is let through as text.
 const MAX_HELD_LEN = 256
