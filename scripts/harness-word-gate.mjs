@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // ADR-0441 · ADR-0448: harness ids stay out of the code outside the places that exist for them — the harness-word gate.
 //   Prints `file:line: text` for every non-comment occurrence of `claude` or `codex` (any letter case) that no entry of the
-//   exception list covers, and every entry that covers nothing; exits 1 if there is any (0 = clean, 2 = usage, I/O or list error).
+//   exception list covers, and every entry that covers nothing; exits 1 if there is any (0 = clean, 2 = usage, I/O or list error, or a block marker no entry names).
 //
 // Usage: node scripts/harness-word-gate.mjs [--all]
 //   --all  prints every occurrence in scope with the reason of the entry that covers it (or [none]) — the raw run the list is built from.
