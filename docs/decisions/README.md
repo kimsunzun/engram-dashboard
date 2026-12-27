@@ -598,5 +598,6 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0554](0554-a-phone-keeps-asking-after-not-added-and-access-off-refusals.md) | A phone keeps asking after not-added and access-off refusals, each refusal has its own code and rule | Accepted |
 | [0555](0555-a-phone-never-changes-a-terminals-size-it-follows-the-pcs.md) | A phone never changes a terminal's size, it follows the PC's and scrolls sideways | Proposed |
 | [0556](0556-the-android-project-is-kept-in-the-repository-and-built-by-a.md) | The Android project is kept in the repository and built by a script around the Tauri CLI | Accepted |
-| [0557](0557-a-phone-restores-its-screen-without-asking-unless-starts.md) | A phone restores its screen without asking unless starts fail in a row | Accepted |
+| [0557](0557-a-phone-restores-its-screen-without-asking-unless-starts.md) | A phone restores its screen without asking unless starts fail in a row | Accepted (partly replaced by ADR-0561: decision 3 from two unsettled starts in a row) |
 | [0558](0558-a-window-host-says-whether-it-can-open-windows-and-settings.md) | A window host says whether it can open windows, and settings opens as a tab where it cannot | Accepted |
+| [0561](0561-a-phone-asks-about-its-screen-only-from-three-unsettled.md) | A phone asks about its screen only from three unsettled starts in a row on | Accepted |

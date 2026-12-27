@@ -1,7 +1,7 @@
 # ADR-0557: A phone restores its screen without asking unless starts fail in a row
 
-- Status: Accepted (2026-12-27, basis: main session's judgment within the user's order of 2026-12-27, reviewed (one model family))
-- Related: ADR-0551 · `docs/process/S75-mobile-client/trd-port.md` E2 and E3 · `docs/research/mobile-port-and-link-conventions-2026-12-27.md` question 8
+- Status: Accepted (2026-12-27, basis: main session's judgment within the user's order of 2026-12-27, reviewed (one model family)) · partly replaced by ADR-0561 (decision 3 from two unsettled starts in a row)
+- Related: ADR-0551 · `docs/process/S75-mobile-client/trd-port.md` E2 and E3 · `docs/research/mobile-port-and-link-conventions-2026-12-27.md` question 8 · Amended by ADR-0561 (decision 3 from two unsettled starts in a row)
 
 ## Context
 
