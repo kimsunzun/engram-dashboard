@@ -66,6 +66,12 @@ impl FrameSink for FakeFrameSink {
         self.frames.lock().unwrap().push(seen);
         Ok(())
     }
+
+    fn try_send_counted(&self, bytes: Vec<u8>, _permit: Box<dyn Send>) -> Result<(), FrameError> {
+        // No queue here — the frame is gone when this returns, and its permit with it.
+        self.try_send(Frame::Binary(bytes))
+    }
+
     fn send(&self, frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
         Box::pin(async move { self.try_send(frame) })
     }
@@ -796,7 +802,7 @@ async fn the_link_end_tells_the_read_side_from_the_write_side() {
 
 // ── real-socket harness ────────────────────────────────────────────────────────────────
 
-type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// An arbitrary protocol version. ★Deliberately not the production version★ — if the server read the constant back, the test would break (proof the injection path exists).
 const TEST_WIRE_VERSION: u32 = 4242;
@@ -887,7 +893,7 @@ async fn serve_one(
 }
 
 /// The next data message, skipping pings — `None` = the connection closed.
-async fn next_data(client: &mut Client, within: Duration) -> Option<Message> {
+pub(crate) async fn next_data(client: &mut Client, within: Duration) -> Option<Message> {
     loop {
         match tokio::time::timeout(within, client.next())
             .await
@@ -1315,6 +1321,217 @@ async fn outbound_saturation_closes_the_connection() {
         }
     }
     assert!(closed, "a saturated connection must close");
+}
+
+// ── counted frames (ADR-0562) ────────────────────────────────────────────────────────
+
+/// The frame outlet of connection 1, as the upper layer holds it.
+fn outlet_of_conn_1(conns: &ConnRegistry) -> ConnFrameSink {
+    ConnFrameSink::new(conns.outlet(1).expect("conn 1"), Arc::new(Notify::new()))
+}
+
+/// A live link over a real socket for a test of the upper layer: the client past the greeting, the production outlet, and the
+///   connection's life, which ends once the client has gone.
+pub(crate) async fn live_link() -> (Client, Arc<dyn FrameSink>, tokio::task::JoinHandle<()>) {
+    let fake = Arc::new(FakeHandler::new(None));
+    let (mut client, server, conns) = serve_one(fake, KeepaliveConfig::default()).await;
+    let greeting = next_data(&mut client, Duration::from_secs(10)).await;
+    assert_eq!(text_of(greeting), "greeting");
+    (client, Arc::new(outlet_of_conn_1(&conns)), server)
+}
+
+/// How many permits made from `probe` still live.
+fn held(probe: &Arc<()>) -> usize {
+    Arc::strong_count(probe) - 1
+}
+
+async fn wait_all_dropped(probe: &Arc<()>) -> bool {
+    for _ in 0..1000 {
+        if held(probe) == 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// Waits until bytes the client has not read are there — a write has begun.
+async fn wait_a_write_has_begun(client: &mut Client) {
+    let MaybeTlsStream::Plain(socket) = client.get_ref() else {
+        panic!("a loopback client is plain TCP");
+    };
+    tokio::time::timeout(Duration::from_secs(5), socket.peek(&mut [0; 1]))
+        .await
+        .expect("nothing was written")
+        .expect("peek");
+}
+
+/// ★The queue item lives until its write has finished★ ([`RawOut`]) — the count of a terminal's backlog rests on it.
+///
+/// The client does not read, so the writer ends up standing in one write. That frame has left the queue — the free slots show it — and is
+///   still held.
+#[tokio::test]
+async fn a_counted_frame_keeps_its_permit_until_its_write_has_finished() {
+    const FRAMES: usize = 8;
+    const FRAME_BYTES: usize = 4 << 20;
+    let fake = Arc::new(FakeHandler::new(None));
+    let (mut client, server, conns) = serve_one(fake, KeepaliveConfig::default()).await;
+    let within = Duration::from_secs(10);
+    assert_eq!(text_of(next_data(&mut client, within).await), "greeting");
+
+    let sink = outlet_of_conn_1(&conns);
+    let probe = Arc::new(());
+    for _ in 0..FRAMES {
+        sink.try_send_counted(vec![7; FRAME_BYTES], Box::new(probe.clone()))
+            .expect("queued");
+    }
+    wait_a_write_has_begun(&mut client).await;
+    let (mut still_held, mut same) = (held(&probe), 0);
+    while same < 20 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let now = held(&probe);
+        same = if now == still_held { same + 1 } else { 0 };
+        still_held = now;
+    }
+    assert!(still_held > 0, "premise: the socket took every frame");
+
+    // No await while the slots are counted, so the writer stands where it stood.
+    let mut free = 0;
+    while sink
+        .outlet
+        .peer
+        .notify_in(sink.outlet.generation, RawOut::Text(String::new()))
+        .is_ok()
+    {
+        free += 1;
+    }
+    let queued = CONN_TX_CAP - free;
+    assert_eq!(
+        still_held,
+        queued + 1,
+        "the frame being written is let go before its write has finished"
+    );
+
+    for _ in 0..FRAMES {
+        match next_data(&mut client, within).await {
+            Some(Message::Binary(b)) => assert_eq!(b.len(), FRAME_BYTES),
+            other => panic!("must be binary: {other:?}"),
+        }
+    }
+    assert!(wait_all_dropped(&probe).await, "written and still counted");
+    drop(client);
+    server.await.unwrap();
+}
+
+/// Both refusals — a full queue, then a link that has ended — let the permit go before the call returns.
+#[tokio::test]
+async fn a_refused_counted_frame_lets_its_permit_go_at_once() {
+    let fake = Arc::new(FakeHandler::new(None));
+    let (mut client, server, conns) = serve_one(fake, KeepaliveConfig::default()).await;
+    let within = Duration::from_secs(5);
+    assert_eq!(text_of(next_data(&mut client, within).await), "greeting");
+    let sink = outlet_of_conn_1(&conns);
+    let probe = Arc::new(());
+    let offer = || sink.try_send_counted(vec![1], Box::new(probe.clone()));
+
+    // No await until the refusal, so the writer takes nothing out meanwhile.
+    let mut queued = 0;
+    while offer().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(
+        queued, CONN_TX_CAP,
+        "premise: the queue was empty and is full"
+    );
+    assert_eq!(held(&probe), queued, "the refused one is still held");
+
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("a full queue closes the link")
+        .unwrap();
+    assert!(wait_all_dropped(&probe).await, "the queue was thrown away");
+    assert!(offer().is_err(), "premise: the link has ended");
+    assert_eq!(held(&probe), 0);
+}
+
+/// ★A link that ends frees what it held at once★ — before its close is through and though the upper layer still holds the outlet; else a
+///   client that is gone would keep its agents paused.
+#[tokio::test]
+async fn a_link_that_ends_lets_every_queued_permit_go() {
+    let fake = Arc::new(FakeHandler::new(None));
+    let (mut client, server, conns) = serve_one(fake, KeepaliveConfig::default()).await;
+    let within = Duration::from_secs(5);
+    assert_eq!(text_of(next_data(&mut client, within).await), "greeting");
+    let sink = outlet_of_conn_1(&conns);
+    let probe = Arc::new(());
+    for _ in 0..BACKLOG_FRAMES {
+        sink.try_send_counted(vec![7; BACKLOG_FRAME_BYTES], Box::new(probe.clone()))
+            .expect("queued");
+    }
+    wait_a_write_has_begun(&mut client).await;
+    assert!(
+        held(&probe) > 1,
+        "premise: frames are queued behind a write"
+    );
+
+    // The client goes on not reading, so the close itself is stuck — for up to the write deadline of 20 s, longer than the wait below.
+    sink.outlet.peer.close();
+    assert!(
+        wait_all_dropped(&probe).await,
+        "{} still held",
+        held(&probe)
+    );
+    drop((sink, client));
+    server.await.unwrap();
+}
+
+/// ★A command does not wait for what is queued the other way★ — below and past half of the queue the transport lets it in between two
+///   bounded runs of writes. Prints how long it took.
+#[tokio::test]
+async fn a_command_is_taken_long_before_a_deep_queue_is_out() {
+    // A whole replay ring holds 4,096 frames of this size.
+    const FRAME_BYTES: usize = 512;
+    let within = Duration::from_secs(10);
+    for frames in [CONN_TX_CAP / 2 - 1_000, CONN_TX_CAP / 2 + 4_000] {
+        let fake = Arc::new(FakeHandler::new(None));
+        let (mut client, server, conns) = serve_one(fake.clone(), KeepaliveConfig::default()).await;
+        assert_eq!(text_of(next_data(&mut client, within).await), "greeting");
+        let outlet = conns.outlet(1).expect("conn 1");
+        // No await in between, so the queue really holds them all at once.
+        for _ in 0..frames {
+            outlet
+                .peer
+                .notify_in(outlet.generation, RawOut::Binary(vec![7; FRAME_BYTES]))
+                .expect("queued");
+        }
+
+        let sent = std::time::Instant::now();
+        client
+            .send(Message::Text("cmd".to_string().into()))
+            .await
+            .unwrap();
+        let (mut read, mut taken) = (0, None);
+        while read < frames || taken.is_none() {
+            tokio::select! {
+                () = fake.text_seen.notified(), if taken.is_none() => taken = Some((sent.elapsed(), read)),
+                msg = next_data(&mut client, within) => {
+                    assert!(msg.is_some(), "the link ended after {read} of {frames} frames");
+                    read += 1;
+                }
+            }
+        }
+        let (after, already_read) = taken.expect("the loop ends with it");
+        assert!(
+            already_read < frames / 10,
+            "the command waited for {already_read} of {frames} frames"
+        );
+        eprintln!(
+            "{frames} frames queued: the command was taken after {after:?} ({already_read} frames read), all of them read after {:?}",
+            sent.elapsed()
+        );
+        drop(client);
+        server.await.unwrap();
+    }
 }
 
 /// ★The all-connection fan-out skips a saturated connection and neither stops at it nor closes it★ (`conn_port::FrameFanout` duties 2 · 3 and the asymmetry with `try_send`).

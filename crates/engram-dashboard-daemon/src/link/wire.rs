@@ -22,9 +22,18 @@ pub enum RawIn {
 }
 
 /// What the daemon sends to a client.
+///
+/// ★A value lives until its write has finished★, or until it is refused or thrown away with the queue: the transport encodes it by
+///   reference and drops it after the write (`Supervisor::on_cmd`). `Counted` rests on that.
+// ADR-0562
 pub enum RawOut {
     Text(String),
     Binary(Vec<u8>),
+    /// A binary frame and what its sender counts it by (`conn_port::FrameSink::try_send_counted`) — never read, only dropped.
+    Counted {
+        bytes: Vec<u8>,
+        _permit: Box<dyn Send>,
+    },
 }
 
 /// Prints the variant and the byte length only — frames carry agent payloads and, before auth, a token.
@@ -61,7 +70,7 @@ impl Wire for DaemonWire {
     fn encode(&self, out: &RawOut) -> Frame {
         match out {
             RawOut::Text(text) => Frame::Text(text.clone()),
-            RawOut::Binary(bytes) => Frame::Binary(bytes.clone()),
+            RawOut::Binary(bytes) | RawOut::Counted { bytes, .. } => Frame::Binary(bytes.clone()),
         }
     }
 
@@ -103,6 +112,13 @@ mod tests {
         );
         assert_eq!(
             w.encode(&RawOut::Binary(vec![0xff, 0, 7])),
+            Frame::Binary(vec![0xff, 0, 7])
+        );
+        assert_eq!(
+            w.encode(&RawOut::Counted {
+                bytes: vec![0xff, 0, 7],
+                _permit: Box::new(()),
+            }),
             Frame::Binary(vec![0xff, 0, 7])
         );
         // Not JSON on purpose — the wire does not judge text; the upper layer answers a broken command.

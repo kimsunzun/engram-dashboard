@@ -19,8 +19,9 @@
 //! - ★Everything sent upward passes through the ordering area (supervisor-local queue) and is never dropped★ (TRD 3 §3-0 ②) — enqueue sites
 //!   only enqueue synchronously and load right there if the line has room; otherwise the 「room in the line → drain the ordering area」 branch of
 //!   **every waiting loop** (establishment · operating · backoff · given-up) loads it — one missing and held items stall in that state. While a
-//!   write is pushed that branch is absent (up to `write_deadline` per write; back-to-back writes in `Turn::Outbound` · `reissue_resumes` multiply
-//!   it). Upward output keeps produced order. Items are dropped only when the receiving side has closed or `CLOSE_DRAIN_LIMIT` is exceeded;
+//!   write is pushed that branch is absent (up to `write_deadline` per write; back-to-back writes in `reissue_resumes` multiply it, those of one
+//!   `Turn::Outbound` up to [`FRAME_BURST`] times or the next deadline) — so the first thing after writes is `Turn::Inbound`, which loads it too. Upward
+//!   output keeps produced order. Items are dropped only when the receiving side has closed or `CLOSE_DRAIN_LIMIT` is exceeded;
 //!   ★what is dropped past the limit is neither counted nor reported★ — teardown releases the enqueue end and the receiver end (`None`) reports it.
 //! - ★When the line is full, that peer's reading stops (backpressure — TRD 3 §3-0 ①)★ — while the ordering area holds anything the operating
 //!   loop pulls the frame arm; the read-ahead queue ([`Policy::frame_buffer`]) fills and the read task stops. Separately, if received bytes (minus
@@ -65,7 +66,13 @@
 //! `select!` must not be `biased` with the frame arm ahead of the timer and outbound queue: `biased` stops at the first ready arm, so with
 //! frames arriving as fast as they are processed the later two arms are never polled — no ping (the peer cuts us for silence), no request
 //! deadlines, and the outbound queue fills until the default policy disconnects at the moment of greatest output. The loop ① collects control
-//! first every turn, ② skips `select` if a deadline has passed, ③ yields one turn to the outbound queue after every [`FRAME_BURST`] frames.
+//! first every turn, ② skips `select` if a deadline has passed, ③ lets in what was read while it wrote, ④ yields one turn to the outbound queue after
+//! every [`FRAME_BURST`] frames, or at once when that queue is past half.
+//!
+//! ★Neither direction gets an unbounded turn (do not revive "drain what piled up")★ — the consumer's queue can hold tens of thousands of frames, and a turn that
+//! writes them all reads nothing meanwhile: every command waits for the whole of it, and a peer that reads slowly but steadily is cut as silent. For the same
+//! reason ★silence is not judged while something read during a write waits★ (`Supervisor::unheard`): one slow write is enough for the deadline to pass over a
+//! keepalive already in the read-ahead queue.
 //!
 //! ## Why there are two channels
 //!
@@ -97,7 +104,12 @@ use crate::policy::{DecodeFailurePolicy, Policy, QueueFullPolicy};
 use crate::stream::{Streams, Truncation, Verdict};
 use crate::wire::{DecodeClass, Wire};
 
+/// The longest run of frames one direction may take while the other waits.
 const FRAME_BURST: usize = 32;
+
+/// What the inbound side may take between two outbound turns while the outbound queue is past half: enough that commands and signs of life keep coming in, while
+/// inbound traffic costs the draining of that queue at most an eighth of its frames.
+const INBOUND_PAST_HALF: usize = FRAME_BURST / 8;
 
 /// Upper limit on how long teardown waits for the ordering area to be fully loaded; past it the rest up to `Closed` is dropped (the receiver end's `None` reports it).
 /// 60 s covers the daemon read task's worst case on the priority line (8 slots × kill-join 5 s) (TRD 3 §3-0 ②).
@@ -112,7 +124,9 @@ pub(crate) const BYTE_BUDGET: usize = 16 << 20;
 enum Turn {
     /// A deadline has already passed — skip `select` and look at the timer first.
     Timer,
-    /// Drain this many from the outbound queue.
+    /// Let in at most this many frames read while we wrote, without waiting.
+    Inbound(usize),
+    /// Write at most this many from the outbound queue.
     Outbound(usize),
     /// Normal — wait fairly on the four arms.
     Wait,
@@ -120,9 +134,13 @@ enum Turn {
 
 /// ★The only place where the anti-starvation rule lives★. A pure function on purpose: an in-memory harness cannot reproduce what it protects (its read task
 /// keeps the frame queue empty, so the later arms get polled whatever `select` does; a mutant reviving `biased` turned no flood test red), so the rule is asserted here.
+///
+/// `unheard` = what waits to go up or be read since we last wrote ([`Supervisor::unheard`]). It is 0 once a [`Turn::Inbound`] has let frames in, so the outbound queue
+/// gets its turn after each.
 fn next_turn(
     now: Instant,
     wake: Option<Instant>,
+    unheard: usize,
     frames_in_row: usize,
     outbound_len: usize,
     outbound_cap: usize,
@@ -131,12 +149,19 @@ fn next_turn(
     if wake.is_some_and(|wake| wake <= now) {
         return Turn::Timer;
     }
-    if outbound_len == 0 {
-        return Turn::Wait;
+    // ★A fixed ratio alone is not enough★ — a faster producer still grows the queue into `QueueFull`; so look at depth: past half, writing comes first and inbound
+    //   frames get only a small share.
+    let past_half = outbound_len > 0 && outbound_len.saturating_mul(2) >= outbound_cap;
+    if unheard > 0 {
+        let share = if past_half {
+            INBOUND_PAST_HALF
+        } else {
+            FRAME_BURST
+        };
+        return Turn::Inbound(unheard.min(share));
     }
-    // ★A fixed ratio alone is not enough★ — a faster producer still grows the queue into `QueueFull`; so look at depth: past half, yield and drain what piled up.
-    if outbound_len.saturating_mul(2) >= outbound_cap || frames_in_row >= FRAME_BURST {
-        return Turn::Outbound(outbound_len);
+    if past_half || (outbound_len > 0 && frames_in_row >= FRAME_BURST) {
+        return Turn::Outbound(outbound_len.min(FRAME_BURST));
     }
     Turn::Wait
 }
@@ -815,6 +840,7 @@ fn new_peer<W: Wire>(cfg: PeerConfig<W>) -> (Peer<W>, Supervisor<W>) {
         consumer_gone: AtomicBool::new(false),
         order: VecDeque::new(),
         order_since: now,
+        wrote: false,
         ledger,
         paused: false,
         paused_since: now,
@@ -964,6 +990,8 @@ struct Supervisor<W: Wire> {
     order: VecDeque<Charged<Incoming<W>>>,
     /// The time the ordering area last started holding — meaningful only when the ordering area is not empty (`put` writes it).
     order_since: Instant,
+    /// We stood in a write since the read-ahead queue was last looked at — what waits there came meanwhile ([`Supervisor::unheard`]; set by `guard`).
+    wrote: bool,
     /// Bytes this supervisor holds — one count across connection replacement (a re-attached channel waits for the old share to open the read gate).
     ledger: Arc<Ledger>,
     /// Held by backpressure at the turn start (`track_pause`). ★The deadline decision · wake-up time · window clock all read this field★ — separate re-looks would measure
@@ -1423,6 +1451,7 @@ impl<W: Wire> Supervisor<W> {
             match next_turn(
                 now,
                 wake,
+                self.unheard(),
                 frames_in_row,
                 self.data_rx.len(),
                 self.policy.outbound_queue.max(1),
@@ -1451,7 +1480,36 @@ impl<W: Wire> Supervisor<W> {
                         if let Some(input) = self.on_cmd(cmd).await {
                             return input;
                         }
+                        // Slow writes: our ping must not wait for the rest of the turn — a peer that only answers pings would look silent.
+                        if self.is_past(wake) {
+                            break;
+                        }
                     }
+                    continue;
+                }
+                Turn::Inbound(budget) => {
+                    if !self.order.is_empty() {
+                        // The frames come in the next turn — `track_pause` must see the hold end first. No room = the frame arm stays pulled (backpressure).
+                        let open = flush(&self.inbound, &mut self.order);
+                        self.note_room(open);
+                        self.wrote = self.order.is_empty();
+                        continue;
+                    }
+                    for _ in 0..budget {
+                        let read = self.frames_rx.as_mut().map(|frames| frames.try_recv());
+                        let Some(Ok(msg)) = read else {
+                            break;
+                        };
+                        frames_in_row += 1;
+                        if let Some(input) = self.on_link_msg(Some(msg)).await {
+                            return input;
+                        }
+                        // The second = the re-requests written here, as in the outbound turn.
+                        if !self.order.is_empty() || self.is_past(wake) {
+                            break;
+                        }
+                    }
+                    self.wrote = false;
                     continue;
                 }
                 Turn::Wait => {}
@@ -1490,19 +1548,9 @@ impl<W: Wire> Supervisor<W> {
                 Wake::Ctl(Some(Ctl::ReconnectIfWaiting)) => None,
                 Wake::Ctl(Some(Ctl::ReconnectNow)) => Some(Input::ReconnectNow),
                 Wake::Ctl(Some(Ctl::Close)) | Wake::Ctl(None) => Some(Input::Close),
-                Wake::Link(None) | Wake::Link(Some(LinkMsg::Failed)) => {
-                    Some(Input::LinkLost(DisconnectCause::ReadFailed))
-                }
-                Wake::Link(Some(LinkMsg::Closed)) => {
-                    Some(Input::LinkLost(DisconnectCause::PeerClosed))
-                }
-                Wake::Link(Some(LinkMsg::Frame(frame, charge))) => {
+                Wake::Link(msg) => {
                     frames_in_row += 1;
-                    match self.on_frame(frame, charge) {
-                        Ok(Some(resume)) => self.write(resume).await.err(),
-                        Ok(None) => None,
-                        Err(input) => Some(input),
-                    }
+                    self.on_link_msg(msg).await
                 }
                 Wake::Cmd(None) => Some(Input::Close),
                 Wake::Cmd(Some(cmd)) => {
@@ -1525,6 +1573,33 @@ impl<W: Wire> Supervisor<W> {
         }
     }
 
+    fn is_past(&self, deadline: Option<Instant>) -> bool {
+        deadline.is_some_and(|deadline| deadline <= self.clock.now())
+    }
+
+    /// Handles one item of the read-ahead queue during operation — `None` = the read task is gone.
+    async fn on_link_msg(&mut self, msg: Option<LinkMsg>) -> Option<Input> {
+        match msg {
+            None | Some(LinkMsg::Failed) => Some(Input::LinkLost(DisconnectCause::ReadFailed)),
+            Some(LinkMsg::Closed) => Some(Input::LinkLost(DisconnectCause::PeerClosed)),
+            Some(LinkMsg::Frame(frame, charge)) => match self.on_frame(frame, charge) {
+                Ok(Some(resume)) => self.write(resume).await.err(),
+                Ok(None) => None,
+                Err(input) => Some(input),
+            },
+        }
+    }
+
+    /// What waits for its turn since we last stood in a write: frames in the read-ahead queue, or 1 for an ordering area that holds something. 0 once a
+    /// [`Turn::Inbound`] has looked — so garbage that keeps coming cannot put off the silence decision.
+    fn unheard(&self) -> usize {
+        if !self.wrote {
+            return 0;
+        }
+        let read = self.frames_rx.as_ref().map_or(0, |frames| frames.len());
+        read.max(usize::from(!self.order.is_empty()))
+    }
+
     /// Sends out again the resumes left disconnected. ★Without this the hole stays forever★ — the in-flight re-request may not have reached the peer.
     async fn reissue_resumes(&mut self) -> Option<Input> {
         let outstanding = self.streams.pending_resumes();
@@ -1545,7 +1620,8 @@ impl<W: Wire> Supervisor<W> {
     }
 
     /// The next time to wake; `None` = no timer source. ★Every timer source gathers here★ — one missed wakes nobody. ★Deadlines that stop while held (silence · resume
-    /// window) are masked by `paused`★ (`on_timer` decides by it; re-looking at backpressure here would break the progress check). ★Ping and silence count only while
+    /// window) are masked by `paused`★ (`on_timer` decides by it; re-looking at backpressure here would break the progress check), and silence also while something read is
+    /// [`Self::unheard`] — the same condition as in `on_timer`. ★Ping and silence count only while
     /// [`Policy::supervisor_keepalive`] is on★ — `on_timer` skips them otherwise, and a deadline here that `on_timer` cannot push would trip the progress check.
     fn wake_at(&self) -> Option<Instant> {
         let mut wake: Option<Instant> = None;
@@ -1554,7 +1630,7 @@ impl<W: Wire> Supervisor<W> {
         };
         if self.policy.supervisor_keepalive {
             take(self.last_ping + self.policy.ping_interval);
-            if !self.paused {
+            if !self.paused && self.unheard() == 0 {
                 take(self.last_rx + self.policy.idle_timeout);
             }
         }
@@ -1635,6 +1711,7 @@ impl<W: Wire> Supervisor<W> {
         let keepalive = self.policy.supervisor_keepalive;
         if keepalive
             && !self.paused
+            && self.unheard() == 0
             && now.saturating_duration_since(self.last_rx) >= self.policy.idle_timeout
         {
             return Some(Input::LinkLost(DisconnectCause::Idle));
@@ -1931,6 +2008,7 @@ impl<W: Wire> Supervisor<W> {
         &mut self,
         op: impl Future<Output = Result<(), LinkError>>,
     ) -> Result<(), Input> {
+        self.wrote = true;
         self.note_flush();
         let clock = self.clock.clone();
         if self
@@ -2739,7 +2817,7 @@ mod tests {
 
     // ── C2/F1: anti-starvation rule ──
     //
-    // ★These eight are the regression net for C2·F1★, not the flood tests below: those check 「stays alive under load」, and **starvation itself
+    // ★These are the regression net for C2·F1★, not the flood tests below: those check 「stays alive under load」, and **starvation itself
     //   cannot be created with this harness** (the read task is a structural bottleneck, so the frame queue is always empty — see `next_turn`).
     const CAP: usize = 512;
 
@@ -2749,7 +2827,7 @@ mod tests {
         for frames_in_row in [0usize, 1, FRAME_BURST, 10_000] {
             for outbound in [0usize, 1, CAP] {
                 assert_eq!(
-                    next_turn(t0, Some(t0), frames_in_row, outbound, CAP),
+                    next_turn(t0, Some(t0), 0, frames_in_row, outbound, CAP),
                     Turn::Timer,
                     "frames={frames_in_row} outbound={outbound}"
                 );
@@ -2757,6 +2835,7 @@ mod tests {
                     next_turn(
                         t0 + Duration::from_secs(1),
                         Some(t0),
+                        0,
                         frames_in_row,
                         outbound,
                         CAP
@@ -2773,11 +2852,11 @@ mod tests {
         let t0 = Instant::now();
         let future = Some(t0 + Duration::from_secs(1));
         assert_eq!(
-            next_turn(t0, future, FRAME_BURST, 1, CAP),
+            next_turn(t0, future, 0, FRAME_BURST, 1, CAP),
             Turn::Outbound(1)
         );
         assert_eq!(
-            next_turn(t0, future, FRAME_BURST + 1, 3, CAP),
+            next_turn(t0, future, 0, FRAME_BURST + 1, 3, CAP),
             Turn::Outbound(3)
         );
     }
@@ -2786,28 +2865,37 @@ mod tests {
     fn below_the_burst_and_before_the_deadline_the_loop_just_waits() {
         let t0 = Instant::now();
         let future = Some(t0 + Duration::from_secs(1));
-        assert_eq!(next_turn(t0, future, 0, 1, CAP), Turn::Wait);
-        assert_eq!(next_turn(t0, future, FRAME_BURST - 1, 1, CAP), Turn::Wait);
+        assert_eq!(next_turn(t0, future, 0, 0, 1, CAP), Turn::Wait);
+        assert_eq!(
+            next_turn(t0, future, 0, FRAME_BURST - 1, 1, CAP),
+            Turn::Wait
+        );
     }
 
     #[test]
     fn an_empty_outbound_queue_never_takes_a_turn() {
         let t0 = Instant::now();
         let future = Some(t0 + Duration::from_secs(1));
-        assert_eq!(next_turn(t0, future, FRAME_BURST * 10, 0, CAP), Turn::Wait);
+        assert_eq!(
+            next_turn(t0, future, 0, FRAME_BURST * 10, 0, CAP),
+            Turn::Wait
+        );
     }
 
     #[test]
     fn without_a_timer_source_the_loop_never_takes_the_timer_turn() {
         let t0 = Instant::now();
-        assert_eq!(next_turn(t0, None, 0, 0, CAP), Turn::Wait);
-        assert_eq!(next_turn(t0, None, FRAME_BURST, 1, CAP), Turn::Outbound(1));
+        assert_eq!(next_turn(t0, None, 0, 0, 0, CAP), Turn::Wait);
+        assert_eq!(
+            next_turn(t0, None, 0, FRAME_BURST, 1, CAP),
+            Turn::Outbound(1)
+        );
     }
 
     #[test]
     fn the_deadline_outranks_the_burst_when_both_are_due() {
         let t0 = Instant::now();
-        assert_eq!(next_turn(t0, Some(t0), FRAME_BURST, 5, CAP), Turn::Timer);
+        assert_eq!(next_turn(t0, Some(t0), 0, FRAME_BURST, 5, CAP), Turn::Timer);
     }
 
     #[test]
@@ -2817,7 +2905,7 @@ mod tests {
         let future = Some(t0 + Duration::from_secs(1));
         // ★Search with a limit★ — an unbounded search hangs when the rule is broken.
         let first_yield = (0..FRAME_BURST * 4)
-            .find(|n| matches!(next_turn(t0, future, *n, 1, CAP), Turn::Outbound(_)))
+            .find(|n| matches!(next_turn(t0, future, 0, *n, 1, CAP), Turn::Outbound(_)))
             .expect("without a cap on the number of frames processed in a row, the outbound queue starves forever");
         assert_eq!(first_yield, FRAME_BURST);
     }
@@ -2830,28 +2918,87 @@ mod tests {
         let half = CAP / 2;
         for outbound in [half, half + 1, CAP] {
             assert_eq!(
-                next_turn(t0, future, 0, outbound, CAP),
-                Turn::Outbound(outbound),
+                next_turn(t0, future, 0, 0, outbound, CAP),
+                Turn::Outbound(FRAME_BURST),
                 "★without looking at depth, the queue keeps growing in front of a producer above the ratio and ends in QueueFull★"
             );
         }
         assert_eq!(
-            next_turn(t0, future, 0, half - 1, CAP),
+            next_turn(t0, future, 0, 0, half - 1, CAP),
             Turn::Wait,
             "below half, it waits as usual"
         );
     }
 
     #[test]
-    fn a_yield_drains_the_whole_backlog_not_one_item() {
+    fn an_outbound_turn_takes_a_burst_not_one_item_and_not_the_whole_backlog() {
         let t0 = Instant::now();
         let future = Some(t0 + Duration::from_secs(1));
-        for outbound in [1usize, 7, 64, CAP] {
+        for frames_in_row in [0, FRAME_BURST] {
+            for (outbound, taken) in [(300usize, FRAME_BURST), (CAP, FRAME_BURST)] {
+                assert_eq!(
+                    next_turn(t0, future, 0, frames_in_row, outbound, CAP),
+                    Turn::Outbound(taken),
+                    "one per round is the same starvation with a threshold only 32x higher; all of them reads nothing for as long as the backlog is deep"
+                );
+            }
+        }
+        assert_eq!(
+            next_turn(t0, future, 0, FRAME_BURST, 7, CAP),
+            Turn::Outbound(7)
+        );
+    }
+
+    #[test]
+    fn what_came_in_during_a_write_goes_before_the_next_write_at_every_depth() {
+        let t0 = Instant::now();
+        let future = Some(t0 + Duration::from_secs(1));
+        for outbound in [0, 1, CAP / 2 - 1] {
+            for frames_in_row in [0, FRAME_BURST] {
+                assert_eq!(
+                    next_turn(t0, future, 500, frames_in_row, outbound, CAP),
+                    Turn::Inbound(FRAME_BURST)
+                );
+            }
+        }
+        for outbound in [CAP / 2, CAP] {
             assert_eq!(
-                next_turn(t0, future, FRAME_BURST, outbound, CAP),
-                Turn::Outbound(outbound),
-                "taking out only one per round is the same defect with a threshold only 32x higher"
+                next_turn(t0, future, 500, 0, outbound, CAP),
+                Turn::Inbound(INBOUND_PAST_HALF)
             );
+        }
+        assert_eq!(next_turn(t0, future, 3, 0, CAP, CAP), Turn::Inbound(3));
+        assert_eq!(
+            next_turn(t0, Some(t0), 500, 0, CAP, CAP),
+            Turn::Timer,
+            "a due deadline still comes first"
+        );
+    }
+
+    // ★What the depth rule protects★ — inbound frames never stop here, and a producer adds 3 frames in the time of every 4 handled either way.
+    #[test]
+    fn past_half_a_flood_of_inbound_frames_does_not_grow_the_queue() {
+        let t0 = Instant::now();
+        let future = Some(t0 + Duration::from_secs(1));
+        let (mut outbound, mut wrote, mut handled, mut turns) = (CAP, false, 0, 0);
+        while outbound >= CAP / 2 {
+            turns += 1;
+            assert!(turns < 1_000, "still {outbound} of {CAP} queued");
+            let unheard = if wrote { 10_000 } else { 0 };
+            let taken = match next_turn(t0, future, unheard, 0, outbound, CAP) {
+                Turn::Inbound(n) => {
+                    wrote = false;
+                    n
+                }
+                Turn::Outbound(n) => {
+                    wrote = true;
+                    outbound -= n;
+                    n
+                }
+                turn => unreachable!("past half and no deadline is due: {turn:?}"),
+            };
+            handled += taken;
+            outbound += (handled * 3) / 4 - ((handled - taken) * 3) / 4;
         }
     }
 
@@ -3727,7 +3874,7 @@ mod tests {
     }
 
     // ── C2: a frame flood does not starve the timer · the outbound queue ──
-    // ── Survival under load (★this is not the C2 regression net — the five `next_turn` ones above are★) ──
+    // ── Survival under load (★this is not the C2 regression net — the `next_turn` ones above are★) ──
     #[tokio::test]
     async fn keepalive_still_goes_out_under_load() {
         let (h, endpoint) = live().await;
@@ -3772,6 +3919,152 @@ mod tests {
         assert!(
             matches!(joined(pending).await, Err(RequestError::TimedOut { .. })),
             "★if the deadline does not run, the request hangs past the cap★"
+        );
+    }
+
+    // ── A deep queue against a peer that reads slowly ──
+
+    /// A link whose writes take `each`, with `queued` notices put in before the supervisor runs.
+    async fn slow_reader(
+        cap: usize,
+        queued: usize,
+        each: Duration,
+        inbound_cap: usize,
+    ) -> (Harness, Arc<MemoryEndpoint>) {
+        let policy = Policy {
+            outbound_queue: cap,
+            ..Policy::default()
+        };
+        let mut h = build_with(policy, Arc::new(ImmediateHandshake), inbound_cap);
+        settle_until("first connection", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
+        assert_eq!(h.kinds(), vec!["Connected"]);
+        let endpoint = h.net.accept().expect("the link must have opened");
+        endpoint.slow_writes(h.clock.handle(), each);
+        notify_all(&h.peer, queued);
+        (h, endpoint)
+    }
+
+    fn still_queued(h: &Harness) -> usize {
+        let tx = &h.peer.inner.data_tx;
+        tx.max_capacity() - tx.capacity()
+    }
+
+    // The peer pings every 20 s and takes 2 s per frame — far below the write deadline. The whole queue takes four times the idle limit.
+    #[tokio::test]
+    async fn a_peer_that_reads_slowly_but_steadily_is_not_cut_as_idle() {
+        const EACH: Duration = Duration::from_secs(2);
+        let policy = Policy::default();
+        assert!(EACH < policy.write_deadline && EACH * 100 >= policy.idle_timeout * 4);
+        for cap in [128, 512] {
+            let (mut h, endpoint) = slow_reader(cap, 100, EACH, 4096).await;
+            settle().await;
+            let (mut steps, mut pings) = (0u32, 0);
+            while still_queued(&h) > 0 {
+                steps += 1;
+                if (EACH * steps).as_secs() % 20 == 0 {
+                    endpoint.push(Frame::Keepalive);
+                }
+                h.clock.advance(EACH);
+                settle().await;
+                assert_eq!(
+                    h.peer.peer_state(),
+                    PeerState::Live,
+                    "cap {cap}: cut {:?} after {steps} writes",
+                    h.disconnect_cause()
+                );
+                let sent = endpoint.drain();
+                pings += sent.iter().filter(|m| **m == ClientMsg::Ping).count();
+            }
+            assert!(
+                pings >= 9,
+                "cap {cap}: our ping waited for the queue — {pings} in {:?}",
+                EACH * steps
+            );
+        }
+    }
+
+    // One sign of life, read while a write stands, just before the idle limit passes over it. Without it the peer is silent and is cut.
+    #[tokio::test]
+    async fn silence_is_judged_only_after_what_was_read_during_the_write() {
+        const EACH: Duration = Duration::from_secs(2);
+        let half = Duration::from_secs(1);
+        for cap in [128, 512] {
+            for sign_of_life in [true, false] {
+                let (mut h, endpoint) = slow_reader(cap, 100, EACH, 4096).await;
+                settle().await;
+                let idle = Policy::default().idle_timeout;
+                for _ in 0..(idle - EACH).as_secs() / EACH.as_secs() {
+                    h.clock.advance(EACH);
+                    settle().await;
+                }
+                h.clock.advance(half);
+                if sign_of_life {
+                    endpoint.push(Frame::Keepalive);
+                }
+                settle().await;
+                assert_eq!(h.peer.peer_state(), PeerState::Live, "before the limit");
+                h.clock.advance(half);
+                settle().await;
+                let cut = h.disconnect_cause();
+                assert_eq!(
+                    cut,
+                    (!sign_of_life).then_some(DisconnectCause::Idle),
+                    "cap {cap}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_inbound_frame_waits_for_one_outbound_turn_not_for_the_queue() {
+        const EACH: Duration = Duration::from_millis(10);
+        let (mut h, endpoint) = slow_reader(512, 400, EACH, 4096).await;
+        endpoint.push(TestWire::encode_in(&TestIn::Notice("cmd".into())));
+        settle().await;
+        let mut writes = 0;
+        while !h.seen_notice("cmd") {
+            writes += 1;
+            assert!(
+                writes <= FRAME_BURST,
+                "still waiting after {writes} writes, {} queued",
+                still_queued(&h)
+            );
+            h.clock.advance(EACH);
+            settle().await;
+        }
+        assert!(still_queued(&h) > 256, "premise: the queue is past half");
+        // FIFO — the order of what goes out is the order it was put in.
+        let sent = wire_labels(&endpoint.drain());
+        let expected: Vec<String> = (0..sent.len()).map(|n| format!("not|n{n}")).collect();
+        assert_eq!(sent, expected);
+    }
+
+    // The line up holds one item: n1 stands in the ordering area, n2 in the read-ahead queue. The consumer takes what it gets.
+    #[tokio::test]
+    async fn what_waits_to_go_up_is_loaded_while_the_queue_is_past_half() {
+        const EACH: Duration = Duration::from_millis(10);
+        let (mut h, endpoint) = slow_reader(512, 400, EACH, 1).await;
+        for n in 0..3 {
+            endpoint.push(TestWire::encode_in(&TestIn::Notice(format!("n{n}"))));
+        }
+        settle().await;
+        let mut writes = 0;
+        while !h.seen_notice("n2") {
+            writes += 1;
+            assert!(
+                still_queued(&h) > 256,
+                "n2 has not come up after {writes} writes"
+            );
+            h.clock.advance(EACH);
+            settle().await;
+        }
+        assert_eq!(
+            labels(&h.drain()),
+            vec!["msg:n0", "msg:n1", "msg:n2"],
+            "in the order they were read"
         );
     }
 

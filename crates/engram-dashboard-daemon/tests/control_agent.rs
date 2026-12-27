@@ -48,6 +48,11 @@ impl FrameSink for DiscardingSink {
         Ok(())
     }
 
+    fn try_send_counted(&self, bytes: Vec<u8>, _permit: Box<dyn Send>) -> Result<(), FrameError> {
+        // No queue here — the frame is gone when this returns, and its permit with it.
+        self.try_send(Frame::Binary(bytes))
+    }
+
     fn send(&self, _frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
         Box::pin(async { Ok(()) })
     }
@@ -81,6 +86,11 @@ impl FrameSink for AnsweringSink {
             self.deliveries.complete(reply);
         }
         Ok(())
+    }
+
+    fn try_send_counted(&self, bytes: Vec<u8>, _permit: Box<dyn Send>) -> Result<(), FrameError> {
+        // No queue here — the frame is gone when this returns, and its permit with it.
+        self.try_send(Frame::Binary(bytes))
     }
 
     fn send(&self, frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
@@ -119,6 +129,11 @@ impl FrameSink for ParkedAnsweringSink {
             });
         }
         Ok(())
+    }
+
+    fn try_send_counted(&self, bytes: Vec<u8>, _permit: Box<dyn Send>) -> Result<(), FrameError> {
+        // No queue here — the frame is gone when this returns, and its permit with it.
+        self.try_send(Frame::Binary(bytes))
     }
 
     fn send(&self, frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {

@@ -39,17 +39,21 @@ use crate::conn_port::{
     FrameSink, Saturated,
 };
 
-/// Per-connection outbound queue capacity: ReplayBuffer.max_events(4096) + control_slack(512) = 4608 — control headroom even when the whole replay fits (consistent with the output_core.rs invariant).
-const CONN_TX_CAP: usize = 4608;
+/// Per-connection outbound queue capacity, in frames of any size: 16 agents with a whole replay (the agent ring's 4,096 events + its Ack and `ReplayComplete`) and a live share each (the frames mark a paused agent stops at, 1,024, + the one that passes it), plus 512 for control. 16 agents shown on one link is unverified.
+///
+/// ★A replay is queued at once and nobody waits for room★, so the queue must hold the replays of every agent shown on the link. A live terminal agent never fills it: it is paused at `output_backlog::MARKS`. Full still closes the link — the last resort for what is not paused (control, chat) or more agents than that.
+/// Slots are allocated as they fill. A deep queue delays what is in it, not what comes in: the transport writes a bounded run of frames and then lets the received ones in, at every depth (`next_turn` in its `peer.rs`).
+// ADR-0562
+const CONN_TX_CAP: usize = 16 * (4_098 + 1_025) + 512;
 
 /// Number of entries in the per-connection inbound arrival-order lane — headroom so the read loop reads the next frame without waiting for the handler. The memory axis is [`CONN_RX_MAX_BYTES`] (accounting source of truth).
 ///
-/// A burst absorber, not a backlog store: the consumer (`dispatch_task`) holds only one order-bearing frame at a time and long work is peeled off this lane by the upper layer (the "arrival order" contract of `conn_port::ConnectionHandler`). Unlike [`CONN_TX_CAP`], which must hold the entire replay, no large value is needed — do not compare them on one axis.
+/// A burst absorber, not a backlog store: the consumer (`dispatch_task`) holds only one order-bearing frame at a time and long work is peeled off this lane by the upper layer (the "arrival order" contract of `conn_port::ConnectionHandler`). Unlike [`CONN_TX_CAP`], which must hold whole replays, no large value is needed — do not compare them on one axis.
 /// Even when full, the read loop does not stop — it asks the upper layer how to dispose of that frame and keeps reading ([`ConnectionHandler::on_inbound_saturated`]). The earlier "when full, the read loop waits" was a wrong design: the inbox is a stream, so the frames behind are not even taken out, and a frame chosen as "must not starve"
 /// ([`Saturated::Bypass`]) would starve behind the blocked lane — the very symptom this arrangement exists to eliminate.
 ///  · It does not drop silently: [`Saturated::Refused`] means the upper layer already sent a reply (port contract obligation 2); the disposition when even that reply could not be sent is [`Saturated::Unanswered`] — only there is the connection ended.
 ///  · Otherwise it does not disconnect: the outbound queue ([`ConnFrameSink`]) disconnects on saturation because its caller is a synchronous path that cannot produce a reply (asymmetry source: `conn_port::FrameSink`); here the upper layer can state the refusal in words.
-/// This value measures how many frames to hold without loss while the consumer is blocked; whichever of entries or byte budget fills first is saturation. With a healthy consumer it is never seen (only short frames with no await point remain), so being full signals a blocked consumer, where the answer is not to wait but to let through what should be skipped.
+/// This value measures how many frames to hold without loss while the consumer is blocked; whichever of entries or byte budget fills first is saturation. With a healthy consumer it is never seen (what stays in the lane is short; only a `Kill` and a `Resize` can wait long there — `connection_core::lanes`), so being full signals a blocked consumer, where the answer is not to wait but to let through what should be skipped.
 // ADR-0206
 const CONN_RX_CAP: usize = 64;
 
@@ -316,6 +320,7 @@ impl Default for ConnRegistry {
 ///
 /// Saturation closes the connection (`conn_port::FrameSink::try_send`): the peer is closed at once and the connection task woken through `write_end`. `send` does not wait for room — the transport has no waiting send (a waiting sender on the read side would form a cycle with the supervisor — TRD trd-3 §3-0 1), so it behaves as `try_send`.
 /// A send on a link no longer live also wakes `write_end`; a failed send ends the connection.
+/// A counted frame's permit goes into the queue item, whose drop is the end of the frame ([`RawOut`], ADR-0562).
 /// `Frame::Close` = drain then close: earlier frames go out first (`Peer::close_after_flush`); the reason is logged, not sent.
 pub(crate) struct ConnFrameSink {
     outlet: ConnOutlet,
@@ -340,6 +345,10 @@ impl ConnFrameSink {
                 return Ok(());
             }
         };
+        self.queue(out)
+    }
+
+    fn queue(&self, out: RawOut) -> Result<(), FrameError> {
         match self.outlet.peer.notify_in(self.outlet.generation, out) {
             Ok(()) => Ok(()),
             Err(SendError::QueueFull) => {
@@ -360,6 +369,13 @@ impl ConnFrameSink {
 impl FrameSink for ConnFrameSink {
     fn try_send(&self, frame: Frame) -> Result<(), FrameError> {
         self.put(frame)
+    }
+
+    fn try_send_counted(&self, bytes: Vec<u8>, permit: Box<dyn Send>) -> Result<(), FrameError> {
+        self.queue(RawOut::Counted {
+            bytes,
+            _permit: permit,
+        })
     }
 
     fn send(&self, frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
@@ -957,4 +973,4 @@ async fn finish_bypass_lane(mut handle: tokio::task::JoinHandle<()>, conn_id: Co
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

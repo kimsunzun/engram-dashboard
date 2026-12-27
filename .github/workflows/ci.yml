@@ -1551,6 +1551,7 @@ jobs:
           crates/engram-dashboard-daemon/src/control/mcp_config.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-daemon/src/messaging_host.rs
+          crates/engram-dashboard-daemon/src/output_backlog/tests.rs
           crates/engram-dashboard-daemon/src/portfile.rs
           crates/engram-dashboard-plugin-host/src/settings_view.rs
           src-tauri/src/discovery/tests.rs

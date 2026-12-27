@@ -254,7 +254,10 @@ impl ConnectionCore {
                 cols,
                 rows,
                 viewport_id,
-            } => self.handle_resize(agent_id, cols, rows, viewport_id, session, sink),
+            } => {
+                self.handle_resize(agent_id, cols, rows, viewport_id, session, sink)
+                    .await
+            }
             AgentCommand::Subscribe {
                 agent_id,
                 epoch,
