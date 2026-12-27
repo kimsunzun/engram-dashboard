@@ -1,15 +1,17 @@
 // ADR-0067: agent-monitoring search popup (command-palette style) — assigns a running agent to the right-clicked slot.
 // ★Role★: slot right-click "agent monitoring" (slot.assignRunningAgent) opens this popup, with monitoringPickerStore.open(viewId, slotId) carrying the target; it draws a search box + running-agent filter list, and picking one assigns it. No placement state of its own — on-select flows through viewStore.assignAgent (assign_agent), the §5 single control surface (ADR-0067 invariant).
 // ★Target = the right-clicked slot (explicit)★: the (viewId, slotId) in the store, independent of focus (focus-steal blocked at the source); opening does not touch focused_slot_id (ADR-0067 focus invariant).
-// ★No optimistic update (ADR-0035)★: assignAgent only invokes assign_agent; the popup closes right after sending and the slot swap is drawn by the backend-authoritative layout:updated emit.
+// ★No optimistic update (ADR-0035)★: assignAgent only invokes assign_agent; the popup closes at the choice and the slot swap is drawn by the backend-authoritative layout:updated emit.
 // ★Single mount per window★: WindowLayout mounts one and it renders nothing when target is null. ★Style = variables only★ (same discipline as AgentList — e-ink contrast, zero color literals).
 // ADR-0531: ★a modal through the shared `Modal`★ — Tab trap, the rest of the window blocked, the keymap paused — so its keys (arrows,
 //   Enter, Esc) stay its own and are no keymap rows; it carries no overlay marker. ★Focus return★: after Esc or a press outside the box
-//   (the title row too — ADR-0540) focus goes back to the element the store recorded when the picker opened (else into the target slot's
+//   (the title row too — ADR-0540), or a choice cancelled at the leave prompt (ADR-0512), focus goes back to the element the store recorded when the picker opened (else into the target slot's
 //   frame); after a selection it is not moved (pending a user decision, ADR-0531 decision 5).
 
 import { useEffect, useId, useRef, useState } from 'react'
 
+import { reportClickFailure } from '../../commands/dispatch'
+import { confirmLeave } from '../../slots/settings/leaveCheck'
 import { Modal } from '../ui/Modal'
 import { returnFocus } from '../ui/returnFocus'
 import { ScrollArea } from '../ui/scroll-area'
@@ -41,8 +43,11 @@ export default function AgentMonitoringPicker() {
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const labelId = useId()
-  // ADR-0531: set by a dismissal (Esc, a press outside the box) only — a selection leaves focus where it is.
+  // ADR-0531: set by a dismissal (Esc, a press outside the box) or a cancelled choice only — a selection leaves focus where it is.
   const returnTo = useRef<{ opener: Element | null; target: MonitoringPickerTarget } | null>(null)
+
+  // Counts the choices the leave prompt cancelled — the picker is closed by then, so `target` alone would not run the focus return.
+  const [cancelled, setCancelled] = useState(0)
 
   const candidates = filterMonitoringCandidates(agents, profiles, query)
 
@@ -57,7 +62,7 @@ export default function AgentMonitoringPicker() {
     const shown = returnTo.current
     returnTo.current = null
     returnFocus(shown.opener, slotFrame(shown.target))
-  }, [target])
+  }, [target, cancelled])
 
   if (!target) return null
 
@@ -66,12 +71,16 @@ export default function AgentMonitoringPicker() {
     close()
   }
 
-  // ADR-0067: on-select placement = viewStore.assignAgent (right-clicked slot coordinates) → invoke(assign_agent) → emit; no optimistic update. Failure is a console warning (no toast, like AgentList openInFocusedSlot); the popup closes either way.
+  // ADR-0067: on-select placement = viewStore.assignAgent (right-clicked slot coordinates) → invoke(assign_agent) → emit; no optimistic update. A failure shows this window's failure band; the popup closes either way.
+  // ADR-0512: the choice is what takes the slot's panel away, so the leave question is asked here; Cancel assigns nothing and gives the focus back as a dismissal does.
   const selectAgent = (agentId: string) => {
-    void useViewStore
-      .getState()
-      .assignAgent(target.viewId, target.slotId, agentId)
-      .catch(e => console.error('[AgentMonitoringPicker] assignAgent failed:', e))
+    void confirmLeave([target.slotId])
+      .then(leave => {
+        if (leave) return useViewStore.getState().assignAgent(target.viewId, target.slotId, agentId)
+        returnTo.current = { opener, target }
+        setCancelled(n => n + 1)
+      })
+      .catch(e => reportClickFailure('slot.assignRunningAgent', e))
     close()
   }
 

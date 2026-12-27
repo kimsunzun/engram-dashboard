@@ -592,6 +592,7 @@ mod tests {
     use super::wire::{DropAnchor, DropOutcome, DropTo, EndEffect, NewWindowBy, TabDrop};
     use super::*;
     use crate::commands::popout::PopupCounter;
+    use crate::daemon_client::link::test_log::with_subscriber;
     use crate::layout::apply::{
         DockDest, DockRequest, MoveFailed, SpareClaim, WindowPlace, WindowTabsPayload,
     };
@@ -1472,7 +1473,7 @@ mod tests {
             ..Rig::new()
         };
         let logs = Logs::default();
-        let (a, b, book, ended) = tracing::subscriber::with_default(logs.clone(), || {
+        let (a, b, book, ended) = with_subscriber(logs.clone(), || {
             race_new_window_with_a_drop(&rig, RaceAt::Open)
         });
         assert!(
@@ -1504,7 +1505,7 @@ mod tests {
             ..Rig::new()
         };
         let logs = Logs::default();
-        let (a, b, book, ended) = tracing::subscriber::with_default(logs.clone(), || {
+        let (a, b, book, ended) = with_subscriber(logs.clone(), || {
             race_new_window_with_a_drop(&rig, RaceAt::Done)
         });
         assert!(
@@ -1565,7 +1566,7 @@ mod tests {
     // The `via` field of one processing and its answer — drag `view` from the `from` window to the desktop (new window).
     fn new_window_drop_via(rig: &Rig, view: Uuid, from: &str) -> (Option<String>, TabDropReply) {
         let logs = Logs::default();
-        let reply = tracing::subscriber::with_default(logs.clone(), || {
+        let reply = with_subscriber(logs.clone(), || {
             rig.handle(
                 &DropBook::default(),
                 drop(id(8), view, from, Some(view), drag_end(EndEffect::None)),
@@ -1628,7 +1629,7 @@ mod tests {
         let in_place = Rig::new();
         let (a, _) = two_tabs(&in_place);
         let logs = Logs::default();
-        tracing::subscriber::with_default(logs.clone(), || {
+        with_subscriber(logs.clone(), || {
             in_place.handle(
                 &DropBook::default(),
                 drop(id(9), a, MAIN, Some(a), DropTo::TabBar { index: 1 }),

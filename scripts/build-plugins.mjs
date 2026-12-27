@@ -3,7 +3,8 @@
 //
 // Usage: `node scripts/build-plugins.mjs [--locked]` (cwd-independent). CI passes `--locked`, as on every cargo call there.
 // Callers: the CI jobs `rust-daemon` and `rust-plugin-host` before their tests, and the same crates' lines in the qa binding (the tests that
-//   load a module fail with "run: node scripts/build-plugins.mjs" when it is missing) · the dev launcher `scripts/rebuild-run-debug.bat` before the backend build.
+//   load a module fail with "run: node scripts/build-plugins.mjs" when it is missing) · `scripts/rebuild-run-debug.bat` · `scripts/rebuild-run-release.bat`
+//   (`src/util/launcherWiring.test.ts` pins both) and `scripts/build-release.ps1`, before the daemon build.
 // ADR-0436
 // ADR-0438
 // ADR-0439

@@ -5,7 +5,7 @@
 //   so an action of several RPCs gives each its full wait while the group stays locked across all of them. An action whose RPCs carry no
 //   deadline waits as long as they do.
 // ★No answer is not a failure★: an outcome-unknown rejection (`OutcomeUnknownError` — a deadline, a connection lost after the send, the
-//   shell's sent-without-reply, a reply with no outcome) or the daemon's `TIMEOUT` / `OUTCOME_UNKNOWN` ends the action as `noAnswer` (the
+//   shell's sent-without-reply or reply timeout, a reply with no outcome) or the daemon's `TIMEOUT` / `OUTCOME_UNKNOWN` ends the action as `noAnswer` (the
 //   command may have been applied); any other rejection is `failed`, carried as a neutral [`Refusal`]. The caller shows its own line for
 //   either and turns its controls back on.
 // ADR-0519: ★a refusal is logged once, here★ — when it comes, by every run (`[<tag>] refused: …`, the tag the rejection carries); the
@@ -73,6 +73,20 @@ export function refusalOf(e: unknown): Refusal {
   }
   if (tag !== undefined) refusal.tag = tag
   return refusal
+}
+
+/**
+ * Calls a command and tags its rejection with `tag`, which [`refusalOf`] reads and the refusal's log line starts with. The rejection is
+ * rethrown as the same object — its class and fields kept, so the `instanceof` and `code` checks still work; one that is not an object
+ * becomes an `Error` with its text.
+ */
+// ADR-0519
+export async function tagged<T>(tag: string, call: () => T): Promise<Awaited<T>> {
+  try {
+    return await call()
+  } catch (e) {
+    throw Object.assign(typeof e === 'object' && e !== null ? e : new Error(String(e)), { tag })
+  }
 }
 
 /** The one console line of a refusal (module head). The text is outside text, so it is quoted. */

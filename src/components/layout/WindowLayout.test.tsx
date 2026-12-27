@@ -74,7 +74,7 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.engram.t
 
 import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import DraftQuestionHost from '../preset/DraftQuestionHost'
-import { MODAL_GUARD_MS } from '../ui/Modal'
+import { Modal, MODAL_GUARD_MS } from '../ui/Modal'
 import { entryArgs } from '../preset/presetDraft'
 import { PresetDraftBinding } from '../preset/presetDraftBinding'
 import '../../commands/tabCommands' // Registration of `window.close`, which 0-tab self-close calls (in production it is the contributions of `App.tsx`)
@@ -87,6 +87,7 @@ import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 import { buildTabDragType, buildTabDragValue } from './dock/tabDragData'
 import { useViewStore } from '../../store/viewStore'
 import { register as registerPanel } from '../../slots/settings/leaveCheck'
+import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import type { ViewSnapshot } from '../../api/layoutTypes'
 
 function slotSnap(viewId: string, version: number): ViewSnapshot {
@@ -126,6 +127,7 @@ beforeEach(() => {
   listenShouldReject = false
   rejectListen.clear()
   __resetMinSizeReportForTest()
+  __resetKeyFailuresForTest()
   useViewStore.setState({ layouts: {}, windows: {}, renderModeOverride: {} })
   invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
     if (cmd === 'list_tabs') {
@@ -365,27 +367,37 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     await waitFor(() => expect(order).toEqual(['report:286x64', 'first-paint']))
   })
 
-  it('even if the report does not answer or is refused the notice goes out after the cap', async () => {
+  // Virtual time: how long the first screen takes to come up must not eat into the wait.
+  it.each(['does not answer', 'is refused'])('if the report %s the notice goes out at the cap, not before', async how => {
+    vi.useFakeTimers()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    for (const answer of ['hang', 'reject'] as const) {
-      reportFirstPaintMock.mockReset()
-      __resetMinSizeReportForTest()
+    try {
       invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
         if (cmd === 'list_tabs') {
           return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true }], active: 'v1', version: 1 }
         }
         if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
         if (cmd === 'report_window_min_width') {
-          if (answer === 'hang') return new Promise<void>(() => {})
+          if (how === 'does not answer') return new Promise<void>(() => {})
           throw new Error('refused (test)')
         }
         return undefined
       })
-      const view = render(<WindowLayout label="main" />)
-      await waitFor(() => expect(reportFirstPaintMock).toHaveBeenCalledTimes(1), { timeout: MIN_SIZE_WAIT_CAP_MS * 3 })
-      view.unmount()
+      render(<WindowLayout label="main" />)
+      // The first screen is up and the report is out with no virtual time gone, so the cap runs from 0.
+      for (let i = 0; i < 20 && screen.queryByTestId('view-renderer') === null; i++) {
+        await act(() => vi.advanceTimersByTimeAsync(0))
+      }
+      expect(screen.getByTestId('view-renderer')).toBeTruthy()
+      expect(invokeMock).toHaveBeenCalledWith('report_window_min_width', expect.anything())
+      await act(() => vi.advanceTimersByTimeAsync(MIN_SIZE_WAIT_CAP_MS - 1))
+      expect(reportFirstPaintMock).not.toHaveBeenCalled()
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(reportFirstPaintMock).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
     }
-    warn.mockRestore()
   })
 
   // A waiting window stays hidden until it is handed over — the empty frame is not a first screen (TRD S21-slot-docking §3-9 I7).
@@ -565,6 +577,25 @@ describe('WindowLayout — 0-tab self-close (§5-2/G2 · TRD S26-window-chrome �
     )
     emit('window:tabs-updated', { label: 'slot-popup-1', tabs: [], active: 'v1', version: 7 })
     await waitFor(() => expect(closeCalls()).toEqual([CLOSE_IF_EMPTY, CLOSE_IF_EMPTY]))
+  })
+
+  // Nobody clicked, so failure-reporting rule a does not apply.
+  it('a refused self-close is only logged — no failure band', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const base = invokeMock.getMockImplementation()!
+      invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'window_control') throw new Error('refused (test)')
+        return base(cmd, args)
+      })
+      render(<WindowLayout label="slot-popup-1" />)
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      emit('window:tabs-updated', { label: 'slot-popup-1', tabs: [], active: 'v1', version: 5 })
+      await waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("'window.close' failed"), expect.any(Error)))
+      expect(keyFailures()).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it.each([
@@ -1284,6 +1315,86 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
     expect(invokeMock).toHaveBeenCalledWith('switch_tab', { window: 'main', view: 'v2' })
   })
 
+  /** The default mocks with `command` refused. */
+  function refuse(command: string): void {
+    const base = invokeMock.getMockImplementation()!
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === command) throw new Error('refused (test)')
+      return base(cmd, args)
+    })
+  }
+
+  // T-58
+  it.each([
+    ['[+]', 'create_tab', 'tab.create', () => fireEvent.click(screen.getByTestId('tab-add'))],
+    ['a tab press', 'switch_tab', 'tab.switch', () => fireEvent.pointerDown(screen.getAllByTestId('tab')[1], { button: 0, pointerId: 1 })],
+    ['a tab ×', 'close_tab', 'tab.close', () => fireEvent.click(screen.getAllByTestId('tab-close')[0])],
+  ])('%s the shell refuses shows one failure band naming the command', async (_what, invoked, commandId, press) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      refuse(invoked)
+      render(<WindowLayout label="main" />)
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      press()
+      await waitFor(() => expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId, message: 'refused (test)' })]))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  // The second click asked for nothing new: the shell refuses it because the first one closed the tab.
+  it('a double click on a tab ×, its second click before the first close is drawn, closes the tab and shows no failure band', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const base = invokeMock.getMockImplementation()!
+      let gone = false
+      const refusals: string[] = []
+      invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'close_tab') {
+          if (gone) {
+            refusals.push('view not found: v1')
+            throw 'view not found: v1'
+          }
+          gone = true
+          return undefined
+        }
+        const answer = await base(cmd, args)
+        if (cmd !== 'list_tabs' || !gone) return answer
+        return { ...(answer as object), tabs: [{ id: 'v2', name: 'Tab 2', named: true }], active: 'v2', version: 2 }
+      })
+      render(<WindowLayout label="main" />)
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      const close = screen.getAllByTestId('tab-close')[0]
+      fireEvent.click(close, { detail: 1 })
+      fireEvent.click(close, { detail: 2 })
+      await waitFor(() => expect(refusals).toHaveLength(1))
+      // Everything that follows the refusal has run by the next task.
+      await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+      expect(keyFailures()).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  // T-282: this window passes the rename's outcome on to the tab bar, which shows it (Enter's refusal: `TabBar.test.tsx`).
+  it('a tab rename committed by a blur that the shell refuses shows one failure band', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      refuse('rename_tab')
+      render(<WindowLayout label="main" />)
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      fireEvent.doubleClick(screen.getAllByTestId('tab')[0])
+      const field = screen.getByTestId('tab-rename-input')
+      fireEvent.change(field, { target: { value: 'Renamed' } })
+      fireEvent.blur(field)
+      await waitFor(() =>
+        expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'tab.rename', message: 'refused (test)' })]),
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   // ADR-0512: the tab ✕ is an in-page leave — the prompt this window mounts asks about the tab's panels with pending edits.
   it('tab × of a tab holding a panel with pending edits asks: Cancel keeps the tab and gives the focus back to its ×, Discard closes it', async () => {
     // Only the clock a dialog's hold reads.
@@ -1605,6 +1716,27 @@ describe('WindowLayout — tab drag wiring', () => {
     } finally {
       for (const t of ['dragenter', 'dragover', 'drop']) window.removeEventListener(t, rdnd)
     }
+  })
+
+  // T-293
+  it('with a modal open in this window our drag is not received — no preview, no drop command; one that opens mid-drag takes the preview down', async () => {
+    await mountDropWindow()
+    const calls = invokeMock.mock.calls.length
+    // A guide that went is still in the page while it fades (`DockOverlayView`).
+    const guideShown = () => screen.queryByTestId('dock-overlay')?.style.opacity === '1'
+    fireDrag('dragenter', { x: 5, y: 300 })
+    expect(guideShown()).toBe(true)
+    render(
+      <Modal testId="m" labelledBy="m-title">
+        <p id="m-title">m</p>
+      </Modal>,
+    )
+    expect(guideShown()).toBe(false)
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      expect(fireDrag(type, { x: 6, y: 300 }).defaultPrevented, type).toBe(false)
+    }
+    expect(guideShown()).toBe(false)
+    expect(invokeMock.mock.calls.slice(calls).filter(c => c[0] === 'tab_drop')).toEqual([])
   })
 
   it('a drag that is not ours (tree row · file) is neither received nor cut — it goes through to window\'s react-dnd-style listeners', async () => {

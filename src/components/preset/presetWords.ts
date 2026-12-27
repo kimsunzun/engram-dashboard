@@ -53,6 +53,9 @@ export function failureText(e: unknown): string {
       return t('presetEditor.whyLibraryUnavailable')
     case 'root-generation-stale':
       return t('presetEditor.whyGenerationStale')
+    // Only a save meets it here: the shell sends no `base_rev`, so the file moved while the daemon was saving, and a new save goes through.
+    case 'rev-mismatch':
+      return t('presetEditor.whyRevMismatch')
     default:
       return t('presetEditor.whyOther', { code: escapeControls(code) })
   }

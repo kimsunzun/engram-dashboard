@@ -225,6 +225,7 @@ fn a_manifest_only_acp_harness_runs_and_its_opaque_session_id_resumes_after_a_re
     let id = profile.id;
     {
         let manager = manager(profiles_in(&dir), &registry);
+        let profile = manager.try_create_agent(profile).expect("registered");
         manager
             .activate_profile(&profile, SpawnMode::Fresh)
             .expect("the fresh launch, once the link is ready");

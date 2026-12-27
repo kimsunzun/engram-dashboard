@@ -7,7 +7,8 @@
 //   its tab stops being shown, and then moves no focus.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls. A failed write shows under
-//   the button (failure reporting rule a); one with no answer says the setting may have changed, and the value is read again.
+//   the button (failure reporting rule a); one with no answer says the setting may have changed, and the value is read again. While a
+//   write is out the button is off, with a spinner after a second (settings-ui-conventions rule 6), so no second choice overlaps it.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -21,6 +22,7 @@ import { lastPart, samePath } from '../../lib/libraryPath'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import FloatingLayer from '../ui/FloatingLayer'
+import { tagged, useDaemonWait, WaitSpinner } from '../ui/daemonWait'
 import type { Rect } from '../ui/floatingPlacement'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import { failureText } from './presetWords'
@@ -61,6 +63,7 @@ function Picker() {
   /** What came of the last write: why it was refused, or `noAnswer`; `null` = it went through. */
   const [failure, setFailure] = useState<{ why: string } | 'noAnswer' | null>(null)
   const [anchor, setAnchor] = useState<Rect | null>(null)
+  const wait = useDaemonWait()
   const buttonRef = useRef<HTMLButtonElement>(null)
   // The commands that answer the value (reads and writes), numbered as they are sent, and the latest whose answer was taken: an
   //   earlier one's answer that comes after it is out of date and dropped.
@@ -72,14 +75,14 @@ function Picker() {
     setValue(next)
   }, [])
 
-  /** Writes out. A read asked for meanwhile could answer the value from before them, so it goes once they have settled. */
-  const writing = useRef(0)
+  /** A write is out. A read asked for meanwhile could answer the value from before it, so it goes once the write has settled. */
+  const writing = useRef(false)
   /** A read waits for that. */
   const waiting = useRef(false)
   /** `keep` = when the read fails the value shown stays — a read around a write, whose own outcome is already on screen. */
   const read = useCallback(
     (keep: boolean) => {
-      if (writing.current > 0) {
+      if (writing.current) {
         waiting.current = true
         return
       }
@@ -113,26 +116,29 @@ function Picker() {
   const choose = (preset: string | null) => {
     close('inside')
     setFailure(null)
-    const n = ++sent.current
-    writing.current += 1
-    agentClient
-      .busCommand('agent.setNewAgentPreset', { preset })
-      .then(answer => take(n, { status: 'ready', preset: chosen(answer) }))
-      .catch((e: unknown) => {
-        if (!isNoAnswer(e)) {
+    void wait.run(async () => {
+      const n = ++sent.current
+      writing.current = true
+      try {
+        const answer = await tagged('newAgentPreset', () => agentClient.busCommand('agent.setNewAgentPreset', { preset }))
+        take(n, { status: 'ready', preset: chosen(answer) })
+      } catch (e) {
+        if (isNoAnswer(e)) {
+          setFailure('noAnswer')
+          // A failed read keeps the value shown: the line above already says it may be out of date.
+          waiting.current = true
+        } else {
           setFailure({ why: failureText(e) })
-          return
         }
-        setFailure('noAnswer')
-        // A failed read keeps the value shown: the line above already says it may be out of date.
-        read(true)
-      })
-      .finally(() => {
-        writing.current -= 1
-        if (writing.current > 0 || !waiting.current) return
-        waiting.current = false
-        read(true)
-      })
+        throw e
+      } finally {
+        writing.current = false
+        if (waiting.current) {
+          waiting.current = false
+          read(true)
+        }
+      }
+    })
   }
   const current = value.status === 'ready' ? value.preset : undefined
 
@@ -144,12 +150,21 @@ function Picker() {
         data-testid="new-agent-preset-button"
         aria-haspopup="dialog"
         aria-expanded={anchor !== null}
+        aria-disabled={wait.waiting || undefined}
+        aria-busy={wait.waiting || undefined}
         title={current ?? undefined}
-        style={BUTTON}
-        onClick={() => setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)}
+        style={wait.waiting ? { ...BUTTON, cursor: 'default', opacity: 0.45 } : BUTTON}
+        onClick={() => {
+          if (!wait.waiting) setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)
+        }}
       >
         {current !== undefined ? label(current) : value.status === 'loading' ? t('presetEditorC.pickerLoading') : '—'}
         <span aria-hidden="true"> ▾</span>
+        {wait.showing ? (
+          <span style={{ display: 'inline-flex', marginLeft: 6, verticalAlign: 'middle' }}>
+            <WaitSpinner />
+          </span>
+        ) : null}
       </button>
       {value.status === 'failed' ? (
         <div role="alert" style={FAILURE}>

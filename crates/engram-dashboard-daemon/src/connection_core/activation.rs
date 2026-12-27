@@ -92,7 +92,7 @@ impl ConnectionCore {
         match self.manager.agent_snapshot(profile_id) {
             Some(profile) => {
                 // Hand this to the blocking pool, never call it here: `activate_profile` blocks until an outcome on a connection-declaring transport
-                // (backstop 15 s) and, on a failure verdict, runs the teardown `session.kill` (pump join bounded by 5 s) — ~20 s with no yield point,
+                // (agent `LINK_RESOLUTION_BACKSTOP`) and, on a failure verdict, runs the teardown `session.kill` (pump join bounded by 5 s) with no yield point,
                 // tying up an async worker (N stuck activations take N workers and stall other connections). `Kill` and `StopDaemon` do the same;
                 // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
                 let mgr = self.manager.clone();

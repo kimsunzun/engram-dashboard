@@ -85,7 +85,7 @@ pub fn parse_runtime_settings(text: &str) -> Result<RuntimeSettings, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_capture::Capture;
+    use crate::log_capture::capture;
     use std::sync::{Arc, Mutex};
     use tracing::Level;
 
@@ -120,7 +120,7 @@ mod tests {
     fn a_missing_file_is_the_defaults_without_a_warning() {
         let dir = scratch("missing");
         let lines = Arc::new(Mutex::new(Vec::new()));
-        let settings = tracing::subscriber::with_default(Capture(lines.clone()), || {
+        let settings = capture(lines.clone(), || {
             read_runtime_settings(&dir.join("runtime.toml"))
         });
         assert_eq!(settings, RuntimeSettings::default());
@@ -140,9 +140,7 @@ mod tests {
         ] {
             std::fs::write(&path, text).unwrap();
             let lines = Arc::new(Mutex::new(Vec::new()));
-            let settings = tracing::subscriber::with_default(Capture(lines.clone()), || {
-                read_runtime_settings(&path)
-            });
+            let settings = capture(lines.clone(), || read_runtime_settings(&path));
             assert_eq!(settings, RuntimeSettings::default(), "{text}");
             let lines = lines.lock().unwrap();
             assert_eq!(lines.len(), 1, "{text}: {lines:?}");

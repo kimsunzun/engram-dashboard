@@ -29,7 +29,7 @@ pub(crate) enum InboundLane {
 }
 
 /// Wording of the inbound-lane saturation refusal — a spoken refusal, not a silent loss, so the receiver can retry or give up
-/// (same disposition as the codex transport's `INPUT_QUEUE_LIMIT`/ADR-0190).
+/// (same disposition as the agent link's `INPUT_QUEUE_LIMIT`, `acp/turn.rs`, ADR-0190).
 pub(crate) const SATURATED_REFUSAL: &str =
     "daemon inbound queue for this connection is saturated; this command was refused, not applied — \
      retry it, or send Kill if an agent is wedged";
@@ -76,7 +76,7 @@ pub(crate) fn command_request_id(
 /// The [`DispatchOrder`] decision.
 ///
 /// Only the activation three and ⟳ (`RefreshUsageLimits`) are detached: they wait inside dispatch for an outcome that may take
-/// seconds (activation: typically 2 s, backstop 15 s, ~20 s with teardown on a failure verdict; ⟳: until the query ends, cap
+/// seconds (activation: typically 2 s, at most agent `LINK_RESOLUTION_BACKSTOP`, plus a 5 s teardown on a failure verdict; ⟳: until the query ends, cap
 /// `usage_service::REPLY_WAIT_MAX`). Detaching opens no new window — duplicate activation is blocked by the manager's reservation
 /// (`SpawnReservation`) and `activation_in_flight`, which do not know the connection (residual window = ADR-0082).
 /// ★Order among these and later commands is not guaranteed★ (`SpawnProfile(X)` then `WriteStdin(X)` writes to an agent not

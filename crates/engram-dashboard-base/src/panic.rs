@@ -386,8 +386,12 @@ mod tests {
             })
             .finish();
 
+        // Another live dispatcher keeps the hook's callsite from being cached as "never" (tracing-core 0.1.36 `callsite.rs`) when a
+        //   parallel test's thread without a subscriber panics first while this subscriber is the only one.
+        let _pin = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let (outcome, _) = under_hook(|| {
             tracing::subscriber::with_default(subscriber, || {
+                tracing::callsite::rebuild_interest_cache();
                 contain(|| -> u32 { panic!("reason {}", 42) })
             })
         });

@@ -24,9 +24,9 @@ import {
 import { Plus, Settings, X } from 'lucide-react'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
-import { fireAndForget } from '../../commands/dispatch'
+import { fireAndForget, reportClickFailure } from '../../commands/dispatch'
 import { t } from '../../i18n'
-import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
+import { useKeyLabels, usePlaceChain, withKey, type PlaceTarget } from '../../keymap/labels'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
@@ -46,7 +46,8 @@ interface TabBarProps {
   onSwitch: (viewId: string) => void
   onCreate: () => void
   onClose: (viewId: string) => void
-  onRename: (viewId: string, name: string) => void
+  /** The rename's outcome when it returns one — a rejection is shown by what committed it (`commitEdit`). */
+  onRename: (viewId: string, name: string) => Promise<void> | void
   /** This window's tab canvas area — measures the chrome of the drag size (viewport − canvas). Without it, chrome is taken as 0. */
   canvas?: () => Element | null
   /** `UseTabDragSourceOptions.pullFrame`. */
@@ -57,11 +58,6 @@ interface TabBarProps {
   unsaved?: ReadonlySet<string>
   /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
   keybindings?: KeybindingsClient
-}
-
-/** A button's tooltip with the key that runs its command here — `Title (Ctrl+T)` (VS Code), the title alone with none. */
-function withKey(title: string, key: string | null): string {
-  return key === null ? title : `${title} (${key})`
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -119,11 +115,15 @@ export default function TabBar({
   //   The `editingId` check on the first line is still a safeguard so onRename is not sent twice if commitEdit is called twice.
   // `deliberate` = Enter. Only Enter sends the same text — committing an auto-named tab (`named` false) unchanged via Enter means the user chose that name (TRD S26-window-chrome §3-1); focus loss · a press on a covered neighbor are not meant to commit and send only changed text,
   //   otherwise opening and closing an edit alone would lock in an auto name. For a tab with a chosen name, the same text has nothing to change.
-  const commitEdit = (tab: ViewMeta, deliberate: boolean) => {
+  // Returns the rename it sent, if any: Enter hands it to its key run, which shows a refusal (`runFromKey`); every other commit goes through `commitByLeaving`.
+  const commitEdit = (tab: ViewMeta, deliberate: boolean): Promise<void> | void => {
     if (editingId !== tab.id) return
-    const trimmed = draft.trim()
-    if (trimmed.length > 0 && (trimmed !== seed.current || (deliberate && !tab.named))) onRename(tab.id, trimmed)
     setEditingId(null)
+    const trimmed = draft.trim()
+    if (trimmed.length > 0 && (trimmed !== seed.current || (deliberate && !tab.named))) return onRename(tab.id, trimmed)
+  }
+  const commitByLeaving = (tab: ViewMeta) => {
+    commitEdit(tab, false)?.catch(e => reportClickFailure('tab.rename', e))
   }
   // Window draggable area = empty part of the tab strip · title row · empty draggable area — a press there also ends the edit (the commit rule stays as in onBlur).
   useBlurOnDragRegionPress(editingId !== null, inputRef)
@@ -341,7 +341,7 @@ export default function TabBar({
                   const inInput = e.target instanceof Element && e.target.closest('input') !== null
                   const under = e.button === 0 && !inInput ? coveredHead(id, e.clientX) : null
                   if (under === null) return
-                  commitEdit(tab, false)
+                  commitByLeaving(tab)
                   activate(under, e.button)
                   return
                 }
@@ -409,10 +409,10 @@ export default function TabBar({
                     // Calling select() from an inline callback ref here would rerun on every render and break typing (FIX 1).
                     ref={inputRef}
                     onChange={e => setDraft(e.target.value)}
-                    // T-281 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
-                    //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
+                    // T-281 (docs/tracking.md): shield against a React Flow with its default keys, which listens on the whole window and takes Shift+Space typed
+                    //   in an input. The reference graph turns those keys off (`ReferenceGraphSlot.tsx`). The keymap's window capture listener runs before this, so rows on this input are unaffected.
                     onKeyDown={e => e.stopPropagation()}
-                    onBlur={() => commitEdit(tab, false)}
+                    onBlur={() => commitByLeaving(tab)}
                     style={{
                       // ★Fit to content width★: with field-sizing:content the input takes only the draft text's width (a default input is fixed at the ~160px size attribute width); the browser measures real glyph width, so CJK · proportional fonts are exact (WebView2 = Chromium 123+). minWidth guards empty / one character, maxWidth is the upper limit.
                       fieldSizing: 'content',

@@ -1771,6 +1771,10 @@ fn new_program_registers_a_program_asleep() {
         stored.command,
         AgentLaunch::program("cmd.exe", vec!["/k".into(), "echo hi".into()])
     );
+    assert!(
+        !stored.default_preset && stored.presets.is_empty(),
+        "a program reads no presets — none is stored, as the window's create stores none"
+    );
     assert_eq!(stored.cwd, PathBuf::from("C:/work/p"));
     assert_eq!(*notify.calls.lock().unwrap(), 1);
 
@@ -4176,10 +4180,11 @@ fn advertised(field: &str) -> Vec<String> {
 #[test]
 fn the_declared_vocabularies_are_pinned_to_the_core_ones() {
     // ── Output format: declaration variants ↔ core variants are one-to-one, down to the wire notation ──
-    fn declared_output_format(core: CoreAgentOutputFormat) -> AgentOutputFormat {
+    // A core variant's own word; `Chat` is the one extra word an argument takes (T-290).
+    fn declared_output_format(core: CoreAgentOutputFormat) -> AgentModeWord {
         match core {
-            CoreAgentOutputFormat::Terminal => AgentOutputFormat::Terminal,
-            CoreAgentOutputFormat::StreamJson => AgentOutputFormat::StreamJson,
+            CoreAgentOutputFormat::Terminal => AgentModeWord::Terminal,
+            CoreAgentOutputFormat::StreamJson => AgentModeWord::StreamJson,
         }
     }
     let formats = advertised("mode");
@@ -4189,9 +4194,21 @@ fn the_declared_vocabularies_are_pinned_to_the_core_ones() {
     );
     for word in &formats {
         let spelled = serde_json::Value::String(word.clone());
+        if word == "Chat" {
+            let declared: AgentModeWord =
+                serde_json::from_value(spelled).expect("the declaration reads its own word");
+            assert_eq!(
+                output_format(Some(declared)),
+                Some(CoreAgentOutputFormat::StreamJson)
+            );
+            continue;
+        }
         // The same word must be read **on both sides** — if only one side reads it, that place is exactly the point of divergence.
-        let declared: AgentOutputFormat = serde_json::from_value(spelled.clone())
+        let declared: AgentModeWord = serde_json::from_value(spelled.clone())
             .expect("the declaration vocabulary reads the advertisement");
+        let answered: AgentOutputFormat = serde_json::from_value(spelled.clone())
+            .expect("the answer vocabulary reads the same word");
+        assert_eq!(AgentOutputFormat::from(declared.clone()), answered);
         let core: CoreAgentOutputFormat =
             serde_json::from_value(spelled).expect("the core vocabulary reads the same word");
         assert_eq!(
@@ -4238,6 +4255,9 @@ fn new_accepts_both_declared_backends_and_refuses_the_rest() {
         for (spelled, expected) in [
             ("Terminal", CoreAgentOutputFormat::Terminal),
             ("StreamJson", CoreAgentOutputFormat::StreamJson),
+            // The words `harness.list` answers in `modes`.
+            ("terminal", CoreAgentOutputFormat::Terminal),
+            ("chat", CoreAgentOutputFormat::StreamJson),
         ] {
             let host = FakeHost::new();
             let (table, _notify) = wiring(&host);

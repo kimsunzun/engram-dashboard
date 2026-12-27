@@ -5,8 +5,8 @@ use crate::harness_lookup::{
 };
 // An alias telling the core enum apart from the declaration vocabulary of the same name.
 use super::{
-    AgentOutputFormat, HarnessListArgs, HarnessListOk, HarnessRow, HarnessSourceWord,
-    HarnessStateWord,
+    AgentModeWord, AgentOutputFormat, HarnessListArgs, HarnessListOk, HarnessRow,
+    HarnessSourceWord, HarnessStateWord,
 };
 use crate::profile::fold_harness_id;
 use crate::profile::AgentOutputFormat as CoreAgentOutputFormat;
@@ -102,11 +102,22 @@ pub fn create_mode(
     }
 }
 
+/// `harness.list`'s word for the chat mode is another word for `StreamJson`, whose name stays in answers and on disk.
+// ADR-0194
+impl From<AgentModeWord> for AgentOutputFormat {
+    fn from(word: AgentModeWord) -> Self {
+        match word {
+            AgentModeWord::Terminal => Self::Terminal,
+            AgentModeWord::StreamJson | AgentModeWord::Chat => Self::StreamJson,
+        }
+    }
+}
+
 /// Declaration vocabulary → core vocabulary; unspecified stays unspecified (the harness's default is [`create_mode`]'s). Values outside
 /// the vocabulary are rejected by deserialization as `INVALID_ARGUMENT` before reaching here (no silent fallback — the same discipline
 /// as the frontend's `coerceOutputFormat`).
-pub(super) fn output_format(given: Option<AgentOutputFormat>) -> Option<CoreAgentOutputFormat> {
-    given.map(|given| match given {
+pub(super) fn output_format(given: Option<AgentModeWord>) -> Option<CoreAgentOutputFormat> {
+    given.map(|given| match given.into() {
         AgentOutputFormat::Terminal => CoreAgentOutputFormat::Terminal,
         AgentOutputFormat::StreamJson => CoreAgentOutputFormat::StreamJson,
     })

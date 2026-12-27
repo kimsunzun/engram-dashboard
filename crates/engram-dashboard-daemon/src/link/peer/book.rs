@@ -736,14 +736,6 @@ impl LinkBook {
             .min()
     }
 
-    /// The node a key belongs to (a live link or the dialing handle).
-    pub(crate) fn node_of(&self, key: LinkKey) -> Option<PeerId> {
-        self.nodes
-            .iter()
-            .find(|(_, n)| n.link(key).is_some() || n.dial_key() == Some(key))
-            .map(|(id, _)| *id)
-    }
-
     /// The chosen link of `node` — where pushes such as directory frames go.
     pub(crate) fn chosen(&self, node: &PeerId) -> Option<LinkKey> {
         self.nodes.get(node).and_then(|n| n.chosen)

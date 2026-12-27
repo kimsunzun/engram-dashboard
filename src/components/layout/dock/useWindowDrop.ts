@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } fro
 
 import type { ViewMeta } from '../../../api/layoutTypes'
 import { useViewStore } from '../../../store/viewStore'
+import { modalOpen, subscribeModalOpen } from '../../ui/modalStack'
 import { askAppIdentifier, currentAppIdentifier, dragSource } from '../tabStrip/useTabDragSource'
 import { shownTab } from './dragOverride'
 import { localDrag } from './localDrag'
@@ -90,6 +91,8 @@ function portsOf(live: { readonly current: UseWindowDropOptions }): WindowDropPo
     send: drop => tabDropClient.send(drop),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>),
+    modalOpen,
+    watchModal: subscribeModalOpen,
     watchCanvas: onResize => {
       const el = live.current.canvas()
       // In environments without RO such as jsdom (vitest has no setupFiles), it does not observe.

@@ -175,7 +175,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// agent fails the shell's tests until this follows.
 // ADR-0360
 // ADR-0369
-pub const LAUNCH_REPLY_BOUND_SECS: u64 = 85;
+pub const LAUNCH_REPLY_BOUND_SECS: u64 = 103;
 
 /// The one margin of the launch-wait chain (agent `LAUNCH_MARGIN_SECS`), restated and pinned like
 /// [`LAUNCH_REPLY_BOUND_SECS`].

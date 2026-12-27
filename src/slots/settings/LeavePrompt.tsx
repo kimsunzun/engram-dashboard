@@ -10,7 +10,7 @@
 //   the same way (`useFollowsModal`): the second click of a double click on the answer before must not answer it unread.
 // ★A leave that stops★ (a refused or unanswered run it waited for, or save it sent): the prompt stays with the first failure — panel
 //   order, then admission order — and only [Cancel]; the layout tab holding that panel becomes active.
-// ★On close the focus returns to the leave control★ that held it when the leave was asked, as `PcDialogHost` does.
+// ★On close the focus returns to the leave control★ — or the text field — that held it when the leave was asked, as `PcDialogHost` does.
 // ★A registration that goes or is replaced while the leave can still go on closes the prompt as Cancel★, so the action never runs on
 //   slot ids resolved before the change. A stopped prompt stays: no leave can follow from it, and its text may be the only place the
 //   outcome shows.
@@ -31,7 +31,7 @@ import { Btn, MoveClockContext, muted, RunLine, useGeometry, useHold, type MoveC
 
 /**
  * Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. When the prompt closes the focus goes
- * back to what held it when the leave was asked (the leave control), if that may take it (`mayTakeFocus`).
+ * back to what held it when the leave was asked (the leave control, or the text field the leave blurred), if that may take it (`mayTakeFocus`).
  */
 export default function LeavePrompt({ label }: { label: string }) {
   const leave = useSyncExternalStore(subscribeLeave, askedLeave)
@@ -39,7 +39,7 @@ export default function LeavePrompt({ label }: { label: string }) {
   const returnTo = useRef<Element | null>(null)
   if (shown.current !== leave) {
     // Read in render, before the prompt's modal layer makes the opener inert (and drops its focus).
-    if (shown.current === null && leave !== null) returnTo.current = document.activeElement
+    if (shown.current === null && leave !== null) returnTo.current = leave.field ?? document.activeElement
     shown.current = leave
   }
   const open = leave !== null

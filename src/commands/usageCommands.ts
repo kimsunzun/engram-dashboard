@@ -46,7 +46,7 @@ register({
     const cmd = 'usageSlot.refresh'
     const content = requireUsageContent(args, cmd)
     const usage = useUsageStore.getState()
-    // Not swallowed as a silent no-op — the caller would read it as "done". Both ⟳ block the press when there is nowhere to send (`UsageSlot`), so what reaches here is only the gap where a rejection arrived after drawing and before the press; that throw is caught by the `fireAndForget` the button calls and left in the log.
+    // Not swallowed as a silent no-op — the caller would read it as "done". Both ⟳ block the press when there is nowhere to send (`UsageSlot`), so what reaches here is only the gap where a rejection arrived after drawing and before the press; that throw is caught by the `fireAndForget` the button calls, which logs it and shows the failure band.
     const vendor = args?.vendor
     if (vendor !== undefined) {
       if (!isVendor(vendor)) {

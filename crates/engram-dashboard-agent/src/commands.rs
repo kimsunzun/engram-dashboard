@@ -63,6 +63,8 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 // A new name must not be spelled like one a shell or webview registers (`src-tauri/src/layout/commands.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
+    // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for
+    //   `StreamJson` (T-290).
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
     //   an unknown id keeps the old refusal wording), `agent.spawn` gained it (required with `cwd` — ADR-0448) and the mode
     //   for `cwd`, `agent.newProgram` was added, and `harness.list` rows gained `source` · `selectable` · `selectable_why`
@@ -117,7 +119,7 @@ declare_commands! {
     // v3: the `backend` of `agent.new` went from optional → required — a breaking change removing the silent claude default (reason: that
     //   field's doc). This number is diagnostic; the receiving side does not refuse by it
     //   (the RegisterCommands branch of `connection_core`).
-    catalog_version: 10;
+    catalog_version: 11;
 
     /// One row of the roster. `state` = `live` | `sleeping` | `preparing` (waiting for its runtime adapter before it starts — not
     /// live: mail waits, input is refused).
@@ -200,6 +202,15 @@ declare_commands! {
     enum AgentOutputFormat {
         Terminal,
         StreamJson,
+    }
+
+    /// A mode as an argument takes it — `Terminal` | `StreamJson`, and `Chat`, the word `harness.list` lists in `modes` for
+    /// `StreamJson`. Answers and the stored launch carry `StreamJson` only.
+    // ADR-0194
+    enum AgentModeWord {
+        Terminal,
+        StreamJson,
+        Chat,
     }
 
     /// The two fields of a pending-cancel entry — the registry's reduced state as is (both are needed to re-reduce later events on top of the snapshot).
@@ -1169,8 +1180,8 @@ declare_commands! {
         name: Option<String>,
         /// With `cwd`: the harness id to create (as `agent.new`'s `harness`). ★Required with `cwd`★ — there is no default.
         harness: Option<String>,
-        /// With `cwd`: `Terminal` | `StreamJson`. Unspecified = the harness's default (built-ins: `StreamJson`).
-        mode: Option<AgentOutputFormat>,
+        /// With `cwd`: `Terminal` | `StreamJson` (`Chat` = the same). Unspecified = the harness's default (built-ins: `StreamJson`).
+        mode: Option<AgentModeWord>,
         /// With `cwd` only (INVALID_ARGUMENT with `target`): exactly the presets to attach, judged as
         /// `agent.attachPreset` judges them — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing.
         /// Unspecified = "Preset attached to new agents".
@@ -1207,8 +1218,8 @@ declare_commands! {
     "agent.new" => args AgentNewArgs {
         cwd: String,
         name: Option<String>,
-        /// Unspecified = the harness's default (built-ins: StreamJson).
-        mode: Option<AgentOutputFormat>,
+        /// `Terminal` | `StreamJson` (`Chat` = the same). Unspecified = the harness's default (built-ins: StreamJson).
+        mode: Option<AgentModeWord>,
         /// Which agent harness to run — its id (`harness.list`; any case). ★**Required. Unspecified is rejected**★ (2026-09-08).
         ///
         /// Unspecified used to mean `Claude`. Since there came to be two harnesses, that silent default folds **not choosing**
@@ -1442,8 +1453,8 @@ declare_commands! {
         ///
         /// ★The `Debug` of this type prints the original as is — do not put it into logs with `{:?}` or a tracing `?` field, whether the whole row or this
         ///   field★. The declaration macro always derives `Debug` and there is no door to turn it off per type, so it cannot be hand-written like the masked `Debug` (agent
-        ///   `usage::UpstreamText` · protocol `UsageStateDetail`). The way to the log is the one result log after the deadline,
-        ///   and there the key of this name is stripped from the JSON copy (daemon `command_delivery::log_late_local`).
+        ///   `usage::UpstreamText` · protocol `UsageStateDetail`). The result log after the deadline carries no answer (daemon
+        ///   `command_delivery::log_late_local`).
         upstream: Option<String>,
     } errors [NOT_FOUND];
 
@@ -2390,7 +2401,7 @@ declare_commands! {
     "preset.previewFolder" => args PresetPreviewFolderArgs {
         folder: String,
         harness: Option<String>,
-        mode: Option<AgentOutputFormat>,
+        mode: Option<AgentModeWord>,
     } -> ok PresetPreviewFolderOk {
         path: Option<String>,
         refused: Option<PreviewRefusalRow>,

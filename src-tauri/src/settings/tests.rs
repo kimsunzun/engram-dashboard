@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::store::fake::MemFiles;
 use super::*;
+use crate::daemon_client::link::test_log::with_subscriber;
 
 fn service(files: &MemFiles) -> SettingsService {
     let svc = SettingsService::load(Box::new(files.clone()));
@@ -1634,7 +1635,7 @@ fn load_notes_wait_for_enable_writes_and_carry_no_values() {
     );
     let captured = Captured::default();
 
-    let svc = tracing::subscriber::with_default(captured.clone(), || {
+    let svc = with_subscriber(captured.clone(), || {
         SettingsService::load(Box::new(files.clone()))
     });
     assert!(
@@ -1643,7 +1644,7 @@ fn load_notes_wait_for_enable_writes_and_carry_no_values() {
         captured.lines()
     );
 
-    tracing::subscriber::with_default(captured.clone(), || {
+    with_subscriber(captured.clone(), || {
         svc.enable_writes();
         svc.enable_writes();
     });
@@ -1677,7 +1678,7 @@ fn an_unusable_file_is_reported_as_an_error_once_writes_are_enabled() {
     let svc = SettingsService::load(Box::new(MemFiles::with_text("{broken")));
     let captured = Captured::default();
 
-    tracing::subscriber::with_default(captured.clone(), || svc.enable_writes());
+    with_subscriber(captured.clone(), || svc.enable_writes());
 
     let errors: Vec<Line> = captured
         .lines()
@@ -1694,7 +1695,7 @@ fn a_copied_aside_file_is_logged_as_a_warning_with_where_it_went() {
     let svc = service(&files);
     let captured = Captured::default();
 
-    tracing::subscriber::with_default(captured.clone(), || {
+    with_subscriber(captured.clone(), || {
         svc.set("theme.default", "light").unwrap();
     });
 
