@@ -1,6 +1,6 @@
 # TRD — batching shell-to-page output
 
-- **Status:** v2 · 2026-12-27 · canonical ADRs 0046 · 0231 · 0006 (a new ADR records the decision when it lands and amends ADR-0046: decision 1 "stateless router" and decision 3 "no output buffer in src-tauri")
+- **Status:** Implemented · v2 · 2026-12-27 · canonical ADRs 0560 · 0046 · 0231 · 0006 (ADR-0560 records the decision and amends ADR-0046: decision 1 "stateless router" and decision 3 "no output buffer in src-tauri")
 
 ## 1. What is there
 

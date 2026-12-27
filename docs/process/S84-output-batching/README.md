@@ -9,5 +9,5 @@ The console hands a program's output over one line at a time, and each line trav
 
 ## Documents
 
-- `trd.md` — built and reviewed; QA open.
+- `trd.md` — Implemented. QA passed 2026-12-28 (release build, plain terminals and one chat). At one line every 31 ms the page gets the same messages as before (1.785 per line, old and new build), so the wait changes nothing there; the CPU at that rate was not measured again.
 - `docs/research/terminal-output-batching-2026-12-27.md` — how other apps do it; the ground for landing this.
