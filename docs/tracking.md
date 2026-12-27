@@ -12,6 +12,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 | ID | Title (short) | Area | Status |
 |---|---|---|---|
+| T-327 | Mail to a linked PC under a name it is not listed by is refused without naming the PCs that are listed, so the agent cannot correct the address (two-PC check 2026-12-27) | Bug | Not started — low |
 | T-314 | The daemon log grows by one WARN line per refused PC-link mail: 54,500 lines (11.9 MB) in a 19 s burst (PC-link soak 2026-12-27) | Bug | Not started — low |
 | T-313 | Mails handed over back to back to one agent on another PC can arrive out of order (PC-link soak 2026-12-27); a send that waits for its answer keeps the order | Bug | Not started — low, needs a decision whether order is promised |
 | T-312 | After the other PC's daemon is killed and starts again within 30 s, mail to it fails for about 10 s more, though mail from it already works (PC-link soak 2026-12-27) | Bug | Not started — cause traced, ADR-0389 decision 8 |
@@ -639,6 +640,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Reintroduction:** In the operation stage, decide the allowed cwd policy (e.g. only under the Engram workspace) and then validate in manager.spawn_agent or the command layer.
 
 ## Bug
+
+### T-327. A wrong PC name in a mail address is refused without the names that would work
+- **Status:** not started · found 2026-12-27 on two real PCs (release build of c7977225).
+- **Seen:** the other PC lists this one as `main`. Its agent mailed `A@DESKTOP-TIBVHR4` (the computer name) five times: each answered `RECIPIENT_NOT_FOUND` with "No agent named … Live agents: C:\." Only the agents of its own PC are listed. `A@main` worked at once.
+- **Where:** messaging `service.rs`, the `Resolution::NotFound` hint. It names other PCs only when their agent list is not known yet (`unknown_pcs`).
+- **Idea:** when the address has an `@pc` part that matches no listed PC, say so and list the PC names.
 
 ### T-314. One WARN line per refused PC-link mail
 - **Status:** not started · found 2026-12-27 in the PC-link soak (test build of ba19d1ae, loopback).
