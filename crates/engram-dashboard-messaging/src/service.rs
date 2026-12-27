@@ -6425,6 +6425,29 @@ mod tests {
         );
     }
 
+    // ADR-0142: a session left held gets no mail again, and nothing else shows it.
+    #[test]
+    fn the_recipient_session_is_held_while_a_letter_is_injected_and_released_after() {
+        let (svc, port, _gate) = svc_gated();
+        let (from, me) = live_sender("alice");
+        let (_r, recv) = live("recv");
+        port.set_roster(vec![me, recv]);
+        let seen: Arc<StdMutex<Vec<usize>>> = Arc::new(StdMutex::new(Vec::new()));
+        let (seen_h, svc_h) = (seen.clone(), svc.clone());
+        port.set_on_inject(Arc::new(move |_| {
+            seen_h.lock().unwrap().push(svc_h.in_flight_target_count());
+        }));
+
+        send(&svc, "m1", from, "alice", &["recv"]).expect("row response");
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![1],
+            "held during the one injection"
+        );
+        assert_eq!(svc.in_flight_target_count(), 0, "released after it");
+    }
+
     // ── round-7 high → ADR-0125: does not overtake an in-progress batch ──────────────────────────────────
 
     #[test]

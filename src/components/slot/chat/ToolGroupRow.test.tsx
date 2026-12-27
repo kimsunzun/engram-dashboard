@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '../../../i18n'
 import { useToolGroupStore } from '../../../store/toolGroupStore'
 import type { StructuredItem, ToolItem } from '../structuredAccumulator'
-import { ToolGroupRow, type ToolGroupDisplayRow } from './ToolGroupRow'
+import { ToolGroupRow, type ToolGroupDisplayRow, type ToolGroupRowProps } from './ToolGroupRow'
 
 beforeEach(() => useToolGroupStore.setState({ bySlot: {} }))
 afterEach(() => cleanup())
@@ -192,5 +192,57 @@ describe('ToolGroupRow — expansion', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('ToolGroupRow — skips its render while its content is the same', () => {
+  const [a, b] = [tool('a'), tool('b')]
+  /** A running group shows its last call, so one render of the group is one call of `renderMember`. */
+  function mountCounted() {
+    const base: ToolGroupRowProps = {
+      row: group([a, b], true),
+      runPos: 'single',
+      isLast: true,
+      renderMember: vi.fn(member),
+      slotId: 's1',
+      onGroupToggle: vi.fn(),
+    }
+    useToolGroupStore.getState().bind('s1', 'agent-1')
+    useToolGroupStore.getState().bind('s2', 'agent-2')
+    const { rerender } = render(<ToolGroupRow {...base} />)
+    const calls = vi.mocked(base.renderMember)
+    return {
+      /** How many times the group rendered for the base props with these changes. */
+      rendersFor(change: Partial<ToolGroupRowProps>): number {
+        rerender(<ToolGroupRow {...base} />)
+        calls.mockClear()
+        rerender(<ToolGroupRow {...base} {...change} />)
+        return calls.mock.calls.length
+      },
+      rerenderWith(change: Partial<ToolGroupRowProps>): void {
+        rerender(<ToolGroupRow {...base} />)
+        rerender(<ToolGroupRow {...base} {...change} />)
+      },
+    }
+  }
+
+  it('a new row object with the same members does not render', () => {
+    expect(mountCounted().rendersFor({ row: group([a, b], true) })).toBe(0)
+  })
+
+  it('each prop and each part of the row renders when it changes', () => {
+    const g = mountCounted()
+    expect(g.rendersFor({ row: group([{ ...a, resultMark: 'failed' }, b], true) }), 'member').toBe(1)
+    expect(g.rendersFor({ row: group([a, b, tool('c')], true) }), 'member added').toBe(1)
+    expect(g.rendersFor({ row: group([a, b], true, 'tool:other') }), 'key').toBe(1)
+    expect(g.rendersFor({ runPos: 'top' }), 'runPos').toBe(1)
+    expect(g.rendersFor({ isLast: false }), 'isLast').toBe(1)
+    expect(g.rendersFor({ slotId: 's2' }), 'slotId').toBe(1)
+    expect(g.rendersFor({ onGroupToggle: vi.fn() }), 'onGroupToggle').toBe(1)
+    // These two change what counts the renders, so the screen is checked instead.
+    g.rerenderWith({ row: group([a, b], false) })
+    expect(document.querySelector('[data-tool-group-live="0"]')).not.toBeNull()
+    g.rerenderWith({ renderMember: () => <i>other member</i> })
+    expect(screen.getByText('other member')).toBeTruthy()
   })
 })

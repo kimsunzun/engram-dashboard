@@ -73,6 +73,8 @@ interface QueuedReconcile {
 }
 
 export class StructuredEventAccumulator {
+  // ★A changed item is replaced by a new object, never mutated★: the conversation's rows skip their render by item identity (`ItemRow` in
+  //   `StructuredTextView.tsx`, `sameGroup` in `chat/ToolGroupRow.tsx`), so a change made in place would not reach the screen.
   private items: StructuredItem[] = []
   private turnDone = false
   // ADR-0244: turn boundaries consumed; reset does not roll it back (callers compare before/after one `feed`).

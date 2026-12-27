@@ -524,10 +524,6 @@ impl DaemonClient {
         self.status_rx.borrow().clone()
     }
 
-    pub fn subscribe_status(&self) -> watch::Receiver<ConnectionStatus> {
-        self.status_rx.clone()
-    }
-
     /// Usage-interest state — the webview pull reads the cache. The side that changes the interest calls the recompute set ([`Self::usage_layout_changed`] · [`Self::usage_window_destroyed`] · [`Self::usage_window_visibility`]) instead, where result handling (nudge · shrink timer) lives. Lock order: [`SharedUsageInterest`].
     pub fn usage_interest(&self) -> &SharedUsageInterest {
         &self.usage

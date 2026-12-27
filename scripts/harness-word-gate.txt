@@ -58,17 +58,13 @@ src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-263
 src-tauri/src/state/convert.rs:170-175 · usage-chain · T-263
 src-tauri/src/state/convert.rs:757-762 · usage-chain · T-263
 src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
-src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-263
-src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-263
-src-tauri/src/layout/commands.rs:742-743 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2897-2898 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2909-2911 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:3068-3069 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4197-4198 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4206-4207 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4211 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4260-4261 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:4281 · usage-chain · T-263
+src-tauri/src/layout/apply/slots.rs@set_usage_slot · usage-chain · T-263
+src-tauri/src/layout/apply/slots.rs@set_usage_slot_at · usage-chain · T-263
+src-tauri/src/layout/commands.rs@args LayoutSetSlotContentArgs · usage-chain · T-263
+src-tauri/src/layout/commands/show_verbs.rs@verb_slot_open_unique · usage-chain · T-263
+src-tauri/src/layout/commands/slot_verbs.rs@verb_set_slot_content · usage-chain · T-263
+src-tauri/src/layout/commands/slot_verbs.rs@SlotContentWrite · usage-chain · T-263
+src-tauri/src/layout/commands/slot_verbs.rs@slot_content · usage-chain · T-263
 src/api/types.ts@AgentBackendKind · usage-chain · T-263
 src/commands/usageCommands.ts · usage-chain · T-263
 src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
@@ -91,6 +87,7 @@ crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · p
 crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
 crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent
+crates/engram-dashboard-asset-library/src/tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/panic_hook_tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
