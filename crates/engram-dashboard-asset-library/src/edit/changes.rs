@@ -61,8 +61,7 @@ impl LibraryService {
     /// right after the `after` anchor of that list in call order (no anchor in that list = at its end); a folder is
     /// stored normalized, after the `after` folder (any spelling). Items are skipped with a reason — not a reference
     /// (`item-path-invalid`), not in the catalog (`not-found`), in no list of its kind (`wrong-kind`), an unknown or
-    /// unallowed tag, a preset of the built-in mount in the `presets` of a preset outside it,
-    /// a preset that would close a cycle, or already listed ([`ALREADY_PRESENT`], by key regardless of tag). Folders
+    /// unallowed tag, a preset that would close a cycle, or already listed ([`ALREADY_PRESENT`], by key regardless of tag). Folders
     /// are stat'ed before the change; inside it a folder already listed (by normalized key) is skipped, and then any
     /// other relative, cmd-unsafe, missing, not-a-folder, unreadable or timed-out path refuses the whole call
     /// `InvalidArgument` · [`PRESET_FOLDERS_REFUSED`] naming each bad one. Plus the refusals every edit can answer
@@ -201,9 +200,8 @@ impl LibraryService {
 
     /// Replaces each list of `preset` the draft carries with the draft's, all or nothing: any mismatch refuses the whole
     /// save `InvalidArgument` · [`PRESET_SAVE_REFUSED`] listing every one — not a reference, an unknown or unallowed tag,
-    /// a preset of the built-in mount in the `presets` of a preset outside it, one target twice in a list
-    /// ([`ITEM_DUPLICATE`]), an item of another kind, a preset that would close a cycle, a relative folder, two folders equal after normalization. A missing item or folder and a
-    /// cmd-unsafe folder are legal. A list the draft omits stays as it is; in a list it carries, each entry the reader
+    /// one target twice in a list ([`ITEM_DUPLICATE`]), an item of another kind, a preset that would close a cycle, a
+    /// relative folder, two folders equal after normalization. A missing item or folder and a cmd-unsafe folder are legal. A list the draft omits stays as it is; in a list it carries, each entry the reader
     /// could not model stays at its original index, the draft's entries fill the other places, and one past the new end
     /// goes to the end (ADR-0523). A kept item keeps its entry (its other keys survive a respelling; a leftover old tag key
     /// `backend` goes only when the draft tags the entry, ADR-0448); folders are stored

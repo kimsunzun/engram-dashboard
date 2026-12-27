@@ -238,7 +238,7 @@ impl LibraryService {
 
 pub(super) struct FolderVerdict {
     pub(super) normalized: Option<PathBuf>,
-    pub(super) status: Option<FolderStatus>,
+    status: Option<FolderStatus>,
     /// The `add` verdict: the path to store, or why not.
     pub(super) judged: Result<PathBuf, FolderRefusal>,
 }
