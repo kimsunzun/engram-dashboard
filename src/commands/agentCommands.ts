@@ -55,7 +55,7 @@ function newAgentIn(cwd: string): (() => boolean) | undefined {
   return () => useAgentStore.getState().profiles.some(({ id, cwd: at }) => !before.has(id) && slashed(at) === slashed(cwd))
 }
 
-/** ADR-0237: a key run of a create command adds no key band — `createAndStart` shows every failure itself. */
+/** ADR-0237: a key run of a create command adds no key band — `createAndStart` and `createAgentMode` show every failure themselves. */
 const shownByCreate = (): boolean => true
 
 async function startNew(cwd: string, harness: string, outputFormat: AgentOutputFormat) {
@@ -77,9 +77,16 @@ async function startNew(cwd: string, harness: string, outputFormat: AgentOutputF
 
 // ★ADR-0078★: the outputFormat of `agentlist.createAgent` — a compile-time union is no runtime defence, so the shared check narrows it
 //   (`optionalModeArg`: any letter case in, the declared spelling out — user decision 2026-09-23; a bad value throws, naming the argument).
-//   Unspecified defaults to 'StreamJson' (back-compat).
-function coerceOutputFormat(raw: unknown): AgentOutputFormat {
-  return optionalModeArg('agentlist.createAgent:', 'outputFormat', raw) ?? 'StreamJson'
+//   Unspecified defaults to 'StreamJson' (back-compat). A bad value shows where its caller looks (failure-reporting rules a · b): a person's
+//   (a key row's `args`) on a band, any other caller's in the error reply and the log only.
+function createAgentMode(raw: unknown, human: boolean): AgentOutputFormat {
+  try {
+    return optionalModeArg('agentlist.createAgent:', 'outputFormat', raw) ?? 'StreamJson'
+  } catch (e) {
+    if (human) reportCreateFailure(e)
+    else console.warn("[commands] 'agentlist.createAgent' refused:", JSON.stringify(e instanceof Error ? e.message : String(e)))
+    throw e
+  }
 }
 
 register({
@@ -258,7 +265,7 @@ register({
   //   allowlist (AgentOutputFormat is a compile-time union, no runtime enum): unspecified → default,
   //   a bad value → an explicit throw instead of silently flowing to the backend (the same fail-loud as agent.spawn/rename — includes the bad value
   //   for LLM/cdp debugging).
-  run: async (args) => createAndStart(BUILTIN_HARNESS.claude, coerceOutputFormat(args?.outputFormat)),
+  run: async (args, context) => createAndStart(BUILTIN_HARNESS.claude, createAgentMode(args?.outputFormat, context?.human === true)),
 })
 
 register({

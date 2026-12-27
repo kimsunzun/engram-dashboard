@@ -4,6 +4,7 @@
 //   written back, so a tab id a newer version saved stays in the file.
 // ★Choosing a tab writes it into the slot through the registry's `layout.setSlotContent`★ (one surface with the LLM — ADR-0055);
 //   the screen follows the shell's `layout:updated`, with no optimistic update (ADR-0035).
+// ★A leave waits for what the shown panel sends★ — every panel stands in a `SettingsPanelHost`.
 // ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word under the name.
 // ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively; their scrollbars
 //   follow the theme through `color-scheme`, which theme.css sets once on :root (without it WebView2 draws them light in the dark
@@ -16,6 +17,7 @@ import { SettingsTabs } from '../../components/ui/SettingsParts'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import './registrations'
+import { SettingsPanelHost } from './SettingsPanelHost'
 import { isOpenable, settingsTabs, shownSettingsTab } from './settingsTabs'
 
 interface SettingsSlotProps {
@@ -61,7 +63,11 @@ export default function SettingsSlot({ viewId, slotId, tab }: SettingsSlotProps)
         data-testid="settings-panel"
         style={PANEL}
       >
-        {Panel ? <Panel viewId={viewId} slotId={slotId} /> : null}
+        {shown && Panel ? (
+          <SettingsPanelHost key={shown.id} slotId={slotId}>
+            <Panel />
+          </SettingsPanelHost>
+        ) : null}
       </div>
     </div>
   )

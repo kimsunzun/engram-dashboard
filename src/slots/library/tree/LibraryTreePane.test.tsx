@@ -5,6 +5,7 @@ import type { LibraryStatusOk } from '../../../api/busTypes'
 import { BusCommandError } from '../../../api/agentClient'
 import { CommandFailure } from '../../../commands/registry'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { pressButton } from '../../../components/ui/testing/pressButton'
 
 // ── The shell: the folder picker ──
 const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null) }))
@@ -178,7 +179,7 @@ describe('LibraryTreePane — the shown folder while the focus is elsewhere (C11
     const look = () => [...row('team/rules').classList].filter(name => name.startsWith('row-selected'))
     act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
     expect(look()).toEqual(['row-selected'])
-    fireEvent.click(screen.getByRole('button', { name: 'More actions for rules' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for “rules”' }))
     const menu = document.querySelector<HTMLElement>('[role="menu"]')!
     await waitFor(() => expect(document.activeElement).toBe(menu))
     expect(look()).toEqual(['row-selected-inactive'])
@@ -289,6 +290,21 @@ describe('LibraryTreePane — the head (PRD R11 · SD40)', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Refresh could not read 1 places.'))
     expect(screen.getByRole('alert').textContent).toContain('far: no answer')
     expect(busCalls('library.refresh')).toEqual([{ folder: null }])
+  })
+
+  it('a second press on 「…」 closes its menu, and the button says whether it is open — not while another menu is', async () => {
+    await shown(viewOf({}), [mount('team')], 'team')
+    const more = screen.getByRole('button', { name: 'More' })
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    pressButton(more)
+    expect([screen.queryByRole('menu') !== null, more.getAttribute('aria-expanded')]).toEqual([true, 'true'])
+    pressButton(more)
+    expect([screen.queryByRole('menu'), more.getAttribute('aria-expanded')]).toEqual([null, 'false'])
+    pressButton(more)
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(row('team'))
+    expect([screen.queryByRole('menu') !== null, more.getAttribute('aria-expanded')]).toEqual([true, 'false'])
   })
 
   it('「…」 holds only ☑ Show built-in, which writes show_builtin', async () => {
@@ -584,7 +600,7 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
 
 describe('LibraryTreePane — the ⋮ button of a row (ui-rules R34)', () => {
   const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
-  const more = (name: string) => screen.getByRole('button', { name: `More actions for ${name}` })
+  const more = (name: string) => screen.getByRole('button', { name: `More actions for “${name}”` })
 
   it('opens what a right-click on the row opens, for a mount, the built-in and a folder', async () => {
     daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
@@ -629,7 +645,7 @@ describe('LibraryTreePane — keys pressed in the open menu of a ⋮ button', ()
     ]
     await shown(viewOf({ expanded: ['team'] }), [mount('team'), mount('mine')], 'team/review')
     for (const [name, key] of [['team', 'ArrowLeft'], ['mine', 'ArrowRight']]) {
-      fireEvent.click(screen.getByRole('button', { name: `More actions for ${name}` }))
+      fireEvent.click(screen.getByRole('button', { name: `More actions for “${name}”` }))
       await waitFor(() => expect(document.activeElement).toBe(menuBox()))
       for (const pressed of [key, 'r', '*', 'PageDown', 'ContextMenu']) {
         fireEvent.keyDown(document.activeElement!, { key: pressed })

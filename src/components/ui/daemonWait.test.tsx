@@ -9,7 +9,7 @@ import { BusCommandError, CommandDeadlineError, OutcomeUnknownError, PEER_COMMAN
 import { ProtocolClient } from '../../api/protocolClient'
 import { SHELL_SENT_OUTCOME_UNKNOWN } from '../../api/tauriTransport'
 import type { InboundMessage, Transport } from '../../api/transport'
-import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type WaitResult } from './daemonWait'
+import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type Refusal, type WaitResult } from './daemonWait'
 
 /** A promise the test settles by hand. */
 function deferred<T = unknown>() {
@@ -494,7 +494,26 @@ describe('WaitScope — what a leave waits on', () => {
   })
 
   const labels = { noAnswerLabel: 'pcLink.noAnswerChange', notFoundLabel: 'pcLink.ignoreGone' } as const
+  const failureLine = (refusal: Refusal) => `Not done: ${refusal.detail}`
   it.each([
+    [
+      'failed, with a failure line: that line with its refusal',
+      () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' })),
+      { ...labels, failureLine },
+      { outcome: 'failed', refusal: { code: 'CONFLICT', detail: 'x' }, failureLine },
+    ],
+    [
+      'NOT_FOUND with both lines: the not-found line',
+      () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
+      { ...labels, failureLine },
+      { outcome: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' }, label: 'pcLink.ignoreGone' },
+    ],
+    [
+      'no answer, with a failure line: the no-answer line',
+      () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
+      { ...labels, failureLine },
+      { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' },
+    ],
     ['ok', () => Promise.resolve('x'), labels, { outcome: 'ok' }],
     [
       'failed: its refusal, no label',

@@ -18,6 +18,9 @@ vi.mock('../../api/clientFactory', () => ({
 import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
+import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
+import LeavePrompt from '../../slots/settings/LeavePrompt'
+import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
 
@@ -170,6 +173,61 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(calls('agent.setNewAgentPreset')).toEqual([{ preset: null }])
     expect(button().textContent).toContain('None')
+  })
+
+  it('a leave of the settings panel around it waits for the write, and has the line for one with no answer', async () => {
+    let lose = (_why: Error) => {}
+    setAnswer = () => new Promise((_resolve, reject) => (lose = reject))
+    render(
+      <SettingsPanelHost slotId="s1">
+        <NewAgentPresetPicker />
+      </SettingsPanelHost>,
+    )
+    await advance()
+    expect(registrationOf('s1')!.inFlight()).toEqual([])
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    const open = registrationOf('s1')!.inFlight()
+    expect(open).toHaveLength(1)
+    lose(new OutcomeUnknownError('no answer'))
+    await advance()
+    expect(await open[0]).toEqual({ outcome: 'noAnswer', label: 'pcLink.noAnswerSwitch' })
+  })
+
+  it('a leave during a write that is refused says why in the words of the row', async () => {
+    let refuse = (_why: Error) => {}
+    setAnswer = () => new Promise((_resolve, reject) => (refuse = reject))
+    render(
+      <SettingsPanelHost slotId="s1">
+        <NewAgentPresetPicker />
+        <LeavePrompt label="main" />
+      </SettingsPanelHost>,
+    )
+    await advance()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await act(async () => void confirmLeave(['s1']))
+    refuse(new BusCommandError({ code: 'NOT_FOUND', message: 'no such preset', args: { code: 'not-found' } }))
+    await advance()
+    const line = 'Not changed: the preset is no longer there (moved, renamed or deleted)'
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
+    expect(screen.getByTestId('settings-new-agent-preset').textContent).toContain(line)
+    act(() => askedLeave()!.settle(false))
+  })
+
+  it.each([
+    ['a refusal with a code of its own', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }), 'its library folder cannot be read'],
+    ['a refusal without one', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), 'INTERNAL'],
+    ['a transport failure', () => new Error('link down'), 'link down'],
+  ])('%s keeps its words in the row', async (_name, refusal, why) => {
+    setAnswer = () => {
+      throw refusal()
+    }
+    await mount()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(screen.getByRole('alert').textContent).toContain(why)
   })
 
   it('draws at most 100 results', async () => {

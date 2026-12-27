@@ -3,6 +3,7 @@ import { createRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Checkbox, SearchField, SelectButton, TextArea, TextField } from './Field'
+import { PressHoldContext } from './pressHold'
 
 afterEach(cleanup)
 
@@ -161,6 +162,22 @@ describe('Checkbox', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(box)
     expect(box.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('in a dialog that holds presses it looks and reads unavailable, and is itself again after', () => {
+    const view = (held: boolean) => (
+      <PressHoldContext.Provider value={held}>
+        <Checkbox checked={false} onChange={() => {}}>
+          Do not ask me again
+        </Checkbox>
+      </PressHoldContext.Provider>
+    )
+    const { rerender } = render(view(true))
+    const box = screen.getByRole('checkbox')
+    const looks = () => [box.getAttribute('aria-disabled'), box.closest('label')!.hasAttribute('data-disabled')]
+    expect(looks()).toEqual(['true', true])
+    rerender(view(false))
+    expect(looks()).toEqual([null, false])
   })
 
   it('disabled: a press on the box or its label does not reach the row around it', () => {

@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 
 import type { AgentNewAgentPresetOk } from '../../api/busTypes'
+import { BusCommandError } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
@@ -22,6 +23,7 @@ import { lastPart, samePath } from '../../lib/libraryPath'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { useSettingSend } from '../../slots/settings/useSettingSend'
+import type { Refusal } from '../ui/daemonWait'
 import { SelectButton } from '../ui/Field'
 import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
@@ -48,6 +50,11 @@ function label(preset: string | null): string {
   if (preset === null) return t('presetEditorC.pickerNone')
   if (isDefault(preset)) return t('presetEditorC.pickerDefault')
   return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
+}
+
+/** The line of a write that was refused — in the row and in the leave prompt. `failureText` reads a rejection, so the refusal is made one again. */
+function failureLine({ code, detail, args }: Refusal): string {
+  return t('presetEditorC.pickerSetFailed', { why: failureText(code === undefined ? detail : new BusCommandError({ code, message: detail, args })) })
 }
 
 type Value = { status: 'loading' } | { status: 'ready'; preset: string | null } | { status: 'failed'; why: string }
@@ -99,8 +106,6 @@ function Picker() {
     },
     [take],
   )
-  /** The rejection of the last write that did not land, for its words (`failureText`). */
-  const lastError = useRef<unknown>(null)
   const setting = useSettingSend<{ preset: string | null }>({
     saved: useMemo(() => (value.status === 'ready' ? { preset: value.preset } : null), [value]),
     source: value,
@@ -111,7 +116,6 @@ function Picker() {
         const answer = await agentClient.busCommand('agent.setNewAgentPreset', { preset: patch.preset ?? null })
         return take(n, { status: 'ready', preset: chosen(answer) }) ?? undefined
       } catch (e) {
-        lastError.current = e
         // The read after no answer stands in for the one asked for meanwhile.
         if (isNoAnswer(e)) waiting.current = false
         throw e
@@ -124,6 +128,8 @@ function Picker() {
       }
     },
     reread: () => read(true),
+    noAnswerLabel: 'pcLink.noAnswerSwitch',
+    failureLine,
   })
 
   useEffect(() => {
@@ -160,7 +166,7 @@ function Picker() {
           problem !== null
             ? problem.refusal === undefined
               ? t('pcLink.noAnswerSwitch')
-              : t('presetEditorC.pickerSetFailed', { why: failureText(lastError.current) })
+              : failureLine(problem.refusal)
             : value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })
         }
         control={ids => (

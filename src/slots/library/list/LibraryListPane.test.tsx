@@ -25,6 +25,7 @@ import type { LibraryActions } from '../libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../libraryQueries'
 import type { LibraryViewState } from '../libraryViewStore'
 import type { LibraryPaneProps } from '../paneProps'
+import { pressButton } from '../../../components/ui/testing/pressButton'
 import { installKeybindings } from '../../../commands/keybindings'
 import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
 import { classSpecificity, selectionFills } from '../../../styles/testing/selectionFills'
@@ -439,6 +440,22 @@ describe('LibraryListPane — sort and filter (PRD R12 · R13)', () => {
     expect(actions.setLayout).toHaveBeenLastCalledWith({ filter: [] })
   })
 
+  it('a second press on Filter ▾ closes its menu, and the button says whether it is open — not while another menu is', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    const filter = screen.getByRole('button', { name: /Filter/ })
+    expect(filter.getAttribute('aria-expanded')).toBe('false')
+    pressButton(filter)
+    expect([screen.queryByRole('menu') !== null, filter.getAttribute('aria-expanded')]).toEqual([true, 'true'])
+    pressButton(filter)
+    expect([screen.queryByRole('menu'), filter.getAttribute('aria-expanded')]).toEqual([null, 'false'])
+    pressButton(filter)
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(rowOf('m/b.md'))
+    expect([screen.queryByRole('menu') !== null, filter.getAttribute('aria-expanded')]).toEqual([true, 'false'])
+  })
+
   it('the Filter button reads as pressed only while a filter is on', async () => {
     const { rerender } = renderPane()
     const filter = () => screen.getByRole('button', { name: 'Filter' })
@@ -799,7 +816,7 @@ describe('LibraryListPane — the editable built-in', () => {
 describe('LibraryListPane — the ⋮ button of a row (ui-rules R34)', () => {
   const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
   const rowsOfMenu = () => [...menuBox()!.querySelectorAll('[role^="menuitem"]')].map(r => r.textContent)
-  const more = (name: string) => screen.getByRole('button', { name: `More actions for ${name}` })
+  const more = (name: string) => screen.getByRole('button', { name: `More actions for “${name}”` })
 
   it.each(['m/sub', 'm/b.md', 'm/a.yaml'])('opens what a right-click on %s opens', async path => {
     renderPane()

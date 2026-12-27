@@ -5,13 +5,14 @@
 //   waits for an answer takes `readOnly` and keeps its look.
 // With a `testId`, the help and error lines carry it with `-help` / `-error` added.
 
-import { useId, useRef, type ComponentPropsWithoutRef, type ReactNode, type Ref, type SyntheticEvent } from 'react'
+import { useContext, useId, useRef, type ComponentPropsWithoutRef, type ReactNode, type Ref, type SyntheticEvent } from 'react'
 import { ChevronDown, Search, X } from 'lucide-react'
 
 import { t } from '../../i18n'
 import { cn } from '../../lib/utils'
 import { IconButton } from './Button'
 import { hasContent } from './hasContent'
+import { PressHoldContext } from './pressHold'
 import { SoftDisabledButton, type SoftDisabledButtonProps } from './SoftDisabledButton'
 import './uiParts.css'
 
@@ -200,10 +201,12 @@ export interface CheckboxProps
 const stop = (e: SyntheticEvent) => e.stopPropagation()
 
 export function Checkbox({ checked, onChange, disabled, testId, className, children, ...rest }: CheckboxProps) {
+  // The look only, as in `SoftDisabledButton`: the dialog refuses the press.
+  const looksOff = useContext(PressHoldContext) || disabled
   return (
     <label
       className={cn('ui-checkbox', className)}
-      data-disabled={disabled ? '' : undefined}
+      data-disabled={looksOff ? '' : undefined}
       onClick={disabled ? stop : undefined}
       onDoubleClick={disabled ? stop : undefined}
     >
@@ -212,7 +215,7 @@ export function Checkbox({ checked, onChange, disabled, testId, className, child
         type="checkbox"
         className="row-own-fill"
         checked={checked}
-        aria-disabled={disabled || undefined}
+        aria-disabled={looksOff || undefined}
         data-testid={testId}
         onChange={e => {
           if (!disabled) onChange(e.target.checked)

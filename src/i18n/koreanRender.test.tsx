@@ -466,7 +466,7 @@ describe('Korean render shows no English table text', () => {
   ])('PcConnectionTab — %s', async (_name, make) => {
     client.peerState = make()
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    render(<PcConnectionTab />)
     await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
     expectNoEnglish()
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
@@ -521,7 +521,7 @@ describe('Korean render shows no English table text', () => {
     const s = peerFixture({ filled: true })
     client.peerState = s
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    render(<PcConnectionTab />)
     await waitFor(() => expect(document.querySelector('[data-testid="pc-more"]')).not.toBeNull())
     fireEvent.click(document.querySelector('[data-testid="pc-more"]') as HTMLElement)
     expectNoEnglish()
@@ -593,7 +593,7 @@ describe('Korean particle after a PC name', () => {
   ])('PcConnectionTab — the name hint for %s', async (name, direction) => {
     client.peerState = { ...peerFixture({}), name }
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    render(<PcConnectionTab />)
     await waitFor(() => expect(document.body.textContent).toContain(`다른 PC에 「${name}」${direction} 표시됩니다`))
     expect([...document.querySelectorAll('bdi[data-outside]')].some(el => el.textContent === name)).toBe(true)
   })

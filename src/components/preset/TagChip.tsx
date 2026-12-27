@@ -11,6 +11,7 @@ import type { PresetHarnessTagsOk } from '../../api/busTypes'
 import { Chip } from '../ui/Chip'
 import ContextMenu, { type ContextMenuItem } from '../ui/ContextMenu'
 import type { Rect } from '../ui/floatingPlacement'
+import { useOpenerPress } from '../ui/openerPress'
 import { failureText } from './presetWords'
 
 export interface TagChipProps {
@@ -53,6 +54,7 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
   const [menuAt, setMenuAt] = useState<{ rect: Rect; path: string } | null>(null)
   // A menu opened for another entry (the row moved away from this place) would set that place's tag, so it closes.
   if (menuAt !== null && menuAt.path !== path) setMenuAt(null)
+  const opener = useOpenerPress(menuAt !== null)
   const word = backend === null ? null : escapeControls(backend)
   if (!onChange) {
     return word === null ? null : <Chip small>{word}</Chip>
@@ -61,6 +63,7 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
   const open = (e: MouseEvent<HTMLButtonElement>) => {
     // The press is the chip's, not the row's (no select, no expand).
     e.stopPropagation()
+    if (opener.closes(e)) return
     const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
     // The chip's rectangle, not a point: a point with no room below flips to just above itself, over the chip.
     setMenuAt({ rect: { left, top, right, bottom }, path })
@@ -75,6 +78,7 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
         title={t('presetEditorD.tagLabel', { name, tag: label })}
         // A common row shows its chip only on hover or focus — the mark is for rows kept to one backend (SD10).
         className={backend === null && menuAt === null ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : undefined}
+        onPointerDown={opener.onPointerDown}
         onClick={open}
       >
         {label}

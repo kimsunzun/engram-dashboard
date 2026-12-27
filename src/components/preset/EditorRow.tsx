@@ -12,6 +12,7 @@ import { t } from '../../i18n'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { IconButton } from '../ui/Button'
+import { DIMMED } from '../ui/dimmed'
 import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
 import { problemLine, ProblemMark } from './ProblemList'
@@ -112,7 +113,7 @@ export default function EditorRow(props: EditorRowProps) {
       style={{
         paddingLeft: 4 + props.depth * INDENT_PX,
         border: props.flashing ? '1px solid var(--accent)' : missing ? '1px dotted var(--border)' : '1px solid transparent',
-        ...(dimmed !== null ? { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' } : {}),
+        ...(dimmed !== null ? DIMMED : {}),
       }}
       onMouseEnter={e => {
         measure(e.currentTarget)

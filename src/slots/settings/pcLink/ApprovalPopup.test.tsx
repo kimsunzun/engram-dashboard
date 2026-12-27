@@ -221,6 +221,22 @@ describe('answers', () => {
     expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
   })
 
+  // ui-rules R24: the popup refuses every press of its first second, so nothing in it may look pressable then.
+  it('Details looks off with the answers, keeps shut at a press, and opens after the hold', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true, title_text: 'question', details: [{ label: 'Request', value: 'r1' }] })])
+    const details = () => inPopup().getByRole('button', { name: t('pcLink.details') }) as HTMLButtonElement
+    expect([...box().querySelectorAll('button')].map(isOff)).toEqual([true, true, true])
+    // Not `disabled`: that would drop a focus on it.
+    expect([details().disabled, details().className.includes('hover:text-foreground')]).toEqual([false, false])
+    await click(details())
+    expect(details().getAttribute('aria-expanded')).toBe('false')
+    await pastHold()
+    expect([...box().querySelectorAll('button')].map(isOff)).toEqual([false, false, false])
+    await click(details())
+    expect(inPopup().getByTestId('peers-request-details')).toBeTruthy()
+  })
+
   // ADR-0549: the answer names the asking on screen.
   it('an answer to a question that changed meanwhile is refused: the same dialog shows the new one, held for its first second, and the next answer names it', async () => {
     render(<ApprovalPopup />)
@@ -682,7 +698,7 @@ describe('the window', () => {
     client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state([]) : {}))
     render(
       <>
-        <PcConnectionTab viewId={null} slotId="s1" />
+        <PcConnectionTab />
         <ApprovalPopup />
       </>,
     )

@@ -6,7 +6,7 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open/kill/presets/graph/duplicate/rename/delete) — the shared `ContextMenu`, also opened from the keyboard on the focused row
+//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete) — the shared `ContextMenu`, also opened from the keyboard on the focused row
 //!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
@@ -26,6 +26,7 @@ import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
 import { offerAgentRowSelect } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { isMenuKey } from '../../lib/contextMenuKey'
+import { copyText } from '../../lib/copyText'
 import { handOverLaunch, loggable, onRefusedCreate } from '../../lib/launchFeedback'
 import { blockReasonParts, blockReasonText } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
@@ -51,6 +52,7 @@ import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
+import { DIMMED } from '../ui/dimmed'
 import { t } from '../../i18n'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
@@ -223,10 +225,10 @@ const ROW_ERROR_STYLE: CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
-/** What a PC that is not connected dims — its name and its rows' contents, not the whole row: that would fade the selected fill too. */
-const DIMMED: CSSProperties = { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' }
-
-/** A PC's group row: a press opens or closes it. It takes no selection and has no menu of its own (a right click gets the pane's). */
+/**
+ * A PC's group row: a press opens or closes it. It takes no selection and has no menu of its own (a right click gets the pane's). A PC that is
+ * not connected dims its name and its rows' contents, not the whole row: that would fade the selected fill too.
+ */
 function PcRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: PcRow }) {
   const { node } = props
   const hasRows = data.children.length > 0
@@ -967,76 +969,67 @@ export default function AgentList() {
     const mail = remoteAgents.find(row => row.id === rowId)?.mail
     if (mail === undefined) return
     clearError(rowId)
-    // Inside the chain, so a page without a clipboard fails the same way.
-    Promise.resolve()
-      .then(() => navigator.clipboard.writeText(mail))
-      .catch(e => {
-        console.warn('[agentTree] copy mail address:', e)
-        setError(rowId, { key: 'agentTree.copyMailAddressFailed' })
-      })
+    void copyText(mail, 'agentTree').then(ok => {
+      if (!ok) setError(rowId, { key: 'agentTree.copyMailAddressFailed' })
+    })
   }
   const menuNode = rowMenu ? flatRows.find(r => r.id === rowMenu.agentId) : undefined
-  type RowMenuItem = { id: string; label: string; disabled: boolean; action: () => void }
   // PRD OD6 order: Presets… · Show in reference graph · Duplicate — both row kinds. "Presets…" is left out for an agent whose
   //   backend takes no preset (OD9 — the summary row says so; no row yet = offered); "Presets…" and "Duplicate" for a running agent
   //   with no profile (an ad-hoc start — neither has a profile to act on).
-  const presetItems = (agentId: string): RowMenuItem[] => {
+  const presetItems = (agentId: string): ContextMenuItem[] => {
     const hasProfile = menuNode?.hasProfile ?? false
     const busy = busyIds.has(agentId)
     return [
       ...(hasProfile && rosterSummary.get(agentId)?.takes_presets !== false
-        ? [{ id: 'presets', label: t('agentTree.presets'), disabled: busy, action: () => openPresets(agentId) }]
+        ? [{ id: 'presets', label: t('agentTree.presets'), disabled: busy, onSelect: () => openPresets(agentId) }]
         : []),
-      { id: 'showInGraph', label: t('agentTree.showInGraph'), disabled: busy, action: () => showInGraph(agentId) },
-      ...(hasProfile ? [{ id: 'duplicate', label: t('agentTree.duplicate'), disabled: busy, action: () => duplicate(agentId) }] : []),
+      { id: 'showInGraph', label: t('agentTree.showInGraph'), disabled: busy, onSelect: () => showInGraph(agentId) },
+      ...(hasProfile ? [{ id: 'duplicate', label: t('agentTree.duplicate'), disabled: busy, onSelect: () => duplicate(agentId) }] : []),
+    ]
+  }
+  // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the red item that ends or removes it — a separator between.
+  const agentRowItems = (agentId: string, kind: 'running' | 'reserved'): ContextMenuItem[] => {
+    const busy = busyIds.has(agentId)
+    // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile it shows the Error inline (not fabricated).
+    const rename: ContextMenuItem = {
+      id: 'rename',
+      label: t('agent.rowRename'),
+      disabled: busy || !menuNode,
+      onSelect: () => menuNode && beginEdit(menuNode),
+    }
+    const [firstPreset, ...otherPresets] = presetItems(agentId)
+    const presets = [{ ...firstPreset, separatorBefore: true }, ...otherPresets]
+    if (kind === 'reserved') {
+      return [
+        { id: 'activate', label: t('agent.rowActivate'), disabled: busy, onSelect: () => activateReserved(agentId) },
+        ...presets,
+        rename,
+        {
+          id: 'cancelReserved',
+          label: t('agent.rowCancelReserved'),
+          danger: true,
+          separatorBefore: true,
+          disabled: busy,
+          onSelect: () => cancelReserved(agentId),
+        },
+      ]
+    }
+    return [
+      { id: 'open', label: t('agent.rowOpen'), disabled: busy, onSelect: () => openInFocusedSlot(agentId) },
+      ...presets,
+      rename,
+      // ★Coming soon (no backend command)★: protocolClient has no dedicated restart command (only kill→re-spawn). Do not fabricate — wire it when a real command exists (ADR-0011).
+      { id: 'restart', label: t('agent.rowRestart'), disabled: true },
+      { id: 'kill', label: t('agent.rowKill'), danger: true, separatorBefore: true, disabled: busy, onSelect: () => killAgentGuarded(agentId) },
     ]
   }
   // ADR-0373: `id` is the React key — a label is translated text and must not be one.
-  const rowMenuItems: RowMenuItem[] = !rowMenu
+  const rowMenuItems: ContextMenuItem[] = !rowMenu
     ? []
     : rowMenu.kind === 'remote'
-    ? [{ id: 'copyMail', label: t('agentTree.copyMailAddress'), disabled: false, action: () => copyMailAddress(rowMenu.agentId) }]
-    : rowMenu.kind === 'reserved'
-      ? [
-          {
-            id: 'activate',
-            label: t('agent.rowActivate'),
-            disabled: busyIds.has(rowMenu.agentId),
-            action: () => activateReserved(rowMenu.agentId),
-          },
-          ...presetItems(rowMenu.agentId),
-          {
-            id: 'rename',
-            label: t('agent.rowRename'),
-            disabled: busyIds.has(rowMenu.agentId) || !menuNode,
-            action: () => menuNode && beginEdit(menuNode),
-          },
-          {
-            id: 'cancelReserved',
-            label: t('agent.rowCancelReserved'),
-            disabled: busyIds.has(rowMenu.agentId),
-            action: () => cancelReserved(rowMenu.agentId),
-          },
-        ]
-      : [
-          { id: 'open', label: t('agent.rowOpen'), disabled: busyIds.has(rowMenu.agentId), action: () => openInFocusedSlot(rowMenu.agentId) },
-          {
-            id: 'kill',
-            label: t('agent.rowKill'),
-            disabled: busyIds.has(rowMenu.agentId),
-            action: () => killAgentGuarded(rowMenu.agentId),
-          },
-          ...presetItems(rowMenu.agentId),
-          // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile it shows the Error inline (not fabricated).
-          {
-            id: 'rename',
-            label: t('agent.rowRename'),
-            disabled: busyIds.has(rowMenu.agentId) || !menuNode,
-            action: () => menuNode && beginEdit(menuNode),
-          },
-          // ★Coming soon (no backend command)★: protocolClient has no dedicated restart command (only kill→re-spawn). Do not fabricate — wire it when a real command exists (ADR-0011).
-          { id: 'restart', label: t('agent.rowRestart'), disabled: true, action: () => {} },
-        ]
+      ? [{ id: 'copyMail', label: t('agentTree.copyMailAddress'), onSelect: () => copyMailAddress(rowMenu.agentId) }]
+      : agentRowItems(rowMenu.agentId, rowMenu.kind)
 
   /** The agent a node sits under, or is dropped on: `null` at the top — the tree's root, or this PC's group. */
   const agentOf = (node: NodeApi<TreeRow> | null | undefined): NodeApi<TreeRow> | null =>
@@ -1205,7 +1198,7 @@ export default function AgentList() {
       {rowMenu && (
         <ContextMenu
           {...rowMenu.at}
-          items={rowMenuItems.map((item): ContextMenuItem => ({ id: item.id, label: item.label, disabled: item.disabled, onSelect: item.action }))}
+          items={rowMenuItems}
           markerPrefix="agent-row-menu"
           onClose={() => setRowMenu(null)}
         />

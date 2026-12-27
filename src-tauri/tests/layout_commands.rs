@@ -1070,7 +1070,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 40: `agent.spawnInto` gained `mode` and its `backend` became `harness` (ADR-0441 · ADR-0448); its answer gained
     //   `runtime` (ADR-0475).
     // 41: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
-    assert_eq!(CATALOG_VERSION, 41);
+    // 42: `folder_unwritable` in the `restore.status` summary.
+    assert_eq!(CATALOG_VERSION, 42);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524

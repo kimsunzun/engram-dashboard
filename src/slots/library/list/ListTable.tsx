@@ -284,7 +284,7 @@ function Row(props: ListTableProps & { item: ListItem; top: number; columns: str
           small
           items={props.rowMenuItems(item)}
           onOpen={() => props.onRowMenuOpen(item)}
-          label={t('library.moreActions', { name: item.name })}
+          label={t('ui.moreActionsFor', { name: item.name })}
           markerPrefix="library-list-menu"
           // The list moves through its rows by itself and holds the focus for them.
           tabIndex={-1}

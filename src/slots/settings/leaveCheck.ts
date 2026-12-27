@@ -1,6 +1,6 @@
 // ADR-0512 · ADR-0548 decision 4: the in-page leave seam — the settings panels' registry and `confirmLeave`, which a person's leave of slots
-//   from inside the page awaits before it runs (`runAsHuman` for the commands that declare `leaves`, the tab strip's ✕). A panel that
-//   sends values registers under its slot id for its whole mount; the leave reads the registration of each slot it would remove.
+//   from inside the page awaits before it runs (`runAsHuman` for the commands that declare `leaves`, the tab strip's ✕). Every panel is
+//   registered under its slot id for its whole mount (`SettingsPanelHost.tsx`); the leave reads the registration of each slot it would remove.
 // ★A leave first sends what is typed★ (a key leaves without a blur), then waits for every open send; it asks only when one did not land or a
 //   typed value would be lost.
 // ★One registration per slot id, per window★ (module state — each window is its own webview). A registration is removed only by the

@@ -22,7 +22,7 @@
 //   reads as that operation's head, an action chosen by code and reason, and the daemon's detail as the cause ([`refusalLine`]).
 // ADR-0394
 
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react'
 
 import type { PeerStateChange } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateChange'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
@@ -32,10 +32,12 @@ import { Button, type ButtonProps } from '../../../components/ui/Button'
 import { useDaemonWait, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { PressHoldContext } from '../../../components/ui/pressHold'
 import { SettingsRow } from '../../../components/ui/SettingsParts'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
 import type { PlainKey, StringKey } from '../../../i18n'
+import { copyText } from '../../../lib/copyText'
 import { lookup, onlineKey } from '../../../lib/peerWords'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingProblem } from '../settingSender'
@@ -330,7 +332,8 @@ export function ProblemText({ problem, noAnswer }: { problem: SettingProblem; no
 
 /** A settled run's line, as a leave that waited for it shows it: the caller's line when set, else the refusal's. */
 export function RunLine({ result }: { result: RunResult }) {
-  const { refusal, label } = result
+  const { refusal, label, failureLine } = result
+  if (refusal !== undefined && failureLine !== undefined) return <>{failureLine(refusal)}</>
   // ADR-0519: an approval used up wins over the caller's not-found line.
   if (refusal !== undefined && (label === undefined || appliedFailed(refusal))) return <RefusalText refusal={refusal} />
   return label === undefined ? null : <>{t(label)}</>
@@ -440,22 +443,11 @@ export function ConfirmButton({
   )
 }
 
-/** Copies `text`; `false` = it is not on the clipboard (refused, or this page has none). */
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch (e) {
-    console.warn('[pcLink] copy failed:', e)
-    return false
-  }
-}
-
 export function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState<boolean | null>(null)
   return (
     <>
-      <Button onClick={() => void copyText(text).then(setCopied)}>{copied === true ? t('peers.copied') : t('peers.copy')}</Button>
+      <Button onClick={() => void copyText(text, 'pcLink').then(setCopied)}>{copied === true ? t('peers.copied') : t('peers.copy')}</Button>
       {copied === false && (
         <div role="alert" style={{ flexBasis: '100%', textAlign: 'right', color: 'var(--status-danger)' }}>
           {t('pcLink.copyFailed')}
@@ -809,6 +801,8 @@ function ChangeLine({ change: { label, from, to } }: { change: PeerStateChange }
 /** What a request asks, under its title (head). */
 export function RequestBody({ request: r }: { request: PeerStateRequest }) {
   const [open, setOpen] = useState(false)
+  // In the popup the shared dialog refuses every press of its first second; outside a dialog this is false.
+  const held = useContext(PressHoldContext)
   if (r.title_text == null) return <RequestLines request={r} />
   const { changes = [], compare_id: compareId, consequence, notes = [], details = [] } = r
   return (
@@ -837,7 +831,7 @@ export function RequestBody({ request: r }: { request: PeerStateRequest }) {
       ))}
       {details.length > 0 && (
         <div>
-          <DisclosureButton open={open} onClick={() => setOpen(o => !o)}>
+          <DisclosureButton open={open} held={held} onClick={() => setOpen(o => !o)}>
             {t('pcLink.details')}
           </DisclosureButton>
           {open && (

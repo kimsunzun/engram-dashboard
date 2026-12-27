@@ -44,11 +44,13 @@ import { kindIcon } from '../../slots/library/kindIcon'
 import { usePresetCandidates } from '../../slots/library/libraryQueries'
 import { useLibrarySelection } from '../../slots/library/libraryViewStore'
 import { Button } from '../ui/Button'
+import { DIMMED } from '../ui/dimmed'
 import type { Rect } from '../ui/floatingPlacement'
+import { useOpenerPress } from '../ui/openerPress'
 import { PopupSurface } from '../ui/PopupSurface'
 import { SoftDisabledButton } from '../ui/SoftDisabledButton'
 import { BUILT_IN_DEFAULT } from './agentTarget'
-import type { AddSelected } from './EditorSection'
+import type { AddSelected, SectionActions } from './EditorSection'
 import type { SelectedRow } from './PresetEditor'
 import { PRESET_CHECK_DELAY_MS, useDebounced } from './checkDelay'
 import { followReply, relinkReplyMap } from './draftReplies'
@@ -304,7 +306,7 @@ function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) |
         className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-left hover:bg-[var(--row-hover-bg)]"
         style={{
           height: SEARCH_ROW_HEIGHT,
-          ...(added ? { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' } : {}),
+          ...(added ? DIMMED : {}),
         }}
         // A press keeps the focus in the search field, as a result row's does.
         onMouseDown={e => e.preventDefault()}
@@ -328,14 +330,19 @@ function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) |
   )
 }
 
-/** The [Relink] button of a not-found row (R19). */
-export function RelinkButton({ name, onOpen }: { name: string; onOpen: (anchor: Element) => void }) {
+/** The [Relink] button of a not-found row (R19); `open` = its popover is. */
+export function RelinkButton({ name, open, onOpen }: { name: string; open: boolean; onOpen: (anchor: Element) => void }) {
+  const opener = useOpenerPress(open)
   return (
     <Button
       small
       aria-label={t('presetEditorC.relinkLabel', { name })}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      onPointerDown={opener.onPointerDown}
       onClick={e => {
         e.stopPropagation()
+        if (opener.closes(e)) return
         onOpen(e.currentTarget)
       }}
     >
@@ -400,9 +407,11 @@ export type PresetAddingInput = {
 
 export interface PresetAdding {
   /** "+" and "⇐" for a section header (`EditorSection`); none for folders (piece E) or a read-only editor. */
-  sectionProps: (section: DraftSection) => { onAdd?: () => void; addSelected?: AddSelected }
+  sectionProps: (section: DraftSection) => SectionActions
   /** Opens the relink popover for a not-found row, under `anchor`; `null` in a read-only editor. */
   relink: ((section: DraftSection, path: string, anchor: Element) => void) | null
+  /** The relink popover of that row is open. */
+  relinkOpen: (section: DraftSection, path: string) => boolean
   /** The open popover and the result line of the last ⇐ or relink — rendered once, under the problem list. */
   layer: ReactNode
   /** The next edit: the result line goes. */
@@ -642,10 +651,15 @@ export function usePresetAdding({
     // focusBack reads only the stable root ref besides `back`.
     [back],
   )
-  const sectionProps = (section: DraftSection): { onAdd?: () => void; addSelected?: AddSelected } => {
+  const sectionProps = (section: DraftSection): SectionActions => {
     if (readOnly || !isEntrySection(section)) return {}
-    return { onAdd: () => openAdd(section), addSelected: addSelectedOf(section) }
+    return {
+      onAdd: () => openAdd(section),
+      addOpen: popover !== null && popover.relink === null && popover.section === section,
+      addSelected: addSelectedOf(section),
+    }
   }
+  const relinkOpen = (section: DraftSection, path: string) => popover !== null && popover.section === section && popover.relink?.from === path
 
   // ADR-0524 d5: the popover's dims — the blocked rows of its opening's answer, while that answer holds.
   const popoverCheck = usePresetCandidates(popover?.check ?? null)
@@ -685,6 +699,7 @@ export function usePresetAdding({
   return {
     sectionProps,
     relink: readOnly ? null : openRelink,
+    relinkOpen,
     layer: (
       <>
         {result !== null ? (

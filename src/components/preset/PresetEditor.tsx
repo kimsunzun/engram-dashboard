@@ -304,6 +304,7 @@ function PresetTargetEditor({
     },
     gestures: card.gestures,
     relink: adding.relink,
+    relinkOpen: adding.relinkOpen,
     focusKey,
     flashKey,
     onFocused,

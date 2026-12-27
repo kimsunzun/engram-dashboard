@@ -10,16 +10,21 @@ import { CONFIRM_HIDDEN_KEY as HIDDEN_KEY } from '../../../api/confirmHidden'
 import { settingsClient } from '../../../api/settingsClient'
 import NewAgentPresetPicker from '../../../components/preset/NewAgentPresetPicker'
 import { Button } from '../../../components/ui/Button'
+import { useDaemonWait, type Refusal } from '../../../components/ui/daemonWait'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
+
+/** The line of a reset that was refused — in the row and in the leave prompt. */
+const failureLine = (refusal: Refusal): string => t('settings.resetFailed', { error: refusal.detail })
 
 export default function AgentsTab() {
   useLanguage()
   // `undefined` = not received yet: the button stays off and "None hidden" is not claimed.
   const [hidden, setHidden] = useState(() => settingsClient.get(HIDDEN_KEY))
-  const [resetting, setResetting] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
+  const wait = useDaemonWait()
+  // Kept as data and worded at render (ADR-0373).
+  const [refusal, setRefusal] = useState<Refusal | null>(null)
   useEffect(
     () =>
       settingsClient.subscribe(changes => {
@@ -29,15 +34,11 @@ export default function AgentsTab() {
   )
   const noneHidden = hidden === ''
   const reset = () => {
-    setFailure(null)
-    setResetting(true)
-    settingsClient.reset(HIDDEN_KEY).then(
-      () => setResetting(false),
-      (error: unknown) => {
-        setResetting(false)
-        setFailure(String(error))
-      },
-    )
+    setRefusal(null)
+    // No line for no answer: a shell call has no deadline, and its rejection is a refusal (`isNoAnswer`).
+    void wait.run(() => settingsClient.reset(HIDDEN_KEY), undefined, { failureLine }).then(result => {
+      if ('failed' in result) setRefusal(result.failed.refusal)
+    })
   }
   return (
     <SettingsPage testId="settings-agents">
@@ -51,12 +52,12 @@ export default function AgentsTab() {
           description={
             noneHidden ? <span data-testid="settings-none-hidden">{t('settings.noneHidden')}</span> : t('settings.resetHiddenLine')
           }
-          error={failure !== null && t('settings.resetFailed', { error: failure })}
+          error={refusal && failureLine(refusal)}
           control={ids => (
             <Button
               testId="settings-reset-hidden"
               aria-describedby={ids.nameId}
-              disabled={hidden === undefined || noneHidden || resetting}
+              disabled={hidden === undefined || noneHidden || wait.waiting}
               onClick={reset}
             >
               {t('settings.reset')}

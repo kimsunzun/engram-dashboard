@@ -13,7 +13,7 @@
 //   outside the host slot's right edge (PRD L186) and a double-click goes through the shell's find-and-focus (`DetailFlyout` `agent`).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ChevronDown, ChevronRight, Network } from 'lucide-react'
+import { Network } from 'lucide-react'
 
 import type { AgentPresetsOk, ProblemRow } from '../../api/busTypes'
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
@@ -32,7 +32,7 @@ import { useAgentPresets } from '../../slots/agent-presets/useAgentPresets'
 import { failureWhy } from '../../slots/library/detail/detailWords'
 import { usePresetGets } from '../../slots/library/libraryQueries'
 import { Button } from '../ui/Button'
-import { SoftDisabledButton } from '../ui/SoftDisabledButton'
+import { SectionHead } from '../ui/SectionHead'
 import {
   AGENT_ROOT,
   agentLevelRows,
@@ -277,7 +277,7 @@ export default function AgentTargetEditor({
     )
   }
 
-  const { detach, reorder: onReorder, relink } = presetEdits
+  const { detach, reorder: onReorder, relink, relinkOpen } = presetEdits
   const attached = useMemo<DraftEntry[]>(() => (view ? view.presets.map(path => ({ path, backend: null })) : []), [view])
   // ⋮⋮ · Alt+↑ / Alt+↓ moves of the attached presets (the only orderable rows here), with the moved row as it was when the move began.
   const move = useCallback<MoveSink>((_section, from, to, rowKey, drop) => onReorder?.(from, to, rowKey, drop), [onReorder])
@@ -297,6 +297,7 @@ export default function AgentTargetEditor({
     },
     gestures: card.gestures,
     relink,
+    relinkOpen,
     focusKey,
     flashKey,
     onFocused,
@@ -456,20 +457,13 @@ function AreaHead({
   onToggle: () => void
   children?: ReactNode
 }) {
-  const Chevron = folded ? ChevronRight : ChevronDown
   return (
     <div className={SECTION_HEAD}>
       {/* The title cuts what is outside it: the margin is its own, and the button's focus ring is drawn inside. */}
       <h3 className={`-ml-1 ${SECTION_TITLE}`}>
-        <SoftDisabledButton
-          ref={buttonRef}
-          aria-expanded={!folded}
-          className="flex max-w-full items-center gap-1 rounded-[var(--radius-control)] px-1 py-0.5 hover:bg-[var(--row-hover-bg)] focus-visible:outline-offset-[-2px]"
-          onClick={onToggle}
-        >
-          <Chevron size={14} aria-hidden="true" className="shrink-0" />
-          <span className="truncate">{title}</span>
-        </SoftDisabledButton>
+        <SectionHead ref={buttonRef} open={!folded} iconSize={14} className="h-auto max-w-full py-0.5" onClick={onToggle}>
+          {title}
+        </SectionHead>
       </h3>
       {children}
     </div>

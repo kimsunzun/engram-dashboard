@@ -18,6 +18,7 @@ import { IconButton } from '../../../components/ui/Button'
 import { Chip } from '../../../components/ui/Chip'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { SearchField } from '../../../components/ui/Field'
+import { useOpenerPress } from '../../../components/ui/openerPress'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { isMenuKey } from '../../../lib/contextMenuKey'
@@ -141,6 +142,8 @@ interface NameFlow {
 }
 
 interface Menu {
+  /** The button it hangs on; absent = a right-click or the Menu key opened it. */
+  from?: 'filter'
   at: ContextMenuPlace
   items: ContextMenuItem[]
 }
@@ -595,7 +598,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     setMenu({ at, items: rowMenuItems(item) })
   }
 
+  const filterOpen = menu?.from === 'filter'
+  const filterOpener = useOpenerPress(filterOpen)
   const openFilterMenu = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (filterOpener.closes(e)) return
     const rect = e.currentTarget.getBoundingClientRect()
     const checks: ContextMenuItem[] = FILTER_KINDS.map(kind => ({
       id: kind,
@@ -611,7 +617,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       onSelect: () => viewWrite('libraryView.setLayout', actions.setLayout({ filter: [] })),
     })
     // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
-    setMenu({ at: { rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }, items: checks })
+    setMenu({ from: 'filter', at: { rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }, items: checks })
   }
 
   const onSort = (column: LibrarySortColumn) => {
@@ -675,7 +681,13 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       {/* In a narrow pane the search goes under the filter: beside it, the pill would have no room for its text. */}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         {/* Filled while a filter is on, as Chrome's filter chips. */}
-        <Chip aria-haspopup="menu" selected={view.filter.length > 0 || undefined} onClick={openFilterMenu}>
+        <Chip
+          aria-haspopup="menu"
+          aria-expanded={filterOpen}
+          selected={view.filter.length > 0 || undefined}
+          onPointerDown={filterOpener.onPointerDown}
+          onClick={openFilterMenu}
+        >
           {t('libraryList.filter')}
           <ChevronDown aria-hidden="true" />
         </Chip>
