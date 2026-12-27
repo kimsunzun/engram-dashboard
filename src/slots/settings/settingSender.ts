@@ -136,10 +136,9 @@ export class SettingSender<F extends SettingFields> {
       const own = this.own.get(field)
       if (own?.state !== 'refused' || !this.same(field, own.value, saved[field])) continue
       this.own.delete(field)
-      if (this.problem?.fields.includes(field)) this.problem = null
       ended = true
     }
-    // Refused or not answered, and now the state holds all that was asked.
+    // ADR-0548: over once the state holds all that was asked — not with a method's value alone while its switch is still off.
     const problem = this.problem
     if (problem !== null && problem.fields.every(field => this.same(field, this.asked[field], saved[field]))) {
       this.problem = null

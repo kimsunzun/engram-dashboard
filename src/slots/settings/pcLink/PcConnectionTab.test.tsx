@@ -449,6 +449,34 @@ describe('the switch', () => {
       expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
     })
 
+    describe.each([
+      ['refused', notSaved, `${en.pcLink.refusedSetting} ${en.pcLink.refusalTryAgain} not saved`],
+      ['not answered', () => noAnswer('peer.setNetwork'), en.pcLink.noAnswerMethods],
+    ] as const)('a turning on that was %s', (_name, error, why) => {
+      it.each([
+        ['relay', 'pc-relay-value', () => t('pcLink.methodRelay'), { relay_on: true }],
+        ['direct', 'pc-port-value', () => t('pcLink.port', { n: '' }).trim(), { direct: true }],
+        ['lookup', 'pc-lookup-value', () => t('pcLink.methodLookup'), { lookup_on: true }],
+      ] as const)('%s: a state that comes with it still off keeps its line, and it holds the switch; one with it on ends both', async (id, field, label, on) => {
+        const s = fresh()
+        await mount(s)
+        const answer = holdEach(s)
+        await click(method(id))
+        await answer(0, { error: error() })
+        push(fresh())
+        expect(isOn(method(id))).toBe(false)
+        expect(screen.getByTestId(`${field}-error`).textContent).toBe(why)
+        await press()
+        expect(enabling()).toEqual([])
+        expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
+        expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: label() }))
+        push({ ...s, network: { ...s.network!, ...on } })
+        expect(isOn(method(id))).toBe(true)
+        expect(screen.queryByTestId(`${field}-error`)).toBeNull()
+        expect(line()).toBeNull()
+      })
+    })
+
     it('an on or off that fails again after that holds it again', async () => {
       await mount(relayOn())
       const answer = holdEach(relayOn())
@@ -871,6 +899,31 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     fireEvent.blur(screen.getByTestId(testId))
     await settled()
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', patch]])
+  })
+
+  describe.each([
+    ['refused', () => new BusCommandError({ code: 'INTERNAL', message: 'not saved' })],
+    ['not answered', () => noAnswer('peer.setNetwork')],
+  ] as const)('a value sent alone and %s', (_name, error) => {
+    it.each([
+      ['pc-relay-value', 'https://b.relay', { relay: 'https://b.relay' }],
+      ['pc-port-value', '47200', { port: 47200 }],
+      ['pc-lookup-value', 'https://b.lookup', { address_lookup: 'https://b.lookup' }],
+      ['pc-name', 'study', { lan_name: 'study' }],
+    ] as const)('%s: its line ends with the state that holds it, not with another', async (testId, text, held) => {
+      const s = fresh()
+      await mount(s)
+      const reply = holdCommand(s, 'peer.setNetwork')
+      type(testId, text)
+      enterIn(testId)
+      await reply({ error: error() })
+      push(fresh())
+      expect(screen.getByTestId(`${testId}-error`)).toBeTruthy()
+      expect(value(testId)).toBe(text)
+      push({ ...s, network: { ...s.network!, ...held } })
+      expect(screen.queryByTestId(`${testId}-error`)).toBeNull()
+      expect(value(testId)).toBe(text)
+    })
   })
 
   it('a saved URL shows in its row; cleared and left it saves default', async () => {

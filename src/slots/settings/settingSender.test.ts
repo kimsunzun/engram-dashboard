@@ -250,6 +250,33 @@ describe('a send that does not land', () => {
     expect(sender.shown('url')).toBe('nope')
   })
 
+  // ADR-0548 decision 3: what waits for the switch reads this problem.
+  it.each([
+    ['refused', refused],
+    ['not answered', noAnswer],
+  ])('%s on with its value: a state that holds the value alone does not end it, one that holds both does', async (_n, error) => {
+    const { sender, answers, push } = control()
+    sender.set({ on: true, url: '' })
+    await answers[0].fail(error())
+    push({ on: false, url: '' })
+    expect(sender.problem?.fields).toEqual(['on', 'url'])
+    expect([sender.shown('on'), sender.pending()]).toEqual([false, false])
+    push({ on: true, url: '' })
+    expect(sender.problem).toBeNull()
+  })
+
+  it('no answer to a value alone: ends once the state holds it, not before', async () => {
+    const { sender, answers, push } = control()
+    sender.type('url', 'https://a')
+    sender.commit()
+    await answers[0].fail(noAnswer())
+    push({ on: false, url: '' })
+    expect(sender.problem).toEqual({ fields: ['url'] })
+    push({ on: false, url: 'https://a' })
+    expect(sender.problem).toBeNull()
+    expect(sender.pending()).toBe(false)
+  })
+
   it('a refused value the state comes to hold is not refused any more', async () => {
     const { sender, answers, push } = control()
     sender.type('url', 'https://a')
