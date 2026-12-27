@@ -53,7 +53,7 @@ impl CloseCode {
     pub const QUEUE_FULL: Self = Self(4004);
     /// Decode broke.
     pub const PROTOCOL_ERROR: Self = Self(4005);
-    /// Rejected in the handshake, but ★dialing again may connect★ ([`crate::RejectKind::Retryable`], e.g. a stale credential): the dialer spends reconnect budget and redials (TRD 3 §3-0 ⑤ · D20 ①).
+    /// Rejected in the handshake, but ★dialing again may connect★ ([`crate::RejectKind::Retryable`], e.g. a stale credential): the dialer spends reconnect budget and redials, unless its [`crate::Policy::retry_refused`] is off (TRD 3 §3-0 ⑤ · D20 ①).
     pub const HANDSHAKE_RETRYABLE: Self = Self(4006);
     /// Refused: the accepting side does not know the dialer yet ([`crate::LinkRefusal::NotAdded`]).
     // ADR-0554: the three codes a phone tells apart; each is terminal to the transport, and the consumer decides when to ask again.

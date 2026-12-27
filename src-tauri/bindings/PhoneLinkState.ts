@@ -37,6 +37,6 @@ online: boolean | null,
  */
 failed_tries: number, 
 /**
- * What went wrong with the key, the settings or the note that `pc` let the phone in, a new ID in place of a lost or damaged key included; untranslated.
+ * What went wrong with the key, the settings, the note that `pc` let the phone in or the last search on the same network, a new ID in place of a lost or damaged key included; untranslated.
  */
 problem: string | null, };

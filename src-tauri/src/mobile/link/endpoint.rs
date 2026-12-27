@@ -62,7 +62,10 @@ struct Slot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum EndpointView {
     Starting,
-    Up,
+    /// `search_error` = why the last search on the same network did not start.
+    Up {
+        search_error: Option<String>,
+    },
     Failed(String),
 }
 
@@ -99,7 +102,9 @@ impl PhoneEndpoint {
         match &slot.state {
             _ if slot.want != *want => EndpointView::Starting,
             State::Starting => EndpointView::Starting,
-            State::Up(_) => EndpointView::Up,
+            State::Up(up) => EndpointView::Up {
+                search_error: up.endpoint.lan_error().borrow().clone(),
+            },
             State::Failed(why) => EndpointView::Failed(why.clone()),
         }
     }
@@ -137,10 +142,19 @@ impl PhoneEndpoint {
         });
     }
 
-    /// Keeps the endpoint as wanted; ends with the runtime. `changed` runs after each step.
+    #[cfg(test)]
+    pub(super) fn pretend_search_error(&self, why: Option<&str>) {
+        let State::Up(up) = self.slot.borrow().state.clone() else {
+            panic!("no endpoint is up");
+        };
+        up.endpoint.pretend_lan_error(why);
+    }
+
+    /// Keeps the endpoint as wanted; ends with the runtime. `changed` runs after each step, and when a search on the same network fails to start or starts again.
     pub(super) async fn run(self: Arc<Self>, clock: Arc<dyn Clock>, changed: impl Fn() + Send) {
         let mut wanted = self.slot.subscribe();
         let mut up: Option<Arc<Up>> = None;
+        let mut search_error: Option<watch::Receiver<Option<String>>> = None;
         let mut made = None;
         loop {
             let (number, want) = {
@@ -156,10 +170,12 @@ impl PhoneEndpoint {
                 let state = match make(want, clock.clone()).await {
                     Ok(new) => {
                         let new = Arc::new(new);
+                        search_error = Some(new.endpoint.lan_error());
                         up = Some(new.clone());
                         State::Up(new)
                     }
                     Err(why) => {
+                        search_error = None;
                         tracing::error!(module = "phone_link", "endpoint not up: {why}");
                         State::Failed(why)
                     }
@@ -173,8 +189,11 @@ impl PhoneEndpoint {
                 });
                 changed();
             }
-            if wanted.changed().await.is_err() {
-                return;
+            tokio::select! {
+                wanted = wanted.changed() => if wanted.is_err() {
+                    return;
+                },
+                () = next_search_error(&mut search_error) => changed(),
             }
         }
     }
@@ -191,6 +210,22 @@ impl PhoneEndpoint {
             Ok(State::Starting) | Err(_) => Err(LinkError::new("no endpoint")),
         }
     }
+}
+
+/// Comes back when the search on the same network fails to start, for another reason than before, or starts again. Never without an endpoint.
+async fn next_search_error(search_error: &mut Option<watch::Receiver<Option<String>>>) {
+    if let Some(error) = search_error {
+        if error.changed().await.is_ok() {
+            if let Some(why) = &*error.borrow_and_update() {
+                tracing::warn!(
+                    module = "phone_link",
+                    "Same network search not started: {why}"
+                );
+            }
+            return;
+        }
+    }
+    std::future::pending().await
 }
 
 async fn make(want: Want, clock: Arc<dyn Clock>) -> Result<Up, String> {
@@ -579,7 +614,7 @@ mod tests {
         *endpoint.between.lock().unwrap() = Some(Box::new(move || at_the_gap.apply(new)));
         endpoint.network_changed().await;
         until("the new one", || {
-            endpoint.view(&wanted(2)) == EndpointView::Up
+            matches!(endpoint.view(&wanted(2)), EndpointView::Up { .. })
         })
         .await;
         assert_eq!(endpoint.slot.borrow().number, 1, "made once");

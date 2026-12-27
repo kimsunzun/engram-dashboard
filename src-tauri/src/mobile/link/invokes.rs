@@ -1,5 +1,5 @@
 //! The page's calls about the phone's link. They need no PC and no connection; each answers with the state after it, and a refused one with the text for the row the person used.
-//! What the connection itself does is the shared `daemon_connect` · `daemon_connection_state`.
+//! A person's retry is `daemon_start` (`mobile::answers::ask_the_pc`), how the connection stands the shared `daemon_connection_state`.
 // ADR-0551
 
 use std::sync::Arc;

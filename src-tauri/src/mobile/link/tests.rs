@@ -15,13 +15,16 @@ use engram_dashboard_transport::iroh::{
     Helper, IrohAcceptPolicy, IrohConfig, IrohEndpoint, IrohListener, IrohProtocol,
     QUIC_IDLE_TIMEOUT,
 };
-use engram_dashboard_transport::testing::accepted_ends;
+use engram_dashboard_transport::testing::{accepted_ends, ManualClock};
 use engram_dashboard_transport::{Frame, LinkRead, LinkRefusal, LinkRx, LinkTx, Listener};
 
 use futures_util::future::BoxFuture;
 
+use super::super::answers::ask_the_pc;
+use super::rule::{EAGER, EAGER_FOR, SLOW};
 use super::*;
 use crate::daemon_client::connection::LINK_IDLE_LIMIT;
+use crate::daemon_client::link::route::refusal_message;
 use crate::daemon_client::refusal::RecordingRefusals;
 use crate::daemon_client::test_support::RecordingEvents;
 use crate::daemon_client::{Band, ConnectionState, HandshakeError, OlderSide, NOT_CONNECTED};
@@ -195,12 +198,21 @@ impl Phone {
     }
 
     fn on(dir: tempfile::TempDir) -> Self {
+        Self::with(dir, Arc::new(SystemClock))
+    }
+
+    /// A phone whose tries come only when the test moves `clock`.
+    fn on_clock(clock: &ManualClock) -> Self {
+        Self::with(tempfile::tempdir().unwrap(), clock.handle())
+    }
+
+    fn with(dir: tempfile::TempDir, clock: Arc<dyn Clock>) -> Self {
         let told = Arc::new(Told::default());
         let link = PhoneLink::open(dir.path(), Arc::new(NoLock), told.clone(), true);
         let seen = Arc::new(RecordingEvents::default());
         let client = Arc::new(DaemonClient::new_on_link(
             Handle::current(),
-            Arc::new(SystemClock),
+            clock,
             link.parts(&Handle::current()),
             seen.clone(),
             seen.clone(),
@@ -257,6 +269,13 @@ impl Phone {
     fn glance(&self) {
         self.link.front(false);
         self.link.front(true);
+    }
+
+    /// The driver was told every word of Android so far.
+    async fn words_heard(&self) {
+        let (done, heard) = tokio::sync::oneshot::channel();
+        self.link.after_the_words(done);
+        heard.await.unwrap();
     }
 
     fn connected_before(&self) -> bool {
@@ -345,18 +364,107 @@ async fn a_phone_waits_to_be_added_works_is_removed_and_asks_only_when_told_to()
     phone.shows(Band::NotAdded { removed: true }).await;
     let asked = pc.asked();
     phone.glance();
+    phone.words_heard().await;
     phone.client.network_changed();
     // The page's own attaches ask nothing either.
     for _ in 0..3 {
         assert!(phone.client.ensure().await.is_err());
     }
-    // The person's connect is answered after all of them, so none of them dialed when only it did.
-    assert!(phone.client.connect().await.is_err());
+    // The person's own ask reaches the driver after all of them, so none of them dialed when only it did.
+    assert!(ask_the_pc(&phone.client).await.is_err());
     assert_eq!(pc.asked(), asked + 1);
     assert_eq!(phone.band(), Some(Band::NotAdded { removed: true }));
 
     phone.change(PhoneLink::ask_again).await.unwrap();
     phone.shows(Band::NotAdded { removed: false }).await;
+}
+
+// The band's button and `connection.reconnect`, both `daemon_start`. The clock stands still, so the rule's own tries add nothing.
+#[tokio::test]
+async fn a_press_asks_the_pc_once_whatever_it_refused_before_and_answers_what_it_says_now() {
+    let version = LinkRefusal::Version {
+        number: Some(PROTOCOL_VERSION + 1),
+    };
+    for (n, refusal, removed) in [
+        (1, LinkRefusal::AccessOff, false),
+        (2, version, false),
+        (3, LinkRefusal::NotAccepted, false),
+        (4, LinkRefusal::NotAdded, false),
+        (5, LinkRefusal::NotAdded, true),
+    ] {
+        let mut pc = Pc::new(n).await;
+        let phone = Phone::on_clock(&ManualClock::new());
+        if removed {
+            phone.uses(&pc).await;
+            let served = pc.serve().await;
+            phone.connected().await;
+            pc.answers(Err(refusal));
+            drop(served);
+            wait_for("the loss", || {
+                phone.client.state() != ConnectionState::Connected
+            })
+            .await;
+            phone.client.network_changed();
+        } else {
+            pc.answers(Err(refusal));
+            phone.uses(&pc).await;
+        }
+        wait_for("refused", || phone.band().is_some()).await;
+        if refusal == LinkRefusal::NotAdded {
+            assert_eq!(phone.band(), Some(Band::NotAdded { removed }));
+        }
+        let asked = pc.asked();
+        for _ in 0..3 {
+            assert!(phone.client.ensure().await.is_err());
+        }
+        assert_eq!(pc.asked(), asked, "{refusal:?}: an ordinary attach");
+
+        // Meanwhile the PC would say something else.
+        let now = match refusal {
+            LinkRefusal::AccessOff => LinkRefusal::NotAccepted,
+            _ => LinkRefusal::AccessOff,
+        };
+        pc.answers(Err(now));
+        let text = refusal_message(now.close().code, false).to_owned();
+        assert_eq!(
+            ask_the_pc(&phone.client).await,
+            Err(HandshakeError::AuthRejected(text).to_string()),
+            "{refusal:?}"
+        );
+        assert_eq!(pc.asked(), asked + 1, "{refusal:?}: one press");
+
+        pc.answers(Ok(()));
+        let client = phone.client.clone();
+        let press = tokio::spawn(async move { ask_the_pc(&client).await });
+        let _served = pc.serve().await;
+        assert_eq!(press.await.unwrap(), Ok(()));
+        // The page's `daemon_connect` after a good answer.
+        assert_eq!(phone.client.connect().await, Ok(()));
+        assert_eq!(pc.asked(), asked + 2, "{refusal:?}: a press let in");
+    }
+}
+
+#[tokio::test]
+async fn a_press_after_ten_minutes_of_waiting_asks_once_and_the_slow_pace_stays() {
+    let pc = Pc::new(1).await;
+    pc.answers(Err(LinkRefusal::NotAdded));
+    let clock = ManualClock::new();
+    let phone = Phone::on_clock(&clock);
+    phone.uses(&pc).await;
+    wait_for("the eager pace", || clock.sleeper_due_in(EAGER)).await;
+    clock.advance(EAGER_FOR);
+    wait_for("the slow pace", || clock.sleeper_due_in(SLOW)).await;
+    assert_eq!(pc.asked(), 2);
+
+    clock.advance(SLOW / 2);
+    assert!(ask_the_pc(&phone.client).await.is_err());
+    wait_for("the next one, a whole wait after the press", || {
+        clock.sleeper_due_in(SLOW)
+    })
+    .await;
+    assert!(!clock.sleeper_due_in(EAGER) && !clock.sleeper_due_in(SLOW / 2));
+    assert_eq!(pc.asked(), 3);
+    assert_eq!(phone.band(), Some(Band::NotAdded { removed: false }));
 }
 
 #[tokio::test]
@@ -628,6 +736,45 @@ async fn a_change_that_cannot_be_saved_leaves_the_link_and_the_pages_copies_alon
     assert_eq!(b.asked(), 0);
 }
 
+// Nobody asks for the state here: the page has to be told.
+#[tokio::test]
+async fn a_mark_that_could_not_be_saved_reaches_the_page_by_itself() {
+    let mut pc = Pc::new(1).await;
+    let phone = Phone::new();
+    phone.uses(&pc).await;
+    break_saving(&phone);
+    let _served = pc.serve().await;
+    wait_for("the page is told", || {
+        let told = phone.told.0.lock().unwrap();
+        let problem = told.last().and_then(|state| state.problem.clone());
+        problem.is_some_and(|why| why.contains("could not be saved"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_same_network_search_that_cannot_start_reaches_the_page_and_goes_when_one_starts() {
+    let phone = Phone::new();
+    let told = |what: &'static str, problem: Option<&'static str>| {
+        let told = phone.told.clone();
+        wait_for(what, move || {
+            told.0.lock().unwrap().last().is_some_and(|state| {
+                state.endpoint == PhoneEndpointWord::Up
+                    && match (&state.problem, problem) {
+                        (Some(told), Some(why)) => told.contains(why),
+                        (told, why) => told.is_none() && why.is_none(),
+                    }
+            })
+        })
+    };
+    told("the endpoint", None).await;
+    let endpoint = &phone.link.endpoint;
+    endpoint.pretend_search_error(Some("no multicast socket"));
+    told("the reason", Some("no multicast socket")).await;
+    endpoint.pretend_search_error(None);
+    told("a search that started", None).await;
+}
+
 // An attach of the page that found PC A right before the change must not leave the phone on A.
 #[tokio::test]
 async fn attaches_around_a_change_of_the_pc_end_at_the_new_one() {
@@ -777,9 +924,7 @@ async fn the_words_of_android_reach_the_driver_in_their_order() {
     phone.link.front(false);
     assert!(!*phone.link.may_dial.borrow());
     // Heard after all of them: the driver's last word is that the app is away.
-    let (done, heard) = tokio::sync::oneshot::channel();
-    phone.link.after_the_words(done);
-    heard.await.unwrap();
+    phone.words_heard().await;
     assert!(
         !*phone.link.may_dial.borrow(),
         "the return before the last leaving opens nothing"

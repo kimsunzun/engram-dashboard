@@ -1,6 +1,6 @@
 //! What the phone keeps for its link, in the app's private folder: its key ([`KEY_FILE`]), and in [`LINK_FILE`] the PC it uses and its connection methods.
 //! - ★Nothing falls back in silence★: a damaged file is set aside beside its name — and stays as it is when that fails — one that could not be read is left as it is, and each is told
-//!   ([`View::problem`]); so is a mark that could not be saved, and every new ID the person did not ask for.
+//!   ([`View::problem`]); so is a mark that could not be saved, and every new ID the person did not ask for. One case reads as a first start and is not told: the key is gone and [`LINK_FILE`] too.
 //! - "Was connected once" is kept as the phone's ID it was connected under ([`KeptPc::connected_as`]), so a new key takes the mark back without a second write.
 //! - ★A change is written first and taken over after★ ([`Store::change`]): what a failed write was to change stays as it was, also in memory. The caller says where the taking over runs.
 //! - ★Two locks★: `writing` is held through a file write and orders the writers; `inner` is a leaf, never held over a file, so the connection driver may read ([`Store::connected_before`],
@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, Spec, WritePolicy};
 use engram_dashboard_base::sync;
 use engram_dashboard_base::text::hex_lower;
+use engram_dashboard_platform::process::pid_alive;
 use engram_dashboard_protocol::peer_id::{decode_hex32, PeerId};
 use engram_dashboard_transport::iroh;
 use serde::{Deserialize, Serialize};
@@ -246,8 +247,9 @@ pub(super) struct Store {
 }
 
 impl Store {
-    /// Reads the files in `dir`; makes the key when there is none, or none that can be used.
+    /// Reads the files in `dir`; makes the key when there is none, or none that can be used. Call it once in a run: it removes what a killed write left.
     pub(super) fn open(dir: &Path) -> Arc<Self> {
+        sweep(dir);
         let link_file = dir.join(LINK_FILE);
         // The key is made before anything is kept, so a link file without a key means the key was lost.
         let used_before = link_file.exists();
@@ -458,6 +460,19 @@ impl Store {
             WritePolicy::Refuse(why) => return Err(format!("{LINK_FILE} left as it is ({why:?})")),
         }
         file::write_atomic(&path, text.as_bytes(), OS_HOOKS).map_err(|e| e.to_string())
+    }
+}
+
+fn sweep(dir: &Path) {
+    let failed = match file::sweep_temps(dir, &[KEY_FILE, LINK_FILE], pid_alive) {
+        Ok(swept) => swept.into_iter().find_map(|(_, removed)| removed.err()),
+        Err(e) => Some(e),
+    };
+    if let Some(e) = failed {
+        tracing::warn!(
+            module = "phone_link",
+            "leftover temp files not removed: {e}"
+        );
     }
 }
 
@@ -832,6 +847,27 @@ pub(super) mod tests {
         let refused = store.new_key(|_| panic!("nothing was written"));
         assert!(refused.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"half a key");
+    }
+
+    #[test]
+    fn what_a_killed_write_left_is_gone_after_the_next_start() {
+        let (dir, _) = store();
+        let me = std::process::id();
+        let left = [
+            format!("{KEY_FILE}.tmp{me}.1"),
+            format!("{KEY_FILE}.corrupt.tmp{me}.2"),
+            format!("{LINK_FILE}.tmp{me}.3"),
+        ];
+        let others = format!("state.json.tmp{me}.4");
+        for name in left.iter().chain([&others]) {
+            std::fs::write(dir.path().join(name), "half").unwrap();
+        }
+        Store::open(dir.path());
+        for name in left {
+            assert!(!dir.path().join(&name).exists(), "{name}");
+        }
+        assert!(dir.path().join(others).exists());
+        assert!(dir.path().join(KEY_FILE).exists());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! What the phone's invokes answer, apart from Tauri (`invokes.rs`).
 
-use crate::daemon_client::ConnectionState;
+use crate::daemon_client::{ConnectionState, DaemonClient};
 use crate::tab_drop::plan::{InputNow, TopAt};
 use crate::window_facts::{CaptionChrome, WindowFrame, WindowRole, WindowRoleReply, NO_INSETS};
 
@@ -18,6 +18,13 @@ pub(super) fn status_of(state: ConnectionState) -> DaemonStatusDto {
         pid: None,
         port: None,
     }
+}
+
+/// `daemon_start`: a person asks the PC now — the band's button, `connection.reconnect`, the page's console. Always one new ask, and its own answer; an ordinary attach (`daemon_ensure`)
+/// would only repeat the refusal the phone stands at. The `daemon_connect` the page sends after a good answer finds the link up and asks nothing.
+// ADR-0346 · ADR-0554
+pub(super) async fn ask_the_pc(client: &DaemonClient) -> Result<(), String> {
+    client.connect().await.map_err(|e| e.to_string())
 }
 
 pub(super) const ROLE: WindowRoleReply = WindowRoleReply {

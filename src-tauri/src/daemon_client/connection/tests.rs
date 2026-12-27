@@ -934,7 +934,8 @@ struct Bench {
     driver: Driver,
     events: Arc<RecordingEvents>,
     _client: LinkClient,
-    _cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
+    /// What the client and the driver's own tasks sent to the driver; nobody takes it but the test.
+    cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
     routable_rx: tokio::sync::mpsc::Receiver<Routable>,
     net: MemoryNetwork,
     clock: ManualClock,
@@ -977,7 +978,7 @@ impl Bench {
             driver,
             events,
             _client: client,
-            _cmd_rx: cmd_rx,
+            cmd_rx,
             routable_rx,
             net,
             clock,
@@ -7428,29 +7429,67 @@ async fn asking_anew_starts_the_rules_clock_again_and_keeps_the_pages_copies() {
     assert!(!h.events.seen().iter().any(|line| line == "daemon_replaced"));
 }
 
+// The answer is read on a task of its own; it takes effect in the driver's turn, which can come after the change.
 #[tokio::test]
 async fn an_agent_list_answer_of_a_daemon_that_was_left_names_nobody() {
-    let mut b = Bench::new();
-    let answer = || {
+    for left in [false, true] {
+        let mut b = Bench::new();
+        b.events.take_roster();
+        b.add();
+        wait_for("a link", || b.net.open_endpoints() > 0).await;
+        let endpoint = b.net.accept().unwrap();
+        endpoint.push(hello());
+        b.route_until("connected", |driver| driver.open.is_some())
+            .await;
+        let mut asked = None;
+        wait_for("the connect's agent.list", || {
+            asked = asked.take().or_else(|| {
+                endpoint.frames().into_iter().find_map(|frame| {
+                    let Frame::Text(sent) = frame else {
+                        return None;
+                    };
+                    match serde_json::from_str(&sent) {
+                        Ok(AgentCommand::Command { envelope }) => Some(envelope),
+                        _ => None,
+                    }
+                })
+            });
+            asked.is_some()
+        })
+        .await;
+        let asked = protocol_state::envelope_from_wire(&asked.unwrap()).expect("readable");
+        assert_eq!(asked.name, "agent.list");
         let rows = roster_answer(&[("a", "of the old daemon", "exited")]);
-        Ok(ShellIn::Event(bus_reply(
-            engram_dashboard_command::RequestId::new(),
+        endpoint.push(text(&bus_reply(
+            asked.request_id,
             serde_json::json!({ "Ok": rows }),
-        )))
-    };
-    let asked_on = b.driver.daemons;
-    b.driver.roster(1, Generation(1), asked_on, answer());
-    let named = |b: &Bench| {
-        let seen = b.events.seen();
-        seen.iter()
-            .filter(|line| line.starts_with("roster:"))
-            .count()
-    };
-    assert_eq!(named(&b), 1, "the control");
-    b.driver
-        .replace(0, LinkChange::AnotherDaemon, Box::new(|| ()));
-    b.driver.roster(2, Generation(1), asked_on, answer());
-    assert_eq!(named(&b), 1);
+        )));
+        let queued = tokio::time::timeout(Duration::from_secs(10), b.cmd_rx.recv())
+            .await
+            .expect("the answer goes to the driver")
+            .expect("the client lives");
+        let DriverCmd::Roster {
+            ask,
+            generation,
+            daemons,
+            answer,
+        } = queued
+        else {
+            panic!("only the answer is on its way");
+        };
+        let named = || {
+            let seen = b.events.seen();
+            seen.iter().any(|line| line.starts_with("roster:"))
+        };
+        assert!(!named(), "nothing before the driver's turn");
+
+        if left {
+            b.driver
+                .replace(0, LinkChange::AnotherDaemon, Box::new(|| ()));
+        }
+        b.driver.roster(ask, generation, daemons, answer);
+        assert_eq!(named(), !left);
+    }
 }
 
 #[tokio::test]

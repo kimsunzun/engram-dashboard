@@ -12,10 +12,10 @@ use crate::daemon_client::link::after_refusal::{AfterRefusal, NextTry, RefusalRu
 use crate::daemon_client::{Band, OlderSide};
 
 /// A phone that waits to be added asks this often, for [`EAGER_FOR`].
-const EAGER: Duration = Duration::from_secs(4);
-const EAGER_FOR: Duration = Duration::from_secs(10 * 60);
+pub(super) const EAGER: Duration = Duration::from_secs(4);
+pub(super) const EAGER_FOR: Duration = Duration::from_secs(10 * 60);
 /// After that, and while phone access is off.
-const SLOW: Duration = Duration::from_secs(60);
+pub(super) const SLOW: Duration = Duration::from_secs(60);
 
 pub(super) struct PhoneRule {
     pub(super) store: Arc<Store>,

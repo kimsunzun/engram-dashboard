@@ -392,7 +392,7 @@ pub enum RejectKind {
     /// Redialing gives the same result (e.g. version mismatch) → [`crate::GaveUpReason::Rejected`] without budget (ADR-0180 decision 5). Code = [`CloseCode::HANDSHAKE_REJECTED`];
     /// a [`LinkRefusal`] with a code of its own is this kind too.
     Terminal,
-    /// Redialing may connect (e.g. a stale credential read from rewritten daemon info) → spends budget and redials. Code = [`CloseCode::HANDSHAKE_RETRYABLE`].
+    /// Redialing may connect (e.g. a stale credential read from rewritten daemon info) → spends budget and redials, unless [`crate::Policy::retry_refused`] is off. Code = [`CloseCode::HANDSHAKE_RETRYABLE`].
     Retryable,
 }
 
@@ -408,7 +408,7 @@ impl RejectKind {
     /// Reads the code the peer carried when it closed during the handshake; `None` = not a rejection (could not connect — spends budget). ★The normal-exit family is not a rejection★ —
     /// `1000` · `1001` and [`CloseCode::GOING_AWAY`] mean 「I am leaving」; read as rejections the dialer would give up on every clean daemon exit. `0` is QUIC's close
     /// without an application code (ADR-0388) — the iroh adapter already reads it as [`LinkRead::Closed`]`(None)`, and it is no rejection here either. ★Only
-    /// [`CloseCode::HANDSHAKE_REJECTED`] and the codes of a [`LinkRefusal`] except `GoingAway` are [`RejectKind::Terminal`]★ (ADR-0554: when to ask again is the consumer's rule); other codes are deliberate peer rejections but giving up on an unknown code would persist until user action, so they redial (spend budget).
+    /// [`CloseCode::HANDSHAKE_REJECTED`] and the codes of a [`LinkRefusal`] except `GoingAway` are [`RejectKind::Terminal`]★ (ADR-0554: when to ask again is the consumer's rule); other codes are deliberate peer rejections but giving up on an unknown code would persist until user action, so they are [`RejectKind::Retryable`].
     pub fn of(code: CloseCode) -> Option<Self> {
         if matches!(code.0, 0 | 1000 | 1001) || code == CloseCode::GOING_AWAY {
             return None;
@@ -494,7 +494,7 @@ pub enum HandshakeStep {
     Done,
     /// ★Connected but rejected★ — sends `last` and closes with `kind`'s code ([`RejectKind::close_code`]); if `last` cannot go out within the handshake deadline the close is skipped and only the link is
     /// discarded (crate header 「close code reaches the peer in few places」). For a peer we dialed, `kind` decides: [`RejectKind::Terminal`] gives up without budget (ADR-0180 decision 5),
-    /// [`RejectKind::Retryable`] spends budget and redials. ★`reason` is bounded★ — it is the close text, truncated at the transport cap (★bytes★; see [`LinkTx::close`]); put long diagnostics in
+    /// [`RejectKind::Retryable`] spends budget and redials where [`crate::Policy::retry_refused`] is on. ★`reason` is bounded★ — it is the close text, truncated at the transport cap (★bytes★; see [`LinkTx::close`]); put long diagnostics in
     /// the consumer's log.
     Reject {
         kind: RejectKind,

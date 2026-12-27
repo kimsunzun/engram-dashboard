@@ -149,8 +149,8 @@ pub enum TransportEvent<W: Wire> {
         cause: ConnectFailure,
         retry_in: Option<Duration>,
     },
-    /// ★Terminal rejection ([`crate::RejectKind::Terminal`])★ — [`TransportEvent::GaveUp`] follows (ADR-0178 version rejection · the dialer's [`crate::DialFailure::Refused`]); a retried rejection
-    /// is the `cause` of [`TransportEvent::ConnectFailed`]. ★The popup text is a fixed local string chosen by `code`, not `reason`★ (TRD 3 §3-0 ⑤): `reason` may be peer-given, goes only to
+    /// ★Terminal rejection ([`crate::RejectKind::Terminal`])★ — [`TransportEvent::GaveUp`] follows (ADR-0178 version rejection · the dialer's [`crate::DialFailure::Refused`]); a [`crate::RejectKind::Retryable`]
+    /// one is the `cause` of [`TransportEvent::ConnectFailed`], retried or not ([`crate::Policy::retry_refused`]). ★The popup text is a fixed local string chosen by `code`, not `reason`★ (TRD 3 §3-0 ⑤): `reason` may be peer-given, goes only to
     /// details · the log, and is masked ([`crate::mask_reason`] · [`crate::ConnectFailure::Rejected`]).
     Rejected {
         peer: PeerId,

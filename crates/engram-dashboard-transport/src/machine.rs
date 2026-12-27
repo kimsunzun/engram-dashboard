@@ -82,7 +82,7 @@ impl DisconnectCause {
 }
 
 /// Why a connection could not stand. ★What splits the budget is 「is it a terminal rejection」, not the branch★ (ADR-0180 decision 5 · TRD 3 §3-0 ⑤): only [`RejectKind::Terminal`] spends
-/// no budget and gives up at once; the rest spend budget and redial.
+/// no budget and gives up at once; the rest spend budget and redial, except that with [`Policy::retry_refused`] off a [`RejectKind::Retryable`] one gives up at once as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectFailure {
     /// The link did not open → spends budget. ★The text may be peer-given★ (a consumer [`crate::Dialer`] may carry the response), so it is masked ([`mask_reason`]) in events.

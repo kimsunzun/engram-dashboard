@@ -63,7 +63,8 @@
 //!   the lookup server off nothing is published to or queried from a pkarr or DNS server, so beyond the LAN a peer is reached only through the relay
 //!   map and the direct addresses a dial gives: two endpoints on different relay maps meet only by a direct address or with the lookup on. mDNS
 //!   ([`IrohConfig::lan`]) is separate — when on, it still announces on the LAN and resolves LAN addresses for dials. ★An endpoint that does not announce
-//!   ([`LanConfig::announce`]) runs mDNS only while iroh looks an address up★, so it sends no query while its link is up.
+//!   ([`LanConfig::announce`]) runs mDNS only while iroh looks an address up★: from the beginning of a dial until that lookup ends by itself, at most about
+//!   10 s, also when the link is up before that. Its service is made anew for each lookup; when that fails, [`IrohEndpoint::lan_error`] says why.
 //! - ★The endpoint's user data stays empty★ (iroh would hand it to every lookup service, a lookup server included). The LAN name rides mDNS only: a
 //!   wrapper around iroh's mDNS lookup puts [`LanConfig::name`] into what mDNS publishes, under the consumer's own service name, and republishes on
 //!   [`IrohEndpoint::set_lan_name`].
@@ -193,7 +194,8 @@ pub struct LanConfig {
     /// every update and writes the name only when there is one).
     pub name: String,
     /// Whether this node tells the LAN it is there. `false` = it only looks others up: a node that takes no links has nothing to be found for. Its mDNS then runs for each lookup of a dial
-    /// alone (about 10 s at most, `iroh-mdns-address-lookup` 0.6.1), and [`IrohEndpoint::lan_events`] reports nothing.
+    /// alone (about 10 s at most, `iroh-mdns-address-lookup` 0.6.1), and [`IrohEndpoint::lan_events`] reports nothing. A service that cannot start fails no [`IrohEndpoint::bind`] then, but shows in
+    /// [`IrohEndpoint::lan_error`].
     pub announce: bool,
 }
 
@@ -245,8 +247,8 @@ pub struct IrohConfig {
     pub protocols: Vec<IrohProtocol>,
     /// UDP port on every interface (IPv4 required, IPv6 when available); 0 = the OS picks one per family.
     pub listen_port: u16,
-    /// Bind 127.0.0.1 only (IPv4) instead of every interface — for in-process suites and a dev daemon: no other machine can reach it and Windows raises no firewall prompt. ★A dial goes to
-    /// loopback addresses only★; the others it is given are left out, and a dial that has none left fails.
+    /// Bind 127.0.0.1 only (IPv4) instead of every interface — for in-process suites and a dev daemon: no other machine can reach it and Windows raises no firewall prompt. ★Of the direct
+    /// addresses a dial is given only the loopback ones are used★, and it fails when it is given some and none of them is one. The relays, the lookup server and mDNS are not touched by this: turn them off as well.
     pub loopback_only: bool,
     /// Relay servers. With [`Helper::Disabled`] only direct paths are tried.
     pub relay: Helper,
@@ -378,6 +380,8 @@ struct Shared {
     /// The mDNS lookup when [`IrohConfig::lan`] is on — kept for the live name and the LAN events. ★Taken out at [`IrohEndpoint::close`]★: iroh drops its
     /// own handle on close, and a clone kept here (every dialer shares `Shared`) would keep the mDNS service announcing after it.
     lan: Mutex<Option<Arc<LanNamed>>>,
+    /// [`IrohEndpoint::lan_error`]
+    lan_error: Arc<watch::Sender<Option<String>>>,
     paths: PathBook,
 }
 
@@ -431,6 +435,7 @@ impl IrohEndpoint {
         config.protocols.iter().try_for_each(check_protocol)?;
         let relay = relay_mode(&config.relay)?;
         let relays = relay.relay_map().urls();
+        let lan_error = Arc::new(watch::Sender::new(None));
         let lan = match &config.lan {
             Some(lan) => {
                 let id = SecretKey::from_bytes(&config.secret_key).public();
@@ -438,7 +443,10 @@ impl IrohEndpoint {
                     lan_service(lan, id)?
                 } else {
                     let lan = lan.clone();
-                    Box::new(LanOnDemand(Box::new(move || lan_service(&lan, id))))
+                    Box::new(LanOnDemand {
+                        make: Box::new(move || lan_service(&lan, id)),
+                        error: lan_error.clone(),
+                    })
                 };
                 Some(Arc::new(LanNamed::new(service, &lan.name)))
             }
@@ -460,6 +468,7 @@ impl IrohEndpoint {
             relays,
             loopback_only: config.loopback_only,
             lan: Mutex::new(lan),
+            lan_error,
             paths: paths.clone(),
         });
         let permits = PermitPool::new(accept.max_pending);
@@ -557,6 +566,18 @@ impl IrohEndpoint {
             events = lan.inner.events() => events,
         };
         Some(LanEvents { events, closed })
+    }
+
+    /// Why the last mDNS service of an endpoint that does not announce ([`LanConfig::announce`]) could not start; `None` = it did, or none was needed yet. ★A failed dial does not say it
+    /// when it had any other way to try★: iroh then drops the error of a single lookup service. Every call is a subscription of its own.
+    pub fn lan_error(&self) -> watch::Receiver<Option<String>> {
+        self.inner.lan_error.subscribe()
+    }
+
+    /// Reports `why` as [`IrohEndpoint::lan_error`] — a test has no network whose mDNS fails.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_lan_error(&self, why: Option<&str>) {
+        self.inner.lan_error.send_replace(why.map(str::to_owned));
     }
 
     /// Changes of this endpoint's own direct (IP) addresses — the signal that its network changed. The set at this call is the baseline (the watcher
@@ -779,7 +800,11 @@ impl LanService for MdnsAddressLookup {
 }
 
 /// The mDNS service of an endpoint that does not announce: made for each lookup and gone with it, because a running one asks the LAN every 0.7 s whether anybody looks or not.
-struct LanOnDemand(Box<dyn Fn() -> Result<Box<dyn LanService>, LinkError> + Send + Sync>);
+struct LanOnDemand {
+    make: Box<dyn Fn() -> Result<Box<dyn LanService>, LinkError> + Send + Sync>,
+    /// [`IrohEndpoint::lan_error`]
+    error: Arc<watch::Sender<Option<String>>>,
+}
 
 impl fmt::Debug for LanOnDemand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -792,7 +817,14 @@ impl AddressLookup for LanOnDemand {
         &self,
         id: EndpointId,
     ) -> Option<Pin<Box<dyn Stream<Item = Result<LookupItem, LookupError>> + Send>>> {
-        let service = match (self.0)() {
+        let made = (self.make)();
+        let error = made.as_ref().err().map(|why| why.message.clone());
+        self.error.send_if_modified(|last| {
+            let changed = *last != error;
+            *last = error;
+            changed
+        });
+        let service = match made {
             Ok(service) => service,
             Err(why) => {
                 let failed = Err(LookupError::from_err("mdns", why));
@@ -2470,6 +2502,61 @@ mod tests {
         assert_eq!(Arc::strong_count(&recorder), idle);
         assert!(recorder.published().is_empty());
         endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_mdns_service_that_cannot_start_is_told_also_when_the_dial_has_another_way() {
+        let accept = || IrohAcceptPolicy {
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(None)),
+            handshake_timeout: Duration::from_secs(10),
+            stream_accept_timeout: Duration::from_secs(10),
+            max_pending: 4,
+        };
+        let clock = || Arc::new(crate::clock::SystemClock);
+        let recorder = Arc::new(Recorder::default());
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut config = lan_on(14, "");
+        config.lan.as_mut().expect("lan on").announce = false;
+        let (service, fails) = (recorder.clone(), broken.clone());
+        let (own, _listener) = IrohEndpoint::bind_with(config, accept(), clock(), move |_, _| {
+            if fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(LinkError::new("no multicast socket"));
+            }
+            Ok(Box::new(service.clone()))
+        })
+        .await
+        .expect("the endpoint is up without its mDNS");
+        let mut error = own.lan_error();
+        assert_eq!(*error.borrow(), None, "nobody looked yet");
+        let (peer, _taking) = IrohEndpoint::bind(loopback(15), accept(), clock())
+            .await
+            .expect("bind");
+        let dialer = own.dialer(peer_protocol());
+
+        let direct = [peer.bound_addrs()[0]];
+        let link = dialer.dial(&dial_address(&peer.id(), &direct)).await;
+        assert!(link.is_ok(), "{:?}", link.err());
+        assert!(error.has_changed().unwrap());
+        assert_eq!(
+            error.borrow_and_update().as_deref(),
+            Some("no multicast socket")
+        );
+
+        // With no other way the failed dial says it by itself, and the same reason is no change.
+        let nobody = dial_address(&public_key(&[16; 32]), &[]);
+        let failed = dialer.dial(&nobody).await;
+        assert!(
+            matches!(&failed, Err(DialFailure::Unreachable(e)) if e.message.contains("no multicast socket")),
+            "{:?}",
+            failed.err()
+        );
+        assert!(!error.has_changed().unwrap());
+
+        broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(dialer.dial(&nobody).await.is_err());
+        assert_eq!(*error.borrow_and_update(), None, "the next one started");
+        own.close().await;
+        peer.close().await;
     }
 
     #[tokio::test]

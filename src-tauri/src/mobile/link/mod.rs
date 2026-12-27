@@ -75,7 +75,7 @@ pub(crate) struct PhoneLinkState {
     pub online: Option<bool>,
     /// Tries in a row that did not reach the PC.
     pub failed_tries: u32,
-    /// What went wrong with the key, the settings or the note that `pc` let the phone in, a new ID in place of a lost or damaged key included; untranslated.
+    /// What went wrong with the key, the settings, the note that `pc` let the phone in or the last search on the same network, a new ID in place of a lost or damaged key included; untranslated.
     pub problem: Option<String>,
 }
 
@@ -510,11 +510,17 @@ fn snapshot(
     online: Option<bool>,
     failed_tries: u32,
 ) -> PhoneLinkState {
+    let mut search_problem = None;
     let (endpoint, endpoint_error) = match endpoint.view(&want(&view, loopback_only)) {
         EndpointView::Starting => (PhoneEndpointWord::Starting, None),
-        EndpointView::Up => (PhoneEndpointWord::Up, None),
+        EndpointView::Up { search_error } => {
+            search_problem =
+                search_error.map(|why| format!("the same network could not be searched: {why}"));
+            (PhoneEndpointWord::Up, None)
+        }
         EndpointView::Failed(why) => (PhoneEndpointWord::Failed, Some(why)),
     };
+    let problems: Vec<String> = view.problem.into_iter().chain(search_problem).collect();
     PhoneLinkState {
         version: 0,
         id: view.id.map(|id| id.to_text()),
@@ -530,7 +536,7 @@ fn snapshot(
         endpoint_error,
         online,
         failed_tries,
-        problem: view.problem,
+        problem: (!problems.is_empty()).then(|| problems.join("; ")),
     }
 }
 

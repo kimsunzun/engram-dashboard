@@ -80,7 +80,7 @@ pub enum Routed {
 /// A connection-failure notice. Log-only — no UI reads it; the band comes from [`Routed::Status`] (ADR-0342).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkNotice {
-    /// The daemon refused for good — `GaveUp(Rejected)` follows for a terminal refusal; for one the transport would retry the driver removes the peer instead (`Closed` follows). Log-only: UI text comes from the band and [`refusal_message`] (needs the handle's refusal slot: token vs version) — never the daemon's own text (ADR-0342).
+    /// The daemon refused and the transport asks no more — `GaveUp(Rejected)` follows; for a refusal that is not terminal the driver removes the peer as well (`Closed` comes last). Log-only: UI text comes from the band and [`refusal_message`] (needs the handle's refusal slot: token vs version) — never the daemon's own text (ADR-0342).
     Refused { code: CloseCode },
     /// The reconnect budget ran out (`GaveUp(BudgetExhausted)`); `last` = cause of the last failed attempt since the handle's last `Connected` (`None` = none failed). The shell's driver never reaches it (it retries network failures without limit, ADR-0346); only a registry built with a finite budget produces it.
     BudgetExhausted { last: Option<FailureCause> },
@@ -929,7 +929,7 @@ impl KeyRoute {
                 out
             }
             TransportEvent::GaveUp { reason, .. } => {
-                // The line of the `Rejected` before this one said it.
+                // The line of the refusal before this one said it: a `Rejected`, or the `ConnectFailed` of one the transport would otherwise retry.
                 if reason != GaveUpReason::Rejected {
                     tracing::warn!(%peer, ?reason, last = ?self.last_failure, "daemon link gave up — it stays down");
                 }
