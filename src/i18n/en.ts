@@ -1191,6 +1191,11 @@ export const en = {
     title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.
     close: 'Close',
   },
+  // The bands only a phone shows.
+  phone: {
+    noPcAdded: 'No PC added yet.',
+    cannotSave: 'Engram cannot save on this phone. Tabs are lost when the app closes, and settings cannot be changed.',
+  },
 } as const
 
 export type EnTable = typeof en

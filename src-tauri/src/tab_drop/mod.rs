@@ -1,4 +1,4 @@
-//! The shell's share of tab drop (Tauri 0): the ledger [`DropBook`] and processing [`handle`] of the drop command `tab_drop`. Tauri wrapper · port adapters = `pc::commands::tab_drop`; decisions are in the pure module [`plan`], wire types in [`wire`].
+//! The shell's share of tab drop (Tauri 0): the ledger [`DropBook`] and processing [`handle`] of the drop command `tab_drop`. The `DropShell` adapter = `commands::tab_drop`; the invoke = `pc::commands::tab_drop` on a PC and `mobile::invokes` on a phone; decisions are in the pure module [`plan`], wire types in [`wire`].
 //! Drag commands come only after the drag has ended (ADR-0296 · ADR-0297) — at most two per drag; window facts flow independent of dragging. Do not add a path sending the drag's decisions · geometry · state to the shell while dragging — that boundary synchronization is the root of the defect ADR-0296 removed.
 //! - The drop does not compare against the state it saw: the model finds again, by id, what the drop pointed at in the current state, applies it matched to the current state if it exists and rejects if not (rules = [`plan::plan`]).
 // hangul-ok-begin

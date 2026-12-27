@@ -38,6 +38,8 @@ pub struct Boot {
     pub restore: Arc<RestoreService>,
     /// The loaded settings — the boot model takes the effective `ui.language` before anything reads a name from it.
     pub settings: Arc<SettingsService>,
+    /// Why the data folder cannot be written, when the runner checked it and it cannot: the stage reads what is there and writes nothing beside the log.
+    pub unwritable: Option<String>,
 }
 
 /// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and tells the shell surface. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
@@ -80,14 +82,27 @@ impl Boot {
             log_file = ?log_file,
             "app log file decided"
         );
+        if let Some(reason) = &self.unwritable {
+            tracing::error!(
+                module = "state",
+                data_dir = %paths.root().display(),
+                %reason,
+                "data folder not writable; screen state, settings and keybindings are not saved"
+            );
+        }
         self.run_steps(&paths.shell_run_dir(), &paths.shell_state_dir());
     }
 
     fn run_steps(&self, run_dir: &Path, state_dir: &Path) {
-        self.session.hold_lock(lock::acquire(run_dir));
-
         let files = FsBootFiles::in_dir(state_dir);
-        let mut plan = boot::prepare(&files);
+        let mut plan = match &self.unwritable {
+            None => {
+                self.session.hold_lock(lock::acquire(run_dir));
+                boot::prepare(&files)
+            }
+            // No lock: its file is a write, too, and this run has no last write another start would have to wait for.
+            Some(reason) => boot::prepare_unwritable(&files, reason),
+        };
 
         let mut model = match &plan.model {
             BootModel::Default => ViewManager::new(),
@@ -168,6 +183,7 @@ fn state_file_status(plan: &BootPlan) -> StateFileStatus {
         Some(Guard::StateUnreadable(_)) => return StateFileStatus::Unreadable,
         // ADR-0291 R2
         Some(Guard::StateNewer { .. }) => return StateFileStatus::Newer,
+        Some(Guard::FolderUnwritable(_)) => return StateFileStatus::FolderUnwritable,
         Some(Guard::CrashCopyNotWritten(_)) | None => {}
     }
     match plan.state_aside {
@@ -497,6 +513,7 @@ mod tests {
             settings: Arc::new(SettingsService::load_from_dir(
                 &temp_dir("settings").join("absent"),
             )),
+            unwritable: None,
         };
         (boot, session)
     }
@@ -1129,6 +1146,61 @@ mod tests {
             "the writer the answer started records the normal exit"
         );
         assert!(lock_is_free(&run_dir));
+    }
+
+    // The file here is one a writable folder would restore and save over.
+    #[test]
+    fn an_unwritable_folder_has_its_own_status_and_starts_no_saver() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, saved_tab) = previous_run(true, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+
+        let layout = LayoutState::new();
+        let (mut boot, session) = boot(&layout);
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+
+        let status = boot.restore.status();
+        assert_eq!(status.state_file, StateFileStatus::FolderUnwritable);
+        assert_eq!(status.state_file.as_wire(), "folder_unwritable");
+        assert!(!status.saves);
+        assert!(session.cell().saver_start.is_none());
+        assert!(
+            layout.0.lock().unwrap().views.contains_key(&saved_tab),
+            "what could be read is still shown"
+        );
+        session.shutdown();
+    }
+
+    #[test]
+    fn an_unwritable_folder_gets_no_file_and_still_asks_about_an_unclean_exit() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, _) = previous_run(false, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+        let names = |dir: &Path| -> Vec<_> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+
+        let (mut boot, session) = boot(&LayoutState::new());
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+
+        let status = boot.restore.status();
+        assert_eq!(status.state_file, StateFileStatus::FolderUnwritable);
+        assert_eq!(status.crash_copy, CrashCopyStatus::Awaiting);
+        session.shutdown();
+        assert!(names(&run_dir).is_empty(), "no lock file");
+        assert_eq!(names(&state_dir), [STATE_FILE], "no crash copy");
+        assert_eq!(
+            std::fs::read_to_string(state_dir.join(STATE_FILE)).unwrap(),
+            raw,
+            "no run marker"
+        );
     }
 
     #[test]

@@ -211,6 +211,8 @@ pub enum Guard {
     },
     /// ⅱ The copy that had to be made could not be — write failure · copy read IO failure · a newer version's copy that must not be overwritten (N6). One reason line.
     CrashCopyNotWritten(String),
+    /// The runner found that the data folder cannot be written ([`prepare_unwritable`]); why.
+    FolderUnwritable(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,19 +391,7 @@ pub fn decide_boot(inputs: BootInputs) -> BootPlan {
 /// Boot stage ②–④ — sweeps leftover temporary files, reads and decides `state.json` and the crash copy, and performs the decided actions; failures are logged and it continues. Call it after the shell run lock ([`super::lock::acquire`]) and before the recorder: only after the lock does it read the previous instance's last write, and only before the recorder may it delete temporary files of its own pid.
 pub fn prepare(files: &impl BootFiles) -> BootPlan {
     sweep(files);
-    let state = StateRead::from_read(files.read_state());
-    report_state_read(&state);
-    let crash_copy = StateRead::from_read(files.read_crash_copy());
-    report_crash_copy_read(&crash_copy);
-    let mut plan = decide_boot(BootInputs { state, crash_copy });
-    tracing::info!(
-        module = "state",
-        restore = matches!(plan.model, BootModel::Restore(_)),
-        ask = plan.crash_copy.is_some(),
-        actions = ?plan.actions,
-        carry_resolved = ?plan.carry_resolved,
-        "boot decision"
-    );
+    let mut plan = read_and_decide(files);
     run_actions(files, &mut plan);
     if let Some(guard) = &plan.guard {
         tracing::warn!(
@@ -410,6 +400,31 @@ pub fn prepare(files: &impl BootFiles) -> BootPlan {
             "this run does not save the screen state — the next boot decides again"
         );
     }
+    plan
+}
+
+/// [`prepare`] for a data folder that cannot be written: decides from what can be read, does none of the actions and carries the guard, so nothing after it writes either. The caller logs `reason`.
+pub fn prepare_unwritable(files: &impl BootFiles, reason: &str) -> BootPlan {
+    let mut plan = read_and_decide(files);
+    plan.actions.clear();
+    plan.guard = Some(Guard::FolderUnwritable(reason.to_owned()));
+    plan
+}
+
+fn read_and_decide(files: &impl BootFiles) -> BootPlan {
+    let state = StateRead::from_read(files.read_state());
+    report_state_read(&state);
+    let crash_copy = StateRead::from_read(files.read_crash_copy());
+    report_crash_copy_read(&crash_copy);
+    let plan = decide_boot(BootInputs { state, crash_copy });
+    tracing::info!(
+        module = "state",
+        restore = matches!(plan.model, BootModel::Restore(_)),
+        ask = plan.crash_copy.is_some(),
+        actions = ?plan.actions,
+        carry_resolved = ?plan.carry_resolved,
+        "boot decision"
+    );
     plan
 }
 
@@ -936,6 +951,7 @@ mod tests {
         StateUnreadable,
         StateNewer,
         CrashCopyNotWritten,
+        FolderUnwritable,
     }
 
     fn guard_kind(guard: &Option<Guard>) -> Option<GuardKind> {
@@ -943,6 +959,7 @@ mod tests {
             Guard::StateUnreadable(_) => GuardKind::StateUnreadable,
             Guard::StateNewer { .. } => GuardKind::StateNewer,
             Guard::CrashCopyNotWritten(_) => GuardKind::CrashCopyNotWritten,
+            Guard::FolderUnwritable(_) => GuardKind::FolderUnwritable,
         })
     }
 
@@ -1474,6 +1491,30 @@ mod tests {
 
         assert_eq!(plan, quiet(BootModel::Restore(state_file(true))));
         assert_eq!(files.calls(), ["sweep", "read", "read_crash"]);
+    }
+
+    #[test]
+    fn an_unwritable_folder_is_read_and_nothing_else() {
+        // Each of these has an action or a marker write in a folder that can be written.
+        for (state, crash) in [
+            (text_of(&state_file(true)), None),
+            (text_of(&state_file(false)), None),
+            ("{".to_string(), Some("{".to_string())),
+        ] {
+            let files = FakeFiles::reading_both(Ok(state), crash.map(Ok).into_iter().collect());
+
+            let mut plan = prepare_unwritable(&files, "read-only");
+
+            assert_eq!(
+                plan.guard,
+                Some(Guard::FolderUnwritable("read-only".into()))
+            );
+            assert_eq!(
+                write_run_marker(&files, &mut plan, vec![a_window()], 7),
+                MarkerOutcome::Guarded
+            );
+            assert_eq!(files.calls(), ["read", "read_crash"]);
+        }
     }
 
     #[test]

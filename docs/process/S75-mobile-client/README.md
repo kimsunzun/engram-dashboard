@@ -38,7 +38,7 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 | Design | Status |
 |---|---|
 | `trd-structure.md` - stage 1: PC-only shell code moves to `pc/` | Implemented |
-| `trd-port.md` - stage 2: the PC screens on Android | reviewed, Q1 being built |
+| `trd-port.md` - stage 2: the PC screens on Android | reviewed; Q1 in (the app starts), Q2 being built |
 | `trd-phone-link.md` - stage 3: the phone's link to the PC | reviewed; L2a and L1 in, L3 in review (branch `v0.5.0/feat/mobile-client-daemon`) |
 
 - `android-spike.md` — what stopped the shell on Android and what works (2026-12-27).

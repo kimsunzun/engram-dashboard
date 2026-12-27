@@ -1,4 +1,4 @@
-//! Two tab-drop invoke shells (`tab_drop` · `window_frame`) and their Tauri adapter — reading input after a drag ends (platform) · window getters · emitting events (`tab_drop:done` · `window:frame`). Processing · decision · ledger are `crate::tab_drop`; the window facts are `crate::window_facts`. `window:frame` is pushed not only for place recording but on that window's focus event too ([`push_window_focus`]), carrying the front-window field (`focused`) and the caption look (`caption` — platform `caption_style`) (TRD S26-window-chrome §6-5).
+//! Two tab-drop invoke shells (`tab_drop` · `window_frame`) and their Tauri adapter — reading input after a drag ends (platform) · window getters · emitting `window:frame` (`tab_drop:done` is `crate::commands::tab_drop`'s). Processing · decision · ledger are `crate::tab_drop`; the window facts are `crate::window_facts`. `window:frame` is pushed not only for place recording but on that window's focus event too ([`push_window_focus`]), carrying the front-window field (`focused`) and the caption look (`caption` — platform `caption_style`) (TRD S26-window-chrome §6-5).
 //! Both are wiring inside the webview, not in the bus command table: a drop is the end of a mouse release with a branch reading input state, which the LLM must not imitate. The LLM command for the same action is T-65 `tab.dock` on the same `layout::apply::dock_tab`.
 // ADR-0296
 // TRD S21-slot-docking §3
@@ -9,17 +9,17 @@ use engram_dashboard_platform::{input, window as os};
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::commands::layout::{RouterSubs, TauriEvents};
+use crate::commands::tab_drop::TauriDropShell;
 use crate::daemon_client::DaemonClient;
 use crate::layout::labels::PopupCounter;
 use crate::layout::{LayoutState, WindowAttrs};
 use crate::output_router::OutputRouter;
 use crate::pc::windows::popout::TauriWindowHost;
 use crate::tab_drop::plan::{InputNow, PhysPoint, TopAt};
-use crate::tab_drop::wire::{DropTo, TabDrop, TabDropDone, TabDropReply};
-use crate::tab_drop::{self, Arrival, DropBook, DropPorts, DropShell};
+use crate::tab_drop::wire::{DropTo, TabDrop, TabDropReply};
+use crate::tab_drop::{self, Arrival, DropBook, DropPorts};
 use crate::window_facts::{self, CaptionChrome, FrameBook, FrameGeom, FrameSeen, WindowFrame};
 
-pub const EVT_TAB_DROP_DONE: &str = "tab_drop:done";
 pub const EVT_WINDOW_FRAME: &str = "window:frame";
 
 /// Tab drop (async — it may create a new window) — `invoke('tab_drop', { drop })`; contract of argument · answer = [`TabDrop`] · [`TabDropReply`]. Calling window = the window Tauri injects. The result goes, separately from the answer, to the source window as `tab_drop:done` (excluding duplicates of the same drag · a rejection that yielded its place to a `drop` held in custody — [`TabDropDone`]). Always `Ok` — failure is also a branch of the answer.
@@ -270,46 +270,4 @@ fn geom_of(window: &Window) -> Option<FrameGeom> {
             )
         })
         .ok()
-}
-
-struct TauriDropShell<'a> {
-    app: &'a AppHandle,
-}
-
-impl DropShell for TauriDropShell<'_> {
-    // During a drag on this path the key watch does not run — nobody reads as a release the Alt that `set_focus` synthesizes.
-    fn focus(&self, label: &str) {
-        let focused = match self.app.get_webview_window(label) {
-            Some(window) => window.set_focus().map_err(|e| e.to_string()),
-            None => Err("window not found".to_owned()),
-        };
-        if let Err(e) = focused {
-            tracing::debug!(
-                module = "dock",
-                window = label,
-                "could not focus the window holding the moved tab: {e}"
-            );
-        }
-    }
-
-    fn done(&self, source: &str, done: &TabDropDone) {
-        // `emit_to` to a nonexistent label reaches no one without an error — checked first so that the skip can be logged.
-        if self.app.get_webview_window(source).is_none() {
-            tracing::debug!(
-                module = "dock",
-                window = source,
-                drag = %done.drag,
-                "no source window; skipping {EVT_TAB_DROP_DONE}"
-            );
-            return;
-        }
-        if let Err(e) = self.app.emit_to(source, EVT_TAB_DROP_DONE, done) {
-            tracing::warn!(
-                module = "dock",
-                window = source,
-                drag = %done.drag,
-                "{EVT_TAB_DROP_DONE} emit failed: {e}"
-            );
-        }
-    }
 }

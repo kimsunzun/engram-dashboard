@@ -4,12 +4,13 @@
 //! - `Busy` (sharing violation only) → dial the last-known endpoint with its credential; none known → one failed attempt.
 //! - `Absent` · `Unusable` → forget the last-known endpoint, one failed attempt (budget), no dial.
 //! - `VersionMismatch` → forget the last-known endpoint, a terminal refusal (`HANDSHAKE_REJECTED`) without a dial: the transport gives up as `Rejected` and spends no budget (ADR-0180 decision 5), logged here at warn. The refusal is recorded in the registration's [`RefusalSlot`] first — the one way routing tells a version refusal from the daemon's own refusal, which carries the same close code (TRD S21 trd-3-2-u5 §4-3).
+//! - `NoPcAdded` → the same terminal refusal, recorded in the [`RefusalSlot`] as [`RefusalSlot::no_pc_added`]; nothing asks again until the next connect.
 //! The last-known endpoint is forgotten on every answer but `Live` and `Busy`, since those say its daemon is gone or unusable (TRD §3-6) — a later `Busy` must not send that daemon's token to whoever holds its old port now.
 //! One registration per `Registry::add`: the credential slot is written by a dial and read by the handshake of the same attempt, which the transport runs in that order on one supervisor task. A re-add of the same key starts a new supervisor while the old one may still finish a dial it began (closing races that dial), so a slot shared by two supervisors could pair one daemon's token with the other's address. Each registration therefore has its own address, slot, source and last-known endpoint; never pass one registration's address to two adds.
 // ADR-0021 · ADR-0310 · ADR-0395
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engram_dashboard_platform::process::ProcessIdentity;
@@ -32,6 +33,8 @@ pub(super) const BUSY_UNKNOWN: &str =
 pub(super) const NO_RECORD: &str = "no daemon endpoint record — no live daemon";
 pub(super) const UNUSABLE: &str = "the daemon endpoint record is unusable";
 pub(super) const NO_TOKEN: &str = "this account's daemon token file could not be read";
+/// The refusal text of [`Current::NoPcAdded`], also what a connect answers its caller.
+pub(crate) const NO_PC_ADDED: &str = "no PC added yet";
 
 /// The cause when a failed attempt's text says there is no live daemon — no endpoint record ([`NO_RECORD`]) or an unusable one ([`UNUSABLE`] — broken · dead pid · unreadable); `None` for any other failure. Only this dialer writes texts with these openings (the ws dialer's start with `ws connect`, the transport's are fixed words), and the cause is the endpoint source's local diagnostic — it quotes no file content.
 pub(crate) fn no_live_daemon_cause(failure: &str) -> Option<String> {
@@ -51,11 +54,12 @@ pub struct VersionRefusal {
     pub start_time: u64,
 }
 
-/// What the last dial of one registration refused, decided by the shell — the protocol version ([`Self::get`]) or the listener's OS account ([`Self::account`], ADR-0395). Written before that dial's `DialFailure::Refused` returns, so the resulting `Rejected` is routed after the write; the version part is cleared by every other answer of the endpoint record, the account part by every new dial. Empty = the refusal (if any) came from the daemon.
+/// What the last dial of one registration refused, decided by the shell — the protocol version ([`Self::get`]), the listener's OS account ([`Self::account`], ADR-0395), or to dial at all with no PC added ([`Self::no_pc_added`]). Written before that dial's `DialFailure::Refused` returns, so the resulting `Rejected` is routed after the write; the version and the no-PC part are cleared by every other answer of the endpoint source, the account part by every new dial. Empty = the refusal (if any) came from the daemon.
 #[derive(Debug, Default)]
 pub struct RefusalSlot {
     version: Mutex<Option<VersionRefusal>>,
     account: Mutex<Option<AccountRefusal>>,
+    no_pc_added: AtomicBool,
 }
 
 impl RefusalSlot {
@@ -73,6 +77,14 @@ impl RefusalSlot {
 
     pub(super) fn set_account(&self, refusal: Option<AccountRefusal>) {
         *self.account.lock().unwrap_or_else(PoisonError::into_inner) = refusal;
+    }
+
+    pub fn no_pc_added(&self) -> bool {
+        self.no_pc_added.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn set_no_pc_added(&self, no_pc: bool) {
+        self.no_pc_added.store(no_pc, Ordering::SeqCst);
     }
 }
 
@@ -208,6 +220,9 @@ impl LocalDaemonDialer {
             _ => None,
         };
         registration.refusal.set(version_refusal);
+        registration
+            .refusal
+            .set_no_pc_added(matches!(current, Current::NoPcAdded));
         let mut last_known = registration
             .last_known
             .lock()
@@ -229,6 +244,13 @@ impl LocalDaemonDialer {
             Current::Absent => {
                 *last_known = None;
                 return Err(LinkError::new(NO_RECORD).into());
+            }
+            Current::NoPcAdded => {
+                *last_known = None;
+                return Err(DialFailure::Refused {
+                    code: CloseCode::HANDSHAKE_REJECTED,
+                    reason: NO_PC_ADDED.to_owned(),
+                });
             }
             Current::Unusable(why) => {
                 *last_known = None;

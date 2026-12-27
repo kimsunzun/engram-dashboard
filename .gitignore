@@ -15,6 +15,10 @@ release/
 # launch/ = the local release build+run folder. The launchers (build/run .bat) are committed; only the build output is ignored.
 launch/release/
 
+# What an Android build writes beside the tracked schema files (ADR-0556); the rest of its output is named in gen/android's own ignore files.
+/src-tauri/gen/schemas/android-schema.json
+/src-tauri/gen/schemas/mobile-schema.json
+
 # Local runtime data (daemon token · profiles etc.) — never commit. The default data_dir location of debug builds (ADR-0264).
 /.engram-dev/
 # The dev data folder under its old name — the code no longer reads or deletes it, but it stays listed so a leftover folder does not show up as untracked.

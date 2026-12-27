@@ -30,6 +30,7 @@ durable: boolean | null,
  * Whether this run saves screen state — decided by the boot guard (TRD §6-5 ③). `true` = not a guard: it tries to start the recorder
  * (starting · writing is not guaranteed to succeed — a run where the recorder could not be started at ⑦ is also `true`). `false` = a guard: this
  * run saves no screen state at all and the next boot decides again — guard i (`state_file` is `Unreadable` ·
- * `Newer`) · guard ii (the crash copy that should have been made could not be — `state_file` is `Ok`).
+ * `Newer`) · guard ii (the crash copy that should have been made could not be — `state_file` is `Ok`) — or the data folder cannot be
+ * written (`FolderUnwritable`).
  */
 saves: boolean, state_file: StateFileStatus, };

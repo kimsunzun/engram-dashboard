@@ -125,7 +125,7 @@ pub enum KeybindingsWriteErrorKind {
     Unreadable,
     /// The entries are malformed ([`KeybindingsEntry`]) — decided only after the rev and disk checks pass.
     Invalid,
-    /// The disk write (or the recovery copy) failed, or writes are not open yet (before shell setup).
+    /// The disk write (or the recovery copy) failed, or writes are not open (before shell setup, or the data folder cannot be written).
     Internal,
 }
 

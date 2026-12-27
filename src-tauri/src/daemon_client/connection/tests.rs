@@ -4704,6 +4704,32 @@ async fn a_refusal_tells_the_token_from_the_version_in_the_band_and_in_the_answe
     );
 }
 
+// A phone nobody added a PC to: its own band and answer, and no attempt after the first.
+#[tokio::test]
+async fn no_pc_added_has_its_own_band_and_answer_and_is_not_retried() {
+    let h = Harness::new(Current::NoPcAdded);
+    assert_eq!(
+        joined("ensure", h.ensure()).await,
+        Err(HandshakeError::NoPcAdded)
+    );
+    wait_for("the band", || h.client.status().band.is_some()).await;
+    for _ in 0..10 {
+        h.clock.advance(Duration::from_secs(60));
+        settle().await;
+    }
+    assert_eq!(h.record.reads(), 1);
+    assert_eq!(h.net.dials(), 0);
+    assert_eq!(h.statuses(), ["status:down:no_pc_added"]);
+
+    // A PC was added: the next connect asks again.
+    h.record.set(live());
+    let task = h.ensure();
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    joined("ensure", task).await.expect("the added PC answers");
+    wait_for("no band", || h.client.status().band.is_none()).await;
+}
+
 #[tokio::test]
 async fn an_explicit_close_takes_the_band_away() {
     let h = Harness::new(Current::Absent);

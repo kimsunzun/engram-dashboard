@@ -15,6 +15,10 @@ pub mod layout;
 // The parts only a phone has (ADR-0551).
 #[cfg(mobile)]
 mod mobile;
+// The same files in a PC's test build, for their unit tests.
+#[cfg(test)]
+#[path = "mobile/mod.rs"]
+mod mobile_in_tests;
 pub mod output_channel;
 pub mod output_router;
 // The parts only a PC has; shared code never names a path into it (ADR-0551).
@@ -46,5 +50,5 @@ pub fn run() {
     #[cfg(desktop)]
     pc::run::run();
     #[cfg(mobile)]
-    mobile::run();
+    mobile::run::run();
 }

@@ -16,6 +16,8 @@ pub mod preset_drafts;
 pub mod reference_graph;
 pub mod settings;
 pub mod state;
+// The focus and the result notice of a tab drop (ADR-0296).
+pub mod tab_drop;
 pub mod usage;
 // ADR-0155: reports of webview-owned commands · outcome retrieval (TRD §6 Step 4).
 pub mod view_bus;

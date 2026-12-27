@@ -82,6 +82,7 @@ function parseBand(raw: unknown): Band | null {
   if (band.kind === 'version') return { kind: 'version', can_stop: band.can_stop === true }
   if (band.kind === 'account') return { kind: 'account', unverified: band.unverified === true }
   if (band.kind === 'volume') return { kind: 'volume', unreadable: band.unreadable === true }
+  if (band.kind === 'no_pc_added') return { kind: 'no_pc_added' }
   console.warn(`[TauriTransport] unknown connection band '${String(band.kind)}' — treated as not connected`)
   return { kind: 'not_connected', refused: false }
 }
@@ -96,7 +97,7 @@ function sameBand(a: Band | null, b: Band | null): boolean {
   if (a.kind === 'version' && b.kind === 'version') return a.can_stop === b.can_stop
   if (a.kind === 'account' && b.kind === 'account') return a.unverified === b.unverified
   if (a.kind === 'volume' && b.kind === 'volume') return a.unreadable === b.unreadable
-  return false
+  return a.kind === 'no_pc_added' && b.kind === 'no_pc_added'
 }
 
 export class TauriTransport implements Transport {

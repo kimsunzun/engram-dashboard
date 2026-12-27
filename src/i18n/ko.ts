@@ -1112,6 +1112,11 @@ export const ko = {
     title: '실행 알림 - {agent}',
     close: '닫기',
   },
+  // The bands only a phone shows.
+  phone: {
+    noPcAdded: '아직 추가한 PC가 없습니다.',
+    cannotSave: '이 휴대폰에 저장할 수 없습니다. 앱이 닫히면 탭이 사라지고, 설정은 바꿀 수 없습니다.',
+  },
 } as const
 
 ko satisfies Translation<typeof ko>

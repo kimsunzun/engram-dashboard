@@ -13,7 +13,7 @@
 //! A handle that has not connected shows its first failed attempt as `Down` at once — no `Reconnecting` phase on a first connect (TRD revision 9 ①); the transport retries in the background and a later `Connected` is an edge. Failed attempts are logged throttled (`FailureLog` — ADR-0346 decision 5): retries never run out, so a line per attempt would repeat as long as the daemon is away.
 //!
 //! ## Bands (TRD S21 trd-3-2-u5 §4 · R7)
-//! The shown status is `(state, band, cause)`, emitted when any changes; `cause` = the last failed start's cause (ADR-0442), cleared by a new start attempt, by a link that connects and by a refusal (band ② or ① `refused` — the band is the signal there, and a later plain ① must not bring the old cause back); a start failure that comes while a handle's answer is a refusal is not kept, for the same reason, nor one of a start that began before a stop's re-add (the handle it failed against is gone). The band comes from the current handle's last answer: `Connected` · `Disconnected` → none; `ConnectFailed` → ① (for a handle that connected before, the first failed reconnect: ① appears while `state` stays `reconnecting`, D1); `Rejected` → ② when the handle's dial refused the daemon's version ([`RefusalSlot`]), the account band when it refused the listener's OS account (ADR-0395), else ① `refused`; an explicit frontend close ([`RouteState::close`]) → none for the rest of that handle. Two holds on top: a never-connected handle shows none while a cold boot's start has not answered (R20); a re-add keeps the shown band until the new handle's first answer. A daemon stop holds nothing.
+//! The shown status is `(state, band, cause)`, emitted when any changes; `cause` = the last failed start's cause (ADR-0442), cleared by a new start attempt, by a link that connects and by a refusal (band ② or ① `refused` — the band is the signal there, and a later plain ① must not bring the old cause back); a start failure that comes while a handle's answer is a refusal is not kept, for the same reason, nor one of a start that began before a stop's re-add (the handle it failed against is gone). The band comes from the current handle's last answer: `Connected` · `Disconnected` → none; `ConnectFailed` → ① (for a handle that connected before, the first failed reconnect: ① appears while `state` stays `reconnecting`, D1); `Rejected` → ② when the handle's dial refused the daemon's version ([`RefusalSlot`]), the account band when it refused the listener's OS account (ADR-0395), the no-PC band when there is no PC to dial, else ① `refused`; an explicit frontend close ([`RouteState::close`]) → none for the rest of that handle. Two holds on top: a never-connected handle shows none while a cold boot's start has not answered (R20); a re-add keeps the shown band until the new handle's first answer. A daemon stop holds nothing.
 //! The volume band (ADR-0399) is no handle's answer: an ensure attempt refused before a spawn ([`RouteState::set_start_refusal`]) holds it on the key — over every handle answer except an explicit close, across re-adds and the background retries' `ConnectFailed`, and through the boot hold (it is the start's own answer) — until a later ensure attempt's answer, a `Connected` or a `Rejected` replaces it or an explicit close drops it. One ordering rule decides between start answers: the latest-started attempt wins — each answer carries the place its attempt took in the client's start-attempt order when it began, a close takes a place too, and an answer older than the newest answer or close applied is ignored. Cleared before any handle answer, it leaves ① as that route's answer (held by the boot hold like any answer), never the old volume band. A refusal while the connection is open is ignored. A key with no handle yet gets a handle-less route to show it.
 //!
 //! ## Replies skip this path (§3-3 B2)
@@ -461,6 +461,12 @@ impl RouteState {
         of_current_handle(self.keys.get(key), token).and_then(|route| route.refusal.get())
     }
 
+    /// Whether `token`'s dial found no PC added, when `token` is `key`'s current handle.
+    pub fn no_pc_added(&self, key: &DaemonKey, token: HandleToken) -> bool {
+        of_current_handle(self.keys.get(key), token)
+            .is_some_and(|route| route.refusal.no_pc_added())
+    }
+
     /// The account refusal `token`'s dial recorded (ADR-0395), when `token` is `key`'s current handle.
     pub fn account_refusal(&self, key: &DaemonKey, token: HandleToken) -> Option<AccountRefusal> {
         of_current_handle(self.keys.get(key), token).and_then(|route| route.refusal.account())
@@ -797,15 +803,20 @@ impl KeyRoute {
                 view.start_cause = None;
                 let version = self.refusal.get();
                 let account = self.refusal.account();
-                // The daemon's text can echo what we sent (the Auth token) — its length only.
-                tracing::warn!(
-                    %peer,
-                    code = code.0,
-                    reason_bytes = reason.len(),
-                    ?version,
-                    ?account,
-                    "the daemon refused the connection for good"
-                );
+                let no_pc_added = self.refusal.no_pc_added();
+                if no_pc_added {
+                    tracing::info!(%peer, "no PC added; not dialing");
+                } else {
+                    // The daemon's text can echo what we sent (the Auth token) — its length only.
+                    tracing::warn!(
+                        %peer,
+                        code = code.0,
+                        reason_bytes = reason.len(),
+                        ?version,
+                        ?account,
+                        "the daemon refused the connection for good"
+                    );
+                }
                 // ADR-0399: a daemon answered — its refusal replaces an earlier start refusal.
                 self.start_refusal = None;
                 self.answered(Some(match (version, account) {
@@ -816,12 +827,16 @@ impl KeyRoute {
                     (None, Some(account)) => Band::Account {
                         unverified: account == AccountRefusal::Unverified,
                     },
+                    (None, None) if no_pc_added => Band::NoPcAdded,
                     (None, None) => Band::NotConnected { refused: true },
                 }));
                 vec![Routed::Notice(LinkNotice::Refused { code })]
             }
             TransportEvent::GaveUp { reason, .. } => {
-                tracing::warn!(%peer, ?reason, last = ?self.last_failure, "daemon link gave up — it stays down");
+                // With no PC added the line of the `Rejected` before this one said it; that is no failure.
+                if !self.refusal.no_pc_added() {
+                    tracing::warn!(%peer, ?reason, last = ?self.last_failure, "daemon link gave up — it stays down");
+                }
                 let mut out = Vec::new();
                 if reason == GaveUpReason::BudgetExhausted {
                     out.push(Routed::Notice(LinkNotice::BudgetExhausted {

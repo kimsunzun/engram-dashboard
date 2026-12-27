@@ -112,6 +112,8 @@ pub enum Band {
     /// The daemon's listener runs under another OS account, so this app sent nothing (ADR-0395); `unverified` = its account could not be
     /// read at all (the app and Engram not run the same way — elevated vs not).
     Account { unverified: bool },
+    /// This device has no PC to connect to yet, so nothing was dialed and nothing is retried.
+    NoPcAdded,
     /// The last daemon start was refused before a spawn: the data folder's drive does not store file ACLs (FAT / exFAT), or
     /// `unreadable` = whether it does could not be read (ADR-0399).
     Volume { unreadable: bool },

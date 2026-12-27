@@ -55,6 +55,7 @@ const STATE_FILE: readonly string[] = [
   'newer',
   'corrupt_copied_aside',
   'corrupt_not_copied',
+  'folder_unwritable',
 ] satisfies StateFileStatus[]
 
 /**

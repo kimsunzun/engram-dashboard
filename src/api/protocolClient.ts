@@ -157,7 +157,7 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === 'object' && raw !== null
 }
 
-/** Band ②, the account band (ADR-0395), the volume band (ADR-0399) or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
+/** Band ②, the account band (ADR-0395), the volume band (ADR-0399), the no-PC band or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
 function refusesCause(band: Band | null): boolean {
   return band !== null && (band.kind !== 'not_connected' || band.refused)
 }
@@ -264,7 +264,7 @@ export class ProtocolClient implements AgentClient {
 
   // ADR-0442: the shell is the one writer of the cause (its `ConnectionStatus`); it is read through, never kept here.
   get connectionError(): string | null {
-    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band or under ① `refused`.
+    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band, the no-PC band or under ① `refused`.
     if (this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)) return null
     return this.transport.connectionCause ?? null
   }

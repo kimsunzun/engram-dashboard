@@ -1,0 +1,111 @@
+//! The invokes a phone answers in its own way, under the names the PC's have (`crate::pc::commands`); what they answer without Tauri is in [`super::answers`].
+//! Not in the PC's test build: Tauri exports the helper macros of every command from the crate root, where the PC's of the same names stand.
+// ADR-0551
+
+use std::sync::Arc;
+
+use tauri::{AppHandle, State, Window};
+
+use crate::commands::layout::{RouterSubs, TauriEvents};
+use crate::commands::tab_drop::TauriDropShell;
+use crate::daemon_client::DaemonClient;
+use crate::layout::labels::PopupCounter;
+use crate::layout::{apply, LayoutState, UiMetrics};
+use crate::output_router::OutputRouter;
+use crate::tab_drop::wire::{TabDrop, TabDropReply};
+use crate::tab_drop::{self, DropBook, DropPorts};
+use crate::window_facts::{WindowFrame, WindowRoleReply};
+
+use super::answers::{status_of, DaemonStatusDto, FRAME, NO_POINTER, ROLE};
+use super::window::OneWindow;
+
+// ── The daemon ───────────────────────────────────────────────────────────────────────────────
+
+/// The PC's explicit start; a phone starts no daemon, so it attaches. The PC's options (`timeout_ms`, `console`) are not read.
+#[tauri::command]
+pub(crate) async fn daemon_start(client: State<'_, Arc<DaemonClient>>) -> Result<(), String> {
+    client.ensure().await.map_err(|e| e.to_string())
+}
+
+/// Alive = connected: from here nothing else of a daemon can be seen.
+#[tauri::command]
+pub(crate) fn daemon_status(client: State<'_, Arc<DaemonClient>>) -> DaemonStatusDto {
+    status_of(client.status().state)
+}
+
+// ── What the page measures ───────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub(crate) fn report_window_canvas(
+    window: Window,
+    state: State<'_, LayoutState>,
+    w: u32,
+    h: u32,
+) -> Result<(), String> {
+    apply::report_window_canvas(&state, window.label(), w, h)
+}
+
+#[tauri::command]
+pub(crate) fn report_ui_metrics(
+    window: Window,
+    state: State<'_, LayoutState>,
+    metrics: UiMetrics,
+) -> Result<(), String> {
+    apply::report_ui_metrics(&state, window.label(), metrics)
+}
+
+/// The system sizes the window, so a minimum is accepted and not used.
+#[tauri::command]
+pub(crate) fn report_window_min_width() {}
+
+/// The window is shown from the start; nothing waits for its first paint.
+#[tauri::command]
+pub(crate) fn webview_painted() {}
+
+// ── The window ───────────────────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub(crate) fn window_role() -> WindowRoleReply {
+    ROLE
+}
+
+#[tauri::command]
+pub(crate) fn window_frame() -> WindowFrame {
+    FRAME
+}
+
+/// The PC's `tab_drop` with its answer, for targets inside the window.
+// ADR-0296
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn tab_drop(
+    window: Window,
+    app: AppHandle,
+    layout: State<'_, LayoutState>,
+    book: State<'_, Arc<DropBook>>,
+    router: State<'_, Arc<OutputRouter>>,
+    counter: State<'_, Arc<PopupCounter>>,
+    client: State<'_, Arc<DaemonClient>>,
+    drop: TabDrop,
+) -> Result<TabDropReply, String> {
+    let ports = DropPorts {
+        state: &layout,
+        subs: &RouterSubs {
+            router: &router,
+            client: &client,
+        },
+        events: &TauriEvents { app: &app },
+        host: &OneWindow,
+        labels: &**counter,
+        shell: &TauriDropShell { app: &app },
+    };
+    Ok(tab_drop::handle(
+        &book,
+        &ports,
+        drop,
+        window.label(),
+        &NO_POINTER,
+        &tab_drop::source_frame(None),
+        None,
+    ))
+}

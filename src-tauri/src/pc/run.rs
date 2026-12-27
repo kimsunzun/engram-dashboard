@@ -90,7 +90,8 @@ fn boot_plugin(
     tauri::plugin::Builder::new(BOOT_PLUGIN_NAME)
         .setup(move |app, _api| {
             surface.attach(app.clone());
-            shell.boot(app);
+            // An unwritable folder shows here as the daemon that cannot start (ADR-0134 decision 4).
+            shell.boot(app, None);
             Ok(())
         })
         .build()

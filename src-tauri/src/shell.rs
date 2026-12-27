@@ -21,7 +21,7 @@ use crate::output_router::OutputRouter;
 use crate::settings::SettingsService;
 use crate::shell_surface::ShellSurface;
 use crate::state::boot_plugin::{Boot, StateSession};
-use crate::state::restore::{RestoreCoordinator, RestoreService};
+use crate::state::restore::{RestoreCoordinator, RestoreService, StateFileStatus};
 use crate::theme::{EffectiveThemes, ThemeControl};
 use crate::webview_env::WebviewEnv;
 
@@ -160,19 +160,20 @@ impl Shell {
             .register(self.launch_reasons.clone())
     }
 
-    /// The boot stage (TRD S21-storage §6-5 ⓪–⑥): log init, shell run lock, state file decision and model fill. Call it once, past the single-instance gate and before any window (canonical = the head of `state::boot_plugin`).
-    pub(crate) fn boot(&self, app: &AppHandle) {
+    /// The boot stage (TRD S21-storage §6-5 ⓪–⑥): log init, shell run lock, state file decision and model fill. Call it once, past the single-instance gate and before any window (canonical = the head of `state::boot_plugin`). `unwritable` = why the runner found the data folder unwritable ([`Boot::unwritable`]).
+    pub(crate) fn boot(&self, app: &AppHandle, unwritable: Option<String>) {
         Boot {
             layout: self.layout.clone(),
             labels: self.labels.clone(),
             session: self.session.clone(),
             restore: self.restore.clone(),
             settings: self.settings.clone(),
+            unwritable,
         }
         .start(app, self.paths.clone());
     }
 
-    /// Opens the writes, then makes and manages the output plane, the view bridge, the two window ports, and — when the client's runtime can be made — the daemon client with what needs it: launch blocks, preset drafts and the command table. Call it once, after [`Self::boot`] and before any window.
+    /// Opens the writes (not for an unwritable data folder), then makes and manages the output plane, the view bridge, the two window ports, and — when the client's runtime can be made — the daemon client with what needs it: launch blocks, preset drafts and the command table. Call it once, after [`Self::boot`] and before any window.
     /// It dials nothing and sends the daemon no UI language: the runner does both once it holds the client.
     pub(crate) fn connect(
         &self,
@@ -190,9 +191,7 @@ impl Shell {
         // ── Boot stage ⑦: start the writer (not started under a guard — §6-5 ③) ─────────────────────
         self.session.start_saver();
 
-        // Past the single-instance gate, so changing the disk is fine. The logger is up, so the logs loading collected (unwritable `settings.json`, folded values) go out here.
-        self.settings.enable_writes();
-        self.keybindings.enable_writes();
+        self.open_writes();
 
         let themes = crate::commands::settings::theme_control(app.clone(), self.themes.clone());
 
@@ -306,6 +305,18 @@ impl Shell {
             router,
             themes,
             client,
+        }
+    }
+
+    /// Opens the writes of the settings and the keybindings, unless the boot stage was told that the data folder cannot be written.
+    // Past the single-instance gate, so changing the disk is fine. The logger is up, so the logs loading collected (unwritable `settings.json`, folded values) go out here.
+    fn open_writes(&self) {
+        if self.restore.status().state_file == StateFileStatus::FolderUnwritable {
+            self.settings.log_load();
+            self.keybindings.log_load();
+        } else {
+            self.settings.enable_writes();
+            self.keybindings.enable_writes();
         }
     }
 
@@ -513,6 +524,32 @@ mod tests {
         registered.sort_unstable();
         expected.sort_unstable();
         assert_eq!(registered, expected);
+    }
+
+    #[test]
+    fn settings_and_keybindings_are_written_only_where_the_boot_stage_found_a_folder_it_can_write()
+    {
+        struct Quiet;
+        impl crate::keybindings::KeybindingsEvents for Quiet {
+            fn changed(&self, _: &crate::keybindings::KeybindingsSnapshot) {}
+        }
+        for (state_file, writes) in [
+            (StateFileStatus::Ok, true),
+            (StateFileStatus::FolderUnwritable, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let shell = Shell::load(DataLayout::new(dir.path()));
+            shell.restore.set_boot(None, state_file, writes);
+            shell.open_writes();
+
+            assert_eq!(shell.settings.set("ui.language", "ko").is_ok(), writes);
+            let row = serde_json::json!({ "row": { "key": "ctrl+k", "command": "tab.new" } });
+            let written =
+                crate::keybindings::write_and_notify(&shell.keybindings, &Quiet, 0, vec![row]);
+            assert_eq!(written.is_ok(), writes, "{written:?}");
+            let is_empty = std::fs::read_dir(dir.path()).unwrap().next().is_none();
+            assert_eq!(is_empty, !writes);
+        }
     }
 
     // The log half of the handle's registration; that Tauri answers `false` to a second value of one type is its contract, not measured here.
