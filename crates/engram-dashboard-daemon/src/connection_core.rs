@@ -64,7 +64,7 @@ use engram_dashboard_protocol::{
     EnvelopeFormat as WireEnvelopeFormat, InputCaps as WireInputCaps, ModelCaps as WireModelCaps,
     OutputCaps as WireOutputCaps, OwnerToken as WireOwnerToken,
     QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
-    QueuedInputRow as WireQueuedInputRow, RestartPolicy as WireRestartPolicy,
+    QueuedInputRow as WireQueuedInputRow, RequestIdAt, RestartPolicy as WireRestartPolicy,
     RestoreOutcome as WireRestoreOutcome, RestoreReport, RuntimeAdapterEntry, RuntimeEntry,
     RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState, SessionCaps as WireSessionCaps,
     SnapshotChunk as WireSnapshotChunk, SpawnDelivery, StructuredEvent as WireStructuredEvent,
@@ -122,7 +122,7 @@ pub trait OutboundSink: Send + Sync {
 
     /// Builds the output sink + replay drop flag to hand to the core `subscribe_from`.
     ///
-    /// Encoding differs per carrier (WS = binary frame, embedded = base64 PtyEvent). The returned `AtomicBool` says whether a
+    /// Encoding is the carrier's (WS = binary frame). The returned `AtomicBool` says whether a
     /// frame drop (try_send full) happened during the replay phase.
     fn make_output_sink(&self) -> (Arc<dyn OutputSink>, Arc<AtomicBool>);
 }
@@ -190,50 +190,18 @@ pub(crate) fn inbound_lane(cmd: &AgentCommand) -> InboundLane {
 /// The `request_id` to carry in the `Error` when refusing a received command without a reply (today: inbound lane saturation,
 /// `on_inbound_saturated` in `agent_conn`).
 ///
-/// Branches match the shell's pairing (`daemon_client::protocol_state::command_request_id`): the refusal wakes the sender's wait slot
-/// only with that slot's key. `None` = the sender sets no wait slot (`Error{request_id: None}`); a broken envelope is also `None`
-/// (ADR-0272 decision 6). ★No `_ =>`★: a silent `None` for a new variant would hang the sender until the deadline.
+/// The shell's pairing (`daemon_client::protocol_state::command_request_id`) reads the same list ([`AgentCommand::request_id_at`]).
+/// `None` = the sender sets no wait slot (`Error{request_id: None}`); a broken envelope is also `None` (ADR-0272 decision 6).
 // ADR-0272
 pub(crate) fn command_request_id(
     cmd: &AgentCommand,
 ) -> Option<engram_dashboard_protocol::RequestId> {
-    match cmd {
-        AgentCommand::Spawn { request_id, .. }
-        | AgentCommand::Kill { request_id, .. }
-        | AgentCommand::Interrupt { request_id, .. }
-        | AgentCommand::WriteStdin { request_id, .. }
-        | AgentCommand::AcquireInput { request_id, .. }
-        | AgentCommand::ReleaseInput { request_id, .. }
-        | AgentCommand::ListAgents { request_id }
-        | AgentCommand::StopDaemon { request_id, .. }
-        | AgentCommand::SpawnByCwd { request_id, .. }
-        | AgentCommand::ListProfiles { request_id }
-        | AgentCommand::CreateProfile { request_id, .. }
-        | AgentCommand::DeleteProfile { request_id, .. }
-        | AgentCommand::SpawnProfile { request_id, .. }
-        | AgentCommand::SetProfileAutoRestore { request_id, .. }
-        | AgentCommand::RenameProfile { request_id, .. }
-        | AgentCommand::ReparentProfile { request_id, .. }
-        | AgentCommand::GetSnapshot { request_id, .. }
-        | AgentCommand::SetEnvelopeFormat { request_id, .. }
-        | AgentCommand::RegisterCommands { request_id, .. }
-        | AgentCommand::UpdateCommands { request_id, .. }
-        | AgentCommand::ListCommands { request_id }
-        | AgentCommand::ListQueuedInputs { request_id, .. }
-        | AgentCommand::CancelQueuedInput { request_id, .. }
-        | AgentCommand::RefreshUsageLimits { request_id, .. } => Some(*request_id),
-        // The correlation key is inside the envelope (ADR-0272 decision 4).
-        AgentCommand::Command { envelope } => envelope_from_wire(envelope)
+    match cmd.request_id_at() {
+        RequestIdAt::Own(request_id) => Some(request_id),
+        RequestIdAt::InEnvelope(envelope) => envelope_from_wire(envelope)
             .ok()
             .map(|envelope| engram_dashboard_protocol::RequestId(envelope.request_id.0)),
-        AgentCommand::Resize { .. }
-        | AgentCommand::Subscribe { .. }
-        | AgentCommand::Unsubscribe { .. }
-        | AgentCommand::UsageSubscribe { .. }
-        | AgentCommand::SetUiLanguage { .. }
-        | AgentCommand::PeerSubscribe { .. }
-        // The sender's reply: the key inside belongs to a request this daemon issued, so the sender has no wait slot.
-        | AgentCommand::CommandOutcome { .. } => None,
+        RequestIdAt::Absent => None,
     }
 }
 
@@ -352,10 +320,10 @@ impl ConnectionSession {
     /// That field stays ignored even after slice B — removing it is a contract change with nothing to gain (ADR-0150 Impact).
     ///
     /// ★Not the authority★: the roster uses the value `attach` stored ([`CommandRoster::attached_owner`], ADR-0154); they agree only
-    /// because `attach` derives by the same rule ([`CommandRoster::owner_of`]). No production consumer remains — only the test that
-    /// checks what `attach` stores.
+    /// because `attach` derives by the same rule ([`CommandRoster::owner_of`]). Only the tests that check what `attach` stores call it.
     // ADR-0150
-    pub fn owner_token(&self) -> OwnerToken {
+    #[cfg(test)]
+    pub(crate) fn owner_token(&self) -> OwnerToken {
         CommandRoster::owner_of(self.conn_id)
     }
 }
@@ -551,7 +519,7 @@ fn caps_to_wire(c: &CoreCaps) -> WireCaps {
     }
 }
 
-fn status_to_wire(status: &CoreStatus) -> engram_dashboard_protocol::AgentStatus {
+pub(crate) fn status_to_wire(status: &CoreStatus) -> engram_dashboard_protocol::AgentStatus {
     use engram_dashboard_protocol::AgentStatus as W;
     match status {
         CoreStatus::Preparing { runtime } => W::Preparing {
@@ -1097,10 +1065,6 @@ pub(crate) fn core_report_to_wire(report: CoreRestoreReport) -> RestoreReport {
     }
 }
 
-pub(crate) fn core_status_to_wire(status: CoreStatus) -> engram_dashboard_protocol::AgentStatus {
-    status_to_wire(&status)
-}
-
 // ADR-0310: the owner mark of a registration packet is a protocol copy, moved here into the tool-crate type the roster uses.
 fn owner_from_wire(owner: WireOwnerToken) -> OwnerToken {
     OwnerToken(owner.0)
@@ -1187,6 +1151,13 @@ pub(crate) fn event_json(ev: &AgentEvent) -> Option<String> {
             tracing::error!("AgentEvent serialization failed: {e}");
             None
         }
+    }
+}
+
+/// One event to every connection; one that cannot be serialized is logged by [`event_json`] and not sent.
+pub(crate) fn broadcast_event(fanout: &dyn FrameFanout, ev: &AgentEvent) {
+    if let Some(text) = event_json(ev) {
+        fanout.broadcast_text(text);
     }
 }
 
@@ -1360,12 +1331,7 @@ impl ConnectionCore {
         fn reply(sink: &dyn OutboundSink, request_id: RequestId, result: Result<(), String>) {
             let ev = match result {
                 Ok(()) => AgentEvent::Ack { request_id },
-                Err(message) => AgentEvent::Error {
-                    request_id: Some(request_id),
-                    message,
-                    launch_blocked: None,
-                    created_agent_id: None,
-                },
+                Err(message) => error_event(Some(request_id), message),
             };
             let _ = sink.enqueue(Outbound::event(ev));
         }
@@ -1709,35 +1675,21 @@ impl ConnectionCore {
                     Ok(Ok(Created { activated, .. })) => spawned_event(request_id, &activated),
                     // The door check above already refused an id the registry does not accept; a change in between (a
                     //   plugin switched off) is refused here with the same wording.
-                    Ok(Err(CreateRefused::UnknownHarness { word, .. })) => AgentEvent::Error {
-                        request_id: Some(request_id),
-                        message: unknown_harness_text(
-                            self.harnesses.as_ref(),
-                            &word,
-                            "Not spawned.",
-                        ),
-                        launch_blocked: None,
-                        created_agent_id: None,
-                    },
-                    Ok(Err(CreateRefused::BlankProgram { text })) => AgentEvent::Error {
-                        request_id: Some(request_id),
-                        message: format!("{text} Not spawned."),
-                        launch_blocked: None,
-                        created_agent_id: None,
-                    },
-                    Ok(Err(CreateRefused::Mode { reason })) => AgentEvent::Error {
-                        request_id: Some(request_id),
-                        message: format!("{reason}. Not spawned."),
-                        launch_blocked: None,
-                        created_agent_id: None,
-                    },
+                    Ok(Err(CreateRefused::UnknownHarness { word, .. })) => error_event(
+                        Some(request_id),
+                        unknown_harness_text(self.harnesses.as_ref(), &word, "Not spawned."),
+                    ),
+                    Ok(Err(CreateRefused::BlankProgram { text })) => {
+                        error_event(Some(request_id), format!("{text} Not spawned."))
+                    }
+                    Ok(Err(CreateRefused::Mode { reason })) => {
+                        error_event(Some(request_id), format!("{reason}. Not spawned."))
+                    }
                     // Not reached: this door attaches the setting and judges no list.
-                    Ok(Err(CreateRefused::Presets(refusal))) => AgentEvent::Error {
-                        request_id: Some(request_id),
-                        message: format!("the presets were refused: {refusal:?}"),
-                        launch_blocked: None,
-                        created_agent_id: None,
-                    },
+                    Ok(Err(CreateRefused::Presets(refusal))) => error_event(
+                        Some(request_id),
+                        format!("the presets were refused: {refusal:?}"),
+                    ),
                     Ok(Err(CreateRefused::NotCreated(e))) => activation_error(
                         conn_id,
                         "SpawnByCwd",
@@ -2117,8 +2069,8 @@ impl ConnectionCore {
                 catalog_version,
                 request_id,
             } => {
-                // ★Do not revert `attached_owner` to `session.owner_token()` — no test catches it★: today both give the same log, and a diverging
-                // state (stored ≠ derived) cannot be made at this layer (the roster table is private to `command_roster`). Reverting would
+                // ★Do not replace `attached_owner` with the derived `CommandRoster::owner_of` — no test catches it★: today both give the same log, and a diverging
+                // state (stored ≠ derived) cannot be made at this layer (the roster table is private to `command_roster`). Replacing it would
                 // quietly let impersonation through in slice B (cause = the `note_claimed_owner` comment; the three tests calling that function
                 // directly bite the decision).
                 // ADR-0154
@@ -2164,7 +2116,7 @@ impl ConnectionCore {
                 removed,
                 request_id,
             } => {
-                // Do not revert `attached_owner` to `session.owner_token()` (see the same note in the registration arm).
+                // Do not replace `attached_owner` with the derived `CommandRoster::owner_of` (see the same note in the registration arm).
                 // ADR-0154
                 note_claimed_owner(
                     session,
@@ -2227,12 +2179,7 @@ impl ConnectionCore {
                     Ok(envelope) => envelope,
                     Err(e) => {
                         tracing::warn!(conn = conn_id, "cannot unpack the command envelope: {e}");
-                        let _ = sink.enqueue(Outbound::event(AgentEvent::Error {
-                            request_id: None,
-                            message: format!("invalid command envelope: {e}"),
-                            launch_blocked: None,
-                            created_agent_id: None,
-                        }));
+                        send_error(sink, None, format!("invalid command envelope: {e}"));
                         return DispatchFlow::Continue;
                     }
                 };
@@ -2268,12 +2215,7 @@ impl ConnectionCore {
                             conn = conn_id,
                             "cannot unpack the reply of the command outcome: {e}"
                         );
-                        let _ = sink.enqueue(Outbound::event(AgentEvent::Error {
-                            request_id: None,
-                            message: format!("invalid command reply: {e}"),
-                            launch_blocked: None,
-                            created_agent_id: None,
-                        }));
+                        send_error(sink, None, format!("invalid command reply: {e}"));
                         return DispatchFlow::Continue;
                     }
                 };
@@ -2299,12 +2241,7 @@ impl ConnectionCore {
                 } else {
                     tracing::debug!(conn = conn_id, %request_id, refusal, "command outcome refused (repeat)");
                 }
-                let _ = sink.enqueue(Outbound::event(AgentEvent::Error {
-                    request_id: None,
-                    message: refusal.into(),
-                    launch_blocked: None,
-                    created_agent_id: None,
-                }));
+                send_error(sink, None, refusal.to_string());
             }
 
             // Both branches call the same manager verbs as the bus `agent.listQueuedInputs` · `agent.cancelQueuedInput`; a failure puts the
@@ -2570,10 +2507,7 @@ pub(crate) fn sanitize_within(text: &str, max_chars: usize) -> String {
 
 /// The fanout port requires a non-blocking implementation, so it is safe to call from any context (pump/cleanup).
 pub(crate) fn broadcast_lease_changed(fanout: &dyn FrameFanout, agent_id: AgentId, held: bool) {
-    let ev = AgentEvent::InputLeaseChanged { agent_id, held };
-    if let Some(text) = event_json(&ev) {
-        fanout.broadcast_text(text);
-    }
+    broadcast_event(fanout, &AgentEvent::InputLeaseChanged { agent_id, held });
 }
 
 /// The real adapter of the roster notification port the `control/agent` route calls (ADR-0132).
@@ -2617,11 +2551,7 @@ impl engram_dashboard_agent::commands::RosterChanged for RosterFanout {
 /// only, as the usage sheet goes. The fanout never blocks (`FrameFanout` duty 1), which the port's contract needs: it is
 /// called on the library writer's thread.
 pub fn library_changed_port(fanout: Arc<dyn FrameFanout>) -> Box<dyn Fn() + Send + Sync> {
-    Box::new(move || {
-        if let Some(text) = event_json(&AgentEvent::LibraryChanged {}) {
-            fanout.broadcast_text(text);
-        }
-    })
+    Box::new(move || broadcast_event(fanout.as_ref(), &AgentEvent::LibraryChanged {}))
 }
 
 /// The harness registry's change listener over the all-connection fanout (ADR-0441): each change sends one
@@ -2630,11 +2560,7 @@ pub fn library_changed_port(fanout: Arc<dyn FrameFanout>) -> Box<dyn Fn() + Send
 pub fn harnesses_changed_port(
     fanout: Arc<dyn FrameFanout>,
 ) -> impl Fn(u64) + Send + Sync + 'static {
-    move |revision| {
-        if let Some(text) = event_json(&AgentEvent::HarnessesChanged { revision }) {
-            fanout.broadcast_text(text);
-        }
-    }
+    move |revision| broadcast_event(fanout.as_ref(), &AgentEvent::HarnessesChanged { revision })
 }
 
 /// The runtime store's listener over the all-connection fanout (ADR-0469): each push sends one
@@ -2644,11 +2570,12 @@ pub fn runtime_changed_port(
     fanout: Arc<dyn FrameFanout>,
 ) -> impl Fn(&CoreRuntimeSnapshot) + Send + Sync + 'static {
     move |snapshot| {
-        if let Some(text) = event_json(&AgentEvent::RuntimeChanged {
-            snapshot: runtime_snapshot_to_wire(snapshot),
-        }) {
-            fanout.broadcast_text(text);
-        }
+        broadcast_event(
+            fanout.as_ref(),
+            &AgentEvent::RuntimeChanged {
+                snapshot: runtime_snapshot_to_wire(snapshot),
+            },
+        );
     }
 }
 
@@ -2713,15 +2640,11 @@ fn broadcast_profile_list(fanout: &dyn FrameFanout, manager: &Arc<AgentManager>)
     let ev = AgentEvent::ProfileListUpdated {
         profiles: core_profiles_to_wire(manager.agent_snapshots()),
     };
-    if let Some(text) = event_json(&ev) {
-        fanout.broadcast_text(text);
-    }
+    broadcast_event(fanout, &ev);
 }
 
 fn broadcast_agent_list(fanout: &dyn FrameFanout, manager: &Arc<AgentManager>) {
-    if let Some(text) = event_json(&agent_list_event(manager)) {
-        fanout.broadcast_text(text);
-    }
+    broadcast_event(fanout, &agent_list_event(manager));
 }
 
 /// Emits the `Subscribe` refusal notice ([`AgentEvent::SubscribeFailed`]) — only caller: the `Err` branch of `subscribe_from` in
@@ -2742,17 +2665,25 @@ fn refuse_subscribe(sink: &dyn OutboundSink, agent_id: AgentId, reason: String) 
     }
 }
 
+/// The `Error` that carries wording only — no launch-block reasons, no created agent.
+fn error_event(
+    request_id: Option<engram_dashboard_protocol::RequestId>,
+    message: String,
+) -> AgentEvent {
+    AgentEvent::Error {
+        request_id,
+        message,
+        launch_blocked: None,
+        created_agent_id: None,
+    }
+}
+
 fn send_error(
     sink: &dyn OutboundSink,
     request_id: Option<engram_dashboard_protocol::RequestId>,
     message: String,
 ) {
-    let _ = sink.enqueue(Outbound::event(AgentEvent::Error {
-        request_id,
-        message,
-        launch_blocked: None,
-        created_agent_id: None,
-    }));
+    let _ = sink.enqueue(Outbound::event(error_event(request_id, message)));
 }
 
 pub fn hello_event(daemon_version: String) -> AgentEvent {
@@ -7093,7 +7024,7 @@ mod tests {
                 wire[0].status, expected_wire,
                 "variant {core_status:?} was converted to a different wire status"
             );
-            let direct = core_status_to_wire(core_status.clone());
+            let direct = status_to_wire(&core_status);
             assert_eq!(
                 direct, expected_wire,
                 "the direct conversion path must match too"

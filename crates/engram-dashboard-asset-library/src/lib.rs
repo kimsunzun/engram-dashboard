@@ -886,29 +886,6 @@ impl LibraryService {
         }
     }
 
-    /// One library preset on its own (the edit area — no agent: everything is shown, no format verdict), after the
-    /// first-scan entrance, over the catalog under one read lock; its folder entries are stat'ed afterwards, outside
-    /// the lock, on one read-computation budget. The folders of the mounts it reaches are stat'ed: one that is not there
-    /// is a skipped ④ row (`missing` / `not a folder`); one that is there but cannot be read blocks with a ④ row
-    /// ([`read_states`]).
-    pub fn resolve_preset(&self, preset: &LibPath) -> Resolution {
-        let want = Want {
-            backend: None,
-            mode: None,
-            default_preset: false,
-            presets: vec![AssetRef::Library(preset.clone())],
-            unparsed: Vec::new(),
-        };
-        self.resolve_wants(&[&want]).remove(0)
-    }
-
-    /// What agent `id` gets ([`LibraryService::resolve_agents`] for one agent).
-    pub fn resolve_agent(&self, id: AgentId) -> Option<Resolution> {
-        self.resolve_agents(&[id])
-            .pop()
-            .and_then(|(_, resolution)| resolution)
-    }
-
     /// What each agent gets (tree ⛔; `agent.presets` resolves the one profile it read the same way): one first-scan
     /// entrance, the stats of the mounts the attached library presets reach ([`reached_mounts`]), one read lock for all
     /// of them, then the folder
@@ -3220,6 +3197,29 @@ fn through_link_row(path: &LibPath) -> ListRow {
 /// Test views of the service.
 #[cfg(test)]
 impl LibraryService {
+    /// One library preset on its own (the edit area — no agent: everything is shown, no format verdict), after the
+    /// first-scan entrance, over the catalog under one read lock; its folder entries are stat'ed afterwards, outside
+    /// the lock, on one read-computation budget. The folders of the mounts it reaches are stat'ed: one that is not there
+    /// is a skipped ④ row (`missing` / `not a folder`); one that is there but cannot be read blocks with a ④ row
+    /// ([`read_states`]).
+    pub(crate) fn resolve_preset(&self, preset: &LibPath) -> Resolution {
+        let want = Want {
+            backend: None,
+            mode: None,
+            default_preset: false,
+            presets: vec![AssetRef::Library(preset.clone())],
+            unparsed: Vec::new(),
+        };
+        self.resolve_wants(&[&want]).remove(0)
+    }
+
+    /// What agent `id` gets ([`LibraryService::resolve_agents`] for one agent).
+    pub(crate) fn resolve_agent(&self, id: AgentId) -> Option<Resolution> {
+        self.resolve_agents(&[id])
+            .pop()
+            .and_then(|(_, resolution)| resolution)
+    }
+
     /// Plugs a changed port that counts its calls (ADR-0426) — the answer reads the count.
     pub(crate) fn count_changes(&self) -> Arc<std::sync::atomic::AtomicUsize> {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));

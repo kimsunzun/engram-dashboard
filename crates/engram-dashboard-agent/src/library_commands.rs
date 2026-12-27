@@ -35,11 +35,11 @@ use serde_json::{Map, Value};
 
 use crate::commands::{new_agent_preset_row, NewAgentPresetRow, RosterChanged};
 use crate::commands::{
-    reject_blanks, resolve, resolve_in, store_command_error, store_error, store_error_reason,
-    AgentAttachPresetArgs, AgentAttachPresetOk, AgentCommandHost, AgentDetachPresetArgs,
-    AgentDetachPresetOk, AgentFolderRow, AgentOutputFormat, AgentPresetsArgs, AgentPresetsOk,
-    AgentPresetsView, AgentRefRow, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentRosterRow,
-    Blank, DeleteItemRow, FileTextRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow,
+    reject_blanks, resolve, resolve_in, store_error_reason, store_refusal, AgentAttachPresetArgs,
+    AgentAttachPresetOk, AgentCommandHost, AgentDetachPresetArgs, AgentDetachPresetOk,
+    AgentFolderRow, AgentOutputFormat, AgentPresetsArgs, AgentPresetsOk, AgentPresetsView,
+    AgentRefRow, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentRosterRow, Blank,
+    DeleteItemRow, FileTextRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow,
     LaunchNoticeRow, LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk,
     LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk,
     LibraryFoldersArgs, LibraryFoldersOk, LibraryKind, LibraryListArgs, LibraryListOk,
@@ -1934,17 +1934,9 @@ fn verb_set_new_agent_preset(
         let written = host
             .set_new_agent_preset(next.clone(), &still)
             .map_err(|error| {
-                store_error(
-                    "set",
-                    &error,
-                    store_command_error(
-                        &error,
-                        format!(
-                            "could not set the preset attached to new agents: {} — it is unchanged",
-                            store_error_reason(PROFILES_FILE, &error)
-                        ),
-                    ),
-                )
+                store_refusal("set", &error, |reason| {
+                    format!("could not set the preset attached to new agents: {reason} — it is unchanged")
+                })
             })?;
         if let Some(changed) = written {
             // The registry-level value lives in the profile file: its change is a roster change for every client
@@ -2272,17 +2264,9 @@ pub(crate) fn refusal_error(command: &'static str, refusal: PortRefusal) -> Comm
             let clearable = RETRY_AFTER_CONDITION.contains(&reason.code.as_str());
             coded_error(command, class, &reason, clearable)
         }
-        PortRefusal::Store(error) => store_error(
-            command,
-            &error,
-            store_command_error(
-                &error,
-                format!(
-                    "{command}: {} — nothing was changed",
-                    store_error_reason(PROFILES_FILE, &error)
-                ),
-            ),
-        ),
+        PortRefusal::Store(error) => store_refusal(command, &error, |reason| {
+            format!("{command}: {reason} — nothing was changed")
+        }),
     }
 }
 

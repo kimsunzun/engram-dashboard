@@ -993,22 +993,6 @@ pub struct OutputChunk {
     pub data: Vec<u8>,
 }
 
-/// The PTY output wire format going to the frontend — base64-encoded for JSON compatibility. ※S12: a representation **only for Embedded
-///   (Tauri JSON Channel)**; base64 is a JSON Channel constraint, not a core concern — ChannelOutputSink receives OutputFrame (raw) and
-///   encodes it into this.
-///
-/// ★epoch★: like the WS binary frame header ([tag][agentId][epoch][seq]), every output frame carries the session epoch (OutputFrame.epoch
-///   as is). **Dropping** frame.epoch in encoding would flow embedded with epoch fixed at 0, mismatching SubscribeAck.current_epoch≥1
-///   (resume-fallback), and the ProtocolClient epoch
-/// guard (f.epoch !== st.epoch) would wipe out the output (Stage 3 BLOCKER 1). So frame.epoch must always be included, matching the WS path.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct PtyEvent {
-    pub agent_id: AgentId,
-    pub seq: u64,
-    pub epoch: u32,
-    pub data_b64: String,
-}
-
 /// core→sink output payload (S15 B5 payload-generic). Passed **borrowed** — core does not know the wire (ADR-0003).
 /// ★ADR-0002 (no assumption about output kind)★: output is not forced into terminal bytes — two branches Bytes/Event let the sink handle
 ///   each kind (Bytes→tag0 terminal frame, Event→tag1 structured frame, B7).
@@ -1221,7 +1205,7 @@ pub struct WriteOutcome {
 pub struct SinkError;
 
 /// PTY output delivery abstraction — isolated so headless tests work without a Tauri dependency. ※S12: wire encoding is the
-///   implementation's (ChannelOutputSink = base64 PtyEvent / the daemon frame sink = binary frame), so core is transport-agnostic.
+///   implementation's (the daemon frame sink = binary frame), so core is transport-agnostic.
 pub trait OutputSink: Send + Sync + 'static {
     /// ★Contract = never blocks — if it cannot send, do not wait; `SinkError`★. Two callers hold a lock (exceptions to ADR-0006
     ///   「send without holding a lock」): the replay of `OutputCore::subscribe` · `subscribe_from` (the subscribers lock) and the ACP link's
@@ -1379,25 +1363,5 @@ mod tests {
         assert!(caps.output.terminal_bytes);
         assert!(caps.session.cwd_env);
         assert!(!caps.model.select);
-    }
-
-    // ── PtyEvent — the embedded output frame's JSON, read by the frontend's `PtyEvent` (`src/api/types.ts`) ──
-    #[test]
-    fn pty_event_serializes_to_the_shape_the_frontend_reads() {
-        let event = PtyEvent {
-            agent_id: uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
-            seq: 7,
-            epoch: 2,
-            data_b64: "aGk=".to_string(),
-        };
-        assert_eq!(
-            serde_json::to_value(&event).unwrap(),
-            serde_json::json!({
-                "agent_id": "01234567-89ab-cdef-0123-456789abcdef",
-                "seq": 7,
-                "epoch": 2,
-                "data_b64": "aGk=",
-            })
-        );
     }
 }

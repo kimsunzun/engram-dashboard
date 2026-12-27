@@ -980,7 +980,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** decide between counting kept agents' preset references read-only (relink cannot edit them — ADR-0485 decision 2 says nothing edits kept entries) or recording it as an accepted limit in an ADR-0485 amendment.
 
 ### T-156. Observed only — judgment deferred
-- **Status:** Observed only — each line is an observation; a judgment (often an ADR) closes it. Moved from the former todo list (2026-12-01). The shape pins for `PtyEvent` and `InjectionRecord` landed in S60 (`de7fc1f2`, `8e6c960c`) and that line is removed.
+- **Status:** Observed only — each line is an observation; a judgment (often an ADR) closes it. Moved from the former todo list (2026-12-01). The shape pins for `PtyEvent` and `InjectionRecord` landed in S60 (`de7fc1f2`, `8e6c960c`) and that line is removed; S80 removed `PtyEvent` with its pin, unused.
 - **`TERM` is not set** — the core never assigns it, so claude inherits or guesses. No problem seen so far.
 - **The app vanished by itself** right after deleting a profile assigned to a live slot (no exit log; 2026-08-20 GUI measurement). Causation unconfirmed, not reproduced.
 - **Two lines of `main_loop` are uncovered** — the replay event apply call and the dispatch of its returned command; deleting them leaves every gate green.

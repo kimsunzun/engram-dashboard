@@ -26,9 +26,9 @@
 //! `set_split_ratio` lacking `SubscriptionSync` is not an omission but an expression of routing invariance (ADR-0066), and
 //! `close_window` lacking `LayoutEvents` is the fact that that path fires nothing at the frontend.
 //!
-//! The 8 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows` ·
-//! `layout_rows_of` · `agent_places`) have no mutation and take no port at all (the first four joined the v1 command scope by ADR-0156 decision 2
-//! · `list_splits` by ADR-0227 · the last three by TRD S28 §4-5).
+//! The 6 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows`)
+//! have no mutation and take no port at all (the first four joined the v1 command scope by ADR-0156 decision 2
+//! · `list_splits` by ADR-0227 · `layout_rows` by TRD S28 §4-5).
 //!
 //! The 2 measurement reports (`report_window_canvas` · `report_ui_metrics`) take no port either — they write to shell
 //! state but touch none of version · notices · subscriptions (measurement, not control — ADR-0227).
@@ -58,7 +58,7 @@ use super::reference_graph::{self as graph_viewers, GraphViewerOpened};
 use super::rows::{self, LayoutRow, RowFilter};
 use super::spatial::{resolve_spatial as resolve_spatial_token, SpatialToken};
 use super::tab_name::window_title;
-use super::target::{self, locate, seam_share, LocateError, Located, Place, Target};
+use super::target::{self, locate, seam_share, LocateError, Located, Target};
 use super::tree::{self, SplitInfo};
 use super::types::{
     SettingsTabId, SlotContent, SplitDir, SplitRatioApplied, SplitRatioOutcome, UiMetrics,
@@ -2813,18 +2813,6 @@ pub fn agent_display_name(state: &LayoutState, agent_id: Uuid) -> Option<String>
 pub fn layout_rows(state: &LayoutState, filter: &RowFilter) -> Result<Vec<LayoutRow>, String> {
     let mgr = state.0.lock().map_err(|e| e.to_string())?;
     Ok(rows::layout_rows(&mgr, filter))
-}
-
-/// Takes [`rows::rows_of_views`] in one lock. ★Do not use it for a docking command's answer★: it is a different lock from the docking, so writes in between can mix in (use the outcome's [`DockOutcome::rows`], same lock).
-pub fn layout_rows_of(state: &LayoutState, views: &[ViewId]) -> Result<Vec<LayoutRow>, String> {
-    let mgr = state.0.lock().map_err(|e| e.to_string())?;
-    Ok(rows::rows_of_views(&mgr, views))
-}
-
-/// Takes [`target::agent_places`] in one lock. ★Do not use it to pick the apply target★: it runs after the lock was released and may change in between (picking belongs to the target-edition write inside its own lock).
-pub fn agent_places(state: &LayoutState, agent: Uuid) -> Result<Vec<Place>, String> {
-    let mgr = state.0.lock().map_err(|e| e.to_string())?;
-    Ok(target::agent_places(&mgr, agent))
 }
 
 // ── Boot title ────────────────────────────────────────────────────────────────
