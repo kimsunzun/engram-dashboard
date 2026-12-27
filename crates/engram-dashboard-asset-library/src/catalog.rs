@@ -414,7 +414,7 @@ pub(crate) fn hook_file_name(name: &str) -> bool {
 }
 
 /// The folder-level kind rule — the one place a folder below a mount's top is judged from the names of the files directly
-/// in it (the scan, `ops.rs` `reclassify` and `reread_file` all ask it): a `SKILL.md` makes it a skill, else a
+/// in it (the scan, `ops/catalog_update.rs` `reclassify` and `reread_file` all ask it): a `SKILL.md` makes it a skill, else a
 /// `hooks.json` a hook, else it is no item. Answers the folder item's kind and the marker file's name as given.
 // ADR-0420
 pub(crate) fn folder_marker<'n>(

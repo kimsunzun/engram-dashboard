@@ -1,6 +1,6 @@
 //! What a mount's `.trash` holds and how Engram touches it (ADR-0409 — ADR-0400 decision 23, ADR-0320 as amended): the
 //! trash lock and its waiting count, the trash-folder check, bundle ids, the bundle record, the bundle shell, the view
-//! and the `.git/info/exclude` line, and emptying and permanent delete. The file operations (`ops.rs`) stand on these;
+//! and the `.git/info/exclude` line, and emptying and permanent delete. The file operations (`ops.rs`, `ops/`) stand on these;
 //! nothing here takes the library lock (the view and emptying read the mount list in one brief read lock).
 //!
 //! ## Rules (invariants)
