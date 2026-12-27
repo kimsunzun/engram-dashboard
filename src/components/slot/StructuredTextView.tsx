@@ -1,9 +1,9 @@
 // ADR-0050: structured chat render dispatch. Benchmark look = the Claude Code VSCode extension (first approximation, the user
 //   adjusts afterward from screenshots). Own implementation — no external ports.
 //
-// ★This file's responsibility★: **pure render** — subscription/accumulation is RichSlot's concern.
+// ★This file's responsibility★: **pure render** — subscription/accumulation of the output is RichSlot's concern. The one subscription here is the UI language (ADR-0373).
 
-import { useState, type ComponentType, type ReactNode } from 'react'
+import { memo, useState, type ComponentType, type ReactNode } from 'react'
 import {
   AlertTriangle,
   Bot,
@@ -29,6 +29,7 @@ import {
 import { cn } from '@/lib/utils'
 import { PLACEHOLDER_ERROR_MESSAGE } from '../../api/wsFrame'
 import { t } from '../../i18n'
+import { useLanguage } from '../../i18n/react'
 import {
   normalizeToolCategory,
   type StructuredItem,
@@ -554,7 +555,8 @@ function renderItem(item: StructuredItem, runPos: RailRunPosition | null): React
   }
 }
 
-export function StructuredTextView({
+/** Memoized so that typing in the input box does not redraw the conversation — its props must keep their identity while only the draft changes (`RichSlot`). */
+export const StructuredTextView = memo(function StructuredTextView({
   items,
   streaming = false,
   slotId,
@@ -570,6 +572,8 @@ export function StructuredTextView({
    */
   onGroupToggle?: (isLast: boolean) => void
 }) {
+  // ADR-0373: memo boundary over `t()` text, the rows included — re-render on a language change.
+  useLanguage()
   // ADR-0239: bundling is derived during render — neither the accumulator nor the backend makes bundles, and `ToolGroupRow` reads the expansion state.
   const rows = groupToolRuns(items, streaming, rowKindOf)
   // ADR-0051: the rail run positions are extracted in advance by pure computation (derived during render — not state/effect, keeping ADR-0050 purity).
@@ -613,4 +617,4 @@ export function StructuredTextView({
       {bottomSpacer && <div aria-hidden data-chat-bottom-spacer="1" className="h-3" />}
     </div>
   )
-}
+})
