@@ -8,7 +8,7 @@ const h = vi.hoisted(() => {
   const listeners = new Map<string, Set<Listener>>()
   const state = {
     listenCalls: 0,
-    capturedChannel: null as { onmessage: ((m: ArrayBuffer) => void) | null } | null,
+    capturedChannel: null as { onmessage: ((m: ArrayBuffer | number[]) => void) | null } | null,
     subscribeOutputCalls: 0,
     forwardReply: null as unknown,
     forwardShouldReject: false,
@@ -35,7 +35,7 @@ const h = vi.hoisted(() => {
     peerCacheReply: null as unknown,
   }
   class FakeChannel {
-    onmessage: ((m: ArrayBuffer) => void) | null = null
+    onmessage: ((m: ArrayBuffer | number[]) => void) | null = null
   }
   return { listeners, state, FakeChannel }
 })
@@ -89,7 +89,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
   }
   if (cmd === 'subscribe_output') {
     h.state.subscribeOutputCalls += 1
-    h.state.capturedChannel = args?.channel as { onmessage: ((m: ArrayBuffer) => void) | null }
+    h.state.capturedChannel = args?.channel as { onmessage: ((m: ArrayBuffer | number[]) => void) | null }
     if (h.state.subscribeOutputGate) {
       await new Promise<void>((resolve) => {
         h.state.subscribeOutputResolvers.push(resolve)
@@ -127,6 +127,7 @@ import daemonClientSource from '../../src-tauri/src/daemon_client/mod.rs?raw'
 import { OutcomeUnknownError } from './agentClient'
 import { ProtocolClient } from './protocolClient'
 import { SHELL_SENT_OUTCOME_UNKNOWN, TauriTransport } from './tauriTransport'
+import { joinOutputFrames } from './testing/outputMessage'
 import type { InboundMessage } from './transport'
 
 const AGENT = '12345678-9abc-def0-1234-56789abcdef0'
@@ -176,6 +177,11 @@ function buildMarker(opts: {
   view.setUint8(29, flags)
   view.setBigUint64(30, opts.replayFrom ?? 0n, false)
   return buf
+}
+
+/** One message of the shell carrying `frames`, through the registered output Channel. */
+function deliver(...frames: ArrayBuffer[]): void {
+  h.state.capturedChannel!.onmessage!(joinOutputFrames(...frames))
 }
 
 beforeEach(() => {
@@ -615,12 +621,12 @@ function rustReplyTimeoutText(seconds: number): string {
 }
 
 describe('TauriTransport output plane (③-b, HIGH-1)', () => {
-  it('output Channel.onmessage (raw frame) → decodeOutputFrame → output InboundMessage', async () => {
+  it('output Channel.onmessage (message of one frame) → decodeOutputFrame → output InboundMessage', async () => {
     const t = new TauriTransport()
     const got: InboundMessage[] = []
     t.onMessage((m) => got.push(m))
     await t.start()
-    h.state.capturedChannel!.onmessage!(buildFrame({ agentId: AGENT, epoch: 3, seq: 9, payload: new Uint8Array([0x41]) }))
+    deliver(buildFrame({ agentId: AGENT, epoch: 3, seq: 9, payload: new Uint8Array([0x41]) }))
     const out = got.find((m) => m.kind === 'output')
     expect(out).toMatchObject({ kind: 'output', agentId: AGENT, epoch: 3, seq: 9 })
     expect(Array.from((out as { bytes: Uint8Array }).bytes)).toEqual([0x41])
@@ -632,8 +638,67 @@ describe('TauriTransport output plane (③-b, HIGH-1)', () => {
     t.onMessage((m) => got.push(m))
     await t.start()
     const bad = new ArrayBuffer(5) // Shorter than the header length → decode null.
-    h.state.capturedChannel!.onmessage!(bad)
+    deliver(bad)
     expect(got.find((m) => m.kind === 'output')).toBeUndefined()
+  })
+
+  /** A started transport and what it raised, one word per message: `output <seq>` · `marker <gen>`. */
+  async function startedWithLog(): Promise<string[]> {
+    const t = new TauriTransport()
+    const got: string[] = []
+    t.onMessage((m) => {
+      if (m.kind === 'output') got.push(`output ${m.seq}`)
+      if (m.kind === 'replayBoundary') got.push(`marker ${m.gen}`)
+    })
+    await t.start()
+    return got
+  }
+  const frame = (seq: number): ArrayBuffer => buildFrame({ agentId: AGENT, epoch: 3, seq })
+  const marker = (gen: bigint): ArrayBuffer => buildMarker({ agentId: AGENT, epoch: 3, gen })
+
+  it('the frames and markers of one message are raised in the order they stand in it', async () => {
+    const got = await startedWithLog()
+    deliver(frame(1), frame(2), marker(7n), frame(3))
+    deliver()
+    deliver(frame(4))
+    expect(got).toEqual(['output 1', 'output 2', 'marker 7', 'output 3', 'output 4'])
+  })
+
+  it("a message that comes as a number array (Tauri's fallback) is read the same way", async () => {
+    const got = await startedWithLog()
+    h.state.capturedChannel!.onmessage!(Array.from(new Uint8Array(joinOutputFrames(frame(1), marker(7n)))))
+    expect(got).toEqual(['output 1', 'marker 7'])
+  })
+
+  it('a frame that does not decode is skipped alone', async () => {
+    const got = await startedWithLog()
+    deliver(frame(1), new ArrayBuffer(5), frame(2))
+    expect(got).toEqual(['output 1', 'output 2'])
+  })
+
+  it('a cut message gives the frames before the cut and does not throw', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const got = await startedWithLog()
+    h.state.capturedChannel!.onmessage!(joinOutputFrames(frame(1), frame(2)).slice(0, -1))
+    expect(got).toEqual(['output 1'])
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  // A throw out of onmessage would end a real Channel for good (the comment at `doRegisterOutputChannel`).
+  it('a frame whose handling throws is logged, and the frames behind it are still raised', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const t = new TauriTransport()
+    const got: number[] = []
+    t.onMessage((m) => {
+      if (m.kind !== 'output') return
+      if (m.seq === 1) throw new Error('a view broke')
+      got.push(m.seq)
+    })
+    await t.start()
+    expect(() => deliver(frame(1), frame(2))).not.toThrow()
+    deliver(frame(3))
+    expect(got).toEqual([2, 3])
+    expect(error).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -772,7 +837,7 @@ describe('TauriTransport replay boundary marker (tag=255 → replayBoundary)', (
     const got: InboundMessage[] = []
     t.onMessage((m) => got.push(m))
     await t.start()
-    h.state.capturedChannel!.onmessage!(
+    deliver(
       buildMarker({ agentId: AGENT, epoch: 7, gen: 42n, truncated: true, failed: false }),
     )
     const marker = got.find((m) => m.kind === 'replayBoundary')
@@ -796,7 +861,7 @@ describe('TauriTransport replay boundary marker (tag=255 → replayBoundary)', (
     const got: InboundMessage[] = []
     t.onMessage((m) => got.push(m))
     await t.start()
-    h.state.capturedChannel!.onmessage!(
+    deliver(
       buildMarker({ agentId: AGENT, epoch: 7, gen: 43n, continuesConversation: true }),
     )
     expect(got.find((m) => m.kind === 'replayBoundary')).toMatchObject({
@@ -812,7 +877,7 @@ describe('TauriTransport replay boundary marker (tag=255 → replayBoundary)', (
     const got: InboundMessage[] = []
     t.onMessage((m) => got.push(m))
     await t.start()
-    h.state.capturedChannel!.onmessage!(
+    deliver(
       buildMarker({ agentId: AGENT, epoch: 7, gen: 44n, replayFrom: 40n }),
     )
     expect(got.find((m) => m.kind === 'replayBoundary')).toMatchObject({ gen: 44n, replayFrom: 40 })
@@ -823,7 +888,7 @@ describe('TauriTransport replay boundary marker (tag=255 → replayBoundary)', (
     const got: InboundMessage[] = []
     t.onMessage((m) => got.push(m))
     await t.start()
-    h.state.capturedChannel!.onmessage!(buildMarker({ agentId: AGENT, epoch: 1, gen: 9n, failed: true }))
+    deliver(buildMarker({ agentId: AGENT, epoch: 1, gen: 9n, failed: true }))
     expect(got.find((m) => m.kind === 'replayBoundary')).toMatchObject({ failed: true, gen: 9n })
   })
 })

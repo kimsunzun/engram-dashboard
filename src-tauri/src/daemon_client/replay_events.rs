@@ -25,8 +25,8 @@ pub enum ReplayFollowUp {
 
 /// Applies the daemon's three replay events (`SubscribeAck` · `ReplayComplete` · `SubscribeFailed`) to the single-flight state and hands the boundary marker for the windows to `deliver`.
 /// Why the three arms live in one function: inline in the driver's event handling they are reachable only through a connection, and a rule nobody can cheaply drive goes untested — the refusal arm once could be deleted with every test still green. Here the harness drives them without a connection; the driver keeps the call and the write of the returned `Subscribe`.
-/// `deliver` is a parameter: the real delivery (`output_channel::send_to_windows`) needs a `tauri::ipc::Channel` the harness cannot build; which windows (`router.targets`) and which bytes are decided here, so the harness captures those two.
-/// A marker takes the binary frames' path (ADR-0046) — through the event port (`events`) it would lose its place in the order, so production's `deliver` is the binary fan-out function itself.
+/// `deliver` is a parameter: the real delivery (the driver's `output_batch`, then `output_channel::send_to_windows`) needs a `tauri::ipc::Channel` the harness cannot build; which windows (`router.targets`) and which bytes are decided here, so the harness captures those two.
+/// A marker takes the binary frames' path (ADR-0046) — through the event port (`events`) it would lose its place in the order, so production's `deliver` is the same one the binary frames get.
 pub fn apply_replay_event(
     ev: &AgentEvent,
     flight: &mut ReplayFlightSet,
