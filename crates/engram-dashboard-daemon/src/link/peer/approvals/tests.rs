@@ -2166,7 +2166,7 @@ fn assert_lines(body: &str, lines: &[&str]) {
 }
 
 /// An agent's `--enabled true` alone is the turn-on request: its own kind, and its body lists every method that starts, each with what
-///   it announces, contacts or opens. With none on, that is Same network, which the switch turns on (ADR-0548 d5).
+///   it announces, contacts or opens. Same network is always one of them: the switch turns it on (ADR-0548 d5).
 #[test]
 fn the_enable_question_lists_the_methods_that_start_with_it() {
     let patch = NetworkPatch {
@@ -2229,11 +2229,33 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
         relay_on: true,
         ..NetworkSettings::default()
     };
-    let relay_only = enable_question(&relay_only, Some("DESKTOP-1"));
+    let asked = enable_question(&relay_only, Some("DESKTOP-1"));
+    assert_lines(
+        &asked.en.body,
+        &[
+            "Same network: off → on — announced as \"DESKTOP-1\"",
+            "Relay server: on — n0's public servers (default)",
+        ],
+    );
     assert!(
-        !relay_only.en.body.contains("ame network"),
-        "another method is on, so Same network stays off: {}",
-        relay_only.en.body
+        asked
+            .en
+            .body
+            .contains("PCs on the same network can then see this PC's name and ID."),
+        "{}",
+        asked.en.body
+    );
+    // The same when the request names other fields too.
+    let (en, _) = network_question(
+        &relay_only,
+        &NetworkPatch {
+            lookup_on: Some(true),
+            ..patch.clone()
+        },
+    );
+    assert_lines(
+        &en,
+        &["Same network: off → on — announced as \"DESKTOP-1\""],
     );
     // Naming anything besides `enabled: true` is an ordinary network change.
     let more = NetworkPatch {
@@ -2344,6 +2366,37 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
             .contains("turns on connections to other PCs"),
         "{}",
         damaged.en.body
+    );
+}
+
+/// ADR-0548 d5: turning the switch on brings Same network with it, so the switch alone is what is missing while it is off; a method is
+///   named only for a switch that is on already, and never for a damaged file, whose defaults have the switch off.
+#[test]
+fn the_accept_question_names_what_still_has_to_be_turned_on() {
+    let off = NetworkSettings::default();
+    let switch_only = NetworkSettings {
+        enabled: true,
+        ..NetworkSettings::default()
+    };
+    for network in [&off, &switch_only] {
+        let q = text::accept_list_question(false, &[], Some(network), "r1");
+        assert_eq!(
+            q.en.consequence,
+            "Accepting keeps this list as it is now. Connections to other PCs stay off until you turn on “Connect with other PCs” or, if it is on, a connection method.",
+        );
+        assert_eq!(
+            q.ko.consequence,
+            "받아들이면 지금 목록이 그대로 유지됩니다. 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 「다른 PC와 연결」을 켜세요. 이미 켜져 있으면 연결 방법을 하나 켜세요.",
+        );
+    }
+    let damaged = text::accept_list_question(true, &[], Some(&switch_only), "r1");
+    assert_eq!(
+        damaged.en.consequence,
+        "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until you turn on “Connect with other PCs”.",
+    );
+    assert_eq!(
+        damaged.ko.consequence,
+        "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 「다른 PC와 연결」을 켜세요.",
     );
 }
 

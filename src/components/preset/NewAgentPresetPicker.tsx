@@ -24,7 +24,7 @@ import { lastPart, samePath } from '../../lib/libraryPath'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { useSettingSend } from '../../slots/settings/useSettingSend'
-import type { Refusal } from '../ui/daemonWait'
+import { tagged, type Refusal } from '../ui/daemonWait'
 import { SelectButton } from '../ui/Field'
 import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
@@ -115,7 +115,7 @@ function Picker() {
       const n = ++sent.current
       writing.current = true
       try {
-        const answer = await agentClient.busCommand('agent.setNewAgentPreset', { preset: patch.preset ?? null })
+        const answer = await tagged('newAgentPreset', () => agentClient.busCommand('agent.setNewAgentPreset', { preset: patch.preset ?? null }))
         return take(n, { status: 'ready', preset: chosen(answer) }) ?? undefined
       } catch (e) {
         // The read after no answer stands in for the one asked for meanwhile.

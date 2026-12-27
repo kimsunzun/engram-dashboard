@@ -365,6 +365,20 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
+  it.each([null, 'p-1'])('AgentList — the delete question (an agent under it: %s)', parent => {
+    useAgentStore.setState({
+      agents: [],
+      agentsLoaded: true,
+      profiles: [profile('p-1', 'alpha'), { ...profile('p-2', 'beta'), parent_id: parent }],
+      profilesLoaded: true,
+    })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="p-1"]') as HTMLElement)
+    fireEvent.click(document.querySelector('[data-agent-row-menu-item="cancelReserved"]') as HTMLElement)
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
   it('AgentList — the empty list', () => {
     useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [], profilesLoaded: true })
     render(<AgentList />)

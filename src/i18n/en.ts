@@ -107,6 +107,10 @@ export const en = {
     rowKill: 'Stop', // Running row.
     rowRename: 'Rename', // Running/reserved row (ADR-0061).
     rowRestart: 'Restart (coming soon)', // Disabled — no backend command yet.
+    // The question before a delete; its button is `rowCancelReserved`.
+    deleteTitle: 'Delete “{name}”?',
+    deleteBody: 'This cannot be undone.',
+    deleteBodyWithChildren: 'This cannot be undone. The agents under it are not deleted; they move up one level.',
     doubleClickToActivate: 'Double-click to activate (spawn).', // Reserved-row title hint.
     // Row glyph (spinning) while waiting for the answer — hover text and accessible name. Reading the optimistic `Running`
     //   aloud would bring back by sound the lie removed from the screen, so this span replaces the status word.
@@ -531,7 +535,7 @@ export const en = {
     newKeyTitle: 'Make a new ID key?',
     newKeyBody: 'This PC’s ID changes. Every other PC must remove the old ID and add this PC again.',
     newKeyConfirm: 'Make a new key',
-    turnOnHint: 'Turn on “Connect with other PCs” and a connection method to connect.',
+    turnOnHint: 'Turn on “Connect with other PCs” to connect. If it is on, turn on a connection method.',
     tryAgain: 'Try again',
     // The add and edit dialogs.
     idHint: 'On the other PC, copy the ID from Settings › PC connection › This PC.',
@@ -617,7 +621,7 @@ export const en = {
     reaskedPending: 'Nothing was changed — the same change is already waiting as another request.',
     reaskedNotAsked: 'Nothing was changed — this request would now do something else, and it couldn’t be asked again.',
     questionChanged: 'The question changed before your answer arrived, so nothing was done. Read it again.',
-    refusalLinkOff: 'Turn on “Connect with other PCs” and a connection method, then try again.',
+    refusalLinkOff: 'Turn on “Connect with other PCs”, or a connection method if it is on, then try again.',
     refusalLinkDown: 'PC connection isn’t running right now.',
     refusalCheckValue: 'Check the value and try again.',
     refusalNotListed: 'It’s no longer in the list.',

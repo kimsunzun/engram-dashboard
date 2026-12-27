@@ -1597,8 +1597,8 @@ fn an_agents_turn_on_is_an_enable_request() {
     );
 }
 
-/// ADR-0548 d5: the switch going on turns Same network on when no method is on — for the page and for an agent's request alike, whose
-///   question shows it — and leaves the settings alone when a method is on or the call names `lan`.
+/// ADR-0548 d5: the switch going on turns Same network on, whatever methods are on — for the page and for an agent's request alike,
+///   whose question shows it — unless the call names `lan` or the switch was on already.
 #[test]
 fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
     let network = |rig: &Rig| rig.ops.state.lock().unwrap().network.clone();
@@ -1612,7 +1612,7 @@ fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
         (
             json!({ "enabled": true, "relay_on": true }),
             NetworkSettings::default(),
-            false,
+            true,
         ),
         (
             json!({ "enabled": true }),
@@ -1620,7 +1620,7 @@ fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
                 direct: true,
                 ..NetworkSettings::default()
             },
-            false,
+            true,
         ),
         (
             json!({ "enabled": true }),

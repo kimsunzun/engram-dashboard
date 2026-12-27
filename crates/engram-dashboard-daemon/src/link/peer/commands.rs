@@ -61,8 +61,8 @@ declare_commands! {
     //   `popup` (ADR-0468). v4: `peer.ignore` (ADR-0506); the accept-new window (`peer.acceptNew`, `accept_new`, the `acceptNew` and
     //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`. v5: a request row's question in
     //   fields, `put_off` and `presentation` (ADR-0549), which `peer.approve` / `peer.deny` take back; `peer.deny` answers `put_off` for
-    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on when
-    //   no method is on (ADR-0548).
+    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on
+    //   (ADR-0548).
     catalog_version: 5;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
@@ -264,8 +264,8 @@ declare_commands! {
         message: String,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` turns
-    /// Same network on too when no method is on and `--lan` is not given. An agent's call only requests it.
+    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` over a
+    /// switch that is off turns Same network on too unless `--lan` is given. An agent's call only requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {

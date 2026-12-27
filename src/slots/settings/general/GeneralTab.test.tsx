@@ -127,14 +127,23 @@ describe('GeneralTab', () => {
     act(() => askedLeave()!.settle(false))
   })
 
-  it('a refused write shows why in the row and the language in use stays', async () => {
-    act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
-    render(<GeneralTab />)
-    ipc.invoke.mockImplementationOnce(async () => {
-      throw 'could not write the settings file: disk full'
-    })
-    await choose(new Intl.DisplayNames(['ko'], { type: 'language' }).of('ko')!)
-    expect(screen.getByRole('alert').textContent).toBe(en.settings.setFailed.replace('{error}', 'could not write the settings file: disk full'))
-    expect(select().textContent).toBe('English')
+  // ADR-0519: logged under the name of this setting.
+  it('a refused write shows why in the row, is logged once and the language in use stays; the line goes once that language is in use', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
+      render(<GeneralTab />)
+      ipc.invoke.mockImplementationOnce(async () => {
+        throw 'could not write the settings file: disk full'
+      })
+      await choose(new Intl.DisplayNames(['ko'], { type: 'language' }).of('ko')!)
+      expect(screen.getByRole('alert').textContent).toBe(en.settings.setFailed.replace('{error}', 'could not write the settings file: disk full'))
+      expect(select().textContent).toBe('English')
+      expect(warn.mock.calls).toEqual([['[language] refused:', JSON.stringify('could not write the settings file: disk full')]])
+      act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'ko' }] }))
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

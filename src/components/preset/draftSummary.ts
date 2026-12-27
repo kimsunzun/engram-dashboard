@@ -1,8 +1,9 @@
 // Which presets hold unsaved drafts, for this window's surfaces — "N unsaved ▾", the row ● and the tab dot (SD9): the dirty drafts of
 //   each daemon a surface asked about, read from the shell (`draft_list`) and kept by its `drafts:changed` events, with the ⚠ of
-//   `drafts:unwritten`. The events carry no sequence number, so the list is read again whenever the library screens re-read
-//   (`invalidateLibrary` — a library change, the link coming back, a window focus); a read and an event crossing may show the older
-//   state until the next one (handover — known).
+//   `drafts:unwritten`. The list is read again whenever the library screens re-read (`invalidateLibrary` — a library change, the link
+//   coming back, a window focus).
+// ★A list answer an event overtook is not shown★ (`read`): neither carries a sequence number, so it may be the older of the two. The
+//   event stands and the list is read again. Two events are taken in the order they arrive.
 // ADR-0525 · ADR-0338 decision 10
 
 import { useMemo } from 'react'
@@ -13,6 +14,7 @@ import {
   EVT_DRAFTS_UNWRITTEN,
   draftFailureText,
   presetDrafts,
+  type DraftList,
   type DraftsChanged,
   type DraftsUnwritten,
 } from '../../api/presetDrafts'
@@ -39,6 +41,8 @@ const useStore = create<SummaryState>(() => ({ daemons: {}, unwritten: false, re
 /** The daemons a surface asked about — read again on each library re-read. */
 const watched = new Set<string>()
 let listening: Promise<boolean> | null = null
+/** How many events were applied — a list answer is current only if none was since its read was sent. */
+let events = 0
 
 function setRow(daemonId: string, path: string, row: UnsavedRow | null): void {
   useStore.setState(s => {
@@ -69,13 +73,18 @@ function listen(): void {
             console.warn(`[draftSummary] ${EVT_DRAFTS_CHANGED}: not the notice shape — dropped`, raw)
             return
           }
+          events += 1
           setRow(raw.daemon_id, raw.path, raw.dirty ? { path: raw.path, saving: raw.saving } : null)
         }),
       )
       releases.push(
         await presetDrafts.listen(EVT_DRAFTS_UNWRITTEN, raw => {
-          if (isUnwritten(raw)) useStore.setState({ unwritten: raw.failed })
-          else console.warn(`[draftSummary] ${EVT_DRAFTS_UNWRITTEN}: not the notice shape — dropped`, raw)
+          if (!isUnwritten(raw)) {
+            console.warn(`[draftSummary] ${EVT_DRAFTS_UNWRITTEN}: not the notice shape — dropped`, raw)
+            return
+          }
+          events += 1
+          useStore.setState({ unwritten: raw.failed })
         }),
       )
       return true
@@ -90,8 +99,15 @@ function listen(): void {
 
 /** Reads `daemonId`'s list; `false` = the read failed (logged). */
 async function read(daemonId: string): Promise<boolean> {
+  // Before the events are heard, one between the answer and the registration would be missed.
+  await listening
   try {
-    const list = await presetDrafts.list(daemonId)
+    let list: DraftList
+    let sentAt: number
+    do {
+      sentAt = events
+      list = await presetDrafts.list(daemonId)
+    } while (events !== sentAt)
     const rows: Record<string, UnsavedRow> = {}
     for (const row of list.drafts) rows[pathKey(row.path)] = { path: row.path, saving: row.saving }
     useStore.setState(s => ({ daemons: { ...s.daemons, [daemonId]: rows }, unwritten: list.unwritten, read: { ...s.read, [daemonId]: true } }))

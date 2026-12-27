@@ -97,6 +97,7 @@ import { reportRefusedCreate } from '../../lib/launchFeedback'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { POPUP_SELECTOR } from '../../keymap/areas'
+import { MODAL_GUARD_MS } from '../ui/Modal'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
 import '../../keymap/coreBindings'
 import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
@@ -1103,14 +1104,96 @@ describe('open safety net — control-slot focus excluded (selectOpenTarget)', (
 })
 
 // ── FIX#3: reserved row "delete" → deleteProfile (regression restored) ────────────────────────
-//   The menu label is 'delete' (rowCancelReserved). The behavior is deleteProfile as is.
+//   The menu label is 'delete' (rowCancelReserved). The behavior is deleteProfile, once the question is answered.
 describe('delete (deleteProfile, FIX#3)', () => {
-  it('reserved row right-click → "delete" → calls deleteProfile(id)', () => {
-    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
-    render(<AgentList />)
-    fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
+  const question = () => screen.queryByRole('alertdialog')
+  const button = (answer: 'cancel' | 'confirm') => screen.getByTestId(`agent-delete-${answer}`)
+  const press = (id: string) => {
+    fireEvent.contextMenu(document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement)
     fireEvent.click(screen.getByText('Delete'))
-    expect(clientMock.deleteProfile).toHaveBeenCalledWith('p1')
+  }
+
+  it('reserved row right-click → "delete" asks, naming the agent; only its red [Delete] calls deleteProfile(id)', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 0, 'builder')] })
+    render(<AgentList />)
+    press('p1')
+    expect(within(question()!).getByRole('heading').textContent).toBe('Delete “builder”?')
+    expect(question()!.textContent).toContain('This cannot be undone.')
+    expect(question()!.textContent).not.toContain('under it')
+    expect(document.activeElement).toBe(button('cancel'))
+    expect(button('confirm').textContent).toBe('Delete')
+    expect(button('confirm').dataset.kind).toBe('main')
+    expect(button('confirm').dataset.danger).toBeDefined()
+    expect(clientMock.deleteProfile).not.toHaveBeenCalled()
+    fireEvent.click(button('confirm'))
+    expect(question()).toBeNull()
+    expect(clientMock.deleteProfile.mock.calls).toEqual([['p1']])
+  })
+
+  it('Cancel and Esc delete nothing and give the focus back to the tree; it asks every time, with no "Do not ask me again"', () => {
+    // Only the clock a dialog's hold reads.
+    vi.useFakeTimers({ toFake: ['performance'] })
+    try {
+      useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+      render(<AgentList />)
+      for (const leave of [() => fireEvent.click(button('cancel')), () => fireEvent.keyDown(button('cancel'), { key: 'Escape' })]) {
+        press('p1')
+        expect(question()).not.toBeNull()
+        expect(screen.queryByTestId('agent-delete-hide')).toBeNull()
+        leave()
+        expect(question()).toBeNull()
+        expect(screen.getByTestId('agent-tree').contains(document.activeElement)).toBe(true)
+        // The next press comes a while later: its question does not follow the one just closed.
+        vi.advanceTimersByTime(MODAL_GUARD_MS)
+      }
+      press('p1')
+      fireEvent.click(button('confirm'))
+      vi.advanceTimersByTime(MODAL_GUARD_MS)
+      expect(clientMock.deleteProfile).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an agent with agents under it: the question says they are not deleted and move up', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r'), profile('c1', 'C:/c', 0, null, 'p1')] })
+    render(<AgentList />)
+    press('p1')
+    expect(question()!.textContent).toContain('The agents under it are not deleted; they move up one level.')
+  })
+
+  it.each([
+    ['deleted', { profiles: [] }],
+    ['started', { agents: [agent('p1', 'C:/r')] }],
+  ])('an agent %s elsewhere while it is asked about: the question goes, nothing is deleted, and it does not come back', (_what, change) => {
+    const before = { agents: [], profiles: [profile('p1', 'C:/r')] }
+    useAgentStore.setState(before)
+    render(<AgentList />)
+    press('p1')
+    act(() => useAgentStore.setState(change))
+    expect(question()).toBeNull()
+    act(() => useAgentStore.setState(before))
+    expect(question()).toBeNull()
+    expect(clientMock.deleteProfile).not.toHaveBeenCalled()
+  })
+
+  it('an agent renamed elsewhere while it is asked about: the question says the new name', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 0, 'builder')] })
+    render(<AgentList />)
+    press('p1')
+    act(() => useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 0, 'reviewer')] }))
+    expect(within(question()!).getByRole('heading').textContent).toBe('Delete “reviewer”?')
+    fireEvent.click(button('confirm'))
+    expect(clientMock.deleteProfile.mock.calls).toEqual([['p1']])
+  })
+
+  it('"Stop" does not ask', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Stop'))
+    expect(question()).toBeNull()
+    expect(clientMock.killAgent).toHaveBeenCalledWith('a1')
   })
 
   it('a running row menu has no "delete" (reserved only)', () => {
@@ -1597,6 +1680,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     ['deleteProfile', 'agent.cancelReservedMayFinish', () => {
       fireEvent.contextMenu(rowOf('p1'))
       fireEvent.click(screen.getByText(t('agent.rowCancelReserved')))
+      fireEvent.click(screen.getByTestId('agent-delete-confirm'))
     }],
     ['renameProfile', 'agent.renameMayFinish', () => {
       fireEvent.contextMenu(rowOf('p1'))

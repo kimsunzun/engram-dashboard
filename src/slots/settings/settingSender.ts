@@ -139,9 +139,9 @@ export class SettingSender<F extends SettingFields> {
       if (this.problem?.fields.includes(field)) this.problem = null
       ended = true
     }
-    // No answer, and now the state holds what was asked.
+    // Refused or not answered, and now the state holds all that was asked.
     const problem = this.problem
-    if (problem !== null && problem.refusal === undefined && problem.fields.every(field => this.same(field, this.asked[field], saved[field]))) {
+    if (problem !== null && problem.fields.every(field => this.same(field, this.asked[field], saved[field]))) {
       this.problem = null
       ended = true
     }
@@ -271,11 +271,13 @@ export class SettingSender<F extends SettingFields> {
       return
     }
     const { typed } = this.host()
+    // The state came to hold it while the send was out. By `known`: after a newer answer the state may still be the one from before it.
+    const held = about.every(field => !typed.includes(field) && this.same(field, patch[field], this.known(field)))
     for (const field of about) {
       if (typed.includes(field)) this.own.set(field, { value: patch[field], state: 'refused' })
       else this.own.delete(field)
     }
-    if (about.length === 0) return
+    if (about.length === 0 || held) return
     this.asked = patch
     this.problem = isNoAnswer(sent.error) ? { fields: about } : { fields: about, refusal: refusalOf(sent.error) }
   }

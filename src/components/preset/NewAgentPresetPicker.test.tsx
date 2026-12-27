@@ -217,6 +217,23 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     act(() => askedLeave()!.settle(false))
   })
 
+  // ADR-0519
+  it('a refusal is logged once, under the name of this setting', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      setAnswer = () => {
+        throw new BusCommandError({ code: 'INTERNAL', message: 'disk full' })
+      }
+      await mount()
+      fireEvent.click(button())
+      fireEvent.click(pinned('None'))
+      await advance()
+      expect(warn.mock.calls).toEqual([['[newAgentPreset] refused:', JSON.stringify('INTERNAL: disk full')]])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it.each([
     ['a refusal with a code of its own', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }), 'its library folder cannot be read'],
     ['a refusal without one', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), 'INTERNAL'],

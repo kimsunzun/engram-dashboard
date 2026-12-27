@@ -1029,13 +1029,13 @@ pub(crate) fn accept_list_question(
             ),
             (false, false) => pick(
                 lang,
-                "Accepting keeps this list as it is now. Connections to other PCs stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
-                "받아들이면 지금 목록이 그대로 유지됩니다. \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.",
+                "Accepting keeps this list as it is now. Connections to other PCs stay off until you turn on \u{201C}Connect with other PCs\u{201D} or, if it is on, a connection method.",
+                "받아들이면 지금 목록이 그대로 유지됩니다. 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 \u{300C}다른 PC와 연결\u{300D}을 켜세요. 이미 켜져 있으면 연결 방법을 하나 켜세요.",
             ),
             (true, _) => pick(
                 lang,
-                "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
-                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.",
+                "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until you turn on \u{201C}Connect with other PCs\u{201D}.",
+                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 \u{300C}다른 PC와 연결\u{300D}을 켜세요.",
             ),
         };
         Wording {

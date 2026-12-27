@@ -104,6 +104,39 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     await vi.waitFor(() => expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2'))
   })
 
+  // T-330. That the list scrolls at all needs layout, which jsdom has not: measured in a browser.
+  it('the arrow keys and a new search bring the selected row into view; a still pointer the list moves under selects nothing, one that moves does', () => {
+    const shown: (string | undefined)[] = []
+    const native = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: HTMLElement, options) {
+      expect(options).toEqual({ block: 'nearest' })
+      shown.push(this.dataset.monitoringCandidate)
+    }
+    try {
+      useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
+      render(<Host />)
+      open()
+      const row = (id: string) => document.querySelector<HTMLElement>(`[data-monitoring-candidate="${id}"]`)!
+      const selected = () => document.querySelector<HTMLElement>('[data-monitoring-candidate].row-selected')?.dataset.monitoringCandidate
+      shown.length = 0
+      fireEvent.keyDown(search(), { key: 'ArrowDown' })
+      fireEvent.keyDown(search(), { key: 'ArrowDown' })
+      fireEvent.keyDown(search(), { key: 'ArrowUp' })
+      expect(shown).toEqual(['a2', 'a3', 'a2'])
+      // What a browser sends when the list scrolls under a pointer that does not move.
+      fireEvent.mouseEnter(row('a1'))
+      expect(selected()).toBe('a2')
+      fireEvent.mouseMove(row('a3'))
+      expect(selected()).toBe('a3')
+      expect(shown).toHaveLength(3)
+      fireEvent.change(search(), { target: { value: 'C:/t' } })
+      expect(selected()).toBe('a2')
+      expect(shown).toEqual(['a2', 'a3', 'a2', 'a2'])
+    } finally {
+      Element.prototype.scrollIntoView = native
+    }
+  })
+
   it('a refused assignment shows a failure band; the popup is closed all the same', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     assignAgent.mockRejectedValueOnce(new Error('refused (test)'))

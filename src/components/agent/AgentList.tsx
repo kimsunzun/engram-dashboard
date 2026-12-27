@@ -6,7 +6,7 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete) — the shared `ContextMenu`, also opened from the keyboard on the focused row
+//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first) — the shared `ContextMenu`, also opened from the keyboard on the focused row
 //!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
@@ -51,8 +51,10 @@ import { selectOpenTarget } from './selectOpenTarget'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { DIMMED } from '../ui/dimmed'
+import { returnFocus } from '../ui/returnFocus'
 import { t } from '../../i18n'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
@@ -568,6 +570,10 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
 
 export default function AgentList() {
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null)
+  /** The agent whose delete question is open. */
+  const [deleting, setDeleting] = useState<string | null>(null)
+  /** What had the focus when that question opened. */
+  const deleteOpener = useRef<Element | null>(null)
   // Prefix of the ids a row's accessible description points at — unique per tree (two trees can show the same agent).
   const idPrefix = useId()
   // ★react-arborist (react-window) requires explicit width/height★: track the container's measured size with ResizeObserver; jsdom has no ResizeObserver, so the initial value is non-zero and rows draw from the first render (tests observe data-agent-row).
@@ -681,6 +687,20 @@ export default function AgentList() {
   useEffect(() => {
     if (rowMenu && ![...flatRows, ...remoteAgents].some(r => r.id === rowMenu.agentId)) setRowMenu(null)
   }, [rowMenu, flatRows, remoteAgents])
+
+  // The stopped agent the delete question is about, as the tree has it now: a rename made elsewhere shows in the question, and an agent
+  //   deleted or started elsewhere takes the question away for good — only a stopped one can be deleted here.
+  const deletingNode = deleting === null ? undefined : flatRows.find(r => r.id === deleting && r.kind === 'reserved')
+  useLayoutEffect(() => {
+    if (deleting !== null && deletingNode === undefined) setDeleting(null)
+  })
+  // Passive: the dialog has unmounted by then and the window takes the focus again.
+  useEffect(() => {
+    const opener = deleteOpener.current
+    if (deleting !== null || opener === null) return
+    deleteOpener.current = null
+    returnFocus(opener, null, () => treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null)
+  }, [deleting])
 
   const beginInFlight = (id: string): boolean => {
     if (busyRef.current.has(id)) return false
@@ -923,6 +943,12 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
 
+  /** "Delete" asks every time: a deleted agent cannot be brought back. */
+  const askDelete = (agentId: string) => {
+    deleteOpener.current = document.activeElement
+    setDeleting(agentId)
+  }
+
   // Cancel reservation (delete) — remove the reserved profile from the daemon (agentClient.deleteProfile); no other UI can delete a stale reserved profile.
   const cancelReserved = (agentId: string) => {
     if (!beginInFlight(agentId)) return
@@ -1036,7 +1062,7 @@ export default function AgentList() {
           danger: true,
           separatorBefore: true,
           disabled: busy,
-          onSelect: () => cancelReserved(agentId),
+          onSelect: () => askDelete(agentId),
         },
       ]
     }
@@ -1226,6 +1252,19 @@ export default function AgentList() {
           items={rowMenuItems}
           markerPrefix="agent-row-menu"
           onClose={() => setRowMenu(null)}
+        />
+      )}
+      {deletingNode !== undefined && (
+        <ConfirmDialog
+          testId="agent-delete"
+          title={t('agent.deleteTitle', { name: treeDisplayName(deletingNode) })}
+          body={t(deletingNode.children.length > 0 ? 'agent.deleteBodyWithChildren' : 'agent.deleteBody')}
+          confirmLabel={t('agent.rowCancelReserved')}
+          danger
+          onAnswer={answer => {
+            setDeleting(null)
+            if (answer === 'confirm') cancelReserved(deletingNode.id)
+          }}
         />
       )}
     </div>

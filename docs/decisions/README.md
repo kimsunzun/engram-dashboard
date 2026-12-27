@@ -594,7 +594,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0545](0545-people-read-docs-human-and-everything-else-under-docs-stays.md) | People read docs/human and everything else under docs stays agent-facing | Accepted |
 | [0546](0546-one-chrome-style-look-for-the-whole-app-on-one-set-of-shared.md) | One Chrome-style look for the whole app on one set of shared parts, dark background #1f1f1f, dialogs dimmed 50% | Accepted |
 | [0547](0547-a-button-works-on-the-first-press-the-only-hold-is-one.md) | A button works on the first press; the only hold is one second in Modal when a question first shows | Accepted |
-| [0548](0548-settings-apply-at-once-without-save-a-method-and-its-field.md) | Settings apply at once without Save; a method and its field are one control; the switch turns Same network on when no method is on | Accepted |
+| [0548](0548-settings-apply-at-once-without-save-a-method-and-its-field.md) | Settings apply at once without Save; a method and its field are one control; the switch always turns Same network on | Accepted |
 | [0549](0549-the-approval-question-says-who-wants-to-do-what-in.md) | The approval question says who wants to do what, in structured fields, with two answers for an agent request and a put-off mark | Accepted |
 | [0550](0550-creating-an-agent-starts-it-and-the-agent-tree-groups-by-pc.md) | Creating an agent starts it, and the agent tree groups by PC with agent rows in a message of their own | Accepted |
 | [0559](0559-the-acp-handshake-has-30-s-and-the-launch-waits-follow-it.md) | The ACP handshake has 30 s, and the launch waits follow it | Accepted |

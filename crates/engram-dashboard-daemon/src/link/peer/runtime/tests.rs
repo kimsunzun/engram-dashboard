@@ -253,8 +253,10 @@ async fn the_switch_off_closes_the_links_and_on_reconnects() {
         a.snapshot().peers.iter().any(|p| p.peer.id == b_id),
         "the list stays"
     );
+    // Same network named off: the switch would turn it on, and this test runs no mDNS.
     a.patch_network(&NetworkPatch {
         enabled: Some(true),
+        lan: Some(false),
         ..NetworkPatch::default()
     })
     .unwrap();

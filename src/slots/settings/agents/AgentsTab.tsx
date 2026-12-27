@@ -10,7 +10,7 @@ import { CONFIRM_HIDDEN_KEY as HIDDEN_KEY } from '../../../api/confirmHidden'
 import { settingsClient } from '../../../api/settingsClient'
 import NewAgentPresetPicker from '../../../components/preset/NewAgentPresetPicker'
 import { Button } from '../../../components/ui/Button'
-import { useDaemonWait, type Refusal } from '../../../components/ui/daemonWait'
+import { tagged, useDaemonWait, type Refusal } from '../../../components/ui/daemonWait'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
@@ -28,7 +28,12 @@ export default function AgentsTab() {
   useEffect(
     () =>
       settingsClient.subscribe(changes => {
-        for (const change of changes) if (change.key === HIDDEN_KEY) setHidden(change.value)
+        for (const change of changes) {
+          if (change.key !== HIDDEN_KEY) continue
+          setHidden(change.value)
+          // None hidden is what the reset asked for.
+          if (change.value === '') setRefusal(null)
+        }
       }),
     [],
   )
@@ -36,8 +41,8 @@ export default function AgentsTab() {
   const reset = () => {
     setRefusal(null)
     // No line for no answer: a shell call has no deadline, and its rejection is a refusal (`isNoAnswer`).
-    void wait.run(() => settingsClient.reset(HIDDEN_KEY), undefined, { failureLine }).then(result => {
-      if ('failed' in result) setRefusal(result.failed.refusal)
+    void wait.run(() => tagged('resetHidden', () => settingsClient.reset(HIDDEN_KEY)), undefined, { failureLine }).then(result => {
+      if ('failed' in result && settingsClient.get(HIDDEN_KEY) !== '') setRefusal(result.failed.refusal)
     })
   }
   return (

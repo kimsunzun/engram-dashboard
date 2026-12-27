@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 
 import { settingsClient } from '../../../api/settingsClient'
 import ContextMenu from '../../../components/ui/ContextMenu'
-import type { Refusal } from '../../../components/ui/daemonWait'
+import { tagged, type Refusal } from '../../../components/ui/daemonWait'
 import { SelectButton } from '../../../components/ui/Field'
 import type { Rect } from '../../../components/ui/floatingPlacement'
 import { useOpenerPress } from '../../../components/ui/openerPress'
@@ -42,7 +42,7 @@ export default function GeneralTab() {
     source: saved,
     // What is in force now, not what was asked for: the client keeps the newest of the answer and the notices (another window's change).
     send: async ({ language }) => {
-      const answer = await settingsClient.set(LANGUAGE_SETTING_KEY, language!)
+      const answer = await tagged('language', () => settingsClient.set(LANGUAGE_SETTING_KEY, language!))
       return { language: settingsClient.get(LANGUAGE_SETTING_KEY) ?? answer.value }
     },
     failureLine,

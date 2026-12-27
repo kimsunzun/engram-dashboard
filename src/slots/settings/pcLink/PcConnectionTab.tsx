@@ -13,8 +13,8 @@
 //   `peers.deny`); the `popup` row flag is not read here.
 // ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
 // ★No [Save]★ (ADR-0548): the switch, the Name and each connection method are one control each, sent by the rules of `../settingSender.ts`. A
-//   method and its value go together when it is turned on; the master switch goes on only once the values of the methods that are on landed, and
-//   the Name when turning on announces it. Same network turned on while the switch is on waits for the Name too.
+//   method and its value go together when it is turned on; the master switch goes on only once the Name — turning on always announces it — and the
+//   values of the methods that are on landed. Same network turned on while the switch is on waits for the Name too.
 // ★Waiting for the daemon★ (`docs/conventions/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each control is one lock
 //   group — a settings control still takes a newer value meanwhile, every other one (a request's answers, a knock row's [Add] and [Ignore],
 //   the new-ID-key confirm, each dialog, a PC's Remove — [`RemoveGuards`]) is off while its own send waits. ★Every group joins the wait
@@ -160,31 +160,31 @@ const METHODS = {
 type MethodId = keyof typeof METHODS
 
 const METHOD_IDS = Object.keys(METHODS) as MethodId[]
+/**
+ * The methods that start with the switch as their own switches show them. Not Same network: the daemon turns it on with the switch, whatever its
+ * switch showed (ADR-0548 decision 5).
+ */
+const AS_SHOWN = METHOD_IDS.filter(id => id !== 'lan')
 type Methods = Record<MethodId, SettingSend<Network>>
-/** What the switch waits for: the methods, and the Name while turning on announces it ([`announces`]). */
+/** What the switch waits for. */
 interface Waited {
   methods: Methods
   name: SettingSend<Network>
 }
 
-const noneOn = (methods: Methods) => METHOD_IDS.every(id => methods[id].shown(METHODS[id].on) !== true)
-
-/** Turning the link on announces the Name: Same network is on, or no method is — then the daemon turns it on (ADR-0548 decision 5). */
-const announces = (methods: Methods) => methods.lan.shown('lan') === true || noneOn(methods)
-
 /**
- * The field that keeps the switch from going on (ADR-0548 decision 3): a method whose last on or off did not land, so what the screen shows
- * for it is not what the person asked for — unless that failure is in `accepted`; the value of a method that is on, not the daemon's yet; or
- * the Name, not the daemon's yet, when turning on announces it. `null` = none.
+ * The field that keeps the switch from going on (ADR-0548 decision 3): a method that starts as shown and whose last on or off did not land, so
+ * what the screen shows for it is not what the person asked for — unless that failure is in `accepted`; the value of a method that is on, not
+ * the daemon's yet; or the Name, not the daemon's yet. `null` = none.
  */
 function heldBackBy(waited: Waited, accepted: Accepted): { field: HoldingField; refused: boolean } | null {
-  const field = METHOD_IDS.map(id => heldBackField(waited.methods, id, accepted)).find(held => held !== null) ?? heldBackName(waited)
+  const field = AS_SHOWN.map(id => heldBackField(waited.methods, id, accepted)).find(held => held !== null) ?? heldBackName(waited.name)
   return field === null ? null : { field, refused: isRefused(waited, field) }
 }
 
 /** The Name is a value: no second press accepts it (ADR-0548 decision 3). */
-function heldBackName({ methods, name }: Waited): 'lan_name' | null {
-  return announces(methods) && !name.landed('lan_name') ? 'lan_name' : null
+function heldBackName(name: SettingSend<Network>): 'lan_name' | null {
+  return name.landed('lan_name') ? null : 'lan_name'
 }
 
 /** The failures of an on or off the person has read about and pressed the switch again over; a later failure is another one. */
@@ -216,21 +216,19 @@ function nameError(name: SettingSend<Network>): ReturnType<typeof pcNameError> {
 }
 
 /**
- * What turns the link on: everything the screen shows of the methods, so that nothing another window or an agent changed meanwhile starts
- * unseen — each method's switch, and the value of each that is on. With no method on, relay, direct and lookup are named as off and `lan`
- * is left out: then the daemon turns Same network on (ADR-0548 decision 5). The Name goes with it when that announces it ([`announces`]).
+ * What turns the link on: the Name and everything the screen shows of the methods, so that nothing another window or an agent changed meanwhile
+ * starts unseen — each method's switch, and the value of each that is on. `lan` is left out: only then does the daemon turn Same network on
+ * (ADR-0548 decision 5).
  */
 function turningOn({ methods, name }: Waited): Partial<Network> {
   const patch: Partial<Network> = { enabled: true }
-  const none = noneOn(methods)
-  for (const id of METHOD_IDS) {
+  for (const id of AS_SHOWN) {
     const { on, value }: MethodSpec = METHODS[id]
     const isOn = methods[id].shown(on) === true
-    if (none && on === 'lan') continue
     patch[on] = isOn
     if (isOn && value !== undefined) patch[value] = word(value, methods[id].shown(value) ?? '')
   }
-  if (announces(methods)) patch.lan_name = word('lan_name', name.shown('lan_name') ?? '')
+  patch.lan_name = word('lan_name', name.shown('lan_name') ?? '')
   return patch
 }
 
@@ -305,14 +303,13 @@ function useNetworkControls(state: PeerState | null) {
     direct: useSettingSend<Network>(method),
     lookup: useSettingSend<Network>(method),
   }
-  // ADR-0548 decision 3: on only with what the screen shows — the methods, and the Name when this announces it — once all of it landed.
+  // ADR-0548 decision 3: on only with what the screen shows of the methods and the Name, once all of it landed.
   const turnOn = async (superseded: () => boolean) => {
     turnOnWaits.current = true
     // The values open at the press. One typed after it goes when it is left, as always.
     for (const id of METHOD_IDS) if (methods[id].shown(METHODS[id].on) === true) methods[id].commit(true)
-    if (announces(methods)) name.commit(true)
-    // Asked again each time: a method that landed or went back meanwhile can change whether the Name is announced.
-    const sending = () => [...Object.values(methods), ...(announces(methods) ? [name] : [])].filter(control => control.sending())
+    name.commit(true)
+    const sending = () => [...Object.values(methods), name].filter(control => control.sending())
     for (let open = sending(); open.length > 0; open = sending()) await Promise.all(open.map(control => control.idle()))
     turnOnWaits.current = false
     // From here to the call nothing waits, so nothing can change in between.
@@ -522,7 +519,7 @@ function useDismissSettled({ dismissProblem }: SettingSend<Network>, settled: bo
 
 /**
  * The master switch. Its second line says what leaves this PC (ui-rules R32). ★What holds it back is said as it is now★: the line follows the
- * method or the Name it names, and goes once that has landed or turning on no longer needs it. ★It has a way out★: where only an on or off
+ * method or the Name it names, and goes once that has landed or, for a method's value, the method is off. ★It has a way out★: where only an on or off
  * did not land, a press made once the line could be read ([`HOLD_MS`] — not the second click of a double click) takes the method as the
  * screen shows it now; the send names it so. A value the daemon refused, or does not have for a method that is on, holds it still, and so
  * does the Name.
@@ -533,7 +530,7 @@ function SwitchSection({ state, controls }: { state: PeerState; controls: Networ
   const linkError = state.endpoint === 'error' ? state.endpoint_error : null
   const heldField = notSavedField(control.problem?.refusal)
   const heldId = heldField === null ? undefined : METHOD_IDS.find(id => METHODS[id].on === heldField || (METHODS[id] as MethodSpec).value === heldField)
-  const heldNow = heldField === 'lan_name' ? heldBackName({ methods, name }) : heldId === undefined ? null : heldBackField(methods, heldId, accepted)
+  const heldNow = heldField === 'lan_name' ? heldBackName(name) : heldId === undefined ? null : heldBackField(methods, heldId, accepted)
   const settled = heldField !== null && heldNow === null
   useDismissSettled(control, settled)
   const problem = settled ? null : control.problem

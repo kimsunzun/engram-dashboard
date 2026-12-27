@@ -212,6 +212,44 @@ describe('a send that does not land', () => {
     expect(sender.problem).toBeNull()
   })
 
+  it('a refused on or off ends once the state holds what was asked, not at any other state', async () => {
+    const { sender, answers, push } = control()
+    sender.set({ on: true })
+    await answers[0].fail(refused())
+    push({ on: false, url: 'https://other' })
+    expect(sender.problem).toMatchObject({ fields: ['on'], refusal: { code: 'INVALID_ARGUMENT' } })
+    push({ on: true, url: '' })
+    expect(sender.problem).toBeNull()
+  })
+
+  it('also when the state held it before the refusal came', async () => {
+    const { sender, answers, push } = control()
+    sender.set({ on: true })
+    push({ on: true, url: '' })
+    await answers[0].fail(refused())
+    expect([sender.shown('on'), sender.problem]).toEqual([true, null])
+  })
+
+  it('a refused on right after an off landed is a problem, though the state before both still says on', async () => {
+    const { sender, answers, push, daemon } = control()
+    push({ on: true, url: '' })
+    sender.set({ on: false })
+    await answers[0].ok()
+    sender.set({ on: true })
+    await answers[1].fail(refused())
+    expect(daemon.saved).toMatchObject({ on: true })
+    expect([sender.shown('on'), sender.problem?.fields]).toEqual([false, ['on']])
+  })
+
+  it('refused with its value: the on alone in the state does not end it', async () => {
+    const { sender, answers, push } = control()
+    sender.set({ on: true, url: 'nope' })
+    await answers[0].fail(refused())
+    push({ on: true, url: '' })
+    expect(sender.problem?.fields).toEqual(['on', 'url'])
+    expect(sender.shown('url')).toBe('nope')
+  })
+
   it('a refused value the state comes to hold is not refused any more', async () => {
     const { sender, answers, push } = control()
     sender.type('url', 'https://a')

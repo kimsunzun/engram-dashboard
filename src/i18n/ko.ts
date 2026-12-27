@@ -93,6 +93,9 @@ export const ko = {
     rowKill: '종료', // running row.
     rowRename: '이름 변경', // running/reserved row (ADR-0061 enrichment).
     rowRestart: '재시작 (준비 중)', // Disabled because there is no backend command.
+    deleteTitle: '「{name}」 에이전트를 삭제할까요?',
+    deleteBody: '되돌릴 수 없습니다.',
+    deleteBodyWithChildren: '되돌릴 수 없습니다. 그 아래 에이전트는 삭제되지 않고 한 단계 위로 올라갑니다.',
     doubleClickToActivate: '더블클릭으로 활성화(spawn)', // reserved row title hint.
     // Row glyph hover text / spoken name while waiting for the answer: reading the optimistic `Running` would restore by sound the lie removed from the screen.
     glyphPending: '진행 중…',
@@ -472,7 +475,7 @@ export const ko = {
     newKeyTitle: '새 ID 키를 만들까요?',
     newKeyBody: '이 PC의 ID가 바뀝니다. 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.',
     newKeyConfirm: '새 키 만들기',
-    turnOnHint: '연결하려면 「다른 PC와 연결」과 연결 방법을 켜세요.',
+    turnOnHint: '연결하려면 「다른 PC와 연결」을 켜세요. 이미 켜져 있으면 연결 방법을 하나 켜세요.',
     tryAgain: '다시 시도',
     idHint: '상대 PC의 설정 › PC 연결 › 이 PC에서 ID를 복사해 오세요.',
     nameHelp: '목록과 메일 주소(에이전트@{name})에 쓰는 이름입니다.',
@@ -548,7 +551,7 @@ export const ko = {
     reaskedPending: '바뀐 것은 없습니다 — 같은 변경이 이미 다른 요청으로 대기 중입니다.',
     reaskedNotAsked: '바뀐 것은 없습니다 — 이 요청이 이제 다른 일을 하게 되었지만 다시 묻지 못했습니다.',
     questionChanged: '답변이 도착하기 전에 질문이 바뀌어 아무것도 하지 않았습니다. 다시 읽어 보세요.',
-    refusalLinkOff: '「다른 PC와 연결」과 연결 방법을 켠 뒤 다시 시도하세요.',
+    refusalLinkOff: '「다른 PC와 연결」을 켜거나, 이미 켜져 있으면 연결 방법을 하나 켠 뒤 다시 시도하세요.',
     refusalLinkDown: '지금은 PC 연결이 실행되고 있지 않습니다.',
     refusalCheckValue: '값을 확인하고 다시 시도하세요.',
     refusalNotListed: '더 이상 목록에 없습니다.',
