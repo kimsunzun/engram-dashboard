@@ -30,7 +30,12 @@ vi.mock('../../api/clientFactory', () => ({
   getDaemonControl: () => control,
 }))
 
-import ConnectionNotice from './ConnectionNotice'
+import ConnectionNotice, { RECONNECTING_AFTER_MS } from './ConnectionNotice'
+import { register } from '../../commands/registry'
+import { NoPcAdded } from '../../slots/settings/phoneLink/NoPcAdded'
+import { PHONE_ID, phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkState'
+import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import type { PhoneLinkState } from '../../../src-tauri/bindings/PhoneLinkState'
 import { setLanguage } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { ko } from '../../i18n/ko'
@@ -74,6 +79,7 @@ afterEach(() => {
   fake.connectionState = 'down'
   fake.connectionBand = null
   fake.connectionError = null
+  usePhoneLinkStore.setState({ link: null, pcSilent: false, dialog: null, saying: 0 })
 })
 
 describe('ConnectionNotice — what the band says', () => {
@@ -315,5 +321,125 @@ describe('ConnectionNotice — language switch', () => {
     })
 
     expect(screen.getByRole('alert').textContent).toContain('데몬에 연결하지 못했습니다. 데몬이 이 앱의 인증을 거절했습니다') // hangul-ok
+  })
+})
+
+// ADR-0554: on a phone the band speaks of the PC. Which button = what helps there.
+describe('ConnectionNotice — on a phone', () => {
+  const NOT_ADDED: Band = { kind: 'not_added', removed: false }
+  const REMOVED: Band = { kind: 'not_added', removed: true }
+  const phone = (over: Partial<PhoneLinkState> = {}) => act(() => usePhoneLinkStore.setState({ link: phoneState(over) }))
+  const press = async (name: string) => {
+    fireEvent.click(screen.getByRole('button', { name }))
+    await act(async () => {})
+  }
+  const commands = { askAgain: vi.fn(async () => undefined as unknown), removePc: vi.fn(async () => undefined as unknown) }
+  for (const [name, run] of Object.entries(commands)) register({ id: `phoneLink.${name}`, title: () => name, run: () => run() })
+  beforeEach(() => {
+    for (const run of Object.values(commands)) run.mockReset().mockResolvedValue(undefined)
+  })
+
+  it.each<[string, ConnectionState, Band | null, Partial<PhoneLinkState>, string[]]>([
+    ['connecting', 'down', null, {}, []],
+    ['no network', 'down', PLAIN, { online: false }, []],
+    ['access off', 'down', { kind: 'access_off' }, {}, []],
+    ['a PC to update', 'down', { kind: 'other_version', older: 'pc' }, {}, ['Try again']],
+    ['one of the two to update', 'down', { kind: 'other_version', older: null }, {}, ['Try again']],
+    ['this app to update', 'down', { kind: 'other_version', older: 'app' }, {}, []],
+    ['not reached', 'down', PLAIN, { failed_tries: 3 }, ['Try again']],
+    ['the phone cannot link', 'down', PLAIN, { endpoint: 'failed' }, ['Try again']],
+    ['waiting to be added', 'down', NOT_ADDED, {}, ['Cancel']],
+    ['removed', 'down', REMOVED, {}, ['Ask again']],
+    ['no PC', 'down', { kind: 'no_pc_added' }, { pc: null }, ['Add PC']],
+  ])('%s offers what helps', (_name, state, band, link, buttons) => {
+    phone(link)
+    render(<ConnectionNotice actions />)
+    emit(state, band)
+    expect(buttonNames()).toEqual([...buttons, 'Dismiss notice'])
+  })
+
+  it('[Try again] is the one start of every reconnect', async () => {
+    phone({ failed_tries: 3 })
+    render(<ConnectionNotice actions />)
+    emit('down', PLAIN)
+    await press('Try again')
+    expect(control.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('removed: [Ask again] asks, and nothing dials beside it', async () => {
+    phone()
+    render(<ConnectionNotice actions />)
+    emit('down', REMOVED)
+    await press('Ask again')
+    expect(commands.askAgain).toHaveBeenCalledTimes(1)
+    expect(control.start).not.toHaveBeenCalled()
+  })
+
+  it('waiting shows the whole ID to look for; [Cancel] takes the PC off, and a change that could not be saved says so there', async () => {
+    phone()
+    render(<ConnectionNotice actions />)
+    emit('down', NOT_ADDED)
+    expect(screen.getByTestId('band-phone-id').textContent!.replace(/ /g, '')).toBe(PHONE_ID)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    commands.removePc.mockRejectedValueOnce('disk full')
+    await press('Cancel')
+    expect(warn).toHaveBeenCalledWith('[ConnectionNotice] cancel failed:', 'disk full')
+    expect(screen.getByRole('status').textContent).toBe('A problem on this phone: disk full')
+    await press('Cancel')
+    expect(commands.removePc).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('status')).toBeNull()
+    vi.restoreAllMocks()
+  })
+
+  it('a link that is up says nothing on Android\'s word alone; with a silent PC it says there is no internet', () => {
+    phone({ online: false })
+    render(<ConnectionNotice actions />)
+    emit('connected', null)
+    expect(screen.queryByRole('alert')).toBeNull()
+    act(() => usePhoneLinkStore.setState({ pcSilent: true }))
+    expect(screen.getByRole('alert').textContent).toContain('No internet connection.')
+  })
+
+  it('a loss shows only once it has lasted; a shorter one never does', () => {
+    vi.useFakeTimers()
+    try {
+      phone()
+      render(<ConnectionNotice actions />)
+      const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+      emit('connected', null)
+      emit('reconnecting', null)
+      wait(RECONNECTING_AFTER_MS - 1)
+      expect(screen.queryByRole('alert')).toBeNull()
+      emit('connected', null)
+      wait(RECONNECTING_AFTER_MS)
+      expect(screen.queryByRole('alert')).toBeNull()
+      emit('reconnecting', null)
+      wait(RECONNECTING_AFTER_MS)
+      expect(screen.getByRole('alert').textContent).toContain('Reconnecting…')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('closed for one PC, the same band shows again for another', () => {
+    phone()
+    render(<ConnectionNotice actions />)
+    emit('down', NOT_ADDED)
+    fireEvent.click(screen.getByLabelText('Dismiss notice'))
+    emit('down', NOT_ADDED)
+    expect(screen.queryByRole('alert')).toBeNull()
+    phone({ pc: { ...phoneState().pc!, id: 'f'.repeat(64) } })
+    expect(screen.getByRole('alert').getAttribute('data-band')).toBe('not_added')
+  })
+
+  it('leaves "No PC added yet" to an empty screen in sight, and takes it over when that goes', () => {
+    phone({ pc: null })
+    const { rerender } = render(<><NoPcAdded /><ConnectionNotice actions /></>)
+    emit('down', { kind: 'no_pc_added' })
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByTestId('no-pc-add'))
+    expect(usePhoneLinkStore.getState().dialog).toEqual({ kind: 'add' })
+    rerender(<><ConnectionNotice actions /></>)
+    expect(screen.getByRole('alert').textContent).toContain('No PC added yet.')
   })
 })

@@ -15,6 +15,7 @@ import {
 } from 'react'
 
 import type { KeybindingsClient } from '../../../api/keybindingsClient'
+import { useCoarsePointer } from '../../../device/pointer'
 import { MAIN_WINDOW_LABEL } from '../../../store/viewStore'
 import { MODAL_LIVE, TITLE_ROW_HEIGHT_VAR } from '../../ui/modalStack'
 import { windowFrame, type WindowFrameSource } from '../dock/windowFrame'
@@ -49,6 +50,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
   const buttons = !standby && (facts?.caption.buttons ?? true)
   const leading = facts?.caption.leading_inset ?? 0
   const height = titleRowHeight(maximized)
+  const coarse = useCoarsePointer()
 
   // ADR-0540: in the commit that changes the row's height, before paint — an open modal's overlay moves with the row.
   useLayoutEffect(() => {
@@ -58,7 +60,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     }
   }, [height])
 
-  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin change and when the badge width changes (digits · font · scale — observed); no number → not sent.
+  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer change and when the badge width changes (digits · font · scale — observed); no number → not sent.
   const markerRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     if (number === null) return
@@ -68,6 +70,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
           leadingInset: leading,
           markerW: markerRef.current === null ? null : markerRef.current.getBoundingClientRect().width,
           buttons,
+          coarse,
         }),
       )
     measure()
@@ -77,7 +80,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     const ro = new ResizeObserver(measure)
     ro.observe(marker)
     return () => ro.disconnect()
-  }, [number, buttons, leading])
+  }, [number, buttons, leading, coarse])
 
   return (
     <div

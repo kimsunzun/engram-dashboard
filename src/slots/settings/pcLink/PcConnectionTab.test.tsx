@@ -3,7 +3,7 @@
 // the Name, a connection method with its value) and how the switch waits for the Name and the values of the methods that are on, the panel's registration a
 // leave reads (`../leaveCheck`), the request cards and the system questions with the answered placeholder and the place an answered card
 // keeps, every button acting on its first press (ADR-0547), the turn-on hint, the rows of the other PCs with their ⋮ menu, of PCs nearby and
-// of PCs asking to connect, app connection inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the
+// of PCs asking to connect, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the
 // store's rule that a late read does not overwrite a newer broadcast, and each control's lock group while it waits for the daemon (no
 // answer = the fake client rejecting with `CommandDeadlineError`, the client deadline's own error), a PC's Remove from its row — its
 // confirm, the per-row guard and where its outcome shows (the confirm, the Other PCs section line) — and what the store's read() comes to.
@@ -51,9 +51,10 @@ import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import LeavePrompt from '../LeavePrompt'
-import PcConnectionTab, { ago } from './PcConnectionTab'
+import PcConnectionTab from './PcConnectionTab'
 import { MAX_NAME_BYTES } from './pcName'
 import { ANSWERED_MS, groupId, HOLD_MS } from './peerUi'
+import { ago } from './rowParts'
 
 const MY_ID = 'a'.repeat(64)
 const PC_ID = 'b'.repeat(56) + '12345678'
@@ -228,7 +229,7 @@ describe('layout', () => {
   it('reads peer.list on mount and shows the sections in order — the asking sections, only while something waits, right under the switch', async () => {
     await mount(state())
     expect(client.peerCommand).toHaveBeenCalledWith('peer.list', { agents: false })
-    const lists = ['pc-others', 'pc-nearby', 'pc-methods', 'pc-app-connection']
+    const lists = ['pc-others', 'pc-nearby', 'phones', 'pc-methods']
     expect(sectionOrder()).toEqual(['pc-switch-section', 'pc-this', ...lists])
     push(state({ requests: [request('add')], knocks: [knock(PC_ID)] }))
     expect(sectionOrder()).toEqual(['pc-switch-section', 'pc-knocks', 'pc-requests', 'pc-this', ...lists])
@@ -236,16 +237,6 @@ describe('layout', () => {
     expect(screen.getByRole('region', { name: t('pcLink.knocks') })).toBeTruthy()
     // Make a new ID key sits in This PC.
     expect(within(screen.getByTestId('pc-this')).getByTestId('pc-new-key')).toBeTruthy()
-  })
-
-  it('app connection is dimmed and inert — nothing in it takes focus or a click', async () => {
-    await mount(state())
-    const six = screen.getByTestId('pc-app-connection')
-    expect(six.hasAttribute('inert')).toBe(true)
-    expect(six.getAttribute('aria-disabled')).toBe('true')
-    expect(six.style.opacity).toBe('0.5')
-    expect(six.querySelector('button, input, a, [tabindex]')).toBeNull()
-    expect(six.textContent).toBe(t('pcLink.appConnection') + t('settings.comingSoon'))
   })
 
   it('text from outside is text inside an isolated <bdi>, never markup', async () => {

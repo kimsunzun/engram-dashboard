@@ -24,6 +24,11 @@ const HUMAN_ONLY = [
   'peers.regenerateKey',
   'peers.redial',
   'peers.ignore',
+  'phones.setAccess',
+  'phones.add',
+  'phones.rename',
+  'phones.remove',
+  'phones.ignore',
 ] as const
 
 beforeEach(() => {
@@ -39,8 +44,8 @@ describe('the human-only gate', () => {
     expect(client.peerCommand).not.toHaveBeenCalled()
   })
 
-  it('no peers.* command is offered to the bus (no help on any)', () => {
-    const offered = list().filter(c => c.id.startsWith('peers.') && c.help !== undefined)
+  it('no peers.* and no phones.* command is offered to the bus (no help on any)', () => {
+    const offered = list().filter(c => /^(peers|phones)\./.test(c.id) && c.help !== undefined)
     expect(offered).toEqual([])
   })
 
@@ -56,6 +61,11 @@ describe('the daemon command each runs', () => {
   const cases: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
     ['peers.add', { id: ' abcd ', name: 'office', address: '' }, 'peer.add', { id: 'abcd', name: 'office' }],
     ['peers.add', { id: 'abcd', name: 'office', address: '10.0.0.2:47120' }, 'peer.add', { id: 'abcd', name: 'office', address: '10.0.0.2:47120' }],
+    ['phones.setAccess', { enabled: false }, 'phone.setAccess', { enabled: false }],
+    ['phones.add', { id: ' abcd ', name: 'Galaxy S24' }, 'phone.add', { id: 'abcd', name: 'Galaxy S24' }],
+    ['phones.rename', { id: 'abcd', name: 'old one' }, 'phone.rename', { id: 'abcd', new_name: 'old one' }],
+    ['phones.remove', { id: 'abcd' }, 'phone.remove', { id: 'abcd' }],
+    ['phones.ignore', { id: 'abcd' }, 'phone.ignore', { id: 'abcd' }],
     ['peers.rename', { id: 'abcd', name: 'home' }, 'peer.edit', { id: 'abcd', new_name: 'home' }],
     ['peers.setAddress', { id: 'abcd', address: '' }, 'peer.edit', { id: 'abcd', address: 'none' }],
     ['peers.remove', { id: 'abcd' }, 'peer.remove', { id: 'abcd' }],

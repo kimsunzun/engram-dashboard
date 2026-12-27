@@ -2183,6 +2183,67 @@ describe('peer state and peer commands', () => {
 })
 
 // ── close ───────────────────────────────────────────────────────────────────────────
+// ADR-0554: a phone was given another PC. The shell sends `down` first, then this, then the new link.
+describe('the link stands for another daemon', () => {
+  it('takes the screen and the place in the output of every view, so the same agent id is read from its start', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const got: number[] = []
+    const onReset = vi.fn()
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7 }] } })
+    await c.subscribeOutput(V1, AGENT, chunk => got.push(chunk.seq), undefined, onReset)
+    await Promise.resolve()
+    t.output(AGENT, 7, 0)
+    t.output(AGENT, 7, 1)
+    t.marker(AGENT, 7, 1n)
+    expect(got).toEqual([0, 1])
+
+    t.setState('down')
+    expect(onReset).not.toHaveBeenCalled()
+    t.control({ DaemonReplaced: {} })
+    expect(onReset).toHaveBeenCalledTimes(1)
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+
+    // The other daemon happens to use the same marker: without the reset its first two frames would be taken for seen ones.
+    t.setState('connected')
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7 }] } })
+    await Promise.resolve()
+    t.output(AGENT, 7, 0)
+    t.output(AGENT, 7, 1)
+    t.marker(AGENT, 7, 2n)
+    expect(got).toEqual([0, 1, 0, 1])
+  })
+
+  it('tells its listeners, until they are released', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const heard = vi.fn()
+    const release = c.onDaemonReplaced(heard)
+    t.control({ DaemonReplaced: {} })
+    release()
+    t.control({ DaemonReplaced: {} })
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it('a command that waited for the connection is not sent to the other daemon', async () => {
+    const t = new MockTransport('down')
+    const c = new ProtocolClient(t)
+    let connect = () => {}
+    t.ensureReadyImpl = () => new Promise<void>(resolve => (connect = resolve))
+    const refused = expect(c.busCommand('library.delete', { path: 'notes' } as never)).rejects.toThrow(/not sent/)
+    t.control({ DaemonReplaced: {} })
+    connect()
+    await refused
+    expect(t.sent).toEqual([])
+    // One asked afterwards goes out.
+    t.ensureReadyImpl = null
+    void c.busCommand('library.delete', { path: 'notes' } as never).catch(() => {})
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(t.sent).toHaveLength(1)
+  })
+})
+
 describe('close', () => {
   it('close() → pending reject + transport.close called + timers cleaned up', async () => {
     vi.useFakeTimers()

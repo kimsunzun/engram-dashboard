@@ -138,8 +138,8 @@ export const INPUT_LOCKED_REFUSAL = 'input locked by another viewer; acquire fir
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 
-/** A daemon `peer.*` command name — the PC link UI's only daemon commands (ADR-0394). */
-export type PeerCommandName = `peer.${string}`
+/** A daemon `peer.*` or `phone.*` command name — the PC link UI's only daemon commands (ADR-0394, ADR-0553). */
+export type PeerCommandName = `peer.${string}` | `phone.${string}`
 
 /**
  * How long [`AgentClient.peerCommand`] waits for one reply before it rejects with [`CommandDeadlineError`] — per call, so an action of
@@ -559,6 +559,12 @@ export interface AgentClient {
   onHarnessesChanged(cb: (revision: number) => void): () => void
   /** The runtime store changed (the daemon's `RuntimeChanged`, relayed by the shell to every window) — the whole snapshot with the shell's socket marker ([`RuntimeReading`]). */
   onRuntimeChanged(cb: (reading: RuntimeReading) => void): () => void
+  /**
+   * The connection stands for another daemon from now on (a phone was given another PC): every copy of the old one's agents, output, library and
+   * settings goes, with every mark that they were loaded. It comes after the old connection's end and before anything of the new daemon.
+   */
+  // ADR-0554
+  onDaemonReplaced(cb: () => void): () => void
   /**
    * Peer-state broadcast (ADR-0394) — the daemon sends it while the app's UI is built (ADR-0468), on every change; the copies of one
    * connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.

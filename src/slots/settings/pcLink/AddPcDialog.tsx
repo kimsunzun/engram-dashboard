@@ -1,7 +1,8 @@
 // ADR-0463: the add dialog of the PC connection tab (PRD R6) — "Add PC", a nearby PC's [Add] or a tried-to-connect PC's [Add]
 //   open it, empty or prefilled.
 // ★Nothing is sent for an ID or a name the dialog can tell is wrong★: the ID is checked in the daemon's `PeerId::parse` forms (spaces
-//   dropped, 64 hex digits in either case), then against this PC's own ID and the listed PCs; the name against the daemon's name rule
+//   dropped, 64 hex digits in either case), then against this PC's own ID, the listed PCs and the phones on the list or asking to connect
+//   (a phone added as a PC could only send mail, and could not be added as a phone until it is removed); the name against the daemon's name rule
 //   (`pcName.ts`). Every other refusal is the daemon's, shown in the dialog (failure rule a) — also a name the daemon still refuses. An
 //   empty name becomes the ID end.
 // ★[Add] is the trust-changing step★ and works on the first press (ADR-0547); what protects it is the whole ID in the field, written in groups
@@ -47,7 +48,7 @@ import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, peerCall, SendButton, Sentence, type Notice } from './peerUi'
+import { groupId, NoticeLine, pcsMayLink, peerCall, SendButton, Sentence, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in
@@ -112,6 +113,11 @@ function idShown(text: string): string {
 
 const NO_ANSWER: Notice = { kind: 'line', key: 'pcLink.noAnswerChange' }
 
+/** `id` is a phone's, as far as this PC knows: one on its list, or one that asked to connect this run. */
+function isPhoneId(state: PeerState, id: string): boolean {
+  return state.phones?.some(phone => phone.id === id) === true || state.knocks.some(knock => knock.kind === 'phone' && knock.id === id)
+}
+
 /** The `entry` token of a `peers.add` answer, else `null`. */
 function entryOf(answer: unknown): string | null {
   const entry = (answer as { entry?: unknown } | null)?.entry
@@ -167,7 +173,7 @@ export function AddPcDialog({
   const idField = useRef<HTMLTextAreaElement>(null)
   const parsed = parsePeerId(idText)
   const direct = state.network?.direct === true
-  const up = state.endpoint === 'up'
+  const up = pcsMayLink(state)
   const formError =
     idText.trim() === ''
       ? null
@@ -177,7 +183,9 @@ export function AddPcDialog({
           ? t('pcLink.ownId')
           : state.pcs.some(pc => pc.id === parsed) && parsed !== submitted
             ? t('pcLink.alreadyAdded')
-            : null
+            : isPhoneId(state, parsed)
+              ? t('phones.notPc')
+              : null
   const idError =
     formError ??
     (parsed !== null && parsed === alreadyAdded && state.pcs.some(pc => pc.id === parsed) ? t('pcLink.alreadyAdded') : null)
@@ -236,10 +244,10 @@ export function AddPcDialog({
       onClose()
       return
     }
-    if ((phase === 'connecting' || phase === 'noResponse') && state.endpoint !== 'up') {
+    if ((phase === 'connecting' || phase === 'noResponse') && !up) {
       setRefusal(undefined)
       setPhase('down')
-    } else if (phase === 'down' && state.endpoint === 'up' && pc !== undefined) {
+    } else if (phase === 'down' && up && pc !== undefined) {
       setRound(n => n + 1)
       setPhase('connecting')
     }
@@ -250,7 +258,7 @@ export function AddPcDialog({
     const id = submittedNow.current
     if (id === null || parsed !== id || (phase !== 'form' && phase !== 'adding')) return
     if (!state.pcs.some(pc => pc.id === id)) return
-    if (latest.current.endpoint !== 'up') {
+    if (!pcsMayLink(latest.current)) {
       onClose()
     } else {
       // An earlier no-answer line is answered by the push.
@@ -304,7 +312,7 @@ export function AddPcDialog({
       return
     }
     const entry = entryOf(result.ok)
-    if (latest.current.endpoint !== 'up') {
+    if (!pcsMayLink(latest.current)) {
       onClose()
       return
     }

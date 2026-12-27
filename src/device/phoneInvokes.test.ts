@@ -43,8 +43,12 @@ const SOURCES = ts.sys
   .map(path => path.replace(/\\/g, '/').slice(ROOT.length))
   .filter(path => !/\.test\.|\/testing\/|\/__tests__\//.test(path))
 
-/** The string constants of the page, by name: a name can stand in one of another file. */
-const CONSTANTS = new Map(SOURCES.flatMap(path => [...read(path).matchAll(/\bconst (\w+)(?::[^=\n]+)? = '(\w+)'/g)].map(m => [m[1], m[2]] as const)))
+/** The string constants a source declares: name and value. */
+const constantsOf = (text: string) => [...text.matchAll(/\bconst (\w+)(?::[^=\n]+)? = '(\w+)'/g)].map(m => [m[1], m[2]] as const)
+
+/** Those of the whole page: a name can stand in one of another file, and two files can give one name different values. */
+const CONSTANTS = new Map<string, Set<string>>()
+for (const [name, value] of SOURCES.flatMap(path => constantsOf(read(path)))) CONSTANTS.set(name, (CONSTANTS.get(name) ?? new Set()).add(value))
 
 const walk = (node: ts.Node, visit: (node: ts.Node) => void) => {
   visit(node)
@@ -58,9 +62,14 @@ function takes(node: ts.Node, name: string): ts.SignatureDeclaration | undefined
   }
 }
 
-/** The invokes one source names, through its own functions that hand a name on too; `unread` = calls whose name is not to be seen. */
-function invokes(path: string): { names: string[]; unread: string[] } {
-  const source = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true)
+/** The invokes one source names, through its own functions that hand a name on too; `unread` = calls whose name is not to be seen, one that has two values in other files included. */
+function invokes(path: string, text = read(path)): { names: string[]; unread: string[] } {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
+  const own = new Map(constantsOf(text))
+  const valueOf = (name: string): string | undefined => {
+    const elsewhere = [...(CONSTANTS.get(name) ?? [])]
+    return own.get(name) ?? (elsewhere.length === 1 ? elsewhere[0] : undefined)
+  }
   const names: string[] = []
   const unread: string[] = []
   const callers = new Set(['invoke'])
@@ -73,11 +82,11 @@ function invokes(path: string): { names: string[]; unread: string[] } {
       const read = (arg: ts.Expression): void => {
         if (ts.isStringLiteral(arg)) names.push(arg.text)
         else if (ts.isConditionalExpression(arg)) [arg.whenTrue, arg.whenFalse].forEach(read)
-        else if (ts.isIdentifier(arg) && CONSTANTS.has(arg.text)) names.push(CONSTANTS.get(arg.text)!)
+        else if (ts.isIdentifier(arg) && valueOf(arg.text) !== undefined) names.push(valueOf(arg.text)!)
         else {
           const on = ts.isIdentifier(arg) ? takes(node, arg.text) : undefined
-          const own = on?.name ?? (on?.parent && (ts.isVariableDeclaration(on.parent) || ts.isPropertyAssignment(on.parent)) ? on.parent.name : undefined)
-          if (own !== undefined && ts.isIdentifier(own)) callers.add(own.text)
+          const handsOn = on?.name ?? (on?.parent && (ts.isVariableDeclaration(on.parent) || ts.isPropertyAssignment(on.parent)) ? on.parent.name : undefined)
+          if (handsOn !== undefined && ts.isIdentifier(handsOn)) callers.add(handsOn.text)
           else unread.push(`${path}: ${node.getText().slice(0, 80)}`)
         }
       }
@@ -92,11 +101,18 @@ it('the page calls no invoke a phone does not have, but for the ones dealt with'
     ...handlers(read('src-tauri/src/shell.rs'), 'tauri::generate_handler!['),
     ...handlers(read('src-tauri/src/mobile/run.rs'), 'shell::invoke_handler!['),
   ])
-  const found = SOURCES.filter(path => /\binvoke\b/.test(read(path))).map(invokes)
+  const found = SOURCES.filter(path => /\binvoke\b/.test(read(path))).map(path => invokes(path))
   expect(found.flatMap(f => f.unread)).toEqual([])
   const called = new Set(found.flatMap(f => f.names))
-  // One of each way a name is written: outright, one of two, a constant, through a function of the file.
-  for (const name of ['switch_tab', 'daemon_connect', 'daemon_ensure', 'tab_drop', 'reference_graph_open']) expect([...called]).toContain(name)
+  // One of each way a name is written: outright, one of two, a constant, a constant whose name another file has too, through a function of the file.
+  const ways = ['switch_tab', 'phone_link_set_pc', 'daemon_connect', 'daemon_ensure', 'tab_drop', 'settings_get', 'keybindings_get', 'reference_graph_open']
+  for (const name of ways) expect([...called]).toContain(name)
   const missing = [...called].filter(name => !phone.has(name)).sort()
   expect(missing).toEqual(Object.keys(PC_ONLY).sort())
+})
+
+it('a constant that two files give different values is read from its own file, and from another one not at all', () => {
+  expect(CONSTANTS.get('CMD_GET')?.size).toBeGreaterThan(1)
+  expect(invokes('own.ts', "const CMD_GET = 'its_own'\ninvoke(CMD_GET)").names).toEqual(['its_own'])
+  expect(invokes('other.ts', 'invoke(CMD_GET)')).toEqual({ names: [], unread: ['other.ts: invoke(CMD_GET)'] })
 })

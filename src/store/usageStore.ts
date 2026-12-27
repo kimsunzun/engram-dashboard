@@ -37,7 +37,14 @@ interface UsageState {
   pull(): Promise<void>
   /** ⟳ — when it ends (answer · failure · refusal on disconnect) release the wait. The value comes by broadcast. Does not throw. */
   refresh(vendor: AgentBackendKind): Promise<void>
+  /** The link stands for another daemon: the values were the old one's accounts, and a pull still out brings more of them. The marker stays — the shell's never rewinds. */
+  // ADR-0554
+  daemonReplaced(): void
 }
+
+/** Goes up with every [`UsageState.daemonReplaced`] — a pull started before the latest is not kept. */
+let daemon = 0
+
 
 function forgetRevisions(vendors: UsageState['vendors']): UsageState['vendors'] {
   const next: UsageState['vendors'] = {}
@@ -84,11 +91,18 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
       }
     }),
 
+  daemonReplaced: () => {
+    daemon += 1
+    set({ vendors: {} })
+  },
+
   pull: async () => {
+    const asked = daemon
     try {
       const { socketEpoch, snapshots } = await retryAsync(() => agentClient.getUsageSnapshot(), {
         onRetry: (err, attempt) => console.warn(`[usageStore] retrying getUsageSnapshot #${attempt}:`, err),
       })
+      if (asked !== daemon) return
       for (const snapshot of snapshots) get().merge(snapshot, socketEpoch)
     } catch (err) {
       console.warn('[usageStore] getUsageSnapshot finally failed — keeping the held value:', err)

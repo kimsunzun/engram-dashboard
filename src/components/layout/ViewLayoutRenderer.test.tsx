@@ -165,6 +165,8 @@ import type { AgentInfo, Capabilities } from '../../api/types'
 import { useViewStore } from '../../store/viewStore'
 import { rectsFor } from './testing/rects'
 import { __resetUiMetricsReportForTest } from './uiMetricsReport'
+import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import { phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import { letGoOfHandle, longPress, mainPointer, rightClick } from '../../device/testing/finger'
 
 // When a leaf mounts it sends the area frame metrics once per webview (module state) — cleared every time so test order does not decide whether it was reported.
@@ -1515,6 +1517,24 @@ describe('the slot menu by finger', () => {
     mainPointer('mouse')
     render(<ViewLayoutRenderer node={contentSlotNode('s1', content)} focusedSlotId={null} viewIdOverride="v1" />)
     expect(borderOf('s1').style.inset).toBe('0px')
+  })
+
+  it('with no PC added, an agent slot has [Add PC] under its ⋮ and an empty slot has it alone', () => {
+    mainPointer('finger')
+    usePhoneLinkStore.setState({ link: phoneState({ pc: null }) })
+    try {
+      render(<ViewLayoutRenderer node={slotNode('s1', 'a1')} focusedSlotId={null} viewIdOverride="v1" />)
+      expect(borderOf('s1').contains(screen.getByTestId('no-pc-add'))).toBe(true)
+      expect(borderOf('s1').style.inset).toBe('48px 0 0')
+      expect(more()).not.toBeNull()
+      cleanup()
+      render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId={null} viewIdOverride="v1" />)
+      expect(screen.getByTestId('no-pc-add')).toBeTruthy()
+      expect(more()).toBeNull()
+    } finally {
+      cleanup()
+      usePhoneLinkStore.setState({ link: null })
+    }
   })
 
   it('a long press on text to read or a field keeps the selection of the system; elsewhere, with a mouse, and by touch beside a mouse, the menu opens', () => {

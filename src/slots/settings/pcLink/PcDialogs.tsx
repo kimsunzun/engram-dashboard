@@ -11,12 +11,17 @@ import { useEffect, useRef } from 'react'
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { mayTakeFocus } from '../../../components/ui/modalStack'
 import { AddPcDialog } from './AddPcDialog'
+import { AddPhoneDialog } from './AddPhoneDialog'
 import { EditPcDialog } from './EditPcDialog'
+import { RenamePhoneDialog } from './RenamePhoneDialog'
 
-/** What the tab asks for: the add dialog, empty or prefilled from a nearby PC or a PC that tried to connect, or one PC's edit dialog. */
+/** What the tab asks for: the add dialog, empty or prefilled from a nearby PC or a PC that tried to connect, one PC's edit dialog, or a phone's. */
 export type PcDialogRequest =
   | { kind: 'add'; prefill?: { id: string; name: string | null } }
   | { kind: 'edit'; id: string }
+  /** A phone that asked to connect. */
+  | { kind: 'addPhone'; id: string }
+  | { kind: 'renamePhone'; id: string }
 
 export interface PcDialogHostProps {
   /** `null` = no dialog. A new object for every press, so pressing again asks again. */
@@ -42,9 +47,15 @@ export function PcDialogHost({ request, state, onClose }: PcDialogHostProps) {
     if (mayTakeFocus(el)) el.focus()
   }, [open])
   if (request === null) return null
-  return request.kind === 'add' ? (
-    <AddPcDialog key={shown.current.key} prefill={request.prefill} state={state} onClose={onClose} />
-  ) : (
-    <EditPcDialog key={shown.current.key} id={request.id} state={state} onClose={onClose} />
-  )
+  const { key } = shown.current
+  switch (request.kind) {
+    case 'add':
+      return <AddPcDialog key={key} prefill={request.prefill} state={state} onClose={onClose} />
+    case 'edit':
+      return <EditPcDialog key={key} id={request.id} state={state} onClose={onClose} />
+    case 'addPhone':
+      return <AddPhoneDialog key={key} id={request.id} state={state} onClose={onClose} />
+    case 'renamePhone':
+      return <RenamePhoneDialog key={key} id={request.id} state={state} onClose={onClose} />
+  }
 }

@@ -1449,7 +1449,7 @@ function dragOver(types: string[]): Event {
 describe('WindowLayout — tab drag wiring', () => {
   beforeEach(() => {
     stripWidth = 800
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false }) as MediaQueryList))
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList))
   })
   afterEach(() => {
     vi.unstubAllGlobals()

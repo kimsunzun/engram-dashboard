@@ -37,6 +37,7 @@ import { onlineText } from '../../lib/peerWords'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { useAgentStore } from '../../store/agentStore'
 import { usePeerStore } from '../../store/peerStore'
+import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
 import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
@@ -235,7 +236,9 @@ const ROW_ERROR_STYLE: CSSProperties = {
 function PcRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: PcRow }) {
   const { node } = props
   const hasRows = data.children.length > 0
-  const name = data.name ?? t('pcLink.thisPc')
+  // On a phone the group without a name is the PC it uses.
+  const phonesPc = usePhoneLinkStore(s => s.link?.pc?.name)
+  const name = data.name ?? phonesPc ?? t('pcLink.thisPc')
   // The word both screens use (`lib/peerWords.ts`); a connected PC, this one included, says nothing.
   const state = data.online === 'online' ? null : onlineText(data.online)
   return (

@@ -51,7 +51,7 @@ export interface ScrollAreaProps {
   orientation?: 'vertical' | 'horizontal'
   /** Marker to check mount presence and target in cdp eval and tests. */
   'data-testid'?: string
-  /** `TOUCH_SELECTS` (`device/pointer.ts`). */
+  /** `TOUCH_SELECTS` (`device/presses.ts`). */
   'data-touch-selects'?: string
 }
 

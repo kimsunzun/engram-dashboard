@@ -449,6 +449,9 @@ describe('TauriTransport connection status DTO', () => {
     { kind: 'account', unverified: true },
     { kind: 'volume', unreadable: true },
     { kind: 'no_pc_added' },
+    { kind: 'not_added', removed: true },
+    { kind: 'access_off' },
+    { kind: 'other_version', older: 'pc' },
   ])('the same band again notifies nobody: $kind', async (band) => {
     const t = new TauriTransport()
     await t.start()
@@ -459,6 +462,26 @@ describe('TauriTransport connection status DTO', () => {
     expect(seen).toEqual(['down'])
     emit('daemon-connection-state', status('down'))
     expect(seen).toEqual(['down', 'down'])
+  })
+
+  it('reads the bands of a phone\'s PC, and tells one from the next', async () => {
+    const t = new TauriTransport()
+    await t.start()
+    let heard = 0
+    t.onConnectionStateChange(() => (heard += 1))
+    const bands: Band[] = [
+      { kind: 'not_added', removed: false },
+      { kind: 'not_added', removed: true },
+      { kind: 'access_off' },
+      { kind: 'other_version', older: 'app' },
+      { kind: 'other_version', older: 'pc' },
+      { kind: 'other_version', older: null },
+    ]
+    for (const [i, band] of bands.entries()) {
+      emit('daemon-connection-state', status('down', band))
+      expect(t.connectionBand).toEqual(band)
+      expect(heard).toBe(i + 2)
+    }
   })
 
   it('reads an unknown band kind as band ① without a cause, with a warning', async () => {
@@ -873,6 +896,17 @@ describe('TauriTransport library and profile-list broadcasts', () => {
     let heard = 0
     c.onLibraryChanged(() => (heard += 1))
     emit('library-changed', null)
+    expect(heard).toBe(1)
+  })
+
+  // ADR-0554
+  it('daemon-replaced listen → control DaemonReplaced{} → onDaemonReplaced', async () => {
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    let heard = 0
+    c.onDaemonReplaced(() => (heard += 1))
+    await t.start()
+    emit('daemon-replaced', null)
     expect(heard).toBe(1)
   })
 

@@ -19,6 +19,9 @@ interface HarnessState {
   refresh(): Promise<void>
   /** A harness changed state (`HarnessesChanged`) or the link came back: re-asks once a view has asked, or after the pull that is out. */
   changed(): void
+  /** The link stands for another daemon: the rows were the old one's. A view that has asked gets the new ones when that link comes up (`changed`). */
+  // ADR-0554
+  daemonReplaced(): void
 }
 
 export const useHarnessStore = create<HarnessState>((set, get) => {
@@ -54,5 +57,6 @@ export const useHarnessStore = create<HarnessState>((set, get) => {
       if (!get().asked) return
       refreshQuietly()
     },
+    daemonReplaced: () => set({ rows: null }),
   }
 })

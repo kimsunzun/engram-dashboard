@@ -50,6 +50,7 @@ import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindin
 import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import { pcOnlyRefusal } from './pcOnly'
 import type { InboundMessage, Transport } from './transport'
 import type {
   AgentBackendKind,
@@ -218,6 +219,10 @@ export class ProtocolClient implements AgentClient {
   private libraryCbs = new Set<() => void>()
   private harnessCbs = new Set<(revision: number) => void>()
   private runtimeCbs = new Set<(reading: RuntimeReading) => void>()
+  private replacedCbs = new Set<() => void>()
+
+  /** Goes up when the shell's link stands for another daemon ([`daemonReplaced`]). */
+  private daemon = 0
 
   private offMessage: (() => void) | null = null
   private offState: (() => void) | null = null
@@ -814,6 +819,10 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.peerStateCbs) cb(p.state)
       return
     }
+    if ('DaemonReplaced' in msg) {
+      this.daemonReplaced()
+      return
+    }
     if ('PeerAgentsUpdated' in msg) {
       const p = msg.PeerAgentsUpdated as { agents: PeerAgents }
       for (const cb of this.peerAgentsCbs) cb(p.agents)
@@ -885,6 +894,23 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
+  /**
+   * The link stands for another daemon from now on; its `down` came before this, so nothing of the old one is under way on it. What the views
+   * hold of the old one goes, screen included: the same agent id read from the new daemon would otherwise continue the old one's sequence.
+   */
+  // ADR-0554
+  private daemonReplaced(): void {
+    this.daemon += 1
+    this.detachAllViews()
+    for (const st of this.subs.values()) {
+      st.epoch = undefined
+      st.restartPending = false
+      st.lastDeliveredSeq = -1
+      st.onReset?.()
+    }
+    for (const cb of this.replacedCbs) cb()
+  }
+
   // ── request_id pending helpers ──────────────────────────────────────────────────────
   private resolvePending(requestId: string, value: unknown): void {
     const p = this.pending.get(requestId)
@@ -909,7 +935,10 @@ export class ProtocolClient implements AgentClient {
     build: (requestId: string) => unknown,
     opts: { withSocket?: boolean; waitForSend?: boolean } = {},
   ): Promise<T> {
+    const daemon = this.daemon
     await this.transport.ensureReady()
+    // Asked of the daemon the link stood for then: the same path or name can mean another thing on the next one.
+    if (daemon !== this.daemon) throw new Error('not sent: the connection now goes to another daemon')
     const requestId = crypto.randomUUID()
     return new Promise<T>((resolve, reject) => {
       const entry: Pending = { resolve: resolve as (v: unknown) => void, reject, withSocket: opts.withSocket }
@@ -1167,7 +1196,9 @@ export class ProtocolClient implements AgentClient {
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
   // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
   peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown> {
-    if (!name.startsWith('peer.')) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
+    if (!/^(peer|phone)\./.test(name)) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
+    const refusal = pcOnlyRefusal(name)
+    if (refusal !== null) return Promise.reject(refusal)
     // ★The deadline is elapsed time, not the timer having run★: a connection or a reply settled in the same turn as the overdue timer, but
     //   before its callback, must already see the deadline as passed.
     const deadlineAt = performance.now() + PEER_COMMAND_DEADLINE_MS
@@ -1261,6 +1292,12 @@ export class ProtocolClient implements AgentClient {
     this.runtimeCbs.add(cb)
     return () => {
       this.runtimeCbs.delete(cb)
+    }
+  }
+  onDaemonReplaced(cb: () => void): () => void {
+    this.replacedCbs.add(cb)
+    return () => {
+      this.replacedCbs.delete(cb)
     }
   }
 

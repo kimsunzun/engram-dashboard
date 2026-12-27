@@ -2,9 +2,16 @@
 // ★The frontend holds no second tree geometry★ — the preview only moves the rectangles the shell gave and never unfolds the tree again; last-digit differences are covered by the confirmed snapshot (TRD §2f).
 
 import type { SlotRect, SplitRatioOutcome, SplitRect } from '../../api/layoutTypes'
+import { TOUCH_ROW_PX } from '../../device/pointer'
 
-/** Minimum area size (CSS px) — a policy constant of the screen and the only source of truth; the shell receives it through `report_ui_metrics`. */
+/** What a slot shows at least of its content (CSS px) — a policy constant of the screen. The area's minimum is [`minPanePx`]. */
 export const MIN_PANE_PX = 30
+
+/** Minimum area size (CSS px), the only source of truth: the drag takes it from here and the shell receives it through `report_ui_metrics`. `coarse` = the main pointer is a finger: the ⋮ strip
+ * (`LayoutLeaf`) then takes its height off a filled slot. One value for both directions, because the shell takes one. */
+export function minPanePx(coarse: boolean): number {
+  return coarse ? TOUCH_ROW_PX + MIN_PANE_PX : MIN_PANE_PX
+}
 
 /** Time to wait for that version's snapshot after an `Applied` response. If exceeded, `get_view` is pulled once (against event loss). */
 export const COMMIT_PULL_DELAY_MS = 500
