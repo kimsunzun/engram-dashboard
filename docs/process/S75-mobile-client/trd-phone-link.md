@@ -47,7 +47,7 @@ An accepted phone gets an admission: phone ID, a number that is never used twice
 
 1. The link is entered under its phone ID **first**, then the gate is asked again, then the connection is greeted. A removal at any point in between hits the link or the second question.
 2. The mark is set by: Remove · access off · the endpoint going down or restarting · the server stopping. It is set in memory before the link is cut and before the file is written.
-3. It is read before each queued frame, at the top of the frame handler, and in the command runner right before the body starts, also on the detached and the blocking paths. **A body that has started finishes; nothing starts after the mark.** A revoked connection drops its queue instead of draining it.
+3. It is read before each queued frame, at the top of the frame handler, and in the command runner right before the body starts, also on the detached and the blocking paths. **A body that has started finishes; nothing starts after the mark** (a launch that still prepares counts as started: it is in the agent list and can be stopped). A revoked connection drops its queue instead of draining it.
 4. Adding the same phone again gives a new number; an old link cannot come back to life through it.
 5. **An admission stays in the book until its last queued, detached or waiting body has ended, also when the link is long gone.** Otherwise a phone that sends a full queue and hangs up could not be stopped.
 6. If the file cannot be written, the phone stays cut for this run, and the page says that it will be back after a restart - as for a PC today.
@@ -94,7 +94,7 @@ Coming back to the front, or a network change, tries at once in every row but "r
 
 ## 6. Folder listing
 
-`host.folders { path? } → { path, display, parent?, entries: [{ name, path, hidden }], truncated }` in the daemon: no path = home folder first, then the drives; one level; folders only; at most 1000 entries; 5 s limit for a dead network share; unreadable folders are listed and fail when opened. Paths are spelled by the PC, the phone never joins them; a path past the 1000 is typed. One listing at a time per connection: a newer one gives the older one up; while a read of that drive or share is stuck past its 5 s, the answer is "still waiting" at once, so tries do not pile up. `hidden` is decided by the daemon: a leading dot, or the hidden attribute on Windows. Agents may call it. (1000: unverified; 5 s: the library's own limit for a folder.)
+`host.folders { path? } → { path, display, parent?, entries: [{ name, path, hidden }], truncated, unspellable }` in the daemon: no path = home folder first, then the drives; one level; folders only; at most 1000 entries; 5 s limit for a dead network share; unreadable folders are listed and fail when opened. Paths are spelled by the PC, the phone never joins them; a path past the 1000 is typed. One listing at a time per connection: a newer one gives the older one up; while a read of that drive or share is stuck past its 5 s, the answer is "still waiting" at once, so tries do not pile up; the same answer comes when no place for a read came free within 5 s (2 reads per drive, 1 of them per caller, 16 in all). `unspellable` counts names that are not valid Unicode and are left out. `hidden` is decided by the daemon: a leading dot, or the hidden attribute on Windows. Agents may call it. (1000: unverified; 5 s: the library's own limit for a folder.)
 
 ## 7. What the user sees
 
