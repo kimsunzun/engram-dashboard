@@ -8248,6 +8248,15 @@ async fn slot_verbs_by_agent_or_spatial_word_change_that_slot_and_answer_its_tab
         "that tab's rows — the picture with the focus area changed"
     );
 
+    let version = world.version();
+    let again = ok_of(&receiver, &queue, "slot.focus", json!({ "slot_of": ALPHA })).await;
+    assert_eq!(
+        rows(&again, "layout"),
+        layout,
+        "focusing the focused slot answers the same rows"
+    );
+    assert_eq!(world.version(), version, "and changes nothing");
+
     let answer = ok_of(
         &receiver,
         &queue,
