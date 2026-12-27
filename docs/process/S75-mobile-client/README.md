@@ -28,6 +28,7 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 
 ## Open
 
+- **How a phone is registered and proves who it is: not decided** (user 2026-12-28: 「인증이 어떻게 해야될지 결정이 안됐는데?」). What is built follows the way PCs link (ADR-0552 decision 4: paste the ID, press Add on the PC) and is provisional; its basis was the user's 「그냥 똑같이 연결하면되나? 일단은?」, a question, not a decision. No registration screen is built before this is settled.
 - The first screen of the phone (`ui-proposals.md` 2 and 3) and how it treats several PCs (3a).
 - Data use on a mobile network (stage 4). Today (master 642cc870, read in code): hidden tabs keep receiving (ADR-0056), a view that attaches again asks for the whole replay (ring of 2 MB / 4096 events), although `Subscribe` already takes `after_seq`; nothing on the shell link is compressed as far as a search of the crates shows. The user decided on 2026-09-25 that dropping the subscription of a hidden view is designed with the mobile client (T-151).
 - Korean input in the terminal and chat speed in the phone WebView: not measured.
