@@ -568,6 +568,17 @@ describe('useDialogReturn', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
+  it('opened with the focus nowhere, it gives the fallback the focus once and not again when the person leaves it', () => {
+    mount(() => ({ fallback: () => el('in-page') }))
+    act(() => opener().blur())
+    ask('a')
+    ask()
+    expect(document.activeElement).toBe(el('in-page'))
+    act(() => el('in-page').blur())
+    rows(true)
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('the dialog beneath keeps its own opener after one over it gave it the focus', () => {
     // `b` names a fallback: it must not take the focus as `a`, which had it from `b`, closes.
     mount()

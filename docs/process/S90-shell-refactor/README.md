@@ -17,7 +17,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 |---|---|---|---|---|
 | 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | built and reviewed (ADR-0566), CI passed; the look in the app is left (popups: Esc after a press on text, focus leaving, [Discard All] then Cancel, a dialog over a popup, the usage popup in a low window; windows: drag a tab out, pop a slot out, show main) |
 | 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | after item 1 |
-| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | under way |
+| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | built and reviewed, merged into the branch of item 7; to look at in the app: library rename / remove / first folder and [Save All] / [Discard All], then arrow keys; tab close on a draft, Cancel; a phone or PC added |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
 | 12 | One palette block per theme, same colours; a colour written elsewhere fails a test | colour F1, F3 | `v0.5.0/refactor/theme-palette` | merged 2026-12-28 (917780440) |

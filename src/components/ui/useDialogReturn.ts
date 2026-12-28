@@ -32,7 +32,7 @@ export function useDialogReturn(open: boolean, { opener, fallback }: DialogRetur
   /** The opener, from the return until the focus leaves it. */
   const given = useRef<Element | null>(null)
   // Read in render, while what this commit takes away is still there.
-  if (given.current?.contains(document.activeElement) !== true) given.current = null
+  if (given.current !== document.activeElement) given.current = null
   const held = given.current !== null
 
   useLayoutEffect(() => {
@@ -48,6 +48,6 @@ export function useDialogReturn(open: boolean, { opener, fallback }: DialogRetur
     if (!latest.current.tabShown || !(focusOnBody() || modalOpen())) return
     returnFocus(opening.opener, null, latest.current.fallback)
     // In a dialog beneath, the focus is that dialog's, and its host's once it closes.
-    if (!focusOnBody() && !modalOpen() && opening.opener?.contains(document.activeElement)) given.current = opening.opener
+    if (!focusOnBody() && !modalOpen() && opening.opener === document.activeElement) given.current = opening.opener
   }, [open])
 }
