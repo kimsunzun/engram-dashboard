@@ -25,7 +25,7 @@ import { shownSettingsTab } from '../slots/settings/settingsTabs'
 import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, tabSlotIds, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 
-// Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `layout/commands/args.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
+// Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `bus/args.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
 function resolveWindow(cmd: string, args?: Record<string, unknown>): string {
   const w = args?.window
   if (w === undefined || w === null) return readWindowLabelFromHash()
@@ -170,7 +170,7 @@ register({
 })
 
 // ── Window state commands (TRD S26-window-chrome §6-4) ──
-// Same ids as the shell bus table — ★no `help`★ (the same name on the daemon roster again bounces the whole registration packet — `offeredCommands` in `viewCommandBridge.ts`). All go to the single invoke `window_control`; each `answer` keeps exactly the fields of that bus answer (`layout/commands.rs` declarations) so both surfaces return the same fields.
+// Same ids as the shell bus table — ★no `help`★ (the same name on the daemon roster again bounces the whole registration packet — `offeredCommands` in `viewCommandBridge.ts`). All go to the single invoke `window_control`; each `answer` keeps exactly the fields of that bus answer (`bus/mod.rs` declarations) so both surfaces return the same fields.
 
 // The `outcome` spelling of the bus `window.close` — the invoke answer's `close` is snake_case.
 const CLOSE_OUTCOME: Record<WindowCloseResult, 'Closed' | 'HiddenAll' | 'Kept'> = {

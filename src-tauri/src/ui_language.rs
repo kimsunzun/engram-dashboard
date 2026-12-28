@@ -12,9 +12,17 @@ use tauri::{Manager, Runtime};
 
 use crate::layout::apply::{self, LayoutEvents};
 use crate::layout::LayoutState;
-use crate::settings::SettingsService;
+use crate::settings::{SettingsService, UI_LANGUAGE};
 use crate::shell_surface::ShellSurface;
 use crate::ui_text::Lang;
+
+/// The effective `ui.language` now. The service holds only values from the key's choice list, which equals [`Lang::ALL`] (a test pins that), so the default is reached only if that pin breaks.
+pub fn effective(settings: &SettingsService) -> Lang {
+    settings
+        .effective(UI_LANGUAGE)
+        .and_then(|code| Lang::from_code(&code))
+        .unwrap_or_default()
+}
 
 #[derive(Default)]
 pub(crate) struct LanguageHook {
@@ -31,7 +39,7 @@ impl LanguageHook {
         surface: &dyn ShellSurface,
     ) {
         let _one_at_a_time = sync::lock(&self.gate);
-        let lang = Lang::from_settings(settings);
+        let lang = effective(settings);
         if let Err(e) = apply::language_changed(layout, events, lang) {
             tracing::warn!(
                 module = "settings",
@@ -49,7 +57,7 @@ impl LanguageHook {
 pub(crate) fn current<R: Runtime, M: Manager<R>>(manager: &M) -> Lang {
     manager
         .try_state::<Arc<SettingsService>>()
-        .map_or_else(Lang::default, |settings| Lang::from_settings(&settings))
+        .map_or_else(Lang::default, |settings| effective(&settings))
 }
 
 #[cfg(test)]

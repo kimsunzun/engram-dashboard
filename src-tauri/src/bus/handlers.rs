@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use engram_dashboard_command::{CommandError, CommandFuture, CommandHandler};
 
-use super::LayoutPorts;
+use super::ShellPorts;
 
 /// A handler that runs a synchronous body waiting on disk on **the blocking pool**; argument and return serialization match `blocking_handler`.
 ///
@@ -74,9 +74,9 @@ async fn off_thread<T: Send + 'static>(
 ///
 /// ★Why the blocking pool★: new-window docking (`tab.detach` · new-window `slot.popout`) deadlocks the window build when called from the main thread or a synchronous command (`apply::dock_tab` docs), and waiting for a prewarm window (~1 s) blocks a tokio worker.
 // ADR-0307 (TRD S28 §8)
-pub(super) fn targeted_handler<A, O, F>(ports: &Arc<LayoutPorts>, run: F) -> Arc<dyn CommandHandler>
+pub(super) fn targeted_handler<A, O, F>(ports: &Arc<ShellPorts>, run: F) -> Arc<dyn CommandHandler>
 where
-    F: Fn(&LayoutPorts, A) -> Result<O, CommandError> + Send + Sync + 'static,
+    F: Fn(&ShellPorts, A) -> Result<O, CommandError> + Send + Sync + 'static,
     A: serde::de::DeserializeOwned + Send + 'static,
     O: serde::Serialize + Send + 'static,
 {

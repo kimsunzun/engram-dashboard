@@ -10,9 +10,9 @@ use super::refusals::{not_applied, target_error};
 use super::slot_verbs::{slot_content, SlotContentWrite};
 use super::{
     AgentPresetsOpenArgs, AgentPresetsOpenOk, AgentPresetsShowBlockedArgs,
-    AgentPresetsShowBlockedOk, BlockedOutcome, FocusKind, LayoutPorts, LibraryViewOpenArgs,
-    LibraryViewOpenOk, LibraryViewRevealArgs, LibraryViewRevealOk, SlotContentKind,
-    SlotFocusLastArgs, SlotFocusLastOk, SlotOpenUniqueArgs, SlotOpenUniqueOk,
+    AgentPresetsShowBlockedOk, BlockedOutcome, FocusKind, LibraryViewOpenArgs, LibraryViewOpenOk,
+    LibraryViewRevealArgs, LibraryViewRevealOk, ShellPorts, SlotContentKind, SlotFocusLastArgs,
+    SlotFocusLastOk, SlotOpenUniqueArgs, SlotOpenUniqueOk,
 };
 use crate::launch_block::{BlockedShown, ShowBlockedRefusal, ShowRefusal};
 use crate::layout::apply::{self, ShowSlotError, SlotShown, TargetError};
@@ -23,7 +23,7 @@ use crate::layout::{LayoutState, SlotContent};
 /// The handler of `agentPresets.showBlocked` — async (daemon reads), so not [`blocking_handler`]; the body runs inside the
 /// future, as in [`SpawnInto`].
 pub(super) struct ShowBlocked {
-    pub(super) ports: Arc<LayoutPorts>,
+    pub(super) ports: Arc<ShellPorts>,
 }
 
 impl CommandHandler for ShowBlocked {
@@ -41,7 +41,7 @@ impl CommandHandler for ShowBlocked {
 // ADR-0302 decision 5: an LLM's show request never takes the foreground (`focus` false); no anchor — the bus has no row rectangle,
 //   so the window opens at its default place.
 async fn verb_show_blocked(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: AgentPresetsShowBlockedArgs,
 ) -> Result<AgentPresetsShowBlockedOk, CommandError> {
     let agent = agent_arg("agent", &args.agent)?;
@@ -109,7 +109,7 @@ fn now_ms() -> u64 {
 }
 
 pub(super) fn verb_slot_open_unique(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotOpenUniqueArgs,
 ) -> Result<SlotOpenUniqueOk, CommandError> {
     let pick = optional_pick(
@@ -168,7 +168,7 @@ pub(super) fn verb_slot_open_unique(
 }
 
 pub(super) fn verb_slot_focus_last(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotFocusLastArgs,
 ) -> Result<SlotFocusLastOk, CommandError> {
     let kind = match args.kind {
@@ -244,7 +244,7 @@ pub(super) fn verb_slot_focus_last(
 }
 
 pub(super) fn verb_library_open(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewOpenArgs,
 ) -> Result<LibraryViewOpenOk, CommandError> {
     let number = library_number(args.number)?;
@@ -290,7 +290,7 @@ pub(super) fn verb_library_open(
 }
 
 pub(super) fn verb_library_reveal(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewRevealArgs,
 ) -> Result<LibraryViewRevealOk, CommandError> {
     let number = args.number.map(library_number).transpose()?;
@@ -323,7 +323,7 @@ pub(super) fn verb_library_reveal(
 }
 
 pub(super) fn verb_agent_presets_open(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: AgentPresetsOpenArgs,
 ) -> Result<AgentPresetsOpenOk, CommandError> {
     let agent = agent_arg("agent", text("agent", &args.agent)?)?;

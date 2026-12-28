@@ -354,7 +354,7 @@ pub struct ShowBlockedRefusal {
     pub args: Option<serde_json::Map<String, Value>>,
 }
 
-/// One mapping of a show refusal to a bus code, for the invoke and the bus command (`layout::commands` builds its error
+/// One mapping of a show refusal to a bus code, for the invoke and the bus command (`crate::bus` builds its error
 /// from it).
 impl From<ShowRefusal> for ShowBlockedRefusal {
     fn from(refusal: ShowRefusal) -> Self {
@@ -442,7 +442,7 @@ struct Ledger {
     labels: u64,
 }
 
-/// The show decision and the block-window ledger — one per shell, shared by the bus table (`LayoutPorts::launch_blocks`),
+/// The show decision and the block-window ledger — one per shell, shared by the bus table (`ShellPorts::launch_blocks`),
 /// the webview invokes and the `Destroyed` arm.
 pub struct LaunchBlocks {
     reasons: Arc<LaunchBlockedReasons>,

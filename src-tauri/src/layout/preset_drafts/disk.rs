@@ -50,7 +50,7 @@ pub(crate) struct DraftFile {
 pub(crate) fn file_name(daemon_id: &str, path: &str) -> String {
     format!(
         "{}.json",
-        crate::state::codec::fnv1a_hex(format!("{daemon_id}\n{path}").as_bytes())
+        crate::fnv1a::fnv1a_hex(format!("{daemon_id}\n{path}").as_bytes())
     )
 }
 

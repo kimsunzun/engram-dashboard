@@ -1,4 +1,4 @@
-//! Integration test of the shell command table (`layout::commands`) + the inbound receiver (`daemon_client::inbound`) — zero daemon, window or socket (ADR-0012).
+//! Integration test of the shell command table (`bus`) + the inbound receiver (`daemon_client::inbound`) — zero daemon, window or socket (ADR-0012).
 //! Lives in `tests/` because it needs a harness that cuts the socket and `AppHandle` with ports; pure unit assertions go beside the module (`--test lib_unit`, ADR-0174).
 // hangul-ok-begin
 //! Run: `cargo test -p engram-dashboard --test layout_commands`; it starts no child process, so no `-- --test-threads=4` (`.claude/skill-bindings/qa.md` 「모듈별 명령」).
@@ -26,6 +26,15 @@ use engram_dashboard_transport::testing::{
 };
 use engram_dashboard_transport::{Address, Frame, Peer, PeerId, PeerState, Policy, Registry};
 
+use engram_dashboard_lib::bus::{
+    make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LibraryViewSetLockArgs,
+    RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
+    SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotPopoutArgs, SplitListArgs,
+    SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
+    WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
+    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs,
+    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+};
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
     ViewCommandPort,
@@ -40,15 +49,6 @@ use engram_dashboard_lib::launch_block::{
     LaunchBlocks, LaunchSeen, OpenBlockWindow, PortFuture, SourceRefusal,
 };
 use engram_dashboard_lib::layout::apply;
-use engram_dashboard_lib::layout::commands::{
-    make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LayoutPorts, LibraryViewSetLockArgs,
-    RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
-    SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs,
-    TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs, WindowGetThemeArgs,
-    WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs,
-    WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs,
-    CATALOG_VERSION, COMMAND_SPECS,
-};
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::library_view::{
@@ -79,10 +79,10 @@ use engram_dashboard_lib::state::restore::{
 };
 use engram_dashboard_lib::state::schema::{StateFile, STATE_VERSION};
 use engram_dashboard_lib::theme::{
-    global_theme, EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, UiTheme,
-    DEFAULT_THEME,
+    global_theme, EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, DEFAULT_THEME,
 };
-use engram_dashboard_lib::ui_text::Lang;
+use engram_dashboard_lib::ui_language;
+use engram_dashboard_lib::ui_theme::UiTheme;
 use engram_dashboard_lib::view_commands::{
     reserved_names, webview_failure, ViewArgSchema, ViewCommandBridge, ViewCommandDecl,
     ViewCommandHelp, ViewCommandRequest, ViewDispatch, ViewEffect, VIEW_HOP_MARGIN,
@@ -760,7 +760,7 @@ struct World {
 }
 
 impl World {
-    fn build() -> (World, LayoutPorts) {
+    fn build() -> (World, ShellPorts) {
         let state = LayoutState::new();
         let windows = Arc::new(Windows::new(state.clone()));
         let control = Arc::new(Control::default());
@@ -790,7 +790,7 @@ impl World {
         let view_events = Arc::new(RecordingViewEvents::default());
         let blocks = Arc::new(BlockPorts::new(Arc::clone(&windows)));
         let launch_reasons = Arc::new(LaunchBlockedReasons::default());
-        let ports = LayoutPorts {
+        let ports = ShellPorts {
             state: state.clone(),
             subs: Arc::new(Subs),
             events: Arc::clone(&events) as Arc<dyn LayoutEvents>,
@@ -4051,7 +4051,7 @@ async fn a_bus_ui_language_write_reaches_the_language_hook_and_renames_auto_tabs
             apply::language_changed(
                 &self.state,
                 self.events.as_ref(),
-                Lang::from_settings(&self.settings),
+                ui_language::effective(&self.settings),
             )
             .unwrap();
         }

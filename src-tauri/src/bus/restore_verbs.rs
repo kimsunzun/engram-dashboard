@@ -1,9 +1,9 @@
 use engram_dashboard_command::{CommandError, ErrorCode};
 
-use super::{LayoutPorts, RestoreAnswerArgs, RestoreAnswerOk, RestoreStatusOk};
+use super::{RestoreAnswerArgs, RestoreAnswerOk, RestoreStatusOk, ShellPorts};
 use crate::state::restore::AnswerError;
 
-pub(super) fn verb_restore_status(ports: &LayoutPorts) -> RestoreStatusOk {
+pub(super) fn verb_restore_status(ports: &ShellPorts) -> RestoreStatusOk {
     let view = ports.restore.status();
     RestoreStatusOk {
         crash_copy: view.crash_copy.as_wire().to_string(),
@@ -18,7 +18,7 @@ pub(super) fn verb_restore_status(ports: &LayoutPorts) -> RestoreStatusOk {
 
 /// ★A blocking body, so plug it in with [`offloaded_handler`]★: an accept creates, places and reaps windows while waiting for the event loop, and the answer waits for the writer up to the deadline (2 s, `RestoreCoordinator::answer`). The apply task runs on a client runtime worker (`RuntimeSpawner`), where calling it directly would stall the socket tasks for that long.
 pub(super) fn verb_restore_answer(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: RestoreAnswerArgs,
 ) -> Result<RestoreAnswerOk, CommandError> {
     // ADR-0447: an accept opens windows, so it is refused with no UI before the coordinator takes its answer ticket (the copy stays `awaiting`); a decline opens none.

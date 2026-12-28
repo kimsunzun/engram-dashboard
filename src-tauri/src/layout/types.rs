@@ -33,7 +33,7 @@ pub enum SplitDir {
 // Adding or removing a variant: the compiler (`cargo`, then `tsc` on the regenerated `bindings/SlotContent.ts`) and `tests/layout_commands.rs` name
 //   the places that must follow (the page's are `slotContentKinds.ts` and `filledSlot` in `LayoutLeaf.tsx`). Nothing names these:
 //   - [`SlotContent::check_write`] below, for a kind whose fields take only some values;
-//   - the summaries of `layout.setSlotContent` · `layout.get` · `slot.openUnique` · `SlotContentKind` with `catalog_version` (`commands.rs`), and what
+//   - the summaries of `layout.setSlotContent` · `layout.get` · `slot.openUnique` · `SlotContentKind` with `catalog_version` (`bus/mod.rs`), and what
 //     `prompts/engram-help.md` says of the kind beyond its word;
 //   - the page's `slot.fill.*` command and its "New content" entry (`slotContentCommands.ts`), for a kind a person places from the menu;
 //   - `isContentSlot` (`selectOpenTarget.ts`), for a kind that opening an agent may replace — any other is left alone.
@@ -80,7 +80,7 @@ pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
 /// The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
 /// one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
 // `tests/layout_commands.rs` holds the tab lists in `prompts/engram-help.md` to these. Nothing checks the `settings.open` ·
-//   `layout.setSlotContent` summaries in `layout/commands.rs` (a summary change bumps `catalog_version`).
+//   `layout.setSlotContent` summaries in `bus/mod.rs` (a summary change bumps `catalog_version`).
 // ★The spelling is persisted★ as the `tab` text of `SlotContent::Settings` — renaming a variant strands saved slots on an id
 //   this version no longer opens.
 // ADR-0462
@@ -302,7 +302,7 @@ pub struct SlotGeneration {
 ///
 /// The spelling is the same as the `outcome` of the command bus `split.setRatio`.
 // ★Do not attach `#[serde(rename_all)]` here★ — the bus declaration macro cannot attach a rename, so the variant names become
-// the wire values as they are. Changing only here makes the two surfaces speak the same outcome in different spellings (the bus-side twin = `commands::RatioOutcome` ·
+// the wire values as they are. Changing only here makes the two surfaces speak the same outcome in different spellings (the bus-side twin = `crate::bus::RatioOutcome` ·
 // the test that checks the spellings against each other = `both_surfaces_spell_the_split_ratio_outcome_the_same_way` in `tests/layout_commands.rs`).
 // ADR-0227
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]

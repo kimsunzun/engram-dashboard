@@ -6,8 +6,8 @@ Items from `../../refactoring/shell-survey-2026-12-28/` that change nothing on t
 |---|---|---|---|---|
 | 1 | One body per layout write: a click and an LLM command run the same code (`layout/apply/slots.rs`, `tabs.rs`) | modules A2 | `v0.5.0/refactor/layout-one-write` | merged 2026-12-28 (8ccee9476) |
 | 2 | A forgotten slot kind fails the compiler or a test: one table on the page, one test in the shell | extensibility F1, F2, F4 | `v0.5.0/refactor/slot-kind-table`, merged into the branch of item 7 | with item 7 |
-| 3 | The bus command table leaves `layout/`; a test holds what `layout/` may import | modules A1 | `v0.5.0/refactor/shell-bus-module` | under way |
-| 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | - | - |
+| 3 | The bus command table leaves `layout/` (now `src-tauri/src/bus/`); a test holds what `layout/` may import and that no modules import each other in a circle | modules A1 | `v0.5.0/refactor/shell-bus-module` | merged 2026-12-28 (729361af5) |
+| 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | `v0.5.0/refactor/preset-drafts-split` | under way |
 | 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | - | - |
 | 6 | Agent `manager.rs`: creation and activation in files of their own | `refactor-survey-2026-12-27.md` L1 (T-334) | - | - |
 
