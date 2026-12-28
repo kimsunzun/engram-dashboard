@@ -131,7 +131,7 @@ src-tauri/src/layout/commands/slot_verbs.rs@slot_content · usage-chain · T-263
 src/api/types.ts@AgentBackendKind · usage-chain · T-263
 src/commands/usageCommands.ts · usage-chain · T-263
 src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
-src/commands/tabCommands.ts@USAGE_SHOW_FIELDS · usage-chain · T-263
+src/api/slotContentKinds.ts@USAGE_SHOW_FIELDS · usage-chain · T-263
 src/components/slot/UsageSlot.tsx · usage-chain · T-263
 src/components/slot/VendorIcon.tsx · usage-chain · T-263
 src/store/usageStore.ts · usage-chain · T-263
