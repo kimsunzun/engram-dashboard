@@ -1,4 +1,4 @@
-//! The Tauri side of the preset edit drafts (`crate::layout::preset_drafts` — the rules live there): the webview invokes (screen
+//! The Tauri side of the preset edit drafts (`crate::preset_drafts` — the rules live there): the webview invokes (screen
 //! only — not bus commands, so the LLM cannot reach a person's draft, G52), the daemon requests over the shell's own connection
 //! (the path `commands::launch_block` reads with), the events and the daemon identity read on each connect (the quit's hold = `pc::commands::quit_drafts`).
 // ADR-0525 · ADR-0338 decisions 2 · 10
@@ -14,12 +14,12 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use crate::daemon_client::protocol_state;
 use crate::daemon_client::{DaemonClient, PinnedFailure};
 use crate::launch_block::SourceRefusal;
-use crate::layout::preset_drafts::{
+use crate::layout::MAIN_WINDOW_LABEL;
+use crate::preset_drafts::{
     ApplyMapAnswer, DaemonFailure, DraftDaemon, DraftEvents, DraftList, DraftNotice, DraftRefusal,
     DraftSnapshot, DraftsChanged, DraftsUnwritten, ForgetAnswer, MapRow, PresetDrafts, QuitHeld,
     RefreshAnswer, RevertAnswer, SaveAnswer,
 };
-use crate::layout::MAIN_WINDOW_LABEL;
 
 /// Shell → each window holding a view of the draft: the whole entry (and a structural rewrite's map).
 pub const EVT_DRAFT_UPDATED: &str = "preset-draft:updated";

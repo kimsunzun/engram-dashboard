@@ -195,9 +195,8 @@ pub const SCREEN_COMMANDS: [&str; 12] = [
     "agentPresets.setCollapse",
 ];
 
-/// Caps on what a write may carry — past them the write is refused, never cut. One list at its caps about fills
-/// [`MAX_SAVED_BYTES`], which is what bounds the whole.
-const MAX_PATH_CHARS: usize = 1024;
+/// Caps on what a write may carry — past them the write is refused, never cut. One list at its caps (a path's length =
+/// `library_path::MAX_PATH_CHARS`) about fills [`MAX_SAVED_BYTES`], which is what bounds the whole.
 const MAX_PATHS: usize = 512;
 /// The saved part's cap in compact JSON bytes — an eighth of the state file's cap (`state::codec::STATE_READ_CAP`, 4 MiB), so the
 /// windows and the file's line breaks always fit beside it (module rules).
@@ -432,32 +431,9 @@ fn full<const N: usize>(text: String, args: [(&str, serde_json::Value); N]) -> V
     }
 }
 
-/// A virtual path: backslashes read as `/`, no leading · trailing `/`, no empty · `.` · `..` part, no control character.
+/// [`crate::library_path::virtual_path`], refused as a view-state write is.
 pub fn virtual_path(field: &str, raw: &str) -> Result<String, ViewRefused> {
-    let path = raw.trim().replace('\\', "/");
-    let path = path.trim_matches('/');
-    if path.is_empty() {
-        return Err(refuse(format!(
-            "{field} is empty — give a path that starts with its folder (mount) name"
-        )));
-    }
-    if path.chars().count() > MAX_PATH_CHARS {
-        return Err(refuse(format!(
-            "{field} is longer than {MAX_PATH_CHARS} characters"
-        )));
-    }
-    if path.chars().any(char::is_control) {
-        return Err(refuse(format!("{field} holds a control character")));
-    }
-    if path
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        return Err(refuse(format!(
-            "{field} {path:?} has an empty, \".\" or \"..\" part — give the path as the library shows it"
-        )));
-    }
-    Ok(path.to_string())
+    crate::library_path::virtual_path(field, raw).map_err(ViewRefused::Invalid)
 }
 
 fn paths(field: &str, raw: &[String]) -> Result<Vec<String>, ViewRefused> {

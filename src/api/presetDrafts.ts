@@ -1,5 +1,5 @@
 // The webview's client of the shell's preset draft store (`src-tauri/src/commands/preset_drafts.rs`; its rules are the module head of
-//   `src-tauri/src/layout/preset_drafts/mod.rs`): the invokes and the events, behind one seam (`DraftIpc`) a test replaces.
+//   `src-tauri/src/preset_drafts/mod.rs`): the invokes and the events, behind one seam (`DraftIpc`) a test replaces.
 // Screen only — these are not bus commands, so the LLM cannot see, save or discard a person's draft (G52). Every invoke rejects with
 //   the shell's `DraftRefusal {code, message}`; `draftRefusalCode` reads its code.
 // `preset-draft:updated` and `drafts:quit-held` are sent to one window (`emit_to`): they are heard with this window's label as the
