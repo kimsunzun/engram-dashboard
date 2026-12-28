@@ -24,6 +24,8 @@ The phone app was built in one go so that every basic function works (user 2026-
 - **Settings on a phone** keep the PC's two columns: the list takes 180 of 412 dp, an ID wraps to four lines. The mock with a list first and a page after it is drawn.
 - **Every filled slot has a 48 px strip** for its "more" button, in landscape too; a band covers the top slot's strip until it is closed.
 - The smallest pane under a finger is 78 px, in both directions, because page and shell share one number.
+- The Add PC dialog with the keyboard up: its buttons are cut off at the bottom edge (seen on a capture of 2026-12-28, 1080 x 2400).
+- **Seen at one size only:** Pixel 6 (1080 x 2400, 412 dp), upright; three captures in landscape. No small phone, foldable or tablet.
 - The title row keeps the PC's height. The band's warning triangle stands on "Connecting…" too. With several empty slots each says "No PC added yet".
 - The folder picker starts at home and the drives, not at the present folder. A finger scrolls a terminal without momentum, and a program with a screen of its own gets no wheel.
 - [Graph] and going to an item close the dialog of a refused start.
