@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use engram_dashboard_platform::secret::UnsealError;
+use engram_dashboard_transport::iroh::LinkPath;
 use engram_dashboard_transport::SystemClock;
 
 use super::approvals::{TrustOps, TrustSource};
@@ -52,6 +53,8 @@ pub(crate) struct FakeState {
     pub(crate) agents: HashMap<PeerId, Vec<DirAgent>>,
     /// Last link-ups, per PC (none = never).
     pub(crate) last_connected: HashMap<PeerId, i64>,
+    /// How each PC's link runs (none = not known).
+    pub(crate) paths: HashMap<PeerId, LinkPath>,
     /// This PC's LAN name as the snapshot shows it.
     pub(crate) name: Option<String>,
     /// The computer name the snapshot carries.
@@ -78,6 +81,7 @@ impl Default for FakeState {
             online: HashMap::new(),
             agents: HashMap::new(),
             last_connected: HashMap::new(),
+            paths: HashMap::new(),
             name: None,
             computer_name: None,
             nearby: Vec::new(),
@@ -164,6 +168,7 @@ impl TrustOps for Arc<FakeOps> {
                     warning: None,
                     agents: state.agents.get(&peer.id).cloned(),
                     last_connected_ms: state.last_connected.get(&peer.id).copied(),
+                    path: state.paths.get(&peer.id).copied(),
                 })
                 .collect(),
             knocks: state
@@ -271,7 +276,7 @@ impl TrustOps for Arc<FakeOps> {
                 asked_id,
                 now_id: state.id,
             };
-            check_as_asked(patch, asked, &state.network, names).map_err(PeerError::Conflict)?;
+            check_as_asked(patch, asked, &state.network, names).map_err(PeerError::NotAsShown)?;
         }
         self.patch_network(patch)
     }

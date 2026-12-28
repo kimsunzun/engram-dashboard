@@ -149,6 +149,8 @@ export interface Command {
    * shows the key-run failure band (`dispatch.runFromKey`).
    */
   quietKeyFailures?: (err: unknown) => boolean
+  /** The run shows its own failures to the person who started it: a failure of a click or a key run keeps the warn line and adds no band (`dispatch.ts`). */
+  showsFailures?: true
   /**
    * ADR-0066: this command places content in a slot — from a key, a frame that is not a content slot (the agent tree) is no target and
    * the window's focused slot is used instead. Other slot commands take the frame the key was pressed in.

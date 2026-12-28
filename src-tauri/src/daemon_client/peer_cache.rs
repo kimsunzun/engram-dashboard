@@ -1,22 +1,52 @@
-//! The last peer state the shell relayed to the webviews — for a page that starts listening after the daemon's push: the daemon pushes
-//!   when the shell subscribes (its UI built), usually before main's page listens, and main's approval popup would otherwise wait for
-//!   the next change (ADR-0468).
-//! - The connection driver relays a peer state only from the open connection, and writes it here right before it emits the same copy,
-//!   on its one serialized relay path (`connection::relay_broadcast`) — so a read is never older than a peer state a page already saw.
+//! The last peer state and the last agent rows of the other PCs the shell relayed to the webviews — for a page that starts listening
+//!   after the daemon's push: the daemon pushes when the shell subscribes (its UI built), usually before main's page listens, and main's
+//!   approval popup (ADR-0468) and an agent tree (ADR-0550) would otherwise wait for the next change.
+//! - The connection driver relays them only from the open connection, and writes them here right before it emits the same copy,
+//!   on its one serialized relay path (`connection::relay_broadcast`) — so a read is never older than a copy a page already saw.
 //! - That connection's end clears it, so a late copy of an ended connection is never served.
 //! - A read is a copy and never asks the daemon: a `peer.*` call would make this PC's ID on first use (ADR-0389 d3).
-// ADR-0468
+// ADR-0468, ADR-0550
 
 use std::sync::Mutex;
 
 use engram_dashboard_base::sync;
-use engram_dashboard_protocol::PeerState;
+use engram_dashboard_protocol::{PeerAgents, PeerState};
 use engram_dashboard_transport::Generation;
 
-/// One shell's cached peer state (module head). The lock is a leaf.
+/// One relayed value with the connection it came from. The lock is a leaf.
+#[derive(Debug)]
+struct Last<T>(Mutex<Option<(Generation, T)>>);
+
+impl<T> Default for Last<T> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<T: Clone> Last<T> {
+    fn relayed(&self, open: Option<Generation>, generation: Generation, value: &T) {
+        if open == Some(generation) {
+            *sync::lock(&self.0) = Some((generation, value.clone()));
+        }
+    }
+
+    fn link_down(&self, generation: Generation) {
+        let mut last = sync::lock(&self.0);
+        if last.as_ref().is_some_and(|(kept, _)| *kept <= generation) {
+            *last = None;
+        }
+    }
+
+    fn current(&self) -> Option<T> {
+        sync::lock(&self.0).as_ref().map(|(_, value)| value.clone())
+    }
+}
+
+/// One shell's cached peer state and agent rows (module head).
 #[derive(Debug, Default)]
 pub(crate) struct PeerStateCache {
-    last: Mutex<Option<(Generation, PeerState)>>,
+    state: Last<PeerState>,
+    agents: Last<PeerAgents>,
 }
 
 impl PeerStateCache {
@@ -27,23 +57,31 @@ impl PeerStateCache {
         generation: Generation,
         state: &PeerState,
     ) {
-        if open == Some(generation) {
-            *sync::lock(&self.last) = Some((generation, state.clone()));
-        }
+        self.state.relayed(open, generation, state);
     }
 
-    /// Connection `generation` ended — its copy (or an older one) goes.
+    /// [`Self::relayed`] for the agent rows.
+    pub(crate) fn relayed_agents(
+        &self,
+        open: Option<Generation>,
+        generation: Generation,
+        agents: &PeerAgents,
+    ) {
+        self.agents.relayed(open, generation, agents);
+    }
+
+    /// Connection `generation` ended — its copies (or older ones) go.
     pub(crate) fn link_down(&self, generation: Generation) {
-        let mut last = sync::lock(&self.last);
-        if last.as_ref().is_some_and(|(kept, _)| *kept <= generation) {
-            *last = None;
-        }
+        self.state.link_down(generation);
+        self.agents.link_down(generation);
     }
 
     pub(crate) fn current(&self) -> Option<PeerState> {
-        sync::lock(&self.last)
-            .as_ref()
-            .map(|(_, state)| state.clone())
+        self.state.current()
+    }
+
+    pub(crate) fn current_agents(&self) -> Option<PeerAgents> {
+        self.agents.current()
     }
 }
 

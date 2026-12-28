@@ -205,6 +205,15 @@ export interface EdgeVisual {
   lit: boolean
 }
 
+/**
+ * The class an edge is drawn with (`referenceGraph.css`); `quiet` = it is of a kind drawn quieter. Dimming wins, and a lit edge is never
+ * quiet: the selection shows what it touches whatever its kind.
+ */
+export function edgeClass(v: EdgeVisual, quiet: boolean): 'rg-edge-dim' | 'rg-edge-quiet' | undefined {
+  if (v.dimmed) return 'rg-edge-dim'
+  return quiet && !v.lit ? 'rg-edge-quiet' : undefined
+}
+
 export interface Visuals {
   nodes: Map<string, NodeVisual>
   edges: Map<string, EdgeVisual>

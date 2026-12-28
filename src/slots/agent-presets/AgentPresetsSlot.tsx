@@ -29,7 +29,7 @@ export default function AgentPresetsSlot({ slotId, agentId, title }: { slotId: s
         tabIndex={-1}
         onPointerDownCapture={report}
         onFocusCapture={report}
-        className="flex size-full flex-col p-1"
+        className="flex size-full flex-col p-2"
         style={{ fontFamily: 'var(--font-ui)', fontSize: '12px', color: 'var(--text)' }}
       >
         <AgentPresetsBody rootRef={rootRef} agentId={agentId} />

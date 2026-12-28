@@ -33,7 +33,8 @@ vi.mock('../api/clientFactory', () => {
       get: (_target, name) =>
         vi.fn(async (...args: unknown[]) => {
           if (typeof name === 'string' && name in harnessAt) needHarness(args[harnessAt[name]])
-          return answer
+          // A list: the create commands read the agent list back.
+          return name === 'listProfiles' ? [] : answer
         }),
     },
   )

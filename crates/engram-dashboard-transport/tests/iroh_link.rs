@@ -3,7 +3,7 @@
 //! ★Only what memory cannot measure lives here★ — the header, dial-address and close-code tables are unit tests in `src/iroh.rs`. Here: does a close code
 //! survive a real QUIC `CONNECTION_CLOSE`, does iroh's TLS really bind the dialed key, is the accept gate called before any stream, does a silent or broken peer
 //! end where the file header says, does a peer that stops answering end as a read error once QUIC gives up on it, and does a live link name the direct
-//! address it runs on (`IrohEndpoint::remote_direct_addrs`). ★Every endpoint binds 127.0.0.1 with
+//! address it runs on (`IrohEndpoint::remote_direct_addrs`, `IrohEndpoint::link_paths` — a relay needs a server, so relay paths are unit-tested only). ★Every endpoint binds 127.0.0.1 with
 //! relay, address lookup and mDNS off★ — nothing leaves the machine. Raw-protocol stimuli (a silent dialer, broken frames) are built with `iroh` directly,
 //! because our dialer cannot produce them.
 #![cfg(all(feature = "iroh", feature = "test-support"))]
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_transport::iroh::{
     dial_address, public_key, Helper, IrohAcceptPolicy, IrohConfig, IrohEndpoint, IrohListener,
-    FIN_CLOSE_GRACE, PREAMBLE, QUIC_IDLE_TIMEOUT,
+    LinkPath, LinkPaths, FIN_CLOSE_GRACE, PREAMBLE, QUIC_IDLE_TIMEOUT,
 };
 use engram_dashboard_transport::policy::MIN_BACKOFF;
 use engram_dashboard_transport::testing::{
@@ -1634,6 +1634,40 @@ async fn a_live_link_names_the_direct_address_it_runs_on_from_both_sides() {
             .is_empty(),
         "a key never reached has none"
     );
+}
+
+/// Waits on the change signal until `ready` holds for the peer's path.
+async fn path_until(
+    paths: &mut LinkPaths,
+    peer: &IrohEndpoint,
+    what: &str,
+    ready: impl Fn(Option<LinkPath>) -> bool,
+) {
+    let found = tokio::time::timeout(common::PATIENCE, async {
+        while !ready(paths.now().get(&peer.id()).copied()) {
+            paths.changed().await;
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "{what} within {:?}", common::PATIENCE);
+}
+
+/// Both sides of a loopback link report it as direct at the other's socket through the change signal, and a closed link leaves no path.
+#[tokio::test]
+async fn a_live_link_reports_its_path_from_both_sides_until_it_closes() {
+    let (a, _a_listener) = node(74, open_gate()).await;
+    let (b, mut b_listener) = node(75, open_gate()).await;
+    let (mut a_paths, mut b_paths) = (a.link_paths(), b.link_paths());
+    assert!(a_paths.now().is_empty());
+    let ends = dial(&a, &address_of(&b)).await.expect("dial");
+    let accepted = accept(&mut b_listener).await;
+    let runs_on = |addrs: Vec<std::net::SocketAddr>| move |path| matches!(path, Some(LinkPath::Direct(addr)) if addrs.contains(&addr));
+    path_until(&mut a_paths, &b, "a names b", runs_on(b.bound_addrs())).await;
+    path_until(&mut b_paths, &a, "b names a", runs_on(a.bound_addrs())).await;
+    drop(ends);
+    path_until(&mut a_paths, &b, "a forgot b", |path| path.is_none()).await;
+    path_until(&mut b_paths, &a, "b forgot a", |path| path.is_none()).await;
+    drop(accepted);
 }
 
 #[tokio::test]

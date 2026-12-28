@@ -37,6 +37,7 @@ vi.mock('../api/libraryScreenCommand', () => libraryMock)
 
 import './slotCommands' // side-effect register
 import './slotContentCommands' // side-effect register
+import './agentCommands' // side-effect register — the agent tree slot's items
 import { setLanguage } from '../i18n'
 import { list, run, runAsHuman } from './registry'
 import { askedLeave, register as registerPanel } from '../slots/settings/leaveCheck'
@@ -176,6 +177,26 @@ describe('core content (slotContentCommands) routing', () => {
   })
 })
 
+// ui-rules R34: red is for what removes or ends something. Closing or clearing a slot ends no agent.
+describe('the red items of the slot menus', () => {
+  type Item = ReturnType<typeof buildSlotMenu>[number]
+  const red = (items: Item[]): string[] => items.flatMap(i => [...(i.danger ? [i.id] : []), ...red(i.children ?? [])])
+
+  it('"Stop agent" in an agent slot, and no other item of any slot', () => {
+    const types = ['agent', 'empty', 'agent_list', 'usage', 'reference_graph', 'settings', 'library', 'agent_presets'] as const
+    expect(Object.fromEntries(types.map(type => [type, red(buildSlotMenu(type))]))).toEqual({
+      agent: ['agent.kill'],
+      empty: [],
+      agent_list: [],
+      usage: [],
+      reference_graph: [],
+      settings: [],
+      library: [],
+      agent_presets: [],
+    })
+  })
+})
+
 // ADR-0373: titles are resolved when the menu or the list is built — a switch shows the new language with the same items.
 describe('language switch — slot menu and list() titles', () => {
   afterEach(() => {
@@ -224,10 +245,9 @@ function cleanPanelWithFocus() {
   document.body.append(frame)
   field.focus()
   const unregister = registerPanel('s1', {
+    commit: () => {},
     hasPendingEdits: () => false,
-    patch: () => ({}),
     inFlight: () => [],
-    save: async () => ({ outcome: 'ok' }),
   })
   return {
     field,
@@ -276,10 +296,9 @@ describe('a person\'s slot command that in the end leaves the panel there keeps 
 // ADR-0512: a command that removes or replaces a slot's panel is an in-page leave — a person's run asks about that slot; an agent's never does.
 describe('slot commands that take a panel away, and the leave seam', () => {
   const dirty = {
+    commit: () => {},
     hasPendingEdits: () => true,
-    patch: () => ({ port: '1' }),
     inFlight: () => [],
-    save: async () => ({ outcome: 'ok' as const }),
   }
   let unregister: () => void = () => {}
   beforeEach(() => {

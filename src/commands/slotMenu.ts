@@ -44,6 +44,8 @@ export interface SlotMenuItem {
   checked?: (ctx: SlotMenuCtx) => boolean
   /** False → drawn disabled. Same rule as `checked` (★reads only ctx★). Not the command's `when`, which the menu does not read. Not for containers. */
   enabled?: (ctx: SlotMenuCtx) => boolean
+  /** It removes or ends something: red text (ui-rules R34). Closing or clearing a slot is not one — its agent keeps running. Not for containers. */
+  danger?: boolean
 }
 
 /** buildSlotMenu output: items the renderer uses as is. A container (children present) is not run; its children unfold as a hover flyout. */
@@ -58,6 +60,7 @@ export interface ResolvedSlotMenuItem {
   children?: ResolvedSlotMenuItem[]
   checked?: (ctx: SlotMenuCtx) => boolean
   enabled?: (ctx: SlotMenuCtx) => boolean
+  danger?: boolean
 }
 
 // ★Group render order★ (ADR-0064 §5): 'content' above 'slot-ops'. Unlisted groups sort last by name — add a new group here to fix its order.
@@ -117,11 +120,13 @@ function resolveRunnable(commandId: string, target: SlotContent['type']): Resolv
   return { id: cmd.id, title: cmd.title(), run: cmd.run, group: '', separatorBefore: false }
 }
 
-function withCtxPredicates(entry: ResolvedSlotMenuItem, item: SlotMenuItem): ResolvedSlotMenuItem {
+/** `entry` with what the contribution says about how its row is drawn. */
+function withRowState(entry: ResolvedSlotMenuItem, item: SlotMenuItem): ResolvedSlotMenuItem {
   return {
     ...entry,
     ...(item.checked ? { checked: item.checked } : {}),
     ...(item.enabled ? { enabled: item.enabled } : {}),
+    ...(item.danger ? { danger: true } : {}),
   }
 }
 
@@ -162,7 +167,7 @@ function validateItemShape(item: SlotMenuItem, target: SlotMenuTarget, depth: nu
       console.error(`[slotMenu] container "${label}" (target=${target}) — a container needs a title function — skipped`)
       return false
     }
-    for (const field of ['checked', 'enabled'] as const) {
+    for (const field of ['checked', 'enabled', 'danger'] as const) {
       if (item[field]) {
         console.error(`[slotMenu] container "${label}" (target=${target}) — a container cannot have ${field} — skipped`)
         return false
@@ -186,7 +191,7 @@ function resolveContainer(item: SlotMenuItem, contentType: SlotContent['type'], 
       if (nested) children.push(nested)
     } else {
       const rc = resolveRunnable(child.commandId as string, contentType)
-      if (rc) children.push(withCtxPredicates(rc, child))
+      if (rc) children.push(withRowState(rc, child))
     }
   }
   if (children.length === 0) {
@@ -231,7 +236,7 @@ export function buildSlotMenu(contentType: SlotContent['type']): ResolvedSlotMen
 
     const rr = hasChildren(item) ? resolveContainer(item, contentType, 1) : resolveRunnable(item.commandId as string, contentType)
     if (!rr) continue
-    const entry = withCtxPredicates(
+    const entry = withRowState(
       { ...rr, group: item.group, separatorBefore: prevGroup !== null && prevGroup !== item.group },
       item,
     )

@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 
 import { t } from '../../../i18n'
+import { IconButton } from '../../ui/Button'
 import { keepFocusInSlot } from '../slotFocus'
 import { JUMP_BUTTON_MODE, type ScrollFollow } from './useScrollFollow'
 
@@ -33,11 +34,10 @@ export function JumpToBottom({
 
   if (!wanted || !shown) return null
   return (
-    <button
-      type="button"
+    <IconButton
+      small
       data-jump-to-bottom="1"
-      aria-label={t('slot.scrollToBottom')}
-      title={t('slot.scrollToBottom')}
+      label={t('slot.scrollToBottom')}
       // It is an immediate write — a smooth scroll makes intermediate scroll events that the core reads as user scrolling.
       // ADR-0237: once pinned this button vanishes at once — leave the held focus inside the area (viewport) so Esc reaches that area.
       onClick={(e) => {
@@ -46,9 +46,9 @@ export function JumpToBottom({
       }}
       // bottom-7 · centered — a height set back when the old name label covered the bottom of the region. The label now stands on the wait row (WaitStrip) outside the region and
       //   does not cover it — whether to lower the button is a visible change so it was left to the user (2026-10-01).
-      className="absolute bottom-7 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-surface p-1 text-muted shadow-sm hover:text-foreground"
+      className="absolute bottom-7 left-1/2 z-10 -translate-x-1/2 rounded-[var(--radius-card)] border-elevated-border bg-elevated [box-shadow:var(--menu-shadow)] hover:bg-button-raised"
     >
-      <ChevronDown className="size-4" />
-    </button>
+      <ChevronDown aria-hidden />
+    </IconButton>
   )
 }

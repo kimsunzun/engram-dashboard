@@ -26,7 +26,7 @@ import { useConfirm } from '../ui/ConfirmDialog'
 import { sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput, type RelinkSent } from './AddItemsPopover'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AgentTargetEdits } from './AgentTargetEditor'
-import type { AddSelected } from './EditorSection'
+import type { SectionActions } from './EditorSection'
 import { keyOf } from './EditorRows'
 import type { SelectedRow } from './PresetEditor'
 import type { DropAt } from './useSectionReorder'
@@ -131,8 +131,9 @@ export interface AgentPresetEdits {
   reorder: ((from: number, to: number, rowKey: string, drop?: DropAt) => void) | null
   /** [Relink] of a not-found row; `null` = off. */
   relink: PresetAdding['relink']
+  relinkOpen: PresetAdding['relinkOpen']
   /** "+" and "⇐" of the Presets head; empty = off. */
-  head: { onAdd?: () => void; addSelected?: AddSelected }
+  head: SectionActions
   /** The add / relink popover with its result line, and the confirmation — rendered once in the editor. */
   layer: ReactNode
 }
@@ -432,6 +433,7 @@ export function useAgentPresetEdits({
     detach: edits.detach ? detach : null,
     reorder: edits.reorder ? reorder : null,
     relink: edits.relink ? adding.relink : null,
+    relinkOpen: adding.relinkOpen,
     head: edits.attach ? adding.sectionProps('presets') : {},
     layer: (
       <>

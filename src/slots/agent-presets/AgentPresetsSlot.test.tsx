@@ -381,7 +381,8 @@ describe('AgentPresetsSlot — the working folder', () => {
     answer('agent.presets', agentView({ workspace_lock: lock }))
     await mount()
     expect(folderInput().readOnly).toBe(true)
-    expect((screen.getByRole('button', { name: 'Browse…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(folderInput().getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Browse…' }).getAttribute('aria-disabled')).toBe('true')
     expect(area('WorkingFolder').querySelector('[data-workspace-lock]')?.textContent).toBe(words)
   })
 
@@ -420,13 +421,48 @@ describe('AgentPresetsSlot — the working folder', () => {
     [{ code: 'workspace-not-found', args: { cwd: 'Z:/gone', why: 'missing' } }, 'Folder not found — Z:/gone (missing)'],
     [{ code: 'workspace-not-found', args: { cwd: 'rel', why: 'not absolute' } }, 'Folder not found — rel (not an absolute path)'],
     [{ code: 'workspace-not-found', args: { cwd: 'Z:/x', why: 'Access is denied. (os error 5)' } }, 'Folder not found — Z:/x (Access is denied. (os error 5))'],
-  ])('a refusal %j shows at the field', async (refusal, words) => {
+  ])('a refusal %j shows at the field, as its error only when it is about the folder in it', async (refusal, words) => {
     answer('agent.setWorkspace', new BusCommandError({ code: 'CONFLICT', message: 'refused', args: refusal }))
     await mount()
     fireEvent.change(folderInput(), { target: { value: 'Z:/x' } })
     fireEvent.keyDown(folderInput(), { key: 'Enter' })
     await advance()
-    expect(within(area('WorkingFolder')).getByRole('alert').textContent).toBe(words)
+    const line = within(area('WorkingFolder')).getByRole('alert')
+    expect(line.textContent).toBe(words)
+    // A folder that did not answer in time may be fine.
+    const ofText = 'why' in refusal.args && refusal.args.why !== 'timeout'
+    expect(folderInput().getAttribute('aria-invalid')).toBe(ofText ? 'true' : null)
+    expect(folderInput().getAttribute('aria-describedby')).toBe(ofText ? line.id : null)
+  })
+
+  it.each([
+    ['edited', () => fireEvent.change(folderInput(), { target: { value: 'Z:/y' } })],
+    ['given up with Esc', () => fireEvent.keyDown(folderInput(), { key: 'Escape' })],
+  ])('the error of a refused folder goes when that text is %s', async (_what, act) => {
+    const refusal = { code: 'workspace-not-found', args: { cwd: 'Z:/x', why: 'missing' } }
+    answer('agent.setWorkspace', new BusCommandError({ code: 'CONFLICT', message: 'refused', args: refusal }))
+    await mount()
+    fireEvent.change(folderInput(), { target: { value: 'Z:/x' } })
+    fireEvent.keyDown(folderInput(), { key: 'Enter' })
+    await advance()
+    expect(folderInput().getAttribute('aria-invalid')).toBe('true')
+    act()
+    expect(within(area('WorkingFolder')).queryByRole('alert')).toBeNull()
+    expect(folderInput().getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it("a refusal that lands after Esc is not the stored folder's error", async () => {
+    let refuse: (e: unknown) => void = () => {}
+    answer('agent.setWorkspace', () => new Promise((_, reject) => (refuse = reject)))
+    await mount()
+    fireEvent.change(folderInput(), { target: { value: 'Z:/x' } })
+    fireEvent.keyDown(folderInput(), { key: 'Enter' })
+    await advance()
+    fireEvent.keyDown(folderInput(), { key: 'Escape' })
+    refuse(new BusCommandError({ code: 'CONFLICT', message: 'refused', args: { code: 'workspace-not-found', args: { cwd: 'Z:/x', why: 'missing' } } }))
+    await advance()
+    expect(within(area('WorkingFolder')).getByRole('alert').textContent).toBe('Folder not found — Z:/x (missing)')
+    expect(folderInput().getAttribute('aria-invalid')).toBeNull()
   })
 
   it('a change that got no answer says it may have been made, not "Not changed"', async () => {
@@ -436,6 +472,7 @@ describe('AgentPresetsSlot — the working folder', () => {
     fireEvent.keyDown(folderInput(), { key: 'Enter' })
     await advance()
     expect(within(area('WorkingFolder')).getByRole('alert').textContent).toBe('Engram did not answer in time. The setting may have been changed.')
+    expect(folderInput().getAttribute('aria-invalid')).toBeNull()
   })
 })
 
@@ -857,7 +894,7 @@ describe('AgentPresetsSlot — the working folder field', () => {
     await advance()
     // The change that was out is done; the pick, which it did not send, is still there for [Apply].
     expect(folderInput().value).toBe('E:/picked')
-    expect(screen.getByRole('button', { name: 'Apply' }).getAttribute('aria-disabled')).toBe('false')
+    expect(screen.getByRole('button', { name: 'Apply' }).getAttribute('aria-disabled')).toBeNull()
   })
 
   it('an idle Browse… replaces a folder typed but not sent, and the field clears once the pick is saved', async () => {
@@ -882,5 +919,6 @@ describe('AgentPresetsSlot — the working folder field', () => {
     fireEvent.click(browse())
     await advance()
     expect(within(area('WorkingFolder')).getByRole('alert').textContent).toBe('The folder picker did not open: no dialog')
+    expect(folderInput().getAttribute('aria-invalid')).toBeNull()
   })
 })

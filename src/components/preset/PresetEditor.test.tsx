@@ -161,7 +161,7 @@ describe('PresetEditor — the head and the sections drawn from preset.get', () 
     expect(skills[1].textContent).toContain('codex')
     expect(row('D:\\docs')).toBeTruthy()
     expect(unsaved()).toBeNull()
-    expect(saveButton().disabled).toBe(true)
+    expect(saveButton().getAttribute('aria-disabled')).toBe('true')
   })
 
   it('Graph sits at the head\'s right end before undo and shows the preset in the reference graph; its failure stays until the next edit', async () => {
@@ -274,7 +274,7 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
     expect(screen.queryByRole('listitem', { name: 'rules.md' })).toBeNull()
     expect(unsaved()).not.toBeNull()
-    expect(saveButton().disabled).toBe(false)
+    expect(saveButton().getAttribute('aria-disabled')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
     expect(row('rules.md')).toBeTruthy()
     expect(unsaved()).toBeNull()
@@ -601,7 +601,7 @@ describe('PresetEditor — review round 1', () => {
     await act(async () => oldRead(ROOT_VIEW))
     await advance()
     expect(screen.queryByRole('listitem', { name: 'alpha' })).toBeNull()
-    expect((screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }).getAttribute('aria-disabled')).toBeNull()
   })
 
   it('× on the last row of a section keeps the focus in the editor, so Ctrl+Z works without pressing anything first', async () => {
@@ -761,7 +761,7 @@ describe('PresetEditor — review round 2: one save at a time', () => {
       fireEvent.click(saveButton())
       await advance()
       fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
-      expect(saveButton().disabled).toBe(true)
+      expect(saveButton().getAttribute('aria-disabled')).toBe('true')
       row('zeta').focus()
       fireEvent.keyDown(document.activeElement!, { key: 's', ctrlKey: true })
       await advance()
@@ -769,7 +769,7 @@ describe('PresetEditor — review round 2: one save at a time', () => {
       await act(async () => reply(undefined))
       await advance()
       expect(unsaved()).not.toBeNull()
-      expect(saveButton().disabled).toBe(false)
+      expect(saveButton().getAttribute('aria-disabled')).toBeNull()
       fireEvent.click(saveButton())
       await advance()
       await act(async () => reply(undefined))
@@ -934,11 +934,11 @@ describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)'
   it('[Revert] sits before [Save], asks nothing, puts the baseline back and reads the preset again', async () => {
     await mount()
     const revert = screen.getByRole('button', { name: 'Revert' }) as HTMLButtonElement
-    expect(revert.disabled).toBe(true)
+    expect(revert.getAttribute('aria-disabled')).toBe('true')
     expect(revert.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     await advance()
-    expect(revert.disabled).toBe(false)
+    expect(revert.getAttribute('aria-disabled')).toBeNull()
     const reads = calls('preset.get').length
     fireEvent.click(revert)
     await advance()

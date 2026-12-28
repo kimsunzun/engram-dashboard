@@ -90,9 +90,14 @@ import AgentList, { LAUNCH_CUE_DELAY_MS, statusGlyphColor, statusGlyphIcon } fro
 //   only a path for old importers, so no new axis is added there.
 import { rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useAgentStore } from '../../store/agentStore'
+import { usePeerStore, type ListedPc } from '../../store/peerStore'
+import type { PeerState } from '../../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PeerAgentsPc } from '../../../crates/engram-dashboard-protocol/bindings/PeerAgentsPc'
+import { reportRefusedCreate } from '../../lib/launchFeedback'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { POPUP_SELECTOR } from '../../keymap/areas'
+import { MODAL_GUARD_MS } from '../ui/Modal'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
 import '../../keymap/coreBindings'
 import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
@@ -479,16 +484,48 @@ describe('AgentList tree render', () => {
     expect(document.querySelector('[data-agent-row="a2"]')?.getAttribute('data-selected')).toBe('false')
   })
 
-  // If the selection background regresses to *the same token* as the panel background token it is invisible depending on theme. jsdom cannot
-  //   compare values so it is pinned in the weak form "does not use the same var".
-  it('the selection background does not use the panel background (--bg-secondary) as is', () => {
-    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+  // An inline background or colour would beat the look's stylesheet rule. That the fill differs from the panel in every theme is measured by `styles/contrast.test.ts`.
+  it('the selected row, and only it, takes the shared selected look, with no inline background over it', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w'), agent('a2', 'C:/x')] })
     render(<AgentList />)
     fireEvent.click(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    const bg = (document.querySelector('[data-agent-row="a1"]') as HTMLElement).style.background
-    expect(bg).not.toBe('var(--bg-secondary)')
-    expect(bg).not.toBe('var(--surface-elevated)')
-    expect(bg).toContain('var(')
+    const looks = (id: string) => {
+      const row = document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+      expect(row.style.background).toBe('')
+      return [...row.classList].filter(name => name.startsWith('row-selected'))
+    }
+    // R10: the selection stays when the focus leaves the tree, drawn with the unfocused look.
+    act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
+    expect(looks('a1')).toEqual(['row-selected'])
+    expect(looks('a2')).toEqual([])
+    act(() => (document.activeElement as HTMLElement).blur())
+    expect(looks('a1')).toEqual(['row-selected-inactive'])
+    expect(looks('a2')).toEqual([])
+  })
+
+  it("while a row's menu is open the focus is in the menu, so the row has the unfocused look; Esc gives the tree the focus and the look back", async () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    usePeerStore.setState({
+      listedPcs: [{ id: 'p1', name: 'office', online: 'online' }],
+      agentsByPc: new Map([['p1', { id: 'p1', agents: [{ id: 'r1', name: 'builder', state: 'live' }], omitted: 0 }]]),
+    })
+    render(<AgentList />)
+    // This PC's agent and another PC's.
+    for (const selector of ['[data-agent-row="a1"]', '[data-remote-agent-row]']) {
+      const row = () => document.querySelector(selector) as HTMLElement
+      const look = () => [...row().classList].filter(name => name.startsWith('row-selected'))
+      const item = row().closest<HTMLElement>('[role="treeitem"]')!
+      fireEvent.click(row())
+      act(() => item.focus())
+      expect(look()).toEqual(['row-selected'])
+      fireEvent.contextMenu(row())
+      await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+      expect(look()).toEqual(['row-selected-inactive'])
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(document.activeElement).toBe(item)
+      expect(look()).toEqual(['row-selected'])
+    }
+    usePeerStore.setState({ listedPcs: [], agentsByPc: new Map() })
   })
 
   it('reserved row double-click → spawnProfile (restore UX kept)', () => {
@@ -558,6 +595,8 @@ describe('row right-click menu', () => {
     fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
     expect(input).toBeTruthy()
+    // The field has its own fill, so on a selected row it takes the page's colours back (rowStates.css).
+    expect(input.classList.contains('row-own-fill')).toBe(true)
     fireEvent.change(input, { target: { value: '  my agent  ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(clientMock.renameProfile).toHaveBeenCalledWith('a1', 'my agent')
@@ -1065,14 +1104,96 @@ describe('open safety net — control-slot focus excluded (selectOpenTarget)', (
 })
 
 // ── FIX#3: reserved row "delete" → deleteProfile (regression restored) ────────────────────────
-//   The menu label is 'delete' (rowCancelReserved). The behavior is deleteProfile as is.
+//   The menu label is 'delete' (rowCancelReserved). The behavior is deleteProfile, once the question is answered.
 describe('delete (deleteProfile, FIX#3)', () => {
-  it('reserved row right-click → "delete" → calls deleteProfile(id)', () => {
-    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
-    render(<AgentList />)
-    fireEvent.contextMenu(document.querySelector('[data-agent-row="p1"]') as HTMLElement)
+  const question = () => screen.queryByRole('alertdialog')
+  const button = (answer: 'cancel' | 'confirm') => screen.getByTestId(`agent-delete-${answer}`)
+  const press = (id: string) => {
+    fireEvent.contextMenu(document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement)
     fireEvent.click(screen.getByText('Delete'))
-    expect(clientMock.deleteProfile).toHaveBeenCalledWith('p1')
+  }
+
+  it('reserved row right-click → "delete" asks, naming the agent; only its red [Delete] calls deleteProfile(id)', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 0, 'builder')] })
+    render(<AgentList />)
+    press('p1')
+    expect(within(question()!).getByRole('heading').textContent).toBe('Delete “builder”?')
+    expect(question()!.textContent).toContain('This cannot be undone.')
+    expect(question()!.textContent).not.toContain('under it')
+    expect(document.activeElement).toBe(button('cancel'))
+    expect(button('confirm').textContent).toBe('Delete')
+    expect(button('confirm').dataset.kind).toBe('main')
+    expect(button('confirm').dataset.danger).toBeDefined()
+    expect(clientMock.deleteProfile).not.toHaveBeenCalled()
+    fireEvent.click(button('confirm'))
+    expect(question()).toBeNull()
+    expect(clientMock.deleteProfile.mock.calls).toEqual([['p1']])
+  })
+
+  it('Cancel and Esc delete nothing and give the focus back to the tree; it asks every time, with no "Do not ask me again"', () => {
+    // Only the clock a dialog's hold reads.
+    vi.useFakeTimers({ toFake: ['performance'] })
+    try {
+      useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+      render(<AgentList />)
+      for (const leave of [() => fireEvent.click(button('cancel')), () => fireEvent.keyDown(button('cancel'), { key: 'Escape' })]) {
+        press('p1')
+        expect(question()).not.toBeNull()
+        expect(screen.queryByTestId('agent-delete-hide')).toBeNull()
+        leave()
+        expect(question()).toBeNull()
+        expect(screen.getByTestId('agent-tree').contains(document.activeElement)).toBe(true)
+        // The next press comes a while later: its question does not follow the one just closed.
+        vi.advanceTimersByTime(MODAL_GUARD_MS)
+      }
+      press('p1')
+      fireEvent.click(button('confirm'))
+      vi.advanceTimersByTime(MODAL_GUARD_MS)
+      expect(clientMock.deleteProfile).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an agent with agents under it: the question says they are not deleted and move up', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r'), profile('c1', 'C:/c', 0, null, 'p1')] })
+    render(<AgentList />)
+    press('p1')
+    expect(question()!.textContent).toContain('The agents under it are not deleted; they move up one level.')
+  })
+
+  it.each([
+    ['deleted', { profiles: [] }],
+    ['started', { agents: [agent('p1', 'C:/r')] }],
+  ])('an agent %s elsewhere while it is asked about: the question goes, nothing is deleted, and it does not come back', (_what, change) => {
+    const before = { agents: [], profiles: [profile('p1', 'C:/r')] }
+    useAgentStore.setState(before)
+    render(<AgentList />)
+    press('p1')
+    act(() => useAgentStore.setState(change))
+    expect(question()).toBeNull()
+    act(() => useAgentStore.setState(before))
+    expect(question()).toBeNull()
+    expect(clientMock.deleteProfile).not.toHaveBeenCalled()
+  })
+
+  it('an agent renamed elsewhere while it is asked about: the question says the new name', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 0, 'builder')] })
+    render(<AgentList />)
+    press('p1')
+    act(() => useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 0, 'reviewer')] }))
+    expect(within(question()!).getByRole('heading').textContent).toBe('Delete “reviewer”?')
+    fireEvent.click(button('confirm'))
+    expect(clientMock.deleteProfile.mock.calls).toEqual([['p1']])
+  })
+
+  it('"Stop" does not ask', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Stop'))
+    expect(question()).toBeNull()
+    expect(clientMock.killAgent).toHaveBeenCalledWith('a1')
   })
 
   it('a running row menu has no "delete" (reserved only)', () => {
@@ -1457,18 +1578,18 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     expect(menuLabels()).toEqual(['Activate (spawn)', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Delete'])
   })
 
-  it('running row with a profile: Open · Stop · Presets… · Show in reference graph · Duplicate · Rename · Restart', () => {
+  it('running row with a profile: Open · Presets… · Show in reference graph · Duplicate · Rename · Restart · Stop', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(rowOf('a1'))
-    expect(menuLabels()).toEqual(['Open', 'Stop', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)'])
+    expect(menuLabels()).toEqual(['Open', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)', 'Stop'])
   })
 
   it('a running agent with no profile (ad-hoc) has no Presets… and no Duplicate', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(rowOf('a1'))
-    expect(menuLabels()).toEqual(['Open', 'Stop', 'Show in reference graph', 'Rename', 'Restart (coming soon)'])
+    expect(menuLabels()).toEqual(['Open', 'Show in reference graph', 'Rename', 'Restart (coming soon)', 'Stop'])
   })
 
   it('an agent whose summary row says takes_presets: false has no Presets… (OD9); the other items stay', async () => {
@@ -1559,6 +1680,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     ['deleteProfile', 'agent.cancelReservedMayFinish', () => {
       fireEvent.contextMenu(rowOf('p1'))
       fireEvent.click(screen.getByText(t('agent.rowCancelReserved')))
+      fireEvent.click(screen.getByTestId('agent-delete-confirm'))
     }],
     ['renameProfile', 'agent.renameMayFinish', () => {
       fireEvent.contextMenu(rowOf('p1'))
@@ -1969,6 +2091,28 @@ describe('agent tree polish (S25 edition 1)', () => {
     expect(document.activeElement).toBe(treeitemOf(ID1))
   })
 
+  // ui-rules R34: the item that ends or removes the agent is red and stands apart at the end.
+  it.each([
+    [
+      'reserved',
+      { profiles: [profile(ID1, 'C:/r')] },
+      ['Activate (spawn)', '|', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', '|', 'Delete (red)'],
+    ],
+    [
+      'running',
+      { agents: [agent(ID1, 'C:/r')], profiles: [profile(ID1, 'C:/r')] },
+      ['Open', '|', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)', '|', 'Stop (red)'],
+    ],
+    // No profile: neither "Presets…" nor "Duplicate" — the group keeps its separator.
+    ['running without a profile', { agents: [agent(ID1, 'C:/r')] }, ['Open', '|', 'Show in reference graph', 'Rename', 'Restart (coming soon)', '|', 'Stop (red)']],
+  ])('a %s row: its menu in groups, the red item last', (_name, agents, expected) => {
+    useAgentStore.setState(agents)
+    render(<AgentList />)
+    fireEvent.contextMenu(rowOf(ID1))
+    const drawn = [...screen.getByRole('menu').querySelectorAll<HTMLElement>('[role="separator"], [role="menuitem"]')]
+    expect(drawn.map(el => (el.getAttribute('role') === 'separator' ? '|' : `${el.textContent}${el.dataset.danger === undefined ? '' : ' (red)'}`))).toEqual(expected)
+  })
+
   it('a running row keeps its omission ⚠ while a request on it is in flight (ADR-0503 d1 — always while running)', async () => {
     let release = () => {}
     clientMock.busCommand.mockImplementation(async (name: string) => {
@@ -2303,5 +2447,243 @@ describe('Preparing glyph and the runtime failure line (ADR-0475)', () => {
         detail: 'download failed: connection reset',
       }),
     )
+  })
+})
+
+// ADR-0550 · ui-rules R40
+describe("the other PCs' agents", () => {
+  type TestPc = ListedPc & PeerAgentsPc
+  const pc = (name: string, over: Partial<TestPc> = {}): TestPc => ({ id: name, name, online: 'online', agents: [], omitted: 0, ...over })
+  const list = (...pcs: TestPc[]) => usePeerStore.setState({ listedPcs: pcs, agentsByPc: new Map(pcs.map(one => [one.id, one])) })
+  const builder = { id: 'r1', name: 'builder', state: 'live' }
+  const tester = { id: 'r2', name: 'tester', state: 'sleeping' }
+  const items = () => screen.getAllByRole('treeitem')
+  const item = (text: string) => items().find(el => el.textContent?.includes(text)) as HTMLElement
+  const inRow = (text: string) => item(text).firstElementChild as HTMLElement
+  let writeText: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>
+
+  beforeEach(() => {
+    writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as Navigator, { clipboard: { writeText } }))
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w/mine')], profiles: [profile('a1', 'C:/w/mine')] })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    list()
+  })
+
+  it('no other PC listed → no group row; the agents are the top level', () => {
+    render(<AgentList />)
+    expect(items()).toHaveLength(1)
+    expect(items()[0].getAttribute('aria-level')).toBe('1')
+    expect(screen.queryByText('This PC')).toBeNull()
+  })
+
+  it("this PC's group first, then each listed PC with its agents and the count left out; a PC taken off goes, and the last one takes the groups with it", () => {
+    list(pc('office', { agents: [builder, tester], omitted: 12 }), pc('home'))
+    render(<AgentList />)
+    const read = () => items().map(el => [el.getAttribute('aria-level'), (el.textContent ?? '').replace(/[▾▸]/g, '')])
+    expect(read()).toEqual([
+      ['1', 'This PC'],
+      ['2', 'mine'],
+      ['1', 'office'],
+      ['2', 'builder'],
+      ['2', 'tester'],
+      ['2', '12 more'],
+      ['1', 'home'],
+    ])
+    expect(within(item('builder')).getByRole('img').getAttribute('aria-label')).toBe('Running')
+    expect(within(item('tester')).getByRole('img').getAttribute('aria-label')).toBe('Reserved')
+
+    act(() => list(pc('home')))
+    expect(read()).toEqual([['1', 'This PC'], ['2', 'mine'], ['1', 'home']])
+    act(() => list())
+    expect(read()).toEqual([['1', 'mine']])
+  })
+
+  it('the agents keep the indent they have without groups', () => {
+    const { unmount } = render(<AgentList />)
+    const alone = (document.querySelector('[data-agent-row="a1"]') as HTMLElement).style.paddingLeft
+    unmount()
+    list(pc('office', { agents: [builder] }))
+    render(<AgentList />)
+    expect((document.querySelector('[data-agent-row="a1"]') as HTMLElement).style.paddingLeft).toBe(alone)
+    expect(inRow('builder').style.paddingLeft).toBe(alone)
+  })
+
+  it('a PC that is not connected stays, dimmed, with its state in words and its last list; a connected one says nothing', () => {
+    list(pc('home', { online: 'offline', agents: [builder] }), pc('office'))
+    render(<AgentList />)
+    expect(item('home').textContent).toContain('Disconnected')
+    const dims = (text: string, name: string) => (within(item(text)).getByText(name) as HTMLElement).style.opacity
+    expect(dims('home', 'home')).toBe('var(--row-dimmed-opacity)')
+    expect(dims('builder', 'builder')).toBe('var(--row-dimmed-opacity)')
+    // Whether it runs there now is not known.
+    expect(within(item('builder')).getByRole('img').style.color).toBe('var(--text-muted)')
+    expect(item('office').textContent).toBe('office')
+    expect(dims('office', 'office')).toBe('')
+
+    act(() => list(pc('home', { online: 'refused' })))
+    expect(item('home').textContent).toContain('Waiting to be added')
+    expect(inRow('home').title).toBe('home · Connects once home has added this PC too')
+    act(() => list(pc('home', { online: 'someday' })))
+    expect(item('home').textContent).toContain('someday')
+  })
+
+  it("another PC's agent: a press selects it, a double press starts nothing, and its menu only copies its mail address", async () => {
+    list(pc('office', { agents: [tester] }))
+    render(<AgentList />)
+    fireEvent.click(inRow('tester'))
+    expect(inRow('tester').dataset.selected).toBe('true')
+    expect(document.querySelector('[data-agent-row="a1"]')?.getAttribute('data-selected')).toBe('false')
+    fireEvent.doubleClick(inRow('tester'))
+    expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+
+    fireEvent.contextMenu(inRow('tester'))
+    const rows = within(screen.getByRole('menu')).getAllByRole('menuitem')
+    expect(rows.map(row => row.textContent)).toEqual(['Copy mail address'])
+    fireEvent.click(rows[0])
+    await act(async () => {})
+    expect(writeText).toHaveBeenCalledWith('tester@office')
+    expect(inRow('tester').querySelector('[data-agent-row-error]')).toBeNull()
+  })
+
+  it('a copy that fails says so at the row, for the keyboard too', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    list(pc('office', { agents: [tester] }))
+    render(<AgentList />)
+    fireEvent.contextMenu(inRow('tester'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy mail address' }))
+    const line = await screen.findByText('Could not copy the mail address.')
+    expect(document.getElementById(item('tester').getAttribute('aria-describedby') ?? '')).toBe(line)
+    vi.mocked(console.warn).mockRestore()
+  })
+
+  it('its open menu goes when its row goes', () => {
+    list(pc('office', { agents: [tester] }))
+    render(<AgentList />)
+    fireEvent.contextMenu(inRow('tester'))
+    expect(screen.getByRole('menu')).toBeTruthy()
+    act(() => list(pc('office')))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('who is listed, the name and the state are the peer state\'s, also while the rows are behind it', () => {
+    list(pc('p1', { name: 'office', agents: [tester] }), pc('p2', { name: 'home', agents: [builder] }))
+    render(<AgentList />)
+    act(() => usePeerStore.getState().receive({ state: 'ready', pcs: [{ id: 'p1', name: 'desk', online: 'offline' }] } as unknown as PeerState))
+    expect(item('home')).toBeUndefined()
+    expect(item('builder')).toBeUndefined()
+    expect(item('desk').textContent).toContain('Disconnected')
+    expect(inRow('tester').title).toBe('tester@desk')
+  })
+
+  it('a press on a PC or on "N more" selects nothing: what is announced as selected stays the row painted so', () => {
+    list(pc('office', { agents: [tester], omitted: 3 }))
+    render(<AgentList />)
+    const announced = () => items().filter(el => el.getAttribute('aria-selected') === 'true')
+    fireEvent.click(inRow('tester'))
+    expect(announced()).toEqual([item('tester')])
+    fireEvent.click(inRow('3 more'))
+    expect(announced()).toEqual([item('tester')])
+    fireEvent.click(inRow('This PC'))
+    expect(announced()).toEqual([item('tester')])
+    expect(inRow('tester').dataset.selected).toBe('true')
+  })
+
+  it("a PC's row opens and closes its group; a right click there goes to the pane's menu", () => {
+    list(pc('office', { agents: [tester] }))
+    const outer = vi.fn()
+    render(
+      <div onContextMenu={outer}>
+        <AgentList />
+      </div>,
+    )
+    expect(item('office').getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(inRow('office'))
+    expect(item('tester')).toBeUndefined()
+    expect(item('office').getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(inRow('office'))
+    expect(item('tester')).toBeTruthy()
+
+    fireEvent.contextMenu(inRow('office'))
+    expect(outer).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it("with no agent of its own this PC still shows the others' groups", () => {
+    useAgentStore.setState({ agents: [], profiles: [] })
+    list(pc('office', { agents: [builder] }))
+    render(<AgentList />)
+    expect(items().map(el => el.textContent)).toEqual(['This PC', '▾office', 'builder'])
+  })
+})
+
+// ADR-0550 decision 1: "Create agent" starts what it made — a refused start marks that row as a refused double-click does.
+describe('a created agent whose start was refused', () => {
+  const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+  const refusal = new LaunchRefusedError('launch refused', { reasons: [reason] }, 'made')
+  let shown = true
+  let rects: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    shown = true
+    rects = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(() => (shown ? [{}] : []) as unknown as DOMRectList)
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    rects.mockRestore()
+    vi.mocked(console.info).mockRestore()
+  })
+
+  it('the row says why and carries the forbidden marker, also when the row comes after the refusal; the band has it then, so no block window comes', async () => {
+    render(<AgentList />)
+    let seen: boolean | undefined
+    await act(async () => (seen = reportRefusedCreate('made', refusal)))
+    // The row is not there yet, so the refusal has to be shown elsewhere too.
+    expect(seen).toBe(false)
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'show_launch_blocked')).toEqual([])
+    act(() => useAgentStore.setState({ profiles: [profile('made', 'C:/w/new')] }))
+    const row = document.querySelector('[data-agent-row="made"]') as HTMLElement
+    expect(row.querySelector('[data-agent-glyph-shape]')?.getAttribute('data-agent-glyph-shape')).toBe('blocked')
+    expect(row.querySelector('[data-agent-row-error]')?.getAttribute('title')).toBe(t('agent.activateFailed', { err: blockReasonText(reason) }))
+  })
+
+  // react-arborist draws a row past the edge of the view: drawn is not seen. Exactly one of the two shows — the block window, or the band.
+  it.each([
+    ['inside the view', { top: 372, bottom: 400 }, true],
+    ['more than half cut off at the bottom', { top: 390, bottom: 418 }, false],
+    ['drawn below the view', { top: 400, bottom: 428 }, false],
+    ['scrolled off above', { top: 72, bottom: 100 }, false],
+  ])('a row %s → the block window or the band, never both', async (_where, at, inView) => {
+    useAgentStore.setState({ profiles: [profile('made', 'C:/w/new')] })
+    render(<AgentList />)
+    const boxes = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const { top, bottom } = this.matches('[data-agent-row]') ? at : { top: 100, bottom: 400 }
+      return { x: 0, left: 0, right: 200, width: 200, y: top, top, bottom, height: bottom - top } as DOMRect
+    })
+    let seen: boolean | undefined
+    await act(async () => (seen = reportRefusedCreate('made', refusal)))
+    boxes.mockRestore()
+    // `false` = the command shows the band (`agentCommands.test.ts`).
+    expect(seen).toBe(inView)
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'show_launch_blocked')).toHaveLength(inView ? 1 : 0)
+    expect(document.querySelector('[data-agent-row-error]')).toBeTruthy()
+  })
+
+  it('a tree in a hidden tab marks the row but asks for no window; an unmounted one hears nothing', async () => {
+    shown = false
+    useAgentStore.setState({ profiles: [profile('made', 'C:/w/new')] })
+    const { unmount } = render(<AgentList />)
+    let seen: boolean | undefined
+    await act(async () => (seen = reportRefusedCreate('made', refusal)))
+    expect(seen).toBe(false)
+    expect(document.querySelector('[data-agent-row-error]')).toBeTruthy()
+    shown = true
+    await act(async () => (seen = reportRefusedCreate('made', new LaunchRefusedError('refused', null, 'made'))))
+    expect(seen).toBe(true)
+    unmount()
+    expect(reportRefusedCreate('made', refusal)).toBe(false)
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'show_launch_blocked')).toEqual([])
   })
 })

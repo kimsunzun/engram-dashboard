@@ -12,6 +12,7 @@ import { ArrowLeft, ArrowRight } from 'lucide-react'
 import { LIBRARY_SLOT_ATTR } from '../../commands/focusScope'
 import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
 import PresetEditor, { type EditorLock } from '../../components/preset/PresetEditor'
+import { IconButton, TextLink } from '../../components/ui/Button'
 import { lockBody, unlockBody } from '../../components/ui/dragBodyLock'
 import { t } from '../../i18n'
 import { useViewStore } from '../../store/viewStore'
@@ -35,7 +36,7 @@ import { useLibraryTriggers } from './useLibraryTriggers'
 export const DEFAULT_PANE_WIDTHS: readonly [number, number] = [240, 320]
 const MIN_PANE_WIDTH = 120
 const MIN_LIST_WIDTH = 160
-/** The drawn width of one boundary (`w-1`). */
+/** The width one boundary takes (`w-1`) — where it can be dragged; what it draws is a 1px line in it. */
 const BOUNDARY_WIDTH = 4
 
 /** The saved widths, each entry falling back to its default when absent or unusable. */
@@ -110,7 +111,7 @@ function LibraryScreen({ slotId, number }: { slotId: string; number: number }) {
         onPointerDownCapture={report}
         onFocusCapture={report}
         className="flex size-full flex-col"
-        style={{ fontFamily: 'var(--font-ui)', fontSize: '12px', color: 'var(--text)' }}
+        style={{ fontFamily: 'var(--font-ui)', fontSize: '13px', color: 'var(--text)' }}
       >
         <LibraryFrame number={number} title={title} rootRef={rootRef} />
       </div>
@@ -125,7 +126,7 @@ function LibraryFrame({ number, title, rootRef }: { number: number; title: strin
   const status = useLibraryStatus()
   const actions = useMemo(() => libraryActions(number), [number])
   if (!view) {
-    return readError ? <p className="m-2 text-muted">{t('library.viewReadFailed', { err: readError })}</p> : null
+    return readError ? <p className="m-0 p-3 text-muted wrap-anywhere">{t('library.viewReadFailed', { err: readError })}</p> : null
   }
   const paneProps: LibraryPaneProps = { number, view: view.state, status, actions }
   return (
@@ -136,54 +137,40 @@ function LibraryFrame({ number, title, rootRef }: { number: number; title: strin
   )
 }
 
-const BUTTON_CLASS = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
+/** A part of the path: a link in the text's colour. */
+const CRUMB = 'text-foreground'
 
 function TopBar({ title, view, actions }: { title: string; view: LibraryView; actions: LibraryActions }) {
   const crumbs = pathCrumbs(view.state.folder)
   return (
-    <div className="flex shrink-0 items-center gap-1 px-1 py-0.5" style={{ borderBottom: '1px solid var(--border)' }}>
-      <button
-        type="button"
-        className={BUTTON_CLASS}
-        aria-label={t('library.back')}
-        title={t('library.back')}
-        disabled={!view.canBack}
-        onClick={() => logFailure('libraryView.back', actions.back())}
-      >
-        <ArrowLeft size={14} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={BUTTON_CLASS}
-        aria-label={t('library.forward')}
-        title={t('library.forward')}
-        disabled={!view.canForward}
-        onClick={() => logFailure('libraryView.forward', actions.forward())}
-      >
-        <ArrowRight size={14} aria-hidden="true" />
-      </button>
-      <nav aria-label={t('library.location')} className="flex min-w-0 items-center gap-0.5 overflow-hidden whitespace-nowrap">
-        <button
-          type="button"
-          className={BUTTON_CLASS}
+    <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
+      <IconButton small label={t('library.back')} disabled={!view.canBack} onClick={() => logFailure('libraryView.back', actions.back())}>
+        <ArrowLeft aria-hidden="true" />
+      </IconButton>
+      <IconButton small label={t('library.forward')} disabled={!view.canForward} onClick={() => logFailure('libraryView.forward', actions.forward())}>
+        <ArrowRight aria-hidden="true" />
+      </IconButton>
+      {/* The padding keeps a crumb's focus ring inside the cut. */}
+      <nav aria-label={t('library.location')} className="flex min-w-0 items-center gap-1.5 overflow-hidden p-1 whitespace-nowrap">
+        <TextLink
+          className={CRUMB}
           {...(crumbs.length === 0 ? { 'aria-current': 'location' as const } : {})}
           onClick={() => logFailure('libraryView.navigate', actions.navigate(null))}
         >
           {title}
-        </button>
+        </TextLink>
         {crumbs.map((crumb, i) => (
-          <span key={crumb.folder} className="flex items-center gap-0.5">
+          <span key={crumb.folder} className="flex items-center gap-1.5">
             <span aria-hidden="true" className="text-muted">
               ›
             </span>
-            <button
-              type="button"
-              className={BUTTON_CLASS}
+            <TextLink
+              className={CRUMB}
               {...(i === crumbs.length - 1 ? { 'aria-current': 'location' as const } : {})}
               onClick={() => logFailure('libraryView.navigate', actions.navigate(crumb.folder))}
             >
               {crumb.label}
-            </button>
+            </TextLink>
           </span>
         ))}
       </nav>
@@ -339,14 +326,14 @@ function Panes({
         <LibraryListPane {...paneProps} />
       </section>
       <Boundary label={t('library.resizeDetail')} value={detail} onPointerDown={startDrag(1)} />
-      <section aria-label={t('library.detailRegion')} data-library-pane="detail" className="min-w-0 shrink-0 overflow-auto p-2" style={{ width: detail }}>
+      <section aria-label={t('library.detailRegion')} data-library-pane="detail" className="min-w-0 shrink-0 overflow-auto px-3 py-2" style={{ width: detail }}>
         <RightPane {...paneProps} />
       </section>
     </div>
   )
 }
 
-// PRD R11: an unmarked boundary — only the cursor tells it can be dragged.
+// PRD R11: an unmarked boundary — a thin line, and only the cursor tells it can be dragged.
 function Boundary({
   label,
   value,
@@ -363,10 +350,12 @@ function Boundary({
       aria-label={label}
       aria-valuenow={value}
       data-library-boundary=""
-      className="w-1 shrink-0 cursor-col-resize"
-      style={{ background: 'var(--border)', touchAction: 'none', userSelect: 'none' }}
+      className="flex w-1 shrink-0 cursor-col-resize justify-center"
+      style={{ touchAction: 'none', userSelect: 'none' }}
       onPointerDown={onPointerDown}
-    />
+    >
+      <div className="w-px bg-border" />
+    </div>
   )
 }
 

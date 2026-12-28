@@ -8,28 +8,29 @@
 import type { ReactNode } from 'react'
 
 import { ScrollArea } from '../ui/scroll-area'
+import { CreateFailureNotices } from './CreateFailureNotices'
 import { KeybindingsFileNotice, KeyFailureNotices } from './KeybindingNotices'
 
 /**
- * `children` = the notices to stack, in order from the top; the command-failure bands and the keybindings-file band follow them
- * in every window, so a call site does not list them. No drawn notice (all `null`) → height 0.
+ * `children` = the notices to stack, in order from the top; the bands of a failed "Create agent", the command-failure bands and the
+ * keybindings-file band follow them in every window, so a call site does not list them. No drawn notice (all `null`) → height 0.
  * ★A notice row must have an opaque background★ — the layer lays none, so the canvas under it would show through.
  * ★The notice's text area must wrap at any position (`wrap-anywhere`)★ — Radix Viewport wraps children in `display: table; min-width: 100%` (`@radix-ui/react-scroll-area`); a long word with no break point (a path) would widen the table beyond the window, clip the horizontal side and push the ✕ off screen (static read — not measured in the GUI).
  */
 export default function NoticeOverlay({ children }: { children: ReactNode }) {
   return (
     // ★The position is taken by the wrapping div★ — the Root of Radix ScrollArea plants an inline `position: relative` that a class cannot override.
-    // ★The layer's height equals the notice rows★ — a transparent full-height curtain would eat clicks outside the rows. Upper bound = 1/3 of the window height (stacked, 2/3 of the arrangement stays visible). The shadow is a `drop-shadow` following the drawn rows' shape, so it is absent with no rows.
+    // ★The layer's height equals the notice rows★ — a transparent full-height curtain would eat clicks outside the rows. Upper bound = 1/3 of the window height (stacked, 2/3 of the arrangement stays visible). No shadow: the bands' own lines end them, as Chrome's infobar has none (ADR-0546).
     // z 40 = above the split lines · area curtain (z-20) · below the restore modal (z-50 — main only) · menus (1000 and above).
     <div
       data-testid="notice-overlay"
-      className="drop-shadow-md"
       style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 40 }}
     >
       <ScrollArea viewportClassName="max-h-[33vh]">
         {/* ADR-0542: no gap between rows — the bands' own lines separate them (`NoticeBand`). */}
         <div data-testid="notice-stack" className="flex flex-col">
           {children}
+          <CreateFailureNotices />
           <KeyFailureNotices />
           <KeybindingsFileNotice />
         </div>

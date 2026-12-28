@@ -29,9 +29,17 @@ vi.mock('../api/localOs', () => ({
   pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
+const noticeQueueMock = vi.hoisted(() => vi.fn())
+vi.mock('../lib/launchNoticeQueue', async importOriginal => ({
+  ...(await importOriginal<typeof import('../lib/launchNoticeQueue')>()),
+  queueLaunchNotices: noticeQueueMock,
+}))
+
 import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
 import { INPUT_LOCKED_REFUSAL, LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
+import { clearCreateFailures, createFailures } from '../lib/createFailures'
+import { onRefusedCreate } from '../lib/launchFeedback'
 import { fireAndForget, runFromKey } from './dispatch'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import type { KeyContext } from './registry'
@@ -51,6 +59,7 @@ beforeEach(() => {
   pickMock.pickFolder.mockReset()
   useAgentStore.setState({ profiles: [] })
   useInterruptStore.setState({ pending: {}, views: {} })
+  clearCreateFailures()
 })
 afterEach(() => {
   useAgentStore.setState({ profiles: [] })
@@ -141,12 +150,12 @@ describe('agent.rename routing', () => {
   })
 })
 
-// agentlist.create* registers a reserved (inactive) profile; it does not spawn.
+// ADR-0550 decision 1: agentlist.create* makes the agent and starts it.
 describe('agent_list creation-family routing', () => {
   // Minimal shape of the created profile (AgentProfile) — the value loaded into the store/tree via refreshProfiles → setProfiles.
   const createdProfile = { id: 'p-created', cwd: 'C:/work/engram', display_name: null }
 
-  it('createTerminal → creates a claude profile with outputFormat=Terminal', async () => {
+  it('createTerminal → creates and starts a claude agent with outputFormat=Terminal', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
@@ -155,83 +164,71 @@ describe('agent_list creation-family routing', () => {
     // ADR-0492: the folder comes from the shell's picker, titled in the screen's language.
     expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
 
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'claude', [], [], false, 'Terminal',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'claude', 'Terminal')
     expect(clientMock.listProfiles).toHaveBeenCalledTimes(1)
     expect(useAgentStore.getState().profiles).toEqual([createdProfile])
-    expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+    expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
   })
 
-  it('createJson → creates a claude profile with outputFormat=StreamJson', async () => {
+  it('createJson → creates and starts a claude agent with outputFormat=StreamJson', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createJson', {})
 
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'claude', [], [], false, 'StreamJson',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'claude', 'StreamJson')
     expect(clientMock.listProfiles).toHaveBeenCalledTimes(1)
     expect(useAgentStore.getState().profiles).toEqual([createdProfile])
-    expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+    expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
   })
 
-  // ★The door where a human picks the codex interactive TUI★ — like its siblings it only registers and does not spawn; it launches on activation (double click). ★`runAsHuman` here measures the human path, not a gate★ — `humanOnly` was lifted and the two entry points are the same; the LLM side is measured by the entry below.
-  it('createCodex (human path) → creates a codex profile with outputFormat=Terminal', async () => {
+  // ★The door where a human picks the codex interactive TUI★ — like its siblings it makes the agent and starts it. ★`runAsHuman` here measures the human path, not a gate★ — `humanOnly` was lifted and the two entry points are the same; the LLM side is measured by the entry below.
+  it('createCodex (human path) → creates and starts a codex agent with outputFormat=Terminal', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await runAsHuman('agentlist.createCodex', {})
 
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'codex', [], [], false, 'Terminal',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'codex', 'Terminal')
     expect(clientMock.listProfiles).toHaveBeenCalledTimes(1)
     expect(useAgentStore.getState().profiles).toEqual([createdProfile])
-    expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+    expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
   })
 
-  // ★The place that measures that the mode axis really splits★ — the two codex doors make the same codex profile, so
+  // ★The place that measures that the mode axis really splits★ — the two codex doors make the same codex agent, so
   //   if the mode is not carried or both carry the same value, one of the entry above and this entry goes red.
-  it('createCodexJson (human path) → creates a codex profile with outputFormat=StreamJson', async () => {
+  it('createCodexJson (human path) → creates and starts a codex agent with outputFormat=StreamJson', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await runAsHuman('agentlist.createCodexJson', {})
 
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'codex', [], [], false, 'StreamJson',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'codex', 'StreamJson')
     expect(clientMock.listProfiles).toHaveBeenCalledTimes(1)
     expect(useAgentStore.getState().profiles).toEqual([createdProfile])
-    expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+    expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
   })
 
   // Same gate as sibling `createCodex` (open) — only one side opening or closing is the regression this entry blocks.
-  it('createCodexJson: the LLM entry point (registry.run) also makes the same profile as the human path', async () => {
+  it('createCodexJson: the LLM entry point (registry.run) also makes and starts the same agent as the human path', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createCodexJson', {})
 
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'codex', [], [], false, 'StreamJson',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'codex', 'StreamJson')
   })
 
   // ★The third creation door — both entry points open the same door★ (the old `humanOnly` gate was lifted).
   // This entry is **a human menu and an LLM command at once**. What kept that double role closed was the **caller axis**, whose premise (the LLM cannot get past codex's trust confirmation modal) died by measurement, and ADR-0448 removed the per-harness LLM creation policy — no creation door closes on its caller.
   // ★So what these two measure was flipped★: reviving a caller gate here turns them red.
-  it('createCodex: the LLM entry point (registry.run) also makes the same profile as the human path', async () => {
+  it('createCodex: the LLM entry point (registry.run) also makes and starts the same agent as the human path', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createCodex', {})
 
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'codex', [], [], false, 'Terminal',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'codex', 'Terminal')
   })
 
   it('createCodex: the human path (tree menu → fireAndForget) still makes codex', async () => {
@@ -241,26 +238,20 @@ describe('agent_list creation-family routing', () => {
     // This is the very call `SlotContextMenu` uses for menu items (`fireAndForget(id, …)` in that file).
     fireAndForget('agentlist.createCodex')
 
-    await vi.waitFor(() => expect(clientMock.createHarnessProfile).toHaveBeenCalled())
-    expect(clientMock.createHarnessProfile).toHaveBeenCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'codex', [], [], false, 'Terminal',
-    )
+    await vi.waitFor(() => expect(clientMock.spawnAgent).toHaveBeenCalled())
+    expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/work/engram', 'codex', 'Terminal')
   })
 
   it('createAgent (parametric): StreamJson by default without arguments, the given value when args.outputFormat is set', async () => {
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
     await run('agentlist.createAgent', {})
-    expect(clientMock.createHarnessProfile).toHaveBeenLastCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'claude', [], [], false, 'StreamJson',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenLastCalledWith('C:/work/engram', 'claude', 'StreamJson')
     expect(clientMock.listProfiles).toHaveBeenCalledTimes(1)
     expect(useAgentStore.getState().profiles).toEqual([createdProfile])
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     await run('agentlist.createAgent', { outputFormat: 'Terminal' })
-    expect(clientMock.createHarnessProfile).toHaveBeenLastCalledWith(
-      'C:/work/engram', 'C:/work/engram', 'claude', [], [], false, 'Terminal',
-    )
+    expect(clientMock.spawnAgent).toHaveBeenLastCalledWith('C:/work/engram', 'claude', 'Terminal')
   })
 
   // ★Case-insensitive acceptance + normalization to the declared spelling★: the value sent to the backend must be 'Terminal'·'StreamJson', not the caller's spelling — so the wire is byte-identical to before.
@@ -274,17 +265,135 @@ describe('agent_list creation-family routing', () => {
       pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
       clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
       await run('agentlist.createAgent', { outputFormat: given })
-      expect(clientMock.createHarnessProfile).toHaveBeenLastCalledWith(
-        'C:/work/engram', 'C:/work/engram', 'claude', [], [], false, expected,
-      )
+      expect(clientMock.spawnAgent).toHaveBeenLastCalledWith('C:/work/engram', 'claude', expected)
     }
   })
 
-  it('createAgent (parametric): invalid outputFormat → explicit throw + no profile made', async () => {
-    // Validation comes before the dialog (open), so neither the folder pick nor createHarnessProfile runs.
-    await expect(run('agentlist.createAgent', { outputFormat: 'invalid' })).rejects.toThrow(/invalid outputFormat: invalid/)
+  // Failure-reporting rule b: the caller of `run` is not a person, so nothing shows on the person's screen.
+  it('createAgent (parametric): invalid outputFormat → explicit throw and a log line, no band, no dialog, no agent made', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(run('agentlist.createAgent', { outputFormat: 'in\nvalid' })).rejects.toThrow(/invalid outputFormat: in\nvalid/)
+    expect(createFailures()).toEqual([])
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('agentlist.createAgent'), expect.stringContaining('invalid outputFormat: in\\nvalid')]])
+    expect(pickMock.pickFolder).not.toHaveBeenCalled()
     expect(clientMock.createHarnessProfile).not.toHaveBeenCalled()
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('answers {agent, notices}, and the start notices reach the launch-notice popup', async () => {
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+    const row = { code: 'X', args: {} }
+    clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'made' }, notices: [row], noticeToken: null, noticesChanged: true })
+    await expect(run('agentlist.createJson', {})).resolves.toEqual({ agent: { id: 'made' }, notices: [row] })
+    expect(noticeQueueMock).toHaveBeenCalledWith('made', [row], null)
+  })
+
+  it('a refused start names the created agent to the agent trees, re-reads the list and rejects', async () => {
+    const refused = new LaunchRefusedError('refused', { reasons: [] } as never, 'asleep-1')
+    const seen: unknown[] = []
+    const off = onRefusedCreate((id, refusal) => {
+      seen.push([id, refusal])
+      return true
+    })
+    try {
+      pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+      clientMock.spawnAgent.mockRejectedValueOnce(refused)
+      clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
+      await expect(run('agentlist.createJson', {})).rejects.toBe(refused)
+      expect(seen).toEqual([['asleep-1', refused]])
+      expect(useAgentStore.getState().profiles).toEqual([createdProfile])
+      // The row says it, so no band does.
+      expect(createFailures()).toEqual([])
+    } finally {
+      off()
+    }
+  })
+
+  // Failure-reporting rule a: no row carries these, so each goes on a band — whichever create command it was.
+  const block = { reasons: [{ kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }] }
+  it.each<[string, () => void, unknown]>([
+    ['a launch block found before the agent was saved', () => {}, new LaunchRefusedError('blocked', block, null)],
+    ['a chat program that is not installed', () => {}, new Error('spawn failed: chat launch refused: not found')],
+    ['a saved agent whose row no tree shows', () => {}, new LaunchRefusedError('refused', null, 'asleep-1')],
+    ['the folder dialog failing', () => pickMock.pickFolder.mockReset().mockRejectedValueOnce(new Error('no dialog')), null],
+  ])('%s → rejects and goes on a band', async (_what, arrange, error) => {
+    for (const id of ['createAgent', 'createJson', 'createTerminal', 'createCodex', 'createCodexJson']) {
+      clearCreateFailures()
+      pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+      if (error !== null) clientMock.spawnAgent.mockRejectedValueOnce(error)
+      arrange()
+      const thrown = await Promise.resolve(run(`agentlist.${id}`, {})).then(() => null, (e: unknown) => e)
+      expect(thrown, id).toBeInstanceOf(Error)
+      expect(createFailures().map(failure => failure.error), id).toEqual([thrown])
+    }
+  })
+
+  it('the next try takes the last band off, a cancelled dialog does not', async () => {
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+    clientMock.spawnAgent.mockRejectedValueOnce(new Error('down'))
+    await expect(run('agentlist.createJson', {})).rejects.toThrow('down')
+    pickMock.pickFolder.mockResolvedValueOnce(null)
+    await run('agentlist.createJson', {})
+    expect(createFailures()).toHaveLength(1)
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+    await run('agentlist.createJson', {})
+    expect(createFailures()).toEqual([])
+  })
+
+  it('a lost answer keeps its band until a new agent appears in that folder; one that is there already gets none', async () => {
+    const at = (id: string, cwd: string) => ({ ...createdProfile, id, cwd }) as never
+    const old = at('old', 'C:/work/engram')
+    const lose = async (after: unknown[]) => {
+      useAgentStore.setState({ profiles: [old], profilesLoaded: true })
+      pickMock.pickFolder.mockResolvedValueOnce('C:\\work\\engram')
+      clientMock.spawnAgent.mockRejectedValueOnce(new OutcomeUnknownError('no reply'))
+      clientMock.listProfiles.mockResolvedValueOnce(after)
+      await expect(run('agentlist.createJson', {})).rejects.toThrow('no reply')
+    }
+    await lose([old])
+    expect(createFailures()).toHaveLength(1)
+    useAgentStore.setState({ profiles: [old, at('other', 'C:/work/else')] })
+    expect(createFailures()).toHaveLength(1)
+    useAgentStore.setState({ profiles: [old, at('new', 'C:/work/engram')] })
+    expect(createFailures()).toEqual([])
+
+    await lose([old, at('new', 'C:/work/engram')])
+    expect(createFailures()).toEqual([])
+
+    // A refusal is news whatever appears.
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+    clientMock.spawnAgent.mockRejectedValueOnce(new Error('refused'))
+    await expect(run('agentlist.createJson', {})).rejects.toThrow('refused')
+    useAgentStore.setState({ profiles: [old, at('newer', 'C:/work/engram')] })
+    expect(createFailures()).toHaveLength(1)
+  })
+
+  it.each([
+    ['a key', () => runFromKey('agentlist.createJson', {}, { key: 'f9', target: null, repeat: false, args: {} } as unknown as KeyContext)],
+    ['the menu', () => fireAndForget('agentlist.createJson', {})],
+  ])('run from %s, the failure shows once: its own band, no command-failure band', async (_from, start) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    __resetKeyFailuresForTest()
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+    clientMock.spawnAgent.mockRejectedValueOnce(new Error('down'))
+    start()
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
+    expect(createFailures()).toHaveLength(1)
+    expect(keyFailures()).toEqual([])
+    vi.mocked(console.warn).mockRestore()
+  })
+
+  // The command declares that it shows its failures (`showsFailures`), so the band is the only place this one shows.
+  it('run from a key with a wrong outputFormat, the refusal shows on a band, before any dialog', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    __resetKeyFailuresForTest()
+    runFromKey('agentlist.createAgent', { outputFormat: 'Json' }, { key: 'f9', target: null, repeat: false, args: {} } as unknown as KeyContext)
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
+    expect(createFailures().map(failure => String(failure.error))).toEqual([expect.stringContaining('invalid outputFormat: Json')])
+    expect(keyFailures()).toEqual([])
+    expect(pickMock.pickFolder).not.toHaveBeenCalled()
+    vi.mocked(console.warn).mockRestore()
   })
 
   it('cancel (dialog null) → no-op (client and refetch not called)', async () => {

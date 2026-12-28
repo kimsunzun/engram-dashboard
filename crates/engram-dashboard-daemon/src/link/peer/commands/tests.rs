@@ -13,6 +13,7 @@ use super::*;
 use crate::ask_user::fakes::{eventually, FakeApp, FakeDialogs, FakeLanguage, Shown};
 use crate::link::peer::identity::Unreadable;
 use crate::link::peer::testing::{knock, not_started, pc, source, FakeOps};
+use crate::link::peer::trusted::NetworkSettings;
 
 struct Rig {
     commands: PeerCommands,
@@ -608,14 +609,14 @@ fn a_re_ask_refusal_names_its_outcome_and_the_request() {
         })
     };
     assert_eq!(
-        args_of(&reasked(KeyChange::NewKey, asked(false))),
+        args_of(&reasked(Moved::Key(KeyChange::NewKey), asked(false))),
         json!({ "reason": "reasked", "reask": "asked", "request": "r7" })
     );
     assert_eq!(
-        args_of(&reasked(KeyChange::Fresh, asked(true))),
+        args_of(&reasked(Moved::Key(KeyChange::Fresh), asked(true))),
         json!({ "reason": "reasked", "reask": "pending", "request": "r7" })
     );
-    let not_asked = reasked(KeyChange::NewKey, Err(Refusal::Full));
+    let not_asked = reasked(Moved::Key(KeyChange::NewKey), Err(Refusal::Full));
     assert_eq!(not_asked.code(), ErrorCode::Conflict);
     assert_eq!(
         args_of(&not_asked),
@@ -638,7 +639,7 @@ fn applied_failed_replaces_the_failures_own_reason() {
 }
 
 /// ADR-0519: an approval used up whose apply failed says so in its reason, on whatever code the failure has — here a PC removed
-///   meanwhile (NOT_FOUND) and a turn-on whose methods moved since it was asked (CONFLICT).
+///   meanwhile (NOT_FOUND). A turn-on whose methods moved since it was asked did not fail: it is asked again, and the answer names it.
 #[test]
 fn an_approval_whose_apply_failed_carries_that_reason_on_its_own_code() {
     let rig = rig();
@@ -663,16 +664,15 @@ fn an_approval_whose_apply_failed_carries_that_reason_on_its_own_code() {
         .unwrap()
         .to_string();
     rig.ops.with(|state| state.network.lookup_on = true);
-    let failed = run(&rig, APPROVE, json!({ "request": turn_on }), &human()).unwrap_err();
-    assert_eq!(failed.code(), ErrorCode::Conflict);
-    assert!(
-        failed
-            .message()
-            .starts_with("the request was approved and is used up"),
-        "{}",
-        failed.message()
+    let moved = run(&rig, APPROVE, json!({ "request": turn_on }), &human()).unwrap_err();
+    assert_eq!(moved.code(), ErrorCode::Conflict);
+    let args = args_of(&moved);
+    assert_eq!(
+        (&args["reason"], &args["reask"]),
+        (&json!("reasked"), &json!("asked"))
     );
-    assert_eq!(args_of(&failed), json!({ "reason": "applied_failed" }));
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["requests"][0]["request"], args["request"]);
 }
 
 /// T18: one query for the area; the filter narrows it to one PC.
@@ -848,6 +848,12 @@ fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
     };
     let listed = run(&rig, LIST, json!({}), &human()).unwrap();
     assert_eq!(listed["state"], "not_started");
+    // ADR-0550: which PCs are listed is not known, which the app must not read as "none".
+    use crate::peer_state::PeerStateSource as _;
+    assert_eq!(
+        AppPeerState::new(rig.commands.approvals.clone()).agents(),
+        None
+    );
     for (name, args) in [
         (ADD, json!({ "id": id_text(1), "name": "x" })),
         (REGENERATE_KEY, json!({})),
@@ -984,9 +990,10 @@ fn approve_with_start_fresh_answers_the_adopt_request() {
     assert!(rig.ops.calls().contains(&"startFresh".to_string()));
 }
 
-/// A held-back question is not pointed at: `actions` says the user put it off.
+/// ADR-0549 d6: `actions` says a question was put off — still listed and marked as long as it comes back, gone once it is not asked
+///   again this run.
 #[test]
-fn actions_do_not_point_at_a_question_the_user_put_off() {
+fn actions_say_when_the_user_put_the_question_off() {
     let rig = rig();
     rig.ops
         .with(|state| state.status = PeerStatus::ListChangedOutside);
@@ -1001,7 +1008,54 @@ fn actions_do_not_point_at_a_question_the_user_put_off() {
     let listed = run(&rig, LIST, json!({}), &human()).unwrap();
     let actions = listed["actions"].to_string();
     assert!(actions.contains("put the question off"), "{actions}");
+    assert!(actions.contains("after about 10 minutes"), "{actions}");
+    assert_eq!(listed["requests"][0]["request"], request);
+    assert_eq!(listed["requests"][0]["put_off"], true);
+    run(
+        &rig,
+        DENY,
+        json!({ "request": request, "stop_asking": true }),
+        &human(),
+    )
+    .unwrap();
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["requests"], json!([]));
+    let actions = listed["actions"].to_string();
+    assert!(actions.contains("for this run"), "{actions}");
     assert!(!actions.contains(&request), "{actions}");
+}
+
+/// "Later" does not answer "denied", and an answer that names the asking before it is refused with a reason, whichever command brings
+///   it; without the number the asking listed now is answered.
+#[test]
+fn an_answer_names_the_asking_it_saw_and_later_is_not_a_deny() {
+    let rig = rig();
+    rig.ops
+        .with(|state| state.status = PeerStatus::ListChangedOutside);
+    rig.commands.approvals.sync_state(&rig.ops.snapshot());
+    let row = || run(&rig, LIST, json!({}), &human()).unwrap()["requests"][0].clone();
+    let popup = row();
+    let seen = json!({ "request": popup["request"], "presentation": popup["presentation"] });
+    let later = run(&rig, DENY, seen.clone(), &human()).unwrap();
+    assert_eq!(later["outcome"], "put_off");
+    let message = later["message"].as_str().unwrap();
+    assert!(!message.contains("denied"), "{message}");
+    assert_ne!(row()["presentation"], popup["presentation"]);
+
+    for command in [APPROVE, DENY] {
+        let refused = run(&rig, command, seen.clone(), &human()).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Conflict);
+        assert_eq!(args_of(&refused), json!({ "reason": "question_changed" }));
+    }
+    assert_eq!(row()["put_off"], true, "still as it was");
+    run(
+        &rig,
+        APPROVE,
+        json!({ "request": popup["request"] }),
+        &human(),
+    )
+    .unwrap();
+    assert!(rig.ops.calls().contains(&"acceptList".to_string()));
 }
 
 /// An agent's network request with a server the link refuses is refused at once, not queued for the human.
@@ -1205,6 +1259,8 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
                 state: "live".to_string(),
             }],
             last_connected_ms: Some(7),
+            route: Some("direct".to_string()),
+            address_in_use: Some("10.0.0.3:5".to_string()),
         }],
         knocks: vec![PeerKnockRow {
             id: "k".to_string(),
@@ -1231,6 +1287,21 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
             heading: "h".to_string(),
             lines: vec!["l1".to_string(), String::new(), "l2".to_string()],
             popup: true,
+            title_text: Some("tt".to_string()),
+            changes: vec![PeerChangeRow {
+                label: "l".to_string(),
+                from: Some("f".to_string()),
+                to: "t".to_string(),
+            }],
+            consequence: Some("c".to_string()),
+            notes: vec!["n1".to_string()],
+            details: vec![PeerDetailRow {
+                label: "dl".to_string(),
+                value: "dv".to_string(),
+            }],
+            compare_id: Some("ci".to_string()),
+            put_off: true,
+            presentation: Some(9),
         }],
         actions: vec!["x".to_string()],
     };
@@ -1274,8 +1345,8 @@ fn with_agents(rig: &Rig, byte: u8, count: usize) {
     });
 }
 
-/// The app's copy leaves every agent row out, however many a PC lists — the app does not show them, and they must not grow one push
-///   past the shell's message cap. The directory word stays.
+/// The app's peer state leaves every agent row out, however many a PC lists — they must not grow one push past the shell's message cap
+///   (they go in a message of their own, below). The directory word stays.
 #[test]
 fn the_app_copy_carries_no_agent_rows() {
     use crate::peer_state::PeerStateSource as _;
@@ -1288,6 +1359,57 @@ fn the_app_copy_carries_no_agent_rows() {
     assert_eq!(app.pcs.len(), 1);
     assert_eq!(app.pcs[0].agents.len(), 0);
     assert_eq!(app.pcs[0].directory, "connected");
+}
+
+/// ADR-0550: the app's agent rows — every listed PC in the list's order, connected or not, each cut at the bound with the rest counted.
+///   A PC taken off the list is not in the next one.
+#[test]
+fn the_app_rows_list_every_pc_and_cut_each_at_the_bound() {
+    use crate::peer_state::PeerStateSource as _;
+    let rig = rig();
+    office(&rig);
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "home" }),
+        &human(),
+    )
+    .unwrap();
+    with_agents(&rig, 0x11, APP_AGENT_ROWS + 3);
+    let app = AppPeerState::new(rig.commands.approvals.clone());
+
+    let rows = app.agents().expect("the peer link runs");
+    let seen: Vec<(&str, usize, u32)> = rows
+        .pcs
+        .iter()
+        .map(|pc| (pc.id.as_str(), pc.agents.len(), pc.omitted))
+        .collect();
+    let (office, home) = (id_text(0x11), id_text(0x22));
+    assert_eq!(
+        seen,
+        [(office.as_str(), APP_AGENT_ROWS, 3), (home.as_str(), 0, 0)]
+    );
+    assert_eq!(rows.pcs[0].agents[0].name, "agent-0000");
+    assert_eq!(rows.pcs[0].agents[0].state, "live");
+
+    // The link ends: the PC stays, with the last list.
+    rig.ops.with(|state| {
+        state
+            .online
+            .insert(pc(0x11), crate::link::peer::book::Online::Offline);
+    });
+    let rows = app.agents().unwrap();
+    assert_eq!(rows.pcs[0].agents.len(), APP_AGENT_ROWS);
+
+    run(&rig, REMOVE, json!({ "name": "office" }), &human()).unwrap();
+    let ids: Vec<String> = app
+        .agents()
+        .unwrap()
+        .pcs
+        .into_iter()
+        .map(|pc| pc.id)
+        .collect();
+    assert_eq!(ids, [home]);
 }
 
 /// `peer.approve` names the network fields an approved request replaced although they had moved — the app shows them (ADR-0394).
@@ -1350,13 +1472,10 @@ fn a_request_row_carries_the_question_the_dialog_shows() {
     };
     let add = text_of("add", &pc(0x33).grouped());
     assert!(
-        add.contains(&format!(
-            "belonged to another PC (ID {})",
-            pc(0x11).grouped()
-        )),
+        add.contains("belonged to another PC") && add.contains(&pc(0x11).grouped()),
         "{add}"
     );
-    assert!(add.contains("Approving adds it"), "{add}");
+    assert!(add.contains("Allowing adds it"), "{add}");
     let network = text_of("setNetwork", "Relay server");
     assert!(network.contains("Relay server: off → on"), "{network}");
     let regenerate = text_of("regenerateKey", "new ID");
@@ -1368,9 +1487,31 @@ fn a_request_row_carries_the_question_the_dialog_shows() {
     assert!(rename.contains("\"home\" → \"house\""), "{rename}");
     assert!(rename.contains(&pc(0x44).grouped()), "{rename}");
     // The agent's id comes before its name, and its name is made visible.
-    assert!(
-        add.contains("(id 6f1c2a90…) asks. Its name: \"lead\""),
-        "{add}"
+    assert!(add.contains("Agent: 6f1c2a90… · \"lead\""), "{add}");
+
+    // The same question in fields (ADR-0549 d2): the title, the change, and the whole ID to compare outside the details.
+    let row = list["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["compare_id"] == pc(0x33).grouped())
+        .unwrap_or_else(|| panic!("no request shows that ID: {list}"));
+    assert_eq!(row["title_text"], row["heading"]);
+    assert_eq!(
+        row["changes"][0],
+        json!({ "label": "PC name", "from": null, "to": "\"office\"" })
+    );
+    assert!(row["notes"][0]
+        .as_str()
+        .unwrap()
+        .contains("belonged to another PC"));
+    assert!(row["consequence"]
+        .as_str()
+        .unwrap()
+        .starts_with("Allowing adds it"));
+    assert_eq!(
+        row["details"][2],
+        json!({ "label": "Request", "value": row["request"] })
     );
 }
 
@@ -1454,6 +1595,90 @@ fn an_agents_turn_on_is_an_enable_request() {
         "{:?}",
         rig.ops.calls()
     );
+}
+
+/// ADR-0548 d5: the switch going on turns Same network on, whatever methods are on — for the page and for an agent's request alike,
+///   whose question shows it — unless the call names `lan` or the switch was on already.
+#[test]
+fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
+    let network = |rig: &Rig| rig.ops.state.lock().unwrap().network.clone();
+    for (args, before, lan) in [
+        (json!({ "enabled": true }), NetworkSettings::default(), true),
+        (
+            json!({ "enabled": true, "lan": false }),
+            NetworkSettings::default(),
+            false,
+        ),
+        (
+            json!({ "enabled": true, "relay_on": true }),
+            NetworkSettings::default(),
+            true,
+        ),
+        (
+            json!({ "enabled": true }),
+            NetworkSettings {
+                direct: true,
+                ..NetworkSettings::default()
+            },
+            true,
+        ),
+        (
+            json!({ "enabled": true }),
+            NetworkSettings {
+                enabled: true,
+                ..NetworkSettings::default()
+            },
+            false,
+        ),
+    ] {
+        let rig = rig();
+        rig.ops.with(|state| state.network = before.clone());
+        run(&rig, SET_NETWORK, args.clone(), &human()).unwrap();
+        assert_eq!(network(&rig).lan, lan, "a human's {args} over {before:?}");
+        let by_human = network(&rig);
+
+        rig.ops.with(|state| state.network = before.clone());
+        let asked = run(&rig, SET_NETWORK, args.clone(), &agent()).unwrap();
+        let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+        let shows_it = listed["requests"][0]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| {
+                change["label"] == "Same network"
+                    && change["to"].as_str().unwrap().starts_with("on")
+            });
+        assert_eq!(shows_it, lan, "the question for {args} over {before:?}");
+        run(
+            &rig,
+            APPROVE,
+            json!({ "request": asked["request"] }),
+            &human(),
+        )
+        .unwrap();
+        assert_eq!(network(&rig), by_human, "an agent's {args} over {before:?}");
+    }
+}
+
+/// How a PC's link runs: direct with the address in use, over a relay without one, and nothing at all while it is not known.
+#[test]
+fn peer_list_says_how_a_link_runs_only_when_it_is_known() {
+    let rig = rig();
+    office(&rig);
+    let row = |rig: &Rig| run(rig, LIST, json!({}), &human()).unwrap()["pcs"][0].clone();
+    assert_eq!(row(&rig)["route"], Value::Null);
+    rig.ops.with(|state| {
+        state
+            .paths
+            .insert(pc(0x11), LinkPath::Direct("10.0.0.9:5".parse().unwrap()));
+    });
+    assert_eq!(row(&rig)["route"], "direct");
+    assert_eq!(row(&rig)["address_in_use"], "10.0.0.9:5");
+    rig.ops.with(|state| {
+        state.paths.insert(pc(0x11), LinkPath::Relay);
+    });
+    assert_eq!(row(&rig)["route"], "relay");
+    assert_eq!(row(&rig)["address_in_use"], Value::Null);
 }
 
 #[test]

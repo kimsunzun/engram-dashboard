@@ -33,6 +33,7 @@ const h = vi.hoisted(() => {
     windowLabel: 'main',
     usageSnapshotReply: { socket_epoch: 0, snapshots: [] } as unknown,
     peerCacheReply: null as unknown,
+    peerAgentsCacheReply: null as unknown,
   }
   class FakeChannel {
     onmessage: ((m: ArrayBuffer | number[]) => void) | null = null
@@ -104,6 +105,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
   }
   if (cmd === 'get_usage_snapshot') return h.state.usageSnapshotReply
   if (cmd === 'peer_state_cached') return h.state.peerCacheReply
+  if (cmd === 'peer_agents_cached') return h.state.peerAgentsCacheReply
   if (cmd === 'request_replay') {
     // ADR-0046: the src-tauri single-flight assigns and returns gen (u64). The mock imitates it with a monotonic counter.
     h.state.requestReplayCalls += 1
@@ -203,6 +205,7 @@ beforeEach(() => {
   h.state.windowLabel = 'main'
   h.state.usageSnapshotReply = { socket_epoch: 0, snapshots: [] }
   h.state.peerCacheReply = null
+  h.state.peerAgentsCacheReply = null
   invokeMock.mockClear()
 })
 afterEach(() => {
@@ -1141,5 +1144,28 @@ describe('TauriTransport getCachedPeerState', () => {
     const t = new TauriTransport()
     await t.init()
     await expect(t.getCachedPeerState()).resolves.toBeNull()
+  })
+})
+
+// ADR-0550: the other PCs' agent rows — the same two ways in, apart from the state.
+describe('TauriTransport the agent rows of other PCs', () => {
+  it('reads nothing before the listeners are registered, then the shell copy through invoke(peer_agents_cached)', async () => {
+    h.state.peerAgentsCacheReply = { pcs: [] }
+    const t = new TauriTransport()
+    await expect(t.getCachedPeerAgents()).resolves.toBeNull()
+    await t.init()
+    await expect(t.getCachedPeerAgents()).resolves.toEqual({ pcs: [] })
+    expect(invokeMock).toHaveBeenCalledWith('peer_agents_cached', undefined)
+  })
+
+  it('peer-agents-updated → a PeerAgentsUpdated control event with the payload as it came', async () => {
+    const t = new TauriTransport()
+    const seen: unknown[] = []
+    t.onMessage(m => {
+      if (m.kind === 'control') seen.push(m.event)
+    })
+    await t.init()
+    emit('peer-agents-updated', { pcs: [] })
+    expect(seen).toEqual([{ PeerAgentsUpdated: { agents: { pcs: [] } } }])
   })
 })

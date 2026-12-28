@@ -422,6 +422,21 @@ describe('SlotContextMenu — checked · enabled · role', () => {
     expect(args).toStrictEqual({ viewId: 'v1', slotId: 's1', agentId: null, content: slotCtx.content })
   })
 
+  it('danger marks the row red at the top level and in a submenu; a row without it is plain', () => {
+    render(
+      <SlotContextMenu
+        x={0}
+        y={0}
+        items={[item('ends', { danger: true }), item('plain'), item('container:c', { title: 'c', children: [item('kid', { danger: true })] })]}
+        ctx={{ viewId: 'v1', slotId: 's1', agentId: 'a1' }}
+        onClose={vi.fn()}
+      />,
+    )
+    fireEvent.mouseEnter(screen.getByText('c'))
+    const red = (label: string) => screen.getByText(label).closest('[role="menuitem"]')!.hasAttribute('data-danger')
+    expect([red('ends'), red('plain'), red('kid')]).toEqual([true, false, true])
+  })
+
   it('enabled false → aria-disabled on a line with a role · clicking does not run · does not close the menu — enabled receives ctx', () => {
     const onClose = vi.fn()
     const enabled = vi.fn(() => false)

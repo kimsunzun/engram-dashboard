@@ -5,11 +5,10 @@
 // ★Position · size · background are decided by the caller through `className`★ — this panel just puts the icon in the middle of its own area.
 
 import type { ReactNode } from 'react'
-import { LoaderCircle } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { t } from '../../i18n'
-import './loading-panel.css' // Where the rotation keyframes are defined (always spins, even under reduced-motion · e-ink).
+import { Spinner } from './Spinner'
 
 interface LoadingPanelProps {
   label?: ReactNode
@@ -30,7 +29,7 @@ export function LoadingPanel({ label, className }: LoadingPanelProps) {
       data-loading-panel="1"
       className={cn('flex flex-col items-center justify-center gap-2 text-muted', className)}
     >
-      <LoaderCircle aria-hidden className="engram-loading-spinner size-8" />
+      <Spinner size={32} />
       {hasLabel(label) && <div className="text-[13px]">{label}</div>}
     </div>
   )

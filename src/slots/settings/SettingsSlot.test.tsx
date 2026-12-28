@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const fireAndForget = vi.hoisted(() => vi.fn())
 vi.mock('../../commands/dispatch', () => ({ fireAndForget }))
 
+import { registrationOf } from './leaveCheck'
 import SettingsSlot from './SettingsSlot'
-import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from './settingsTabs'
+import { __resetSettingsTabsForTest, isOpenable, registerSettingsTab, settingsTabs, type OpenableSettingsTab } from './settingsTabs'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
 declare function require(id: string): { readFileSync(p: string, enc: string): string }
@@ -22,10 +23,11 @@ const tabIds = () => screen.getAllByRole('tab').map(tab => tab.getAttribute('dat
 const tabOf = (id: string) => screen.getAllByRole('tab').find(tab => tab.getAttribute('data-settings-tab') === id)!
 
 describe('SettingsSlot — the production tabs', () => {
-  it('lists PC connection, Agents, then the two coming-soon entries, with their names', () => {
+  it('lists General, PC connection, Agents, then the two coming-soon entries, with their names', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
-    expect(tabIds()).toEqual(['pc_connection', 'agents', 'shortcuts', 'context_menu'])
+    expect(tabIds()).toEqual(['general', 'pc_connection', 'agents', 'shortcuts', 'context_menu'])
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
+      'General',
       'PC connection',
       'Agents',
       'ShortcutsComing soon',
@@ -37,6 +39,30 @@ describe('SettingsSlot — the production tabs', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
     expect(tabOf('pc_connection').getAttribute('aria-selected')).toBe('true')
     expect(screen.getByTestId('settings-pc-connection')).toBeTruthy()
+  })
+
+  // ADR-0548 decision 4: a leave reads the registration of the slot, so a panel without one loses what it is sending.
+  it('every tab with a panel is registered with the leave seam while it is shown, each with a registration of its own', () => {
+    const at = (tab: string) => <SettingsSlot viewId="v1" slotId="s1" tab={tab} />
+    const openable = settingsTabs().filter(isOpenable).map(tab => tab.id)
+    expect(openable).toEqual(['general', 'pc_connection', 'agents'])
+    const { rerender } = render(at(openable[0]))
+    const seen = openable.map(tab => {
+      rerender(at(tab))
+      return registrationOf('s1')
+    })
+    expect(seen.every(reg => reg !== undefined)).toBe(true)
+    expect(new Set(seen).size).toBe(openable.length)
+    cleanup()
+    expect(registrationOf('s1')).toBeUndefined()
+  })
+
+  // An inline background or colour would beat the look's stylesheet rule (rowStates.css).
+  it('only the selected tab takes the shared selected look, with no inline fill or colour over it', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="agents" />)
+    const selected = screen.getAllByRole('tab').filter(tab => tab.classList.contains('row-selected'))
+    expect(selected).toEqual([tabOf('agents')])
+    expect([selected[0].style.background, selected[0].style.color]).toEqual(['', ''])
   })
 
   // ADR-0462: the S25 tab is openable — its saved id shows its panel, and choosing it writes `agents`.
@@ -54,6 +80,16 @@ describe('SettingsSlot — the production tabs', () => {
     })
   })
 
+  // ADR-0548
+  it('the General tab is openable: its saved id shows its panel, and choosing it writes general', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="general" />)
+    expect(screen.getByTestId('settings-general')).toBeTruthy()
+    cleanup()
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    fireEvent.click(tabOf('general'))
+    expect(fireAndForget).toHaveBeenCalledWith('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: 'general' } })
+  })
+
   it('a coming-soon entry is disabled, never selected, and a click writes nothing', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
     for (const id of ['shortcuts', 'context_menu']) {
@@ -62,14 +98,14 @@ describe('SettingsSlot — the production tabs', () => {
       expect(entry.getAttribute('aria-selected')).toBe('false')
       fireEvent.click(entry)
     }
-    expect(screen.getAllByTestId('settings-coming-soon')).toHaveLength(2)
+    expect(screen.getAllByText('Coming soon')).toHaveLength(2)
     expect(fireAndForget).not.toHaveBeenCalled()
   })
 
   it('a saved tab this version does not know shows the first openable tab without writing it back', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="from_the_future" />)
-    expect(tabOf('pc_connection').getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByTestId('settings-pc-connection')).toBeTruthy()
+    expect(tabOf('general').getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('settings-general')).toBeTruthy()
     expect(fireAndForget).not.toHaveBeenCalled()
   })
 
@@ -108,18 +144,9 @@ describe('SettingsSlot — the production tabs', () => {
     expect(values).toEqual([scheme])
   })
 
-  it('a coming-soon entry puts the coming-soon word on its own line under the name; an openable tab stays one row', () => {
-    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
-    for (const id of ['shortcuts', 'context_menu']) {
-      expect(tabOf(id).style.flexDirection).toBe('column')
-      expect(tabOf(id).style.alignItems).toBe('flex-start')
-    }
-    expect(tabOf('pc_connection').style.flexDirection).toBe('')
-  })
-
   it('choosing the fallback tab shown for a saved unknown id writes nothing, so the saved id stays', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="from_the_future" />)
-    fireEvent.click(tabOf('pc_connection'))
+    fireEvent.click(tabOf('general'))
     expect(fireAndForget).not.toHaveBeenCalled()
   })
 

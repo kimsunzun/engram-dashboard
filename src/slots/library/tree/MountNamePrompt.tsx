@@ -7,7 +7,9 @@
 import { useId, useRef, useState } from 'react'
 
 import { t } from '../../../i18n'
-import { Modal } from '../../../components/ui/Modal'
+import { Button } from '../../../components/ui/Button'
+import { Dialog } from '../../../components/ui/Dialog'
+import { TextField } from '../../../components/ui/Field'
 
 export interface MountNamePromptProps {
   testId: string
@@ -26,18 +28,8 @@ export interface MountNamePromptProps {
   onClose: () => void
 }
 
-const BUTTON = {
-  background: 'var(--bg)',
-  color: 'var(--text)',
-  border: '1px solid var(--border)',
-  borderRadius: 4,
-  padding: '4px 12px',
-  fontSize: 12,
-} as const
-
 export function MountNamePrompt({ testId, title, folder, initialName, confirmLabel, away, onSubmit, onClose }: MountNamePromptProps) {
-  const titleId = useId()
-  const inputId = useId()
+  const formId = useId()
   const field = useRef<HTMLInputElement>(null)
   const [name, setName] = useState(initialName)
   const [busy, setBusy] = useState(false)
@@ -61,62 +53,44 @@ export function MountNamePrompt({ testId, title, folder, initialName, confirmLab
 
   if (away) return null
   return (
-    <Modal
+    <Dialog
       testId={`${testId}-overlay`}
-      labelledBy={titleId}
-      maxWidth={420}
-      fill
+      title={title}
       initialFocus={field}
       onEscape={busy ? undefined : onClose}
+      actions={
+        <>
+          <Button testId={`${testId}-cancel`} disabled={busy} onClick={onClose}>
+            {t('confirm.cancel')}
+          </Button>
+          {/* Outside the form's own element, so tied to it by id: Enter in the field still presses it. */}
+          <Button type="submit" form={formId} kind="main" testId={`${testId}-confirm`} busy={busy} disabled={!canSubmit}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
     >
       <form
+        id={formId}
         onSubmit={e => {
           e.preventDefault()
           void submit()
         }}
       >
-        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-          {title}
-        </h2>
-        {folder !== undefined && (
-          <div data-testid={`${testId}-folder`} style={{ margin: '0 0 8px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>
-            {folder}
-          </div>
-        )}
-        <label htmlFor={inputId} style={{ display: 'block', margin: '0 0 4px' }}>
-          {t('libraryMount.name')}
-        </label>
-        <input
+        {folder !== undefined && <div data-testid={`${testId}-folder`}>{folder}</div>}
+        <TextField
           ref={field}
-          id={inputId}
-          data-testid={`${testId}-name`}
+          label={t('libraryMount.name')}
+          testId={`${testId}-name`}
           value={name}
           readOnly={busy}
+          error={failure}
           onChange={e => {
             setName(e.target.value)
             setFailure(null)
           }}
-          style={{ ...BUTTON, width: '100%', boxSizing: 'border-box', margin: '0 0 8px' }}
         />
-        {failure !== null && (
-          <div role="alert" data-testid={`${testId}-failed`} style={{ color: 'var(--status-danger)', margin: '0 0 8px' }}>
-            {failure}
-          </div>
-        )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-          <button type="button" data-testid={`${testId}-cancel`} disabled={busy} onClick={onClose} style={BUTTON}>
-            {t('confirm.cancel')}
-          </button>
-          <button
-            type="submit"
-            data-testid={`${testId}-confirm`}
-            disabled={!canSubmit}
-            style={{ ...BUTTON, background: 'var(--accent)', color: 'var(--bg)', opacity: canSubmit ? 1 : 0.45 }}
-          >
-            {confirmLabel}
-          </button>
-        </div>
       </form>
-    </Modal>
+    </Dialog>
   )
 }

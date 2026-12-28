@@ -89,13 +89,14 @@ pub(crate) use window_verbs::show_all_reply;
 //   (ADR-0441 · ADR-0448); its answer gains `runtime`, the adapter a preparing agent waits for (ADR-0475) — the same unreleased
 //   generation. (Numbered 24 on the S52 branch; renumbered at the merge with master's 24–39.)
 // Generation 41: the `mode` of `agent.spawnInto` also takes `Chat`, `harness.list`'s word for `StreamJson` (T-290).
+// Generation 42: the settings tab `general` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 41;
+    catalog_version: 42;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -715,7 +716,7 @@ declare_commands! {
     /// AgentPresets give one of assign (name or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes. Only with content=Library give
     /// number (1–4) — CONFLICT if another area shows that number (libraryView.open focuses it). Only with content=Usage can show_claude · show_codex (whether to show that company) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
-    /// settings_tab (pc_connection · agents) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
+    /// settings_tab (general · pc_connection · agents) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
     /// word — in window's visible tab · main if window is omitted). at = top-left · top-right · bottom-left ·
     /// bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area). window is used only with at and is a window_id or
@@ -862,7 +863,7 @@ declare_commands! {
     } errors [NOT_FOUND];
 
     // ADR-0462 · ADR-0447
-    /// Opens the settings screen on tab (pc_connection · agents). It reuses the first settings area (main window first) if there is one: sets its
+    /// Opens the settings screen on tab (general · pc_connection · agents). It reuses the first settings area (main window first) if there is one: sets its
     /// tab, shows its layout tab and brings its window forward — omitting tab keeps the tab it shows. Otherwise it opens a new
     /// window with one tab holding one settings area (omitted tab = pc_connection).
     /// Answer = window · window_id · number (the window it is in — same meaning as window.create) · view_id · slot_id ·

@@ -36,13 +36,17 @@ import {
   type AriaLabelConfig,
   type Viewport,
 } from '@xyflow/react'
+import { Maximize, RefreshCw, X } from 'lucide-react'
 
 import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { GraphShowRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showAgentLink } from '../../commands/agentLinks'
 import type { KeyContext } from '../../commands/registry'
+import { Button, IconButton } from '../../components/ui/Button'
+import { Chip } from '../../components/ui/Chip'
 import ContextMenu, { type ContextMenuPlace } from '../../components/ui/ContextMenu'
+import { SearchField } from '../../components/ui/Field'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
@@ -69,7 +73,7 @@ import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
 import { createTouchReporter, graphShowChannel, showSteps } from './showChannel'
 import { libraryTriggers } from '../libraryTriggers'
-import { deriveVisuals, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+import { deriveVisuals, edgeClass, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
 
 const NODE_TYPES = { graphNode: GraphNodeView }
 const EDGE_TYPES = { routed: RoutedEdgeView }
@@ -439,7 +443,7 @@ function GraphView({ slotId }: { slotId: string }) {
         hidden: v.hidden,
         selectable: false,
         focusable: false,
-        className: v.dimmed ? 'rg-edge-dim' : quiet ? 'rg-edge-quiet' : undefined,
+        className: edgeClass(v, quiet),
         zIndex: v.lit ? 1 : 0,
         label: label === '' ? undefined : label,
         labelStyle: { fill: problem ? 'var(--graph-problem)' : 'var(--text-muted)', fontSize: 10 },
@@ -643,44 +647,41 @@ function GraphView({ slotId }: { slotId: string }) {
       onWheelCapture={touches.wheel}
     >
       <div className="rg-toolbar" role="toolbar" aria-label={t('referenceGraph.toolbar')}>
-        <input
-          type="search"
-          className="rg-search"
-          aria-label={t('referenceGraph.search')}
-          placeholder={t('referenceGraph.searchPlaceholder')}
-          value={view.query}
-          onChange={e => onSearch(e.target.value)}
-        />
+        <div className="rg-search">
+          <SearchField
+            small
+            label={t('referenceGraph.search')}
+            placeholder={t('referenceGraph.searchPlaceholder')}
+            value={view.query}
+            onChange={onSearch}
+          />
+        </div>
         {TOGGLE_KINDS.map(kind => (
-          <button
+          <Chip
             key={kind}
-            type="button"
-            className="rg-chip"
+            small
+            className="rg-chip row-own-fill"
             data-kind-toggle={kind}
-            aria-pressed={!view.dimmedKinds.has(kind)}
+            selected={!view.dimmedKinds.has(kind)}
             style={{ '--rg-kind': kindColour(kind) } as CSSProperties}
             onClick={() => dispatch({ type: 'toggleKind', kind })}
           >
             <span className="rg-swatch" aria-hidden="true" />
             {kindText(kind)}
-          </button>
+          </Chip>
         ))}
         <span className="rg-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="rg-chip"
-          data-unused-toggle=""
-          aria-pressed={view.showUnused}
-          onClick={() => dispatch({ type: 'toggleUnused' })}
-        >
+        <Chip small className="rg-chip row-own-fill" data-unused-toggle="" selected={view.showUnused} onClick={() => dispatch({ type: 'toggleUnused' })}>
           {t('referenceGraph.unused')}
-        </button>
-        <button type="button" className="rg-button rg-push" disabled={refreshing} onClick={onRefresh}>
-          {t('referenceGraph.refresh')}
-        </button>
-        <button type="button" className="rg-button" onClick={onFit}>
-          {t('referenceGraph.fit')}
-        </button>
+        </Chip>
+        <div className="rg-push">
+          <IconButton small label={t('referenceGraph.refresh')} disabled={refreshing} onClick={onRefresh}>
+            <RefreshCw aria-hidden="true" />
+          </IconButton>
+          <IconButton small label={t('referenceGraph.fit')} onClick={onFit}>
+            <Maximize aria-hidden="true" />
+          </IconButton>
+        </div>
       </div>
       {banner !== null && (
         <div className="rg-banner" role="alert">
@@ -692,9 +693,9 @@ function GraphView({ slotId }: { slotId: string }) {
       {note !== null && (
         <div className="rg-note" role="status">
           <span className="rg-note-text">{note}</span>
-          <button type="button" className="rg-button" aria-label={t('graphLinks.dismiss')} onClick={() => setNote(null)}>
-            ×
-          </button>
+          <IconButton small label={t('graphLinks.dismiss')} onClick={() => setNote(null)}>
+            <X aria-hidden="true" />
+          </IconButton>
         </div>
       )}
       <div
@@ -756,15 +757,16 @@ function GraphView({ slotId }: { slotId: string }) {
           />
         </ReactFlow>
         {focusRow !== undefined && (
-          <button
-            type="button"
-            className="rg-button rg-focus-chip"
+          <Button
+            small
+            className="rg-focus-chip"
             data-focus-chip=""
             aria-label={`${t('referenceGraph.focusChip', { name: focusRow.name })}, ${t('referenceGraph.exitFocus')}`}
             onClick={onExitFocus}
           >
-            {t('referenceGraph.focusChip', { name: focusRow.name })} ×
-          </button>
+            <span>{t('referenceGraph.focusChip', { name: focusRow.name })}</span>
+            <X aria-hidden="true" />
+          </Button>
         )}
         {status !== null && <div className="rg-status engram-status-text">{status}</div>}
       </div>

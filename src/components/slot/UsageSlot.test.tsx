@@ -224,6 +224,11 @@ function popupReset(row: ParentNode): { mark: HTMLElement; text: string; name: s
   }
 }
 
+/** What the popup's scroll area holds: status lines, table, display toggles. */
+function popupBody(popup: ParentNode): HTMLElement {
+  return q('[data-usage-popup-body]', popup)!
+}
+
 /** The company head of the popup — the first line of the company section. */
 function popupHead(popup: ParentNode, vendor: string): HTMLElement {
   return q(`[data-usage-popup-vendor="${vendor}"]`, popup)!.firstElementChild as HTMLElement
@@ -247,6 +252,9 @@ function toStage(n: 1 | 2 | 3): void {
   setWidths(STAGE_WIDTHS[n], 400, 200)
   expect(stage()).toBe(String(n))
 }
+
+/** The scrolling box of the popup — the one with the height cap. */
+const scrollerOf = (popup: HTMLElement) => q('[data-radix-scroll-area-viewport]', popup)!
 
 function openPopup(): HTMLElement {
   fireEvent.click(summary())
@@ -292,7 +300,7 @@ describe('mount and enabled companies', () => {
     expect(q('[data-usage-vendor]')).toBeNull()
     expect(refreshButton()).toBeNull()
     const popup = openPopup()
-    expect([...popup.children].map(c => c.hasAttribute('data-usage-show-toggles'))).toEqual([true])
+    expect([...popupBody(popup).children].map(c => c.hasAttribute('data-usage-show-toggles'))).toEqual([true])
     expect(q('[data-usage-popup-vendor]', popup)).toBeNull()
     expect(q('[data-usage-status-line]', popup)).toBeNull()
     expect(within(popup).getAllByRole('checkbox').map(c => (c as HTMLInputElement).checked)).toEqual([false, false])
@@ -316,7 +324,7 @@ describe('mount and enabled companies', () => {
     expect(vendorRefresh(popup, 'claude')).not.toBeNull()
     // The only place where the name remains is the display toggle row (the place to turn it back on) — while off (ADR-0259 decision 7).
     const toggles = q('[data-usage-show-toggles]', popup)!
-    for (const child of popup.children) {
+    for (const child of popupBody(popup).children) {
       if (child !== toggles) expect(child.textContent).not.toContain('Codex')
     }
     expect((q('[data-usage-show="codex"]', toggles) as HTMLInputElement).checked).toBe(false)
@@ -504,7 +512,7 @@ describe('status badge and sentence', () => {
       }
       const popup = openPopup()
       const top = q('[data-usage-status-line]', popup)!
-      expect(popup.firstElementChild!.contains(top)).toBe(true)
+      expect(popupBody(popup).firstElementChild!.contains(top)).toBe(true)
       expect(q('[data-usage-status-text]', top)!.textContent).toBe(q('[data-usage-badge="claude"]')!.getAttribute('aria-label'))
     })
   }
@@ -560,7 +568,8 @@ describe('stale · expired · refreshing', () => {
     mount(true, false)
     const stale = valueOf('claude', 'five_hour')!
     expect(stale.hasAttribute('data-usage-stale')).toBe(true)
-    expect(stale.style.opacity).toBe('0.5')
+    // The theme's dimmed look: faded, italic on e-ink (which fades no text).
+    expect([stale.style.opacity, stale.style.fontStyle]).toEqual(['var(--row-dimmed-opacity)', 'var(--row-dimmed-font-style)'])
     expect(stale.getAttribute('title')).toBe('No new value for more than 30 minutes')
     const fresh = valueOf('claude', 'weekly')!
     expect(fresh.hasAttribute('data-usage-stale')).toBe(false)
@@ -678,7 +687,7 @@ describe('popup', () => {
     const popup = openPopup()
     expect(button.getAttribute('aria-expanded')).toBe('true')
     expect(popup.style.position).toBe('fixed')
-    expect(document.activeElement).toBe(popup)
+    expect(document.activeElement).toBe(scrollerOf(popup))
   })
 
   it('closes with Esc and returns focus to the summary button', () => {
@@ -810,7 +819,7 @@ describe('popup', () => {
     seed(snap('codex', { state: { kind: 'NotInstalled', detail: null } }))
     mount()
     const popup = openPopup()
-    const lines = popup.firstElementChild!.querySelectorAll('[data-usage-status-line]')
+    const lines = popupBody(popup).firstElementChild!.querySelectorAll('[data-usage-status-line]')
     expect([...lines].map(l => l.getAttribute('data-usage-status-line'))).toEqual(['claude', 'codex'])
     for (const vendor of ['claude', 'codex']) {
       expect(q(`[data-usage-status-line="${vendor}"] [data-usage-status-text]`, popup)!.textContent).toBe(
@@ -1129,7 +1138,7 @@ describe('reset notation = hourglass', () => {
 
 // ── The ⟳ of the small display — enabled companies at once · command path · separate from the popup ──
 describe('⟳ of the small display', () => {
-  it('at all three width stages one on the right of the grid — a bordered icon button · name 「refresh usage」', () => {
+  it('at all three width stages one on the right of the grid — a shared icon button · name 「refresh usage」', () => {
     seed(snap('claude'))
     seed(snap('codex'))
     mount()
@@ -1141,7 +1150,7 @@ describe('⟳ of the small display', () => {
       expect(refresh.tagName).toBe('BUTTON')
       expect(refresh.getAttribute('type')).toBe('button')
       expect(refresh.parentElement!.previousElementSibling).toBe(summary())
-      expect(refresh.style.border).toBe('1px solid var(--border)')
+      expect(refresh.classList.contains('ui-icon-button')).toBe(true)
       expect(q('svg', refresh)).not.toBeNull()
       expect(refresh.textContent).toBe('')
     }
@@ -1273,7 +1282,7 @@ describe('display toggle row of the popup', () => {
     mount(true, false)
     const popup = openPopup()
     const row = q('[data-usage-show-toggles]', popup)!
-    expect(popup.lastElementChild).toBe(row)
+    expect(popupBody(popup).lastElementChild).toBe(row)
     expect(row.getAttribute('role')).toBe('group')
     expect(within(popup).getByRole('group', { name: 'Show on slot:' })).toBe(row)
     expect(row.style.flexWrap).toBe('wrap')
@@ -1347,7 +1356,7 @@ describe('display toggle row of the popup', () => {
     fireEvent.click(claude)
     rerender(<UsageSlot content={usage(false, false)} viewId="v1" slotId="s1" />)
     expect(screen.getByRole('dialog')).toBe(popup)
-    expect([...popup.children].map(c => c.hasAttribute('data-usage-show-toggles'))).toEqual([true])
+    expect([...popupBody(popup).children].map(c => c.hasAttribute('data-usage-show-toggles'))).toEqual([true])
     expect(document.activeElement).toBe(claude)
     expect(q('[data-usage-hint]', summary())).not.toBeNull()
     expect(refreshButton()).toBeNull()
@@ -1586,12 +1595,14 @@ describe('popup position · focus · Esc', () => {
     const seen: string[] = []
     const original = HTMLElement.prototype.focus
     vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, opts?: FocusOptions) {
-      if (this.hasAttribute('data-usage-popup')) seen.push(this.style.visibility)
+      const frame = this.closest<HTMLElement>('[data-usage-popup]')
+      if (frame) seen.push(frame.style.visibility)
       original.call(this, opts)
     })
     const popup = openPopup()
     expect(seen).toEqual(['visible'])
-    expect(document.activeElement).toBe(popup)
+    // The box that scrolls, not the frame around it: the arrow and Page keys scroll the focused box in a popup capped at the window.
+    expect(document.activeElement).toBe(scrollerOf(popup))
   })
 
   it('if focus leaves the popup and summary it closes, and focus stays where it went', () => {
@@ -1642,7 +1653,7 @@ describe('popup position · focus · Esc', () => {
     seed(snap('claude'))
     mount(true, false)
     const popup = openPopup()
-    act(() => popup.blur())
+    act(() => scrollerOf(popup).blur())
     expect(document.activeElement).toBe(document.body)
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -1999,6 +2010,9 @@ describe('popup one table', () => {
       const pct = q('[data-usage-value]', row)!.parentElement!
       expect(pct.style.gridColumn).toBe('3')
       expect(pct.style.textAlign).toBe('right')
+      // ADR-0546: 4px high; `content-box` — a border of e-ink (2px on danger) goes around the 4px and not over them.
+      const bar = q('[data-usage-bar]', row)!
+      expect([bar.style.height, bar.style.boxSizing, bar.style.borderRadius]).toEqual(['4px', 'content-box', '4px'])
     }
   })
 
@@ -2021,6 +2035,14 @@ describe('popup one table', () => {
     const expired = row('codex', 'five_hour')
     expect(columns(expired)).toEqual(['1', '2 / -1'])
     expect(q('[data-usage-value]', expired)!.textContent).toBe('Reset — waiting for update')
+  })
+
+  it('never taller than the window — what does not fit scrolls in the shared scroll area inside the frame (ADR-0053)', () => {
+    seed(snap('claude'))
+    mount(true, false)
+    const viewport = scrollerOf(openPopup())
+    expect([viewport.style.maxHeight, viewport.style.overflowX]).toEqual(['calc(100vh - 10px)', 'auto'])
+    expect(viewport.contains(popupBody(screen.getByRole('dialog')))).toBe(true)
   })
 })
 

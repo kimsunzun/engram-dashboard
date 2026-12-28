@@ -507,6 +507,17 @@ describe('checked · enabled — toggle items and disabled items (ADR-0252)', ()
     expect([items[2].children?.[0].checked, items[2].children?.[0].enabled]).toEqual([kidChecked, kidEnabled])
   })
 
+  it('carries danger from the contribution at every level, and nothing where it is not set', () => {
+    reg('ends'); reg('plain'); reg('kid.ends')
+    registerSlotMenu('empty', [
+      { commandId: 'ends', group: 'content', order: 10, danger: true },
+      { commandId: 'plain', group: 'content', order: 20 },
+      { id: 'c', title: () => 'c', group: 'content', order: 30, children: [{ commandId: 'kid.ends', group: 'content', order: 10, danger: true }] },
+    ])
+    const [ends, plain, container] = buildSlotMenu('empty')
+    expect([ends.danger, 'danger' in plain, 'danger' in container, container.children?.[0].danger]).toEqual([true, false, false, true])
+  })
+
   it("the command's when does not come over to the menu — only the contribution's enabled decides the menu's enabled state", () => {
     register({ id: 'gated', title: () => 'gated', when: () => false, run: vi.fn() })
     registerSlotMenu('usage', [{ commandId: 'gated', group: 'content', order: 10 }])
@@ -515,7 +526,7 @@ describe('checked · enabled — toggle items and disabled items (ADR-0252)', ()
     expect(gated.enabled).toBeUndefined()
   })
 
-  it.each(['checked', 'enabled'] as const)('%s on a container → console.error + skip (both at render and at the boot check)', field => {
+  it.each(['checked', 'enabled', 'danger'] as const)('%s on a container → console.error + skip (both at render and at the boot check)', field => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     reg('kid')
     registerSlotMenu('usage', [

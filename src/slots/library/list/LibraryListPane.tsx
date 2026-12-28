@@ -8,13 +8,17 @@
 // ADR-0428
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { X } from 'lucide-react'
+import { ChevronDown, X } from 'lucide-react'
 
 import { agentClient } from '../../../api/clientFactory'
 import { openPath } from '../../../api/localOs'
 import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
 import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
+import { IconButton } from '../../../components/ui/Button'
+import { Chip } from '../../../components/ui/Chip'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
+import { SearchField } from '../../../components/ui/Field'
+import { useOpenerPress } from '../../../components/ui/openerPress'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { isMenuKey } from '../../../lib/contextMenuKey'
@@ -138,6 +142,8 @@ interface NameFlow {
 }
 
 interface Menu {
+  /** The button it hangs on; absent = a right-click or the Menu key opened it. */
+  from?: 'filter'
   at: ContextMenuPlace
   items: ContextMenuItem[]
 }
@@ -533,12 +539,16 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     })
   }
 
-  const openRowMenu = (item: ListItem, at: ContextMenuPlace) => {
+  /** A row whose menu opens is the focused one, and selected unless it is in the selection already. */
+  const takeForMenu = (item: ListItem) => {
     setFocused(item.path)
-    if (!selection.has(item.path)) {
-      anchor.current = item.path
-      select([item.path])
-    }
+    if (selection.has(item.path)) return
+    anchor.current = item.path
+    select([item.path])
+  }
+
+  /** ui-rules R34: the one list of a row's actions, for its right-click, the Menu key and its ⋮ button. */
+  const rowMenuItems = (item: ListItem): ContextMenuItem[] => {
     const rows: ContextMenuItem[] = []
     if (doubleClickAction(item) !== null) rows.push({ id: 'open', label: t('libraryList.open'), onSelect: () => open(item) })
     const mountRow = parentFolder(item.path) === null
@@ -580,10 +590,18 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       })
     }
     rows.push({ ...refreshItem, separatorBefore: rows.length > 0 })
-    setMenu({ at, items: rows })
+    return rows
   }
 
+  const openRowMenu = (item: ListItem, at: ContextMenuPlace) => {
+    takeForMenu(item)
+    setMenu({ at, items: rowMenuItems(item) })
+  }
+
+  const filterOpen = menu?.from === 'filter'
+  const filterOpener = useOpenerPress(filterOpen)
   const openFilterMenu = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (filterOpener.closes(e)) return
     const rect = e.currentTarget.getBoundingClientRect()
     const checks: ContextMenuItem[] = FILTER_KINDS.map(kind => ({
       id: kind,
@@ -599,7 +617,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       onSelect: () => viewWrite('libraryView.setLayout', actions.setLayout({ filter: [] })),
     })
     // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
-    setMenu({ at: { rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }, items: checks })
+    setMenu({ from: 'filter', at: { rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }, items: checks })
   }
 
   const onSort = (column: LibrarySortColumn) => {
@@ -659,35 +677,30 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   }
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 flex-col gap-1">
-      <div className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col gap-2">
+      {/* In a narrow pane the search goes under the filter: beside it, the pill would have no room for its text. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {/* Filled while a filter is on, as Chrome's filter chips. */}
+        <Chip
           aria-haspopup="menu"
-          className="shrink-0 rounded px-1 hover:bg-[var(--row-hover-bg)]"
-          style={view.filter.length > 0 ? { color: 'var(--accent)' } : undefined}
+          aria-expanded={filterOpen}
+          selected={view.filter.length > 0 || undefined}
+          onPointerDown={filterOpener.onPointerDown}
           onClick={openFilterMenu}
         >
-          {t('libraryList.filter')} ▾
-        </button>
-        <div className="flex min-w-0 flex-1 items-center rounded" style={{ border: '1px solid var(--border)' }}>
-          <input
+          {t('libraryList.filter')}
+          <ChevronDown aria-hidden="true" />
+        </Chip>
+        <div className="max-w-[680px] min-w-0 flex-[1_1_140px]">
+          <SearchField
             ref={searchRef}
-            type="text"
-            aria-label={t('libraryList.search')}
-            placeholder={t('libraryList.search')}
+            label={t('libraryList.search')}
             value={query}
-            className="min-w-0 flex-1 bg-transparent px-1 outline-none"
-            onChange={e => setQuery(e.target.value)}
+            onChange={setQuery}
             onKeyDown={e => {
               if (e.key === 'Escape') setQuery('')
             }}
           />
-          {query !== '' && (
-            <button type="button" aria-label={t('libraryList.clearSearch')} className="shrink-0 px-1" onClick={() => setQuery('')}>
-              <X size={12} aria-hidden="true" />
-            </button>
-          )}
         </div>
         {indexing && (
           <span role="status" className="shrink-0 text-muted">
@@ -704,9 +717,9 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
           {notice !== null && (
             <p role="alert" data-library-list-notice="" className="m-0 flex shrink-0 items-center gap-1" style={{ color: 'var(--cue-warning)' }}>
               <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{notice}</span>
-              <button type="button" aria-label={t('libraryList.dismiss')} className="shrink-0 px-1" onClick={() => setNotice(null)}>
-                <X size={12} aria-hidden="true" />
-              </button>
+              <IconButton small label={t('libraryList.dismiss')} onClick={() => setNotice(null)}>
+                <X aria-hidden="true" />
+              </IconButton>
             </p>
           )}
           {list.error && (
@@ -738,6 +751,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onRowClick={onRowClick}
         onRowDoubleClick={open}
         onRowContextMenu={(item, e) => openRowMenu(item, { x: e.clientX, y: e.clientY })}
+        rowMenuItems={rowMenuItems}
+        onRowMenuOpen={takeForMenu}
         onBackgroundClick={() => {
           if (view.selection.length > 0) select([])
         }}

@@ -203,4 +203,4 @@ register({
   },
 })
 
-registerSlotMenu('agent', [{ commandId: 'agent.kill', group: 'content', order: 10 }])
+registerSlotMenu('agent', [{ commandId: 'agent.kill', group: 'content', order: 10, danger: true }])

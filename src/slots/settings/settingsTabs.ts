@@ -9,12 +9,6 @@ import type { ComponentType } from 'react'
 
 import type { SettingsTabId } from '../../api/layoutTypes'
 
-/** What a tab panel is given — the slot it is drawn in (`viewId` is `null` until this window knows its tab). */
-export interface SettingsPanelProps {
-  viewId: string | null
-  slotId: string
-}
-
 interface EntryCommon {
   /** Display name, called at render time so it follows the UI language (ADR-0373). */
   title: () => string
@@ -23,7 +17,8 @@ interface EntryCommon {
 
 export interface OpenableSettingsTab extends EntryCommon {
   id: SettingsTabId
-  panel: ComponentType<SettingsPanelProps>
+  /** Drawn in a `SettingsPanelHost` — what it sends goes through that file's hooks. */
+  panel: ComponentType
 }
 
 export interface ComingSoonSettingsTab extends EntryCommon {

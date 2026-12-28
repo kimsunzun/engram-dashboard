@@ -8,10 +8,11 @@
 //   (the title row too — ADR-0540), or a choice cancelled at the leave prompt (ADR-0512), focus goes back to the element the store recorded when the picker opened (else into the target slot's
 //   frame); after a selection it is not moved (pending a user decision, ADR-0531 decision 5).
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 
 import { reportClickFailure } from '../../commands/dispatch'
 import { confirmLeave } from '../../slots/settings/leaveCheck'
+import { SearchField } from '../ui/Field'
 import { Modal } from '../ui/Modal'
 import { returnFocus } from '../ui/returnFocus'
 import { ScrollArea } from '../ui/scroll-area'
@@ -21,6 +22,7 @@ import { useViewStore } from '../../store/viewStore'
 import { filterMonitoringCandidates } from './monitoringPickerFilter'
 import { t } from '../../i18n'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { cn } from '../../lib/utils'
 
 /** The frame of slot `slotId` in tab `viewId` (`LayoutLeaf.tsx`, under the tab canvas's `[data-view-id]` in `WindowLayout.tsx`). */
 function slotFrame({ viewId, slotId }: MonitoringPickerTarget): Element | null {
@@ -42,6 +44,7 @@ export default function AgentMonitoringPicker() {
   // Keyboard-selection highlight (Enter to assign) — a list index. Reset to 0 when the query changes.
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const labelId = useId()
   // ADR-0531: set by a dismissal (Esc, a press outside the box) or a cancelled choice only — a selection leaves focus where it is.
   const returnTo = useRef<{ opener: Element | null; target: MonitoringPickerTarget } | null>(null)
@@ -51,8 +54,14 @@ export default function AgentMonitoringPicker() {
 
   const candidates = filterMonitoringCandidates(agents, profiles, query)
 
+  /** Brings a row into view: the keys can select one the list does not show, the pointer cannot. */
+  const reveal = (index: number) => {
+    listRef.current?.querySelectorAll('[data-monitoring-candidate]')[index]?.scrollIntoView?.({ block: 'nearest' })
+  }
+
   useEffect(() => {
     setActiveIndex(0)
+    reveal(0)
   }, [query])
 
   // ADR-0531: a passive effect after the close — the `Modal` has unmounted by now and `modalStack.ts`'s layout cleanup has lifted the
@@ -84,13 +93,18 @@ export default function AgentMonitoringPicker() {
     close()
   }
 
-  const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const moveTo = (index: number) => {
+    setActiveIndex(index)
+    reveal(index)
+  }
+
+  const onInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setActiveIndex(i => Math.min(i + 1, Math.max(0, candidates.length - 1)))
+      moveTo(Math.min(activeIndex + 1, Math.max(0, candidates.length - 1)))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActiveIndex(i => Math.max(i - 1, 0))
+      moveTo(Math.max(activeIndex - 1, 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
       const chosen = candidates[activeIndex]
@@ -105,6 +119,7 @@ export default function AgentMonitoringPicker() {
       labelledBy={labelId}
       maxWidth={480}
       fill
+      padding={12}
       onEscape={dismiss}
       lightDismiss={dismiss}
       initialFocus={inputRef}
@@ -116,46 +131,25 @@ export default function AgentMonitoringPicker() {
         data-monitoring-picker="1"
         style={{ maxHeight: '60vh', display: 'flex', flexDirection: 'column', fontSize: '13px' }}
       >
-        {/* Label — assign a running agent to the right-clicked slot; the dialog's name (`labelledBy`). */}
-        <div
-          id={labelId}
-          style={{
-            padding: '6px 10px',
-            borderBottom: '1px solid var(--border)',
-            color: 'var(--text-muted)',
-            fontSize: '11px',
-            fontWeight: 600,
-            letterSpacing: '0.03em',
-            flexShrink: 0,
-          }}
-        >
+        {/* The dialog's name (`labelledBy`), read and not drawn: a picker opens with its field and list alone (ui-rules R28, ADR-0546). */}
+        <div id={labelId} className="sr-only">
           {t('agent.monitoringLabel')}
         </div>
 
         {/* Search box — takes the focus when the picker opens (`initialFocus`) */}
-        <input
+        <SearchField
           ref={inputRef}
           data-monitoring-picker-search="1"
+          label={t('agent.monitoringSearch')}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={setQuery}
           onKeyDown={onInputKeyDown}
-          placeholder={t('agent.monitoringSearch')}
-          style={{
-            margin: '8px',
-            padding: '6px 8px',
-            background: 'var(--bg)',
-            color: 'var(--text)',
-            border: '1px solid var(--border)',
-            borderRadius: '4px',
-            fontFamily: 'var(--font-ui)',
-            fontSize: '13px',
-            outline: 'none',
-            flexShrink: 0,
-          }}
         />
 
-        {/* Candidate list — running filter + query narrowing. Flat list scrolled through the shared ScrollArea seam (ADR-0053). */}
-        <ScrollArea style={{ flex: 1, minHeight: 0 }}>
+        {/* Candidate list — running filter + query narrowing. Flat list scrolled through the shared ScrollArea seam (ADR-0053).
+            ★`flex flex-col` is what makes it scroll★: the box has a max-height only, so the viewport's own `h-full` is no height here and it
+            grows to its content; as a flex item it shrinks to the list's place. */}
+        <ScrollArea ref={listRef} className="flex flex-col" style={{ flex: 1, minHeight: 0, marginTop: '4px' }}>
           {candidates.length === 0 ? (
             <div
               data-monitoring-picker-empty="1"
@@ -170,34 +164,14 @@ export default function AgentMonitoringPicker() {
               <div
                 key={c.id}
                 data-monitoring-candidate={c.id}
+                className={cn('mt-1 flex cursor-pointer items-baseline justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-2', i === activeIndex && 'row-selected')}
                 onClick={() => selectAgent(c.id)}
-                onMouseEnter={() => setActiveIndex(i)}
+                // Not mouseenter: a browser sends that also when the keys scroll the list under a still pointer.
+                onMouseMove={() => setActiveIndex(i)}
                 title={c.cwd}
-                style={{
-                  padding: '6px 10px',
-                  cursor: 'pointer',
-                  borderBottom: '1px solid var(--border)',
-                  // accent mix without color literals.
-                  background:
-                    i === activeIndex ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'transparent',
-                }}
               >
-                <div
-                  style={{ color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                >
-                  {c.name}
-                </div>
-                <div
-                  style={{
-                    color: 'var(--text-muted)',
-                    fontSize: '11px',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {c.cwd}
-                </div>
+                <div className="max-w-[60%] flex-none truncate font-semibold">{c.name}</div>
+                <div className="min-w-0 truncate text-muted">{c.cwd}</div>
               </div>
             ))
           )}

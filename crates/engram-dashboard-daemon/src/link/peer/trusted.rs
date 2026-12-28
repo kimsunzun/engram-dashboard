@@ -152,9 +152,12 @@ impl NetworkSettings {
         self.lookup_on.then_some(&self.address_lookup)
     }
 
-    /// What the endpoint reaches out with when the switch is on: of each method on, the name it announces ([`lan_name`] with
+    /// What the endpoint reaches out with — nothing while the switch is off; else of each method on, the name it announces ([`lan_name`] with
     ///   `computer` and `id` — the effective name, not the stored choice), the server it contacts or the port it opens.
     pub(crate) fn exposure(&self, computer: Option<&str>, id: Option<PeerId>) -> Exposure {
+        if !self.enabled {
+            return Exposure::default();
+        }
         Exposure {
             lan: self.lan.then(|| lan_name(self, computer, id)),
             relay: self.active_relay().cloned(),
@@ -204,7 +207,7 @@ pub(crate) fn check_helpers(relay: Option<&Helper>, lookup: Option<&Helper>) -> 
 }
 
 /// [`NetworkSettings::exposure`] — the methods that run and what each contacts or opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Exposure {
     /// The name announced, while Same network is on — `None` inside only while there is no ID yet ([`lan_name`]).
     pub(crate) lan: Option<Option<String>>,
@@ -225,11 +228,14 @@ pub(crate) struct NameBasis<'a> {
     pub(crate) now_id: Option<PeerId>,
 }
 
-/// An approved network request starts only what its question showed: `asked` = the settings the question was written from, `now` = the
-///   settings the approval is applied to, `names` = what the LAN name falls back to then and now (the name compared is the one announced). A request that turns the switch on now must have turned it on when asked (else the question
-///   listed nothing as starting — the switch was on then and went off since), and must start the same methods with the same LAN name,
-///   servers and port. With the switch staying on, each method the request switches on must still run with the LAN name, server or
-///   port its question showed. Checked under the store lock in the same step as the write, so nothing moves in between.
+/// An approved network request makes nothing live that its question did not show: `asked` = the settings the question was written from,
+///   `now` = the settings the approval is applied to, `names` = what the LAN name falls back to then and now (the name compared is the one
+///   announced). What is compared is the exposure, master switch included ([`NetworkSettings::exposure`]):
+///   - a request that turns the switch on now must have turned it on when asked (else the question listed nothing as starting — the switch
+///     was on then and went off since), and must start the same methods with the same LAN name, servers and port;
+///   - otherwise each method the request names — by its flag or by its value — that is live after approving must be live exactly as the
+///     question showed it. A server, port or name asked for while its method or the switch was off, and turned on since, is refused.
+///   Checked under the store lock in the same step as the write, so nothing moves in between.
 // ADR-0394 decision 6: approving never starts a method or contacts a server the question did not show.
 pub(crate) fn check_as_asked(
     patch: &NetworkPatch,
@@ -244,19 +250,32 @@ pub(crate) fn check_as_asked(
     let started = next.exposure(names.computer, names.now_id);
     if patch.turns_on(now) {
         if !patch.turns_on(asked) {
-            return Err("connecting with other PCs was on when this request was asked and is off now, so approving would turn it on without the question having shown what starts — nothing was applied; ask again".to_string());
+            return Err("connecting with other PCs was on when this request was asked and is off now, so approving would turn it on without the question having shown what starts — nothing was applied".to_string());
         }
         if shown != started {
-            return Err("the connection methods, their servers, the port or the name on the same network changed after this request was asked, so turning on would start something the question did not show — nothing was applied; ask again".to_string());
+            return Err("the connection methods, their servers, the port or the name on the same network changed after this request was asked, so turning on would start something the question did not show — nothing was applied".to_string());
         }
         return Ok(());
     }
-    let moved = (patch.lan == Some(true) && shown.lan != started.lan)
-        || (patch.relay_on == Some(true) && shown.relay != started.relay)
-        || (patch.direct == Some(true) && shown.direct != started.direct)
-        || (patch.lookup_on == Some(true) && shown.lookup != started.lookup);
-    if next.runs() && moved {
-        return Err("the server, the port or the name on the same network of a connection method this request turns on changed after it was asked, so approving would start it with something the question did not show — nothing was applied; ask again".to_string());
+    let moved = |named: bool, live: bool, same: bool| named && live && !same;
+    if moved(
+        patch.lan.is_some() || patch.lan_name.is_some(),
+        started.lan.is_some(),
+        shown.lan == started.lan,
+    ) || moved(
+        patch.relay_on.is_some() || patch.relay.is_some(),
+        started.relay.is_some(),
+        shown.relay == started.relay,
+    ) || moved(
+        patch.direct.is_some() || patch.port.is_some(),
+        started.direct.is_some(),
+        shown.direct == started.direct,
+    ) || moved(
+        patch.lookup_on.is_some() || patch.address_lookup.is_some(),
+        started.lookup.is_some(),
+        shown.lookup == started.lookup,
+    ) {
+        return Err("connecting with other PCs, a connection method this request changes, or its server, port or name on the same network changed after it was asked, so approving would put something into use that the question did not show as in use — nothing was applied".to_string());
     }
     Ok(())
 }
@@ -292,7 +311,7 @@ pub(crate) fn lan_name(
 /// The network fields a change names — `None` leaves that field as the settings have it when the change is applied. The store merges
 ///   it with the settings of that moment under its lock ([`super::store::PeerStore::patch_network`]), so two changes to different
 ///   fields never undo each other.
-// ADR-0394 decision 6: a new field needs its own line in `approvals/text.rs` `change_text` — this struct is all-`Option`, so a field
+// ADR-0394 decision 6: a new field needs its own line in `approvals/text.rs` `network_changes` — this struct is all-`Option`, so a field
 //   missing there compiles and the question silently leaves out a value it would write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NetworkPatch {
@@ -328,7 +347,9 @@ impl NetworkPatch {
         !from.enabled && self.enabled == Some(true)
     }
 
-    /// `base` with the named fields replaced.
+    /// `base` with the named fields replaced — and Same network on when this turns the switch on and does not name `lan`, whatever
+    ///   methods are on. ★The one place of that rule★: the page, the CLI, an agent's request and its question all read the result here.
+    // ADR-0548 decision 5
     pub(crate) fn applied_to(&self, base: &NetworkSettings) -> NetworkSettings {
         let mut network = base.clone();
         if let Some(enabled) = self.enabled {
@@ -357,6 +378,9 @@ impl NetworkPatch {
         }
         if let Some(lan_name) = &self.lan_name {
             network.lan_name = lan_name.clone();
+        }
+        if self.turns_on(base) && self.lan.is_none() {
+            network.lan = true;
         }
         network
     }
@@ -1072,20 +1096,31 @@ mod tests {
             ..NetworkPatch::default()
         };
         assert!(check_as_asked(&enable, &asked, &asked, NameBasis::default()).is_ok());
-        // A kept value changing does not matter while its method is off — the LAN name too while Same network is off.
-        let renamed = NetworkSettings {
-            lan_name: Some("office".to_string()),
+        // A kept value changing does not matter while its method is off — the LAN name too when the request keeps Same network off.
+        let lookup_moved = NetworkSettings {
             address_lookup: Helper::Url("https://dns.example.net".to_string()),
             ..asked.clone()
         };
-        assert!(check_as_asked(&enable, &asked, &renamed, NameBasis::default()).is_ok());
+        assert!(check_as_asked(&enable, &asked, &lookup_moved, NameBasis::default()).is_ok());
+        let renamed = NetworkSettings {
+            lan_name: Some("office".to_string()),
+            ..asked.clone()
+        };
+        let without_lan = NetworkPatch {
+            lan: Some(false),
+            ..enable.clone()
+        };
+        assert!(check_as_asked(&without_lan, &asked, &renamed, NameBasis::default()).is_ok());
+        // Same network starts with the switch, so its going on meanwhile starts nothing new — and its name is part of what starts.
+        let lan_since = NetworkSettings {
+            lan: true,
+            ..asked.clone()
+        };
+        assert!(check_as_asked(&enable, &asked, &lan_since, NameBasis::default()).is_ok());
+        assert!(check_as_asked(&enable, &asked, &renamed, NameBasis::default()).is_err());
         for moved in [
             NetworkSettings {
                 lookup_on: true,
-                ..asked.clone()
-            },
-            NetworkSettings {
-                lan: true,
                 ..asked.clone()
             },
             NetworkSettings {
@@ -1141,17 +1176,12 @@ mod tests {
             ..direct.clone()
         };
         assert!(check_as_asked(&enable, &direct, &other_port, NameBasis::default()).is_err());
-        // With Same network on, the name it announces is part of what starts.
-        let lan = NetworkSettings {
-            lan: true,
-            ..asked.clone()
-        };
         let lan_renamed = NetworkSettings {
             lan_name: Some("office".to_string()),
-            ..lan.clone()
+            ..lan_since.clone()
         };
-        assert!(check_as_asked(&enable, &lan, &lan, NameBasis::default()).is_ok());
-        assert!(check_as_asked(&enable, &lan, &lan_renamed, NameBasis::default()).is_err());
+        assert!(check_as_asked(&enable, &lan_since, &lan_since, NameBasis::default()).is_ok());
+        assert!(check_as_asked(&enable, &lan_since, &lan_renamed, NameBasis::default()).is_err());
     }
 
     /// ADR-0394 d6: the name compared is the one announced — with no computer name it is `PC-` + the ID end, so a new key between the
@@ -1188,7 +1218,15 @@ mod tests {
             ..NetworkSettings::default()
         };
         assert!(
-            check_as_asked(&enable, &off, &off, rekeyed).is_ok(),
+            check_as_asked(&enable, &off, &off, rekeyed).is_err(),
+            "the switch turns Same network on, which announces it"
+        );
+        let without_lan = NetworkPatch {
+            lan: Some(false),
+            ..enable
+        };
+        assert!(
+            check_as_asked(&without_lan, &off, &off, rekeyed).is_ok(),
             "Same network off announces nothing"
         );
     }
@@ -1325,6 +1363,177 @@ mod tests {
             ..NetworkPatch::default()
         }
         .is_enable_only());
+    }
+
+    /// ADR-0548 d5: off → on with `lan` not named turns Same network on, whatever methods are on or named — and nothing else ever does.
+    #[test]
+    fn the_switch_going_on_always_turns_same_network_on_unless_the_change_names_it() {
+        let off = NetworkSettings::default();
+        let on = NetworkPatch {
+            enabled: Some(true),
+            ..NetworkPatch::default()
+        };
+        let next = on.applied_to(&off);
+        assert_eq!(
+            next,
+            NetworkSettings {
+                enabled: true,
+                lan: true,
+                ..NetworkSettings::default()
+            },
+            "Same network only — never the relay, direct or lookup"
+        );
+        assert!(!on.named().contains(&"lan"), "it stays a turn-on request");
+
+        let lan_after = |patch: &NetworkPatch, base: &NetworkSettings| patch.applied_to(base).lan;
+        let without_lan = NetworkPatch {
+            lan: Some(false),
+            ..on.clone()
+        };
+        assert!(!lan_after(&without_lan, &off), "a named `lan` is obeyed");
+        let lan_was_on = NetworkSettings {
+            lan: true,
+            ..NetworkSettings::default()
+        };
+        assert!(!lan_after(&without_lan, &lan_was_on));
+        for named in [
+            NetworkPatch {
+                relay_on: Some(true),
+                ..on.clone()
+            },
+            NetworkPatch {
+                direct: Some(true),
+                ..on.clone()
+            },
+            NetworkPatch {
+                lookup_on: Some(true),
+                ..on.clone()
+            },
+        ] {
+            assert!(lan_after(&named, &off), "{named:?}");
+        }
+        let relay_was_on = NetworkSettings {
+            relay_on: true,
+            ..NetworkSettings::default()
+        };
+        assert_eq!(
+            on.applied_to(&relay_was_on),
+            NetworkSettings {
+                enabled: true,
+                lan: true,
+                ..relay_was_on.clone()
+            },
+            "beside the methods that are on, which stay as they are"
+        );
+        let already_on = NetworkSettings {
+            enabled: true,
+            ..NetworkSettings::default()
+        };
+        assert!(!lan_after(&on, &already_on), "only off → on");
+        assert!(!lan_after(&NetworkPatch::default(), &off));
+    }
+
+    /// ADR-0394 d6: a value asked for while nothing used it, and put into use since by the person turning its method or the switch on, is
+    ///   refused — for every method, by its value and by its flag; while it is still not in use, or was when asked, it applies.
+    #[test]
+    fn a_value_that_came_into_use_since_it_was_asked_is_refused() {
+        type Turn = fn(&mut NetworkSettings);
+        let url = |host: &str| Some(Helper::Url(format!("https://{host}.example.net")));
+        let cases: [(NetworkPatch, Turn); 4] = [
+            (
+                NetworkPatch {
+                    relay: url("relay"),
+                    ..NetworkPatch::default()
+                },
+                |n| n.relay_on = true,
+            ),
+            (
+                NetworkPatch {
+                    address_lookup: url("dns"),
+                    ..NetworkPatch::default()
+                },
+                |n| n.lookup_on = true,
+            ),
+            (
+                NetworkPatch {
+                    port: Some(Some(5000)),
+                    ..NetworkPatch::default()
+                },
+                |n| n.direct = true,
+            ),
+            (
+                NetworkPatch {
+                    lan_name: Some(Some("office".to_string())),
+                    ..NetworkPatch::default()
+                },
+                |n| n.lan = true,
+            ),
+        ];
+        let settings = |enabled: bool, turn: Option<Turn>| {
+            let mut settings = NetworkSettings {
+                enabled,
+                ..NetworkSettings::default()
+            };
+            if let Some(turn) = turn {
+                turn(&mut settings);
+            }
+            settings
+        };
+        let check = |patch: &NetworkPatch, asked: &NetworkSettings, now: &NetworkSettings| {
+            check_as_asked(patch, asked, now, NameBasis::default())
+        };
+        for (patch, turn) in cases {
+            let live = settings(true, Some(turn));
+            let method_off = settings(true, None);
+            let switch_off = settings(false, Some(turn));
+            assert!(check(&patch, &method_off, &live).is_err(), "{patch:?}");
+            assert!(check(&patch, &switch_off, &live).is_err(), "{patch:?}");
+            for quiet in [&method_off, &switch_off] {
+                assert!(check(&patch, quiet, quiet).is_ok(), "{patch:?}");
+                assert!(check(&patch, &live, quiet).is_ok(), "{patch:?}");
+            }
+            assert!(check(&patch, &live, &live).is_ok(), "{patch:?}");
+        }
+        // The flag itself, asked for while the switch was off.
+        for flag in [
+            NetworkPatch {
+                lan: Some(true),
+                ..NetworkPatch::default()
+            },
+            NetworkPatch {
+                relay_on: Some(true),
+                ..NetworkPatch::default()
+            },
+            NetworkPatch {
+                direct: Some(true),
+                ..NetworkPatch::default()
+            },
+            NetworkPatch {
+                lookup_on: Some(true),
+                ..NetworkPatch::default()
+            },
+        ] {
+            let (off, on) = (settings(false, None), settings(true, None));
+            assert!(check(&flag, &off, &on).is_err(), "{flag:?}");
+            assert!(check(&flag, &off, &off).is_ok(), "{flag:?}");
+            assert!(check(&flag, &on, &on).is_ok(), "{flag:?}");
+        }
+    }
+
+    /// The question of a turn-on shows Same network starting; approved after a method went on it would start another set — refused.
+    #[test]
+    fn a_turn_on_asked_with_same_network_is_refused_once_another_method_is_on() {
+        let asked = NetworkSettings::default();
+        let on = NetworkPatch {
+            enabled: Some(true),
+            ..NetworkPatch::default()
+        };
+        assert!(check_as_asked(&on, &asked, &asked, NameBasis::default()).is_ok());
+        let relay_since = NetworkSettings {
+            relay_on: true,
+            ..NetworkSettings::default()
+        };
+        assert!(check_as_asked(&on, &asked, &relay_since, NameBasis::default()).is_err());
     }
 
     #[test]

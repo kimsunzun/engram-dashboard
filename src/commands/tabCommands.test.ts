@@ -731,10 +731,9 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
 //   resolved before the prompt; agents (`run`) never ask.
 describe('the in-page leave seam (person)', () => {
   const dirty: Registration = {
+    commit: () => {},
     hasPendingEdits: () => true,
-    patch: () => ({ port: '1' }),
     inFlight: () => [],
-    save: async () => ({ outcome: 'ok' }),
   }
   const cached = (slotId: string, content: Record<string, unknown> = { type: 'empty' }) =>
     ({ layout: { type: 'slot', id: slotId, content } }) as unknown as CachedView
@@ -842,10 +841,9 @@ describe('a person\'s command the shell refuses keeps the focus in the text fiel
     frame.append(field)
     document.body.append(frame)
     const unregister = registerPanel('s1', {
+      commit: () => {},
       hasPendingEdits: () => false,
-      patch: () => ({}),
       inFlight: () => [],
-      save: async () => ({ outcome: 'ok' }),
     })
     const { setSlotContent: original } = useViewStore.getState()
     useViewStore.setState({

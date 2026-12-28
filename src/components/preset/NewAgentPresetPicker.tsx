@@ -1,4 +1,4 @@
-// The Settings picker "Preset attached to new agents" (PRD R44 · SD5): a button showing the chosen preset by label — "None",
+// The settings row "Preset attached to new agents" (PRD R44 · SD5): a button showing the chosen preset by label — "None",
 //   "Default (built-in)" or a user preset's name, never a path — that opens a popup of None · Default (built-in) · a separator ·
 //   a search of presets (`SearchList`, the default preset left out — it is pinned above; every other preset, a built-in one too,
 //   comes only as a search result, at most 100 drawn — ADR-0490). A
@@ -6,14 +6,16 @@
 //   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too. It also closes when
 //   its tab stops being shown, and then moves no focus.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
-//   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls. A failed write shows under
-//   the button (failure reporting rule a); one with no answer says the setting may have changed, and the value is read again. While a
-//   write is out the button is off, with a spinner after a second (settings-ui-conventions rule 6), so no second choice overlaps it.
+//   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
+//   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
+//   after a second (settings-ui-conventions rule 6). A failed write shows in the row (failure reporting rule a) and the button goes back to
+//   the daemon's value; one with no answer is read again first, and says the setting may have changed when the value read is not the one asked for.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 
 import type { AgentNewAgentPresetOk } from '../../api/busTypes'
+import { BusCommandError } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
@@ -21,9 +23,14 @@ import { escapeControls } from '../../lib/launchText'
 import { lastPart, samePath } from '../../lib/libraryPath'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
-import FloatingLayer from '../ui/FloatingLayer'
-import { tagged, useDaemonWait, WaitSpinner } from '../ui/daemonWait'
+import { useSettingSend } from '../../slots/settings/useSettingSend'
+import { tagged, type Refusal } from '../ui/daemonWait'
+import { SelectButton } from '../ui/Field'
 import type { Rect } from '../ui/floatingPlacement'
+import { PopupSurface } from '../ui/PopupSurface'
+import { SettingsRow } from '../ui/SettingsParts'
+import { SoftDisabledButton } from '../ui/SoftDisabledButton'
+import { Spinner } from '../ui/Spinner'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import { failureText } from './presetWords'
 import SearchList from './SearchList'
@@ -47,6 +54,11 @@ function label(preset: string | null): string {
   return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
 }
 
+/** The line of a write that was refused — in the row and in the leave prompt. `failureText` reads a rejection, so the refusal is made one again. */
+function failureLine({ code, detail, args }: Refusal): string {
+  return t('presetEditorC.pickerSetFailed', { why: failureText(code === undefined ? detail : new BusCommandError({ code, message: detail, args })) })
+}
+
 type Value = { status: 'loading' } | { status: 'ready'; preset: string | null } | { status: 'failed'; why: string }
 
 export default function NewAgentPresetPicker() {
@@ -60,48 +72,74 @@ export default function NewAgentPresetPicker() {
 function Picker() {
   useLanguage()
   const [value, setValue] = useState<Value>({ status: 'loading' })
-  /** What came of the last write: why it was refused, or `noAnswer`; `null` = it went through. */
-  const [failure, setFailure] = useState<{ why: string } | 'noAnswer' | null>(null)
   const [anchor, setAnchor] = useState<Rect | null>(null)
-  const wait = useDaemonWait()
   const buttonRef = useRef<HTMLButtonElement>(null)
   // The commands that answer the value (reads and writes), numbered as they are sent, and the latest whose answer was taken: an
   //   earlier one's answer that comes after it is out of date and dropped.
   const sent = useRef(0)
   const taken = useRef(0)
-  const take = useCallback((n: number, next: Value) => {
-    if (n < taken.current) return
-    taken.current = n
-    setValue(next)
+  const latest = useRef<Value>(value)
+  /** Takes the answer of `n` unless a later command's is in, and gives the preset that is in then; `null` = none is. */
+  const take = useCallback((n: number, next: Value): { preset: string | null } | null => {
+    if (n >= taken.current) {
+      taken.current = n
+      latest.current = next
+      setValue(next)
+    }
+    return latest.current.status === 'ready' ? { preset: latest.current.preset } : null
   }, [])
 
-  /** A write is out. A read asked for meanwhile could answer the value from before it, so it goes once the write has settled. */
+  /** A write is out. A read asked for meanwhile could answer the value from before it, so it goes once that has settled. */
   const writing = useRef(false)
   /** A read waits for that. */
   const waiting = useRef(false)
-  /** `keep` = when the read fails the value shown stays — a read around a write, whose own outcome is already on screen. */
+  /** `keep` = when the read fails the value shown stays — a read around a write, whose own outcome is on screen. */
   const read = useCallback(
-    (keep: boolean) => {
-      if (writing.current) {
-        waiting.current = true
-        return
-      }
+    async (keep: boolean): Promise<{ preset: string | null } | null> => {
       const n = ++sent.current
-      agentClient
-        .busCommand('agent.newAgentPreset', {})
-        .then(answer => take(n, { status: 'ready', preset: chosen(answer) }))
+      try {
+        return take(n, { status: 'ready', preset: chosen(await agentClient.busCommand('agent.newAgentPreset', {})) })
+      } catch (e) {
         // A malformed answer lands here too, as a read that did not go through.
-        .catch((e: unknown) => {
-          if (keep) console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after a write failed: ${escapeControls(String(e))}`)
-          else take(n, { status: 'failed', why: failureText(e) })
-        })
+        if (keep) console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after a write failed: ${escapeControls(String(e))}`)
+        else take(n, { status: 'failed', why: failureText(e) })
+        return null
+      }
     },
     [take],
   )
+  const setting = useSettingSend<{ preset: string | null }>({
+    saved: useMemo(() => (value.status === 'ready' ? { preset: value.preset } : null), [value]),
+    source: value,
+    send: async patch => {
+      const n = ++sent.current
+      writing.current = true
+      try {
+        const answer = await tagged('newAgentPreset', () => agentClient.busCommand('agent.setNewAgentPreset', { preset: patch.preset ?? null }))
+        return take(n, { status: 'ready', preset: chosen(answer) }) ?? undefined
+      } catch (e) {
+        // The read after no answer stands in for the one asked for meanwhile.
+        if (isNoAnswer(e)) waiting.current = false
+        throw e
+      } finally {
+        writing.current = false
+        if (waiting.current) {
+          waiting.current = false
+          void read(true)
+        }
+      }
+    },
+    reread: () => read(true),
+    noAnswerLabel: 'pcLink.noAnswerSwitch',
+    failureLine,
+  })
 
   useEffect(() => {
-    read(false)
-    return agentClient.onLibraryChanged(() => read(false))
+    void read(false)
+    return agentClient.onLibraryChanged(() => {
+      if (writing.current) waiting.current = true
+      else void read(false)
+    })
   }, [read])
 
   const close = useCallback((how: 'outside' | 'inside' | 'tabHidden') => {
@@ -115,69 +153,45 @@ function Picker() {
   }, [])
   const choose = (preset: string | null) => {
     close('inside')
-    setFailure(null)
-    void wait.run(async () => {
-      const n = ++sent.current
-      writing.current = true
-      try {
-        const answer = await tagged('newAgentPreset', () => agentClient.busCommand('agent.setNewAgentPreset', { preset }))
-        take(n, { status: 'ready', preset: chosen(answer) })
-      } catch (e) {
-        if (isNoAnswer(e)) {
-          setFailure('noAnswer')
-          // A failed read keeps the value shown: the line above already says it may be out of date.
-          waiting.current = true
-        } else {
-          setFailure({ why: failureText(e) })
-        }
-        throw e
-      } finally {
-        writing.current = false
-        if (waiting.current) {
-          waiting.current = false
-          read(true)
-        }
-      }
-    })
+    setting.set({ preset })
   }
-  const current = value.status === 'ready' ? value.preset : undefined
+  const current = setting.shown('preset')
+  const { problem } = setting
 
   return (
-    <div className="flex flex-col gap-1">
-      <button
-        ref={buttonRef}
-        type="button"
-        data-testid="new-agent-preset-button"
-        aria-haspopup="dialog"
-        aria-expanded={anchor !== null}
-        aria-disabled={wait.waiting || undefined}
-        aria-busy={wait.waiting || undefined}
-        title={current ?? undefined}
-        style={wait.waiting ? { ...BUTTON, cursor: 'default', opacity: 0.45 } : BUTTON}
-        onClick={() => {
-          if (!wait.waiting) setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)
-        }}
-      >
-        {current !== undefined ? label(current) : value.status === 'loading' ? t('presetEditorC.pickerLoading') : '—'}
-        <span aria-hidden="true"> ▾</span>
-        {wait.showing ? (
-          <span style={{ display: 'inline-flex', marginLeft: 6, verticalAlign: 'middle' }}>
-            <WaitSpinner />
-          </span>
-        ) : null}
-      </button>
-      {value.status === 'failed' ? (
-        <div role="alert" style={FAILURE}>
-          {t('presetEditorC.pickerReadFailed', { why: value.why })}
-        </div>
-      ) : null}
-      {failure !== null ? (
-        <div role="alert" style={FAILURE}>
-          {failure === 'noAnswer' ? t('pcLink.noAnswerSwitch') : t('presetEditorC.pickerSetFailed', { why: failure.why })}
-        </div>
-      ) : null}
+    <>
+      <SettingsRow
+        testId="settings-new-agent-preset"
+        name={t('settings.newAgentPreset')}
+        description={t('presetEditorC.pickerHint')}
+        error={
+          problem !== null
+            ? problem.refusal === undefined
+              ? t('pcLink.noAnswerSwitch')
+              : failureLine(problem.refusal)
+            : value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })
+        }
+        control={ids => (
+          <>
+            {setting.showing && <Spinner />}
+            <SelectButton
+              ref={buttonRef}
+              testId="new-agent-preset-button"
+              aria-haspopup="dialog"
+              aria-labelledby={ids.nameId}
+              aria-describedby={ids.descriptionId}
+              aria-busy={setting.waiting || undefined}
+              open={anchor !== null}
+              title={current ?? undefined}
+              onClick={() => setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)}
+            >
+              {current !== undefined ? label(current) : value.status === 'loading' ? t('presetEditorC.pickerLoading') : '—'}
+            </SelectButton>
+          </>
+        )}
+      />
       {anchor !== null ? <Popup anchor={anchor} current={current} buttonRef={buttonRef} onChoose={choose} onClose={close} /> : null}
-    </div>
+    </>
   )
 }
 
@@ -205,17 +219,18 @@ function Popup({
     return () => document.removeEventListener('mousedown', onPress, true)
   }, [onClose, buttonRef])
   const pinned = (preset: string | null) => (
-    <button
-      type="button"
+    <SoftDisabledButton
       aria-pressed={preset === null ? current === null : isDefault(current)}
-      className="w-full rounded px-1 text-left hover:bg-[var(--row-hover-bg)]"
+      className={`block w-full rounded-[var(--radius-control)] px-2.5 py-1.5 text-left focus-visible:-outline-offset-2 hover:bg-[var(--row-hover-bg)] hover:[outline:var(--row-hover-outline)]${
+        (preset === null ? current === null : isDefault(current)) ? ' row-selected' : ''
+      }`}
       onClick={() => onChoose(preset)}
     >
       {label(preset)}
-    </button>
+    </SoftDisabledButton>
   )
   return (
-    <FloatingLayer
+    <PopupSurface
       ref={ref}
       anchor={{ kind: 'side', rect: anchor, side: 'bottom' }}
       role="dialog"
@@ -245,28 +260,8 @@ function Popup({
         onPick={row => onChoose(row.path)}
         onEscape={() => onClose('inside')}
       />
-    </FloatingLayer>
+    </PopupSurface>
   )
 }
 
-const BUTTON: CSSProperties = {
-  alignSelf: 'flex-start',
-  padding: '4px 10px',
-  border: '1px solid var(--border)',
-  borderRadius: '4px',
-  background: 'var(--bg-secondary)',
-  color: 'var(--text)',
-  font: 'inherit',
-  cursor: 'pointer',
-}
-const FAILURE: CSSProperties = { color: 'var(--status-danger)' }
-const POPUP: CSSProperties = {
-  width: 320,
-  padding: 6,
-  background: 'var(--bg-secondary)',
-  border: '1px solid var(--border)',
-  borderRadius: 4,
-  boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
-  boxSizing: 'border-box',
-  zIndex: 1000,
-}
+const POPUP: CSSProperties = { width: 320, padding: 8, zIndex: 1000 }

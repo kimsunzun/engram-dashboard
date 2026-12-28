@@ -18,7 +18,11 @@ vi.mock('../../api/clientFactory', () => ({
 import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
+import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
+import LeavePrompt from '../../slots/settings/LeavePrompt'
+import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
+import { BUILT_IN_DEFAULT } from './agentTarget'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
 
@@ -173,6 +177,78 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('None')
   })
 
+  it('a leave of the settings panel around it waits for the write, and has the line for one with no answer', async () => {
+    let lose = (_why: Error) => {}
+    setAnswer = () => new Promise((_resolve, reject) => (lose = reject))
+    render(
+      <SettingsPanelHost slotId="s1">
+        <NewAgentPresetPicker />
+      </SettingsPanelHost>,
+    )
+    await advance()
+    expect(registrationOf('s1')!.inFlight()).toEqual([])
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    const open = registrationOf('s1')!.inFlight()
+    expect(open).toHaveLength(1)
+    lose(new OutcomeUnknownError('no answer'))
+    await advance()
+    expect(await open[0]).toEqual({ outcome: 'noAnswer', label: 'pcLink.noAnswerSwitch' })
+  })
+
+  it('a leave during a write that is refused says why in the words of the row', async () => {
+    let refuse = (_why: Error) => {}
+    setAnswer = () => new Promise((_resolve, reject) => (refuse = reject))
+    render(
+      <SettingsPanelHost slotId="s1">
+        <NewAgentPresetPicker />
+        <LeavePrompt label="main" />
+      </SettingsPanelHost>,
+    )
+    await advance()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await act(async () => void confirmLeave(['s1']))
+    refuse(new BusCommandError({ code: 'NOT_FOUND', message: 'no such preset', args: { code: 'not-found' } }))
+    await advance()
+    const line = 'Not changed: the preset is no longer there (moved, renamed or deleted)'
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
+    expect(screen.getByTestId('settings-new-agent-preset').textContent).toContain(line)
+    act(() => askedLeave()!.settle(false))
+  })
+
+  // ADR-0519
+  it('a refusal is logged once, under the name of this setting', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      setAnswer = () => {
+        throw new BusCommandError({ code: 'INTERNAL', message: 'disk full' })
+      }
+      await mount()
+      fireEvent.click(button())
+      fireEvent.click(pinned('None'))
+      await advance()
+      expect(warn.mock.calls).toEqual([['[newAgentPreset] refused:', JSON.stringify('INTERNAL: disk full')]])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([
+    ['a refusal with a code of its own', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }), 'its library folder cannot be read'],
+    ['a refusal without one', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), 'INTERNAL'],
+    ['a transport failure', () => new Error('link down'), 'link down'],
+  ])('%s keeps its words in the row', async (_name, refusal, why) => {
+    setAnswer = () => {
+      throw refusal()
+    }
+    await mount()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(screen.getByRole('alert').textContent).toContain(why)
+  })
+
   it('draws at most 100 results', async () => {
     rows = Array.from({ length: 150 }, (_, i) => preset(`team/p${i}.yaml`))
     await mount()
@@ -193,28 +269,30 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('Default (built-in)')
   })
 
-  it('while a write is out the button opens nothing, so no second choice overlaps it; a spinner shows after a second', async () => {
+  it('while a write is out a second choice does not overlap it: it goes after the answer; a spinner shows after a second', async () => {
     await mount()
     let reply: (answer: unknown) => void = () => {}
     setAnswer = () => new Promise(resolve => (reply = resolve))
     fireEvent.click(button())
     fireEvent.click(pinned('None'))
+    const spinner = () => screen.getByTestId('settings-new-agent-preset').querySelector('.engram-loading-spinner')
     await advance(SHOW_AFTER_MS - 1)
-    expect(button().getAttribute('aria-disabled')).toBe('true')
     expect(document.activeElement).toBe(button())
-    expect(button().querySelector('.engram-loading-spinner')).toBeNull()
-    fireEvent.click(button())
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(spinner()).toBeNull()
     await advance(1)
-    expect(button().querySelector('.engram-loading-spinner')).not.toBeNull()
-    reply({ preset: null, set: true })
-    await advance()
-    expect(button().textContent).toContain('None')
-    expect(button().getAttribute('aria-disabled')).toBeNull()
-    expect(button().querySelector('.engram-loading-spinner')).toBeNull()
+    expect(spinner()).not.toBeNull()
     fireEvent.click(button())
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    expect(calls('agent.setNewAgentPreset')).toHaveLength(1)
+    fireEvent.click(pinned('Default (built-in)'))
+    await advance()
+    expect(calls('agent.setNewAgentPreset')).toEqual([{ preset: null }])
+    const first = reply
+    first({ preset: null, set: true })
+    await advance()
+    expect(calls('agent.setNewAgentPreset')).toHaveLength(2)
+    reply({ preset: BUILT_IN_DEFAULT, set: true })
+    await advance()
+    expect(button().textContent).toContain('Default (built-in)')
+    expect(spinner()).toBeNull()
   })
 
   it('a write that got no answer says the setting may have changed — not "Not changed" — and reads the value again; a failed read keeps it', async () => {
@@ -329,6 +407,34 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     late({ preset: null, set: true })
     await advance()
     expect(button().textContent).toContain('starter')
+  })
+
+  it('the read after no answer, answered after a later one, does not bring its older value back', async () => {
+    await mount()
+    setAnswer = () => {
+      throw new OutcomeUnknownError('connection lost')
+    }
+    const reads: Array<(answer: unknown) => void> = []
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'agent.newAgentPreset') return new Promise(resolve => reads.push(resolve))
+      if (name === 'agent.setNewAgentPreset') return setAnswer(args as { preset: string | null })
+      return { rows: [], folders: [], unavailable: [] }
+    })
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    await advance()
+    expect(reads).toHaveLength(2)
+    reads[1]({ set: false })
+    await advance()
+    // The older read says None was set; the newer one, already in, says it is not any more.
+    reads[0]({ preset: null, set: true })
+    await advance()
+    expect(button().textContent).toContain('Default (built-in)')
+    expect(screen.getByRole('alert').textContent).toBe('Engram did not answer in time. The setting may have been changed.')
   })
 
   it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {

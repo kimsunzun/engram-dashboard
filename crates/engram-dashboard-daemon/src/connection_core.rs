@@ -407,8 +407,8 @@ impl ConnectionCore {
             }
             // ADR-0394, ADR-0468: the shell's subscription (its UI is built), which also routes the questions to the app. No answer —
             //   the state goes out by broadcast.
-            AgentCommand::PeerSubscribe { subscribed } => {
-                self.peer_state.replace(session.conn_id, subscribed);
+            AgentCommand::PeerSubscribe { subscribed, agents } => {
+                self.peer_state.replace(session.conn_id, subscribed, agents);
             }
             AgentCommand::RefreshUsageLimits { vendor, request_id } => {
                 self.handle_refresh_usage_limits(vendor, request_id, sink)

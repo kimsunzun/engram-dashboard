@@ -185,6 +185,10 @@ vi.mock('../../store/agentStore', () => ({
 // ── Test subject ────────────────────────────────────────────────────────────────────
 import TerminalSlot from './TerminalSlot'
 
+// Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
+declare function require(id: string): { readFileSync(p: string, enc: string): string }
+declare const process: { cwd(): string }
+
 const AGENT = 'aaaa-bbbb-cccc-dddd'
 
 /** Flushes microtasks until subscribeOutput registers its callback (async .then) right after mount. */
@@ -458,6 +462,21 @@ describe('TerminalSlot — agent absence verdict (ADR-0148)', () => {
     ;(agentClient.writeStdin as ReturnType<typeof vi.fn>).mockClear()
     act(() => termState.onDataCb!('x'))
     expect(agentClient.writeStdin).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('TerminalSlot — colours', () => {
+  // ADR-0546 decision 3: the terminal is dark in every theme and has the dark page's background and text.
+  it('paints the dark --bg and --text of theme.css, the margin around it included', async () => {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8')
+    const dark = /:root\[data-theme='dark'\]\s*\{ --bg: (#\w+);.*? --text: (#\w+);/.exec(css)!
+    const { container } = render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    await flushSubscribe()
+
+    expect(termState.options).toMatchObject({ theme: { background: dark[1], foreground: dark[2] } })
+    const probe = document.createElement('div')
+    probe.style.background = dark[1]
+    expect((container.firstElementChild as HTMLElement).style.background).toBe(probe.style.background)
   })
 })
 

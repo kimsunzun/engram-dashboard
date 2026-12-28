@@ -66,6 +66,9 @@ describe('the daemon command each runs', () => {
     ['peers.approve', { request: 'r1', startFresh: true }, 'peer.approve', { request: 'r1', start_fresh: true }],
     ['peers.deny', { request: 'r1' }, 'peer.deny', { request: 'r1' }],
     ['peers.deny', { request: 'r1', stopAsking: true }, 'peer.deny', { request: 'r1', stop_asking: true }],
+    // The asking an answer is about (ADR-0549) — only when the caller has one: an older daemon refuses the argument (the bare rows above).
+    ['peers.approve', { request: 'r1', presentation: 7 }, 'peer.approve', { request: 'r1', presentation: 7 }],
+    ['peers.deny', { request: 'r1', presentation: 0 }, 'peer.deny', { request: 'r1', presentation: 0 }],
     [
       'peers.setNetwork',
       { port: 'default', relay: 'default', address_lookup: 'https://lookup.example', lan: false },

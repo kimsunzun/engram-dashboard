@@ -7,10 +7,12 @@
 import { OctagonAlert, TriangleAlert, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import { Button, IconButton } from '../ui/Button'
+
 interface Props {
   severity: 'danger' | 'warning'
   role: 'alert' | 'status'
-  /** The band's own button; `busy` = its action runs, the button is off. */
+  /** The band's own button; `busy` = its action runs, the button is off — the waiting label is the caller's (`WaitLabel`). */
   action?: { label: ReactNode; busy: boolean; onClick: () => void }
   /** Accessible name of ✕. */
   dismissLabel: string
@@ -39,32 +41,21 @@ export default function NoticeBand({ severity, role, action, dismissLabel, onDis
     <div
       {...data}
       role={role}
-      className={`flex shrink-0 items-start gap-3 border-b px-3 py-1 text-xs leading-5 text-foreground first:border-t ${band}`}
+      className={`flex shrink-0 items-start gap-3 border-b px-3 py-1.5 text-[13px] leading-5 text-foreground first:border-t ${band}`}
     >
       {/* `wrap-anywhere` = a requirement of the covering layer (the `NoticeOverlay` doc) — a text can carry a long path. */}
       <div className="flex min-w-0 items-start gap-2 wrap-anywhere">
-        <Icon aria-hidden size={14} className={`my-1 shrink-0 ${icon}`} />
-        <div className="min-w-0 py-px">{children}</div>
+        <Icon aria-hidden size={14} className={`my-[5px] shrink-0 ${icon}`} />
+        <div className="min-w-0 py-0.5">{children}</div>
       </div>
       {action !== undefined && (
-        <button
-          type="button"
-          className="h-5.5 shrink-0 rounded border border-[color:color-mix(in_srgb,var(--text)_35%,transparent)] px-2.5 leading-none enabled:hover:bg-[var(--tab-button-hover-bg)] disabled:cursor-default disabled:opacity-50"
-          disabled={action.busy}
-          aria-busy={action.busy}
-          onClick={action.onClick}
-        >
+        <Button small className="shrink-0" disabled={action.busy} aria-busy={action.busy || undefined} onClick={action.onClick}>
           {action.label}
-        </button>
+        </Button>
       )}
-      <button
-        type="button"
-        aria-label={dismissLabel}
-        className="ml-auto flex size-5.5 shrink-0 items-center justify-center rounded hover:bg-[var(--tab-button-hover-bg)]"
-        onClick={onDismiss}
-      >
-        <X aria-hidden size={14} />
-      </button>
+      <IconButton small label={dismissLabel} className="ml-auto shrink-0" onClick={onDismiss}>
+        <X aria-hidden />
+      </IconButton>
     </div>
   )
 }

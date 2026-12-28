@@ -1256,11 +1256,14 @@ mod tests {
                 actions: vec![],
             }
         }
+        fn agents(&self) -> Option<engram_dashboard_protocol::PeerAgents> {
+            Some(engram_dashboard_protocol::PeerAgents { pcs: vec![] })
+        }
         fn route_changed(&self) {}
     }
 
-    /// The `PeerSubscribe` arm passes its flag, the connection is attached on connect and detached on disconnect, and
-    ///   the state comes back on the same connection.
+    /// The `PeerSubscribe` arm passes its flags, the connection is attached on connect and detached on disconnect, and
+    ///   the state, then the agent rows it asked for (ADR-0550), come back on the same connection.
     #[tokio::test]
     async fn a_peer_subscription_over_the_connection_gets_the_state_and_routes_the_questions() {
         use crate::ask_user::AppRoute;
@@ -1285,12 +1288,22 @@ mod tests {
 
         // Subscribed: the state comes, and the questions go to the app (ADR-0410).
         assert!(!hub.takes_questions());
-        let subscribe = command_json(&AgentCommand::PeerSubscribe { subscribed: true });
+        let subscribe = command_json(&AgentCommand::PeerSubscribe {
+            subscribed: true,
+            agents: true,
+        });
         conn.on_text(1, &subscribe, &frames).await;
         match next_event(&mut rx).await {
             AgentEvent::PeerStateUpdated { state } => assert_eq!(state.id.as_deref(), Some("me")),
             other => panic!("expected the peer state: {other:?}"),
         }
+        assert!(
+            matches!(
+                next_event(&mut rx).await,
+                AgentEvent::PeerAgentsUpdated { .. }
+            ),
+            "the rows it asked for"
+        );
         assert!(
             hub.takes_questions(),
             "the app's UI is built — questions go to the app"
@@ -1324,7 +1337,10 @@ mod tests {
         for _ in 0..2 {
             let _ = next_event(&mut rx).await;
         }
-        let subscribe = command_json(&AgentCommand::PeerSubscribe { subscribed: true });
+        let subscribe = command_json(&AgentCommand::PeerSubscribe {
+            subscribed: true,
+            agents: false,
+        });
         conn.on_text(1, &subscribe, &frames).await;
         assert!(matches!(
             next_event(&mut rx).await,

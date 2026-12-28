@@ -4,6 +4,7 @@
 
 import { t } from '../../i18n'
 import './agents/register'
+import './general/register'
 import './pcLink/register'
 import { registerSettingsTab } from './settingsTabs'
 

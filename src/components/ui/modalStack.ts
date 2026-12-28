@@ -15,8 +15,8 @@
 //   which undoes every mark taken before, so it ends on top and interactive.
 // A modal that is on top again because the one above it closed is told so (`onTopAgain`) — it was inert meanwhile, so what it does
 //   when it appears (a hold, where the focus goes) may need doing again.
-// ★It also knows whether a modal is open or has just closed★ (`followsModal`) — the one place that does, so a dialog that comes up
-//   right after another holds its acting buttons with no flag passed along by the callers (`moveHold.ts` `useFollowsModal`).
+// ★It also knows whether a modal is open or has just closed★ and tells a modal so as it registers (`onRegistered`) — the one place that does,
+//   so a dialog that comes up right after another holds its input with no flag passed along by the callers (`inputGate.ts`).
 
 import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 
@@ -33,10 +33,14 @@ export const TITLE_ROW_HEIGHT_VAR = '--title-row-height'
 export interface ModalLayerOptions {
   /** The dialog box inside the overlay — a press anywhere else is outside; absent = the whole overlay is the box. */
   box?: () => HTMLElement | null
+  /** This modal was put on the stack; `sinceOther` = how long ago (ms) another modal of this window was open, 0 = one is. */
+  onRegistered?: (sinceOther: number) => void
   /** This modal is on top again (a modal above it closed). */
   onTopAgain?: () => void
   /** A primary press outside the box while this modal is on top. */
   onOutsidePress?: () => void
+  /** While this modal is on top nobody hands the focus to anything in it but its box ([`mayTakeFocus`]). */
+  focusOnBox?: boolean
 }
 
 interface Layer {
@@ -54,8 +58,8 @@ function publishOpen(): void {
   for (const listener of openListeners) listener()
 }
 
-/** Calls `listener` when a modal of this window opens or closes. */
-export function subscribeModalOpen(listener: () => void): () => void {
+/** `listener` is called when a modal opens or closes in this window. */
+export function subscribeModals(listener: () => void): () => void {
   openListeners.add(listener)
   return () => openListeners.delete(listener)
 }
@@ -68,21 +72,24 @@ export function modalOpen(): boolean {
 /** Whether a modal is open in this window — everything outside the modals is then under one: inert, but for the live title row. */
 // ADR-0503 d3: a launch-notice popup under an open modal does not count as displayed (`LaunchNoticePopup.tsx`).
 export function useModalOpen(): boolean {
-  return useSyncExternalStore(subscribeModalOpen, modalOpen)
+  return useSyncExternalStore(subscribeModals, modalOpen)
 }
 
-/** Whether a modal is open in this window now, or one closed less than `withinMs` ago. */
-export function followsModal(withinMs: number): boolean {
-  return stack.length > 0 || performance.now() - closedAt < withinMs
+/** Whether `overlay` is the topmost modal of this window. */
+export function isTopModal(overlay: HTMLElement | null): boolean {
+  return overlay !== null && stack[stack.length - 1]?.overlay === overlay
 }
 
 // ADR-0540: a live title-row button has no inert ancestor under a modal — without the stack check a popup closing beneath another modal
 //   would hand it the focus.
-/** Whether `el` may be given the focus now: in the page, not the body, not inert, and inside the top modal while one is open. */
+// ADR-0547 decision 6: a dialog that closes over a question that came up by itself must not hand the focus to one of its buttons.
+/** Whether `el` may be given the focus now: in the page, not the body, not inert, and inside the top modal while one is open — its box only, if it says so (`focusOnBox`). */
 export function mayTakeFocus(el: Element | null | undefined): el is HTMLElement {
   if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected || el.closest('[inert]') !== null) return false
   const top = stack[stack.length - 1]
-  return top === undefined || top.overlay.contains(el)
+  if (top === undefined) return true
+  const { focusOnBox, box } = top.options()
+  return focusOnBox === true ? el === box?.() : top.overlay.contains(el)
 }
 
 /** Tests only: forget when a modal last closed — one test's cleanup is not a dialog the next test's follows. */
@@ -178,9 +185,11 @@ export function useModalLayer(ref: RefObject<HTMLElement | null>, options: Modal
     const overlay = ref.current
     if (!overlay) return
     const layer: Layer = { overlay, options: () => latest.current }
+    const sinceOther = stack.length > 0 ? 0 : performance.now() - closedAt
     stack.push(layer)
     apply()
     publishOpen()
+    latest.current.onRegistered?.(sinceOther)
     return () => {
       const wasTop = stack[stack.length - 1] === layer
       stack.splice(stack.indexOf(layer), 1)

@@ -13,7 +13,8 @@ import { giveUpClose, useDraftQuestion, type DraftQuestion } from './draftClose'
 export default function DraftQuestionHost() {
   const question = useDraftQuestion()
   useEffect(() => giveUpClose, [])
-  // Keyed by draft: a save still out when its close was given up holds nothing of the next question.
+  // Keyed by draft: a save still out when its close was given up holds nothing of the next question, and the next draft is a new question
+  //   (ADR-0547) — the line why an answer did not go through is not one.
   return question === null ? null : <Question key={question.key} question={question} />
 }
 
@@ -22,7 +23,6 @@ function Question({ question }: { question: DraftQuestion }) {
   return (
     <ConfirmDialog
       testId="draft-close"
-      question={question.asks}
       title={t('presetDrafts.closeTitle', { name: question.name })}
       body={question.failure === null ? undefined : <span role="alert">{question.failure}</span>}
       confirmLabel={t('presetDrafts.closeSave')}

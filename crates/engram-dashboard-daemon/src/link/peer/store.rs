@@ -118,6 +118,8 @@ pub(crate) enum PeerError {
     /// The operation does not apply in this state (regenerate while the key is only transiently unreadable, accept with nothing to accept,
     ///   adopt without the question).
     NotOffered(String),
+    /// An approved change would now do something its question did not show ([`check_as_asked`]) — nothing written.
+    NotAsShown(String),
     /// A write or OS call failed.
     Io(String),
     /// The peer link is not running, so an action that needs it is refused.
@@ -140,7 +142,7 @@ pub(crate) enum NotRunning {
 impl fmt::Display for NotRunning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch and a connection method (peer.setNetwork --enabled true and a method), then retry",
+            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch (peer.setNetwork --enabled true turns Same network on with it) or, if it is on already, a connection method, then retry",
             Self::Down => "the peer link is not running right now — nothing was done. It may be starting or restarting (then retry in a few seconds), its endpoint may have failed, the peer state may keep it off, or it stopped",
             Self::Stopping => "the peer link has stopped (the daemon is shutting down) — nothing was changed",
         })
@@ -154,6 +156,7 @@ impl fmt::Display for PeerError {
             | Self::Conflict(why)
             | Self::Invalid(why)
             | Self::NotOffered(why)
+            | Self::NotAsShown(why)
             | Self::Io(why) => f.write_str(why),
             Self::NotFound(id) => write!(f, "no trusted PC has the ID {id}"),
             Self::NotRunning(kind) => kind.fmt(f),
@@ -485,7 +488,7 @@ impl PeerStore {
     }
 
     /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked` (the settings, and this PC's ID
-    ///   then): refused with `Conflict` — nothing written — when what it would start differs from what the question showed
+    ///   then): refused with `NotAsShown` — nothing written — when what it would start differs from what the question showed
     ///   ([`check_as_asked`], checked in the same step as the write). `computer` = the computer name the LAN name falls back to.
     pub(crate) fn patch_network_as_asked(
         &mut self,
@@ -504,7 +507,8 @@ impl PeerStore {
                     asked_id,
                     now_id,
                 };
-                check_as_asked(patch, asked, &list.network, names).map_err(PeerError::Conflict)?;
+                check_as_asked(patch, asked, &list.network, names)
+                    .map_err(PeerError::NotAsShown)?;
             }
             before = list.network.clone();
             list.network = patch.applied_to(&list.network);

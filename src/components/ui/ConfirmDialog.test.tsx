@@ -1,5 +1,5 @@
 // ADR-0493: the shared confirmation dialog — the default button and its keys, Esc and the backdrop, the third button, the danger look,
-//   the move hold, the wait of a confirmed act and its notice (`waiting` · `notice`), "Do not ask me again" over the real settings client (only the Tauri IPC is fake), and `useConfirm`'s skip.
+//   the first press and the hold of a dialog that follows another, the wait of a confirmed act and its notice (`waiting` · `notice`), "Do not ask me again" over the real settings client (only the Tauri IPC is fake), and `useConfirm`'s skip.
 // The settings client is one module instance for the file, so each push carries a higher `rev`.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -119,6 +119,18 @@ describe('the default button and the keys', () => {
     expect(answered).toHaveBeenCalledWith('confirm')
   })
 
+  // ADR-0547
+  it('one that came up by itself has no default: the focus is on its box and Enter there answers nothing, after its first second too', async () => {
+    render(<Host defaultAnswer="confirm" appearedByItself />)
+    const dialog = screen.getByRole('alertdialog')
+    expect(document.activeElement).toBe(dialog)
+    await advance(MODAL_GUARD_MS)
+    fireEvent.keyDown(dialog, { key: 'Enter' })
+    expect(answered).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByTestId('c-confirm'), { key: 'Enter' })
+    expect(answered).toHaveBeenCalledWith('confirm')
+  })
+
   it('an alternative default has the focus at open and answers Enter with the focus on no button', () => {
     render(<Host alternativeLabel="Other" defaultAnswer="alternative" />)
     expect(document.activeElement).toBe(screen.getByTestId('c-alternative'))
@@ -164,10 +176,10 @@ describe('the default button and the keys', () => {
 })
 
 describe('the buttons', () => {
-  it('with an alternative there are three buttons — Cancel, the alternative, the confirm — and each answers its own', () => {
+  it('with an alternative there are three buttons — the alternative apart, Cancel, the confirm last — and each answers its own', () => {
     render(<Host alternativeLabel="Move and remove references too" confirmLabel="Delete anyway" />)
     const buttons = screen.getAllByRole('button')
-    expect(buttons.map(b => b.dataset.testid)).toEqual(['c-cancel', 'c-alternative', 'c-confirm'])
+    expect(buttons.map(b => b.dataset.testid)).toEqual(['c-alternative', 'c-cancel', 'c-confirm'])
     fireEvent.click(screen.getByTestId('c-alternative'))
     expect(answered).toHaveBeenLastCalledWith('alternative')
   })
@@ -177,100 +189,75 @@ describe('the buttons', () => {
     expect(screen.getByTestId('c-cancel').textContent).toBe('Keep')
   })
 
-  it('danger colors only the confirm button', () => {
+  // ui-rules R28, R34: the look follows these marks (`uiParts.css`).
+  it('the confirm button is the one main button, and danger marks only it', () => {
     render(<Host danger alternativeLabel="Other" />)
-    expect(screen.getByTestId('c-confirm').style.color).toBe('var(--status-danger)')
-    expect(screen.getByTestId('c-alternative').style.color).toBe('var(--text)')
-    expect(screen.getByTestId('c-cancel').style.color).toBe('var(--text)')
+    const look = (choice: string) => {
+      const { kind, danger } = screen.getByTestId(`c-${choice}`).dataset
+      return [kind, danger !== undefined]
+    }
+    expect([look('alternative'), look('cancel'), look('confirm')]).toEqual([
+      [undefined, false],
+      ['ordinary', false],
+      ['main', true],
+    ])
   })
 })
 
-describe('the move hold', () => {
-  it('without hold the confirm button acts at once', () => {
+describe('the first press (ADR-0547)', () => {
+  it('a dialog on its own acts at once — also right after the window was resized and got the focus', () => {
     render(<Host />)
-    expect(isOff(screen.getByTestId('c-confirm'))).toBe(false)
-    fireEvent.click(screen.getByTestId('c-confirm'))
-    expect(answered).toHaveBeenCalledWith('confirm')
-  })
-
-  it('with hold the acting buttons refuse a press — click or Enter — until MODAL_GUARD_MS after open; Cancel never waits', async () => {
-    render(<Host hold alternativeLabel="Other" defaultAnswer="confirm" />)
-    const confirm = screen.getByTestId('c-confirm')
-    expect(isOff(confirm)).toBe(true)
-    // ui-rules R16
-    expect(confirm.style.cursor).toBe('default')
-    expect(isOff(screen.getByTestId('c-alternative'))).toBe(true)
-    expect(isOff(screen.getByTestId('c-cancel'))).toBe(false)
-    fireEvent.click(confirm)
-    fireEvent.click(screen.getByTestId('c-alternative'))
-    fireEvent.keyDown(confirm, { key: 'Enter' })
-    expect(answered).not.toHaveBeenCalled()
-    await advance(MODAL_GUARD_MS)
-    expect(isOff(confirm)).toBe(false)
-    fireEvent.click(confirm)
-    expect(answered).toHaveBeenCalledWith('confirm')
-  })
-
-  it('with hold Cancel answers during the hold', () => {
-    render(<Host hold />)
-    fireEvent.click(screen.getByTestId('c-cancel'))
-    expect(answered).toHaveBeenCalledWith('cancel')
-  })
-
-  it('with hold a window resize holds the confirm button again', async () => {
-    render(<Host hold />)
-    await advance(MODAL_GUARD_MS)
     expect(isOff(screen.getByTestId('c-confirm'))).toBe(false)
     act(() => {
       window.dispatchEvent(new Event('resize'))
+      window.dispatchEvent(new Event('focus'))
     })
-    expect(isOff(screen.getByTestId('c-confirm'))).toBe(true)
     fireEvent.click(screen.getByTestId('c-confirm'))
-    expect(answered).not.toHaveBeenCalled()
+    expect(answered).toHaveBeenCalledWith('confirm')
   })
 })
 
-describe('a dialog that follows another, without hold', () => {
-  const Question = (props: { testId: string; question?: string }) => (
+describe('a dialog that follows another', () => {
+  const Question = (props: { testId: string; questionKey?: string }) => (
     <ConfirmDialog title={props.testId} confirmLabel="Yes" alternativeLabel="No" defaultAnswer="confirm" onAnswer={answered} {...props} />
   )
-  const actingOff = (id: string) => [isOff(screen.getByTestId(`${id}-confirm`)), isOff(screen.getByTestId(`${id}-alternative`))]
+  const off = (id: string) => ['confirm', 'alternative', 'cancel'].map(choice => isOff(screen.getByTestId(`${id}-${choice}`)))
 
-  it('holds the acting buttons when a modal closed less than MODAL_GUARD_MS before — Cancel answers — and not after that', async () => {
+  it('holds every button and Esc when a modal closed less than MODAL_GUARD_MS before, and not after that', async () => {
     render(<Question testId="a" />)
-    expect(actingOff('a')).toEqual([false, false])
+    expect(off('a')).toEqual([false, false, false])
     cleanup()
     await advance(MODAL_GUARD_MS - 1)
     render(<Question testId="b" />)
-    expect(actingOff('b')).toEqual([true, true])
+    expect(off('b')).toEqual([true, true, true])
     fireEvent.click(screen.getByTestId('b-alternative'))
     fireEvent.keyDown(screen.getByTestId('b-confirm'), { key: 'Enter' })
+    fireEvent.click(screen.getByTestId('b-cancel'))
+    fireEvent.keyDown(screen.getByTestId('b-confirm'), { key: 'Escape' })
     expect(answered).not.toHaveBeenCalled()
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('b-cancel'))
     expect(answered.mock.calls).toEqual([['cancel']])
     cleanup()
     await advance(MODAL_GUARD_MS)
     render(<Question testId="c" />)
-    expect(actingOff('c')).toEqual([false, false])
+    expect(off('c')).toEqual([false, false, false])
   })
 
-  it('holds them when the dialog over it closes, and when its question changes', async () => {
+  it('is not held again when the dialog over it closes, and is when its question changes', async () => {
     const both = (over: boolean, question: string) => (
       <>
-        <Question testId="a" question={question} />
+        <Question testId="a" questionKey={question} />
         {over && <Question testId="b" />}
       </>
     )
     const { rerender } = render(both(false, '1'))
     rerender(both(true, '1'))
     await advance(MODAL_GUARD_MS)
-    expect(actingOff('a')).toEqual([false, false])
     rerender(both(false, '1'))
-    expect(actingOff('a')).toEqual([true, true])
-    await advance(MODAL_GUARD_MS)
-    expect(actingOff('a')).toEqual([false, false])
+    expect(off('a')).toEqual([false, false, false])
     rerender(both(false, '2'))
-    expect(actingOff('a')).toEqual([true, true])
+    expect(off('a')).toEqual([true, true, true])
     fireEvent.click(screen.getByTestId('a-alternative'))
     expect(answered).not.toHaveBeenCalled()
     await advance(MODAL_GUARD_MS)
@@ -589,6 +576,7 @@ describe('useConfirm', () => {
     await expect(first).resolves.toBe('cancel')
     expect(secondAnswer).toBeUndefined()
     expect(screen.getByRole('alertdialog', { name: 'Second?' })).toBeTruthy()
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('c-cancel'))
     await expect(second).resolves.toBe('cancel')
   })

@@ -1943,7 +1943,7 @@ fn label(cmd: &AgentCommand) -> String {
         AgentCommand::Unsubscribe { agent_id } => format!("unsubscribe:{agent_id}"),
         AgentCommand::ListAgents { .. } => "list".to_owned(),
         AgentCommand::SetUiLanguage { language } => format!("language:{language}"),
-        AgentCommand::PeerSubscribe { subscribed } => format!("peer:{subscribed}"),
+        AgentCommand::PeerSubscribe { subscribed, agents } => format!("peer:{subscribed}:{agents}"),
         other => format!("{other:?}"),
     }
 }
@@ -2239,16 +2239,19 @@ async fn the_peer_want_goes_out_on_change_and_on_every_connection() {
     use crate::daemon_client::peer_watch::PeerWant;
     let h = Harness::new(live());
     let endpoint = h.connected().await;
-    h.client.link.set_peer_want(PeerWant { subscribed: true });
+    h.client.link.set_peer_want(PeerWant {
+        subscribed: true,
+        agents: true,
+    });
     assert_eq!(
         label(&h.command(&endpoint).await),
-        "peer:true",
+        "peer:true:true",
         "a change goes out on the open connection"
     );
     let endpoint = h.reconnected(&endpoint).await;
     assert_eq!(
         label(&h.command(&endpoint).await),
-        "peer:true",
+        "peer:true:true",
         "the last want goes to the new connection"
     );
 }
@@ -2262,13 +2265,13 @@ async fn a_built_ui_subscribes_and_every_new_connection_hears_it_again() {
         .peer_ui_phase_changed(crate::ui_host::UiPhase::Built);
     assert_eq!(
         label(&h.command(&endpoint).await),
-        "peer:true",
+        "peer:true:true",
         "the built UI goes out on the open connection"
     );
     let endpoint = h.reconnected(&endpoint).await;
     assert_eq!(
         label(&h.command(&endpoint).await),
-        "peer:true",
+        "peer:true:true",
         "a reconnect sends it again"
     );
 }
@@ -2346,7 +2349,40 @@ async fn the_last_relayed_peer_state_is_kept_and_a_dropped_connection_clears_it(
     );
 }
 
-/// Reads the cache at the moment the peer state is emitted.
+fn peer_agents(id: &str) -> engram_dashboard_protocol::PeerAgents {
+    engram_dashboard_protocol::PeerAgents {
+        pcs: vec![engram_dashboard_protocol::PeerAgentsPc {
+            id: id.into(),
+            agents: vec![],
+            omitted: 0,
+        }],
+    }
+}
+
+// ADR-0550: the other PCs' agent rows go the same way — relayed once as they came, kept for a page that listens late, cleared by the
+//   connection's end (the next connection starts from a snapshot of its own).
+#[tokio::test]
+async fn the_agent_rows_are_relayed_once_kept_and_cleared_with_the_connection() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    assert_eq!(h.client.peer_agents_cached(), None, "nothing relayed yet");
+    endpoint.push(text(&AgentEvent::PeerAgentsUpdated {
+        agents: peer_agents("office"),
+    }));
+    wait_for("the rows notice", || h.events.seen().len() >= 2).await;
+    assert_eq!(
+        h.events.seen(),
+        [
+            "status:connected:none".to_owned(),
+            "peer-agents:office".to_owned()
+        ]
+    );
+    assert_eq!(h.client.peer_agents_cached(), Some(peer_agents("office")));
+    let _endpoint = h.reconnected(&endpoint).await;
+    assert_eq!(h.client.peer_agents_cached(), None);
+}
+
+/// Reads the cache at the moment the peer state or the agent rows are emitted.
 struct CacheAtEmit {
     cache: Arc<crate::daemon_client::peer_cache::PeerStateCache>,
     seen: std::sync::Mutex<Vec<Option<String>>>,
@@ -2378,6 +2414,10 @@ impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
         let now = self.cache.current().map(|s| s.state);
         self.seen.lock().unwrap().push(now);
     }
+    fn peer_agents_updated(&self, _: &engram_dashboard_protocol::PeerAgents) {
+        let now = self.cache.current_agents().map(|a| a.pcs[0].id.clone());
+        self.seen.lock().unwrap().push(now);
+    }
 }
 
 // ADR-0468: a peer state from a connection that is not the open one is neither emitted nor cached — the cache never misses a copy a
@@ -2392,19 +2432,27 @@ fn a_peer_state_from_a_connection_that_is_not_the_open_one_is_not_relayed() {
     };
     let names = RecordingEvents::default();
     for open in [None, Some(Generation(4))] {
-        crate::daemon_client::connection::relay_broadcast(
-            &cache,
-            open,
-            &probe,
-            &names,
-            Generation(3),
-            &AgentEvent::PeerStateUpdated {
+        for event in [
+            AgentEvent::PeerStateUpdated {
                 state: peer_state("tail"),
             },
-        );
+            AgentEvent::PeerAgentsUpdated {
+                agents: peer_agents("tail"),
+            },
+        ] {
+            crate::daemon_client::connection::relay_broadcast(
+                &cache,
+                open,
+                &probe,
+                &names,
+                Generation(3),
+                &event,
+            );
+        }
     }
     assert!(probe.seen.lock().unwrap().is_empty(), "not emitted");
     assert_eq!(cache.current(), None, "not cached");
+    assert_eq!(cache.current_agents(), None, "not cached");
 }
 
 // ADR-0468: the cache is written before the emit on the one relay path — a page's read is never older than an event it saw.
@@ -2430,9 +2478,23 @@ fn a_relayed_peer_state_is_cached_before_it_is_emitted() {
             },
         );
     }
+    crate::daemon_client::connection::relay_broadcast(
+        &cache,
+        open,
+        &probe,
+        &names,
+        Generation(3),
+        &AgentEvent::PeerAgentsUpdated {
+            agents: peer_agents("office"),
+        },
+    );
     assert_eq!(
         *probe.seen.lock().unwrap(),
-        [Some("a".to_owned()), Some("b".to_owned())]
+        [
+            Some("a".to_owned()),
+            Some("b".to_owned()),
+            Some("office".to_owned())
+        ]
     );
 }
 
@@ -3648,7 +3710,11 @@ async fn forward_drops_a_webview_usage_subscribe() {
 async fn forward_drops_a_webview_peer_subscribe() {
     let h = Harness::new(live());
     let endpoint = h.connected().await;
-    let cmd = serde_json::to_value(AgentCommand::PeerSubscribe { subscribed: true }).unwrap();
+    let cmd = serde_json::to_value(AgentCommand::PeerSubscribe {
+        subscribed: true,
+        agents: true,
+    })
+    .unwrap();
     assert_eq!(
         crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
         Ok(None)

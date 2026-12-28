@@ -122,7 +122,6 @@ describe('applyParticles', () => {
       'libraryMount.removeTitle',
       'libraryMount.unusable',
       'pcLink.nameHint',
-      'pcLink.removeTitle',
       'presetDrafts.openFailed',
       'presetDrafts.stillSavingTitle',
       'presetEditorB.revealFailed',
@@ -141,12 +140,12 @@ describe('t() in Korean', () => {
     ['서울', '로', '을'],
     ['DESKTOP-1', '로', '을'],
     ['office', '(으)로', '을(를)'],
-  ])('a PC named %s', (name, direction, object) => {
+  ])('a name %s', (name, direction, object) => {
     setLanguage('ko')
     expect(t('pcLink.nameHint', { name })).toBe(`다른 PC에 「${name}」${direction} 표시됩니다`)
-    expect(t('pcLink.removeTitle', { name })).toBe(`「${name}」${object} 제거하시겠습니까?`)
     expect(t('libraryMount.removeTitle', { name })).toBe(`「${name}」${object} 라이브러리에서 제거할까요?`)
     expect(t('libraryMount.planTitle', { from: 'team', to: name })).toBe(`「team」의 이름을 「${name}」${direction} 바꿀까요?`)
+    expect(t('launch.harnessTagNotAllowed', { harness: name })).toBe(`여기에는 하네스 태그 ${name}${object} 쓸 수 없음`)
   })
 
   it('a value given as a {word} token for a later fill takes the pair form, which the fill picks again', () => {
