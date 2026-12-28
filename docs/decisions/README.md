@@ -605,7 +605,8 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0556](0556-the-android-project-is-kept-in-the-repository-and-built-by-a.md) | The Android project is kept in the repository and built by a script around the Tauri CLI | Accepted |
 | [0557](0557-a-phone-restores-its-screen-without-asking-unless-starts.md) | A phone restores its screen without asking unless starts fail in a row | Accepted (partly replaced by ADR-0561: decision 3 from two unsettled starts in a row) |
 | [0558](0558-a-window-host-says-whether-it-can-open-windows-and-settings.md) | A window host says whether it can open windows, and settings opens as a tab where it cannot | Accepted |
-| [0561](0561-a-phone-asks-about-its-screen-only-from-three-unsettled.md) | A phone asks about its screen only from three unsettled starts in a row on | Accepted |
 | [0559](0559-the-acp-handshake-has-30-s-and-the-launch-waits-follow-it.md) | The ACP handshake has 30 s, and the launch waits follow it | Accepted |
 | [0560](0560-output-reaches-the-page-in-batches-sent-before-every-event.md) | Output reaches the page in batches, sent before every event | Accepted |
-| [0562](0562-a-terminal-agent-that-outruns-the-app-is-paused-the-app-link.md) | A terminal agent that outruns the app is paused, the app link is not closed | Accepted |
+| [0561](0561-a-phone-asks-about-its-screen-only-from-three-unsettled.md) | A phone asks about its screen only from three unsettled starts in a row on | Accepted |
+| [0562](0562-a-terminal-agent-that-outruns-the-app-is-paused-the-app-link.md) | A terminal agent that outruns the app is paused, the app link is not closed | Accepted (partly replaced by ADR-0563: decision 4 for a phone) |
+| [0563](0563-a-phone-never-holds-an-agent-back-while-the-pcs-app-views-it.md) | A phone never holds an agent back while the PC's app views it | Accepted |
