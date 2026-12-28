@@ -10,6 +10,7 @@ vi.mock('../../api/clientFactory', () => ({
 
 import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { PopupSurface } from '../ui/PopupSurface'
 import SearchList, { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchListProps, type SearchRow } from './SearchList'
 
 // The virtual window draws the rows that fit the scroll box's height; jsdom lays nothing out.
@@ -37,11 +38,19 @@ async function advance(ms = 0) {
   })
 }
 
-async function mount(props: Partial<SearchListProps> = {}) {
+/** `onClose` = in a popup, whose closing it is. */
+async function mount({ onClose, ...props }: Partial<SearchListProps> & { onClose?: () => void } = {}) {
   const onPick = vi.fn()
+  const list = <SearchList kinds={['Skill']} label="Search skills" onPick={onPick} {...props} />
   render(
     <LibraryQueryProvider>
-      <SearchList kinds={['Skill']} label="Search skills" onPick={onPick} {...props} />
+      {onClose ? (
+        <PopupSurface closing={{ onClose }} anchor={{ kind: 'point', x: 0, y: 0 }}>
+          {list}
+        </PopupSurface>
+      ) : (
+        list
+      )}
     </LibraryQueryProvider>,
   )
   await advance()
@@ -110,10 +119,10 @@ describe('SearchList — one search over the library', () => {
     expect(onPick).toHaveBeenCalledWith(rows[0])
   })
 
-  it('↓ moves the active row and Enter picks it; Esc in the field calls onEscape', async () => {
+  it('↓ moves the active row and Enter picks it; Esc in the field closes the popup around it', async () => {
     rows = [row('team/alpha'), row('team/beta')]
-    const onEscape = vi.fn()
-    const onPick = await mount({ onEscape })
+    const onClose = vi.fn()
+    const onPick = await mount({ onClose })
     await type('a')
     const field = screen.getByRole('searchbox')
     const looksSelected = () => screen.getAllByRole('option').map(o => o.classList.contains('row-selected'))
@@ -123,7 +132,7 @@ describe('SearchList — one search over the library', () => {
     fireEvent.keyDown(field, { key: 'Enter' })
     expect(onPick).toHaveBeenCalledWith(rows[1])
     fireEvent.keyDown(field, { key: 'Escape' })
-    expect(onEscape).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('the field is marked for FloatingLayer to focus once the popover is shown', async () => {
@@ -131,10 +140,10 @@ describe('SearchList — one search over the library', () => {
     expect(screen.getByRole('searchbox').hasAttribute('data-autofocus')).toBe(true)
   })
 
-  it('a press on a row keeps the focus in the field, so Esc after a pick still reaches onEscape', async () => {
+  it('a press on a row keeps the focus in the field, so Esc after a pick still closes the popup around it', async () => {
     rows = [row('team/alpha'), row('team/beta')]
-    const onEscape = vi.fn()
-    const onPick = await mount({ onEscape })
+    const onClose = vi.fn()
+    const onPick = await mount({ onClose })
     await type('a')
     const field = screen.getByRole('searchbox')
     // false = the press's default action (moving the focus to the pressed row) was cancelled.
@@ -143,19 +152,19 @@ describe('SearchList — one search over the library', () => {
     expect(onPick).toHaveBeenCalledWith(rows[0])
     expect(document.activeElement).toBe(field)
     fireEvent.keyDown(field, { key: 'Escape' })
-    expect(onEscape).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('the clear button empties the field and hands it the focus; Esc on that button calls onEscape', async () => {
+  it('the clear button empties the field and hands it the focus; Esc on that button closes the popup around it', async () => {
     rows = [row('team/alpha')]
-    const onEscape = vi.fn()
-    await mount({ onEscape })
+    const onClose = vi.fn()
+    await mount({ onClose })
     await type('a')
     const field = screen.getByRole('searchbox') as HTMLInputElement
     const clear = screen.getByRole('button', { name: 'Clear search' })
     clear.focus()
     fireEvent.keyDown(clear, { key: 'Escape' })
-    expect(onEscape).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
     fireEvent.click(clear)
     expect(field.value).toBe('')
     expect(document.activeElement).toBe(field)

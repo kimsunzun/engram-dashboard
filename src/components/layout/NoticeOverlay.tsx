@@ -22,7 +22,7 @@ export default function NoticeOverlay({ children }: { children: ReactNode }) {
   return (
     // ★The position is taken by the wrapping div★ — the Root of Radix ScrollArea plants an inline `position: relative` that a class cannot override.
     // ★The layer's height equals the notice rows★ — a transparent full-height curtain would eat clicks outside the rows. Upper bound = 1/3 of the window height (stacked, 2/3 of the arrangement stays visible). No shadow: the bands' own lines end them, as Chrome's infobar has none (ADR-0546).
-    // z 40 = above the split lines · area curtain (z-20) · below the restore modal (z-50 — main only) · menus (1000 and above).
+    // z 40 = above the split lines · area curtain (z-20) · below menus, popups and dialogs (`components/ui/layers.ts`).
     <div
       data-testid="notice-overlay"
       style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 40 }}

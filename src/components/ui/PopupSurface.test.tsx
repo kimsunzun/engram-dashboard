@@ -8,7 +8,7 @@ afterEach(cleanup)
 describe('PopupSurface', () => {
   it("is placed in the window's top layer with the caller's role and look on the shared frame", () => {
     const { container } = render(
-      <PopupSurface onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="dialog" aria-label="Drafts" className="p-2" style={{ width: 300 }}>
+      <PopupSurface closing="own" anchor={{ kind: 'point', x: 10, y: 10 }} role="dialog" aria-label="Drafts" className="p-2" style={{ width: 300 }}>
         body
       </PopupSurface>,
     )

@@ -256,7 +256,7 @@ export function UiPartsPage({ menusOpen }: { menusOpen: boolean }) {
       </Sample>
       <Settings />
       {popup && (
-        <PopupSurface onBack="not-a-layer" anchor={{ kind: 'point', x: 900, y: 60 }} role="dialog" aria-label="Popup" style={{ padding: 12, zIndex: 40 }}>
+        <PopupSurface closing="own" anchor={{ kind: 'point', x: 900, y: 60 }} role="dialog" aria-label="Popup" style={{ padding: 12 }}>
           A popup <Button small>Button</Button>
         </PopupSurface>
       )}

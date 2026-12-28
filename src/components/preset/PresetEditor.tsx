@@ -37,6 +37,7 @@ import { useDetailCard } from './DetailFlyout'
 import EditorSection, { EDITOR_TITLE } from './EditorSection'
 import { keyOf, ListRow, presetName, RowViewContext, statesOf, useRowFocus, type RowView } from './EditorRows'
 import FolderSection from './FolderSection'
+import { focusStillIn } from './lateFocus'
 import {
   canRedo,
   canUndo,
@@ -247,7 +248,7 @@ function PresetTargetEditor({
     const at = refocusAt.current
     const root = rootRef.current
     refocusAt.current = null
-    if (at === null || !root || root.contains(document.activeElement)) return
+    if (at === null || !root || !focusStillIn(null)) return
     const rows = [...root.querySelectorAll<HTMLElement>('[data-row-key]')]
     ;(rows[Math.min(Math.max(at, 0), rows.length - 1)] ?? root).focus()
   }, [view])

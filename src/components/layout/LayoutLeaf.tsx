@@ -70,7 +70,7 @@ function LayoutLeaf({
 
   // ★Split frame and border (ADR-0227)★: outer frame = the shell rectangle as is + overflow:hidden, no border; position/size rules are computed by `.engram-slot-frame` in index.css from these four custom properties (including rounding).
   //   A border on the frame would exceed the allotted width in a 0–1px area and overlap its neighbour — inner elements are clipped by the frame.
-  //   ★Do not apply transform or contain★ — SlotContextMenu and the usage popup (`UsageSlot.tsx`) are position:fixed in here, so an ancestor's transform breaks their coordinate system.
+  //   ★Do not apply transform or contain★ — SlotContextMenu is position:fixed in here, so an ancestor's transform breaks their coordinate system.
   const frameStyle: CSSProperties & Record<`--${string}`, number> = {
     '--x0': rect.x0,
     '--y0': rect.y0,
@@ -367,7 +367,7 @@ const SlotBody = memo(function SlotBody({
         //   All three themes adapt via color-mix. Control slots (tree, etc.) are excluded from focusSlot (isContentSlot gate), so isFocused=false → no ring.
         // ADR-0280
         // ★The ring color must not vary with slot state★ — so the ring stands above the absence veil (z-20, whether the leaf or the slot component draws it) and the veil does not dim it. Two premises: no ancestor of the veil under this element has a z-index above 20,
-        //   and the ring is this element's last child — then z is equal and the ring, later in tree order, is on top. Below the connection notice (z 40) and menus (1000 and up).
+        //   and the ring is this element's last child — then z is equal and the ring, later in tree order, is on top. Below the connection notice (z 40) and menus (`components/ui/layers.ts`).
         // ★Remaining difference (accepted — reopen if it looks awkward)★: the ring is translucent (accent 40% mix) so the visible color still follows the background — a live terminal has a fixed dark background, so in light and e-ink themes its ring and a veiled slot's ring look different.
         // pointer-events is cut so clicks and menus still reach the slot.
         <div

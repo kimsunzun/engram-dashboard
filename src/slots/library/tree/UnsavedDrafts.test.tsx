@@ -6,7 +6,10 @@ vi.mock('../../../api/libraryScreenCommand', () => ({
   runLibraryScreenCommand: (name: string, args: unknown) => screenCommand.run(name, args),
 }))
 
+import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../../api/testing/fakeDraftShell'
+import { installKeybindings } from '../../../commands/keybindings'
+import '../../../keymap/coreBindings'
 import { entryArgs, type DraftLists } from '../../../components/preset/presetDraft'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { TabShownContext } from '../../../components/ui/tabShown'
@@ -175,6 +178,69 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(popover()).toBeTruthy()
     fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull()
+  })
+
+  it.each(['with the focus in it', 'after a press on its padding'])('after the [Discard All] question is cancelled the list has the focus again, and Esc closes it (%s)', async how => {
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    const discard = within(popover()).getByRole('button', { name: 'Discard All' })
+    act(() => (how === 'with the focus in it' ? discard : popover()).focus())
+    fireEvent.click(discard)
+    const cancel = await screen.findByTestId('drafts-discard-all-cancel')
+    // The dialog's own focus is no focus leaving the list.
+    expect(document.activeElement).toBe(cancel)
+    expect(popover()).toBeTruthy()
+    fireEvent.click(cancel)
+    expect(document.activeElement).toBe(how === 'with the focus in it' ? discard : popover())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull()
+    expect(document.activeElement).toBe(button())
+  })
+
+  it('with the keymap, Esc answers the [Discard All] question first, and the next Esc closes the list', async () => {
+    const release = installKeybindings(fakeKeybindingsClient().client)
+    try {
+      dirty('team/a.yaml')
+      render(<UnsavedDrafts daemonId="d" />)
+      await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+      fireEvent.click(button())
+      fireEvent.click(within(popover()).getByRole('button', { name: 'Discard All' }))
+      const question = await screen.findByRole('alertdialog')
+      expect(question.contains(document.activeElement)).toBe(true)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(shell.callsOf('draft_discard_all')).toEqual([])
+      expect(popover().contains(document.activeElement)).toBe(true)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull()
+      expect(document.activeElement).toBe(button())
+    } finally {
+      release()
+    }
+  })
+
+  it('the [Discard All] question is above the list it asks about', async () => {
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    fireEvent.click(within(popover()).getByRole('button', { name: 'Discard All' }))
+    const question = await screen.findByTestId('drafts-discard-all-overlay')
+    expect(Number(question.style.zIndex)).toBeGreaterThan(Number(popover().style.zIndex))
+  })
+
+  it('a list whose last draft went does not open by itself for the next one', async () => {
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    shell.emit('drafts:changed', { daemon_id: 'd', path: 'team/a.yaml', dirty: false, saving: false })
+    await waitFor(() => expect(screen.queryByTestId('drafts-unsaved')).toBeNull())
+    shell.emit('drafts:changed', { daemon_id: 'd', path: 'team/b.yaml', dirty: true, saving: false })
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
     expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull()
   })
 

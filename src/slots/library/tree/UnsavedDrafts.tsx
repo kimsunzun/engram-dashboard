@@ -42,27 +42,14 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
   const [line, setLine] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
-  const popRef = useRef<HTMLDivElement>(null)
-
-  // The [Discard All] question is part of this list: a press on it or its backdrop is no press outside.
-  const asking = dialog !== null
+  const nothing = daemonId === null || (rows.length === 0 && !unwritten)
+  // The list went with its last draft: the next one shows the button again, not the list.
   useEffect(() => {
-    if (open === null || asking) return
-    // Capture phase, as `ContextMenu`: a press on the window-drag area never reaches the bubble phase.
-    const onPress = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (!popRef.current?.contains(target) && !buttonRef.current?.contains(target)) setOpen(null)
-    }
-    document.addEventListener('mousedown', onPress, true)
-    return () => document.removeEventListener('mousedown', onPress, true)
-  }, [open, asking])
+    if (nothing) setOpen(null)
+  }, [nothing])
 
-  if (daemonId === null || (rows.length === 0 && !unwritten)) return dialog
+  if (nothing) return dialog
 
-  const closeList = () => {
-    setOpen(null)
-    buttonRef.current?.focus()
-  }
   const toggle = () => {
     if (open !== null) {
       setOpen(null)
@@ -121,7 +108,8 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
   const openRow = (path: string) => {
     setLine(null)
     showPreset(path).then(
-      () => setOpen(null),
+      // Not a list closed and opened again meanwhile.
+      () => setOpen(now => (now === open ? null : now)),
       (e: unknown) => {
         console.error(`[UnsavedDrafts] showing ${escapeControls(path)} failed: ${escapeControls(draftFailureText(e))}`)
         setLine(t('presetDrafts.openFailed', { path, why: escapeControls(draftFailureText(e)) }))
@@ -149,21 +137,17 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
       </div>
       {open !== null ? (
         <PopupSurface
-          ref={popRef}
+          closing={{
+            onClose: () => setOpen(null),
+            opener: () => buttonRef.current,
+            owner: () => buttonRef.current,
+          }}
           anchor={{ kind: 'side', rect: open, side: 'bottom' }}
           role="dialog"
           aria-label={t('presetDrafts.unsavedList')}
-          data-engram-overlay="1"
           className="p-1.5"
-          style={{ minWidth: 240, maxWidth: 420, zIndex: 1000, fontSize: '13px' }}
-          onTabHidden={() => setOpen(null)}
-          onBack={closeList}
+          style={{ minWidth: 240, maxWidth: 420, fontSize: '13px' }}
           onContextMenu={e => e.stopPropagation()}
-          onKeyDown={e => {
-            if (e.key !== 'Escape') return
-            e.stopPropagation()
-            closeList()
-          }}
         >
           {unwritten ? (
             <p role="alert" className="m-0 flex items-center gap-1.5 px-2 py-1" style={{ color: 'var(--cue-warning)' }}>

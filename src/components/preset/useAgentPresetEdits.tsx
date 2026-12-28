@@ -28,6 +28,7 @@ import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AgentTargetEdits } from './AgentTargetEditor'
 import type { SectionActions } from './EditorSection'
 import { keyOf } from './EditorRows'
+import { focusStillIn } from './lateFocus'
 import type { SelectedRow } from './PresetEditor'
 import type { DropAt } from './useSectionReorder'
 import type { DraftLists, RootGeneration } from './presetDraft'
@@ -200,7 +201,10 @@ export function useAgentPresetEdits({
     if (attachOn) void installLibraryViewStore().then(listening => (listening ? refreshLibraryViewStates() : undefined))
   }, [attachOn])
 
+  /** An answer moves only a focus still on a row, or dropped to <body> (a closed confirmation, a removed row) — not one the person put elsewhere meanwhile. */
+  const mayMoveFocus = () => focusStillIn(rootRef.current, '[data-row-key]')
   const focusBack = (origin: Element | null) => {
+    if (!mayMoveFocus()) return
     const target = origin?.isConnected ? origin : rootRef.current
     if (target instanceof HTMLElement) target.focus()
   }
@@ -213,9 +217,7 @@ export function useAgentPresetEdits({
     const root = rootRef.current
     if (key === undefined || !root) return
     refocusing.current = undefined
-    // Only a focus still on a row, or dropped to <body> (a closed confirmation, a removed row), is moved — not one the person put elsewhere meanwhile.
-    const active = document.activeElement
-    if (active !== null && active !== document.body && !(root.contains(active) && active.closest('[data-row-key]') !== null)) return
+    if (!mayMoveFocus()) return
     const row = key === null ? undefined : [...root.querySelectorAll<HTMLElement>('[data-row-key]')].find(el => el.getAttribute('data-row-key') === key)
     ;(row ?? root).focus()
   }, [drawnTaken]) // eslint-disable-line react-hooks/exhaustive-deps

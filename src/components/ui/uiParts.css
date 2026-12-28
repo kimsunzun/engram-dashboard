@@ -28,6 +28,10 @@
     box-shadow: var(--menu-shadow);
     color: var(--text);
   }
+  /* A popup takes the focus itself after a press on its text or padding. */
+  .ui-popup-frame[data-engram-overlay] {
+    outline: none;
+  }
 
   /* ── what is common to every pressable part ───────────────────────────── */
   .ui-press {

@@ -1,4 +1,4 @@
-// The one focus return of menus and the agent monitoring picker when they close.
+// The one focus return of menus, popups (`usePopup.ts`) and the agent monitoring picker when they close.
 
 import { mayTakeFocus } from './modalStack'
 

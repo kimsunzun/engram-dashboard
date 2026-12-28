@@ -15,6 +15,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 }))
 
 import { Button } from './Button'
+import FloatingLayer from './FloatingLayer'
 import { Modal, MODAL_GUARD_MS, type ModalProps } from './Modal'
 import { mayTakeFocus } from './modalStack'
 import { PressHoldContext } from './pressHold'
@@ -111,6 +112,23 @@ describe('a dialog the person opened', () => {
     expect(acted()).toEqual([0, 0])
     press(button())
     press(button(), 2)
+    expect(acted()).toEqual([2, 0])
+  })
+
+  it('the second click of a double click begun on a popup of its own does nothing, also after a press of the dialog itself', () => {
+    render(
+      <Dialog>
+        <FloatingLayer anchor={{ kind: 'point', x: 0, y: 0 }} onBack="not-a-layer">
+          <button data-testid="result">Result</button>
+        </FloatingLayer>
+      </Dialog>,
+    )
+    press(button())
+    // The first click closes the popup; the second lands on what was beneath.
+    press(screen.getByTestId('result'))
+    expect(press(button(), 2)).toBe(false)
+    expect(acted()).toEqual([1, 0])
+    press(button())
     expect(acted()).toEqual([2, 0])
   })
 

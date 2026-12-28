@@ -2,9 +2,8 @@
 //   "Default (built-in)" or a user preset's name, never a path — that opens a popup of None · Default (built-in) · a separator ·
 //   a search of presets (`SearchList`, the default preset left out — it is pinned above; every other preset, a built-in one too,
 //   comes only as a search result, at most 100 drawn — ADR-0490). A
-//   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). Closing
-//   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too. It also closes when
-//   its tab stops being shown, and then moves no focus.
+//   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). How it closes
+//   otherwise and where the focus goes then is every popup's (`usePopup`).
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
 //   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
@@ -142,17 +141,8 @@ function Picker() {
     })
   }, [read])
 
-  const close = useCallback((how: 'outside' | 'inside' | 'tabHidden') => {
-    setAnchor(null)
-    if (how === 'inside') buttonRef.current?.focus()
-    // A press outside moves the focus itself once its event is done; only a press on nothing focusable leaves it on <body>.
-    else if (how === 'outside')
-      setTimeout(() => {
-        if (document.activeElement === null || document.activeElement === document.body) buttonRef.current?.focus()
-      }, 0)
-  }, [])
   const choose = (preset: string | null) => {
-    close('inside')
+    setAnchor(null)
     setting.set({ preset })
   }
   const current = setting.shown('preset')
@@ -190,7 +180,7 @@ function Picker() {
           </>
         )}
       />
-      {anchor !== null ? <Popup anchor={anchor} current={current} buttonRef={buttonRef} onChoose={choose} onClose={close} /> : null}
+      {anchor !== null ? <Popup anchor={anchor} current={current} buttonRef={buttonRef} onChoose={choose} onClose={() => setAnchor(null)} /> : null}
     </>
   )
 }
@@ -206,18 +196,8 @@ function Popup({
   current: string | null | undefined
   buttonRef: RefObject<HTMLButtonElement | null>
   onChoose: (preset: string | null) => void
-  onClose: (how: 'outside' | 'inside' | 'tabHidden') => void
+  onClose: () => void
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    // Capture phase, as `ContextMenu`. A press on the button itself is its own toggle.
-    const onPress = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (ref.current && !ref.current.contains(target) && !buttonRef.current?.contains(target)) onClose('outside')
-    }
-    document.addEventListener('mousedown', onPress, true)
-    return () => document.removeEventListener('mousedown', onPress, true)
-  }, [onClose, buttonRef])
   const pinned = (preset: string | null) => (
     <SoftDisabledButton
       aria-pressed={preset === null ? current === null : isDefault(current)}
@@ -231,22 +211,13 @@ function Popup({
   )
   return (
     <PopupSurface
-      ref={ref}
+      closing={{ onClose, opener: () => buttonRef.current, owner: () => buttonRef.current }}
       anchor={{ kind: 'side', rect: anchor, side: 'bottom' }}
       role="dialog"
       aria-label={t('settings.newAgentPreset')}
-      // ADR-0237: while open, the chat area's Esc does not interrupt the turn.
-      data-engram-overlay="1"
       style={POPUP}
-      onTabHidden={() => onClose('tabHidden')}
-      onBack={() => onClose('inside')}
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
-      onKeyDown={e => {
-        if (e.key !== 'Escape') return
-        e.stopPropagation()
-        onClose('inside')
-      }}
     >
       <div role="group" aria-label={t('settings.newAgentPreset')}>
         {pinned(null)}
@@ -259,10 +230,9 @@ function Popup({
         hide={row => isDefault(row.path)}
         cap={PICKER_RESULT_CAP}
         onPick={row => onChoose(row.path)}
-        onEscape={() => onClose('inside')}
       />
     </PopupSurface>
   )
 }
 
-const POPUP: CSSProperties = { width: 320, padding: 8, zIndex: 1000 }
+const POPUP: CSSProperties = { width: 320, padding: 8 }

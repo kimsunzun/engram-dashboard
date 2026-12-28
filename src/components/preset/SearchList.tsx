@@ -1,7 +1,8 @@
 // One search list over the library (PRD R59 — one shared part, per-use options): a search field over what `library.list` answers
 //   for the kinds asked — every mount and subfolder searched — each row = kind icon · name · its one-line description, dimmed
 //   "No description" when it has none (R25 · R52). The add popover uses it with check marks (several picks), its relink mode and
-//   the Settings picker "Preset attached to new agents" with one pick. It draws and reports picks; what a pick does is the caller's.
+//   the Settings picker "Preset attached to new agents" with one pick. It draws and reports picks; what a pick does is the caller's, and Esc
+//   is the popup's around it (`usePopup`).
 // It reads through `useLibraryList`, so it renders under `LibraryQueryProvider`. The daemon refuses a blank search term, so an
 //   empty field searches nothing and shows a hint (no full list). While a typed term waits out the pause before its search, the
 //   rows of the last term stay drawn but dimmed, and neither a click nor Enter picks them.
@@ -42,11 +43,9 @@ export interface SearchListProps {
   /** At most this many result rows are drawn. */
   cap?: number
   onPick: (row: SearchRow) => void
-  /** Esc in the field or on its clear button. */
-  onEscape?: () => void
 }
 
-export default function SearchList({ kinds, label, initialQuery = '', blockedBy, checked, hide, cap, onPick, onEscape }: SearchListProps) {
+export default function SearchList({ kinds, label, initialQuery = '', blockedBy, checked, hide, cap, onPick }: SearchListProps) {
   const [text, setText] = useState(initialQuery)
   const [term, setTerm] = useState(initialQuery.trim())
   useEffect(() => {
@@ -87,12 +86,6 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
       if (rows[active]) pick(rows[active])
     }
   }
-  const onEscapeKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || !onEscape) return
-    e.preventDefault()
-    e.stopPropagation()
-    onEscape()
-  }
 
   let line: string | null = null
   if (term === '') line = t('presetEditorC.typeToSearch')
@@ -101,7 +94,7 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
   else if (rows.length === 0) line = t('presetEditorC.noResults', { query: term })
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" onKeyDown={onEscapeKey}>
+    <div className="flex min-w-0 flex-col gap-1.5">
       <SearchField
         small
         // The person opened the list to search: the cursor starts in the field (R25). In a FloatingLayer the box is still hidden when
@@ -151,7 +144,7 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
                     ...(blocked !== null ? DIMMED : {}),
                   }}
                   onMouseEnter={() => setActive(v.index)}
-                  // A press keeps the focus in the field, so Esc after a pick still reaches it (a row takes no focus — it would fall to <body>).
+                  // A press keeps the focus in the field, so typing and ↑ / ↓ go on after a pick.
                   onMouseDown={e => e.preventDefault()}
                   onClick={() => pick(row)}
                 >

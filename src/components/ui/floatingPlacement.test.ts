@@ -1,5 +1,5 @@
-// placeFloating — the one placement rule: preferred side, then flip, then shift inside the boundary. `clampMenuPosition` (the point case
-// inside the window) keeps its own tests in `SlotContextMenu.test.tsx`; these cover the boundary, element anchors and the card's full height.
+// placeFloating — the one placement rule: preferred side, then flip, then shift inside the boundary. A menu at a point inside the window
+// has its tests in `SlotContextMenu.test.tsx`; these cover the boundary, element anchors and the card's full height.
 
 import { describe, expect, it } from 'vitest'
 
@@ -195,5 +195,26 @@ describe('placeFloating — the detail card\'s full-height placement', () => {
       top: 60,
       height: 700,
     })
+  })
+})
+
+describe('placeFloating — side anchor with `corner`', () => {
+  const size = { width: 240, height: 200 }
+  const at = (summary: Rect) => placeFloating({ anchor: { kind: 'side', side: 'bottom', corner: true, rect: summary }, size, boundary: WINDOW })
+  const menu = ({ left, bottom }: Rect) => placeFloating({ anchor: { kind: 'point', x: left, y: bottom }, size, boundary: WINDOW })
+
+  it('below the rectangle, and from left to right, it is where a menu opened at its lower left corner is', () => {
+    for (const left of [0, 10, 700, 752, 753, 990]) expect(at(rect(left, 10, 200, 40))).toEqual(menu(rect(left, 10, 200, 40)))
+  })
+
+  it('flips to above the rectangle, not above its lower edge', () => {
+    expect(at(rect(10, 700, 300, 60)).top).toBe(700 - ANCHOR_GAP - 200)
+  })
+
+  it('with no room on either side it is pushed from the lower edge, so it covers as little of the rectangle as it can', () => {
+    const tall = { width: 240, height: 700 }
+    const summary = rect(10, 60, 300, 32)
+    const { top } = placeFloating({ anchor: { kind: 'side', side: 'bottom', corner: true, rect: summary }, size: tall, boundary: rect(0, 0, 1000, 796) })
+    expect(top).toBe(summary.bottom)
   })
 })

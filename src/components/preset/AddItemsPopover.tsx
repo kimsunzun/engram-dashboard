@@ -15,10 +15,10 @@
 //   - a conflict that only changes which backend a same-name skill loads on, inside an already-conflicting group, is not dimmed.
 //   - a candidate on a mount gone since the daemon's last scan is judged from its catalog until the next scan.
 //   - different spellings (case) of one path in a hand-written preset file are not dimmed as already added.
-// The popover opens under the button pressed (`PopupSurface`, ADR-0493) and closes on a press outside it, Esc in it or a relink pick; the
+// The popover opens under the button pressed (`PopupSurface`, ADR-0493) and closes as every popup (`usePopup`) and on a relink pick; the
 //   focus goes back to where it came from — the "+" button, the relinked row — else the editor root, never <body>, so the editor's
-//   keys (Ctrl+Z …) keep working right after. It also closes when its tab stops being shown, and then moves no focus. A relink carries
-//   the `root_generation` read when the popover opened.
+//   keys (Ctrl+Z …) keep working right after. A pick of "+" leaves it open. A relink carries the `root_generation` read when the popover
+//   opened.
 // LLM path: the same edits are `preset.add` (by path — also what ⇐ adds) and `library.relink`; the dimming is `preset.check`
 //   `candidates`; a person's unsaved draft has none (known gap G52 · M93).
 // An agent target (`AgentTargetEditor`) uses the same routes on its Presets area with no draft: a pick or a ⇐ add is attached at once
@@ -31,7 +31,7 @@
 //   attached.
 // The result line: a success goes after RESULT_CLEAR_MS or at the next edit; a warning stays until the next action.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk, PresetCheckArgs, PresetCheckOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
@@ -50,6 +50,7 @@ import type { Rect } from '../ui/floatingPlacement'
 import { useOpenerPress } from '../ui/openerPress'
 import { PopupSurface } from '../ui/PopupSurface'
 import { SoftDisabledButton } from '../ui/SoftDisabledButton'
+import type { PopupOptions } from '../ui/usePopup'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AddSelected, SectionActions } from './EditorSection'
 import type { SelectedRow } from './PresetEditor'
@@ -197,7 +198,7 @@ export const RESULT_CLEAR_MS = 4000
 
 const BuiltInIcon = kindIcon('Preset')
 
-const POPOVER_STYLE: CSSProperties = { width: 360, padding: 8, zIndex: 1000 }
+const POPOVER_STYLE: CSSProperties = { width: 360, padding: 8 }
 
 export type AddItemsMode =
   /**
@@ -220,35 +221,23 @@ export interface AddItemsPopoverProps {
   /** The rectangle of the button it opens under. */
   anchor: Rect
   mode: AddItemsMode
-  /** `outside` = a press outside it, which may have put the focus somewhere itself; `tabHidden` = its tab is no longer shown. */
-  onClose: (how: 'outside' | 'escape' | 'tabHidden') => void
+  closing: PopupOptions
 }
 
-export default function AddItemsPopover({ section, anchor, mode, onClose }: AddItemsPopoverProps) {
+export default function AddItemsPopover({ section, anchor, mode, closing }: AddItemsPopoverProps) {
   // ADR-0373: a language switch changes the words and so the size the layer measures.
   useLanguage()
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    // Capture phase, as `ContextMenu`: a press on the window-drag area never reaches the bubble phase.
-    const onPress = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose('outside')
-    }
-    document.addEventListener('mousedown', onPress, true)
-    return () => document.removeEventListener('mousedown', onPress, true)
-  }, [onClose])
   const label = t(SEARCH_LABELS[section])
   const heading = mode.kind === 'relink' ? t('presetEditorC.replaceWith', { name: lastPart(mode.from) }) : null
   return (
     <PopupSurface
       ref={ref}
+      closing={closing}
       anchor={{ kind: 'side', rect: anchor, side: 'bottom' }}
       role="dialog"
       aria-label={heading ?? label}
-      // ADR-0237: while open, the chat area's Esc does not interrupt the turn.
-      data-engram-overlay="1"
       style={POPOVER_STYLE}
-      onTabHidden={() => onClose('tabHidden')}
-      onBack={() => onClose('escape')}
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
     >
@@ -256,9 +245,8 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
       {mode.kind === 'add' && mode.builtIn !== undefined ? (
         <BuiltInGroup
           onPick={mode.builtIn.pick}
-          // The search field keeps the keys (Esc, ↑ / ↓) after a pick, also one made from the keyboard.
+          // The search field keeps the keys (↑ / ↓) after a pick, also one made from the keyboard.
           focusField={() => ref.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus()}
-          onEscape={() => onClose('escape')}
         />
       ) : null}
       {mode.kind === 'add' ? (
@@ -276,7 +264,6 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
           // Pinned above for an agent: not listed twice — by the daemon's path identity, a case-only rename of it included.
           hide={mode.builtIn !== undefined ? row => samePath(row.path, BUILT_IN_DEFAULT) : undefined}
           onPick={mode.onAdd}
-          onEscape={() => onClose('escape')}
         />
       ) : (
         <SearchList
@@ -284,7 +271,6 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
           label={label}
           initialQuery={searchName(mode.from)}
           onPick={mode.onPick}
-          onEscape={() => onClose('escape')}
         />
       )}
     </PopupSurface>
@@ -295,7 +281,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
  * The pinned "Built in" group of an agent's "+" (PRD R43): `built-in/presets/default.yaml` by the Settings picker's name and its description;
  * `onPick` `null` = already added, dimmed with the reason as an ordinary result is (PRD R6) — a press does nothing.
  */
-function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) | null; focusField: () => void; onEscape: () => void }) {
+function BuiltInGroup({ onPick, focusField }: { onPick: (() => void) | null; focusField: () => void }) {
   const label = t('presetEditorC.builtInGroup')
   const added = onPick === null
   const rowHeight = useRowHeight(SEARCH_ROW_HEIGHT)
@@ -316,12 +302,6 @@ function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) |
         onClick={() => {
           focusField()
           onPick?.()
-        }}
-        onKeyDown={e => {
-          if (e.key !== 'Escape') return
-          e.preventDefault()
-          e.stopPropagation()
-          onEscape()
         }}
       >
         <BuiltInIcon size={16} aria-hidden="true" className="shrink-0" />
@@ -500,12 +480,6 @@ export function usePresetAdding({
     return new Set([...paths, ...pending])
   }
 
-  /** Focus to `back` while it is still in the page, else to the editor root. */
-  const focusBack = (back: Element | null) => {
-    const target = back?.isConnected ? back : rootRef.current
-    if (target instanceof HTMLElement) target.focus()
-  }
-
   const openAdd = (section: EntrySection) => {
     // The section's first button is its "+".
     const plus = rootRef.current?.querySelector(`[data-editor-section="${section}"] button`)
@@ -620,9 +594,8 @@ export function usePresetAdding({
     }
   }
 
-  const relinkTo = async (from: string, to: string, generation: Promise<Generation>, back: Element | null) => {
+  const relinkTo = async (from: string, to: string, generation: Promise<Generation>) => {
     setPopover(null)
-    focusBack(back)
     try {
       // An agent's relink is queued now, before its mounts are known — an edit pressed after the pick waits for it.
       const { answer, drafts } = agent !== undefined ? await agent.relink(from, to, generation) : await sendRelink(from, to, generation)
@@ -640,20 +613,6 @@ export function usePresetAdding({
     }
   }
 
-  const back = popover?.back ?? null
-  const close = useCallback(
-    (how: 'outside' | 'escape' | 'tabHidden') => {
-      setPopover(null)
-      if (how === 'escape') focusBack(back)
-      // A press outside moves the focus itself once its event is done; only a press on nothing focusable leaves it on <body>.
-      else if (how === 'outside')
-        setTimeout(() => {
-          if (document.activeElement === null || document.activeElement === document.body) focusBack(back)
-        }, 0)
-    },
-    // focusBack reads only the stable root ref besides `back`.
-    [back],
-  )
   const sectionProps = (section: DraftSection): SectionActions => {
     if (readOnly || !isEntrySection(section)) return {}
     return {
@@ -679,7 +638,7 @@ export function usePresetAdding({
     const { section, anchor, relink, after } = popover
     const mode: AddItemsMode =
       relink !== null
-        ? { kind: 'relink', from: relink.from, onPick: row => void relinkTo(relink.from, row.path, relink.generation, popover.back) }
+        ? { kind: 'relink', from: relink.from, onPick: row => void relinkTo(relink.from, row.path, relink.generation) }
         : {
             kind: 'add',
             present: new Set((lists?.[section] ?? []).map(e => e.path)),
@@ -696,7 +655,9 @@ export function usePresetAdding({
                   }
                 : undefined,
           }
-    open = <AddItemsPopover key={`${section}:${relink?.from ?? ''}`} section={section} anchor={anchor} mode={mode} onClose={close} />
+    // No `owner`: Esc on the "+" is the editor's own (`presetEditor.closeCard`), so the focus there closes the popover instead.
+    const closing: PopupOptions = { onClose: () => setPopover(null), opener: () => popover.back, focusFallback: () => rootRef.current }
+    open = <AddItemsPopover key={`${section}:${relink?.from ?? ''}`} section={section} anchor={anchor} mode={mode} closing={closing} />
   }
 
   return {

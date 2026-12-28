@@ -1,22 +1,25 @@
 // The one placement layer for floating things (ADR-0493) — menus, popups, tooltips, the detail card. It places its box with `placeFloating`
 // and re-places it on every render, when its own size changes and when the window resizes. It sets a default text look (`DEFAULT_LOOK`); the
-// caller gives the rest of the look (class, style, z-index).
+// caller gives the rest of the look (class, style). What is painted over what is `layers.ts`.
 // ADR-0429: it renders in the window's top layer (a portal to the document body) at its natural size, kept inside the boundary, and capped at the
 //   boundary size — a box the user can point at scrolls inside; a tooltip takes no pointer, so it is clipped instead (ADR-0431) and its content
-//   must say what it left out. The cap and the full height count the border only when the caller's look sets `box-sizing: border-box`.
-// ADR-0498: every new popup is placed through this layer. Not on it yet: the usage popup (`UsageSlot.tsx` `placePopup`).
+//   must say what it left out. Opened from inside a dialog it renders in that dialog's overlay instead (`ModalBoxesContext`): a child of the
+//   body is inert and painted beneath while a dialog is open. The cap and the full height count the border only when the caller's look sets `box-sizing: border-box`.
+// ADR-0498: every popup is placed through this layer.
 // A descendant marked `data-autofocus` takes the focus once, when the box is first shown — React's `autoFocus` runs while the box is still
 //   hidden for measuring, and a hidden element takes no focus.
 // A box goes with its tab: while the tab it was opened in is not shown (`tabShown.ts`) it is not drawn, and a popup that is to close
 //   then gives `onTabHidden` — whatever switched the tab.
 
-import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, HTMLAttributes, Ref } from 'react'
 import { createPortal } from 'react-dom'
 
 import { useBackLayer } from '../../device/backLayers'
 import { FLOATING_MARGIN, placeFloating, viewportRect } from './floatingPlacement'
 import type { FloatingAnchor, FloatingPlace, Rect } from './floatingPlacement'
+import { LAYER } from './layers'
+import { belowTitleRow, ModalBoxesContext } from './modalStack'
 import { useTabShown } from './tabShown'
 
 /**
@@ -26,13 +29,16 @@ import { useTabShown } from './tabShown'
 const DEFAULT_LOOK: CSSProperties = { fontFamily: 'var(--font-ui)', fontSize: '12px', color: 'var(--text)' }
 
 export interface FloatingLayerProps extends HTMLAttributes<HTMLDivElement> {
-  anchor: FloatingAnchor
-  /** The area to stay inside and the cap. Default = the window. */
-  boundary?: Rect
+  /** A function is asked each time the box is placed: an element that can move or grow in the same update, measured after it. */
+  anchor: FloatingAnchor | (() => FloatingAnchor)
+  /** The area to stay inside and the cap; a function is asked again when the window resizes. Default = the window, in a dialog what is below its title row. */
+  boundary?: Rect | (() => Rect)
   /** Default `ANCHOR_GAP` (`floatingPlacement.ts`). */
   gap?: number
   /** Takes no pointer and is clipped at the cap instead of scrolling. */
   tooltip?: boolean
+  /** Its place in `layers.ts`, unless it is a tooltip. Default `popup`. */
+  layer?: 'card' | 'popup' | 'menu'
   /**
    * false = rendered where the caller is, not in the top layer — only for `SlotContextMenu`, which predates ADR-0429 and stays inside the
    * slot until its audit (T-280). No new use: a popup opened from a slot never renders inside the slot's DOM.
@@ -55,6 +61,7 @@ export default function FloatingLayer({
   boundary,
   gap,
   tooltip = false,
+  layer = 'popup',
   portal = true,
   onPlaced,
   onTabHidden,
@@ -68,7 +75,8 @@ export default function FloatingLayer({
   const [place, setPlace] = useState<FloatingPlace | null>(null)
   // A window resize changes the default boundary and the cap without any render of the caller.
   const [, onWindowResize] = useReducer((n: number) => n + 1, 0)
-  const area = boundary ?? viewportRect()
+  const dialog = useContext(ModalBoxesContext)
+  const area = (typeof boundary === 'function' ? boundary() : boundary) ?? (dialog === null ? viewportRect() : belowTitleRow())
   // The size observer fires outside render, so the latest request is read from here.
   const latest = useRef({ anchor, area, gap })
 
@@ -77,7 +85,8 @@ export default function FloatingLayer({
     if (!el) return
     const box = el.getBoundingClientRect()
     const req = latest.current
-    const next = placeFloating({ anchor: req.anchor, size: { width: box.width, height: box.height }, boundary: req.area, gap: req.gap })
+    const at = typeof req.anchor === 'function' ? req.anchor() : req.anchor
+    const next = placeFloating({ anchor: at, size: { width: box.width, height: box.height }, boundary: req.area, gap: req.gap })
     setPlace(prev => (prev !== null && prev.left === next.left && prev.top === next.top && prev.height === next.height ? prev : next))
   }, [])
 
@@ -129,6 +138,7 @@ export default function FloatingLayer({
 
   const placement: CSSProperties = {
     position: 'fixed',
+    zIndex: LAYER[tooltip ? 'tooltip' : layer],
     left: place?.left ?? 0,
     top: place?.top ?? 0,
     ...(place?.height === undefined ? {} : { height: place.height }),
@@ -146,5 +156,5 @@ export default function FloatingLayer({
       {children}
     </div>
   )
-  return portal ? createPortal(box, document.body) : box
+  return portal ? createPortal(box, dialog ?? document.body) : box
 }
