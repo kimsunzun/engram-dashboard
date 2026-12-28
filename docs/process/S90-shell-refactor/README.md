@@ -16,7 +16,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
 | 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
-| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | next; the keys, the terminal rule and the missing commands stand below |
+| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | `v0.5.0/feat/default-shortcuts` | part 1 (tabs, settings, the terminal's Ctrl+T / W) built and reviewed; part 4 (F6, one slot over the tab, F11, zoom) = `trd-view-keys.md`, in review |
 | 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
