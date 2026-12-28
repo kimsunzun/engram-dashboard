@@ -13,3 +13,4 @@
 ## TRD files
 
 - `trd.md` - the question before Stop: stage A (chat) implemented 2026-12-29; stage B (terminals) handed over, measured first.
+- `trd-terminals.md` - stage B, terminals: written 2026-12-29, in review, not built.
