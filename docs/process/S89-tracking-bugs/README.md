@@ -9,6 +9,13 @@
 - The cause is found before a fix (ADR-0038): no longer waits, no retries to make a test pass.
 - Not in scope: T-345, T-346 (macOS, Linux) · T-349 (values of the output pause) · T-334 (refactoring, another session).
 
+## Result (2026-12-28)
+
+1. T-341: fixed (ADR-0565). 2. T-342: fixed; what is left of the view = T-356. 5. T-320: fixed, and four more tests with the same gap.
+3. T-348: cause found, built in S91. 4. T-347: likely cause found, the measurement that proves it waits for the user.
+
+Found on the way: T-355 to T-358.
+
 ## Documents
 
 - No TRD: bug fixes. One is written if a fix turns out to need a design decision.
