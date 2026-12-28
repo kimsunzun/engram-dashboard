@@ -1,7 +1,7 @@
 # ADR-0565: A loaded history ends with one turn end, and no wait row shows while it loads
 
-- Status: Accepted (2026-12-28, basis: S89 code reviews, full, one family, PASS; QA in the real app; the decisions are Claude's, the user left bugs with one obvious fix to it 2026-12-28)
-- Related: Amends ADR-0226 (decision 8 the waiting tail) · Amends ADR-0476 (decision 10 the replay end) · ADR-0244 (Esc follows the same signal) · ADR-0475 (the `session/load` replay, unobserved) · ADR-0563 (output cut off for a slow device) · tracking T-341, T-355
+- Status: Accepted (2026-12-28, basis: S89 code reviews, full, one family, PASS; QA in the real app; the decisions are Claude's, the user left bugs with one obvious fix to it 2026-12-28) · partly replaced by ADR-0575 (consequence, output an agent makes on its own leaves the row on)
+- Related: Amends ADR-0226 (decision 8 the waiting tail) · Amends ADR-0476 (decision 10 the replay end) · ADR-0244 (Esc follows the same signal) · ADR-0475 (the `session/load` replay, unobserved) · ADR-0563 (output cut off for a slow device) · tracking T-341, T-355 · Amended by ADR-0575 (consequence, output an agent makes on its own leaves the row on)
 
 ## Context
 A chat agent that was ended and resumed showed "Wait … Ns" counting on though nothing was sent. The replay of a `session/load` had no turn boundary, so the slot took the last old turn for a running one. With a boundary at its end the row still stood for 1 to 3 s, from the first history row to that end.

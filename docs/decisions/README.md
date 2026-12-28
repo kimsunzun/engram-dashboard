@@ -611,10 +611,11 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0562](0562-a-terminal-agent-that-outruns-the-app-is-paused-the-app-link.md) | A terminal agent that outruns the app is paused, the app link is not closed | Accepted (partly replaced by ADR-0563: decision 4 for a phone) |
 | [0563](0563-a-phone-never-holds-an-agent-back-while-the-pcs-app-views-it.md) | A phone never holds an agent back while the PC's app views it | Accepted |
 | [0564](0564-a-terminal-replay-is-drawn-at-the-size-of-its-console-and.md) | A terminal replay is drawn at the size of its console, and both sides change size in one step | Accepted (partly replaced by ADR-0567: decision 2, one size for the whole replay) |
-| [0565](0565-a-loaded-history-ends-with-one-turn-end-and-no-wait-row.md) | A loaded history ends with one turn end, and no wait row shows while it loads | Accepted |
+| [0565](0565-a-loaded-history-ends-with-one-turn-end-and-no-wait-row.md) | A loaded history ends with one turn end, and no wait row shows while it loads | Accepted (partly replaced by ADR-0575: consequence, output an agent makes on its own leaves the row on) |
 | [0566](0566-every-popup-closes-through-one-hook-layer-numbers-live-in.md) | Every popup closes through one hook, layer numbers live in one table and a box opened in a dialog belongs to that dialog | Accepted |
 | [0567](0567-a-terminal-replay-draws-each-part-of-the-history-at-the-size.md) | A terminal replay draws each part of the history at the size it was written at | Accepted |
 | [0568](0568-default-shortcuts-are-the-keys-widely-known-products-share.md) | Default shortcuts are the keys widely known products share, and a focused terminal keeps Ctrl+T and Ctrl+W | Accepted |
 | [0569](0569-the-keyboard-focus-goes-back-into-the-shown-tab-when-a-tab.md) | The keyboard focus goes back into the shown tab when a tab change, a closed slot or a press beside a terminal took it | Accepted |
 | [0570](0570-the-app-turns-off-v8s-compilation-cache-with-a-browser-flag.md) | The app turns off V8's compilation cache with a browser flag | Accepted |
 | [0571](0571-f6-moves-the-keyboard-focus-through-every-slot-of-the-tab.md) | F6 moves the keyboard focus through every slot of the tab, and the focus ring stays on the last content slot | Accepted |
+| [0575](0575-a-usage-report-with-a-cost-ends-the-work-a-chat-agent-did-on.md) | A usage report with a cost ends the work a chat agent did on its own | Accepted |
