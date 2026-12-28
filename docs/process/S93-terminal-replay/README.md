@@ -21,4 +21,4 @@ T-289 (agents after a daemon restart) waits, by the user's word of 2026-12-28.
    | with `--js-flags=--no-compilation-cache` | 63 MB | 149 | 157 | 157 | 58 |
 
    Output at the page 503 against 638 KB/s, frame rate and start time the same (3 starts each, fresh webview folder). A forced collection freed everything in both. The flag arrives beside WebView2's own js-flags. Against it: Microsoft's page on [WebView2 browser flags](https://github.com/MicrosoftDocs/edge-developer/blob/main/microsoft-edge/webview2/concepts/webview-features-flags.md) says production apps should not use them, and no widely used product was found that sets this one. The user decides.
-3. **T-358 (1):** `trd-replay-sizes.md`. In progress.
+3. **T-358 (1):** `trd-replay-sizes.md` (ADR-0567) — reviewed, being built.
