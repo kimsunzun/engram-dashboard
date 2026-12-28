@@ -11,7 +11,26 @@ Items from `../../refactoring/shell-survey-2026-12-28/` that change nothing on t
 | 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | - | - |
 | 6 | Agent `manager.rs`: creation and activation in files of their own | `refactor-survey-2026-12-27.md` L1 (T-334) | - | - |
 
-Not here: one closing behaviour for the popups of the page (five files listen for the outside press by themselves). It changes what the user sees, so it goes with the UI rework.
+Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, colours, mechanisms shared by page, shell and daemon):
+
+| # | Item | Survey | Branch | State |
+|---|---|---|---|---|
+| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F2, F3 | `v0.5.0/refactor/popup-behaviour` | under way |
+| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | after item 1 |
+| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | - | - |
+| 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
+| 11 | One versioned save; a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | - | - |
+| 12 | One palette block per theme, same colours | colour F1, F3 | - | - |
+
+## Decided by the user
+
+- Popups and the other shared parts are built, not only surveyed (2026-12-28): 「아니 구현하고 이것까지 포함해서 하면될듯.」 The look may still change (「아직 대화 마무리가 안되서 그런 공용화도 바뀔수가 있음」), so each rule lives in one place.
+- Item 8 (2026-12-28): 「어쨋든 단축키 다 등록하고 … 무조건 관례 기준으로 단축키 구성하면 될듯.」 So all agreed defaults are registered, and where a key also belongs to terminal programs the convention decides: the app's key moves to Ctrl+Shift there (Windows Terminal, Warp) and Ctrl+W stays the terminal's.
+- Merging (2026-12-28): 「다 되면 알아서 머지하면되는데」 - an item of this topic is merged without asking once its review and the full CI run pass.
+- Going on (2026-12-28): 「쭉쭉 진행하고, 완료하면 다음거 물색하고 물색하고 하면 될듯?」 - the items above run one after the other without asking; when they are done, look for the next ones and go on. What changes the look or needs a choice of the user is still asked first.
+- Bugs and tracking items belong to the tracking session (wt2), not here.
+
+Open: the colour of a failed action (red or amber, colour F4); the page's library data layer and the criterion of the frontend split (T-148, logic F1).
 
 ## Documents
 
