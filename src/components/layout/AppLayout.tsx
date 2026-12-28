@@ -9,6 +9,7 @@ import { restoreClient, type RestoreClient } from '../../api/restoreClient'
 import { isPhone } from '../../device/phone'
 import { PhoneDialogs } from '../../device/PhoneDialogs'
 import QuitHeldQuestion from '../preset/QuitHeldQuestion'
+import { useDialogReturn } from '../ui/useDialogReturn'
 import ApprovalPopup from '../../slots/settings/pcLink/ApprovalPopup'
 import { PhoneLinkDialogHost } from '../../slots/settings/phoneLink/PhoneLinkDialogHost'
 import { MAIN_WINDOW_LABEL } from '../../store/viewStore'
@@ -25,6 +26,8 @@ export default function AppLayout({ restore = restoreClient }: Props) {
   useEffect(() => restore.install(), [restore])
   const status = useSyncExternalStore(restore.subscribe, restore.status)
   const awaiting = status?.crash_copy === 'awaiting'
+  // The first tab can have the focus before the question comes.
+  useDialogReturn(awaiting)
 
   return (
     <>

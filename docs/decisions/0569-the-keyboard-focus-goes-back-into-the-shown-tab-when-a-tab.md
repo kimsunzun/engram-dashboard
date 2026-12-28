@@ -8,7 +8,7 @@ The keymap reads its area from the DOM focus. When a tab changes, a slot closes 
 
 ## Decision
 1. **After the shown tab changed or a slot left it, a lost focus goes to the element that had it last in that tab, else into the content of the tab's focused slot** (a terminal's own input, else the slot's root). The same for the first tab a window shows, and whoever made the change: a key, a click or an agent's command.
-2. **Only a lost focus is moved**: never away from an element that has it, except a button in the title row or a notice that the mouse left it on. A dialog or popup comes first and gives its own focus back. No window is raised.
+2. **Only a lost focus is moved**: never away from an element that has it, except a button in the title row or a notice that the mouse left it on, and [Start] on the panel of a failed start, which goes when the agent runs. A dialog or popup comes first and gives its own focus back. No window is raised.
 3. **A press beside a terminal keeps the terminal's focus**: the split divider takes none, and the terminal's margin gives it to the terminal.
 4. **With a finger as the main pointer no terminal or text field gets the focus**: it would open the on-screen keyboard.
 5. A press on another slot that takes no focus (the agent tree's empty part, usage, settings) stays as it is: the person left the terminal, and Ctrl+W is the app's key there.
@@ -25,4 +25,4 @@ The keymap reads its area from the DOM focus. When a tab changes, a slot closes 
 ## Consequences / invariants
 - Places: `ShownTabFocus` (tabs, slots, title row, notices), `terminalFocus.ts`, `LayoutLeaf` (the terminal's margin), `Splitter`.
 - A new thing drawn beside or over a terminal that takes no focus must not leave it on the body.
-- Open: the ring stays on the terminal while the focus is in a control slot (tracking T-368); an agent put into the shown empty slot and a switch to the terminal view give no focus (ADR-0531 decision 5).
+- Open: the ring stays on the terminal while the focus is in a control slot (tracking T-368); an agent put into the shown empty slot (ADR-0531 decision 5 leaves the picker's case to the user) and a switch to the terminal view give no focus.

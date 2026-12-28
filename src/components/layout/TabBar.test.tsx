@@ -1701,10 +1701,22 @@ describe('TabBar — key labels in tooltips', () => {
     render(
       <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={keybindings} />,
     )
+  /** Unbinds the default keys of the two commands. */
+  const NO_DEFAULTS = [
+    { key: 'ctrl+t', command: null },
+    { key: 'ctrl+w', command: null },
+  ]
   const closeOf = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-close"]')!
 
-  it('with no key for their commands the tooltips are the titles alone', () => {
+  it('the default keys show: Ctrl+T on +, Ctrl+W on the active tab only', () => {
     renderWith(fakeKeybindingsClient(null).client)
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
+    expect(closeOf('v2').title).toBe(t('tab.close', { name: 'View 2' }))
+  })
+
+  it('with no key for their commands the tooltips are the titles alone', () => {
+    renderWith(fakeKeybindingsClient(keybindingsSnapshot(1, NO_DEFAULTS)).client)
     expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
     expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
   })
@@ -1738,6 +1750,7 @@ describe('TabBar — key labels in tooltips', () => {
     renderWith(
       fakeKeybindingsClient(
         keybindingsSnapshot(1, [
+          ...NO_DEFAULTS,
           { key: 'ctrl+shift+s', command: 'tab.create' },
           { key: 'ctrl+shift+s', area: 'tabbar', command: 'tab.close' },
         ]),
@@ -1753,7 +1766,7 @@ describe('TabBar — key labels in tooltips', () => {
     expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
     act(() => keys.set(keybindingsSnapshot(2, [{ key: 'ctrl+shift+n', command: 'tab.create' }])))
     expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+Shift+N)`)
-    act(() => keys.set(keybindingsSnapshot(3, [{ key: 'ctrl+shift+n', command: 'tab.create' }, { key: 'ctrl+shift+n', command: null }])))
+    act(() => keys.set(keybindingsSnapshot(3, [...NO_DEFAULTS, { key: 'ctrl+shift+n', command: 'tab.create' }, { key: 'ctrl+shift+n', command: null }])))
     expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
   })
 

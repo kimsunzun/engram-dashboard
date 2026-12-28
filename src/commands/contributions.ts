@@ -7,6 +7,7 @@
 
 import './tabCommands'
 import './slotCommands'
+import './slotCloseCommands'
 import './slotContentCommands'
 import './renderModeCommands'
 import './agentCommands'

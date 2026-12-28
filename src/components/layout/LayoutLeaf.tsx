@@ -2,7 +2,7 @@
 //   Split, close and promote do not change the parent or key, so the leaf and its per-slot memory and terminal survive.
 //   A popout has a new slot id and a new webview, so it mounts fresh.
 
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
 import { FileQuestionMark, Plus } from 'lucide-react'
 
 import type { LayoutNode, SlotContent, SlotRect } from '../../api/layoutTypes'
@@ -32,9 +32,11 @@ import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
 import { TOUCH_ROW_PX, useCoarsePointer } from '../../device/pointer'
 import { longPressSelects } from '../../device/presses'
 import SlotMoreButton from '../../device/SlotMoreButton'
+import { POPUP_SELECTOR } from '../../keymap/areas'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
+import { FAILED_START, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 
 type SlotNode = Extract<LayoutNode, { type: 'slot' }>
@@ -102,10 +104,12 @@ function LayoutLeaf({
       //   If targetViewId is not yet known (tab state not arrived right after boot) it is a no-op (prevents focus leaking to a wrong view).
       // ADR-0144: a left-click on an empty slot does not open the menu (focus only); the menu is right-click only (onContextMenu below).
       //   It reverted the ADR-0141/0143 left-click opener (a menu on every click was reported as a nuisance) — do not bring it back.
-      onClick={() => {
+      onClick={e => {
         if (!isContentSlot(node.content)) return
+        focusClickedTerminal(e)
         if (targetViewId) void useViewStore.getState().focusSlot(targetViewId, node.id)
       }}
+      onMouseDown={focusPressedTerminal}
       // ADR-0064: menu items run only by command id — the menu does not call the store directly, so a human right-click and the LLM share one entry point (§5).
       onContextMenu={e => {
         if (longPressSelects(e)) return
@@ -125,6 +129,29 @@ function LayoutLeaf({
       />
     </div>
   )
+}
+
+/** In a terminal's slot but not its margin: xterm focuses itself, a button takes the focus, the reason of a failed start is text to select, the slot's menu keeps the focus. */
+const NO_MARGIN = `.xterm, button, [data-runtime-failure-reason], ${POPUP_SELECTOR}`
+
+/**
+ * A press on a terminal's margin — its padding, the rest of a row under its last line, the slot's border — is a press on the terminal: the browser would put the focus
+ * on the body. On the press, not the click: the menu a right press opens gives the focus back to what had it then.
+ */
+function focusPressedTerminal(e: ReactMouseEvent<HTMLElement>): void {
+  if ((e.target as Element).closest(NO_MARGIN) !== null) return
+  if (giveFocus(terminalInput(e.currentTarget))) e.preventDefault()
+}
+
+/**
+ * The click of a press that did not give the terminal the focus, though the ring comes to its slot: xterm's scroll bar makes no mousedown, the reason text of a failed
+ * start is left to be selected, and its [Start], also by Enter, stands over the terminal only until the agent runs.
+ */
+function focusClickedTerminal(e: ReactMouseEvent<HTMLElement>): void {
+  const frame = e.currentTarget
+  const active = document.activeElement
+  if ((frame.contains(active) && active?.closest(FAILED_START) === null) || textSelectedIn(frame)) return
+  giveFocus(terminalInput(frame))
 }
 
 // ★Does not take the rectangle★: while dragging the splitter only the frame's four custom properties change per frame; taking the rectangle would redraw the slot renderer (terminal, chat) on every change.
