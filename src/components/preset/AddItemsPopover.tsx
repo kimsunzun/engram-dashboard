@@ -15,10 +15,10 @@
 //   - a conflict that only changes which backend a same-name skill loads on, inside an already-conflicting group, is not dimmed.
 //   - a candidate on a mount gone since the daemon's last scan is judged from its catalog until the next scan.
 //   - different spellings (case) of one path in a hand-written preset file are not dimmed as already added.
-// The popover opens under the button pressed (`PopupSurface`, ADR-0493) and closes on a press outside it, Esc or a relink pick; the
+// The popover opens under the button pressed (`PopupSurface`, ADR-0493) and closes on a press outside it, Esc in it or a relink pick; the
 //   focus goes back to where it came from — the "+" button, the relinked row — else the editor root, never <body>, so the editor's
-//   keys (Ctrl+Z …) keep working right after. It also closes when the focus goes elsewhere (`useNonModalPopup`) and when its tab stops
-//   being shown, and then moves no focus. A relink carries the `root_generation` read when the popover opened.
+//   keys (Ctrl+Z …) keep working right after. It also closes when its tab stops being shown, and then moves no focus. A relink carries
+//   the `root_generation` read when the popover opened.
 // LLM path: the same edits are `preset.add` (by path — also what ⇐ adds) and `library.relink`; the dimming is `preset.check`
 //   `candidates`; a person's unsaved draft has none (known gap G52 · M93).
 // An agent target (`AgentTargetEditor`) uses the same routes on its Presets area with no draft: a pick or a ⇐ add is attached at once
@@ -35,7 +35,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk, PresetCheckArgs, PresetCheckOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
-import { isKeymapInstalled } from '../../commands/keybindings'
 import { useRowHeight } from '../../device/pointer'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
@@ -48,7 +47,6 @@ import { useLibrarySelection } from '../../slots/library/libraryViewStore'
 import { Button } from '../ui/Button'
 import { DIMMED } from '../ui/dimmed'
 import type { Rect } from '../ui/floatingPlacement'
-import { useNonModalPopup } from '../ui/nonModalPopup'
 import { useOpenerPress } from '../ui/openerPress'
 import { PopupSurface } from '../ui/PopupSurface'
 import { SoftDisabledButton } from '../ui/SoftDisabledButton'
@@ -222,7 +220,7 @@ export interface AddItemsPopoverProps {
   /** The rectangle of the button it opens under. */
   anchor: Rect
   mode: AddItemsMode
-  /** `outside` = a press outside it, which may have put the focus somewhere itself, or the focus went elsewhere; `tabHidden` = its tab is no longer shown. */
+  /** `outside` = a press outside it, which may have put the focus somewhere itself; `tabHidden` = its tab is no longer shown. */
   onClose: (how: 'outside' | 'escape' | 'tabHidden') => void
 }
 
@@ -238,11 +236,6 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
     document.addEventListener('mousedown', onPress, true)
     return () => document.removeEventListener('mousedown', onPress, true)
   }, [onClose])
-  useNonModalPopup({ popup: ref, open: true, onEscape: () => onClose('escape'), onFocusLeft: () => onClose('outside') })
-  // ADR-0539 decision 4: where the keymap runs, Esc is its `popup` row.
-  const onOwnEscape = () => {
-    if (!isKeymapInstalled()) onClose('escape')
-  }
   const label = t(SEARCH_LABELS[section])
   const heading = mode.kind === 'relink' ? t('presetEditorC.replaceWith', { name: lastPart(mode.from) }) : null
   return (
@@ -265,7 +258,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
           onPick={mode.builtIn.pick}
           // The search field keeps the keys (Esc, ↑ / ↓) after a pick, also one made from the keyboard.
           focusField={() => ref.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus()}
-          onEscape={onOwnEscape}
+          onEscape={() => onClose('escape')}
         />
       ) : null}
       {mode.kind === 'add' ? (
@@ -283,7 +276,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
           // Pinned above for an agent: not listed twice — by the daemon's path identity, a case-only rename of it included.
           hide={mode.builtIn !== undefined ? row => samePath(row.path, BUILT_IN_DEFAULT) : undefined}
           onPick={mode.onAdd}
-          onEscape={onOwnEscape}
+          onEscape={() => onClose('escape')}
         />
       ) : (
         <SearchList
@@ -291,7 +284,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
           label={label}
           initialQuery={searchName(mode.from)}
           onPick={mode.onPick}
-          onEscape={onOwnEscape}
+          onEscape={() => onClose('escape')}
         />
       )}
     </PopupSurface>

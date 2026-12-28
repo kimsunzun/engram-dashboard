@@ -43,11 +43,8 @@ import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import type { LibraryListOk, LibraryRelinkOk, PresetGetOk } from '../../api/busTypes'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
-import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest } from '../../commands/registry'
-import { registerKeymapCommands } from '../../keymap/coreBindings'
-import { topmostOpenPopup } from '../../keymap/openPopups'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { useLibraryTriggers } from '../../slots/library/useLibraryTriggers'
 import {
@@ -621,59 +618,6 @@ describe('"+" — the add popover', () => {
     expect(document.activeElement).toBe(plus)
   })
 
-  describe('as an open popup (ADR-0530 decision 1)', () => {
-    let dispose: (() => void) | null = null
-    beforeEach(() => {
-      __resetRegistryForTest()
-      registerKeymapCommands()
-      dispose = installKeybindings(fakeKeybindingsClient().client)
-    })
-    afterEach(() => {
-      dispose?.()
-      dispose = null
-    })
-    const esc = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    const start = () => lists({ skills: [entry('team/gone')] })
-    async function open(name: string) {
-      await mount({ start: start() })
-      fireEvent.click(screen.getByRole('button', { name }))
-      await advance()
-      expect(document.activeElement).toBe(screen.getByRole('searchbox'))
-    }
-
-    it.each(['Add to skills', 'Relink team/gone'])('"%s": it closes when the focus goes elsewhere, and leaves it there', async name => {
-      await open(name)
-      const elsewhere = screen.getByRole('button', { name: 'Add to presets' })
-      act(() => elsewhere.focus())
-      await advance()
-      expect(screen.queryByRole('dialog')).toBeNull()
-      expect(document.activeElement).toBe(elsewhere)
-      expect(topmostOpenPopup()).toBeUndefined()
-    })
-
-    it.each([
-      ['Add to skills', () => screen.getByRole('button', { name: 'Add to skills' })],
-      ['Relink team/gone', () => screen.getByRole('listitem', { name: 'team/gone' })],
-    ])('"%s": Esc closes it with the focus on the body, and the focus goes back to where it came from', async (name, back) => {
-      await open(name)
-      act(() => screen.getByRole('searchbox').blur())
-      expect(document.activeElement).toBe(document.body)
-      esc()
-      expect(screen.queryByRole('dialog')).toBeNull()
-      expect(document.activeElement).toBe(back())
-    })
-
-    it('Esc unbound leaves it open', async () => {
-      dispose?.()
-      dispose = installKeybindings(
-        fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'escape', command: null, area: 'popup' }] }).client,
-      )
-      await open('Add to skills')
-      esc()
-      expect(screen.queryByRole('dialog')).not.toBeNull()
-    })
-  })
-
   it('a press outside on nothing focusable puts the focus back on the "+", not <body>', async () => {
     await mount({ start: lists() })
     const plus = screen.getByRole('button', { name: 'Add to skills' })
@@ -949,7 +893,6 @@ describe('wired into PresetEditor', () => {
 
   it('Esc closes the popover and Ctrl+Z right after, without refocusing, undoes the pick', async () => {
     __resetRegistryForTest()
-    registerKeymapCommands()
     Element.prototype.scrollIntoView = vi.fn()
     answers.set('preset.get', view())
     answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })

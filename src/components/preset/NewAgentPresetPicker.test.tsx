@@ -17,11 +17,6 @@ vi.mock('../../api/clientFactory', () => ({
 
 import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
-import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
-import { installKeybindings } from '../../commands/keybindings'
-// ADR-0530: registers `popup.close` and its `popup` / `global` Esc rows.
-import '../../keymap/coreBindings'
-import { topmostOpenPopup } from '../../keymap/openPopups'
 import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
 import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
@@ -492,55 +487,6 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     fireEvent.keyDown(pinned('None'), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(button())
-  })
-
-  describe('as an open popup (ADR-0530 decision 1)', () => {
-    let dispose: (() => void) | null = null
-    beforeEach(() => {
-      dispose = installKeybindings(fakeKeybindingsClient().client)
-    })
-    afterEach(() => {
-      dispose?.()
-      dispose = null
-    })
-    const esc = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-
-    it('closes when the focus goes elsewhere, and leaves it there; on its own button it stays open', async () => {
-      render(<button data-testid="elsewhere" />)
-      await mount()
-      fireEvent.click(button())
-      expect(document.activeElement).toBe(screen.getByRole('searchbox'))
-      act(() => button().focus())
-      expect(screen.queryByRole('dialog')).not.toBeNull()
-      act(() => screen.getByTestId('elsewhere').focus())
-      await advance()
-      expect(screen.queryByRole('dialog')).toBeNull()
-      expect(document.activeElement).toBe(screen.getByTestId('elsewhere'))
-      expect(topmostOpenPopup()).toBeUndefined()
-    })
-
-    it('Esc closes it with the focus on the body, and the focus goes back to the button', async () => {
-      await mount()
-      fireEvent.click(button())
-      act(() => screen.getByRole('searchbox').blur())
-      expect(document.activeElement).toBe(document.body)
-      esc()
-      expect(screen.queryByRole('dialog')).toBeNull()
-      expect(document.activeElement).toBe(button())
-    })
-
-    it('Esc unbound leaves it open, in the search and on a pinned button', async () => {
-      dispose?.()
-      dispose = installKeybindings(
-        fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'escape', command: null, area: 'popup' }] }).client,
-      )
-      await mount()
-      fireEvent.click(button())
-      esc()
-      act(() => pinned('None').focus())
-      esc()
-      expect(screen.queryByRole('dialog')).not.toBeNull()
-    })
   })
 
   it('a press outside on nothing focusable puts the focus back on the button, not <body>', async () => {
