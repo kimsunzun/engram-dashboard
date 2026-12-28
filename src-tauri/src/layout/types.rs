@@ -30,9 +30,14 @@ pub enum SplitDir {
 /// observation of the authoritative roster (ADR-0164 decision 8).
 // ★Persisted in state.json★: serde names (variants, fields, the `type` tag key) are stored — keep an old name readable with `#[serde(alias)]`
 //   (`state/schema.rs` "Rename rule"; the tag key takes no alias).
-// Adding or removing a variant also touches lists the compiler does not check: `SLOT_CONTENT_TYPES` (`src/commands/tabCommands.ts`),
-//   the control-slot `hideOn` in `slotContentCommands.ts`, the slot renderer branch in `LayoutLeaf.tsx`, and the content lists in
-//   `prompts/engram-help.md` (ADR-0428).
+// Adding or removing a variant: the compiler (`cargo`, then `tsc` on the regenerated `bindings/SlotContent.ts`) and `tests/layout_commands.rs` name
+//   the places that must follow (the page's are `slotContentKinds.ts` and `filledSlot` in `LayoutLeaf.tsx`). Nothing names these:
+//   - [`SlotContent::check_write`] below, for a kind whose fields take only some values;
+//   - the summaries of `layout.setSlotContent` · `layout.get` · `slot.openUnique` · `SlotContentKind` with `catalog_version` (`commands.rs`), and what
+//     `prompts/engram-help.md` says of the kind beyond its word;
+//   - the page's `slot.fill.*` command and its "New content" entry (`slotContentCommands.ts`), for a kind a person places from the menu;
+//   - `isContentSlot` (`selectOpenTarget.ts`), for a kind that opening an agent may replace — any other is left alone.
+// ADR-0428
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
@@ -74,8 +79,8 @@ pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
 
 /// The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
 /// one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
-// The compiler does not see the tab lists in `prompts/engram-help.md` (`settings.open` · `layout.setSlotContent`) or the
-//   `settings.open` · `layout.setSlotContent` summaries in `layout/commands.rs` (a summary change bumps `catalog_version`).
+// `tests/layout_commands.rs` holds the tab lists in `prompts/engram-help.md` to these. Nothing checks the `settings.open` ·
+//   `layout.setSlotContent` summaries in `layout/commands.rs` (a summary change bumps `catalog_version`).
 // ★The spelling is persisted★ as the `tab` text of `SlotContent::Settings` — renaming a variant strands saved slots on an id
 //   this version no longer opens.
 // ADR-0462
