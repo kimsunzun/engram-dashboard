@@ -610,3 +610,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0561](0561-a-phone-asks-about-its-screen-only-from-three-unsettled.md) | A phone asks about its screen only from three unsettled starts in a row on | Accepted |
 | [0562](0562-a-terminal-agent-that-outruns-the-app-is-paused-the-app-link.md) | A terminal agent that outruns the app is paused, the app link is not closed | Accepted (partly replaced by ADR-0563: decision 4 for a phone) |
 | [0563](0563-a-phone-never-holds-an-agent-back-while-the-pcs-app-views-it.md) | A phone never holds an agent back while the PC's app views it | Accepted |
+| [0564](0564-a-terminal-replay-is-drawn-at-the-size-of-its-console-and.md) | A terminal replay is drawn at the size of its console, and both sides change size in one step | Accepted |
