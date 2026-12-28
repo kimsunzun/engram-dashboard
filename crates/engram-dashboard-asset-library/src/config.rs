@@ -33,9 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use engram_dashboard_agent::persistence::LOAD_HOOKS;
-use engram_dashboard_base::file::{
-    self, copy_aside, write_atomic, Claim, Loaded, Parsed, Refused, Spec, WritePolicy,
-};
+use engram_dashboard_base::file::{self, Claim, Loaded, OsHooks, Parsed, Refused, SaveError, Spec};
 use engram_dashboard_base::sync::lock;
 use engram_dashboard_platform::fs::normalize_folder;
 use engram_dashboard_platform::process::pid_alive;
@@ -224,7 +222,8 @@ fn settings_of(doc: &Map<String, Value>) -> Result<Vec<MountSetting>, String> {
 pub(crate) struct ConfigFile {
     path: PathBuf,
     state: Mutex<FileState>,
-    /// The failure-injection seam of the tests: `Some(why)` makes every atomic write fail with `why`.
+    /// The failure-injection seam of the tests: `Some(why)` makes the atomic write of every save fail with `why`
+    /// ([`failing_write`]).
     #[cfg(test)]
     fail_writes: Mutex<Option<String>>,
 }
@@ -338,8 +337,8 @@ impl ConfigFile {
             .map(|saved| saved.place.clone())
     }
 
-    /// Records `mounts`, the setting of the mounts just published: judges the current file (base `judge` rules — a
-    /// corrupt file, or one that appeared after a missing load, is copied aside first), then writes it atomically.
+    /// Records `mounts`, the setting of the mounts just published: saves them (base `file::save` — a corrupt
+    /// file, or one that appeared after a missing load, is copied aside first).
     /// `Ok` = the file holds `mounts` and is ours (ADR-0291 R8); `Err(why)` = the file is as it was (a copy aside may
     /// have been made) and the state is `unsaved`. Either way the state names `mounts`, the live ones. A read-only
     /// file is never written and its state is kept. Call only after the mount change succeeded, holding the
@@ -384,46 +383,93 @@ impl ConfigFile {
             &json!({ "schema_version": SPEC.current, "mounts": entries }),
         )
         .map_err(|e| e.to_string())?;
-        file::check_cap(bytes.len(), &SPEC).map_err(|e| e.to_string())?;
         let claim = lock(&self.state).claim;
-        let current = file::load(&self.path, &SPEC, OS_HOOKS);
-        match current.write_policy(claim) {
-            WritePolicy::Refuse(Refused::Newer { found }) => {
-                return Err(format!(
-                    "library.json was written by a newer version (schema_version {found})"
-                ))
-            }
-            WritePolicy::Refuse(Refused::ReadFailed) => {
-                let why = match &current {
+        file::save(&self.path, &SPEC, claim, &bytes, self.os_hooks(), |aside| {
+            tracing::warn!(to = %aside.display(), "library.json copied aside before overwrite")
+        })
+        .map_err(|e| match e {
+            SaveError::TooLarge(e) => e.to_string(),
+            SaveError::Refused {
+                why: Refused::Newer { found },
+                ..
+            } => format!(
+                "library.json was written by a newer version (schema_version {found})"
+            ),
+            SaveError::Refused {
+                why: Refused::ReadFailed,
+                current,
+            } => {
+                let why = match current {
                     Loaded::Failed(e) => e.to_string(),
                     _ => "unreadable".to_owned(),
                 };
-                return Err(format!("library.json cannot be read: {why}"));
+                format!("library.json cannot be read: {why}")
             }
-            WritePolicy::CopyAsideFirst => {
-                let aside = copy_aside(&self.path, OS_HOOKS)
-                    .map_err(|e| format!("library.json copy aside failed: {e}"))?;
-                tracing::warn!(to = %aside.display(), "library.json copied aside before overwrite");
-            }
-            WritePolicy::Write => {}
-        }
-        self.write_file(&bytes)
-            .map_err(|e| format!("library.json write failed: {e}"))
+            SaveError::CopyAside(e) => format!("library.json copy aside failed: {e}"),
+            SaveError::Write(e) => format!("library.json write failed: {e}"),
+        })
     }
 
-    /// The atomic write — the one place the tests make a write fail ([`ConfigFile::fail_writes`]).
-    fn write_file(&self, bytes: &[u8]) -> std::io::Result<()> {
+    fn os_hooks(&self) -> OsHooks {
         #[cfg(test)]
         if let Some(why) = lock(&self.fail_writes).clone() {
-            return Err(std::io::Error::other(why));
+            return failing_write::hooks(&self.path, why);
         }
-        write_atomic(&self.path, bytes, OS_HOOKS)
+        OS_HOOKS
     }
 
-    /// Makes every following atomic write fail with `why` (`None` = write again).
+    /// Makes the atomic write of every following save fail with `why` (`None` = write again).
     #[cfg(test)]
     pub(crate) fn fail_writes(&self, why: Option<&str>) {
         *lock(&self.fail_writes) = why.map(str::to_owned);
+    }
+}
+
+/// OS hooks under which a save reads and copies aside as always and the rename of its atomic write fails.
+#[cfg(test)]
+mod failing_write {
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    use engram_dashboard_base::file::{temp_target, OsHooks};
+
+    use crate::store::OS_HOOKS;
+
+    thread_local! {
+        /// The file whose write fails, and the error. A hook is a bare `fn`, and a save runs on one thread.
+        static FAILING: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn hooks(path: &Path, why: String) -> OsHooks {
+        FAILING.set(Some((path.to_path_buf(), why)));
+        OsHooks {
+            retry,
+            sync_dir: OS_HOOKS.sync_dir,
+        }
+    }
+
+    fn retry(attempt: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+        let failure = FAILING.with_borrow(|failing| {
+            let (path, why) = failing.as_ref()?;
+            temp_stands_beside(path).then(|| io::Error::other(why.clone()))
+        });
+        match failure {
+            Some(error) => Err(error),
+            None => (OS_HOOKS.retry)(attempt),
+        }
+    }
+
+    /// Only the write's rename finds a temp file of `path` itself: the read has none, the copy aside has one of the copy's name.
+    fn temp_stands_beside(path: &Path) -> bool {
+        let name = path.file_name().and_then(|name| name.to_str());
+        std::fs::read_dir(path.parent().expect("a file in a folder"))
+            .into_iter()
+            .flatten()
+            .any(|entry| {
+                let entry = entry.expect("the folder lists").file_name();
+                temp_target(entry.to_str().expect("a UTF-8 name")) == name
+            })
     }
 }
 
@@ -849,6 +895,11 @@ mod tests {
             "the file is as it was"
         );
         assert_eq!(
+            std::fs::read_to_string(temp.path().join("library.json.corrupt")).unwrap(),
+            "not json",
+            "copied aside before the write that failed"
+        );
+        assert_eq!(
             file.view(),
             (Some(mounts.clone()), ConfigHealth::Unsaved { why }),
             "unsaved wins over corrupt and names the live setting"
@@ -862,6 +913,62 @@ mod tests {
             "not json",
             "the user's bytes are still the aside copy"
         );
+    }
+
+    /// Saves `mounts` over the corrupt file `put` left, expecting a refusal that leaves it as it is; the reason.
+    fn refused_over_corrupt(dir: &Path, mounts: &[MountSetting]) -> String {
+        let file = ConfigFile::new(&load(dir));
+        let why = file.save(mounts).unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(LIBRARY_CONFIG_FILE)).unwrap(),
+            "not json"
+        );
+        assert_eq!(
+            file.view(),
+            (
+                Some(mounts.to_vec()),
+                ConfigHealth::Unsaved { why: why.clone() }
+            )
+        );
+        why
+    }
+
+    #[test]
+    fn a_setting_past_the_cap_is_not_saved_and_nothing_is_copied_aside() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "not json");
+        let long = temp.path().join("x".repeat(SPEC.cap as usize));
+        let why = refused_over_corrupt(temp.path(), &library(MountPlace::Explicit(long)));
+        assert!(why.contains("exceeds the read cap"), "{why}");
+        assert!(!temp.path().join("library.json.corrupt").exists());
+    }
+
+    #[test]
+    fn a_corrupt_file_that_cannot_be_copied_aside_is_not_written_over() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "not json");
+        // A folder where the copy would go.
+        std::fs::create_dir(temp.path().join("library.json.corrupt")).unwrap();
+        let why = refused_over_corrupt(temp.path(), &library(MountPlace::Default));
+        assert!(why.starts_with("library.json copy aside failed: "), "{why}");
+    }
+
+    #[test]
+    fn a_file_that_became_unreadable_is_not_written_over_and_the_reason_says_why() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = ConfigFile::new(&load(temp.path()));
+        // A folder in the file's place: its read fails.
+        let path = temp.path().join(LIBRARY_CONFIG_FILE);
+        std::fs::create_dir(&path).unwrap();
+        let read_error = match file::load(&path, &SPEC, OS_HOOKS) {
+            Loaded::Failed(e) => e.to_string(),
+            other => panic!("the read fails: {other:?}"),
+        };
+        let mounts = library(MountPlace::Default);
+        let why = file.save(&mounts).unwrap_err();
+        assert_eq!(why, format!("library.json cannot be read: {read_error}"));
+        assert!(path.is_dir());
+        assert_eq!(file.view(), (Some(mounts), ConfigHealth::Unsaved { why }));
     }
 
     #[test]

@@ -4290,6 +4290,11 @@ fn a_failed_save_over_a_corrupt_file_is_unsaved_not_corrupt_and_the_next_start_f
         std::fs::read_to_string(disk.config_path()).unwrap(),
         "not json"
     );
+    assert_eq!(
+        std::fs::read_to_string(disk.config_path().with_file_name("library.json.corrupt")).unwrap(),
+        "not json",
+        "the write was reached: the copy aside comes before it"
+    );
     let status = svc.status();
     assert!(
         matches!(&status.config, ConfigHealth::Unsaved { .. }),

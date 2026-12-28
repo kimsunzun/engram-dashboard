@@ -1030,7 +1030,7 @@ pub fn send_command_outcome(peer: &Peer<ShellWire>, generation: Generation, repl
     }
 }
 
-/// Hands one frontend event to the ports (T7c — a broadcast without `request_id` goes to every webview). Which variant reaches the frontend is decided here, not in the port: `events.rs` knows only what happened and which Tauri event name carries it, and the `Error` arm logs instead of emitting — moving it into the adapter would lose that trace in the no-op assembly. Variants without a frontend effect are ignored. Names go after the frontend event with no lock held (TRD S26-window-chrome §4-3) — the real `AgentNamesSink` takes the layout lock and this function takes no state.
+/// Hands one frontend event to the ports (T7c — a broadcast without `request_id` goes to every webview). Which variant reaches the frontend is decided here, not in the port: `events.rs` knows only what happened and which Tauri event name carries it, and the `Error` arm logs instead of emitting — moving it into the adapter would lose that trace in the no-op assembly. A variant that ends here without a frontend effect is named in the last arm. Names go after the frontend event with no lock held (TRD S26-window-chrome §4-3) — the real `AgentNamesSink` takes the layout lock and this function takes no state.
 pub(crate) fn emit_broadcast(
     events: &dyn DaemonEvents,
     names: &dyn AgentNamesSink,
@@ -1084,9 +1084,40 @@ pub(crate) fn emit_broadcast(
         } => {
             tracing::warn!(%message, "daemon error event (outside a command round trip)");
         }
-        // ADR-0426: a new broadcast without an arm above is dropped here with no error; add its arm and a route test (`RuntimeChanged` is
-        //   taken earlier, in `connection.rs`).
-        _ => {}
+        // ★No `_ =>`★: a new event stops the build here until it is placed — a broadcast gets an arm above and a route test. What
+        //   follows is dropped on purpose.
+        // ADR-0426
+        //
+        // The driver's (`for_driver` sends them there, so they do not come here): one added here is added there and in
+        //   `connection.rs` `on_driver_event` too, or it is lost.
+        AgentEvent::SubscribeAck { .. }
+        | AgentEvent::ReplayComplete { .. }
+        | AgentEvent::SubscribeFailed { .. }
+        | AgentEvent::CommandRequest { .. }
+        | AgentEvent::CommandReply { .. }
+        | AgentEvent::UsageLimitsUpdated { .. }
+        | AgentEvent::RuntimeChanged { .. }
+        // The answer to one request (`protocol_state::event_reply_request_id`): the transport hands it to its caller, so it does not come
+        //   here. With nobody waiting it is reported as unmatched, but a late one to a retired request goes without a trace (ADR-0181).
+        | AgentEvent::Ack { .. }
+        | AgentEvent::AgentList { .. }
+        | AgentEvent::ProfileList { .. }
+        | AgentEvent::Snapshot { .. }
+        | AgentEvent::Created { .. }
+        | AgentEvent::Spawned { .. }
+        | AgentEvent::CommandList { .. }
+        | AgentEvent::QueuedInputs { .. }
+        | AgentEvent::QueuedInputCancelReply { .. }
+        | AgentEvent::Error {
+            request_id: Some(_),
+            ..
+        }
+        // The handshake's (`handshake.rs`).
+        | AgentEvent::Hello { .. }
+        // The daemon never sends it: live output comes as binary frames.
+        | AgentEvent::Output { .. }
+        // A real broadcast, and no window shows who holds an agent's input.
+        | AgentEvent::InputLeaseChanged { .. } => {}
     }
 }
 
@@ -2497,8 +2528,9 @@ mod tests {
         fn roster(&self, _ask: u64, _names: &[(String, String)]) {}
     }
 
-    // ADR-0426: `emit_broadcast` ends in a wildcard arm, so a missing relay compiles — this test is the guard. The
-    //   profile list rides the same broadcast path; both are what a reference-graph view re-asks on.
+    // ADR-0426: the compiler asks for an arm in `emit_broadcast`, not for the right one — an event placed among the
+    //   dropped ones compiles, and this test is the guard. The profile list rides the same broadcast path; both are what
+    //   a reference-graph view re-asks on.
     #[test]
     fn the_library_and_profile_list_broadcasts_reach_the_frontend_port() {
         let rec = Recorder::default();

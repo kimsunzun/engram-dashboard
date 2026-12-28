@@ -1,5 +1,5 @@
 //! Shared rules for data files — read decisions ([`parse`] · [`classify`] · [`load`]) · write decisions ([`Loaded::write_policy`] ·
-//! [`judge`] · [`check_cap`]) · capped reads ([`read_capped`] · [`read_capped_bytes`] · [`read_file_capped`]) · atomic writes ([`write_atomic`] ·
+//! [`judge`] · [`check_cap`]) · the whole save ([`save`]) · capped reads ([`read_capped`] · [`read_capped_bytes`] · [`read_file_capped`]) · atomic writes ([`write_atomic`] ·
 //! [`write_atomic_unless`] · [`write_atomic_new`]) · atomic copies ([`copy_atomic`] · [`copy_atomic_new`] · [`copy_aside`]) · sweeping leftover
 //! temp files ([`sweep_temps`]) · the temp-name maker ([`temp_path`]) and readers ([`is_temp_name`] · [`temp_target`]) · the
 //! containment check of a path below a root ([`resolve_within`] — ADR-0492).
@@ -9,9 +9,10 @@
 //! and the set-aside copy `<name>.corrupt`. ★The code that makes that shape ([`temp_path`] · [`copy_aside`]) and the code that reads it
 //!   (`split_temp_name`) live only here★ — change all three together (tests read back the names they made).
 //!
-//! ★"May we overwrite?" is decided again for every write, right before it, from the current file★ — one [`Loaded::write_policy`] table;
-//!   the owner drives the order (read → decide → set aside → write). A file written by a newer version and a file that
-//! failed to read are neither overwritten nor set aside. The owner's shape check ([`Spec::shape`]) runs inside [`parse`], so a broken
+//! ★"May we overwrite?" has one table, [`Loaded::write_policy`], to be asked of the current file right before the write★: a file written by
+//!   a newer version and one that failed to read are neither overwritten nor set aside. [`save`] holds the whole order (cap → read →
+//!   decide → set aside → write). An owner whose steps differ on purpose calls the pieces itself: it does something in between, writes
+//!   although the set-aside failed, or leaves a step out. The owner's shape check ([`Spec::shape`]) runs inside [`parse`], so a broken
 //!   shape is corrupt on any decision path.
 //!
 //! Folders: writes and copies create missing folders down to the target folder and sync that folder after the rename. Reads and decisions
@@ -286,6 +287,49 @@ pub fn check_cap(len: usize, spec: &Spec) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Why [`save`] did not write — the file at `path` is as it was. The owner words it.
+#[derive(Debug)]
+pub enum SaveError {
+    /// Over [`Spec::cap`] ([`check_cap`]) — the file was not even read.
+    TooLarge(io::Error),
+    /// [`Loaded::write_policy`] refused. `current` = what was read; for [`Refused::ReadFailed`] it holds the error.
+    Refused { why: Refused, current: Loaded },
+    /// The set-aside failed, so nothing was written.
+    CopyAside(io::Error),
+    /// The atomic write failed — a set-aside copy may have been made before it.
+    Write(io::Error),
+}
+
+/// Saves `bytes` as the whole file at `path` by the data-file rules: the cap, the current file read and decided on now
+/// ([`Loaded::write_policy`] with `claim`), the set-aside where that asks for it, the atomic write. ★The steps stand in this order★ —
+/// deciding after the write, or not at all, replaces a newer version's file; writing before the set-aside loses what it held.
+///
+/// `on_aside` gets the copy's place right after the set-aside, before the write — an owner's log line stands even when the write then
+/// fails or the process dies in it.
+///
+/// `claim` is the owner's: it becomes [`Claim::Adopted`] once this returned `Ok`. The owner also serializes its saves of one file.
+// ADR-0291 R6 · R8 · R16
+pub fn save(
+    path: &Path,
+    spec: &Spec,
+    claim: Claim,
+    bytes: &[u8],
+    os: OsHooks,
+    on_aside: impl FnOnce(&Path),
+) -> Result<(), SaveError> {
+    check_cap(bytes.len(), spec).map_err(SaveError::TooLarge)?;
+    let current = load(path, spec, os);
+    match current.write_policy(claim) {
+        WritePolicy::Write => {}
+        WritePolicy::CopyAsideFirst => {
+            let copy = copy_aside(path, os).map_err(SaveError::CopyAside)?;
+            on_aside(&copy);
+        }
+        WritePolicy::Refuse(why) => return Err(SaveError::Refused { why, current }),
+    }
+    write_atomic(path, bytes, os).map_err(SaveError::Write)
 }
 
 // ── Read · write machinery ──
@@ -2102,6 +2146,175 @@ mod tests {
             check_cap(65, &SPEC).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    // ── save ──
+
+    /// [`save`] with no lock retry, for a file whose set-aside is not expected.
+    fn save_in_place(path: &Path, claim: Claim, text: &str) -> Result<(), SaveError> {
+        save(path, &SPEC, claim, text.as_bytes(), ONCE, |copy| {
+            panic!("nothing to set aside, but {} was made", copy.display())
+        })
+    }
+
+    #[test]
+    fn save_refuses_a_newer_versions_file_and_leaves_it_untouched() {
+        let dir = temp_dir("save-newer");
+        let path = dir.join("agents.json");
+        let newer = r#"{"v":2,"theirs":true}"#;
+        std::fs::write(&path, newer).unwrap();
+        for claim in [Claim::Adopted, Claim::NotYet] {
+            assert!(
+                matches!(
+                    save_in_place(&path, claim, "{}"),
+                    Err(SaveError::Refused {
+                        why: Refused::Newer { found: 2 },
+                        ..
+                    })
+                ),
+                "{claim:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+            assert_eq!(names_in(&dir), ["agents.json"], "{claim:?}: no copy either");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_refuses_a_file_that_cannot_be_read_and_carries_the_read_error() {
+        const LOCKED: OsHooks = OsHooks {
+            retry: |_| Err(io::ErrorKind::PermissionDenied.into()),
+            sync_dir: |_| Ok(()),
+        };
+        let dir = temp_dir("save-unreadable");
+        let path = dir.join("agents.json");
+        std::fs::write(&path, r#"{"v":1}"#).unwrap();
+        for claim in [Claim::Adopted, Claim::NotYet] {
+            let refused = save(&path, &SPEC, claim, b"{}", LOCKED, |_| {
+                panic!("an unreadable file is not set aside")
+            });
+            assert!(
+                matches!(
+                    &refused,
+                    Err(SaveError::Refused {
+                        why: Refused::ReadFailed,
+                        current: Loaded::Failed(e),
+                    }) if e.kind() == io::ErrorKind::PermissionDenied
+                ),
+                "{claim:?}: {refused:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"v":1}"#);
+            assert_eq!(names_in(&dir), ["agents.json"], "{claim:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_takes_exactly_the_cap_and_over_it_neither_sets_aside_nor_writes() {
+        let dir = temp_dir("save-cap");
+        let path = dir.join("agents.json");
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(matches!(
+            save_in_place(&path, Claim::NotYet, &" ".repeat(65)),
+            Err(SaveError::TooLarge(e)) if e.kind() == io::ErrorKind::InvalidData
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+        assert_eq!(names_in(&dir), ["agents.json"]);
+
+        std::fs::remove_file(&path).unwrap();
+        save_in_place(&path, Claim::NotYet, &" ".repeat(64)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap().len(), 64);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A corrupt file, and a usable one this run has not claimed: at the moment the copy is told, it holds the old text and the file
+    /// still does too. An owner that claimed the file then writes it in place.
+    #[test]
+    fn save_sets_the_old_file_aside_before_the_first_write_and_not_again() {
+        for old in ["{broken", r#"{"v":1,"theirs":true}"#] {
+            let dir = temp_dir("save-aside");
+            let path = dir.join("agents.json");
+            let aside = dir.join("agents.json.corrupt");
+            std::fs::write(&path, old).unwrap();
+            let mut told = None;
+            save(&path, &SPEC, Claim::NotYet, b"{}", ONCE, |copy| {
+                assert_eq!(std::fs::read_to_string(copy).unwrap(), old);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+                told = Some(copy.to_path_buf());
+            })
+            .unwrap();
+            assert_eq!(told.as_ref(), Some(&aside), "{old}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+
+            save_in_place(&path, Claim::Adopted, r#"{"v":1}"#).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"v":1}"#);
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), old);
+            assert_eq!(names_in(&dir), ["agents.json", "agents.json.corrupt"]);
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn save_creates_a_missing_file_with_its_folder() {
+        let dir = temp_dir("save-missing");
+        let path = dir.join("state").join("agents.json");
+        save_in_place(&path, Claim::NotYet, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        assert_eq!(names_in(&dir.join("state")), ["agents.json"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_writes_nothing_when_the_copy_aside_fails() {
+        let dir = temp_dir("save-aside-fails");
+        let path = dir.join("agents.json");
+        std::fs::write(&path, "{broken").unwrap();
+        // A folder where the copy would go.
+        std::fs::create_dir(dir.join("agents.json.corrupt")).unwrap();
+        assert!(matches!(
+            save_in_place(&path, Claim::NotYet, "{}"),
+            Err(SaveError::CopyAside(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+        assert_eq!(names_in(&dir), ["agents.json", "agents.json.corrupt"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_leaves_the_old_file_when_the_write_fails() {
+        thread_local! {
+            /// How many more runs of the retry hook succeed.
+            static HELD_AFTER: Cell<u32> = const { Cell::new(0) };
+        }
+        const RUNS_OUT: OsHooks = OsHooks {
+            retry: |attempt| match HELD_AFTER.get() {
+                0 => Err(io::ErrorKind::PermissionDenied.into()),
+                left => {
+                    HELD_AFTER.set(left - 1);
+                    attempt()
+                }
+            },
+            sync_dir: |_| Ok(()),
+        };
+        // The runs before the write's rename: the read — and for a set-aside its open and its rename.
+        for (old, before_write, asides) in [(r#"{"v":1}"#, 1, 0), ("{broken", 3, 1)] {
+            let dir = temp_dir("save-write-fails");
+            let path = dir.join("agents.json");
+            std::fs::write(&path, old).unwrap();
+            HELD_AFTER.set(before_write);
+            let mut told = 0;
+            let failed = save(&path, &SPEC, Claim::Adopted, b"{}", RUNS_OUT, |_| told += 1);
+            assert!(
+                matches!(&failed, Err(SaveError::Write(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+                "{failed:?}"
+            );
+            assert_eq!(told, asides, "the copy was told before the write failed");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+            let copy = std::fs::read_to_string(dir.join("agents.json.corrupt")).ok();
+            assert_eq!(copy.as_deref(), (asides == 1).then_some(old));
+            assert_eq!(names_in(&dir).len(), 1 + asides, "no temp file is left");
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     // ── resolve_within ──
