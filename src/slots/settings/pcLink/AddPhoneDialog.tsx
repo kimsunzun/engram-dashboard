@@ -1,28 +1,25 @@
 // The one step that lets a phone in: the person compares the whole ID with the one the phone shows, gives it a name and presses [Add] (ADR-0552). The
 //   phone asked first and its key was proven on that link, so the ID is not typed here.
-// ★[Add] works on the first press★ (ADR-0547) and waits on one lock group (settings-ui rule 6). ★No answer in time infers nothing★: the dialog stays
-//   with its line, a repeat is safe (an add that landed is refused as already listed), and the state that lists the phone closes it.
+// ★[Add] works on the first press★ (ADR-0547). After no answer (`useDialogSubmit.ts`) a repeat is safe — an add that landed is refused as already
+//   listed — and the state that lists the phone closes the dialog.
 
 import { useEffect, useRef, useState } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
-import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { Dialog } from '../../../components/ui/Dialog'
-import { TextField } from '../../../components/ui/Field'
+import { ReadOnlyValue, TextField } from '../../../components/ui/Field'
+import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
-import { ReadOnlyValue } from './dialogParts'
 import { phoneNameError } from './pcName'
-import { groupId, NoticeLine, Outside, peerCall, SendButton, type Notice } from './peerUi'
+import { groupId, NoticeLine, Outside, peerCall } from './peerUi'
+import { useDialogSubmit } from './useDialogSubmit'
 
 export function AddPhoneDialog({ id, state, onClose }: { id: string; state: PeerState; onClose: () => void }) {
   useLanguage()
   const [nameText, setNameText] = useState('')
-  const [notice, setNotice] = useState<Notice | undefined>(undefined)
-  const [sent, setSent] = useState(false)
-  const wait = useDaemonWait()
   const nameField = useRef<HTMLInputElement>(null)
   useEffect(() => nameField.current?.focus(), [])
 
@@ -34,46 +31,24 @@ export function AddPhoneDialog({ id, state, onClose }: { id: string; state: Peer
 
   const name = nameText.trim()
   const nameError = phoneNameError(name)
-  const add = async () => {
-    const result = await wait.run(
-      () => {
-        setNotice(undefined)
-        setSent(true)
-        // As for a PC, an empty name is the ID end.
-        return peerCall('phoneAdd', () => runAsHuman('phones.add', { id, name: name === '' ? id.slice(-8) : name }))
-      },
-      'add',
-      { noAnswerLabel: 'pcLink.noAnswerChange' },
-    )
-    if ('busy' in result) return
-    if ('ok' in result) onClose()
-    else setNotice('noAnswer' in result ? { kind: 'line', key: 'pcLink.noAnswerChange' } : result.failed)
-  }
+  const add = useDialogSubmit({
+    // As for a PC, an empty name is the ID end.
+    send: nameError !== null ? null : () => peerCall('phoneAdd', () => runAsHuman('phones.add', { id, name: name === '' ? id.slice(-8) : name })),
+    onClose,
+  })
 
   return (
     <Dialog
       testId="phone-add-overlay"
       title={t('phones.addTitle')}
       maxWidth={440}
-      onEscape={() => {
-        if (!wait.waiting) onClose()
-      }}
-      onBack={wait.waiting ? 'must-answer' : onClose}
+      {...add.dialog}
       actions={
         <>
           <Button testId="phone-add-close" onClick={onClose}>
-            {sent ? t('pcLink.close') : t('peers.cancel')}
+            {add.sent ? t('pcLink.close') : t('peers.cancel')}
           </Button>
-          <SendButton
-            kind="main"
-            testId="phone-add-submit"
-            wait={wait}
-            tag="add"
-            disabled={nameError !== null}
-            label={t('pcLink.add')}
-            busyLabel={t('pcLink.adding')}
-            onClick={() => void add()}
-          />
+          <SendButton {...add.button} kind="main" testId="phone-add-submit" label={t('pcLink.add')} busyLabel={t('pcLink.adding')} />
         </>
       }
     >
@@ -87,15 +62,15 @@ export function AddPhoneDialog({ id, state, onClose }: { id: string; state: Peer
         label={t('pcLink.name')}
         help={t('phones.nameHelp')}
         placeholder={id.slice(-8)}
-        readOnly={wait.waiting}
+        readOnly={add.waiting}
         value={nameText}
         error={nameError !== null && t(nameError)}
         onChange={e => {
           setNameText(e.target.value)
-          setNotice(undefined)
+          add.clearNotice()
         }}
       />
-      <NoticeLine notice={notice} />
+      <NoticeLine notice={add.notice} />
     </Dialog>
   )
 }

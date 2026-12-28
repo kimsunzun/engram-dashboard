@@ -15,7 +15,7 @@
 // ★`waiting`★: a host that keeps the dialog open while the act of an answer waits gives the act's lock group. Meanwhile the acting buttons
 //   are off, Cancel says Close — it only closes the dialog, the act goes on — and is the only way out: Esc, and Enter anywhere but on
 //   it, do nothing, so a stray key cannot hide the act's outcome. `notice` = that outcome, shown while the dialog stays open.
-// ★Focus return on close stays with the host★ that opened it, as for every modal.
+// ★Focus return on close stays with the host★ that opened it, as for every modal (`useDialogReturn.ts`) — `useConfirm` has it for its caller.
 // ★Screen-only★: a confirmation is a prompt to the person and has no bus command of its own.
 // ★Style = variables only (theme-compliant)★.
 // ADR-0429 · ADR-0484
@@ -28,6 +28,7 @@ import { Button, TextLink } from './Button'
 import { WaitLabel, type DaemonWait } from './daemonWait'
 import { Dialog } from './Dialog'
 import { Checkbox } from './Field'
+import { useDialogReturn, type DialogReturn } from './useDialogReturn'
 
 /** How the person answered: the confirm button, the optional alternative, or Cancel (Esc included). */
 export type ConfirmAnswer = 'confirm' | 'alternative' | 'cancel'
@@ -210,15 +211,17 @@ export function ConfirmDialog({
 
 /**
  * "Ask with this id": `ask(options)` shows the dialog and resolves with the answer — at once with "confirm", and no dialog, when
- * `options.hideId` is in the hidden set this window has received. The caller renders `dialog` among its own content.
+ * `options.hideId` is in the hidden set this window has received. The caller renders `dialog` among its own content; `returning` = where the
+ * focus goes after it when what had it has gone.
  * ★Every ask settles★: a new ask while one is open settles the open one as "cancel" and shows a fresh dialog (its own checkbox), and so does the host unmounting.
  */
-export function useConfirm(): { ask: (options: ConfirmOptions) => Promise<ConfirmAnswer>; dialog: ReactNode } {
+export function useConfirm(returning?: DialogReturn): { ask: (options: ConfirmOptions) => Promise<ConfirmAnswer>; dialog: ReactNode } {
   const [asking, setAsking] = useState<{ options: ConfirmOptions; key: number } | null>(null)
   // The open ask and its request key — a dialog answers only for its own key, so one still on screen before its replacement renders
   //   cannot settle the newer ask.
   const pending = useRef<{ key: number; resolve: (answer: ConfirmAnswer) => void } | null>(null)
   const asks = useRef(0)
+  useDialogReturn(asking !== null, returning)
   const settle = useCallback((answer: ConfirmAnswer) => {
     const open = pending.current
     pending.current = null

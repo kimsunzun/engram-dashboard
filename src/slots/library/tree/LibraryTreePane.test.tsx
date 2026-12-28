@@ -452,6 +452,32 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await waitFor(() => expect(busCalls('library.removeMount')).toEqual([{ mount: 'team' }]))
   })
 
+  it.each([
+    ['removed', []],
+    ['renamed', [mount('crew')]],
+  ])('a folder that goes from the tree with the focus on it leaves the arrows working: %s', async (_how, after) => {
+    const view = viewOf()
+    const others = [mount('mine'), mount('ours')]
+    const out = await shown(view, [...others, mount('team')], 'team')
+    act(() => screen.getByRole('tree').focus())
+    fireEvent.keyDown(document.activeElement!, { key: 'End' })
+    const focused = () => document.activeElement?.querySelector('[data-library-tree-row]')
+    expect(focused()).toBe(row('team'))
+    out.rerender(pane(view, [...others, ...after]))
+    await waitFor(() => expect(row('team')).toBeNull())
+    expect(focused()).toBe(row('mine'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(focused()).toBe(row('ours'))
+  })
+
+  it('a folder that goes while the focus is elsewhere takes no focus', async () => {
+    const view = viewOf()
+    const out = await shown(view, [mount('team'), mount('mine')], 'team')
+    out.rerender(pane(view, [mount('mine')]))
+    await waitFor(() => expect(row('team')).toBeNull())
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('a ⚠ mount is removed at once', async () => {
     await shown(viewOf(), [mount('gone', { state: 'missing' })], 'gone')
     fireEvent.contextMenu(row('gone'))

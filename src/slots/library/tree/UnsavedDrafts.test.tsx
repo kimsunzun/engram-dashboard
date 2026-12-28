@@ -232,6 +232,32 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     expect(Number(question.style.zIndex)).toBeGreaterThan(Number(popover().style.zIndex))
   })
 
+  it.each(['confirmed', 'cancelled after the last draft went by itself'])('with its button gone too, the focus goes to what the head names: [Discard All] %s', async how => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    dirty('team/a.yaml')
+    render(
+      <>
+        <UnsavedDrafts daemonId="d" focusFallback={() => screen.getByTestId('tree')} />
+        <div data-testid="tree" tabIndex={0} />
+      </>,
+    )
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    const discard = within(popover()).getByRole('button', { name: 'Discard All' })
+    act(() => discard.focus())
+    fireEvent.click(discard)
+    const confirm = await screen.findByTestId('drafts-discard-all-confirm')
+    if (how === 'confirmed') fireEvent.click(confirm)
+    else {
+      shell.emit('drafts:changed', { daemon_id: 'd', path: 'team/a.yaml', dirty: false, saving: false })
+      await waitFor(() => expect(screen.queryByTestId('drafts-unsaved')).toBeNull())
+      expect(screen.getByRole('alertdialog').contains(document.activeElement)).toBe(true)
+      fireEvent.click(screen.getByTestId('drafts-discard-all-cancel'))
+    }
+    await waitFor(() => expect(screen.queryByTestId('drafts-unsaved')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('tree')))
+  })
+
   it('a list whose last draft went does not open by itself for the next one', async () => {
     dirty('team/a.yaml')
     render(<UnsavedDrafts daemonId="d" />)

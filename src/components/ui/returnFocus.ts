@@ -1,6 +1,9 @@
-// The one focus return of menus, popups (`usePopup.ts`) and the agent monitoring picker when they close.
+// The one focus return of what closes: menus and popups (`usePopup.ts`), dialogs (`useDialogReturn.ts`), the agent monitoring picker.
 
 import { mayTakeFocus } from './modalStack'
+
+/** Nothing has the focus: neither a press nor an action put it anywhere. */
+export const focusOnBody = () => document.activeElement === null || document.activeElement === document.body
 
 /** Focuses `el` when it may take it (`mayTakeFocus`); `true` = it did take it (a disabled or hidden element refuses). */
 function takesFocus(el: Element | null | undefined): boolean {

@@ -21,7 +21,7 @@ import { registerOpenPopup, topmostOpenPopup } from '../../keymap/openPopups'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import type { FloatingLayerProps } from './FloatingLayer'
 import { isUnderModal, modalOpen, subscribeModals } from './modalStack'
-import { returnFocus } from './returnFocus'
+import { focusOnBody, returnFocus } from './returnFocus'
 import { useTabShown } from './tabShown'
 
 export interface PopupOptions {
@@ -61,8 +61,6 @@ export interface Popup {
 
 /** No keymap runs: the window installs none (the launch-block window, `pages/LaunchBlockedPage.tsx`), or a dialog pauses it (`Modal`). */
 export const escIsOwn = () => !isKeymapInstalled() || modalOpen()
-
-const onBody = () => document.activeElement === null || document.activeElement === document.body
 
 /**
  * `ref` = the popup's element. An owner that opens a popup again in the same update as this one's close keeps the instance: that is a new
@@ -151,7 +149,7 @@ export function usePopup(ref: RefObject<HTMLElement | null>, options: PopupOptio
       // The press moves the focus itself once its event is done; only a press on nothing focusable leaves it on <body>.
       if (latest.current.opener)
         setTimeout(() => {
-          if (onBody()) giveBack()
+          if (focusOnBody()) giveBack()
         }, 0)
     }
     // Inside the popup the key is `onKeyDown`'s. A bubble listener of the document: what uses Esc deeper comes first, the page's own Esc after.
@@ -174,7 +172,7 @@ export function usePopup(ref: RefObject<HTMLElement | null>, options: PopupOptio
       release()
       leaveRegistry()
       // The focus was on the body already, or its element left with this commit.
-      if (onBody()) giveBack()
+      if (focusOnBody()) giveBack()
     }
   }, [ref, dismiss, giveBack, leaveRegistry])
 
@@ -204,7 +202,7 @@ export function usePopup(ref: RefObject<HTMLElement | null>, options: PopupOptio
   useLayoutEffect(() => {
     const uncovered = wasCovered.current && !covered
     wasCovered.current = covered
-    if (uncovered && !closed.current && onBody()) returnFocus(lastInside.current, null, () => ref.current)
+    if (uncovered && !closed.current && focusOnBody()) returnFocus(lastInside.current, null, () => ref.current)
   }, [ref, covered])
 
   const onKeyDown = useCallback(

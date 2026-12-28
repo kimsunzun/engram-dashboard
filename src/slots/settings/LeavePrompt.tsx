@@ -7,7 +7,7 @@
 //   admission order) and makes the layout tab holding that panel active.
 // ★What it shows now is its question★ (`questionKey`, ADR-0547): the question comes in place of the wait, so its first second is held — a press
 //   meant for [Cancel] of the wait must not answer it unread.
-// ★On close the focus returns to the leave control★ — or the text field — that held it when the leave was asked, as `PcDialogHost` does.
+// ★On close the focus returns to the leave control★ — or the text field — that held it when the leave was asked.
 // ★A registration that goes or is replaced closes the prompt as Cancel★, so the action never runs on slot ids resolved before the change. While
 //   a failure shows it stays, with [Leave] off: its text may be the only place the outcome shows.
 
@@ -16,34 +16,21 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '../../components/ui/Button'
 import type { RunResult } from '../../components/ui/daemonWait'
 import { Dialog } from '../../components/ui/Dialog'
-import { mayTakeFocus } from '../../components/ui/modalStack'
 import { Spinner } from '../../components/ui/Spinner'
+import { useDialogReturn } from '../../components/ui/useDialogReturn'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { tabSlotIds, useViewStore } from '../../store/viewStore'
 import { askedLeave, registrationOf, subscribeLeave, type AskedLeave } from './leaveCheck'
 import { RunLine } from './pcLink/peerUi'
 
-/**
- * Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. When the prompt closes the focus goes
- * back to what held it when the leave was asked (the leave control, or the text field the leave blurred), if that may take it (`mayTakeFocus`).
- */
+/** Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. */
 export default function LeavePrompt({ label }: { label: string }) {
   const leave = useSyncExternalStore(subscribeLeave, askedLeave)
-  const shown = useRef<AskedLeave | null>(null)
-  const returnTo = useRef<Element | null>(null)
-  if (shown.current !== leave) {
-    // Read in render, before the prompt's modal layer makes the opener inert (and drops its focus).
-    if (shown.current === null && leave !== null) returnTo.current = leave.field ?? document.activeElement
-    shown.current = leave
-  }
-  const open = leave !== null
-  useEffect(() => {
-    if (open) return
-    const el = returnTo.current
-    returnTo.current = null
-    if (mayTakeFocus(el)) el.focus()
-  }, [open])
+  // The text field the leave blurred: what had the focus as the prompt opened is not it any more.
+  const field = useRef<HTMLElement | null>(null)
+  if (leave !== null) field.current = leave.field
+  useDialogReturn(leave !== null, { opener: () => field.current })
   return leave === null ? null : <Prompt key={leave.id} leave={leave} label={label} />
 }
 

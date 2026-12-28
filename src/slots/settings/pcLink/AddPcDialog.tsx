@@ -43,12 +43,13 @@ import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { Dialog } from '../../../components/ui/Dialog'
 import { TextArea, TextField } from '../../../components/ui/Field'
+import { SendButton } from '../../../components/ui/SendButton'
 import { Spinner } from '../../../components/ui/Spinner'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, pcsMayLink, peerCall, SendButton, Sentence, type Notice } from './peerUi'
+import { groupId, NoticeLine, pcsMayLink, peerCall, Sentence, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in

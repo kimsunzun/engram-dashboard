@@ -20,6 +20,7 @@ import { Button } from '../../../components/ui/Button'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import type { Rect } from '../../../components/ui/floatingPlacement'
 import { PopupSurface } from '../../../components/ui/PopupSurface'
+import { focusOnBody, returnFocus } from '../../../components/ui/returnFocus'
 import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
 import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
@@ -30,23 +31,26 @@ async function showPreset(path: string): Promise<void> {
   await runLibraryScreenCommand('libraryView.reveal', { path, preset: true })
 }
 
-export default function UnsavedDrafts({ daemonId }: { daemonId: string | null }) {
+/** `focusFallback` = what gets the focus when the list goes with its last draft, its button too. */
+export default function UnsavedDrafts({ daemonId, focusFallback }: { daemonId: string | null; focusFallback?: () => HTMLElement | null }) {
   useEffect(() => {
     if (daemonId !== null) watchDrafts(daemonId)
   }, [daemonId])
   const { rows, unwritten } = useUnsavedDrafts(daemonId)
-  const { ask, dialog } = useConfirm()
   const [open, setOpen] = useState<Rect | null>(null)
   /** Why a row did not save in the last Save All, by path identity. */
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map())
   const [line, setLine] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const { ask, dialog } = useConfirm({ fallback: () => buttonRef.current ?? focusFallback?.() ?? null })
   const nothing = daemonId === null || (rows.length === 0 && !unwritten)
   // The list went with its last draft: the next one shows the button again, not the list.
   useEffect(() => {
-    if (nothing) setOpen(null)
-  }, [nothing])
+    if (!nothing || open === null) return
+    setOpen(null)
+    if (focusOnBody()) returnFocus(null, null, focusFallback)
+  }, [nothing]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (nothing) return dialog
 

@@ -3,13 +3,11 @@
 //   `onClose` is called; `PcDialogHost` renders the dialog for `request` (`AddPcDialog.tsx`, `EditPcDialog.tsx` — each a modal of
 //   the shared `Modal`). ★Every request is a new dialog★: a new object (a new press) remounts it, so typed values and the add dialog's wait
 //   start again.
-// ★The focus goes back to what had it when the dialog opened★ (the button that opened it, or its menu), after the dialog is gone — if that element
-//   is still there and may take it (`mayTakeFocus`: not while another modal is open over it).
 
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
-import { mayTakeFocus } from '../../../components/ui/modalStack'
+import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { AddPcDialog } from './AddPcDialog'
 import { AddPhoneDialog } from './AddPhoneDialog'
 import { EditPcDialog } from './EditPcDialog'
@@ -33,19 +31,8 @@ export interface PcDialogHostProps {
 export function PcDialogHost({ request, state, onClose }: PcDialogHostProps) {
   // One number per request object — the dialog's key.
   const shown = useRef<{ request: PcDialogRequest | null; key: number }>({ request: null, key: 0 })
-  const returnTo = useRef<Element | null>(null)
-  if (shown.current.request !== request) {
-    // Read in render, before the dialog's modal layer makes the opener inert (and drops its focus).
-    if (shown.current.request === null && request !== null) returnTo.current = document.activeElement
-    shown.current = { request, key: shown.current.key + 1 }
-  }
-  const open = request !== null
-  useEffect(() => {
-    if (open) return
-    const el = returnTo.current
-    returnTo.current = null
-    if (mayTakeFocus(el)) el.focus()
-  }, [open])
+  if (shown.current.request !== request) shown.current = { request, key: shown.current.key + 1 }
+  useDialogReturn(request !== null)
   if (request === null) return null
   const { key } = shown.current
   switch (request.kind) {

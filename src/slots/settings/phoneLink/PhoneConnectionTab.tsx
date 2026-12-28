@@ -18,6 +18,7 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait, WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { copyText } from '../../../lib/copyText'
@@ -62,6 +63,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
   const { wait, refused, press } = useBandPress(JSON.stringify(view))
   const askNow = view === null ? null : askNowAction(view)
   useSaysNoPc(pc === null)
+  useDialogReturn(asking && pc !== null)
   const add = () => usePhoneLinkStore.getState().openDialog('add')
   return (
     <SettingsGroup
@@ -230,12 +232,7 @@ function NewIdRow({ page }: { page: RefObject<HTMLElement | null> }) {
   const wait = useDaemonWait()
   const [asking, setAsking] = useState(false)
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
-  const wasAsking = useRef(false)
-  // Back to the button that opened it — after the dialog is gone, once the window is no longer inert.
-  useEffect(() => {
-    if (wasAsking.current && !asking) sectionOf(page, 'phone-new-id')?.focus()
-    wasAsking.current = asking
-  }, [asking]) // eslint-disable-line react-hooks/exhaustive-deps
+  useDialogReturn(asking, { fallback: () => sectionOf(page, 'phone-new-id') })
   const make = async () => {
     const result = await wait.run(() => {
       setNotice(undefined)

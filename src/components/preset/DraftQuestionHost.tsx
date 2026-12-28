@@ -8,11 +8,13 @@ import { useEffect } from 'react'
 import { t } from '../../i18n'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { useDaemonWait } from '../ui/daemonWait'
+import { useDialogReturn } from '../ui/useDialogReturn'
 import { giveUpClose, useDraftQuestion, type DraftQuestion } from './draftClose'
 
 export default function DraftQuestionHost() {
   const question = useDraftQuestion()
   useEffect(() => giveUpClose, [])
+  useDialogReturn(question !== null)
   // Keyed by draft: a save still out when its close was given up holds nothing of the next question, and the next draft is a new question
   //   (ADR-0547) — the line why an answer did not go through is not one.
   return question === null ? null : <Question key={question.key} question={question} />

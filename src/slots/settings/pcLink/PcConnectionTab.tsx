@@ -33,6 +33,7 @@ import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
@@ -837,12 +838,7 @@ function NewKeyRow({
 }) {
   const wait = useDaemonWait()
   const [asking, setAsking] = useState(false)
-  const wasAsking = useRef(false)
-  // Back to the button that opened it, not to the page — after the dialog is gone, once the window is no longer inert.
-  useEffect(() => {
-    if (wasAsking.current && !asking) sectionOf(page, 'pc-new-key')?.focus()
-    wasAsking.current = asking
-  }, [asking]) // eslint-disable-line react-hooks/exhaustive-deps
+  useDialogReturn(asking, { fallback: () => sectionOf(page, 'pc-new-key') })
   const close = () => setAsking(false)
   const make = async () => {
     const done = await act(null, 'newKey', 'peers.regenerateKey', undefined, {
