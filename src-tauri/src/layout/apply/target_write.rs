@@ -2,7 +2,7 @@ use std::fmt::Display;
 
 use uuid::Uuid;
 
-use crate::layout::manager::ViewManager;
+use crate::layout::manager::{ViewId, ViewManager};
 use crate::layout::rows::LayoutRow;
 use crate::layout::target::{locate, LocateError, Located, Target};
 use crate::layout::LayoutState;
@@ -52,4 +52,13 @@ pub(super) fn locate_slot(
     let at = locate(mgr, target)?;
     let slot = at.slot.ok_or(TargetError::NotASlot)?;
     Ok((at, slot))
+}
+
+// What a one-body write picks for its target edition: (the tab, the area, the resolved place for the caller).
+pub(super) fn pick_slot(
+    mgr: &ViewManager,
+    target: &Target,
+) -> Result<(ViewId, Uuid, Located), TargetError> {
+    let (at, slot) = locate_slot(mgr, target)?;
+    Ok((at.view, slot, at))
 }
