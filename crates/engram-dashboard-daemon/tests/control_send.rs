@@ -39,10 +39,30 @@ use engram_dashboard_messaging::service::MessagingService;
 #[path = "support/acp_live.rs"]
 mod acp_live;
 
-struct NoopSink;
-impl StatusSink for NoopSink {
-    fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+/// How each incarnation of this process ended. The manager drops a dead agent's row right after its end, so [`link_ready`] reads the
+///   status here.
+static ENDED: Mutex<Vec<(AgentId, u32, AgentStatus)>> = Mutex::new(Vec::new());
+
+struct EndLog;
+impl StatusSink for EndLog {
+    fn status_changed(&self, id: AgentId, status: AgentStatus, epoch: u32) {
+        if matches!(
+            status,
+            AgentStatus::Exited { .. } | AgentStatus::Failed { .. } | AgentStatus::Killed
+        ) {
+            ENDED.lock().unwrap().push((id, epoch, status));
+        }
+    }
     fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+}
+
+fn ended_as(id: AgentId, epoch: u32) -> Option<AgentStatus> {
+    ENDED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(i, e, _)| (*i, *e) == (id, epoch))
+        .map(|(_, _, status)| status.clone())
 }
 
 /// Where the relay collector is tied to the process lifetime.
@@ -174,7 +194,7 @@ async fn wire_with(
     let idle_coalescer = Arc::new(engram_dashboard_daemon::messaging_host::IdleCoalescer::new());
     let sink: Arc<dyn StatusSink> = Arc::new(
         engram_dashboard_daemon::messaging_host::MessagingFlushSink::new_test(
-            Box::new(NoopSink),
+            Box::new(EndLog),
             flush_tx.clone(),
             idle_coalescer.clone(),
         ),
@@ -253,6 +273,40 @@ async fn post_send(
     (status, text)
 }
 
+/// Waits until the ACP link of this incarnation is ready — ADR-0475 decision 12: the link holds its handshake inside a turn (the turn
+///   table shows the publication in one), and mail sent before that turn folds parks. The `Err` says why it is not ready. An
+///   incarnation has an entry in the turn table from its publication to its end, so no entry = it ended, not "ready".
+async fn link_ready(manager: &AgentManager, id: AgentId, epoch: u32) -> Result<(), String> {
+    let folded = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match manager.turns().get(id, epoch) {
+                Some(turn) if turn.in_turn => {}
+                Some(_) => return true,
+                None => return false,
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    match folded {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            // The end takes the turn entry away just before it reports the status.
+            wait_until(Duration::from_secs(5), || ended_as(id, epoch).is_some());
+            Err(match ended_as(id, epoch) {
+                Some(status) => {
+                    format!("the agent ended before its ACP link was ready: {status:?}")
+                }
+                None => {
+                    "the agent ended before its ACP link was ready, and its status was not reported"
+                        .to_string()
+                }
+            })
+        }
+        Err(_) => Err("the agent is alive, but its ACP link was not ready within 30s".to_string()),
+    }
+}
+
 /// Starts a built-in claude chat agent over ACP (a manager from [`wire_live`]) working in `data_dir`'s `work` folder. Returns
 ///   once the agent is listed, its ACP link is ready **and its appearance flush has returned** — the first send after this
 ///   neither parks behind the handshake nor races that appearance drain.
@@ -286,23 +340,9 @@ async fn spawn_json_agent(
     }) {
         return None;
     }
-    // ADR-0475 decision 12: the ACP link holds its handshake inside a turn (the turn table shows the publication in one), so
-    //   mail sent before the link is ready parks; the first send waits for that turn to fold.
-    let ready = tokio::time::timeout(Duration::from_secs(30), async {
-        while manager
-            .turns()
-            .in_turn_snapshot()
-            .iter()
-            .any(|(id, _, _)| *id == info.id)
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert!(
-        ready.is_ok(),
-        "[{name}] the ACP link of the spawned agent was not ready within 30s"
-    );
+    if let Err(why) = link_ready(manager, info.id, info.epoch).await {
+        panic!("[{name}] {why}");
+    }
     // The spawn's appearance flush can take the first send's letter into its batch, and that send then answers `pending` (spec §6 ㉯).
     // Async wait: on a current-thread runtime the flush lane is polled only while this test awaits.
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1893,6 +1933,45 @@ async fn c2_a_recipient_that_dies_mid_turn_leaves_no_busy_ghost() {
             .all(|(id, _, _)| *id != b_id),
         "it must not remain in the list the cap sweep scans either (prevents repeated doorbells to a dead agent)"
     );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+    handle.shutdown().await;
+}
+
+// ── The live cases' ready wait tells an agent that ended from a ready one (no claude needed) ─────────────────────
+// Neither is in a turn, so a dead agent taken for a ready one fails later under another name.
+#[tokio::test]
+async fn the_ready_wait_names_the_end_of_an_agent_that_died_in_its_handshake() {
+    use engram_dashboard_agent::types::TerminalReason;
+
+    let (manager, _registry, _base, data_dir, handle, _messaging, _busy) = wire("ready-wait").await;
+    let in_turn = || OutputEvent::TextDelta {
+        text: "handshake".to_string(),
+        turn_id: None,
+        message_id: None,
+    };
+
+    let (dying, _captured, core) = obs_seam::insert_observed_seam_recipient(&manager, false);
+    core.emit(in_turn());
+    // `join!` polls the wait first, so it sees the turn before the agent ends in it.
+    let (dead, ()) = tokio::join!(link_ready(&manager, dying, 0), async {
+        core.finish(TerminalReason::Error("the adapter is gone".to_string()));
+    });
+    let why = dead.expect_err("an agent that ended is not ready");
+    assert!(
+        why.contains("Failed") && why.contains("the adapter is gone"),
+        "the message names how the agent ended: {why}"
+    );
+
+    let (living, _captured, core) = obs_seam::insert_observed_seam_recipient(&manager, false);
+    core.emit(in_turn());
+    let (ready, ()) = tokio::join!(link_ready(&manager, living, 0), async {
+        core.emit(OutputEvent::MessageDone {
+            turn_id: None,
+            message_id: None,
+        });
+    });
+    assert_eq!(ready, Ok(()), "a turn that folded = ready");
 
     let _ = std::fs::remove_dir_all(&data_dir);
     handle.shutdown().await;

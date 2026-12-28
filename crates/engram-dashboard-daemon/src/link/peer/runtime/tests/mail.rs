@@ -526,6 +526,36 @@ fn count(n: &std::sync::atomic::AtomicU64) -> u64 {
     n.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Whether A has answered every directory resync request it read on its chosen link to B.
+fn resync_idle(a: &Hosted, b: &Hosted) -> bool {
+    let Some(key) = lock(&a.link.core.book).chosen(&b.id) else {
+        return false;
+    };
+    lock(&a.link.core.resyncs)
+        .links
+        .get(&key)
+        .is_some_and(|r| r.last.is_some() && !r.running)
+}
+
+/// Waits until the publisher's first recompute — the one every start rings for — is counted. Before that, a baseline of `publishes`,
+///   `rechecks` or `dir_sent` can be followed by that recompute instead of the one the test rings for.
+async fn first_recompute_over(pc: &Hosted) {
+    wait_for("the first recompute is over", || {
+        count(&pc.link.core.publishes) > 0
+    })
+    .await;
+}
+
+/// Waits until A owes B no directory frame, on a pair from [`link_up`] once B holds A's directory. A's answer to a resync request is a
+///   frame sent without any change, and it can come after that: B asks once as it chooses the link, and once more if a delta reaches it
+///   before a snapshot. B may hold the directory just before it sends the first request (`refresh_routes` records the chosen link, then
+///   asks), so [`resync_idle`] wants an answer given (`last`), not only none running.
+async fn no_directory_frame_due(a: &Hosted, b: &Hosted) {
+    first_recompute_over(a).await;
+    flushed(b, a).await;
+    wait_for("A answered B's resync requests", || resync_idle(a, b)).await;
+}
+
 /// A coalesced burst of rings is one recompute; a ring with no change sends no directory frame at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rings_without_a_change_send_no_directory_frame() {
@@ -536,6 +566,7 @@ async fn rings_without_a_change_send_no_directory_frame() {
         row_of(&b.link, &a.id).agents == Some(vec![alice.clone()])
     })
     .await;
+    no_directory_frame_due(&a, &b).await;
     let sent = count(&a.link.core.dir_sent);
     let publishes = count(&a.link.core.publishes);
     for _ in 0..5 {
@@ -651,6 +682,7 @@ async fn nothing_goes_to_a_pc_once_it_is_removed() {
         row_of(&b.link, &a.id).agents == Some(vec![alice.clone()])
     })
     .await;
+    no_directory_frame_due(&a, &b).await;
     // Stall A's actor, so the removal is published but not yet carried out.
     let (release, stall) = oneshot::channel();
     a.link.core.tx.send(Msg::Stall(stall)).ok().unwrap();
@@ -905,7 +937,8 @@ async fn copy_rows_that_now_name_a_local_agent_are_dropped() {
         row_of(&a.link, &b.id).agents == Some(vec![twin.clone()])
     })
     .await;
-    // A directory read that leaves this PC's ids as they were does not re-check the copies.
+    // The first read always re-checks them; one that leaves this PC's ids as they were does not.
+    first_recompute_over(&a).await;
     let rechecks = count(&a.link.core.rechecks);
     let publishes = count(&a.link.core.publishes);
     a.bell.ring();
@@ -972,19 +1005,11 @@ async fn a_resync_request_during_an_answer_gets_one_more_answer_an_interval_late
         Vec::new(),
     )
     .await;
-    let key = lock(&a.link.core.book).chosen(&b.id).unwrap();
-    let idle = || {
-        lock(&a.link.core.resyncs)
-            .links
-            .get(&key)
-            .is_some_and(|r| r.last.is_some() && !r.running)
-    };
-    wait_for("A answered B's first resync and is idle", idle).await;
-    wait_for("A published its directory and B holds it", || {
-        count(&a.link.core.publishes) > 0
-            && row_of(&b.link, &a.id).agents.is_some_and(|r| r.len() == 1)
+    wait_for("B holds A's directory", || {
+        row_of(&b.link, &a.id).agents.is_some_and(|r| r.len() == 1)
     })
     .await;
+    no_directory_frame_due(&a, &b).await;
     let (reached, sending) = oneshot::channel();
     let (release, hold) = oneshot::channel();
     *lock(&a.link.core.resync_hold) = Some((reached, hold));
@@ -1012,7 +1037,7 @@ async fn a_resync_request_during_an_answer_gets_one_more_answer_an_interval_late
         "answered {:?} after the first ended — not an interval",
         released.elapsed()
     );
-    wait_for("A is idle again", idle).await;
+    wait_for("A is idle again", || resync_idle(&a, &b)).await;
     assert_eq!(
         count(&a.link.core.dir_sent),
         sent + 2,
@@ -1087,6 +1112,7 @@ async fn a_row_checked_before_this_pcs_ids_changed_is_checked_again_when_applied
         row_of(&a.link, &b.id).agents == Some(Vec::new())
     })
     .await;
+    first_recompute_over(&a).await;
     let (reached_tx, reached) = std::sync::mpsc::channel();
     let (release, hold) = std::sync::mpsc::channel();
     *lock(&a.link.core.dir_hold) = Some((twin.id.clone(), reached_tx, hold));
