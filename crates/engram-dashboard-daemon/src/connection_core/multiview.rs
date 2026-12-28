@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_agent::types::AgentId;
+use engram_dashboard_base::sync;
 
 use crate::conn_port::ConnId;
 
@@ -11,7 +12,8 @@ use crate::conn_port::ConnId;
 // and whether to pass): resize negotiation (tmux smallest: the PTY fits the min cols/rows of all the agent's viewports) and the
 // input lease (Zellij explicit lease: one connection holds one agent's input authority).
 //
-// Concurrency: Arc<Mutex>. ★No manager.resize/await call while holding the lock★ — compute, release, then call the manager (core §10 lock order).
+// Concurrency: Arc<Mutex>. ★No manager.resize/await call while holding the state lock★ — compute, release, then call the manager (core §10 lock order).
+// An agent's `applying` lock is the one held over a resize; it is taken before the state lock, never under it, and only on a blocking thread.
 
 #[derive(Clone, Default)]
 pub struct MultiViewState {
@@ -20,8 +22,15 @@ pub struct MultiViewState {
 
 #[derive(Default)]
 struct MultiViewInner {
-    viewports: HashMap<AgentId, HashMap<String, (u16, u16)>>,
+    viewports: HashMap<AgentId, Viewports>,
     leases: HashMap<AgentId, ConnId>,
+}
+
+#[derive(Default)]
+struct Viewports {
+    sizes: HashMap<String, (u16, u16)>,
+    /// Held from reading the agreed size to the end of applying it ([`MultiViewState::apply_agreed_size`]).
+    applying: Arc<Mutex<()>>,
 }
 
 pub(super) enum LeasePass {
@@ -34,33 +43,52 @@ impl MultiViewState {
         Self::default()
     }
 
-    /// `None` = no registered viewport (theoretically always `Some`, one was just inserted).
     pub(super) fn set_viewport(
         &self,
         agent_id: AgentId,
         viewport_id: String,
         cols: u16,
         rows: u16,
-    ) -> Option<(u16, u16)> {
+    ) {
         let mut g = self.inner.lock().expect("multiview poisoned");
         g.viewports
             .entry(agent_id)
             .or_default()
+            .sizes
             .insert(viewport_id, (cols, rows));
-        smallest(g.viewports.get(&agent_id))
     }
 
-    /// Returns (agent_id, `Some(min)` = smallest of the remaining viewports / `None` = no viewport now).
-    pub fn remove_conn_viewports(
+    /// Calls `resize` with the size agreed on now; `None` = no viewport is left, nothing called.
+    ///
+    /// ★The size is read here and not by the caller★, and two calls for one agent do not overlap from the read to the end of `resize`: however the jobs of
+    ///   several viewers are scheduled, the last one applies the latest size. `resize` may wait long — call it only on a blocking thread.
+    /// Not covered: an agent whose last viewer left and came back during such a wait gets a new lock; the two resizes then queue in the terminal itself.
+    // ADR-0562
+    pub(super) fn apply_agreed_size<R>(
         &self,
-        owned: &[(AgentId, String)],
-    ) -> Vec<(AgentId, Option<(u16, u16)>)> {
+        agent_id: AgentId,
+        resize: impl FnOnce(u16, u16) -> R,
+    ) -> Option<R> {
+        let applying = {
+            let g = self.inner.lock().expect("multiview poisoned");
+            g.viewports.get(&agent_id)?.applying.clone()
+        };
+        let _turn = sync::lock(&applying);
+        let (cols, rows) = {
+            let g = self.inner.lock().expect("multiview poisoned");
+            smallest(g.viewports.get(&agent_id))?
+        };
+        Some(resize(cols, rows))
+    }
+
+    /// Returns the agents it took a viewport from.
+    pub(super) fn remove_conn_viewports(&self, owned: &[(AgentId, String)]) -> Vec<AgentId> {
         let mut g = self.inner.lock().expect("multiview poisoned");
         let mut affected: Vec<AgentId> = Vec::new();
         for (agent_id, viewport_id) in owned {
             if let Some(m) = g.viewports.get_mut(agent_id) {
-                m.remove(viewport_id);
-                if m.is_empty() {
+                m.sizes.remove(viewport_id);
+                if m.sizes.is_empty() {
                     g.viewports.remove(agent_id);
                 }
                 if !affected.contains(agent_id) {
@@ -69,9 +97,6 @@ impl MultiViewState {
             }
         }
         affected
-            .into_iter()
-            .map(|a| (a, smallest(g.viewports.get(&a))))
-            .collect()
     }
 
     /// Ok(true)=newly acquired (state change), Ok(false)=this conn already holds (idempotent), Err=another conn holds.
@@ -140,9 +165,8 @@ impl crate::control::commands::InputLease for MultiViewState {
     }
 }
 
-fn smallest(views: Option<&HashMap<String, (u16, u16)>>) -> Option<(u16, u16)> {
-    let m = views?;
-    let mut it = m.values();
+fn smallest(views: Option<&Viewports>) -> Option<(u16, u16)> {
+    let mut it = views?.sizes.values();
     let &(mut c, mut r) = it.next()?;
     for &(vc, vr) in it {
         c = c.min(vc);

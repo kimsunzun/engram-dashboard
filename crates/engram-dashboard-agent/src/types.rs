@@ -1221,6 +1221,13 @@ pub trait OutputSink: Send + Sync + 'static {
     // ADR-0231
     fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError>;
     fn sink_id(&self) -> SinkId;
+    /// Hands the sink its line to the agent's pause gate — once per subscription, under the subscribers lock and before anything is
+    ///   sent for that subscription (the first replay frame, `subscribe_from`'s `on_ready`).
+    /// ★This is how a sink slows a terminal down — never by waiting in [`Self::send`]★: it reports "behind" when too much of what it
+    ///   took has not gone out, and "free" once it has. A sink that reported "behind" must report "free" on every way its backlog can
+    ///   end, or the agent stays paused until the subscription is removed. Default = a sink that does not count is never behind.
+    // ADR-0562
+    fn attach_backlog(&self, _reporter: crate::output_pause::BacklogReporter) {}
 }
 
 /// Agent status change notification abstraction — pty/ notifies the upper layer without an AppHandle

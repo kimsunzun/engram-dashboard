@@ -46,6 +46,8 @@ mod link;
 #[cfg(test)]
 mod log_capture;
 pub mod messaging_host;
+// ADR-0562
+mod output_backlog;
 #[cfg(test)]
 mod panic_hook_tests;
 pub mod peer_state;
@@ -1631,7 +1633,7 @@ mod tests {
         let vendor = usage_service::fakes::vendors()[0].0;
         let (probe, _gate) = usage_service::fakes::gated_probe(vendor, 10.0, 2_000_000_000);
         let usage = usage_service::fakes::service(vec![probe], Arc::new(OsUsageClock::new()));
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = test_doubles::frame_channel(8);
         let frames: Arc<dyn FrameSink> = Arc::new(test_doubles::FakeFrameSink::new(tx));
         usage.attach(1, agent_conn::ConnUsageOutlet::new(frames));
         usage.replace_subscription(1, [vendor].into());

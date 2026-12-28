@@ -2407,6 +2407,11 @@ impl FrameSink for ReplyCatcher {
         seat.send(reply).map_err(|_| FrameError)
     }
 
+    fn try_send_counted(&self, bytes: Vec<u8>, _permit: Box<dyn Send>) -> Result<(), FrameError> {
+        // No queue here — the frame is gone when this returns, and its permit with it.
+        self.try_send(Frame::Binary(bytes))
+    }
+
     fn send(&self, frame: Frame) -> futures_util::future::BoxFuture<'_, Result<(), FrameError>> {
         Box::pin(std::future::ready(self.try_send(frame)))
     }
@@ -2416,7 +2421,7 @@ impl FrameSink for ReplyCatcher {
 pub(crate) mod tests {
     use super::*;
     use crate::conn_port::FrameSink;
-    use crate::test_doubles::FakeFrameSink;
+    use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx};
     use engram_dashboard_base::time::ManualClock;
     use engram_dashboard_command::{CommandDecl, OwnerToken};
     use serde_json::json;
@@ -2446,13 +2451,13 @@ pub(crate) mod tests {
         )
     }
 
-    fn sink_with_inbox() -> (Arc<dyn FrameSink>, mpsc::Receiver<Frame>) {
+    fn sink_with_inbox() -> (Arc<dyn FrameSink>, FrameRx) {
         sink_with_capacity(16)
     }
 
     /// An outlet made with a given capacity — set small it can make **saturation** (a state where nothing can be put in).
-    fn sink_with_capacity(capacity: usize) -> (Arc<dyn FrameSink>, mpsc::Receiver<Frame>) {
-        let (tx, rx) = mpsc::channel::<Frame>(capacity);
+    fn sink_with_capacity(capacity: usize) -> (Arc<dyn FrameSink>, FrameRx) {
+        let (tx, rx) = frame_channel(capacity);
         (Arc::new(FakeFrameSink::new(tx)), rx)
     }
 
@@ -2494,7 +2499,7 @@ pub(crate) mod tests {
     /// ★Put a cap on the wait — if delivery breaks it must be **a failure, not a hang**★
     /// What these tests measure is "does that frame come to that connection", so in an implementation where the reply leaks to a wrong connection this never wakes. An unbounded wait looks **as if stuck** on the runner and does not say which assertion was wrong.
     /// ★The cap is not a criterion★ — the normal path wakes at once so this value is only a means of observing "it is broken" and is set generously so a slow runner gives no false positive.
-    async fn next_event(rx: &mut mpsc::Receiver<Frame>) -> AgentEvent {
+    async fn next_event(rx: &mut FrameRx) -> AgentEvent {
         let frame = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
             .expect("exceeded the cap waiting for a frame — the delivery does not come to this connection")
@@ -2503,7 +2508,7 @@ pub(crate) mod tests {
     }
 
     /// A roster with one owner attached holding one name + the place that receives the frames sent to that owner.
-    fn roster_with_owner(conn_id: ConnId, name: &str) -> (CommandRoster, mpsc::Receiver<Frame>) {
+    fn roster_with_owner(conn_id: ConnId, name: &str) -> (CommandRoster, FrameRx) {
         let roster = CommandRoster::new();
         let (sink, inbox) = sink_with_inbox();
         roster.attach(conn_id, &sink);
@@ -2522,7 +2527,7 @@ pub(crate) mod tests {
     }
 
     /// Puts the asking connection on the roster — the reply goes out through that connection's outlet.
-    fn attach_caller(roster: &CommandRoster, conn_id: ConnId) -> mpsc::Receiver<Frame> {
+    fn attach_caller(roster: &CommandRoster, conn_id: ConnId) -> FrameRx {
         let (sink, inbox) = sink_with_inbox();
         roster.attach(conn_id, &sink);
         inbox
@@ -4195,7 +4200,7 @@ pub(crate) mod tests {
         conn_id: ConnId,
         name: &str,
         agent_args: &[&str],
-    ) -> (CommandRoster, mpsc::Receiver<Frame>) {
+    ) -> (CommandRoster, FrameRx) {
         let roster = CommandRoster::new();
         let (sink, inbox) = sink_with_inbox();
         roster.attach(conn_id, &sink);
@@ -4222,8 +4227,8 @@ pub(crate) mod tests {
 
     /// It was not relayed and an answer came — returns that answer's error.
     async fn refused_without_relay(
-        caller_inbox: &mut mpsc::Receiver<Frame>,
-        owner_inbox: &mut mpsc::Receiver<Frame>,
+        caller_inbox: &mut FrameRx,
+        owner_inbox: &mut FrameRx,
         deliveries: &CommandDeliveries,
         request_id: RequestId,
     ) -> CommandError {
@@ -5876,7 +5881,7 @@ pub(crate) mod tests {
         reply_from_wire(raw).expect("the reply the daemon wrapped unpacks")
     }
 
-    async fn envelope_from(inbox: &mut mpsc::Receiver<Frame>) -> CommandEnvelope {
+    async fn envelope_from(inbox: &mut FrameRx) -> CommandEnvelope {
         match next_event(inbox).await {
             AgentEvent::CommandRequest { envelope } => opened(&envelope),
             other => panic!("an envelope must come: {other:?}"),

@@ -1,79 +1,57 @@
-# Code clean-up and load topics (S76 - S83) are merged; terminal output batching (S84) waits for a look at how other apps do it, then split two more files
+# S87 (T-80): design reviewed, nothing built - next is coding the pause of a terminal that outruns the app
 
-## Know first
-- The user asked for the hand-over and for the next session to go on with the work: 「ㅇㅇ 핸드오프? 할 수 있으면 핸드오프 하고 그 다음 세션에서 그것까지 작업 진행하면 될듯?」 - "that" = splitting `service.rs` and `ops.rs` too. After the load report, start when they say go.
-- Finish talking before starting work: 「뭔소리야 아직 얘기 다 안끝냈는데 일은 왜 진행해」. Do the obvious without asking, ask only what needs them: 「ㅇㅇ 뻔한건 넣어. 물어볼건 물어보고.」
-- Explain by what happens on screen; the user did not know the terms "batching", "streaming redraw". Reply in Korean, short, answer first.
-- The logged-in account changed on 2026-12-27 (now nm-fc.com); the user said to go on with it. Git still commits as kimsunzun@naver.com.
-- Branches cut before 2026-12-27 (S75 mobile, S78, S79) conflict in the five split files: `docs/process/S82-split-large-files/merging-older-branches.md`.
+## What to know first
+- The user wants the build started in a fresh session, and gave the go-ahead: 「문제없으면 진행해. 쭉쭉」, 「알아서 진행하고」, 「알아서혀」. No further question is needed before coding.
+- They are learning this topic: explain with a picture, short sentences, one thing at a time; they stop long or abstract answers. Their page = `docs/process/S87-output-pause/spec-brief.html` (Korean).
+- S78 (tracking sweep, about 30 rows) is merged: db59c7ea on master, full CI 52116582009 passed. Nothing of it is open.
+- Merging S87 to master was not asked for yet. For S78 the user first excluded the merge, then said 「ㅇㅇ 알아서 하고」 when asked.
 
 ## One-line status · next first action
-Everything agreed is on master except S84. Next first action (proposal): one research worker on how other terminals batch output (below), then a one-screen answer to the user; meanwhile the split of `crates/engram-dashboard-asset-library/src/ops.rs`.
+- Status: branch claimed, survey, TRD (reviewed PASS), ADR-0562 and the user's page are committed and pushed. No code changed.
+- Next: `/engram-implement` from the plan notice (§1) with `docs/process/S87-output-pause/trd.md`. Merge origin/master first (2 commits, tests and tracking only when measured). Unit 1 = agent crate (gate, pump wait, stop, natural exit), then unit 2 = daemon (permit from `FrameSink` to `RawOut`, counting sink, queue size, real-socket tests, `ws_e2e` case09). Sequential, one coder each. Risk area (lifetime, kill): review `deep`.
+- Before unit 2 read S84 (`docs/process/S84-*/README.md`): the shell now sends output to the page in batches. It is in the base; the TRD was written without looking at it. It touches the hop after ours (TRD §8, webview backlog), not the daemon - 미검 추정.
 
-## What is on master (cd5a5086b)
-| Topic | Result |
-|---|---|
-| S76, S81, S83 chat | key to paint at 300 turns 1,062 -> 31 ms (S76), main thread per key 28.6 -> 11.4 ms (S83), per streamed delta 1,082 -> about 35 ms over the three; headless Edge. In the app only S83 was timed, at 100 turns: key 16.5 -> 8.6 ms, delta 36.8 -> 23.0 ms |
-| S77 | refocusing a focused slot sends nothing; profiles saved only on a change (ADR-0291 amendment); replay shares the ring |
-| S80 | unused code removed, duplicates merged |
-| S82 | asset-library `lib.rs`, agent `commands.rs`, shell `layout/apply.rs` and `layout/commands.rs`, daemon `connection_core.rs` split |
-Tracking added: T-330 (monitoring picker cannot scroll), T-331 (PowerShell 7 agents take about 25 s to end and hold other input).
-
-## Work left, in order
-1. **Terminal output batching, S84** - branch `v0.5.0/fix/output-batching`, worktree wt6, 3531cc153, pushed. Built and reviewed, not merged, no QA.
-   - What it does: frames that come within 5 ms of one that left go to the page as one message under 1,024 bytes, and always before the next event. It covers every terminal slot of the app (claude and codex terminal mode, cmd, PowerShell), not terminals outside it.
-   - The user wants to see how others do it before deciding: 「이건 다른곳은 어떻게 쓰고있나 봐야될것같은데?」. Not started. Look at source, with links: VS Code (ADR-0046 cites a 5 ms buffer - verify), Hyper, Tabby, WezTerm, Windows Terminal, xterm.js write buffer and flow control, Tauri terminals, agent-management desktop apps. Then `docs/research/` report, and recommend merge or drop.
-   - Main told the user it would be dropped if the 76 s prints were not explained. They are explained (next section), so the choice is open again.
-   - If it goes in: fill ADR-0560 (scaffold on that branch; text = decisions and rejected list of `trd.md`), settle the 31 ms trickle question, merge master, QA with GUI (rows in `trd.md` section 4, first of all: a program that prints a block and exits at once still shows its last line; echo in one terminal while another prints), full CI, merge. If it is dropped: say so in the S84 README, close ADR-0560 as rejected or remove the scaffold commit, keep the branch.
-2. **Split two more files** (user: 「ㅇㅇ 나눌 수 있으면 나누는게 맞지.」), one branch each, new S number (take it by `docs/workflow/branch-commit.md` after a fetch; S84 is the last one known here). This branch, `v0.5.0/refactor/split-more-files`, is empty but for this handoff: use it for the first.
-   - `crates/engram-dashboard-asset-library/src/ops.rs` (13,381 lines at 234fadbb, 4,266 production): no plan yet, looks like the five done.
-   - `crates/engram-dashboard-messaging/src/service.rs` (13,795 lines, 3,037 production): `send_pipeline` is one function of 460 lines; decide file split only, or the function too. The survey put it under "needs a design decision first".
-   - No other open branch changed either file on 2026-12-27.
-   - Way of working that held: a coder with a brief like `split-brief-example.md`, a script that proves the move, planted violations for every source scan, one light review, full CI, merge. What reviews found each time: a rule or ADR anchor left in another file than its code, comments naming the old file.
+## Repo state (measured 20261228-024016, before this handoff's commit)
+- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/fix/output-pause at 03ab2e204, level with its origin, base 7a9e32622, 2 behind origin/master (1fce82385). No tracked changes. Untracked: 167 old handoff attachments and explain pages of earlier sessions.
+- I: had 63 GB free on 2026-12-27 12:08; a cold build of the whole workspace takes about 40 GB.
+- Other branches near this code: v0.5.0/feat/mobile-client-daemon (S75) edits `link/` and `conn_port.rs`; v0.5.0/feat/chrome-ui (S79) edits the UI. Keep the change in `conn_port.rs` to one additive piece.
 
 ## Verification state
-- Run on every merged topic: its suites, review, full CI green before the merge. Re-run of anything: `node scripts/affected-tests.mjs`.
-- S84, run: shell and page suites, 17 undo checks, deep review (Claude PASS; codex 3 findings, a checker judged none needs a fix). Medians of two series: CPU -50 % at 173 columns, -57 % at 40; messages 15 % and 8 %; echo the same.
-- S84, the 76 s prints: not the new code (high confidence). Daemon and page stamps differ by 1 - 3 ms; the old build has prints of 62.7 s too, and so has output no window shows; they come with the PC at about 100 %.
-- S84, not settled: one line every 31 ms cost 23 % more webview and gpu CPU in the new build in five uneven rounds, no mechanism found. Re-run on a quiet PC: `trickle3.sh` needs the two builds in the scratchpad (`coder84/old`, `coder84/new`); if they are gone, build both again.
-- Not verified: the feel of typing in a real long chat; a real Korean IME (row in `docs/unverified-tests.md`).
+- TRD review: full, Claude lead (FIX: 2 must, 8 recommended) + GPT cross-family (FIX: 3 must); draft 2 re-reviewed by the lead: PASS with 4 recommended. Those 4 are worked into the TRD and were **not** re-reviewed: the gate as a map of last steps, natural exit opening the gate only where `CLOSE_NEEDS_DRAIN`, the turn logic of a deep queue, the memory figures.
+- `adr.mjs lint` clean, index check without differences.
+- Verified in code by main: the queue item lives until its write ends (`peer.rs` `on_cmd`, `PeerOp::Notify`); the write deadline is 19.999 s. Superset's fix and its removed acks were read in its issues (#5747, #5031, #7145).
+- Unverified: every number of the marks (trial values, TRD §7 names the measurement) · 16 shown agents as the size · whether the backlog moves into the webview · whether claude writes synchronously.
+- Master's own CI fails now and then on tests that need fixing on their own, none from this topic: `peer_mail_tests` a_bare_name_on_two_pcs… (run 52144636101), `buildOutputCargo` 5 s (raised to 60 s by S86), T-320, T-335. The user asked why the failure mails come; answered.
 
-## Failed approaches (do-not)
-- Picking the page of a running app by its url in a CDP script: the pre-warmed spare window lists first and shows `about:blank`. Pick the page whose Tauri label is `main` (`measure4.mjs`).
-- Nagle off: no effect. Detaching Kill: a usual kill is under 60 ms.
-- Batches over 1,024 bytes, or a timer in `output_channel.rs`: the last lines of an ending agent get lost (`trd.md`, Rejected).
-- Reading local full test runs under load as a verdict: `src/util/buildOutputCargo.test.ts` times out (T-308), once in CI too; re-run the failed job once.
-
-## Repo state (measured 20261227-214933)
-- wt3 = this branch, cut from origin/master cd5a5086b, only this handoff on top. Untracked `docs/process/S52-agent-harness-plugins/structure.html` is not ours: leave it.
-- wt6 = S84, clean, 7 commits ahead of and 0 behind origin/master. No worker runs. wt5 and wt7 were removed.
-- Drive I: had about 220 GB free; five or more worktrees with a full `target` fill it. Delete `target` when a topic is merged.
+## Failed approaches (do not)
+- No acknowledgement from the screen: Superset removed it, lost acks stopped agents for good.
+- No set of "behind" subscriptions in the gate: a "free" that overtakes a "behind" leaves the agent paused. Keep the last step per subscription.
+- Do not look at the subscribers list from inside the gate: the replay is sent under that lock (deadlock, also of the kill).
+- Dropping `self.reader` does not unblock ClosePseudoConsole; it has to be read (T-79, `drain_unread`).
+- QA in this worktree: `mutate.mjs` refuses because two old result files under `.claude/handoff/attachments/s55-u3u4-2026-12-06/` hold its marker. Run mutations in `git worktree add --detach` of the commit.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline --first-parent -5 origin/master; git -C I:/Engram/apps/engram-dashboard-wt6 status -sb | head -3`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt2 status -sb | head -1; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline HEAD..origin/master | head`
 
 ## Decisions
-User decided:
-- 세션 ID가 덮일 수 있는 버그를 고칠지 · 상황: pid가 우연히 겹쳐야 생김, 재현 못 함 · 선택지 고침 ★ / 안 함 · 고른 것 「우연히 같은 pid? 뭔가 나올것같지 않은 버그는 넘겨」 · 추천과 갈림 · 근거: 나올 것 같지 않은 버그
-- (묻지 않음) 이미 선택된 슬롯 재클릭 · 상황: 클릭마다 모든 창에 레이아웃을 다시 보냄, 작은 수정 · 선택지 고침 ★ / 안 함 · 고른 것 「그건 그냥 하면되는거잖아.」 · 추천과 같음 · 근거(Claude): 쓸데없는 일을 없앰
-- 묻는 기준 · 상황: 항목마다 하나씩 묻고 있었음 · 선택지 없음 · 고른 것 「ㅇㅇ 뻔한건 넣어. 물어볼건 물어보고.」 · 추천과 —
-- 프런트엔드 나누기(T-148)를 이번에 넣을지 · 상황: 기준이 없어 8월부터 보류 · 선택지 넣음 / 안 함 ★ · 고른 것 「어쨋든 그건 빼고 진행하면 될듯.」 · 추천과 같음 · 근거(Claude): 어떤 기준으로 나눌지부터 정해야 함
-- (묻지 않음) 밤사이 머지 · 상황: 머지는 승인받는 규칙이 있음, 전체 CI 통과 뒤에만 머지 · 선택지 없음 · 고른 것 「머징도 하고」 · 추천과 —
-- (묻지 않음) 부하가 큰 곳을 더 찾아 고치는 일 · 상황: 처음에는 점검만 하려 했음 · 선택지 고침 / 점검만 · 고른 것 「그냥 너가 판단했을때 부하 부분이 커서 명확하면 알아서 수정해.」 · 추천과 — · 조건: 「부하 부분이 커서 명확하면」
-- 모바일 세션과 겹쳐도 큰 파일을 나눌지 · 상황: connection_core.rs를 모바일 브랜치가 고치는 중 · 선택지 나눔 ★ / 기다림 · 고른 것 「결국 다 해야되는거니 진행은 하고.」 · 추천과 같음 · 근거: 결국 다 해야 함
-- (묻지 않음) 터미널 출력 묶기 · 상황: 만들어 둔 것을 머지할지 전 · 선택지 없음 · 고른 것 「이건 다른곳은 어떻게 쓰고있나 봐야될것같은데?」 · 추천과 —
-- (묻지 않음) 남은 큰 파일 나누기 · 상황: service.rs와 ops.rs를 안 나눴음 · 선택지 나눔 / 안 함 · 고른 것 「ㅇㅇ 나눌 수 있으면 나누는게 맞지.」 · 추천과 —
-- (지적) 「뭔소리야 아직 얘기 다 안끝냈는데 일은 왜 진행해」 → 시작한 작업 두 개를 멈추고 얘기를 끝낸 뒤 시작함
-Claude decided:
-- S84 is not merged before its slow prints are explained - a pass on medians hid them.
-- Fix thresholds were set before measuring (kill 100 ms, S84 -40 % CPU) and not moved afterwards.
-- `content-visibility` per turn (chat, saves a further 10 ms at 300 turns) and keeping WebGL contexts over a tab switch (185 - 258 ms per switch with 4 terminals) were not done: both change something visible or readable. Raise them only if the user asks for more; they said of the rest 「텍스트가 가장 큰 부하고 그거 외에는 구지..」.
-Open: merge or drop S84 (the user, after the research).
+User:
+- (묻지 않음) 출력이 넘칠 때 연결을 끊을지 에이전트를 멈출지 · 상황: 터미널 하나가 쏟아내면 모든 에이전트 화면이 함께 끊김, 되돌릴 수 있음 · 선택지 멈춤 ★ / 끊음 · 고른 것 「딱히 뭐 큰 수정없는거지? 그 방식으로 하고」 · 추천과 같음 · 근거: 「일단 보통 끊는 방식은 안한다는거잖아. 보통 국룰은 뭐임?」
+- 줄인 범위로 만들지(막고 풀기, 받을 곳이 없으면 풀기, 막힌 중에도 중지) · 상황: 화면이 그렸다고 알려 주기와 채팅은 뺌, 앱이 멎은 경우는 이미 있는 20초 장치가 끊음 · 선택지 진행 ★ / 안 함 · 고른 것 「한번 html로 구조도로 그려주고 진행은 음.. 문제없으면 진행해. 쭉쭉」 · 추천과 같음 · 근거(Claude): 같은 구조인 Superset이 80줄쯤으로 고침
+- (묻지 않음) 다른 곳의 구현을 먼저 볼지 · 상황: 할 일이 여섯 가지로 보여 범위가 커 보임 · 선택지 없음 · 고른 것 「야 뭔가 내용이 많아보이는데 다른곳은 어떤식으로 구현했는지 오픈소스 여러개 참고해봐.」 · 추천과 —
+- (지적) 「일단 3번은 지금 하고있는거 아님?」 → 오래 막히면 끊는 장치를 새로 만들지 않고 이미 있는 쓰기 제한 시간을 씀
+- (지적) 「구조도 그림은 잘 그렸는데 읽는 스레드가 뭐고, 약간 디테일이 필요할것같은데」 → 페이지에 에이전트 하나를 확대한 그림과 단계 표를 넣음
+- S78 트래킹 수정을 master에 머지할지 · 상황: CI 통과, 충돌 없음, 전날 밤에는 「머지 빼고 다 하면 될듯」으로 정했음 · 선택지 머지 ★ / 안 함 · 고른 것 「ㅇㅇ 알아서 하고」 · 추천과 같음 · 근거(Claude): 늦어질수록 충돌이 늘어남
+- (묻지 않음) 구현을 이 세션에서 이을지 · 상황: 맥락이 60%를 넘음, 설계 리뷰가 도는 중 · 선택지 설계를 확정한 뒤 핸드오프 ★ / 이어서 구현 · 고른 것 「핸드오프? 하고 나서 시작하는게 좋지 않음? 작업 시작할때는?」 · 추천과 같음
+
+Claude:
+- Terminal agents only; chat keeps its path (little output, other reading structure). Shown to the user, not objected to.
+- The queue grows to 82,480 frames instead of sending replays in pieces, because four ordinary cases overflow 4,608 (TRD §4).
+- Marks 500,000 / 100,000 bytes and 1,024 / 256 frames as trial values.
+
+Open (ask at the close, one at a time): should a viewer that is slow but keeps reading be cut after a total pause (default: no; Superset 30 s, tmux control mode 5 min; matters for phones) · T-319, edits of the qa binding that need approval · the GPT must left unbuilt in S78 (a Fresh launch releases the stored handle before it is published, ADR-0226 decision 1).
 
 ## Stop conditions
-- Merging S84: the user's word first, after the research. For the file splits the user's 「머지는 알아서 하고」 was given for the night of 2026-12-27; ask once whether it still holds.
-- Deliberate load for a measurement: the user's approval first.
+- The live test shows the webview growing without bound or Ctrl+C lagging by seconds: report it before adding anything (TRD §8).
 
 ## Reference paths
-- `docs/process/S84-output-batching/trd.md` (branch of S84) · `docs/process/S82-split-large-files/README.md`
-- `.claude/handoff/attachments/20261227-code-cleanup/`: `hotspot-report.md` (what else costs, measured) · `output-batching/slow-prints.md` · `split-brief-example.md` · `chat-rig/` (typing and streaming rig)
+- `docs/process/S87-output-pause/trd.md` · `docs/decisions/0562-*.md` · `docs/research/terminal-output-backpressure-2026-12-27.md` · agent `src/transport/pty.rs` (`run_pump`, `PtyTransport::shutdown`, the exit watcher) · daemon `src/agent_conn.rs` `FrameOutputSink`, `link/server.rs`, `link/wire.rs` `RawOut`, `connection_core/subscribe.rs`

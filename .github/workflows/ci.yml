@@ -1551,6 +1551,7 @@ jobs:
           crates/engram-dashboard-daemon/src/control/mcp_config.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-daemon/src/messaging_host.rs
+          crates/engram-dashboard-daemon/src/output_backlog/tests.rs
           crates/engram-dashboard-daemon/src/portfile.rs
           crates/engram-dashboard-plugin-host/src/settings_view.rs
           src-tauri/src/discovery/tests.rs
@@ -1645,6 +1646,7 @@ jobs:
           }
           list=$(cat <<'STD_OS_FILES'
           # test branches only (inside `#[cfg(test)]` modules)
+          crates/engram-dashboard-agent/src/transport/pty.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/file.rs

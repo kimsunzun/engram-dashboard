@@ -200,6 +200,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-27 | [terminal-output-backpressure](terminal-output-backpressure-2026-12-27.md) | What do terminal hosts do when the viewer cannot keep up? | Superset, VS Code, ttyd, Wave and Coder pause the terminal; Superset (our shape) pauses on unsent bytes and took screen acks out again after freezes; few limit how long a pause lasts. |
 | 2026-12-27 | [ui-behaviour-basis](ui-behaviour-basis-2026-12-27.md) | What do well-known products do for nine PC-link, settings and agent-creation UI questions? | Basis found for separate known and nearby lists, link type in details, language on a settings page and create-starts-the-agent; split on greyed or hidden fields and on tree grouping. |
 | 2026-12-16 | [unknown-outcome-retry-boundary](unknown-outcome-retry-boundary-2026-12-16.md) | Should unknown-outcome retries be special-cased per operation? | Use one uniform rule: restore the dialog's main button after no answer; special-case only irreversible harm that protocol preconditions cannot prevent. |
 | 2026-12-10 | [pc-link-followups-conventions](pc-link-followups-conventions-2026-12-10.md) | What UI conventions fit PC connection tab follow-ups? | Recommends bottom Apply and Reset disabled until pending, Add/Ignore knock rows, revised English copy and in-repo Korean particle helper. |

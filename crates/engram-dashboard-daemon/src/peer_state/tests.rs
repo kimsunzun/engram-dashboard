@@ -5,10 +5,9 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use engram_dashboard_protocol::PeerAgentsPc;
-use tokio::sync::mpsc;
 
 use super::*;
-use crate::test_doubles::FakeFrameSink;
+use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx};
 
 struct FakeSource {
     routes: AtomicUsize,
@@ -74,13 +73,13 @@ impl PeerStateSource for FakeSource {
     }
 }
 
-fn conn(hub: &PeerStateHub, id: ConnId) -> mpsc::Receiver<Frame> {
-    let (tx, rx) = mpsc::channel(16);
+fn conn(hub: &PeerStateHub, id: ConnId) -> FrameRx {
+    let (tx, rx) = frame_channel(16);
     hub.attach(id, Arc::new(FakeFrameSink::new(tx)));
     rx
 }
 
-fn states(rx: &mut mpsc::Receiver<Frame>) -> Vec<PeerState> {
+fn states(rx: &mut FrameRx) -> Vec<PeerState> {
     let mut out = Vec::new();
     while let Ok(frame) = rx.try_recv() {
         let Frame::Text(text) = frame else {
@@ -215,7 +214,7 @@ fn a_dropped_connection_that_took_the_questions_reroutes_them() {
 }
 
 /// What a connection got, in order: `state`, or `rows:<the PC's id>`.
-fn words(rx: &mut mpsc::Receiver<Frame>) -> Vec<String> {
+fn words(rx: &mut FrameRx) -> Vec<String> {
     let mut out = Vec::new();
     while let Ok(frame) = rx.try_recv() {
         let Frame::Text(text) = frame else {
