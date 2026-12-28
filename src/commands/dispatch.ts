@@ -50,11 +50,12 @@ export function fireAndForget(id: string, args?: CommandArgs): void {
 
 /**
  * The failure of a click whose work the caller runs itself, shown as [`fireAndForget`]'s is — `id` = the command that work belongs to.
- * Not for a caller that shows the failure in its own place.
+ * Not for a caller that shows the failure in its own place. `shown` = the band's words where the caller has plainer ones than `err`'s
+ * text; the log line keeps `err`.
  */
-export function reportClickFailure(id: string, err: unknown, how = ''): void {
+export function reportClickFailure(id: string, err: unknown, how = '', shown = bandMessage(err)): void {
   warnFailure(id, err, how)
-  reportKeyFailure({ key: null, commandId: id, message: bandMessage(err) })
+  reportKeyFailure({ key: null, commandId: id, message: shown })
 }
 
 /** For a run the screen starts itself, with nobody waiting on it: as [`fireAndForget`], but a failure is only a warn line (rule c). */

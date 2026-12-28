@@ -17,6 +17,7 @@ import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
 import { reportClickFailure, runAutomatic } from '../../commands/dispatch'
 import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
+import { loggable } from '../../lib/launchFeedback'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
 import { reportStart } from '../../device/startReport'
 import {
@@ -320,8 +321,8 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
                 .catch(async e => {
                   const at = await whereTabIs(label, viewId)
                   // The second click of a double click can land before the first close is drawn: its tab is gone, as asked.
-                  if (at === 'closed') console.debug('[closeTab] already closed:', viewId)
-                  else reportClickFailure('tab.close', at === 'elsewhere' ? new Error(t('tab.movedAway')) : e)
+                  if (at === 'closed') console.warn(`[WindowLayout] tab.close refused, tab already closed (${viewId}):`, loggable(e))
+                  else reportClickFailure('tab.close', e, '', at === 'elsewhere' ? t('tab.movedAway') : undefined)
                 })
             }
             onRename={renameTab}

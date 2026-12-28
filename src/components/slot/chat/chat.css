@@ -157,7 +157,8 @@
   max-width: 100%;
 }
 /* The message row breaks a line anywhere (`wrap-anywhere`), which would let a column shrink to one letter. `keep-all` = Korean breaks at
-   spaces too. */
+   spaces too. Its limit: a Chinese or Japanese clause without punctuation stays on one line, so such a table scrolls where it could wrap —
+   nothing here tells the scripts apart (`lang` is the UI's). */
 .chat-markdown th,
 .chat-markdown td {
   padding: 6px 10px;

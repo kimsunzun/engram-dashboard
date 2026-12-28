@@ -1379,16 +1379,18 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
     }
   })
 
-  /** Presses the × of tab v1 in window `label` and returns once everything that follows the shell's answer has run. */
-  async function closeV1(label: string): Promise<void> {
+  /** Presses the × of tab v1 in window `label`; once everything that follows the shell's answer has run, returns what the press warned. */
+  async function closeV1(label: string): Promise<unknown[][]> {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       render(<WindowLayout label={label} />)
       await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
       await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
+      warn.mockClear()
       fireEvent.click(screen.getAllByTestId('tab-close')[0])
       await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: label, view: 'v1' }))
       await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+      return [...warn.mock.calls]
     } finally {
       warn.mockRestore()
     }
@@ -1419,17 +1421,19 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
   it.each([
     ['this window still has other tabs', 'main', 'view not found: v1', ['v2']],
     ["it was a pop-out's last tab, so that window is gone", 'slot-popup-1', 'window not found: slot-popup-1', null],
-  ])('a tab × refused because the tab moved to another window says so in plain words: %s', async (_when, label, refusal, tabs) => {
+  ])('a tab × refused because the tab moved to another window says so in plain words, and the log keeps the reason of the shell: %s', async (_when, label, refusal, tabs) => {
     refuseClose(refusal, tabs, null)
-    await closeV1(label)
+    const warned = await closeV1(label)
     expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'tab.close', message: t('tab.movedAway') })])
+    expect(warned).toEqual([["[commands] 'tab.close' failed:", refusal]])
   })
 
   // T-316: the second click of a double click, when the first one closed the tab and the pop-out with it.
-  it("a tab × refused because the pop-out's last tab is closed already shows no failure band", async () => {
+  it("a tab × refused because the pop-out's last tab is closed already shows no failure band, and the log says why it was refused", async () => {
     refuseClose('window not found: slot-popup-1', null, 'view not found: v1')
-    await closeV1('slot-popup-1')
+    const warned = await closeV1('slot-popup-1')
     expect(keyFailures()).toEqual([])
+    expect(warned).toEqual([['[WindowLayout] tab.close refused, tab already closed (v1):', 'window not found: slot-popup-1']])
   })
 
   it('a refused tab × shows its own reason when the shell does not say where the tab is', async () => {

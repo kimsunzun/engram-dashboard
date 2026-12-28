@@ -107,6 +107,14 @@ describe('fireAndForget (failure band — failure-reporting rule a)', () => {
     expect(console.warn).toHaveBeenCalledWith("[commands] 'tab.switch' failed:", expect.any(Error))
     expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'tab.switch', message: 'gone' })])
   })
+
+  it("reportClickFailure with the caller's words: the band shows them, the one warn line keeps the error", () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const err = new Error('gone')
+    reportClickFailure('tab.switch', err, '', 'plain words')
+    expect(warn.mock.calls).toEqual([["[commands] 'tab.switch' failed:", err]])
+    expect(keyFailures()).toEqual([expect.objectContaining({ commandId: 'tab.switch', message: 'plain words' })])
+  })
 })
 
 // settings-ui rule 6: an unknown outcome is no answer, not a failure — the command may have been applied.
