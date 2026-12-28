@@ -1097,8 +1097,8 @@ pub(crate) fn emit_broadcast(
         | AgentEvent::CommandReply { .. }
         | AgentEvent::UsageLimitsUpdated { .. }
         | AgentEvent::RuntimeChanged { .. }
-        // The answer to one request (`protocol_state::event_reply_request_id`): the transport hands it to its caller, or logs it when
-        //   nobody waits.
+        // The answer to one request (`protocol_state::event_reply_request_id`): the transport hands it to its caller, so it does not come
+        //   here. With nobody waiting it is reported as unmatched, but a late one to a retired request goes without a trace (ADR-0181).
         | AgentEvent::Ack { .. }
         | AgentEvent::AgentList { .. }
         | AgentEvent::ProfileList { .. }

@@ -9,10 +9,10 @@
 //! and the set-aside copy `<name>.corrupt`. ★The code that makes that shape ([`temp_path`] · [`copy_aside`]) and the code that reads it
 //!   (`split_temp_name`) live only here★ — change all three together (tests read back the names they made).
 //!
-//! ★"May we overwrite?" is decided again for every write, right before it, from the current file★ — one [`Loaded::write_policy`] table;
-//!   [`save`] holds the one order (cap → read → decide → set aside → write), so an owner that saves a whole file calls it. An owner drives
-//!   the order itself only when it does something of its own between those steps. A file written by a newer version and a file that
-//!   failed to read are neither overwritten nor set aside. The owner's shape check ([`Spec::shape`]) runs inside [`parse`], so a broken
+//! ★"May we overwrite?" has one table, [`Loaded::write_policy`], to be asked of the current file right before the write★: a file written by
+//!   a newer version and one that failed to read are neither overwritten nor set aside. [`save`] holds the whole order (cap → read →
+//!   decide → set aside → write). An owner whose steps differ on purpose calls the pieces itself: it does something in between, writes
+//!   although the set-aside failed, or leaves a step out. The owner's shape check ([`Spec::shape`]) runs inside [`parse`], so a broken
 //!   shape is corrupt on any decision path.
 //!
 //! Folders: writes and copies create missing folders down to the target folder and sync that folder after the rename. Reads and decisions
