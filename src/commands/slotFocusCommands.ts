@@ -3,8 +3,9 @@
 //   agent tree, settings, usage, a library) the ring stays on the last content slot — it says which slot "Open" and the slot commands act on.
 // ADR-0571
 
-import { enterSlot } from '../components/layout/ShownTabFocus'
+import { arriveAt, slotOnItsWay } from '../components/layout/ShownTabFocus'
 import { slotFrame } from '../components/preset/draftClose'
+import { modalOpen } from '../components/ui/modalStack'
 import { ownerSlotOf } from '../components/ui/ownerSlot'
 import { t } from '../i18n'
 import { AREA, CONTENT_SLOT_ATTR } from '../keymap/areas'
@@ -16,16 +17,18 @@ import { register } from './registry'
 async function focusSlotAlong(step: 1 | -1): Promise<boolean> {
   const viewId = currentViewId()
   const view = selectView(useViewStore.getState(), viewId)
-  if (viewId === null || view === null || view.screenOrder.length < 2) return false
+  if (viewId === null || view === null || view.screenOrder.length < 2 || modalOpen()) return false
   const order = view.screenOrder
-  // With the focus in no slot of this tab, the shell's focused slot is where a slot key acts (ADR-0505 decision 1).
-  const held = ownerSlotOf(document.activeElement)
-  const at = order.indexOf(held !== null && order.includes(held) ? held : (view.focusedSlotId ?? ''))
+  // The press before this one may not have arrived yet. With the focus in no slot of this tab, the shell's focused slot is where a slot key acts (ADR-0505 decision 1).
+  const from = [slotOnItsWay(), ownerSlotOf(document.activeElement), view.focusedSlotId].find(id => id !== null && order.includes(id))
+  const at = order.findIndex(id => id === from)
   // No slot to start from: the first one, or the last one backwards.
   const slotId = order[at === -1 && step === -1 ? order.length - 1 : (at + step + order.length) % order.length]
   const frame = slotFrame(slotId)
-  if (frame === null || !enterSlot(frame)) return false
-  if (frame.hasAttribute(CONTENT_SLOT_ATTR)) await useViewStore.getState().focusSlot(viewId, slotId)
+  if (frame === null) return false
+  const { focusSlot, collapseSlot } = useViewStore.getState()
+  // ADR-0574: another slot may fill the tab, also before this window knows it. The focus write ends that; a control slot gets none.
+  await arriveAt(viewId, slotId, () => (frame.hasAttribute(CONTENT_SLOT_ATTR) ? focusSlot(viewId, slotId) : collapseSlot(viewId)))
   return true
 }
 
@@ -43,7 +46,7 @@ registerSlotStep(
   'slot.focusNext',
   () => t('slot.focusNext'),
   1,
-  "Moves the keyboard focus to the next slot of the visible tab, in screen order (from the top down) and around at the end, in the dashboard window the call reaches. A slot with an agent and an empty one also become the focused slot. Reply = {moved}: false when the tab has no other slot or a dialog is open there (nothing changed).",
+  "Moves the keyboard focus to the next slot of the visible tab, in screen order (from the top down) and around at the end, in the dashboard window the call reaches. While one slot fills the tab, all are shown again. A slot with an agent and an empty one also become the focused slot. Reply = {moved}: false when the tab has no other slot or a dialog is open there (nothing changed).",
 )
 registerSlotStep(
   'slot.focusPrevious',

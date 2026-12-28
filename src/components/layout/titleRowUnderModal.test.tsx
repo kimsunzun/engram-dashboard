@@ -81,7 +81,7 @@ beforeEach(() => {
         label,
         window_id: `wid-${label}`,
         number: 1,
-        tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+        tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
         active: 'v1',
         version: 1,
       }

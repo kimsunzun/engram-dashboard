@@ -15,7 +15,7 @@ import '../commands/contributions' // side-effect: every command and default row
 import { handleKeydown } from '../commands/keybindings'
 import { getCommand, register, type Command, type CommandArgs } from '../commands/registry'
 
-const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'slot.focusNext', 'slot.focusPrevious', 'settings.open']
+const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'slot.focusNext', 'slot.focusPrevious', 'slot.toggleExpand', 'settings.open']
 const ran = vi.fn<(id: string, args: CommandArgs | undefined) => void>()
 
 beforeAll(() => {
@@ -35,6 +35,7 @@ beforeEach(() => {
     <div data-view-id="v1">
       <div class="engram-slot-frame" data-slot-id="s1"><div class="xterm"><textarea id="terminal"></textarea></div></div>
       <div class="engram-slot-frame" data-slot-id="s2"><div data-rich-live="1" data-agent-id="a1"><textarea id="chat"></textarea></div></div>
+      <div class="engram-slot-frame" data-slot-id="s3"><div data-reference-graph><div id="graph" tabindex="0"></div></div></div>
     </div>`
 })
 afterEach(() => {
@@ -52,9 +53,7 @@ function press(key: string, on: string, repeat = false): boolean {
       ? [base, `Digit${base}`]
       : base === ','
         ? [',', 'Comma']
-        : base === 'f6'
-          ? ['F6', 'F6']
-          : ['Tab', 'Tab']
+        : { f6: ['F6', 'F6'], enter: ['Enter', 'Enter'], tab: ['Tab', 'Tab'] }[base]!
   const e = new KeyboardEvent('keydown', { key: produced, code, ctrlKey: parts.includes('ctrl'), shiftKey: shift, repeat, bubbles: true, cancelable: true })
   let taken = false
   const target = document.getElementById(on)!
@@ -72,10 +71,11 @@ const EVERYWHERE: [key: string, command: string, args: CommandArgs][] = [
   ['ctrl+,', 'settings.open', {}],
   ['f6', 'slot.focusNext', {}],
   ['shift+f6', 'slot.focusPrevious', {}],
+  ['ctrl+shift+enter', 'slot.toggleExpand', {}],
 ]
 
 describe('default shortcuts', () => {
-  it.each(['tabbar', 'chat', 'terminal'])('focus in the %s: the keys that switch tabs and slots and the settings key are the app\'s', on => {
+  it.each(['tabbar', 'chat', 'terminal', 'graph'])('focus in the %s: the keys that switch tabs and slots and the settings key are the app\'s', on => {
     for (const [key, command, args] of EVERYWHERE) {
       ran.mockClear()
       expect(press(key, on), key).toBe(true)
@@ -105,6 +105,7 @@ describe('default shortcuts', () => {
     ['ctrl+w', 'chat', 'tab.close', 1],
     ['ctrl+shift+t', 'terminal', 'tab.create', 1],
     ['ctrl+shift+w', 'terminal', 'slot.closeOrTab', 1],
+    ['ctrl+shift+enter', 'terminal', 'slot.toggleExpand', 1],
     ['ctrl+tab', 'terminal', 'tab.next', 3],
     ['ctrl+shift+tab', 'chat', 'tab.previous', 3],
     ['ctrl+2', 'terminal', 'tab.switchByIndex', 3],
@@ -113,6 +114,12 @@ describe('default shortcuts', () => {
   ])('held: %s in the %s runs %s %i time(s) for a press and two repeats, all taken', (key, on, command, times) => {
     expect([press(key, on), press(key, on, true), press(key, on, true)]).toEqual([true, true, true])
     expect(ran.mock.calls.map(([id]) => id)).toEqual(Array.from({ length: times }, () => command))
+  })
+
+  // ADR-0574
+  it('Ctrl+Shift+Enter acts on the slot the keys are in', () => {
+    expect(press('ctrl+shift+enter', 'chat')).toBe(true)
+    expect(ran.mock.calls).toEqual([['slot.toggleExpand', { viewId: 'v1', slotId: 's2', agentId: 'a1' }]])
   })
 
   it("in a terminal Ctrl+Shift+W closes that terminal's slot (or tab)", () => {

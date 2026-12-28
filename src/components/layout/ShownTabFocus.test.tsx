@@ -10,13 +10,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LayoutNode, SlotContent } from '../../api/layoutTypes'
 import { rectsFor } from './testing/rects'
 
-type Tab = { id: string; layout: LayoutNode; focused: string }
+type Tab = { id: string; layout: LayoutNode; focused: string; expanded?: boolean }
 const shell = vi.hoisted(() => ({
   tabs: [] as unknown[],
   active: '',
   version: 1,
   listeners: new Map<string, Set<(e: { payload: unknown }) => void>>(),
   calls: [] as string[],
+  /** What a command waits for before the shell runs it. */
+  gates: new Map<string, Promise<void>>(),
+  /** The notices that have not reached the window; `null` = each one does at once. */
+  underWay: null as (() => void)[] | null,
 }))
 const tabs = () => shell.tabs as Tab[]
 /** The keys each terminal's program got. */
@@ -35,11 +39,11 @@ const tabsPayload = () => ({
   window_id: 'main',
   number: 1,
   title: '',
-  tabs: tabs().map(({ id }) => ({ id, name: id, named: true })),
+  tabs: tabs().map(({ id, expanded = false }) => ({ id, name: id, named: true, expanded })),
   active: shell.active,
   version: ++shell.version,
 })
-const viewPayload = ({ id, layout, focused }: Tab) => {
+const viewPayload = ({ id, layout, focused, expanded = false }: Tab) => {
   const { slotRects, splitRects } = rectsFor(layout)
   // The shell's order (`spatial.rs`): by each slot's middle, top to bottom, then left to right.
   const onScreen = [...slotRects].sort((a, b) => a.y0 + a.y1 - (b.y0 + b.y1) || a.x0 + a.x1 - (b.x0 + b.x1))
@@ -47,6 +51,7 @@ const viewPayload = ({ id, layout, focused }: Tab) => {
     view_id: id,
     layout,
     focused_slot_id: focused,
+    expanded,
     foreign_slots: [],
     slot_spatial: onScreen.map(({ slot_id }, ordinal) => ({ slot_id, ordinal })),
     slot_rects: slotRects,
@@ -56,6 +61,15 @@ const viewPayload = ({ id, layout, focused }: Tab) => {
     slot_generations: [],
     version: ++shell.version,
   }
+}
+const announce = (tab: Tab) => {
+  const [layout, strip] = [viewPayload(tab), tabsPayload()]
+  const send = () => {
+    emit('layout:updated', layout)
+    emit('window:tabs-updated', strip)
+  }
+  if (shell.underWay === null) send()
+  else shell.underWay.push(send)
 }
 const without = (node: LayoutNode, slotId: string): LayoutNode => {
   if (node.type === 'slot') return node
@@ -72,6 +86,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
   invoke: async (cmd: string, args?: Record<string, unknown>) => {
     shell.calls.push(cmd)
+    if (shell.gates.has(cmd)) await shell.gates.get(cmd)
     const tab = tabs().find(({ id }) => id === (args?.viewId ?? args?.view))
     switch (cmd) {
       case 'window_role':
@@ -100,8 +115,18 @@ vi.mock('@tauri-apps/api/core', () => ({
         return undefined
       }
       case 'focus_slot':
+        if (tab!.focused !== args!.slotId) tab!.expanded = false
         tab!.focused = args!.slotId as string
-        emit('layout:updated', viewPayload(tab!))
+        announce(tab!)
+        return undefined
+      case 'toggle_slot_expand':
+        tab!.expanded = !(tab!.expanded && tab!.focused === args!.slotId)
+        tab!.focused = args!.slotId as string
+        announce(tab!)
+        return tab!.expanded
+      case 'collapse_slot':
+        tab!.expanded = false
+        announce(tab!)
         return undefined
       case 'close_slot':
         if (!slots(tab!.layout).includes(args!.slotId as string)) throw `slot not found: ${String(args!.slotId)}`
@@ -210,6 +235,8 @@ beforeEach(() => {
   shell.listeners.clear()
   shell.version = 1
   shell.calls = []
+  shell.gates.clear()
+  shell.underWay = null
   typed.clear()
   __resetKeyFailuresForTest()
   useViewStore.setState({ layouts: {}, windows: {}, renderModeOverride: {} })
@@ -268,8 +295,9 @@ async function press(key: string, repeat = false): Promise<void> {
   const parts = key.split('+')
   const base = parts.pop()!
   const shiftKey = parts.includes('shift')
-  const code = base === 'tab' ? 'Tab' : base === 'f6' ? 'F6' : /\d/.test(base) ? `Digit${base}` : `Key${base.toUpperCase()}`
-  const produced = base === 'tab' || base === 'f6' ? code : shiftKey ? base.toUpperCase() : base
+  const named = { tab: 'Tab', f6: 'F6', enter: 'Enter' }[base]
+  const code = named ?? (/\d/.test(base) ? `Digit${base}` : `Key${base.toUpperCase()}`)
+  const produced = named !== undefined ? code : shiftKey ? base.toUpperCase() : base
   fireEvent.keyDown(document.activeElement!, { key: produced, code, ctrlKey: parts.includes('ctrl'), shiftKey, repeat })
   await settled()
 }
@@ -1299,6 +1327,206 @@ describe('F6 and Shift+F6', () => {
     expect(focused()).toBe('term-t2')
     await press('ctrl+1')
     expect(document.activeElement).toBe(there)
+  })
+})
+
+// ADR-0574
+describe('one slot over the whole tab', () => {
+  const tree = (id: string) => holding(id, { type: 'agent_list' })
+  const settings = (id: string) => holding(id, { type: 'settings', tab: '' })
+  const frame = (id: string) => document.querySelector<HTMLElement>(`[data-slot-id="${id}"]`)!
+  const drawnSlots = () => [...document.querySelectorAll<HTMLElement>('[data-slot-id]')].filter(el => el.style.display !== 'none').map(el => el.dataset.slotId)
+  const button = () => screen.queryByTestId('tab-collapse')
+
+  // jsdom has neither; the agent tree watches its size and whether it is shown.
+  beforeEach(() => {
+    class Watcher {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', Watcher)
+    vi.stubGlobal('IntersectionObserver', Watcher)
+  })
+
+  it('Ctrl+Shift+Enter in a terminal fills the tab with it and shows all again; the focus stays and its program gets no key', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(agent('t2'), empty('e'))), 't1')], 'term-t1')
+    expect(screen.getAllByRole('separator')).toHaveLength(2)
+    await press('ctrl+shift+enter')
+    expect(drawnSlots()).toEqual(['t1'])
+    expect(frame('t1').style.getPropertyValue('--x1')).toBe('1')
+    expect(screen.queryAllByRole('separator')).toHaveLength(0)
+    expect(focused()).toBe('term-t1')
+    await press('ctrl+shift+enter', true)
+    expect(drawnSlots()).toEqual(['t1'])
+    await press('ctrl+shift+enter')
+    expect(drawnSlots()).toHaveLength(3)
+    expect(frame('t1').style.getPropertyValue('--x1')).toBe('0.5')
+    expect(screen.getAllByRole('separator')).toHaveLength(2)
+    expect(focused()).toBe('term-t1')
+    expect(typed.size).toBe(0)
+  })
+
+  it('from the tab bar the key fills the tab with the focused slot', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')), 't2')])
+    act(() => screen.getByTestId('tab-add').focus())
+    await press('ctrl+shift+enter')
+    expect(drawnSlots()).toEqual(['t2'])
+  })
+
+  it.each<[string, LayoutNode, () => void]>([
+    ['another terminal', agent('t1'), () => at('term-t1').focus()],
+    ['the settings', settings('s'), () => frame('s').querySelector('button')!.focus()],
+  ])('an agent fills the tab with a slot while the focus is in %s: the focus goes to the slot that fills it', async (_, other, focusIt) => {
+    await open([tab('v1', beside(other, agent('t2')), 't2')])
+    act(focusIt)
+    expect(focused()).not.toBe('term-t2')
+    await act(async () => void (await run('slot.toggleExpand', { viewId: 'v1', slotId: 't2' })))
+    await settled()
+    expect(drawnSlots()).toEqual(['t2'])
+    expect(focused()).toBe('term-t2')
+  })
+
+  it('the button on the tab, only there while a slot fills it: all slots show and the terminal has the focus again', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')))], 'term-t1')
+    expect(button()).toBeNull()
+    await press('ctrl+shift+enter')
+    expect(button()!.title).toBe('Collapse slot (Ctrl+Shift+Enter)')
+    await mousePress(button()!)
+    expect(drawnSlots()).toHaveLength(2)
+    expect(button()).toBeNull()
+    expect(focused()).toBe('term-t1')
+  })
+
+  it('the slot menu says what a press will do: on the slot that fills the tab, on another, on a control slot, in a tab of one slot', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(agent('t2'), tree('tree')))), tab('v2', agent('t3'))], 'term-t1')
+    const inMenuOf = async (id: string) => {
+      fireEvent.contextMenu(frame(id))
+      const row = document.querySelector('[data-slot-menu-item="slot.toggleExpand"]')
+      const said = row === null ? null : [row.textContent, row.getAttribute('aria-disabled')]
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' })
+      await settled()
+      return said
+    }
+    expect(await inMenuOf('t2')).toEqual(['Expand slotCtrl+Shift+Enter', null])
+    expect(await inMenuOf('tree')).toBeNull()
+    await press('ctrl+shift+enter')
+    expect(await inMenuOf('t1')).toEqual(['Collapse slotCtrl+Shift+Enter', null])
+    await press('ctrl+2')
+    expect(await inMenuOf('t3')).toEqual(['Expand slotCtrl+Shift+Enter', 'true'])
+  })
+
+  it('F6 to a control slot shows all slots and takes the focus there; the ring stays', async () => {
+    await open([tab('v1', beside(agent('t1'), tree('tree')))], 'term-t1')
+    await press('ctrl+shift+enter')
+    await press('f6')
+    expect(drawnSlots()).toHaveLength(2)
+    expect(frame('tree').contains(document.activeElement)).toBe(true)
+    expect(tabs()[0].focused).toBe('t1')
+    expect(shell.calls).toContain('collapse_slot')
+    expect(shell.calls).not.toContain('focus_slot')
+  })
+
+  it('F6 to a content slot shows all slots by its focus write, and the focus and the ring arrive there', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')))], 'term-t1')
+    await press('ctrl+shift+enter')
+    let reply: unknown
+    await act(async () => void (reply = await run('slot.focusNext')))
+    await settled()
+    expect(reply).toEqual({ moved: true })
+    expect(drawnSlots()).toHaveLength(2)
+    expect([focused(), tabs()[0].focused]).toEqual(['term-t2', 't2'])
+    expect(shell.calls).not.toContain('collapse_slot')
+    // Arrived once: the next change of the tab does not take the focus there again.
+    act(() => at('term-t1').focus())
+    act(() => announce(tabs()[0]))
+    expect(focused()).toBe('term-t1')
+  })
+
+  /** The shell runs `cmd` only after the returned function was called. */
+  const hold = (cmd: string) => {
+    let open!: () => void
+    shell.gates.set(cmd, new Promise<void>(resolve => (open = resolve)))
+    return async () => {
+      open()
+      await settled()
+    }
+  }
+  /** Sends the notices held back in `shell.underWay`. */
+  const deliver = () =>
+    act(() => {
+      const sends = shell.underWay!
+      shell.underWay = null
+      for (const send of sends) send()
+    })
+
+  it.each<[string, LayoutNode, string, string]>([
+    ['a content slot', agent('t2'), 'focus_slot', 't2'],
+    ['a control slot', tree('tree'), 'collapse_slot', 't1'],
+  ])('F6 to %s before the window knows that a slot fills the tab: all slots show and the focus stays where F6 took it', async (_, other, cmd, ring) => {
+    await open([tab('v1', beside(agent('t1'), other))], 'term-t1')
+    const target = slots(other)[0]
+    shell.underWay = []
+    await act(async () => void (await run('slot.toggleExpand', { viewId: 'v1', slotId: 't1' })))
+    const runs = hold(cmd)
+    await press('f6')
+    expect(frame(target).contains(document.activeElement)).toBe(true)
+    deliver()
+    expect(drawnSlots()).toEqual(['t1'])
+    await runs()
+    expect(drawnSlots()).toHaveLength(2)
+    expect(frame(target).contains(document.activeElement)).toBe(true)
+    expect(tabs()[0].focused).toBe(ring)
+  })
+
+  it('F6 twice before all slots show goes two slots on', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(agent('t2'), agent('t3'))))], 'term-t1')
+    await press('ctrl+shift+enter')
+    const runs = hold('focus_slot')
+    await press('f6')
+    await press('f6')
+    expect(drawnSlots()).toEqual(['t1'])
+    await runs()
+    expect(drawnSlots()).toHaveLength(3)
+    expect([focused(), tabs()[0].focused]).toEqual(['term-t3', 't3'])
+  })
+
+  it('the answer of F6 comes before the notice: the focus arrives with the answer, and the notice moves nothing', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')))], 'term-t1')
+    await press('ctrl+shift+enter')
+    shell.underWay = []
+    await press('f6')
+    expect(drawnSlots()).toHaveLength(2)
+    expect(focused()).toBe('term-t2')
+    act(() => at('term-t1').focus())
+    deliver()
+    expect(focused()).toBe('term-t1')
+  })
+
+  it('a slot that fills the tab after F6 has the focus, also once all slots show again', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')))], 'term-t1')
+    const answers = hold('get_view')
+    await press('f6')
+    expect(focused()).toBe('term-t2')
+    await act(async () => void (await run('slot.toggleExpand', { viewId: 'v1', slotId: 't1' })))
+    await settled()
+    expect(focused()).toBe('term-t1')
+    await answers()
+    await press('ctrl+shift+enter')
+    expect(drawnSlots()).toHaveLength(2)
+    expect(focused()).toBe('term-t1')
+  })
+
+  it('F6 under a dialog changes nothing', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')))], 'term-t1')
+    await press('ctrl+shift+enter')
+    render(
+      <Modal testId="dialog" onBack={() => {}} labelledBy="dialog-title">
+        <h1 id="dialog-title">Dialog</h1>
+      </Modal>,
+    )
+    await act(async () => expect(await run('slot.focusNext')).toEqual({ moved: false }))
+    expect(drawnSlots()).toEqual(['t1'])
   })
 })
 

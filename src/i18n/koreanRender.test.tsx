@@ -14,13 +14,14 @@ import type { Band } from '../../src-tauri/bindings/Band'
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string, args?: { window?: string; viewId?: string }) => {
     if (cmd === 'list_tabs') {
-      return { label: args?.window, window_id: `wid-${args?.window}`, tabs: [{ id: 'v1', name: 'alpha', named: true }], active: 'v1', version: 1 }
+      return { label: args?.window, window_id: `wid-${args?.window}`, tabs: [{ id: 'v1', name: 'alpha', named: true, expanded: false }], active: 'v1', version: 1 }
     }
     if (cmd === 'get_view') {
       return {
         view_id: args?.viewId,
         layout: { type: 'slot', id: 's-main', content: { type: 'empty' } },
         focused_slot_id: 's-main',
+        expanded: false,
         foreign_slots: [],
         slot_spatial: [],
         slot_rects: [],

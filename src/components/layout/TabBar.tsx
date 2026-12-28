@@ -17,10 +17,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
 
-import { Plus, X } from 'lucide-react'
+import { Minimize2, Plus, X } from 'lucide-react'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
 import { reportClickFailure } from '../../commands/dispatch'
@@ -29,10 +30,11 @@ import TabMenu from '../../device/TabMenu'
 import { t } from '../../i18n'
 import { useKeyLabels, usePlaceChain, withKey, type PlaceTarget } from '../../keymap/labels'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
+import { IconButton } from '../ui/Button'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
-import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_HEAD_GAP, TAB_HEAD_PAD, TAB_MIN_ACTIVE_W, TAB_STANDARD_W } from './tabStrip/layout'
+import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_EXPANDED_W, TAB_HEAD_GAP, TAB_HEAD_PAD, TAB_MIN_ACTIVE_W, TAB_STANDARD_W } from './tabStrip/layout'
 import { measureStrip, stripBounds, tabsEnd } from './tabStrip/measure'
 import { EASE_OUT_CSS, slideMs, slideTargets } from './tabStrip/reorderGeometry'
 import { useTabDragSource } from './tabStrip/useTabDragSource'
@@ -50,6 +52,8 @@ interface TabBarProps {
   onClose: (viewId: string) => void
   /** The rename's outcome when it returns one — a rejection is shown by what committed it (`commitEdit`). */
   onRename: (viewId: string, name: string) => Promise<void> | void
+  /** Shows all slots of a tab again that one slot fills (ADR-0574). */
+  onCollapse: (viewId: string) => void
   /** This window's tab canvas area — measures the chrome of the drag size (viewport − canvas). Without it, chrome is taken as 0. */
   canvas?: () => Element | null
   /** `UseTabDragSourceOptions.pullFrame`. */
@@ -82,6 +86,7 @@ export default function TabBar({
   onCreate,
   onClose,
   onRename,
+  onCollapse,
   canvas,
   pullFrame,
   titleRow,
@@ -113,6 +118,14 @@ export default function TabBar({
   const cancelEdit = () => setEditingId(null)
   // The tab that the last head press turned active (a press that changed nothing = `null`) — a narrow inactive head has no close button, so that tab's close button may appear under the cursor on the head widened after the press.
   const activatedBy = useRef<string | null>(null)
+  // ADR-0574: the run of clicks (`detail` counts them) that began on a tab's collapse button. That button goes with its own press, and the browser gives the rest of the run
+  //   to whatever stands there by then, so nothing in the bar takes it. Kept until the bar gets the first press of another run.
+  const collapseRun = useRef(false)
+  const dropRestOfRun = (e: ReactMouseEvent) => {
+    if (!collapseRun.current || e.detail < 2) return
+    e.preventDefault()
+    e.stopPropagation()
+  }
   // A finger's menu for a tab. `before` = the tab shown before the press: the press itself shows the pressed one.
   const [menu, setMenu] = useState<{ view: string; before: string | null; at: ContextMenuPlace } | null>(null)
   const activeBeforePress = useRef<string | null>(null)
@@ -185,6 +198,7 @@ export default function TabBar({
     active: motion !== null ? at : shown === null ? -1 : order.indexOf(shown),
     dragged: draggedAt >= 0 ? draggedAt : undefined,
     widthCap: WIDTH_CAP,
+    activeExpanded: metaById.get(motion?.view ?? shown ?? '')?.expanded,
   })
   useLayoutEffect(() => {
     source.drawn.current = { order, bounds, available }
@@ -294,6 +308,12 @@ export default function TabBar({
     <div
       ref={barRef}
       data-testid="tab-bar"
+      onMouseDownCapture={dropRestOfRun}
+      onClickCapture={dropRestOfRun}
+      onDoubleClickCapture={dropRestOfRun}
+      onMouseDown={e => {
+        if (e.detail < 2) collapseRun.current = e.target instanceof Element && e.target.closest('[data-testid="tab-collapse"]') !== null
+      }}
       // ADR-0526: the keymap's `tabbar` area marker — its `window` target argument is read from here (`src/keymap/areas.ts`).
       data-window-label={label}
       style={{
@@ -326,11 +346,23 @@ export default function TabBar({
         {domOrder.map(id => {
           const head = headById.get(id)!
           // `placeAt` also puts a dragged tab that is not in the model into the row — that head draws only position · width, without a name. The order move is drawn only when the tab list at drag start equals the model (`stripHeld`), so this appears unreachable (untested).
-          const tab = metaById.get(id) ?? { id, name: '', named: false }
+          const tab = metaById.get(id) ?? { id, name: '', named: false, expanded: false }
           const isActive = id === activeId
           const editing = editingId === id
           // Name · × share one foreground color — when active · hovered, `--tab-text` (= `--text` · ADR-0298 decision 8). One foreground is Chrome style (`tab.cc`); hover → `--text` is our choice (Chrome keeps a separate hover foreground — `kColorTabForegroundInactiveHoverFrameActive` · `tab_style.cc`). The title row swaps the two tokens for the dimmed look when the window is not frontmost (`styles/theme.css` · TRD S26-window-chrome §7-5).
           const fg = lit(id) ? 'var(--tab-text)' : 'var(--tab-text-inactive)'
+          // Active at the moment of press (TRD §2-3 ①). A press on a head being edited is not a drag candidate, and a press on a covered neighbor's area commits the edit and only switches to that neighbor.
+          const press = (e: ReactMouseEvent) => {
+            if (editing) {
+              const inInput = e.target instanceof Element && e.target.closest('input') !== null
+              const under = e.button === 0 && !inInput ? coveredHead(id, e.clientX) : null
+              if (under === null) return
+              commitByLeaving(tab)
+              activate(under, e.button)
+              return
+            }
+            activate(id, e.button)
+          }
           return (
             <div
               key={id}
@@ -343,17 +375,12 @@ export default function TabBar({
                 activeBeforePress.current = active
                 source.onPointerDown(e, id)
               }}
-              // Active at the moment of press (TRD §2-3 ①). A press on a head being edited is not a drag candidate, and a press on a covered neighbor's area commits the edit and only switches to that neighbor.
+              // After a click on a collapse button only the mousedown tells whether the press goes on with that run: a pointer event has no `detail`.
               onPointerDown={e => {
-                if (editing) {
-                  const inInput = e.target instanceof Element && e.target.closest('input') !== null
-                  const under = e.button === 0 && !inInput ? coveredHead(id, e.clientX) : null
-                  if (under === null) return
-                  commitByLeaving(tab)
-                  activate(under, e.button)
-                  return
-                }
-                activate(id, e.button)
+                if (!collapseRun.current) press(e)
+              }}
+              onMouseDown={e => {
+                if (collapseRun.current && !(e.target instanceof Element && e.target.closest('button') !== null)) press(e)
               }}
               onContextMenu={e => {
                 if (!fingerPress() || editing) return
@@ -457,6 +484,26 @@ export default function TabBar({
                   >
                     ●
                   </span>
+                )}
+                {/* Orca's "Collapse pane": the mark of a tab that one slot fills, and the way back by mouse. */}
+                {tab.expanded && !editing && head.w >= TAB_EXPANDED_W && (
+                  <IconButton
+                    small
+                    label={t('slot.collapse')}
+                    // From the tab bar the key acts on the focused slot of the active tab.
+                    title={withKey(t('slot.collapse'), labels('slot.toggleExpand', chain, { viewId: { value: id, fallback: active } }))}
+                    testId="tab-collapse"
+                    // As the close button: not a head press.
+                    onPointerDown={e => e.stopPropagation()}
+                    // Not the later click of a run that began elsewhere: the press before it showed this tab, or closed the one that stood here.
+                    onClick={e => {
+                      if (e.detail < 2) onCollapse(id)
+                    }}
+                    className={BUTTON_HOVER}
+                    style={{ width: TAB_BUTTON_SIZE, height: TAB_BUTTON_SIZE, borderRadius: '50%', color: fg }}
+                  >
+                    <Minimize2 aria-hidden style={{ width: BUTTON_ICON, height: BUTTON_ICON }} />
+                  </IconButton>
                 )}
                 {/* Like Chrome, an inactive head narrower than the active minimum width hides the close button (`layout.ts` `TAB_MIN_ACTIVE_W`). */}
                 {(isActive || head.w >= TAB_MIN_ACTIVE_W) && (

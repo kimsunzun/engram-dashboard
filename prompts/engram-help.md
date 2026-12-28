@@ -186,19 +186,19 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets|Unknown) · agent(display name) · library(a Library area's number) · presets_of(whose presets an AgentPresets area edits) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets|Unknown) · agent(display name) · library(a Library area's number) · presets_of(whose presets an AgentPresets area edits) · focused(the focused area of that tab) · expanded(that area fills the tab and the others are hidden — slot.expand) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0; also while one area fills it)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
       To another position in the tab row (order within the window · another window). after_tab · after_tab_of put it right after that tab; --index alone reorders within the current window. index starts at 0; omitted or too large means the very end. --window is not accepted (the destination is --to_window)
   {tool} tab.dock <tab> (--beside <agent> | --beside_at <word> [--window <window>] | --beside_slot <id>) --side <Left|Right|Top|Bottom> [--whole true] [--share <0.01~0.5>]
-      Docks on the side of the target area and merges into one tab — the moved tab disappears and its areas go into the target area's tab. With whole, it is the outer edge of that whole tab, not of that area. Without share, the share is measured by the mouse formula (0.5 if the size is unknown · may differ slightly from the mouse when the source window is maximized)
+      Docks on the side of the target area and merges into one tab — the moved tab disappears and its areas go into the target area's tab. CONFLICT if one area fills that tab (slot.collapse it first). With whole, it is the outer edge of that whole tab, not of that area. Without share, the share is measured by the mouse formula (0.5 if the size is unknown · may differ slightly from the mouse when the source window is maximized)
   {tool} tab.detach <tab>
       Detaches into a new window. The new window does not take focus. A popout that is already alone stays as is (changed false)
       These three move the whole tab — the other areas of that tab go along (for a single area, slot.popout). They do not change the visible tab · focus — except that a window whose visible tab left shows a neighbor tab (for tab.dock within the same window, the tab it docked to · if main becomes empty, a new empty tab). Reply = changed (false if the position is the same) · window · window_id · number (the window it landed in) · tab (for tab.dock, the tab it docked to) · tab_index
 
   {tool} tab.list --window <window>
-      The tab list and active tab of that window. Per tab id · name · named (whether the name was set — if false, name follows the content of the focused area)
+      The tab list and active tab of that window. Per tab id · name · named (whether the name was set — if false, name follows the content of the focused area) · expanded (one area fills the tab)
   {tool} tab.create --window <window> [--name <name>]
       Adds an empty tab and activates it. Returns view_id. Without name it gets an automatic name
   {tool} tab.switch <tab>
@@ -214,6 +214,10 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Its sibling takes over the space
   {tool} slot.focus <area>
       Moves focus to that area. Does not change the visible tab — to show it, tab.switch first
+  {tool} slot.expand <area>
+      That area fills its tab and gets the focus; the tab's other areas are hidden and keep running. Only an area with an agent or an empty one — CONFLICT otherwise; in a tab with one area nothing changes. It ends with slot.collapse, a split, the close of any area of the tab, the focus on another area, content put into another area, content other than an agent or Empty put into this one, or settings.open when it shows a settings area of the tab
+  {tool} slot.collapse <area>
+      Shows every area of that area's tab again (<area> = any area of the tab, a hidden one too). The focus stays
   {tool} slot.popout <area> [--to_window <window>]
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
@@ -272,16 +276,18 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The nine below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The ten below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab · slot.toggleExpand are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
   {tool} slot.closeOrTab --viewId <id> --slotId <id>
       Closes the area as slot.close does, but when it is the tab's only area closes the tab (slot.close leaves an empty area there). Its agent keeps running. Reply = target (slot · tab — which one was closed)
   {tool} slot.focusNext
-      Moves the keyboard focus to the next area of the visible tab, by the screen from the top down and around at the end, in the dashboard window the call reaches. An area with an agent and an empty one also become the focused area. Reply = moved (false = the tab has no other area, or a dialog is open there; nothing changed). To focus an area you name, slot.focus <area>
+      Moves the keyboard focus to the next area of the visible tab, by the screen from the top down and around at the end, in the dashboard window the call reaches. While one area fills the tab, all of them are shown again. An area with an agent and an empty one also become the focused area. Reply = moved (false = the tab has no other area, or a dialog is open there; nothing changed). To focus an area you name, slot.focus <area>
   {tool} slot.focusPrevious
       As slot.focusNext, to the previous area
+  {tool} slot.toggleExpand --viewId <id> --slotId <id>
+      What the key does: slot.expand, or slot.collapse when that area fills the tab already. Reply = expanded (whether it fills the tab now; false too for an area that cannot, with nothing changed). To name the state you want, slot.expand · slot.collapse
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
   {tool} tab.previous [--window <window>]

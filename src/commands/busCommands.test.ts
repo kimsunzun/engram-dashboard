@@ -33,6 +33,7 @@ const ON_THE_BUS = [
   'slot.empty',
   'slot.focusNext',
   'slot.focusPrevious',
+  'slot.toggleExpand',
   'tab.next',
   'tab.previous',
   'tab.switchByIndex',

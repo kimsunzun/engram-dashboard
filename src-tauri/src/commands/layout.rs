@@ -458,6 +458,17 @@ pub fn focus_slot(
     apply::focus_slot(&state, &TauriEvents { app: &app }, view_id, slot_id)
 }
 
+/// Shows every slot of the tab again (the tab's button, F6 and the leave prompt).
+// ADR-0574
+#[tauri::command]
+pub fn collapse_slot(
+    app: AppHandle,
+    state: State<'_, LayoutState>,
+    view_id: Uuid,
+) -> Result<(), String> {
+    apply::collapse_slot(&state, &TauriEvents { app: &app }, view_id)
+}
+
 #[tauri::command]
 pub fn rename_tab(
     app: AppHandle,

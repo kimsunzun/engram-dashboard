@@ -513,7 +513,7 @@ describe('the close gestures', () => {
   function settingsPanelInPopout(): () => void {
     useViewStore.setState({
       windows: {
-        'slot-popup-1': { windowId: 'w-1', number: 2, tabs: [{ id: 'v1', name: 'v1', named: true }], active: 'v1', version: 1 },
+        'slot-popup-1': { windowId: 'w-1', number: 2, tabs: [{ id: 'v1', name: 'v1', named: true, expanded: false }], active: 'v1', version: 1 },
       },
       layouts: { v1: { layout: { type: 'slot', id: 'ps1', content: { type: 'empty' } } } as unknown as CachedView },
     })

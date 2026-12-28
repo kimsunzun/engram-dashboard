@@ -2331,7 +2331,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
 
   it.each([
     ['shift+enter (the native newline)', { shiftKey: true }],
-    ['ctrl+shift+enter', { ctrlKey: true, shiftKey: true }],
+    ['alt+shift+enter', { altKey: true, shiftKey: true }],
     ['ctrl+alt+enter', { ctrlKey: true, altKey: true }],
   ])('%s does not send and is left to the input box', async (_key, mods) => {
     await mountWithDraft()

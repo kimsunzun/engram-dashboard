@@ -1049,6 +1049,7 @@ mod tests {
                 "SlotNotInTab",
             ),
             (DockError::SelfTarget, "SelfTarget"),
+            (DockError::TabExpanded(id(1)), "TabExpanded"),
             (DockError::ZeroArea, "ZeroArea"),
             (DockError::InvalidShare("0.9".into()), "InvalidShare"),
             (DockError::WindowClosed("w".into()), "WindowClosed"),

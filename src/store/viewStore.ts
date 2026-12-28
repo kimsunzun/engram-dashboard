@@ -71,6 +71,8 @@ export interface WindowTabs {
 export interface CachedView {
   layout: LayoutNode
   focusedSlotId: string | null
+  /** The focused slot fills the tab, the others are hidden (`ViewSnapshot.expanded`, ADR-0574) — the rectangles below stay those of the real layout. */
+  expanded: boolean
   /** Area and split rectangles the shell computed (as in the snapshot — tree pre-order). The contract is `ViewSnapshot.slot_rects`·`split_rects`. */
   slotRects: SlotRect[]
   splitRects: SplitRect[]
@@ -142,6 +144,10 @@ interface ViewState {
   setSplitRatio: (viewId: string, splitId: string, ratio: number) => Promise<SplitRatioApplied>
   /** Sets a slot as the focus (click-to-focus — ADR-0066). Invokes backend focus_slot; the ring updates only through layout:updated (focused_slot_id authority = src-tauri, ADR-0035/0066). Human clicks, the palette, keybindings and the LLM (slot.focus) share this handle (§5). */
   focusSlot: (viewId: string, slotId: string) => Promise<void>
+  /** Lets a slot fill its tab, or shows all of them again when it does already → whether it fills the tab now. The shell decides, so a press before the last notice came does not act on an old picture (ADR-0574). */
+  toggleSlotExpand: (viewId: string, slotId: string) => Promise<boolean>
+  /** Shows every slot of the tab again. */
+  collapseSlot: (viewId: string) => Promise<void>
   /** Closes a slot (the sibling is promoted). */
   closeSlot: (viewId: string, slotId: string) => Promise<void>
   assignAgent: (viewId: string, slotId: string, agentId: string) => Promise<void>
@@ -236,6 +242,8 @@ export const useViewStore = create<ViewState>((set, get) => ({
   renameTab: (viewId, name) => invoke<void>('rename_tab', { viewId, name }),
   // ADR-0066: no optimistic update — only invoke is called and the ring is updated only through the layout:updated emit (backend authority, ADR-0035).
   focusSlot: (viewId, slotId) => invoke<void>('focus_slot', { viewId, slotId }),
+  toggleSlotExpand: (viewId, slotId) => invoke<boolean>('toggle_slot_expand', { viewId, slotId }),
+  collapseSlot: viewId => invoke<void>('collapse_slot', { viewId }),
   closeSlot: (viewId, slotId) => {
     // The slot goes away, so its render override entry is removed right away (leak prevention — renderModeOverride is frontend-only state outside the invoke→emit loop).
     get().clearRenderMode(slotId)
@@ -309,6 +317,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
         [snap.view_id]: {
           layout: snap.layout,
           focusedSlotId: snap.focused_slot_id,
+          expanded: snap.expanded,
           slotRects: snap.slot_rects,
           splitRects: snap.split_rects,
           screenOrder: snap.slot_spatial.map(slot => slot.slot_id),

@@ -139,3 +139,10 @@ pub(crate) async fn tab_drop(
         None,
     ))
 }
+
+/// The PC's Ctrl+Shift+Enter; the slot menu does not offer it on a phone.
+// ADR-0574
+#[tauri::command]
+pub(crate) fn toggle_slot_expand() -> Result<bool, String> {
+    Err("a slot cannot fill its tab on a phone".to_owned())
+}

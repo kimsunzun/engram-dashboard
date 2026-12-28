@@ -491,7 +491,7 @@ describe('TitleRow — the window close and the leave seam', () => {
       hasPendingEdits: () => true,
       inFlight: () => [],
     })
-    const tab = (id: string) => [{ id, name: id, named: true }]
+    const tab = (id: string) => [{ id, name: id, named: true, expanded: false }]
     useViewStore.setState({
       windows: {
         main: { windowId: 'main', number: 1, tabs: tab('vm'), active: 'vm', version: 1 },

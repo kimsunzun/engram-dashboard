@@ -3,6 +3,9 @@
 //! - `desktop` and `mobile` are named in this file only: the two `mod` lines, the body of [`run`] and Tauri's entry attribute on it. Nothing here re-exports from the two folders. Held by `tests/pc_boundary.rs`.
 // ADR-0551 · ADR-0029
 
+// `bus/mod.rs` declares its commands in one macro call, whose expansion recurses once per item.
+#![recursion_limit = "256"]
+
 // The declarations and thin bodies of every command the shell owns; it stands above the modules it calls (ADR-0155 decision 1).
 pub mod bus;
 pub mod commands;

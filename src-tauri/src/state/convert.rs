@@ -121,12 +121,14 @@ fn tab_entry(layout: &ViewManager, view: &View) -> TabEntry {
         name,
         layout: node,
         focused_slot_id,
+        expanded,
     } = view;
     TabEntry {
         id: *id,
         name: effective_tab_name(layout, view),
         named: Some(name.is_named()),
         focused_slot_id: *focused_slot_id,
+        expanded: Some(*expanded),
         layout: persisted_node(layout, *id, node),
     }
 }
@@ -508,6 +510,7 @@ impl Restorer {
             name,
             named,
             focused_slot_id,
+            expanded,
             layout,
         } = tab;
         if self.views.contains(&id) || staged.tabs.iter().any(|v| v.id == id) {
@@ -564,6 +567,7 @@ impl Restorer {
             name: restored_name(name, named),
             layout,
             focused_slot_id,
+            expanded: expanded.unwrap_or(false),
         });
     }
 
@@ -1047,6 +1051,49 @@ mod tests {
                 (foreign, "Unknown content", Some(false)),
             ]
         );
+    }
+
+    // ADR-0574
+    #[test]
+    fn an_expanded_tab_is_saved_and_only_a_true_flag_expands_it_again() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot(&mgr, view);
+        mgr.split_slot(view, slot, SplitDir::LeftRight).unwrap();
+        mgr.expand_slot(view, slot).unwrap();
+        let text = codec::encode(&StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["windows"][0]["tabs"][0]["expanded"], true);
+        for (flag, expanded) in [
+            (Some(json!(true)), true),
+            (Some(json!(false)), false),
+            (None, false),
+            (Some(json!(null)), false),
+            (Some(json!("true")), false),
+            (Some(json!(1)), false),
+        ] {
+            let mut file = saved.clone();
+            let tab = file["windows"][0]["tabs"][0].as_object_mut().unwrap();
+            match &flag {
+                Some(flag) => tab.insert("expanded".into(), flag.clone()),
+                None => tab.remove("expanded"),
+            };
+            let (decoded, warnings) = codec::decode(&file.to_string()).unwrap();
+            assert_eq!(warnings, vec![], "{flag:?}");
+            let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+            assert_eq!(back.warnings, vec![], "{flag:?}");
+            let tab = &back.layout.views[&view];
+            assert_eq!(tab.expanded, expanded, "{flag:?}");
+            assert_eq!(tab.focused_slot_id, Some(slot));
+        }
     }
 
     // D16 · AC36 — only tabs whose `named` is true revive the name. The text of an old file (no field) may be an old default like 「View 3」.
@@ -1702,6 +1749,7 @@ mod tests {
             name: "t".into(),
             named: Some(false),
             focused_slot_id: Some(slot),
+            expanded: None,
             layout: PersistedNode::Slot { id: slot, content },
         };
         (tab, slot)
