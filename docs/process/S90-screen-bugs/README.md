@@ -1,0 +1,14 @@
+# S90 — screen bugs from the tracking list
+
+- In scope (user 2026-12-28 「할거 있으면 해」, 「쭉쭉 해. 뭔가 결정이 필요없는건 너가하고 결정이 있는건 외부 사례 조사한다음에 올리면 될듯?」): the bugs with one obvious fix. A part that needs a choice is researched and goes to the user.
+  1. T-348 — a terminal shows old lines overwritten after a resize
+  2. Agent tree: T-344 (menu of another row, focus after a delete) · T-315 (the "may still finish" line stays) · T-277 (a rename loses or takes the focus)
+  3. T-316 — a refused close of a tab is not shown
+  4. Chat: T-339 (wide tables and formulas are cut) · T-340 (1) and (5)
+  5. T-286 (1) — three popovers do not register as open popups · T-340 (9)
+  6. T-338 (1) — a rename question shows an old name
+- Not in scope: the phone's screens (T-351, T-352, T-354; one rework of their own) · T-193 (cause not known, needs the live app).
+
+## Documents
+
+- TRD for T-348: written once its measurements are in. The rest are bug fixes without a TRD.
