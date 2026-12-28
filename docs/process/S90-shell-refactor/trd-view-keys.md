@@ -45,17 +45,17 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 13. In the reference graph Ctrl+Shift+Enter is `referenceGraph.focusNode` today. The graph gives that key up; its other rows stay. In the chat box and name fields the key goes to the app.
 
 ### C. F11 - full screen
-14. The window covers its monitor, taskbar included, and the title row with the tabs is hidden (Windows Terminal, R2 D3). F11 again leaves. The tab keys go on working.
-15. Leaving goes back to maximized when it was maximized, else to the old place and size (Windows Terminal, R3 5). The model's `maximized` marker and bounds are the memory of that: while full screen is on neither is written, but `window:frame` is still pushed. Entering and leaving are one main-thread job each, and the guard holds from before the first step until after the last.
+14. The window covers its monitor, taskbar included (`set_resizable(false)` in the same job, or the top 4 px belong to tauri's resize strip), and the title row with the tabs is hidden (Windows Terminal, R2 D3). F11 again leaves. The tab keys go on working.
+15. Leaving goes back to maximized when it was maximized, else to the old place and size (Windows Terminal, R3 5). The model's `maximized` marker and bounds are the memory of that: while full screen is on neither is written, but `window:frame` is still pushed. Entering and leaving are one main-thread job each; from maximized the job unmaximizes first, and leaving maximizes again. Events come after the job, so `placement::record` asks `is_fullscreen` and does not go by a flag of the job. After leaving the minimum size is applied again.
 16. Not kept over a restart: VS Code's default; Windows Terminal keeps it only when it restores a saved layout (R2 D1).
 17. **F11 also acts while a dialog is open** (Chrome by its code, R3 5; VS Code and, by its code, Windows Terminal do not): the title row is hidden, and the user settled that a window can always be moved and minimized under a dialog (ADR-0540, 「어쨋든 최소화 이동은 되는게 맞음.」). It is the one row the Modal pause lets through, by a flag on the command: `handleKeydown` then resolves the row before it asks for the pause.
 18. The title row is hidden with `display: none`, never unmounted (its tab bar installs the page's receiver of `window:frame`), and publishes height 0, so dialogs and popups start at the top edge.
-19. Other window commands while full screen: maximize, unmaximize and the system Restore leave it first (Windows Terminal: `SC_RESTORE`, R3 5); minimize and hide keep it if the toolkit does, else end it (§5). `frame_state` reads it as neither normal nor maximized, so no minimum size is applied. An LLM's call never brings the window to the front (ADR-0302 decision 5); if tao cannot avoid that for a window in the background, the call is refused there. For a hidden or not yet painted window entering is refused with the reason. `place_main` during a restore and a docked window's move leave full screen first.
+19. Other window commands while full screen: maximize and unmaximize leave it first; minimize and hide keep it (measured). The system Restore does nothing: the shell gets no event for it (Windows Terminal leaves by it, R3 5). `frame_state` reads it as neither normal nor maximized, so no minimum size is applied. An LLM's call never brings the window to the front (ADR-0302 decision 5); entering activates the window (measured), so for a window in the background, and for a minimized, hidden or not yet painted one, it is refused with the reason. `place_main` during a restore and a docked window's move leave full screen first.
 20. This replaces "there is no entrance to fullscreen" (S21 window-chrome PRD AC38).
 
 ### D. Ctrl+= / Ctrl+- / Ctrl+0 - zoom
-21. The whole page of one window, terminals included (VS Code, R2 C1, C4). Factor 1.2^level (R2 C2), levels -3 to 6, that is 58% to 299% (herdr-app: 0.5 to 3, its `defaults/AGENTS.md`), saved per window as an optional field of `WindowEntry`, clamped when read (R3 6).
-22. A window made by tearing off a tab or popping out a slot starts with the zoom of the window it came from; any other new window starts at level 0 (VS Code, R3 6). It is set before the first paint in each way a window appears: main at start, a restored pop-out, restore while running, a prewarmed window taken into use, tear-off, pop-out.
+21. The whole page of one window, terminals included (VS Code, R2 C1, C4). Factor 1.2^level (R2 C2), levels -3 to 6, that is 58% to 299% (herdr-app: 0.5 to 3, its `defaults/AGENTS.md`), saved per window as an optional field of `WindowEntry`, clamped when read and when set, because `set_zoom` reports no failure (R3 6).
+22. A window made by tearing off a tab or popping out a slot starts with the zoom of the window it came from; any other new window starts at level 0 (VS Code, R3 6). It is set before the first paint in each way a window appears: main at start, a restored pop-out, restore while running, a prewarmed window taken into use, tear-off, pop-out, windows rebuilt after Close windows.
 23. The title row and its buttons take the same factor, also below 100% (herdr-app: "scales the whole app"). VS Code keeps its bar at full size below 100% (R2 C4); that needs a second pixel unit inside the page (tab widths, tab drag, dialog edge, minimum size) and is not worth it.
 24. Keys: Ctrl+=, Ctrl+Shift+=, numpad plus; Ctrl+-, numpad minus; Ctrl+0, numpad 0 (Chrome, R2 C6). Numpad plus folds onto `=` in `keyEvent.ts`, as numpad minus does onto `-`. No Ctrl+wheel (products split, R2 C5).
 25. **The page converts, the shell gets and gives window pixels only.** `window:frame` carries the factor. Converted in the page, each at the place it is built:
@@ -69,7 +69,8 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 | anchor of the launch-block window | page to shell | times factor |
 | canvas and UI metrics reports, bands, split ratio | page to shell | stay page pixels: compared within one window |
 | `seam_share` (`layout/target.rs`), a tab docked between two windows | shell | the one place that compares two windows' canvases: each is multiplied by its own window's factor |
-| snap overlay | page to shell | unchanged: `devicePixelRatio` holds the zoom (measured first, §5) |
+| snap overlay | page to shell | unchanged: `devicePixelRatio` holds the zoom (measured) |
+| `screen.avail*`, `outerWidth`, `screenX` in the page | - | window pixels already, never mixed with `innerWidth` or a rectangle without the factor (`useTabDragSource` does today) |
 
 26. No zoom indicator now. Chrome and VS Code show one (R2 C3); it is a new screen element, so it is proposed to the user with pictures apart from this.
 
@@ -90,10 +91,10 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 - Phone: none of the four; the shell refuses with a reason.
 
 ## 4. Units (one after the other; each green and reviewed)
-1. F6 (page). 2. Expand a slot (shell + page). 3. Full screen (shell + page). 4. Zoom (shell + page).
+1. F6 (page) - Implemented. 2. Expand a slot (shell + page) - Implemented. 3. Zoom (shell + page). 4. Full screen (shell + page). Zoom and full screen changed places 2026-12-29.
 ADRs before unit 1 (A with B, C, D): the decisions above that later work relies on; C also amends ADR-0303, ADR-0540, ADR-0484 decision 1 and the modal line of ADR-0505, and ui-rules R15, B amends ADR-0569 and R45.
 
-## 5. Measured before a unit starts
+## 5. Measured before the units (results: `measured-zoom-fullscreen.md`)
 - Unit 3: tao's borderless full screen from maximized and from normal (source reading: from maximized the taskbar strip stays free, so maximized is left first), whether one job hides the step in between, tray hide / show, minimize, a window in the background, and whether tauri's top resize strip still swallows clicks in the top pixels. It covers the screen: only with the user's word.
 - Unit 4: `set_zoom` on the installed WebView2: `innerWidth`, `devicePixelRatio`, `screen.availWidth`, xterm cell size, the drag picture.
 
