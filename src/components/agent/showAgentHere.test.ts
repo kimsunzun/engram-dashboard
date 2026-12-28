@@ -28,6 +28,7 @@ const snapshot = (view_id: string, layout: LayoutNode): ViewSnapshot => ({
   split_rects: [],
   ratio_min: 0.1,
   ratio_max: 0.9,
+  expanded: false,
   foreign_slots: [],
   slot_generations: [],
   slot_spatial: [],
@@ -39,7 +40,7 @@ function tabs(...layouts: [string, LayoutNode][]): void {
   useViewStore.setState({
     layouts: {},
     windows: {
-      main: { windowId: 'main', number: 1, version: 1, active: layouts[0][0], tabs: layouts.map(([id]) => ({ id, name: id, named: false })) },
+      main: { windowId: 'main', number: 1, version: 1, active: layouts[0][0], tabs: layouts.map(([id]) => ({ id, name: id, named: false, expanded: false })) },
     },
   })
   for (const [id, layout] of layouts) useViewStore.getState().applyLayoutUpdated(snapshot(id, layout))

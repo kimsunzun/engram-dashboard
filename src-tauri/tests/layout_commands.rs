@@ -29,11 +29,11 @@ use engram_dashboard_transport::{Address, Frame, Peer, PeerId, PeerState, Policy
 use engram_dashboard_lib::bus::{
     make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LibraryViewSetLockArgs,
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
-    SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotPopoutArgs, SplitListArgs,
-    SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
-    WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
-    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs,
-    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotCollapseArgs, SlotExpandArgs,
+    SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs,
+    WindowCloseArgs, WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs,
+    WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs,
+    WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
@@ -945,6 +945,8 @@ fn the_table_holds_exactly_the_declared_commands() {
             "settings.set",
             "slot.assignAgent",
             "slot.close",
+            "slot.collapse",
+            "slot.expand",
             "slot.focus",
             "slot.focusLast",
             "slot.openUnique",
@@ -1072,8 +1074,12 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 41: `agent.spawnInto`'s `mode` also takes `Chat` (T-290).
     // 42: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
     // 43: `folder_unwritable` in the `restore.status` summary.
-    assert_eq!(CATALOG_VERSION, 43);
-    assert_eq!(COMMAND_SPECS.len(), 53);
+    // 44: `slot.expand` · `slot.collapse` · `expanded` in the area row and the `tab.list` row (ADR-0574).
+    assert_eq!(CATALOG_VERSION, 44);
+    assert_eq!(COMMAND_SPECS.len(), 55);
+    // ADR-0574
+    assert_eq!(SlotExpandArgs::SPEC.since, 44);
+    assert_eq!(SlotCollapseArgs::SPEC.since, 44);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
     assert_eq!(LibraryViewSetLockArgs::SPEC.since, 37);
@@ -1407,11 +1413,11 @@ async fn tab_list_says_whether_each_tab_name_was_set() {
     let listed = list(&receiver, &queue).await;
     assert_eq!(
         row(&listed, &auto["view_id"]),
-        json!({ "id": auto["view_id"], "name": "Empty slot", "named": false })
+        json!({ "id": auto["view_id"], "name": "Empty slot", "named": false, "expanded": false })
     );
     assert_eq!(
         row(&listed, &named["view_id"]),
-        json!({ "id": named["view_id"], "name": "work", "named": true })
+        json!({ "id": named["view_id"], "name": "work", "named": true, "expanded": false })
     );
 
     call(
@@ -1426,7 +1432,7 @@ async fn tab_list_says_whether_each_tab_name_was_set() {
     .expect("rename with the same text");
     assert_eq!(
         row(&list(&receiver, &queue).await, &auto["view_id"]),
-        json!({ "id": auto["view_id"], "name": "Empty slot", "named": true })
+        json!({ "id": auto["view_id"], "name": "Empty slot", "named": true, "expanded": false })
     );
 }
 
@@ -1935,6 +1941,11 @@ fn window_arg_calls(
         ("layout.get", json!({ "window": window })),
         // `window` of an area verb — the window to read `at` in (TRD S28 §7).
         ("slot.focus", json!({ "at": "top-left", "window": window })),
+        ("slot.expand", json!({ "at": "top-left", "window": window })),
+        (
+            "slot.collapse",
+            json!({ "at": "top-left", "window": window }),
+        ),
         ("slot.close", json!({ "at": "top-left", "window": window })),
         (
             "slot.split",
@@ -7194,6 +7205,8 @@ fn marked_agent_args() -> BTreeMap<&'static str, Vec<&'static str>> {
         ("slot.close", vec!["slot_of"]),
         ("slot.popout", vec!["slot_of"]),
         ("slot.focus", vec!["slot_of"]),
+        ("slot.expand", vec!["slot_of"]),
+        ("slot.collapse", vec!["slot_of"]),
         ("slot.assignAgent", vec!["agent_id", "slot_of", "assign"]),
         (
             "layout.setSlotContent",
@@ -7305,7 +7318,7 @@ async fn a_name_in_an_agent_reference_arg_is_an_invalid_argument_here() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 26);
+    assert_eq!(checked, 28);
     assert_eq!(world.version(), version, "nothing changes");
 }
 
@@ -8130,6 +8143,7 @@ async fn layout_get_lists_every_slot_in_window_tab_tree_order_without_ids() {
             "content": "Agent",
             "agent": "alpha",
             "focused": true,
+            "expanded": false,
             "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0,
         })
     );
@@ -8256,6 +8270,8 @@ impl World {
 fn slot_verbs() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         ("slot.focus", json!({})),
+        ("slot.expand", json!({})),
+        ("slot.collapse", json!({})),
         ("slot.close", json!({})),
         ("slot.split", json!({ "dir": "LeftRight" })),
         ("slot.popout", json!({})),
@@ -9593,6 +9609,146 @@ impl World {
         let b = apply::split_slot(&self.state, &Subs, &Events, view, a, SplitDir::LeftRight)
             .expect("split");
         (view, a, b)
+    }
+}
+
+// ADR-0574
+#[tokio::test]
+async fn slot_expand_and_collapse_answer_the_rows_and_are_read_in_layout_get_and_tab_list() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    let alpha = agent_id(ALPHA);
+    world.show(view, a, alpha, "alpha");
+    let expanded_rows = |answer: &serde_json::Value, field: &str| -> Vec<serde_json::Value> {
+        rows(answer, field)
+            .iter()
+            .map(|row| row["expanded"].clone())
+            .collect()
+    };
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "slot.expand",
+        json!({ "slot_of": ALPHA }),
+    )
+    .await;
+    assert_eq!(
+        expanded_rows(&answer, "layout"),
+        [json!(true), json!(false)]
+    );
+    assert_no_ids(&rows(&answer, "layout"));
+    assert_eq!(world.focused(view), Some(a));
+    let got = ok_of(&receiver, &queue, "layout.get", json!({})).await;
+    assert_eq!(expanded_rows(&got, "rows"), [json!(true), json!(false)]);
+    assert_eq!(rows(&got, "rows")[0]["w"], 0.5, "the real layout");
+    let list = json!({ "window": MAIN_WINDOW_LABEL });
+    let tabs = ok_of(&receiver, &queue, "tab.list", list.clone()).await;
+    assert_eq!(tabs["tabs"][0]["expanded"], true);
+
+    // Any area of the tab names it, the hidden one too.
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "slot.collapse",
+        json!({ "slot_id": b.to_string() }),
+    )
+    .await;
+    assert_eq!(
+        expanded_rows(&answer, "layout"),
+        [json!(false), json!(false)]
+    );
+    assert_eq!(world.focused(view), Some(a));
+    let tabs = ok_of(&receiver, &queue, "tab.list", list).await;
+    assert_eq!(tabs["tabs"][0]["expanded"], false);
+}
+
+#[tokio::test]
+async fn slot_expand_refuses_a_control_slot_and_a_tab_does_not_dock_onto_an_expanded_one() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    let put = SlotContent::AgentList;
+    apply::set_slot_content(&world.state, &Subs, &Events, view, b, put).unwrap();
+    let version = world.version();
+    let error = refused(
+        &receiver,
+        &queue,
+        "slot.expand",
+        json!({ "slot_id": b.to_string() }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("cannot fill its tab"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(world.version(), version);
+
+    let expand = json!({ "slot_id": a.to_string() });
+    ok_of(&receiver, &queue, "slot.expand", expand).await;
+    let other = world.add_tab(MAIN_WINDOW_LABEL, view);
+    let error = refused(
+        &receiver,
+        &queue,
+        "tab.dock",
+        json!({ "tab": other.to_string(), "beside_slot": a.to_string(), "side": "Left" }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("(TabExpanded)"),
+        "{}",
+        error.message()
+    );
+}
+
+// The openers of the table of writes (ADR-0574): what they show is never left hidden, and an agent put into the filled empty area keeps it.
+#[tokio::test]
+async fn what_opens_or_shows_an_area_ends_an_expansion_that_would_hide_it() {
+    let into = |slot: uuid::Uuid, extra| with(&json!({ "slot_id": slot.to_string() }), extra);
+    let cases: [(&str, fn(uuid::Uuid, uuid::Uuid) -> serde_json::Value, bool); 6] = [
+        // Into the filled empty area `a`: content that can fill it, then content that cannot.
+        (
+            "slot.openUnique",
+            |a, _| json!({ "content": "Agent", "agent": BETA, "slot_id": a.to_string() }),
+            true,
+        ),
+        (
+            "agentPresets.open",
+            |a, _| json!({ "agent": BETA, "slot_id": a.to_string() }),
+            false,
+        ),
+        // No area given: the first empty one, which is `a`.
+        (
+            "libraryView.reveal",
+            |_, _| json!({ "number": 2, "path": "team/skills/x.md" }),
+            false,
+        ),
+        // Into the hidden area `b`.
+        (
+            "slot.openUnique",
+            |_, b| json!({ "content": "Agent", "agent": BETA, "slot_id": b.to_string() }),
+            false,
+        ),
+        // Shown where it is open: the library in `b`.
+        (
+            "slot.openUnique",
+            |_, _| json!({ "content": "Library", "number": 1 }),
+            false,
+        ),
+        ("slot.focusLast", |_, _| json!({ "kind": "Library" }), false),
+    ];
+    for (verb, args, stays) in cases {
+        let (world, queue, receiver) = queued();
+        let (view, a, b) = world.two_areas();
+        let library = json!({ "content": "Library", "number": 1 });
+        ok_of(&receiver, &queue, "layout.setSlotContent", into(b, library)).await;
+        ok_of(&receiver, &queue, "slot.expand", into(a, json!({}))).await;
+        let args = args(a, b);
+        ok_of(&receiver, &queue, verb, args.clone()).await;
+        let expanded = apply::get_view(&world.state, view).unwrap().expanded;
+        assert_eq!(expanded, stays, "{verb} {args}");
     }
 }
 

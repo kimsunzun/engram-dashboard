@@ -343,12 +343,11 @@ describe('a held key whose press was for something else', () => {
 
   it('an element that loses the focus inside the window ends no press', () => {
     install()
-    const { input, got } = terminal()
     const from = add('input')
     fire(from, ENTER)
     from.dispatchEvent(new FocusEvent('blur'))
-    fire(input, held(ENTER))
-    expect(got).toEqual([])
+    // Not a terminal: that takes no repeat without its press either.
+    expect(fire(add('input'), held(ENTER)).defaultPrevented).toBe(true)
   })
 
   // The Korean IME can send Enter again once it ended a syllable; not measured whether it is marked as a repeat then.

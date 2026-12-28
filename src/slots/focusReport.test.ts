@@ -36,6 +36,7 @@ describe('focusReport (find-and-focus — ADR-0493)', () => {
       view_id: 'v1',
       layout: { type: 'slot', id: 'a', content: { type: 'library', number: 1 } },
       focused_slot_id: 'x',
+      expanded: false,
       foreign_slots: [],
       slot_spatial: [],
       slot_rects: [],

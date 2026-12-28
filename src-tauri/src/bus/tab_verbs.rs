@@ -49,6 +49,7 @@ pub(super) fn verb_tab_list(
                 id: meta.id.to_string(),
                 name: meta.name,
                 named: meta.named,
+                expanded: meta.expanded,
             })
             .collect(),
         active: tabs.active.to_string(),

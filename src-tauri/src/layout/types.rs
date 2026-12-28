@@ -150,6 +150,12 @@ impl SlotContent {
         }
     }
 
+    /// Whether a slot holding this can fill its tab: an agent's or an empty one. The page's twin = `isContentSlot` (`src/components/agent/selectOpenTarget.ts`).
+    // ADR-0574
+    pub fn is_content_slot(&self) -> bool {
+        matches!(self, SlotContent::Empty | SlotContent::Agent { .. })
+    }
+
     /// Whether a write (bus or Tauri) may put this content — `Err` = the refusal text. A settings tab must be openable and a
     /// library number one of [`LIBRARY_NUMBERS`]. Restore does not ask: a saved settings id loads as written (a saved library
     /// number outside the range folds to an empty slot — `state::convert`).
@@ -224,6 +230,10 @@ pub struct View {
     /// If the slot it pointed to disappears, falls back to the first slot of the tree.
     #[ts(type = "string | null")]
     pub focused_slot_id: Option<Uuid>,
+    /// The focused slot fills the tab and the others are hidden. Only while that slot is an agent's or an empty one and the tab has more.
+    /// A new write to a tab's slots or focus says whether it ends this (`layout/manager.rs`).
+    // ADR-0574
+    pub expanded: bool,
 }
 
 /// View meta for the tab bar (without the layout body — the `window:tabs-updated` payload).
@@ -237,6 +247,8 @@ pub struct ViewMeta {
     /// Whether a name was set — if false, `name` changes following slot content and focus. Sending a rename with the same text makes it
     /// a set name (TRD S26-window-chrome §3-1).
     pub named: bool,
+    /// As [`View::expanded`].
+    pub expanded: bool,
 }
 
 /// The `get_view` response + the `layout:updated` payload.
@@ -248,6 +260,8 @@ pub struct ViewSnapshot {
     pub layout: LayoutNode,
     #[ts(type = "string | null")]
     pub focused_slot_id: Option<Uuid>,
+    /// As [`View::expanded`]. The geometry and the spatial words below stay those of the real layout.
+    pub expanded: bool,
     /// Slot ids holding content this version does not know (a slot kind saved by a newer version), in tree preorder. The `content` of those slots is
     /// carried as `empty` but they are not empty — the empty-slot decision (auto placement · choosing the target to open) treats the slots in this list as
     /// occupied. Only the shell holds the raw text. Putting content there (including `empty`) or closing the slot removes it from this list.

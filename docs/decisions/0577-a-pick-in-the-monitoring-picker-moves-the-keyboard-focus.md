@@ -8,7 +8,7 @@ After an agent was chosen in the picker the focus stayed on the page body and ty
 
 ## Decision
 1. A person's pick leaves one request: this tab, this slot, this agent. When the slot shows that agent, the focus goes to its content by the rule of ADR-0569, and the layout's focused slot follows.
-2. The request ends without effect when the person presses or focuses another slot, another tab is shown, the slot closes or gets something else, the agent ends, the assignment is refused, or a newer pick comes.
+2. The request ends without effect when the person presses or focuses another slot, another tab is shown, another slot fills the tab once the agent is there (ADR-0574), F6 goes on (ADR-0571), the slot closes or gets something else, the agent ends, the assignment is refused, or a newer pick comes.
    A key still held from the pick does nothing where the focus went, except Esc.
 3. An agent's command never moves the focus.
 4. "Show agent" by a finger's tap stays as it is: a tap must not open the phone's keyboard.

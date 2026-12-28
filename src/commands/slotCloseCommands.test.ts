@@ -29,7 +29,7 @@ function shellWith(windows: Record<string, string[]>, layouts: Record<string, La
     if (cmd === 'list_tabs') {
       const tabs = windows[given!.window!]
       if (tabs === undefined) throw `window not found: ${given!.window}`
-      return { label: given!.window, tabs: tabs.map(id => ({ id, name: id, named: true })), active: tabs[0] }
+      return { label: given!.window, tabs: tabs.map(id => ({ id, name: id, named: true, expanded: false })), active: tabs[0] }
     }
     if (cmd === 'get_view') {
       const layout = layouts[given!.viewId!]

@@ -40,7 +40,7 @@ const VALUE = buildTabDragValue({
 
 const HALVES = goldenCase('left-right halves')
 const SLOT_1 = '00000000-0000-0000-0000-000000000001'
-const VIEW_T: DropView = { layout: HALVES.layout, ratioMin: 0.01, ratioMax: 0.99 }
+const VIEW_T: DropView = { layout: HALVES.layout, expanded: false, ratioMin: 0.01, ratioMax: 0.99 }
 const ROW = { x0: 0, y0: 0, x1: 600, y1: 28 }
 
 // Point (viewport) — canvas origin (0, 28).
@@ -319,7 +319,7 @@ describe('drawing — the canvas previews only on a valid band', () => {
     const c = goldenCase('a dragged tab that would leave a zero-area slot on the sides')
     const type = buildTabDragType({ app: APP, drag: DRAG, original: c.original, shape: c.shape })
     const h = harness({
-      views: { T: { layout: c.layout, ratioMin: 0.01, ratioMax: 0.99 } },
+      views: { T: { layout: c.layout, expanded: false, ratioMin: 0.01, ratioMax: 0.99 } },
       canvas: { left: c.canvas_origin.x, top: c.canvas_origin.y, width: c.canvas.w, height: c.canvas.h },
       geometry: () => null,
     })
@@ -354,6 +354,20 @@ describe('drawing — the canvas previews only on a valid band', () => {
     expect(h.ctl.getGuide()).toBeNull()
     over(h, CENTRE)
     expect(h.ctl.getGuide()).toBeNull()
+  })
+
+  // ADR-0574
+  it('a tab that one slot fills = no guide over its canvas and no seam at the drop · its tab bar still takes the tab', () => {
+    const h = harness({ views: { T: { ...VIEW_T, expanded: true } } })
+    for (const p of [OUTER_LEFT, SLOT_TOP, CENTRE]) {
+      enter(h, p)
+      expect(h.ctl.getGuide()).toBeNull()
+    }
+    h.ctl.drop(ev(SLOT_TOP))
+    expect(h.sends.map(s => s.to.type)).toEqual(['new_window'])
+    enter(h, STRIP)
+    h.ctl.drop(ev(STRIP))
+    expect(h.sends[1].to).toEqual({ type: 'tab_bar', index: 2 })
   })
 
   it('the band counts only when dragenter · the visible tab · its cache · the canvas changes — each dragover is only point picking', () => {

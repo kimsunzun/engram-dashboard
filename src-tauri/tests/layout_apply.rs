@@ -1435,6 +1435,148 @@ fn focus_slot_notifies_without_routing_resync() {
     );
 }
 
+// ── One slot over the whole tab (ADR-0574) — the rows of the table of writes that are not in `ViewManager` ─────
+
+impl World {
+    // main's tab = [a | b], both empty, `a` fills it.
+    fn filled(&self) -> (Uuid, Uuid, Uuid) {
+        let view = self.main_active();
+        let a = self.empty_slot(view);
+        let b = self.split(view, a, SplitDir::LeftRight);
+        assert_eq!(
+            apply::toggle_slot_expand(&self.state, &self.ev, view, a),
+            Ok(true)
+        );
+        self.forget();
+        (view, a, b)
+    }
+
+    fn expanded(&self, view: Uuid) -> bool {
+        self.snapshot(view).expanded
+    }
+}
+
+#[test]
+fn the_toggle_fills_the_tab_and_shows_all_slots_again_with_one_notice_each() {
+    let w = World::new();
+    let (view, a, b) = w.filled();
+    let resyncs = w.resyncs();
+    let toggle = |slot| apply::toggle_slot_expand(&w.state, &w.ev, view, slot);
+
+    assert_eq!(toggle(a), Ok(false));
+    assert_eq!((w.layout_events(), w.tab_events()), (1, 1));
+    assert!(!w.last_tabs().tabs[0].expanded);
+    assert_eq!(w.snapshot(view).focused_slot_id, Some(a));
+
+    assert_eq!(toggle(b), Ok(true));
+    assert_eq!((w.layout_events(), w.tab_events()), (2, 2));
+    assert!(w.last_tabs().tabs[0].expanded);
+    assert_eq!(w.snapshot(view).focused_slot_id, Some(b));
+    assert_eq!(w.resyncs(), resyncs, "output routing is unchanged");
+}
+
+#[test]
+fn the_toggle_does_nothing_on_a_control_slot_and_in_a_tab_of_one_slot() {
+    let w = World::new();
+    let view = w.main_active();
+    let a = w.empty_slot(view);
+    let toggle = |slot| apply::toggle_slot_expand(&w.state, &w.ev, view, slot);
+    assert_eq!(toggle(a), Ok(false));
+    let tree = w.split(view, a, SplitDir::LeftRight);
+    w.write_raw(view, tree, SlotContent::AgentList);
+    w.forget();
+    let version = w.snapshot(view).version;
+    assert_eq!(toggle(tree), Ok(false));
+    assert!(toggle(Uuid::new_v4())
+        .unwrap_err()
+        .contains("slot not found"));
+    assert_eq!((w.layout_events(), w.tab_events()), (0, 0));
+    assert_eq!(w.snapshot(view).version, version);
+
+    // On the control slot of a tab that another slot fills: that one stays.
+    assert_eq!(toggle(a), Ok(true));
+    assert_eq!(toggle(tree), Ok(false));
+    assert!(w.expanded(view));
+}
+
+#[test]
+fn collapse_slot_notifies_only_when_a_slot_filled_the_tab() {
+    let w = World::new();
+    let (view, ..) = w.filled();
+    apply::collapse_slot(&w.state, &w.ev, view).unwrap();
+    assert!(!w.expanded(view));
+    assert_eq!((w.layout_events(), w.tab_events()), (1, 1));
+    apply::collapse_slot(&w.state, &w.ev, view).unwrap();
+    assert_eq!((w.layout_events(), w.tab_events()), (1, 1));
+}
+
+#[test]
+fn moving_a_slot_out_ends_the_expansion_and_a_move_whose_close_was_skipped_does_not() {
+    let w = World::new();
+    let (view, _, b) = w.filled();
+    let out = |slot| {
+        apply::move_slot_to_window(
+            &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+        )
+        .unwrap()
+    };
+    let moved = out(b);
+    assert!(!w.expanded(view));
+    assert!(!w.expanded(moved.tab));
+
+    let w = World::new();
+    let (view, a, _) = w.filled();
+    // The filled slot gets an agent while the window is built: it no longer holds what was moved, so it is not closed.
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        state
+            .0
+            .lock()
+            .unwrap()
+            .assign_agent(view, a, SOME_AGENT.to_string())
+            .unwrap();
+    }));
+    apply::move_slot_to_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels, view, a, None)
+        .unwrap();
+    assert_eq!(w.slots(view).len(), 2);
+    assert!(w.expanded(view));
+}
+
+#[test]
+fn the_flags_of_a_hidden_usage_slot_keep_the_expansion() {
+    let w = World::new();
+    let view = w.main_active();
+    let a = w.empty_slot(view);
+    let b = w.split(view, a, SplitDir::LeftRight);
+    let show = |claude| {
+        apply::set_usage_slot(&w.state, &w.subs, &w.ev, view, b, Some(claude), None).unwrap()
+    };
+    show(true);
+    apply::toggle_slot_expand(&w.state, &w.ev, view, a).unwrap();
+    show(false);
+    assert!(w.expanded(view));
+}
+
+#[test]
+fn showing_the_settings_that_are_open_ends_the_expansion_that_hides_them() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let view = w.main_active();
+    let a = w.empty_slot(view);
+    let b = w.split(view, a, SplitDir::LeftRight);
+    w.write_raw(view, b, settings("general"));
+    // The tab it shows already, and none: neither writes the slot.
+    for tab in [Some("general"), None] {
+        apply::toggle_slot_expand(&w.state, &w.ev, view, a).unwrap();
+        assert!(w.expanded(view));
+        w.forget();
+        let opened = w.open_settings(&raises, tab).unwrap();
+        assert_eq!((opened.slot, opened.reused), (b, true));
+        assert!(!w.expanded(view), "{tab:?}");
+        assert!(!w.last_layout().expanded, "the notice says so too");
+        assert!(!w.last_tabs().tabs[0].expanded);
+    }
+}
+
 #[test]
 fn focus_slot_unknown_slot_is_err() {
     let w = World::new();

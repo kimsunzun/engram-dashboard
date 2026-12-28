@@ -12,6 +12,7 @@ import type { AgentInfo } from '../api/types'
 import { useAgentStore } from '../store/agentStore'
 import { queueLaunchNotices } from './launchNoticeQueue'
 import { escapeControls } from './launchText'
+import { isNoAnswer } from './refusalCode'
 
 /** Runs `hand`; a failure is logged by its name and goes no further. */
 function handOver(tag: string, hand: () => void): void {
@@ -173,8 +174,8 @@ function matchCreates(): void {
 
 /**
  * Announces `create` (`undefined` = nothing to announce) until `start` settles, whose outcome it hands on unchanged. With several in one folder at
- * once the new agents are taken in the order they appear; an answer then ends the agent it names, a lost one the agent taken, and a refusal
- * that made none gives that back.
+ * once the new agents are taken in the order they appear; an answer then ends the agent it names, a lost one the agent taken, and a failure
+ * that names none gives that back.
  */
 export async function announceCreate<T extends { agent: { id: string } }>(create: Create | undefined, start: Promise<T>): Promise<T> {
   if (create === undefined) return start
@@ -189,7 +190,7 @@ export async function announceCreate<T extends { agent: { id: string } }>(create
     settled(answer.agent.id)
     return answer
   } catch (e) {
-    if (e instanceof LaunchRefusedError) settled(e.createdAgentId)
+    if (!isNoAnswer(e)) settled(e instanceof LaunchRefusedError ? e.createdAgentId : null)
     throw e
   } finally {
     setPendingCreates(pendingCreates.filter(other => other !== create))

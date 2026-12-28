@@ -11,25 +11,101 @@
 // - Else never away from an element that has the focus, and only the page's focus: no window is raised.
 // - ★A dialog or popup comes first★: while one is open nothing is moved, and once it is gone its own return (`useDialogReturn`, `usePopup`) has
 //   already run — every look happens in this component's passive effect, and React runs the effects of the commit that closed it before it.
-// - ★A person's choice of the agent a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that agent, and the
-//   ring with it. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed) and when the person went
-//   elsewhere meanwhile, by a press or by the focus, or another tab is shown.
+// - ★The same when a slot came to fill the tab, or no longer does★ (ADR-0574): what had the focus may be hidden now, and the slot that fills the tab is the
+//   focused one. After it the focus is still in that slot, so nothing is moved.
+// - ★A person's choice of the agent a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that agent, by the rule for a
+//   focused slot, and the ring with it. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed or is
+//   hidden behind one that fills the tab) and when the person went elsewhere meanwhile, by a press, by the focus or by F6, or another tab is shown.
 // ADR-0577
+// F6 enters a slot here too (`arriveAt`), by the same record of what had the focus last. ★Of F6 and such a choice the later one counts★: each ends the
+//   other while that is still on its way.
+// - ★The slot's own root holds the focus only until the slot shows something that takes it★: an agent that is known or started later, the tree of a
+//   list that arrives. Not an empty slot's: an agent that a command puts into it gets no focus (ADR-0577 decision 3).
 // ADR-0526 decision 2: this moves the DOM focus; the keymap still reads its area from there, never from the shell's focused slot.
 
+import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useReducer, useRef, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 
-import type { LayoutNode } from '../../api/layoutTypes'
+import type { LayoutNode, ViewSnapshot } from '../../api/layoutTypes'
 import { POPUP_SELECTOR, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { topmostOpenPopup } from '../../keymap/openPopups'
 import { useAgentStore } from '../../store/agentStore'
 import { useSlotFocusRequest, type SlotFocusRequest } from '../../store/slotFocusRequestStore'
 import { selectView, useViewStore, type CachedView } from '../../store/viewStore'
-import { tabCanvas } from '../preset/draftClose'
+import { slotFrame, tabCanvas } from '../preset/draftClose'
 import { modalOpen, useModalOpen } from '../ui/modalStack'
-import { focusOnBody } from '../ui/returnFocus'
+import { contentRoot, focusOnBody, SLOT_ROOT_ATTR } from '../ui/returnFocus'
+import { tabbables } from '../ui/tabbable'
 import { slotIds } from './dock/dockedTree'
-import { drawn, FAILED_START, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
+import { drawn, FAILED_START, focusContent, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
+
+/** What had the focus last in each tab and in each slot of this window, by the id of either. */
+const lastFocused = new Map<string, Element>()
+
+const SLOT_ROOT = `[${SLOT_ROOT_ATTR}]`
+/** The root of a slot that is not empty: it stands in for what the slot does not show yet. */
+const STAND_IN = `${SLOT_ROOT}:not([${SLOT_ROOT_ATTR}="empty"])`
+
+/**
+ * Gives the focus to the slot drawn in `frame`: to what had it last there, else to its input, else to its content's root, else — settings and usage
+ * have none — to its first control, else to the slot's own root. `false` = a dialog keeps the focus.
+ */
+// ADR-0571 decision 4
+function enterSlot(frame: Element): boolean {
+  const had = lastFocused.get(frame.getAttribute('data-slot-id')!)
+  return (
+    (had !== undefined && frame.contains(had) && giveFocus(had)) ||
+    focusContent(frame) ||
+    giveFocus(tabbables(frame)[0]) ||
+    giveFocus(frame.querySelector(SLOT_ROOT))
+  )
+}
+
+/** Where F6 goes, until the window draws what the shell answered to it; `entered` = that slot got the focus and has been drawn since. */
+let arriving: { slotId: string; entered: boolean } | null = null
+
+/** The slot the focus is still on its way to: the one a person chose an agent for, or F6's while another one fills the tab until the shell's answer is drawn. */
+export function slotOnItsWay(): string | null {
+  const { request } = useSlotFocusRequest.getState()
+  if (request !== null) return request.slotId
+  return arriving === null || arriving.entered ? null : arriving.slotId
+}
+
+function enterArriving(): void {
+  // Asked after F6, which drops an older one.
+  if (useSlotFocusRequest.getState().request !== null) arriving = null
+  if (arriving === null) return
+  const frame = slotFrame(arriving.slotId)
+  if (frame === null || !drawn(frame)) arriving.entered = false
+  else if (!arriving.entered) arriving.entered = enterSlot(frame)
+}
+
+/**
+ * Enters slot `slotId` of tab `viewId` now if it is drawn, and again if a slot that fills the tab hides it before `show` — the write that shows all
+ * slots — is drawn. ★What this window knows of the tab may be a notice old★, so it does not decide which of the two it is.
+ */
+// ADR-0574
+export async function arriveAt(viewId: string, slotId: string, show: () => Promise<void>): Promise<void> {
+  const { request, drop } = useSlotFocusRequest.getState()
+  if (request !== null) drop(request)
+  const mine = { slotId, entered: false }
+  arriving = mine
+  enterArriving()
+  try {
+    await show()
+    // The answer can come before the notices, so the tab is asked for; drawn at once, for the effect below to see it while this is still the arrival.
+    const now = await invoke<ViewSnapshot>('get_view', { viewId }).catch((e: unknown) => console.warn('[ShownTabFocus] get_view after F6:', e))
+    if (now) flushSync(() => useViewStore.getState().applyLayoutUpdated(now))
+  } finally {
+    if (arriving === mine) arriving = null
+  }
+}
+
+/** Gives the focus back to `el`; a slot's own root had it for want of anything better, so that slot is entered again. */
+function giveBack(el: Element): boolean {
+  return el.matches(SLOT_ROOT) ? enterSlot(el.closest(SLOT_FRAME_SELECTOR)!) : giveFocus(el)
+}
 
 /** Nothing the person can see has the focus. */
 const focusLost = (): boolean => focusOnBody() || !drawn(document.activeElement!)
@@ -40,16 +116,12 @@ function dialogOrPopupOpen(): boolean {
   return popup !== null && drawn(popup)
 }
 
-function slotFrame(canvas: Element, slotId: string): Element | undefined {
-  return [...canvas.querySelectorAll('[data-slot-id]')].find(el => el.getAttribute('data-slot-id') === slotId)
-}
-
 /** Focuses the content of slot `slotId` of `view` in `canvas`; `'later'` = it is not drawn yet. */
 function focusSlotContent(canvas: Element, view: CachedView, slotId: string | null): 'done' | 'later' {
-  const frame = slotId === null ? undefined : slotFrame(canvas, slotId)
+  const frame = slotId === null ? undefined : [...canvas.querySelectorAll('[data-slot-id]')].find(el => el.getAttribute('data-slot-id') === slotId)
   if (frame === undefined) return 'done'
-  // The terminal's own input, else the slot's root, as `returnFocus` takes it.
-  const content = terminalInput(frame) ?? frame.querySelector('[tabindex="-1"]')
+  // The terminal's own input, else the content's root, as `returnFocus` takes it. An agent slot's own root is no content: the wait goes on.
+  const content = terminalInput(frame) ?? contentRoot(frame) ?? frame.querySelector(`[${SLOT_ROOT_ATTR}="empty"]`)
   if (content !== null) {
     giveFocus(content)
     return 'done'
@@ -64,10 +136,15 @@ function agentIn(node: LayoutNode, slotId: string): string | null {
   return node.id === slotId && node.content.type === 'agent' ? node.content.agent_id : null
 }
 
-/** Whether slot `request.slotId` of the shown `view` can still come to show the agent. */
+/** Slot `request.slotId` of `view` holds the agent, and no other slot fills the tab over it. */
+function shows(view: CachedView, { slotId, agentId }: SlotFocusRequest): boolean {
+  return agentIn(view.layout, slotId) === agentId && (!view.expanded || view.focusedSlotId === slotId)
+}
+
+/** Whether slot `request.slotId` of the shown `view` can still come to show the agent. Before the write that puts it there a hidden slot can: that write shows all slots (ADR-0574). */
 function canCome(request: SlotFocusRequest, shown: string | null, view: CachedView | null, generation: number): boolean {
   if (request.viewId !== shown || view === null || !slotIds(view.layout).includes(request.slotId)) return false
-  return generation === request.generation || agentIn(view.layout, request.slotId) === request.agentId
+  return generation === request.generation || shows(view, request)
 }
 
 /** The person went to `target`: a choice for another slot has no claim to the focus any more. */
@@ -88,8 +165,6 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
   const request = useSlotFocusRequest(s => s.request)
   const generation = useViewStore(s => (request === null ? 0 : (s.slotGenerations[request.slotId] ?? 0)))
   const agentGone = useAgentStore(s => request !== null && s.agentsLoaded && s.agents.every(({ id }) => id !== request.agentId))
-  /** What had the focus last in each tab. */
-  const last = useRef(new Map<string, Element>())
   /** The focus was lost and is not given yet. */
   const wanted = useRef(false)
   /**
@@ -97,13 +172,13 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
    * it back to the button when it closes.
    */
   const pressed = useRef<Element | null>(null)
-  const before = useRef<{ shown: string | null; slots: string[] }>({ shown: null, slots: [] })
+  const before = useRef<{ shown: string | null; slots: string[]; expanded: boolean }>({ shown: null, slots: [], expanded: false })
 
   useEffect(() => {
     const row = bar.current
     /** The title row or the notice layer around `el`. */
     const placeOf = (el: Element): Element | null => (row?.contains(el) ? row : el.closest(NOTICES))
-    /** What has the focus in one of them, or in the panel of a failed start. */
+    /** What has the focus in one of them, or in the panel of a failed start, or a stand-in root. */
     let holder: Element | null = null
     let pressedIn: Element | null = null
     let afterPress: ReturnType<typeof setTimeout> | undefined
@@ -115,7 +190,11 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
       const target = e.target as Element
       const canvas = target.closest('[data-testid="tab-canvas"]')
       const tab = canvas?.getAttribute('data-view-id')
-      if (tab && target.closest(POPUP_SELECTOR) === null) last.current.set(tab, target)
+      if (tab && target.closest(POPUP_SELECTOR) === null) {
+        lastFocused.set(tab, target)
+        const slot = target.closest(SLOT_FRAME_SELECTOR)?.getAttribute('data-slot-id')
+        if (slot && !target.matches(SLOT_ROOT)) lastFocused.set(slot, target)
+      }
       // In a dialog: its host gives the focus back to the holder, or cannot when that went meanwhile.
       if (!modalOpen()) {
         watch(target, canvas)
@@ -124,11 +203,14 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
       if (wanted.current) lookAgain()
     }
     const watch = (target: Element, canvas: Element | null) => {
+      const standIn = target.matches(STAND_IN)
       // The panel goes as a whole, so the canvas around it is watched.
-      const watched = placeOf(target) ?? (target.closest(FAILED_START) === null ? null : canvas)
+      const watched = placeOf(target) ?? (standIn ? target.closest(SLOT_FRAME_SELECTOR) : target.closest(FAILED_START) === null ? null : canvas)
       holder = watched === null ? null : target
-      removed.disconnect()
-      if (watched !== null) removed.observe(watched, { childList: true, subtree: true })
+      changed.disconnect()
+      if (watched !== null) changed.observe(watched, { childList: true, subtree: true })
+      // A dialog can give it back after the content came.
+      if (standIn) lookAgain()
     }
     // A press under a dialog (ADR-0540) is that dialog's: it keeps the focus, and where it goes after it is its host's.
     const onMouseDown = (e: MouseEvent) => {
@@ -156,8 +238,9 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
     document.addEventListener('mouseup', onMouseUp, true)
     // A tab drag given up; it has no mouseup.
     row?.addEventListener('dragend', want)
-    const removed = new MutationObserver(() => {
-      if (holder === null || holder.isConnected) return
+    const changed = new MutationObserver(() => {
+      if (holder === null) return
+      if (holder.isConnected) return lookAgain()
       holder = null
       want()
     })
@@ -167,17 +250,21 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
       document.removeEventListener('mouseup', onMouseUp, true)
       row?.removeEventListener('dragend', want)
       clearTimeout(afterPress)
-      removed.disconnect()
+      changed.disconnect()
     }
   }, [bar])
 
   useEffect(() => {
     const was = before.current
     const slots = view === null ? [] : slotIds(view.layout)
-    before.current = { shown, slots }
+    const expanded = view?.expanded ?? false
+    before.current = { shown, slots, expanded }
     // An element of a closed tab would keep its whole canvas in memory.
-    for (const [tab, el] of last.current) if (!el.isConnected) last.current.delete(tab)
-    if (was.shown !== shown || (view !== null && was.slots.some(id => !slots.includes(id)))) wanted.current = true
+    for (const [id, el] of lastFocused) if (!el.isConnected) lastFocused.delete(id)
+    if (was.shown !== shown || was.expanded !== expanded || (view !== null && was.slots.some(id => !slots.includes(id)))) wanted.current = true
+    enterArriving()
+    const holding = document.activeElement
+    if (holding?.matches(STAND_IN)) focusContent(holding.closest(SLOT_FRAME_SELECTOR)!)
     const { drop } = useSlotFocusRequest.getState()
     // Dropping it renders again: what else is wanted has its turn then.
     if (request !== null && (agentGone || !canCome(request, shown, view, generation))) return drop(request)
@@ -191,12 +278,12 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
     if (!dialogOrPopupOpen()) {
       const free = focusLost() || document.activeElement === pressed.current
       if (request === null) {
-        const had = last.current.get(shown)
-        if (!free || (had !== undefined && canvas.contains(had) && giveFocus(had))) return settled()
+        const had = lastFocused.get(shown)
+        if (!free || (had !== undefined && canvas.contains(had) && giveBack(had))) return settled()
         if (view !== null && focusSlotContent(canvas, view, view.focusedSlotId) === 'done') return settled()
-      } else if (view !== null && agentIn(view.layout, request.slotId) === request.agentId) {
+      } else if (view !== null && shows(view, request)) {
         const { viewId, slotId } = request
-        if (!free && slotFrame(canvas, slotId)?.contains(document.activeElement) !== true) return drop(request)
+        if (!free && slotFrame(slotId)?.contains(document.activeElement) !== true) return drop(request)
         if (!free || focusSlotContent(canvas, view, slotId) === 'done') {
           settled()
           drop(request)

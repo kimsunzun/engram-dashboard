@@ -10,6 +10,10 @@ import type { SplitRect } from "./SplitRect";
  */
 export type ViewSnapshot = { view_id: string, layout: LayoutNode, focused_slot_id: string | null, 
 /**
+ * As [`View::expanded`]. The geometry and the spatial words below stay those of the real layout.
+ */
+expanded: boolean, 
+/**
  * Slot ids holding content this version does not know (a slot kind saved by a newer version), in tree preorder. The `content` of those slots is
  * carried as `empty` but they are not empty — the empty-slot decision (auto placement · choosing the target to open) treats the slots in this list as
  * occupied. Only the shell holds the raw text. Putting content there (including `empty`) or closing the slot removes it from this list.

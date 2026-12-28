@@ -25,4 +25,4 @@ The keymap reads its area from the DOM focus. When a tab changes, a slot closes 
 ## Consequences / invariants
 - Places: `ShownTabFocus` (tabs, slots, title row, notices), `terminalFocus.ts`, `LayoutLeaf` (the terminal's margin), `Splitter`.
 - A new thing drawn beside or over a terminal that takes no focus must not leave it on the body.
-- Open: the ring stays on the terminal while the focus is in a control slot (tracking T-368); an agent put into the shown empty slot (ADR-0531 decision 5 leaves the picker's case to the user) and a switch to the terminal view give no focus.
+- The ring stays on the last content slot while the focus is in a control slot (ADR-0571). Open: an agent put into the shown empty slot (ADR-0531 decision 5 leaves the picker's case to the user) and a switch to the terminal view give no focus.

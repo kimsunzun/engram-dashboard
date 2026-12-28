@@ -582,7 +582,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0533](0533-focus-taking-menus-register-as-open-popups-while-open.md) | Focus-taking menus register as open popups while open | Accepted (partly replaced by ADR-0539: the menu on a hidden tab, and where useMenuFocus lives / ADR-0566: where the menus get their registration) |
 | [0534](0534-s25-edition-1-polish-follow-ups-dropped-unacknowledged.md) | S25 edition-1 polish follow-ups: dropped unacknowledged notice sets report a change, per-revision popup measurement, closed-viewer refusal, queued reorder presses, button-anchored menus, agent row hover | Accepted |
 | [0535](0535-a-shown-shortcut-key-is-one-that-would-act-on-that-very.md) | A shown shortcut key is one that would act on that very place | Accepted |
-| [0536](0536-default-keymap-rows-list-every-key-variant-they-accept.md) | Default keymap rows list every key variant they accept | Accepted |
+| [0536](0536-default-keymap-rows-list-every-key-variant-they-accept.md) | Default keymap rows list every key variant they accept | Accepted (partly replaced by ADR-0574: decision 3, Ctrl+Shift+Enter in the chat box) |
 | [0537](0537-modal-keeps-one-light-dismiss-prop-for-the-agent-monitoring.md) | Modal keeps one light-dismiss prop, for the agent monitoring picker only | Accepted |
 | [0538](0538-the-library-screens-and-the-preset-editors-keys-are-default.md) | The library screen's and the preset editor's keys are default keymap rows in two new areas, libraryScreen and presetEditor | Accepted |
 | [0539](0539-popups-in-the-windows-top-layer-go-with-their-tab-and-every.md) | Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour | Accepted (partly replaced by ADR-0566: decision 3 where the hook lives and decision 4 who answers Esc) |
@@ -618,5 +618,6 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0569](0569-the-keyboard-focus-goes-back-into-the-shown-tab-when-a-tab.md) | The keyboard focus goes back into the shown tab when a tab change, a closed slot or a press beside a terminal took it | Accepted |
 | [0570](0570-the-app-turns-off-v8s-compilation-cache-with-a-browser-flag.md) | The app turns off V8's compilation cache with a browser flag | Accepted |
 | [0571](0571-f6-moves-the-keyboard-focus-through-every-slot-of-the-tab.md) | F6 moves the keyboard focus through every slot of the tab, and the focus ring stays on the last content slot | Accepted |
+| [0574](0574-one-slot-can-fill-its-tab-as-a-flag-of-the-tab-in-the-shell.md) | One slot can fill its tab, as a flag of the tab in the shell; showing anything else in the tab ends it | Accepted |
 | [0575](0575-a-usage-report-with-a-cost-ends-the-work-a-chat-agent-did-on.md) | A usage report with a cost ends the work a chat agent did on its own | Accepted |
 | [0577](0577-a-pick-in-the-monitoring-picker-moves-the-keyboard-focus.md) | A pick in the monitoring picker moves the keyboard focus into the slot it fills | Accepted |

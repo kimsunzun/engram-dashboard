@@ -23,5 +23,5 @@ There was no key to go from one slot to another. The shell's focused slot (the r
 - Sources: `docs/research/shortcut-precedents-2026-12-28.md`, `focus-zoom-fullscreen-2026-12-28.md` B, `pane-fill-fullscreen-zoom-2026-12-29.md` 4.
 
 ## Consequences / invariants
-- A new kind of slot needs something that can take the focus, or F6 cannot stop there.
+- Every slot has a root of its own that can take the focus (`data-slot-root`), so F6 stops at a new kind of slot too; one with an input names it in `slotInput`.
 - Not checked when this was written: whether WebView2 passes F6 to the page with a real keyboard.

@@ -66,6 +66,7 @@ vi.mock('../../store/agentStore', () => ({
 // A slot is drawn in a leaf with `key = slot id`; a leaf remount raises this counter again — with DOM node identity, "same instance survived" is measured from two sides.
 vi.mock('../slot/TerminalSlot', async () => {
   const { useEffect } = await import('react')
+  const { useTabShown } = await import('../ui/tabShown')
   return {
     default: ({ viewId, agentId }: { viewId: string; agentId: string }) => {
       useEffect(() => {
@@ -74,7 +75,7 @@ vi.mock('../slot/TerminalSlot', async () => {
       }, []) // eslint-disable-line react-hooks/exhaustive-deps
       h.bump(h.renders, viewId)
       if (agentId === h.THROWING_AGENT) throw new Error('terminal slot render failure (test)')
-      return <div data-testid="terminal-slot" data-agent-id={agentId} data-view-id={viewId} />
+      return <div data-testid="terminal-slot" data-agent-id={agentId} data-view-id={viewId} data-popups-shown={String(useTabShown())} />
     },
   }
 })
@@ -165,7 +166,7 @@ function seedFor(...slotIds: string[]): void {
 }
 
 /** A renderer drawn with a tree + fixture rectangles. `extra` adds optional props. */
-function view(node: LayoutNode, extra: { viewIdOverride?: string; ratioBounds?: { min: number; max: number } } = {}) {
+function view(node: LayoutNode, extra: { focusedSlotId?: string; expanded?: boolean; viewIdOverride?: string; ratioBounds?: { min: number; max: number } } = {}) {
   return <ViewLayoutRenderer node={node} focusedSlotId={null} {...rectsFor(node)} {...extra} />
 }
 
@@ -288,6 +289,32 @@ describe('ViewLayoutRenderer flat root — no remount', () => {
     expectSurvived(['x'], before, collect())
     expect(h.mounts.get('n')).toBe(1)
     expect(frameRect('x')).toEqual({ x0: 0, y0: 0, x1: 0.5, y1: 1 })
+  })
+
+  // ADR-0574
+  it('expand and collapse: the focused area stands over the whole canvas, the others stay mounted under display: none with their own rectangle, and no divider is drawn', () => {
+    seedFor('x', 'y', 'z')
+    const node = LR('A', agentSlot('x'), TB('B', agentSlot('y'), agentSlot('z')))
+    const { container, rerender } = render(view(node, { focusedSlotId: 'y' }))
+    const before = framesOf('x', 'y', 'z')
+    const own = ['x', 'y', 'z'].map(frameRect)
+    const popups = () => ['x', 'y', 'z'].map(id => document.querySelector<HTMLElement>(`[data-testid="terminal-slot"][data-view-id="${id}"]`)!.dataset.popupsShown)
+    const collect = watchDetach(container)
+
+    rerender(view(node, { focusedSlotId: 'y', expanded: true }))
+    expect(['x', 'y', 'z'].map(id => frameOf(id).style.display)).toEqual(['none', '', 'none'])
+    expect(frameRect('y')).toEqual({ x0: 0, y0: 0, x1: 1, y1: 1 })
+    expect(frameRect('x')).toEqual(own[0])
+    expect(document.querySelectorAll('[data-split-id]')).toHaveLength(0)
+    // What a hidden area has open in the window's top layer goes with it.
+    expect(popups()).toEqual(['false', 'true', 'false'])
+
+    rerender(view(node, { focusedSlotId: 'y' }))
+    expect(['x', 'y', 'z'].map(id => frameOf(id).style.display)).toEqual(['', '', ''])
+    expect(['x', 'y', 'z'].map(frameRect)).toEqual(own)
+    expect(document.querySelectorAll('[data-split-id]')).toHaveLength(2)
+    expect(popups()).toEqual(['true', 'true', 'true'])
+    expectSurvived(['x', 'y', 'z'], before, collect())
   })
 
   it('direction change of the same split id (LR → TB) — area and divider nodes stay and only the divider direction changes', () => {

@@ -17,6 +17,10 @@ export interface SlotMenuCtx {
   slotId: string
   agentId?: string | null
   content?: SlotContent
+  /** This slot fills the tab (ADR-0574). */
+  expanded?: boolean
+  /** It is the tab's only slot. */
+  alone?: boolean
 }
 
 /**
@@ -32,6 +36,8 @@ export interface SlotMenuItem {
   id?: string
   /** Container display name, called at build time (ADR-0373). Omitted for an execution item. */
   title?: () => string
+  /** The row's text when it follows the slot's state; omitted = the command's title. Same rule as `checked` (★reads only ctx★). Not for containers. */
+  label?: (ctx: SlotMenuCtx) => string
   /** Sort axis 1 — 'content' before 'slot-ops' (GROUP_ORDER). */
   group: string
   order: number
@@ -61,6 +67,7 @@ export interface ResolvedSlotMenuItem {
   separatorBefore: boolean
   /** ADR-0065 resolved children of a container; undefined for an execution item. */
   children?: ResolvedSlotMenuItem[]
+  label?: (ctx: SlotMenuCtx) => string
   checked?: (ctx: SlotMenuCtx) => boolean
   enabled?: (ctx: SlotMenuCtx) => boolean
   danger?: boolean
@@ -127,6 +134,7 @@ function resolveRunnable(commandId: string, target: SlotContent['type']): Resolv
 function withRowState(entry: ResolvedSlotMenuItem, item: SlotMenuItem): ResolvedSlotMenuItem {
   return {
     ...entry,
+    ...(item.label ? { label: item.label } : {}),
     ...(item.checked ? { checked: item.checked } : {}),
     ...(item.enabled ? { enabled: item.enabled } : {}),
     ...(item.danger ? { danger: true } : {}),
@@ -170,7 +178,7 @@ function validateItemShape(item: SlotMenuItem, target: SlotMenuTarget, depth: nu
       console.error(`[slotMenu] container "${label}" (target=${target}) — a container needs a title function — skipped`)
       return false
     }
-    for (const field of ['checked', 'enabled', 'danger'] as const) {
+    for (const field of ['label', 'checked', 'enabled', 'danger'] as const) {
       if (item[field]) {
         console.error(`[slotMenu] container "${label}" (target=${target}) — a container cannot have ${field} — skipped`)
         return false

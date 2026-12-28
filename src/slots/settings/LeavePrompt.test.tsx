@@ -310,13 +310,15 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     expect(asked.result()).toBe(false)
   })
 
-  it('asks only after every run settled: the first failure in registration order (label before message) and "and 1 more", its tab active', async () => {
+  it('asks only after every run settled: the first failure in registration order (label before message) and "and 1 more", its tab active with every slot shown', async () => {
     const switchTab = vi.fn(async () => undefined)
+    const collapseSlot = vi.fn(async () => undefined)
     const cached = (id: string) => ({ layout: { type: 'slot', id, content: { type: 'empty' } } }) as unknown as CachedView
     useViewStore.setState({
-      windows: { main: { windowId: 'main', number: 1, tabs: [{ id: 'v1', name: 'A', named: true }, { id: 'v2', name: 'B', named: true }], active: 'v1', version: 1 } },
+      windows: { main: { windowId: 'main', number: 1, tabs: [{ id: 'v1', name: 'A', named: true, expanded: false }, { id: 'v2', name: 'B', named: true, expanded: false }], active: 'v1', version: 1 } },
       layouts: { v1: cached('b'), v2: cached('a') },
       switchTab,
+      collapseSlot,
     })
     const runA = deferred<RunResult>()
     const runB = deferred<RunResult>()
@@ -329,6 +331,8 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     const error = screen.getByTestId('leave-prompt-error')
     expect([...error.querySelectorAll('p')].map(p => p.textContent)).toEqual([en.pcLink.noAnswerName, en.pcLink.andMore.replace('{count}', '1')])
     expect(switchTab).toHaveBeenCalledWith('main', 'v2')
+    // ADR-0574: another slot may fill that tab before this window knows it.
+    expect(collapseSlot).toHaveBeenCalledExactlyOnceWith('v2')
     expect(document.activeElement).toBe(button('cancel'))
     expect(asked.result()).toBeUndefined()
   })

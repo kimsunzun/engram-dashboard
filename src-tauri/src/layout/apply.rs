@@ -75,9 +75,10 @@ pub use show::{
 };
 pub use slot_move::{move_slot_to_window, move_slot_to_window_at, SlotMove};
 pub use slots::{
-    assign_agent, assign_agent_at, close_slot, close_slot_at, focus_slot, focus_slot_at,
-    set_slot_content, set_slot_content_at, set_split_ratio, set_usage_slot, set_usage_slot_at,
-    split_slot, split_slot_at,
+    assign_agent, assign_agent_at, close_slot, close_slot_at, collapse_slot, collapse_slot_at,
+    expand_slot_at, focus_slot, focus_slot_at, set_slot_content, set_slot_content_at,
+    set_split_ratio, set_usage_slot, set_usage_slot_at, split_slot, split_slot_at,
+    toggle_slot_expand,
 };
 pub use spawn::{spawn_into, spawn_into_at, spawn_into_placed, SpawnAtError};
 pub use tabs::{

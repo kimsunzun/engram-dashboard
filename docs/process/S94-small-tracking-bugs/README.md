@@ -18,4 +18,14 @@ User 2026-12-28: 「일단 버그든 뭐든 사례 없으면 나에게 물어보
 | 8 | T-340 (4), part | see-through covers in e-ink | Windows contrast themes: solid surfaces, 2 px borders; ADR-0546 decision 8 |
 | 9 | T-356 | the DOM-drawn terminal breaks and doubles lines | read from an xterm buffer, as VS Code and our own terminal slot do |
 
-Not here: the + of an empty slot and the focus after a pick (T-340 (4), T-273) wait for S90's branch, which changes the same files · faded graph nodes have no known precedent · T-28 needs a measurement with real agents and a decision.
+| 10 | — | tests that failed by themselves: `LeavePrompt` and four others started the real client, whose retries warn; a 5 s limit on tests that start git or read the repository (T-308) | the CI logs since 2026-11-03 (S93 README, 4) |
+| 11 | T-273 | the focus after a pick in the monitoring picker (ADR-0577) | VS Code quick open, WAI-ARIA dialog pattern |
+| 12 | — | a key still held does nothing where the focus went; found by the review of 11 | our own rule for Ctrl+W (ADR-0568) |
+
+Not here: faded graph nodes have no known precedent (T-340 (4)) · T-28 needs a measurement with real agents and a decision.
+
+## Result (2026-12-29)
+
+QA in the release app at 0fa168c50: everything passed but item 6. Item 4 with a real claude (haiku): claude wrote by itself 27 s after its turn, the row stayed off. Item 9: 120 of 120 lines whole, once each. Item 11: Enter held for 1 s over a pick sent nothing to the terminal, 3 of 3.
+- **Item 6 is half done:** after a repair and a library refresh the reason goes, the ⊘ stays, because a refused start is recorded as a failure by a user decision (ADR-0348). The user decides (T-340 (8)).
+- What the reviews left: T-373. Not looked at with a real keyboard, a real OS folder dialog or on a real e-ink screen.

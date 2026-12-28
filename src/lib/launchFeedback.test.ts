@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const busCommand = vi.hoisted(() => vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({ recorded: true })))
 vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 
-import { LaunchRefusedError, type SpawnAnswer } from '../api/agentClient'
+import { BusCommandError, LaunchRefusedError, OutcomeUnknownError, type SpawnAnswer } from '../api/agentClient'
 import type { ProblemRow } from '../api/busTypes'
 import type { AgentInfo, AgentProfile } from '../api/types'
 import { useLaunchNoticeQueue } from './launchNoticeQueue'
@@ -236,7 +236,8 @@ describe('announceCreate', () => {
 
   it.each([
     ['a refusal that names the agent', new LaunchRefusedError('refused', null, 'new')],
-    ['a lost answer', new Error('connection lost')],
+    ['a lost answer', new OutcomeUnknownError('connection lost')],
+    ['a failure that names none', new Error('no such folder')],
   ])('%s ends it too, and reaches the caller unchanged', async (_what, error) => {
     const made = create('C:/work')
     const caught = made.answered.catch((e: unknown) => e)
@@ -272,15 +273,33 @@ describe('announceCreate', () => {
     expect(starting()).toEqual([])
   })
 
-  it('a create refused without having made an agent gives back the one it was taken for', async () => {
+  it.each([
+    ['a refusal of its launch', new LaunchRefusedError('refused', null, null)],
+    ['a refusal in words alone', new Error('no such folder')],
+    ["the bus's refusal", new BusCommandError({ code: 'CONFLICT', message: 'refused' })],
+  ])('a create that failed without having made an agent (%s) gives back the one it was taken for', async (_what, error) => {
     const first = create('C:/work')
     const second = create('C:/work')
     lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work')])
-    await first.failed(new LaunchRefusedError('refused', null, null))
+    await first.failed(error)
     // The second create's all along.
     expect(starting()).toEqual(['b'])
     await second.started('b')
     expect(starting()).toEqual([])
+  })
+
+  it.each([
+    ['the connection went', new OutcomeUnknownError('connection lost')],
+    ["the daemon's deadline", new BusCommandError({ code: 'TIMEOUT', message: 'no answer' })],
+  ])('a create whose answer was lost (%s) keeps it', async (_what, error) => {
+    const first = create('C:/work')
+    const second = create('C:/work')
+    lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work')])
+    await first.failed(error)
+    expect(starting()).toEqual([])
+    lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work'), inFolder('a', 'C:/work')])
+    expect(starting()).toEqual(['a'])
+    await second.started('a')
   })
 
   it('no row is taken while the lists have not come, nor from the lists of another daemon', async () => {

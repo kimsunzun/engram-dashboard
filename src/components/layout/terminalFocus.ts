@@ -1,10 +1,11 @@
-// Gives the DOM focus to what a slot shows: after a tab or a slot changed (`ShownTabFocus.ts`), and for a press in a terminal's slot beside the
-//   terminal (`LayoutLeaf.tsx`).
+// Gives the DOM focus to what a slot shows: after a tab or a slot changed, for F6 and for an agent a person chose (`ShownTabFocus.ts`), and for a
+//   press in a terminal's slot beside the terminal (`LayoutLeaf.tsx`).
 
 import { isPhone } from '../../device/phone'
 import { coarsePointer } from '../../device/pointer'
 import { isTypingTarget } from '../../keymap/areas'
 import { mayTakeFocus } from '../ui/modalStack'
+import { contentRoot } from '../ui/returnFocus'
 
 /** Not under a `display: none` — the browser drops the focus of an element that gets one only at the next frame. */
 export function drawn(el: Element): boolean {
@@ -23,6 +24,16 @@ export function giveFocus(el: Element | null | undefined): boolean {
 /** What takes the keys of the terminal in `frame`; `null` = no terminal is drawn there. */
 export function terminalInput(frame: Element): Element | null {
   return frame.querySelector('.xterm textarea')
+}
+
+/** What takes the typing in `frame`: the terminal's input, the chat's box, the agent tree (its rows are never the input); `null` = nothing there does. */
+export function slotInput(frame: Element): Element | null {
+  return terminalInput(frame) ?? frame.querySelector('[data-rich-live] textarea, [data-agent-list] [role="tree"]')
+}
+
+/** Gives the focus to what the slot in `frame` shows: its input, else its root; `false` = it shows neither yet. */
+export function focusContent(frame: Element): boolean {
+  return giveFocus(slotInput(frame)) || giveFocus(contentRoot(frame))
 }
 
 /** The panel of a failed start (`RuntimeFailurePanel`): it goes when the agent runs, so the focus on its button has no future. */

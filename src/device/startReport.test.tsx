@@ -31,6 +31,7 @@ function snapshot(viewId: string): ViewSnapshot {
     view_id: viewId,
     layout: { type: 'slot', id: `s-${viewId}`, content: { type: 'empty' } },
     focused_slot_id: `s-${viewId}`,
+    expanded: false,
     foreign_slots: [],
     slot_spatial: [],
     slot_rects: [],
@@ -48,7 +49,7 @@ function shell(fails: readonly string[] = []) {
     if (fails.includes(cmd)) throw new Error(`${cmd} refused`)
     if (cmd === 'window_role') return { role: 'model', generation: null }
     if (cmd === 'list_tabs') {
-      return { label: 'main', window_id: 'main', tabs: [{ id: 'v1', name: 'Tab 1', named: true }], active: 'v1', version: 1 }
+      return { label: 'main', window_id: 'main', tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }
     }
     if (cmd === 'get_view') return snapshot((args as { viewId: string }).viewId)
     return undefined

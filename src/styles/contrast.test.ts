@@ -274,11 +274,13 @@ describe('the looks of rowStates.css', () => {
       list: declarations(list, ownLine).get('outline-offset'),
       tree: /outline: 'var\(--row-focus-outline\)', outlineOffset: (-?\d+)/.exec(rules('src/slots/library/tree/LibraryTreePane.tsx'))?.[1],
       agents: /outline: 'var\(--row-focus-outline\)', outlineOffset: (-?\d+)/.exec(rules('src/components/agent/AgentList.tsx'))?.[1],
+      slotRoot: `-${/-outline-offset-(\d+) focus-visible:\[outline:var\(--row-focus-outline\)\]/.exec(rules('src/components/layout/LayoutLeaf.tsx'))?.[1]}`,
     }
     for (const [where, offset] of Object.entries(offsets)) expect(parseInt(offset ?? '0', 10), where).toBeLessThanOrEqual(-widest)
     // A new place that draws the line has to come into this test.
     expect(sources().filter(path => /(?<![\w-])outline: ?'?var\(--row-focus-outline\)/.test(rules(`src/${path}`))).sort()).toEqual([
       'components/agent/AgentList.tsx',
+      'components/layout/LayoutLeaf.tsx', // the root of a slot that shows nothing focusable
       'components/preset/EditorRow.tsx', // on the row itself, so the look's offset applies
       'slots/library/list/libraryList.css',
       'slots/library/tree/LibraryTreePane.tsx',

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { TAB_MIN_ACTIVE_W, TAB_MIN_INACTIVE_W, TAB_STANDARD_W, tabStripLayout } from './layout'
+import { TAB_EXPANDED_W, TAB_MIN_ACTIVE_W, TAB_MIN_INACTIVE_W, TAB_STANDARD_W, tabStripLayout } from './layout'
 
 const S = TAB_STANDARD_W
 const A = TAB_MIN_ACTIVE_W
@@ -187,6 +187,49 @@ describe('tabStripLayout — invariants (heads 1–9 · every active · width 0�
     const bad = violations((available, n, active) =>
       tabStripLayout(available, n, active).widths.some((w, i) => w < (i === active ? A : I) || w > S),
     )
+    expect(bad).toEqual([])
+  })
+})
+
+// ADR-0574
+describe('tabStripLayout — the active tab has a slot that fills it', () => {
+  const X = TAB_EXPANDED_W
+  it.each<[string, number | null, number, number, number[], boolean[]]>([
+    ['nothing measured = all S', null, 2, 0, [S, S], [T, T]],
+    ['room enough = as without', 3 * S, 3, 1, [S, S, S], [T, T, T]],
+    ['its head keeps the width of its button, the others share the rest', 300, 5, 2, [55, 55, X, 55, 55], [T, T, T, T, T]],
+    ['the others shrink on toward I', X + 2 * I + 1, 3, 0, [X, I + 1, I], [T, T, T]],
+    ['the others that no longer fit are hidden', 100, 4, 0, [X, I, I, I], [T, F, F, F]],
+    ['no room for the button = as without', X - 1, 2, 0, [A, I], [T, F]],
+    ['its head would be pushed out of sight = as without', 100, 2, 1, [100 - A, A], [T, T]],
+    ['room for the button after the others at I', I + X, 2, 1, [I, X], [T, T]],
+    ['no active = as without', 135, 5, -1, [I, I, I, I, I], [T, T, T, T, F]],
+  ])('%s', (_, available, n, active, widths, visible) => {
+    expect(tabStripLayout(available, n, active, null, true)).toEqual({ widths, visible })
+  })
+
+  it('at every width the active head takes the room for the button only where it stays in sight; the visible heads fit, all of it is used unless it overflows or all are S, and no other head is wider than without', () => {
+    const bad: string[] = []
+    for (let n = 1; n <= 6; n += 1) {
+      for (let active = 0; active < n; active += 1) {
+        for (let available = 0; available <= 1100; available += 1) {
+          const { widths, visible } = tabStripLayout(available, n, active, null, true)
+          const without = tabStripLayout(available, n, active)
+          const plain = without.widths
+          if (without.visible[active] && !visible[active]) bad.push(`hidden ${available}/${n}/${active}`)
+          // The heads before it at their narrowest.
+          if (available < active * I + X) {
+            if (widths.some((w, i) => w !== plain[i])) bad.push(`no room ${available}/${n}/${active}`)
+            continue
+          }
+          const sum = widths.reduce((s, w) => s + w, 0)
+          const shown = widths.filter((_, i) => visible[i]).reduce((s, w) => s + w, 0)
+          const full = available < X + (n - 1) * I || available >= n * S || sum === available
+          const others = widths.every((w, i) => i === active || (w >= I && w <= plain[i] + 1))
+          if (widths[active] < X || shown > available || !full || !others) bad.push(`${available}/${n}/${active}`)
+        }
+      }
+    }
     expect(bad).toEqual([])
   })
 })

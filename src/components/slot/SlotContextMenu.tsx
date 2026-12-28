@@ -68,7 +68,7 @@ function toRow(item: ResolvedSlotMenuItem, ctx: SlotMenuCtx, keyOf: (id: string)
   const enabledFn = item.enabled
   const row: ContextMenuItem = {
     id: item.id,
-    label: item.title,
+    label: item.label?.(ctx) ?? item.title,
     separatorBefore: item.separatorBefore,
     ...(checkedFn ? { checked: evaluate(item, 'checked', () => checkedFn(ctx)) } : {}),
     ...(enabledFn && !evaluate(item, 'enabled', () => enabledFn(ctx)) ? { disabled: true } : {}),
