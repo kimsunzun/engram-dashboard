@@ -67,6 +67,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   // ADR-0231: queued-input list above the input box — a copy of the accumulator's `snapshotQueued()` (after the draw filter too).
   const [queued, setQueued] = useState<readonly QueuedEntry[]>([])
   const [turnDone, setTurnDone] = useState(false)
+  // Copy of the accumulator's `isUnendedHistory()` — read together with `continuesConversation` (`historyLoading` below).
+  const [unendedHistory, setUnendedHistory] = useState(true)
   // Local awaiting flag (FIX 5b): fills the gap between a send and the first response byte (turnDone only changes on turn-end signals, so a send during an idle turn would
   //   look 'idle'). Cleared when a frame the accumulator says may release the wait arrives; display then follows turnDone.
   const [awaiting, setAwaiting] = useState(false)
@@ -111,6 +113,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     setItems([])
     setQueued([])
     setTurnDone(false)
+    setUnendedHistory(true)
     setAwaiting(false) // Prevents a stale streaming hint
     // ADR-0145: lower the restore-complete indicator too — otherwise the previous session's state brings back the flicker (empty state → conversation).
     // Identity change is handled by key remount; this reset matters only when the effect re-runs on the same instance (StrictMode double mount; the accumulator ref survives) —
@@ -177,6 +180,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           setItems([...acc.snapshot()])
           refreshQueued()
           setTurnDone(acc.isTurnDone())
+          setUnendedHistory(acc.isUnendedHistory())
           // Hand display to turnDone only for frames `feed` says may release. `false` = ① not understood (unknown kind · malformed JSON): turnDone is not updated,
           //   so releasing awaiting would use the previous turn's stale turnDone (true from the second turn) and the wait indicator would go off mid-response.
           //   ② a tool end result (`ToolResult`): understood but not a response — codex keeps a running command alive after interrupt, so a late end landing right after a send
@@ -214,6 +218,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           setItems([])
           setQueued([])
           setTurnDone(false)
+          setUnendedHistory(true)
           setAwaiting(false)
           setHasSent(false)
           follow.pin() // ADR-0242: the new incarnation's history lands at the bottom.
@@ -338,7 +343,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   //   of a same-incarnation reattach or the absent curtain, which would flicker panel → indicator → panel.
   //   ★The awaiting term stays outside the gate★: text typed while connecting does not lift the loading, and where no queued-list event comes (before the decision / unused path)
   //   this indicator is the only sign that sent text is pending.
-  const streaming = awaiting || (!turnDone && items.length > 0 && !historyPending)
+  // ADR-0226: nor while the rows of the history come in — its end is the first turn boundary, up to seconds after its first row.
+  //   ★Output the agent makes on its own after a resume that loaded nothing looks the same★ (rows, no boundary, no live bubble) and shows no indicator either; no prompt runs then, so there is nothing to interrupt.
+  const historyLoading = continuesConversation && unendedHistory
+  const streaming = awaiting || (!turnDone && items.length > 0 && !historyPending && !historyLoading)
 
   // ADR-0244: lift 「interrupting」 when the wait indicator goes off with no turn boundary — sent text stood in the queued list without opening a turn. Only on on → off (false at mount is not an end).
   const wasStreamingRef = useRef(streaming)

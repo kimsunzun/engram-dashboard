@@ -506,10 +506,11 @@ impl Mapper {
     }
 
     /// The end of a `session/load` history replay (its response arrived): the calls, the thinking block and the outputs the
-    ///   history left open, then one turn end — ACP replays no prompt response, so without it the chat slot reads the history
-    ///   as a turn still running. `Completed` means only that nothing is running now, not that the last old turn ended well;
-    ///   the other outcomes draw a marker. A replay that handed out nothing gets no end, and neither does one a live prompt's
-    ///   write already closed: the end would be that live turn's.
+    ///   history left open, then one turn end — ACP replays no prompt response, so without it the chat slot takes the history
+    ///   as still loading until the first live bubble or turn end, and shows no wait row for output the agent makes on its own
+    ///   meanwhile. `Completed` means only that nothing is running now, not that the last old turn ended well; the other
+    ///   outcomes draw a marker. A replay that handed out nothing gets no end, and neither does one a live prompt's write
+    ///   already closed: the end would be that live turn's.
     // ADR-0226: an empty history hands out no event, so the slot keeps its loading panel.
     pub(crate) fn finish_replay(&mut self) -> Vec<OutputEvent> {
         let replaying = std::mem::take(&mut self.replaying);
