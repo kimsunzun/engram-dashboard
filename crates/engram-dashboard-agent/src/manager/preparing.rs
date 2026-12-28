@@ -15,11 +15,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use super::{
-    fresh_spawn_release_session_id, launch_budget, profile_vanished_mid_spawn, AgentManager, Entry,
-    HeldLaunch, LaunchNotices, LaunchOrigin, NoticeDelivery, OpenFailure, ReservationHolder,
-    SpawnOutcome, SpawnReservation, RESTORE_STAGGER,
+use super::activation::RESTORE_STAGGER;
+use super::launch_notices::LaunchNotices;
+use super::session_handle::fresh_spawn_release_session_id;
+use super::spawn::{
+    profile_vanished_mid_spawn, Entry, HeldLaunch, OpenFailure, ReservationHolder, SpawnReservation,
 };
+use super::{launch_budget, AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
 use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::failure::AgentFailureKind;
 use crate::launch::{escape_controls, BlockReason};
@@ -27,6 +29,9 @@ use crate::pending_launch::{named, row_of, PendingLaunch, PendingState, PendingT
 use crate::profile::{AgentProfile, RestoreOutcome, SpawnMode};
 use crate::runtime::snapshot::{EntryState, RuntimeKey};
 use crate::types::{AgentId, AgentInfo, AgentStatus, Capabilities, Disposition, PtyError};
+
+#[cfg(test)]
+mod tests;
 
 /// How often the `agent-preparing` thread looks at every waiting entry again without a change notice.
 pub(super) const PENDING_RESCAN: Duration = Duration::from_secs(1);

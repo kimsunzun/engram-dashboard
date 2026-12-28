@@ -1593,7 +1593,11 @@ jobs:
           crates/engram-dashboard-agent/src/acp/births.rs
           crates/engram-dashboard-agent/src/acp/tests.rs
           crates/engram-dashboard-agent/src/backend/mod.rs
-          crates/engram-dashboard-agent/src/manager.rs
+          crates/engram-dashboard-agent/src/manager/activation/tests.rs
+          crates/engram-dashboard-agent/src/manager/activation_verdict/tests.rs
+          crates/engram-dashboard-agent/src/manager/creation/tests.rs
+          crates/engram-dashboard-agent/src/manager/spawn/tests.rs
+          crates/engram-dashboard-agent/src/manager/tests.rs
           crates/engram-dashboard-agent/src/mechanisms/held_file.rs
           crates/engram-dashboard-agent/src/runtime/npm.rs
           crates/engram-dashboard-agent/src/transport/process_group.rs

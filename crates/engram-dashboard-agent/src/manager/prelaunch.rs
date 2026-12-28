@@ -1,5 +1,5 @@
 //! Launch preprocessing — after the spawn reservation · the 「already running」 check, and before the incarnation marker · session
-//! derivation, checks launch materials with the **roster's** profile (called only from `spawn_agent_watching_link`). An id not in the
+//! derivation, checks launch materials with the **roster's** profile (called only from `open_reserved`). An id not in the
 //! roster is also checked with the caller's copy before it is inserted (called only from `ensure_registered`). Mapping a material
 //! preparation failure to a spawn failure (`prepare_failed`) lives here too — preparation is called after the spawn path's incarnation marker.
 //!
@@ -15,7 +15,8 @@
 // ADR-0334
 // TRD S25 §1-5 (ga)
 
-use super::{profile_vanished_mid_spawn, AgentManager};
+use super::spawn::profile_vanished_mid_spawn;
+use super::AgentManager;
 use crate::backend::CallCtx;
 use crate::launch::{
     notice_fingerprint, reports_launch_skip, LaunchBlocked, LaunchPlan, LaunchScope, Notice,
@@ -232,11 +233,12 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::super::tests::{put_live_session, put_live_session_leased};
-    use super::super::{
-        AgentManager, LaunchOrigin, NoticeDelivery, ReservationHolder, SpawnOutcome,
-        SpawnReservation,
+    use super::super::spawn::{ReservationHolder, SpawnReservation};
+    use super::super::tests::{
+        manager_sources, manager_sources_without, production_sources, put_live_session,
+        put_live_session_leased,
     };
+    use super::super::{AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
     use super::PlanNotices;
     use crate::backend;
     use crate::failure::AgentFailureKind;
@@ -2195,7 +2197,7 @@ mod tests {
     // ── source order ──
 
     /// Cuts the production section between `start` and `end`, drops comment lines, removes all whitespace and folds trailing commas
-    /// (`,}` · `,)`) — the same shape as `squashed_production_body` in the `manager.rs` tests, so a rustfmt line split reads the same.
+    /// (`,}` · `,)`) — the same shape as `squashed_production_body` in `manager/tests.rs`, so a rustfmt line split reads the same.
     fn squashed(src: &str, start: &str, end: &str) -> String {
         let production = src.split("mod tests {").next().expect("production section");
         let body = production
@@ -2240,11 +2242,11 @@ mod tests {
     // ADR-0319
     #[test]
     fn the_prelaunch_sits_after_the_reservation_and_before_the_incarnation_in_source() {
-        let manager = include_str!("../manager.rs");
+        let manager = manager_sources();
         let spawn = squashed(
             manager,
             "fn spawn_agent_watching_link(",
-            "pub fn activate_profile(",
+            "fn spawn_session(",
         );
         assert_in_order(
             &spawn,
@@ -2302,8 +2304,9 @@ mod tests {
             .next()
             .expect("production section");
         assert!(!production.contains(".kits.check("));
-        assert!(!production.contains(".kits.check_in("));
-        assert_eq!(production.matches(".begin_launch()").count(), 1);
+        assert!(!manager_sources_without("manager/prelaunch.rs").contains(".kits.check_in("));
+        let opens_a_scope = manager_sources_without("manager/preparing.rs");
+        assert_eq!(opens_a_scope.matches(".begin_launch()").count(), 1);
         // ADR-0475: a pending entry opens its own scope for its pre-create check — one per launch attempt, as the launch body.
         let preparing = include_str!("preparing.rs")
             .split("mod tests {")
@@ -2347,11 +2350,11 @@ mod tests {
     // TRD S25 §1-5 (na) 4 · 6 · 7 · §5-2 4 (c2)
     #[test]
     fn the_kit_guard_is_armed_before_prepare_and_handed_off_after_the_session_in_source() {
-        let manager = include_str!("../manager.rs");
+        let manager = manager_sources();
         let spawn = squashed(
             manager,
             "fn spawn_agent_watching_link(",
-            "pub fn activate_profile(",
+            "fn spawn_session(",
         );
         assert_in_order(
             &spawn,
@@ -2430,7 +2433,7 @@ mod tests {
         // The spawn path is the only place that makes a lease (making two = two owners reclaiming one set of materials).
         assert_eq!(
             callers("kit_guard.lease()"),
-            vec![("manager.rs".to_string(), 1)]
+            vec![("manager/spawn.rs".to_string(), 1)]
         );
         // The reap winner removes the session, lets it go and revokes permissions, then reclaims **after** lowering auto_restore · the list
         //   notification (so reclaiming does not hold up ADR-0019 「lowering is last」).
@@ -2451,51 +2454,5 @@ mod tests {
                 "lease.release();",
             ],
         );
-    }
-
-    /// This crate's production sources — (path under `src/`, body up to the test module with comment lines dropped and whitespace removed).
-    /// Files that are entirely tests (`tests.rs` · under `tests/`) are left out.
-    fn production_sources() -> Vec<(String, String)> {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).expect("read the source folder") {
-                let path = entry.expect("source folder entry").path();
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if path.is_dir() {
-                    if name != "tests" {
-                        walk(&path, out);
-                    }
-                } else if name.ends_with(".rs") && name != "tests.rs" {
-                    out.push(path);
-                }
-            }
-        }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&src, &mut files);
-        assert!(
-            files.iter().any(|f| f.ends_with("reaper.rs")),
-            "could not scan the source folder: {}",
-            src.display()
-        );
-        files
-            .into_iter()
-            .map(|file| {
-                let text = std::fs::read_to_string(&file).expect("read the source");
-                let production = text.split("mod tests {").next().unwrap_or_default();
-                let body = production
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.starts_with("//"))
-                    .collect::<String>()
-                    .split_whitespace()
-                    .collect::<String>();
-                let rel = file
-                    .strip_prefix(&src)
-                    .expect("under src")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                (rel, body)
-            })
-            .collect()
     }
 }
