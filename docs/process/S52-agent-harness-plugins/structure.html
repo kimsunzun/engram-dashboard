@@ -46,7 +46,7 @@ svg text{font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
 <rect x="220" y="430" width="210" height="130" rx="7" class="g"/><text x="325" y="453" class="n">harnesses.wasm</text><text x="325" y="471" class="k">샌드박스 안에서만 돈다</text>
 <rect x="232" y="486" width="88" height="58" rx="7" class="p"/><text x="276" y="510" class="n">claude</text><text x="276" y="530" class="k">전용 규칙</text><rect x="330" y="486" width="88" height="58" rx="7" class="p"/><text x="374" y="510" class="n">codex</text><text x="374" y="530" class="k">전용 규칙</text>
 <polyline points="290,346 290,428" class="ag" marker-end="url(#ag)"/><text x="282" y="392" class="l" text-anchor="end">질문</text><polyline points="360,430 360,348" class="ag" marker-end="url(#ag)"/><text x="368" y="392" class="l" text-anchor="start">답 (값만)</text>
-<rect x="20" y="462" width="140" height="66" rx="7" class="p"/><text x="90" y="490" class="n">내장 플러그인</text><text x="90" y="510" class="k">설치 폴더 plugins/</text><polyline points="160,495 218,495" class="ag" marker-end="url(#ag)"/><text x="90" y="548" class="l" text-anchor="middle">시작할 때 불러옴</text>
+<rect x="20" y="462" width="140" height="66" rx="7" class="p"/><text x="90" y="490" class="n">내장 플러그인</text><text x="90" y="510" class="k">설치 폴더 plugins/</text><polyline points="160,495 218,495" class="ag" marker-end="url(#ag)"/><text x="90" y="548" class="l" text-anchor="middle">시작 직후 불러옴</text>
 <polyline points="675,206 675,348" class="a" marker-end="url(#ah)"/><text x="683" y="284" class="l" text-anchor="start">터미널 모드</text>
 <rect x="590" y="350" width="170" height="66" rx="7" class="h"/><text x="675" y="378" class="n">PTY 연결</text><text x="675" y="398" class="k">화면 글자 그대로</text>
 <polyline points="555,206 555,503 588,503" class="a" marker-end="url(#ah)"/><text x="563" y="448" class="l" text-anchor="start">채팅 모드</text>
@@ -61,44 +61,49 @@ svg text{font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
 <polyline points="961,536 961,590" class="ac" marker-end="url(#ac)" marker-start="url(#ac)"/>
 </svg></div>
 <div class="legend"><span><i class="lh"></i>데몬에 컴파일된 코드</span><span><i class="lg"></i>wasm 플러그인</span><span><i class="lc"></i>따로 뜨는 프로세스</span></div>
-<figcaption>claude · codex의 실행 · 설정 · 사용량 규칙은 노란 점선 안에 있다. 프로세스를 띄우고 파일을 쓰는 일은 모두 파란 쪽이 한다.</figcaption></figure>
-<div class="note"><p><strong>남이 만든 플러그인은 아직 실행되지 않는다.</strong> 데이터 폴더에 넣으면 목록에는 나오지만, 사용자가 「이 플러그인을 믿는다」고 허용하는 기능이 아직 없어서 코드를 불러오지 않는다(ADR-0453). 지금 실제로 도는 플러그인은 내장 claude · codex뿐이다.</p></div></section>
-<section><h2>에이전트를 띄울 때</h2><figure><div class="frame"><svg viewBox="0 0 1090 400" role="img" aria-label="실행 순서. 하네스 찾기, 채팅만 어댑터 준비 확인, 재료 파일 쓰기, 실행 명령 완성까지 같은 길이고, 그 뒤 터미널은 PTY로 CLI를, 채팅은 어댑터를 띄워 ACP로 연결한다. 재료와 명령 단계에서만 플러그인에 묻는다."><defs><marker id="bh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker><marker id="bg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--guest)"/></marker><marker id="bc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--child)"/></marker><marker id="bd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--faint)"/></marker></defs>
-<rect x="10" y="14" width="1070" height="104" rx="10" style="fill:var(--gt)"/><text x="24" y="36" class="fl">플러그인 (wasm)</text>
+<figcaption>claude · codex의 실행 · 설정 · 사용량 규칙은 노란 점선 안에 있다. 플러그인은 프로세스를 띄우거나 파일을 쓰지 않는다. 그 일은 파란 쪽이 하고, 채팅의 CLI만 어댑터가 띄운다.</figcaption></figure>
+<div class="note"><p><strong>남이 만든 플러그인은 아직 실행되지 않는다.</strong> 데이터 폴더에 넣고 데몬을 다시 시작하면 <code>harness.list</code> 명령의 목록에는 나온다(보여 주는 화면은 아직 없다). 하지만 사용자가 「이 플러그인을 믿는다」고 허용하는 기능이 아직 없어서 코드를 불러오지 않는다(ADR-0453 · ADR-0458). 지금 실제로 도는 플러그인은 내장 claude · codex뿐이다.</p></div></section>
+<section><h2>에이전트를 띄울 때</h2><figure><div class="frame"><svg viewBox="0 0 1160 400" role="img" aria-label="실행 순서. 하네스 찾기, 채팅만 어댑터 준비 확인, 설정 검사, 재료 파일 쓰기, 실행 명령 완성까지 같은 길이고, 그 뒤 터미널은 PTY로 CLI를, 채팅은 어댑터를 띄워 ACP로 연결한다. 설정 검사, 재료, 명령 단계에서 플러그인에 묻는다."><defs><marker id="bh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker><marker id="bg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--guest)"/></marker><marker id="bc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--child)"/></marker><marker id="bd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--faint)"/></marker></defs>
+<rect x="10" y="14" width="1140" height="104" rx="10" style="fill:var(--gt)"/><text x="24" y="36" class="fl">플러그인 (wasm)</text>
 <text x="24" y="150" class="fl">데몬</text>
-<rect x="330" y="44" width="140" height="58" rx="7" class="g"/><text x="400" y="68" class="n">쓸 파일은?</text><text x="400" y="88" class="k">materialize</text><rect x="516" y="44" width="176" height="58" rx="7" class="g"/><text x="604" y="68" class="n">어떻게 띄우나?</text><text x="604" y="88" class="k">terminal- / chat-launch</text>
-<rect x="20" y="222" width="110" height="60" rx="7" class="h"/><text x="75" y="257" class="n">하네스 찾기</text>
-<rect x="166" y="222" width="126" height="60" rx="7" class="h"/><text x="229" y="247" class="n">어댑터 확인</text><text x="229" y="267" class="k">채팅 모드만</text>
-<rect x="330" y="222" width="140" height="60" rx="7" class="h"/><text x="400" y="247" class="n">재료 파일 쓰기</text><text x="400" y="267" class="k">지시서 · 스킬 · 설정</text>
-<rect x="516" y="222" width="176" height="60" rx="7" class="h"/><text x="604" y="247" class="n">실행 명령 완성</text><text x="604" y="267" class="k">여기서 토큰을 넣는다</text>
-<polyline points="130,252 164,252" class="a" marker-end="url(#bh)"/><polyline points="292,252 328,252" class="a" marker-end="url(#bh)"/><polyline points="470,252 514,252" class="a" marker-end="url(#bh)"/>
-<polyline points="380,222 380,104" class="ag" marker-end="url(#bg)"/><polyline points="420,102 420,220" class="ag" marker-end="url(#bg)"/><text x="428" y="174" class="l" text-anchor="start">목록</text>
-<polyline points="584,222 584,104" class="ag" marker-end="url(#bg)"/><polyline points="624,102 624,220" class="ag" marker-end="url(#bg)"/><text x="632" y="174" class="l" text-anchor="start">인자 · 환경변수</text>
-<rect x="750" y="152" width="130" height="60" rx="7" class="h"/><text x="815" y="177" class="n">PTY로 실행</text><text x="815" y="197" class="k">터미널 모드</text><rect x="750" y="300" width="130" height="60" rx="7" class="h"/><text x="815" y="325" class="n">실행 후 ACP 연결</text><text x="815" y="345" class="k">채팅 모드</text>
-<polyline points="692,240 720,240 720,182 748,182" class="a" marker-end="url(#bh)"/><polyline points="692,264 720,264 720,330 748,330" class="a" marker-end="url(#bh)"/>
-<rect x="930" y="152" width="140" height="60" rx="7" class="c"/><text x="1000" y="187" class="n">CLI</text><rect x="930" y="300" width="140" height="60" rx="7" class="c"/><text x="1000" y="335" class="n">어댑터 → CLI</text>
-<polyline points="880,182 928,182" class="ac" marker-end="url(#bc)"/><polyline points="880,330 928,330" class="ac" marker-end="url(#bc)"/>
+<rect x="286" y="44" width="130" height="58" rx="7" class="g"/><text x="351" y="68" class="n">띄워도 되나?</text><text x="351" y="88" class="k">settings-*</text><rect x="446" y="44" width="140" height="58" rx="7" class="g"/><text x="516" y="68" class="n">쓸 파일은?</text><text x="516" y="88" class="k">materialize</text><rect x="616" y="44" width="170" height="58" rx="7" class="g"/><text x="701" y="68" class="n">어떻게 띄우나?</text><text x="701" y="88" class="k">terminal- / chat-launch</text>
+<rect x="20" y="222" width="96" height="60" rx="7" class="h"/><text x="68" y="257" class="n">하네스 찾기</text>
+<rect x="146" y="222" width="110" height="60" rx="7" class="h"/><text x="201" y="247" class="n">어댑터 확인</text><text x="201" y="267" class="k">채팅 모드만</text>
+<rect x="286" y="222" width="130" height="60" rx="7" class="h"/><text x="351" y="247" class="n">설정 검사</text><text x="351" y="267" class="k">안 맞으면 중단</text>
+<rect x="446" y="222" width="140" height="60" rx="7" class="h"/><text x="516" y="247" class="n">재료 파일 쓰기</text><text x="516" y="267" class="k">지시서 · 스킬 · 설정</text>
+<rect x="616" y="222" width="170" height="60" rx="7" class="h"/><text x="701" y="247" class="n">실행 명령 완성</text><text x="701" y="267" class="k">여기서 토큰을 넣는다</text>
+<polyline points="116,252 144,252" class="a" marker-end="url(#bh)"/><polyline points="256,252 284,252" class="a" marker-end="url(#bh)"/><polyline points="416,252 444,252" class="a" marker-end="url(#bh)"/><polyline points="586,252 614,252" class="a" marker-end="url(#bh)"/>
+<polyline points="331,222 331,104" class="ag" marker-end="url(#bg)"/><polyline points="371,102 371,220" class="ag" marker-end="url(#bg)"/><text x="379" y="174" class="l" text-anchor="start">판정</text>
+<polyline points="496,222 496,104" class="ag" marker-end="url(#bg)"/><polyline points="536,102 536,220" class="ag" marker-end="url(#bg)"/><text x="544" y="174" class="l" text-anchor="start">목록</text>
+<polyline points="681,222 681,104" class="ag" marker-end="url(#bg)"/><polyline points="721,102 721,220" class="ag" marker-end="url(#bg)"/><text x="729" y="174" class="l" text-anchor="start">인자 · 환경변수</text>
+<rect x="838" y="152" width="130" height="60" rx="7" class="h"/><text x="903" y="177" class="n">PTY로 실행</text><text x="903" y="197" class="k">터미널 모드</text><rect x="838" y="300" width="130" height="60" rx="7" class="h"/><text x="903" y="325" class="n">실행 후 ACP 연결</text><text x="903" y="345" class="k">채팅 모드</text>
+<polyline points="786,240 812,240 812,182 836,182" class="a" marker-end="url(#bh)"/><polyline points="786,264 812,264 812,330 836,330" class="a" marker-end="url(#bh)"/>
+<rect x="1010" y="152" width="140" height="60" rx="7" class="c"/><text x="1080" y="187" class="n">CLI</text><rect x="1010" y="300" width="140" height="60" rx="7" class="c"/><text x="1080" y="335" class="n">어댑터 → CLI</text>
+<polyline points="968,182 1008,182" class="ac" marker-end="url(#bc)"/><polyline points="968,330 1008,330" class="ac" marker-end="url(#bc)"/>
 </svg></div>
-<figcaption>두 모드는 실행 명령을 완성할 때까지 같은 길을 가고, 그 뒤에 갈라진다. 플러그인에는 두 번 묻고, 플러그인은 값으로만 답한다.</figcaption></figure>
-<p>채팅 모드가 어댑터를 거치는 이유는 <strong>claude와 codex를 같은 프로토콜(ACP)로 다루기 위해서</strong>다. 전에는 CLI마다 채팅 변환 코드를 따로 두었다. 어댑터가 아직 설치되지 않았으면 에이전트는 「준비 중」 상태로 기다린다.</p></section>
+<figcaption>두 모드는 실행 명령을 완성할 때까지 같은 길을 가고, 그 뒤에 갈라진다. 플러그인에는 설정 검사에서 여러 번, 쓸 파일과 실행 명령은 한 번씩 묻고, 플러그인은 값으로만 답한다. 지시서는 데몬이 직접 합쳐 쓰고, 플러그인은 스킬 링크와 설정 파일을 정한다.</figcaption></figure>
+<p>채팅 모드가 어댑터를 거치는 이유는 <strong>claude와 codex를 같은 프로토콜(ACP)로 다루기 위해서</strong>다. 전에는 CLI마다 채팅 변환 코드를 따로 두었다. 어댑터를 설치하는 중이면 에이전트는 「에이전트 런타임 준비 중」으로 기다리고, 설치할 수 없는 상태면 바로 실패한다.</p></section>
 <section><h2>플러그인과 데몬이 나눠 맡는 일</h2><div class="tw"><table><thead><tr><th>일</th><th>플러그인이 답하는 것</th><th>데몬이 하는 것</th></tr></thead><tbody>
 <tr><td>실행</td><td>CLI 인자, 환경변수, 놓을 파일 목록. 예: claude는 <code>--resume &lt;세션 id&gt;</code>, codex는 <code>resume &lt;세션 id&gt;</code></td><td>파일을 쓰고, 토큰을 넣고, 프로세스를 띄운다</td></tr>
-<tr><td>설정 검사</td><td>이 폴더에서 어떤 스킬 · 규칙 · 훅을 읽는지</td><td>폴더를 읽어 내용을 넘긴다</td></tr>
+<tr><td>설정 검사</td><td>이 폴더에서 어떤 지시서 · 규칙 · 스킬 · 서브에이전트 · 명령을 읽는지, 이 설정으로 띄워도 되는지</td><td>폴더를 읽어 내용을 넘긴다</td></tr>
 <tr><td>사용량</td><td>무엇을 실행해 물어볼지, 출력에서 5시간 · 주간 수치 읽기</td><td>조회 프로세스를 띄우고 출력을 모은다</td></tr>
-<tr><td>채팅</td><td>어댑터에 넘길 세션 옵션</td><td>ACP로 메시지를 주고받고, 대기 입력과 중단을 관리한다</td></tr></tbody></table></div>
-<p>플러그인은 <strong>데몬 토큰을 볼 수 없다</strong>. 플러그인은 토큰 자리에 임시 표식만 넣어 답하고, 데몬이 마지막에 진짜 값으로 바꾼다. 호출 한 번에는 시간 제한(기본 5초)과 연산량 제한이 있어서, 플러그인이 무한 루프에 빠져도 그 호출만 끊긴다.</p></section>
+<tr><td>채팅</td><td>어댑터 실행 명령과 세션 옵션</td><td>ACP로 메시지를 주고받고, 대기 입력과 중단을 관리한다</td></tr></tbody></table></div>
+<p>플러그인은 <strong>데몬 토큰을 볼 수 없다</strong>. 플러그인에는 토큰 대신 임시 표식이나 설정 파일 경로만 넘어가고, 진짜 토큰은 플러그인이 답한 뒤 데몬이 넣는다. 이 보호는 Engram 토큰에만 해당한다. <code>ANTHROPIC_API_KEY</code> 같은 다른 환경변수는 플러그인이 읽을 수 있고, 내장 claude는 사용량이 같은 계정 것인지 비교할 때만 쓴다.</p>
+<p>호출 한 번에는 시간 제한(최대 5초)과 연산량 제한이 있어서, 무한 루프에 빠진 호출은 끊긴다. <strong>이런 일이 1분 안에 세 번 나면 데몬을 다시 시작할 때까지 플러그인이 꺼진다.</strong> claude와 codex는 한 플러그인에 들어 있어서, 이때는 둘 다 새로 띄울 수 없다.</p></section>
 <section><h2>핵심 인터페이스 둘</h2><div class="tw"><table><thead><tr><th>인터페이스</th><th>누가 누구를 부르나</th><th>주요 함수</th></tr></thead><tbody>
-<tr><td><code>AgentHarness</code><br>Rust trait (C++의 순수 가상 인터페이스)</td><td>매니저 → <code>PluginHarness</code></td><td><code>materialize</code> 재료 놓기 · <code>build_spec</code> 터미널 명령 · <code>chat_launch</code> 채팅 명령 · <code>settings_view</code> 설정 검사 · <code>usage_probe</code> 사용량</td></tr>
+<tr><td><code>AgentHarness</code><br>Rust trait (C++의 순수 가상 인터페이스)</td><td>매니저 → <code>PluginHarness</code>. <code>settings_view</code>는 라이브러리 쪽이, <code>usage_probe</code>는 사용량 조회가 부른다</td><td><code>materialize</code> 재료 놓기 · <code>build_spec</code> 터미널 명령 · <code>chat_launch</code> 채팅 명령 · <code>settings_view</code> 설정 검사 · <code>usage_probe</code> 사용량</td></tr>
 <tr><td><code>agent-harness.wit</code><br>데몬과 wasm이 함께 쓰는 인터페이스 정의</td><td><code>PluginHarness</code> → wasm</td><td><code>materialize</code> · <code>terminal-launch</code> · <code>chat-launch</code> · <code>usage-*</code> 3개 · <code>settings-*</code> 13개 등 모두 22개. 플러그인이 구현하지 않은 것은 데몬이 <code>plugin.toml</code>이나 기본값으로 답한다</td></tr></tbody></table></div></section>
 <details><summary>무엇을 고치려면 어디를 여나</summary><div class="in"><div class="tw"><table><thead><tr><th>고칠 것</th><th>위치</th></tr></thead><tbody>
 <tr><td>claude 실행 인자 · 설정 · 사용량</td><td><code>plugins/builtin-agent-harnesses/src/claude/</code></td></tr>
 <tr><td>codex 실행 인자 · 설정 · 사용량</td><td><code>plugins/builtin-agent-harnesses/src/codex/</code></td></tr>
-<tr><td>이름, CLI 이름, 이어하기 인자, 쓸 어댑터</td><td><code>plugins/builtin-agent-harnesses/plugin.toml</code></td></tr>
-<tr><td>어댑터 버전</td><td><code>plugins/builtin-agent-harnesses/runtime/</code> · 목록은 <code>runtime.lock.toml</code></td></tr>
+<tr><td>이름, 쓸 어댑터, 메일 방식</td><td><code>plugins/builtin-agent-harnesses/plugin.toml</code></td></tr>
+<tr><td>CLI 이름, 이어하기 인자</td><td>위의 <code>src/claude/</code> · <code>src/codex/</code>. <code>plugin.toml</code>에 적힌 값도 똑같이 맞춘다</td></tr>
+<tr><td>어댑터 버전</td><td><code>plugins/builtin-agent-harnesses/runtime/</code> · 목록은 <code>plugins/builtin-agent-harnesses/runtime.lock.toml</code></td></tr>
+<tr><td>Node.js 버전</td><td>저장소 맨 위의 <code>runtime.lock.toml</code></td></tr>
 <tr><td>데몬과 wasm 사이의 인터페이스</td><td><code>crates/engram-dashboard-agent-harness-api/wit/agent-harness.wit</code></td></tr>
 <tr><td>플러그인 찾기 · 불러오기 · 호출 제한 · 토큰 처리</td><td><code>crates/engram-dashboard-plugin-host/src/</code></td></tr>
 <tr><td>채팅 통신 (모든 하네스 공통)</td><td><code>crates/engram-dashboard-agent/src/acp/</code></td></tr>
 <tr><td>Node.js와 어댑터 설치</td><td><code>crates/engram-dashboard-agent/src/runtime/</code></td></tr>
 <tr><td>데몬에 꽂는 부분, 내장 전용으로 예약한 id</td><td><code>crates/engram-dashboard-daemon/src/harnesses.rs</code></td></tr></tbody></table></div>
-<p class="muted">결정 기록: ADR-0436 플러그인으로 분리 · ADR-0437 채팅은 ACP · ADR-0439 플러그인 호스트를 별도 crate로 · ADR-0453 남이 만든 플러그인 허용 · ADR-0475 ACP 연결</p></div></details>
+<p class="muted">결정 기록: ADR-0436 플러그인으로 분리 · ADR-0437 채팅은 ACP · ADR-0439 플러그인 호스트를 별도 crate로 · ADR-0453 남이 만든 플러그인은 사용자가 허용해야 실행 · ADR-0475 ACP 연결</p></div></details>
 </main></body></html>
