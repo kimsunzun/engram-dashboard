@@ -367,7 +367,7 @@ function PcsOfThePc({ pc, page }: { pc: PhoneLinkPc; page: RefObject<HTMLElement
         </p>
       )}
       <OtherPcsSection state={state} page={page} openDialog={setDialog} readFrom={title} />
-      <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
+      <PcDialogHost request={dialog} state={state} page={page} onClose={() => setDialog(null)} />
     </>
   )
 }

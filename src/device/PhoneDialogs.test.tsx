@@ -360,6 +360,45 @@ describe('a refused start on a phone (ADR-0497, ADR-0551)', () => {
     })
   })
 
+  describe('the focus after them', () => {
+    const page: HTMLElement[] = []
+    const button = () => {
+      page.push(document.body.appendChild(document.createElement('button')))
+      return page[page.length - 1]
+    }
+    afterEach(() => page.splice(0).forEach(el => el.remove()))
+    const opens: [string, () => void, () => void][] = [
+      ['the folder picker', () => void pickPcFolder('Folder'), closeFolderPicker],
+      ['a refused start', () => showBlockedLaunch(AGENT, reasons), closeBlockedLaunch],
+    ]
+
+    it.each(opens)('%s: stays where the act of the answer put it', async (_what, open, close) => {
+      const [opener, elsewhere] = [button(), button()]
+      opener.focus()
+      render(<PhoneDialogs />)
+      act(open)
+      await settle()
+      act(() => {
+        close()
+        elsewhere.focus()
+      })
+      expect(document.activeElement).toBe(elsewhere)
+    })
+
+    it('one asked in place of another is the same opening: the focus goes back to before the first', async () => {
+      const opener = button()
+      opener.focus()
+      render(<PhoneDialogs />)
+      act(() => showBlockedLaunch(AGENT, reasons))
+      await settle()
+      expect(document.activeElement).not.toBe(opener)
+      act(() => showBlockedLaunch('another', reasons))
+      await settle()
+      act(closeBlockedLaunch)
+      expect(document.activeElement).toBe(opener)
+    })
+  })
+
   it('both dialogs close when the phone goes to another PC (ADR-0554)', async () => {
     const { picked } = await ask()
     act(() => showBlockedLaunch(AGENT, reasons))

@@ -27,10 +27,8 @@ import { RunLine } from './pcLink/peerUi'
 /** Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. */
 export default function LeavePrompt({ label }: { label: string }) {
   const leave = useSyncExternalStore(subscribeLeave, askedLeave)
-  // The text field the leave blurred: what had the focus as the prompt opened is not it any more.
-  const field = useRef<HTMLElement | null>(null)
-  if (leave !== null) field.current = leave.field
-  useDialogReturn(leave !== null, { opener: () => field.current })
+  // The text field the leave blurred: what has the focus as the prompt opens is not it any more.
+  useDialogReturn(leave !== null, { opener: leave?.field })
   return leave === null ? null : <Prompt key={leave.id} leave={leave} label={label} />
 }
 

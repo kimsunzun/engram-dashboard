@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LibraryStatusOk } from '../../../api/busTypes'
 import { BusCommandError } from '../../../api/agentClient'
+import { installFakeDraftShell, removeFakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { CommandFailure } from '../../../commands/registry'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { pressButton } from '../../../components/ui/testing/pressButton'
@@ -76,11 +77,16 @@ function fakeActions(): LibraryActions & { [K in keyof LibraryActions]: ReturnTy
 
 let actions = fakeActions()
 
+/** In a slot as the app has it: `LibrarySlot`'s root takes the focus nothing else in the slot can. */
 function pane(view: LibraryViewState, mounts: MountStatusRow[]) {
   return (
-    <LibraryQueryProvider>
-      <LibraryTreePane number={2} view={view} status={statusOf(mounts)} actions={actions} />
-    </LibraryQueryProvider>
+    <div className="engram-slot-frame" data-slot-id="s1">
+      <div tabIndex={-1}>
+        <LibraryQueryProvider>
+          <LibraryTreePane number={2} view={view} status={statusOf(mounts)} actions={actions} />
+        </LibraryQueryProvider>
+      </div>
+    </div>
   )
 }
 
@@ -468,6 +474,58 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     expect(focused()).toBe(row('mine'))
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect(focused()).toBe(row('ours'))
+  })
+
+  it.each(['the dialog, then the list', 'the list, then the dialog'])('the first folder added from the empty tree takes [Add folder…] away and the tree has the focus: %s', async order => {
+    let added: (answer: unknown) => void = () => {}
+    shell.invoke.mockImplementation(async cmd => (cmd === 'os_pick_folder' ? 'D:/rules' : null))
+    daemon.busCommand.mockImplementation(async name =>
+      name === 'library.folders' ? { folders: [], unavailable: [] } : name === 'library.addMount' ? new Promise(resolve => (added = resolve)) : {},
+    )
+    const out = await shown(viewOf(), [builtin], 'built-in')
+    const button = screen.getAllByRole('button', { name: 'Add folder…' })[1]
+    expect(button.textContent).toBe('Add folder…')
+    pressButton(button)
+    fireEvent.change(await screen.findByTestId('library-mount-add-name'), { target: { value: 'team' } })
+    fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
+    await waitFor(() => expect(busCalls('library.addMount')).toHaveLength(1))
+    const listed = () => out.rerender(pane(viewOf(), [mount('team'), builtin]))
+    const closed = async () => {
+      await act(async () => added({}))
+      expect(screen.queryByTestId('library-mount-add-overlay')).toBeNull()
+    }
+    if (order.startsWith('the list')) {
+      listed()
+      await closed()
+    } else {
+      await closed()
+      expect(document.activeElement).toBe(button)
+      listed()
+    }
+    expect(button.isConnected).toBe(false)
+    expect(screen.getByRole('tree').contains(document.activeElement)).toBe(true)
+  })
+
+  it.each(['Save All', 'Discard All'])('the last draft gone by [%s], the tree has the focus and draws it', async how => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    // Forgets the daemon an earlier test watched with no shell.
+    removeFakeDraftShell()
+    const drafts = installFakeDraftShell()
+    try {
+      const empty = { presets: [], instructions: [], skills: [], hooks: [], settings: [], folders: [] }
+      drafts.put('d', 'team/a.yaml', empty, { baseline: { ...empty, skills: [{ path: 'team/x', backend: null }] } })
+      await shown(viewOf({ folder: 'team' }), [mount('team')], 'team')
+      pressButton(await screen.findByTestId('drafts-unsaved'))
+      pressButton(await screen.findByRole('button', { name: how }))
+      if (how === 'Discard All') pressButton(await screen.findByTestId('drafts-discard-all-confirm'))
+      await waitFor(() => expect(screen.queryByTestId('drafts-unsaved')).toBeNull())
+      expect(document.activeElement?.contains(row('team'))).toBe(true)
+      expect(screen.getByRole('tree').contains(document.activeElement)).toBe(true)
+      expect(row('team').classList).toContain('row-selected')
+    } finally {
+      cleanup()
+      removeFakeDraftShell()
+    }
   })
 
   it('a folder that goes while the focus is elsewhere takes no focus', async () => {

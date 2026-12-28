@@ -493,7 +493,7 @@ export default function PcConnectionTab() {
               accessNotSaved={controls.accessNotSaved}
             />
             {state.network !== null && <MethodsSection network={state.network} controls={controls} />}
-            <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
+            <PcDialogHost request={dialog} state={state} page={page} onClose={() => setDialog(null)} />
           </>
         )}
       </SettingsPage>

@@ -9,7 +9,7 @@
 // Screen only: the LLM cannot reach a person's draft (G52).
 // ADR-0525 · ADR-0338 decision 10
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, TriangleAlert } from 'lucide-react'
 
 import { runLibraryScreenCommand } from '../../../api/libraryScreenCommand'
@@ -43,16 +43,23 @@ export default function UnsavedDrafts({ daemonId, focusFallback }: { daemonId: s
   const [line, setLine] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const { ask, dialog } = useConfirm({ fallback: () => buttonRef.current ?? focusFallback?.() ?? null })
   const nothing = daemonId === null || (rows.length === 0 && !unwritten)
-  // The list went with its last draft: the next one shows the button again, not the list.
-  useEffect(() => {
-    if (!nothing || open === null) return
-    setOpen(null)
-    if (focusOnBody()) returnFocus(null, null, focusFallback)
+  // The button and the list go one render after their last draft, before a paint: the focus is handed on while they are still there. Taken away with it in
+  //   them, the popup gives it to the slot's root (`usePopup`), in a commit, where React hears no focus and the tree would not draw it.
+  const [gone, setGone] = useState(nothing)
+  useLayoutEffect(() => {
+    if (nothing && !gone) {
+      const focused = document.activeElement
+      if (listRef.current?.contains(focused) || buttonRef.current === focused || (open !== null && focusOnBody())) returnFocus(null, null, focusFallback)
+      // The next draft shows the button again, not the list.
+      setOpen(null)
+    }
+    setGone(nothing)
   }, [nothing]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (nothing) return dialog
+  if (daemonId === null || (nothing && gone)) return dialog
 
   const toggle = () => {
     if (open !== null) {
@@ -141,6 +148,7 @@ export default function UnsavedDrafts({ daemonId, focusFallback }: { daemonId: s
       </div>
       {open !== null ? (
         <PopupSurface
+          ref={listRef}
           closing={{
             onClose: () => setOpen(null),
             opener: () => buttonRef.current,

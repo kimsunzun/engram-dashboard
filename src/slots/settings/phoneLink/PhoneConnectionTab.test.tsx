@@ -39,12 +39,14 @@ import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { pressButton } from '../../../components/ui/testing/pressButton'
 import { answerBack } from '../../../device/backLayers'
 import { usePeerStore } from '../../../store/peerStore'
-import { usePhoneLinkStore } from '../../../store/phoneLinkStore'
+import { hasNoPc, usePhoneLinkStore } from '../../../store/phoneLinkStore'
 import { groupId } from '../pcLink/peerUi'
 import { advance, click, daemon, isOff, pc, state, type } from '../pcLink/testing/dialogFixtures'
 import { SettingsPanelHost } from '../SettingsPanelHost'
+import { NoPcAdded } from './NoPcAdded'
 import PhoneConnectionTab from './PhoneConnectionTab'
 import { PhoneLinkDialogHost } from './PhoneLinkDialogHost'
 import { PC_ID, PHONE_ID, phoneState, thePc } from './testing/phoneLinkState'
@@ -59,9 +61,13 @@ async function mount(link: Partial<PhoneLinkState> = {}) {
   usePhoneLinkStore.setState({ link: phoneState(link), pcSilent: false, dialog: null })
   render(
     <>
-      <SettingsPanelHost slotId="s1">
-        <PhoneConnectionTab />
-      </SettingsPanelHost>
+      <div className="engram-slot-frame" data-slot-id="s1">
+        {/* As the ⋮ of the slot and the list of tabs, which come before the page. */}
+        <button />
+        <SettingsPanelHost slotId="s1">
+          <PhoneConnectionTab />
+        </SettingsPanelHost>
+      </div>
       <PhoneLinkDialogHost />
     </>,
   )
@@ -125,6 +131,40 @@ describe('the PC', () => {
     expect(el('phone-pc-row').textContent).toContain('desk')
     expect(screen.queryByTestId('phone-pc-add')).toBeNull()
     expect(usePhoneLinkStore.getState().saying).toBe(0)
+  })
+
+  it('added, its [Add PC] goes and the focus is on the ⋮ of the PC', async () => {
+    await mount({ pc: null })
+    pressButton(el('phone-pc-add'))
+    await advance(MODAL_GUARD_MS)
+    type(el('phone-pc-id'), PC_ID)
+    await click(el('phone-pc-save'))
+    expect(screen.queryByTestId('phone-pc-add')).toBeNull()
+    expect(document.activeElement).toBe(el('phone-pc-more'))
+  })
+
+  it('added from the empty screen of a slot, the focus is on what the slot holds then', async () => {
+    function Slot() {
+      return (
+        <div className="engram-slot-frame" data-slot-id="s1">
+          {usePhoneLinkStore(hasNoPc) ? <NoPcAdded /> : <button data-testid="held" />}
+        </div>
+      )
+    }
+    usePhoneLinkStore.setState({ link: phoneState({ pc: null }), pcSilent: false, dialog: null })
+    render(
+      <>
+        <button />
+        <Slot />
+        <PhoneLinkDialogHost />
+      </>,
+    )
+    pressButton(el('no-pc-add'))
+    await advance(MODAL_GUARD_MS)
+    type(el('phone-pc-id'), PC_ID)
+    await click(el('phone-pc-save'))
+    expect(screen.queryByTestId('no-pc-add')).toBeNull()
+    expect(document.activeElement).toBe(el('held'))
   })
 
   it('a refusal of the shell shows in the dialog, and what was typed stays', async () => {
@@ -356,6 +396,21 @@ describe('the other PCs of the PC', () => {
     expect(el('pc-others').textContent).toContain('office')
     expect(screen.queryByTestId('pc-add')).toBeNull()
     expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
+  })
+
+  // Nothing here adds a PC, so the list has no [Add PC] for the focus to go to.
+  it.each(['Remove', 'removed elsewhere while it is asked'])('one that is gone leaves the focus on the page: %s', async how => {
+    daemon.listed = state({ pcs: [pc('online')] })
+    await mount()
+    pressButton(el('pc-more'))
+    await act(async () => {})
+    pressButton(document.querySelector<HTMLElement>('[data-pc-menu-item="remove"]')!)
+    await advance(MODAL_GUARD_MS)
+    if (how === 'Remove') await click(el('pc-remove-confirm'))
+    act(() => usePeerStore.getState().receive(state()))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.queryByTestId('pc-more')).toBeNull()
+    expect(document.activeElement).toBe(el('phone-pc-more'))
   })
 
   it('a list that could not be read says so, not "Loading…" for good; one read before says it may be old', async () => {

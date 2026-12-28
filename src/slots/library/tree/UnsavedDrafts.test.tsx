@@ -236,10 +236,12 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     vi.useFakeTimers({ toFake: ['performance'] })
     dirty('team/a.yaml')
     render(
-      <>
-        <UnsavedDrafts daemonId="d" focusFallback={() => screen.getByTestId('tree')} />
-        <div data-testid="tree" tabIndex={0} />
-      </>,
+      <div className="engram-slot-frame" data-slot-id="s1">
+        <div tabIndex={-1}>
+          <UnsavedDrafts daemonId="d" focusFallback={() => screen.getByTestId('tree')} />
+          <div data-testid="tree" tabIndex={0} />
+        </div>
+      </div>,
     )
     await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
     fireEvent.click(button())

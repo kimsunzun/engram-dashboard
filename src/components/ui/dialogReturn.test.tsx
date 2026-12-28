@@ -1,10 +1,11 @@
-// Where the focus goes after a dialog (`useDialogReturn.ts`), over every host of one. ★A new host is a row of `DIALOGS`★ — the last tests find a dialog that
-//   is in no row, and a host without the hook.
+// Where the focus goes after a dialog (`useDialogReturn.ts`), over every host of one, in a slot as the app has it. ★A new dialog is a row of `DIALOGS`★ — the
+//   last tests count the dialog tags of each file and the places that mount one, so another tag, also in a file that has a row, fails until it is
+//   counted here. That its host gives the focus back is what its row shows. Not seen: a dialog drawn by another way than a tag of its own name.
 // Not provable here: jsdom enforces no `inert` and focuses an element that is not drawn, so "cannot take it" is an `inert` the tests set, and a tab that is
 //   not shown is seen by the hosts inside it alone.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useState, type ReactElement } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,6 +19,7 @@ vi.mock('../../api/clientFactory', () => ({
     ...client,
     busCommand: async (name: string) => {
       if (name === 'library.renameMount' && refusal.rename !== null) throw refusal.rename
+      if (name === 'host.folders') return { path: '', display: '', parent: null, entries: [], truncated: false, unspellable: 0 }
       return { rows: [], folders: [], unavailable: [], errors: [] }
     },
     connectionState: 'connected',
@@ -26,6 +28,8 @@ vi.mock('../../api/clientFactory', () => ({
     onConnectionStateChange: () => () => {},
     onDaemonReplaced: () => () => {},
     onLibraryChanged: () => () => {},
+    onAgentListUpdated: () => () => {},
+    onProfileListUpdated: () => () => {},
   },
   getDaemonControl: () => ({ start: async () => undefined }),
 }))
@@ -33,9 +37,17 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: async (cmd: string) => (cmd ===
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
 
+globalThis.IntersectionObserver = class {
+  observe() {}
+  disconnect() {}
+} as unknown as typeof IntersectionObserver
+
 import type { PeerState } from '../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { BusCommandError } from '../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
+import { closeBlockedLaunch, showBlockedLaunch } from '../../device/blockedLaunch'
+import { closeFolderPicker, pickPcFolder } from '../../device/folderPicker'
+import { PhoneDialogs } from '../../device/PhoneDialogs'
 import type { LibraryActions } from '../../slots/library/libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { resetLibraryViewStoreForTest } from '../../slots/library/libraryViewStore'
@@ -113,8 +125,13 @@ const pcState = (over: Partial<PeerState> = {}) =>
   state({ pcs: [pc('online')], phones: [{ id: PHONE, name: 'Pixel 9', connected: false, last_connected_ms: null }], ...over })
 function PcDialogTab() {
   const [asked, ask] = useState<PcDialogRequest | null>(null)
+  const page = useRef<HTMLDivElement>(null)
   request = ask
-  return <PcDialogHost request={asked} state={pcState()} onClose={() => ask(null)} />
+  return (
+    <div ref={page}>
+      <PcDialogHost request={asked} state={pcState()} page={page} onClose={() => ask(null)} />
+    </div>
+  )
 }
 const pcDialog = (name: string, dialog: string, asked: PcDialogRequest, close: string): Row => ({
   name,
@@ -307,6 +324,24 @@ const DIALOGS: Row[] = [
     instead: undefined,
   }),
   {
+    name: 'a folder of the PC, picked on a phone',
+    dialog: 'device/FolderPickerDialog.tsx',
+    host: 'device/PhoneDialogs.tsx',
+    Host: PhoneDialogs,
+    open: () => act(() => void pickPcFolder('Folder')),
+    close: clicks('folder-picker-cancel'),
+    back: opener,
+  },
+  {
+    name: 'a refused start, on a phone',
+    dialog: 'device/BlockedLaunchDialog.tsx',
+    host: 'device/PhoneDialogs.tsx',
+    Host: PhoneDialogs,
+    open: () => act(() => showBlockedLaunch('a1', [])),
+    close: clicks('blocked-launch-close'),
+    back: opener,
+  },
+  {
     name: 'closing a view of an unsaved draft',
     dialog: 'components/preset/DraftQuestionHost.tsx',
     Host: DraftQuestionHost,
@@ -361,7 +396,11 @@ async function open(row: Row, from: () => HTMLElement = opener) {
   render(
     <>
       <button data-testid="opener" />
-      <Tab />
+      <div className="engram-slot-frame" data-slot-id="s1">
+        <div tabIndex={-1}>
+          <Tab />
+        </div>
+      </div>
       <button data-testid="elsewhere" />
     </>,
   )
@@ -397,6 +436,10 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => askedLeave()?.settle(false))
+  act(() => {
+    closeFolderPicker()
+    closeBlockedLaunch()
+  })
   cleanup()
   giveUpClose()
   for (const go of undo.splice(0)) go()
@@ -439,12 +482,12 @@ describe.each(ROWS)('after the dialog "%s"', (_name, row) => {
 describe('useDialogReturn', () => {
   let ask: (...dialogs: string[]) => void = () => {}
   /** Two hosts: `a` under `b` where both are open. */
-  function Hosts({ a = {} }: { a?: DialogReturn }) {
+  function Hosts({ a }: { a?: () => DialogReturn }) {
     const [asked, setAsked] = useState<string[]>([])
     ask = (...dialogs) => act(() => setAsked(dialogs))
     return (
       <>
-        <One name="a" open={asked.includes('a')} returning={a} />
+        <One name="a" open={asked.includes('a')} returning={a?.() ?? {}} />
         <One name="b" open={asked.includes('b')} returning={{ fallback: () => screen.queryByTestId('in-page') }} />
       </>
     )
@@ -461,14 +504,18 @@ describe('useDialogReturn', () => {
       </Modal>
     )
   }
-  const mount = (a?: DialogReturn) => {
-    render(
+  let rows: (has: boolean) => void = () => {}
+  /** The page and its hosts, drawn anew as one; `rows(false)` takes the opener away. */
+  const mount = (a?: () => DialogReturn) => {
+    const page = (has: boolean) => (
       <>
-        <button data-testid="opener" />
+        {has && <button data-testid="opener" />}
         <button data-testid="in-page" />
         <Hosts a={a} />
-      </>,
+      </>
     )
+    const { rerender } = render(page(true))
+    rows = has => rerender(page(has))
     act(() => opener().focus())
   }
 
@@ -483,7 +530,7 @@ describe('useDialogReturn', () => {
   })
 
   it('closed under another dialog, it leaves the focus in that one, whatever it names', () => {
-    mount({ fallback: () => el('in-page') })
+    mount(() => ({ fallback: () => el('in-page') }))
     ask('a')
     ask('a', 'b')
     const focused = document.activeElement
@@ -494,7 +541,7 @@ describe('useDialogReturn', () => {
 
   it('an opener it names goes before what had the focus; when it names none, that has it', () => {
     let named: HTMLElement | null = null
-    mount({ opener: () => named })
+    mount(() => ({ opener: named }))
     ask('a')
     ask()
     expect(document.activeElement).toBe(opener())
@@ -504,8 +551,35 @@ describe('useDialogReturn', () => {
     expect(document.activeElement).toBe(el('in-page'))
   })
 
+  it('what had it goes after the return: with the focus on it the fallback has it, else nothing moves', () => {
+    mount(() => ({ fallback: () => el('in-page') }))
+    ask('a')
+    ask()
+    expect(document.activeElement).toBe(opener())
+    rows(false)
+    expect(document.activeElement).toBe(el('in-page'))
+
+    rows(true)
+    act(() => opener().focus())
+    ask('a')
+    ask()
+    act(() => opener().blur())
+    rows(false)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('the dialog beneath keeps its own opener after one over it gave it the focus', () => {
+    // `b` names a fallback: it must not take the focus as `a`, which had it from `b`, closes.
+    mount()
+    ask('a')
+    ask('a', 'b')
+    ask('a')
+    ask()
+    expect(document.activeElement).toBe(opener())
+  })
+
   it('moves nothing before a dialog was open', () => {
-    mount({ fallback: () => el('in-page') })
+    mount(() => ({ fallback: () => el('in-page') }))
     act(() => opener().blur())
     ask()
     expect(document.activeElement).toBe(document.body)
@@ -519,15 +593,25 @@ describe('the table', () => {
     .map(path => path.replace(/\\/g, '/').slice(SRC.length))
     .filter(path => !/\.test\.tsx$|\/testing\//.test(path))
     .map(path => ({ path, text: ts.sys.readFile(SRC + path) ?? '' }))
-  /** The files that have one of the tags `names` in their code. */
+  /** The file of every tag `names` in the code, one for each. */
   const drawing = (...names: string[]) => {
     const tag = new RegExp(`<(?:${names.join('|')})\\b`)
-    const draws = (node: ts.Node): boolean =>
-      ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && names.includes(node.tagName.getText())) || ts.forEachChild(node, child => draws(child) || undefined) === true
+    const count = (node: ts.Node): number => {
+      let found = (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && names.includes(node.tagName.getText()) ? 1 : 0
+      ts.forEachChild(node, child => void (found += count(child)))
+      return found
+    }
     return sources
-      .filter(({ path, text }) => tag.test(text) && draws(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)))
-      .map(({ path }) => path)
+      .filter(({ text }) => tag.test(text))
+      .flatMap(({ path, text }) => Array<string>(count(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX))).fill(path))
       .sort()
+  }
+  /** The files of the table with more dialog tags than one. */
+  const TAGS: Record<string, number> = {
+    // Remove, and a new ID.
+    'slots/settings/phoneLink/PhoneConnectionTab.tsx': 2,
+    // One opening: the question, and what stands in its place while the draft saves.
+    'components/preset/QuitHeldQuestion.tsx': 2,
   }
   const PARTS = ['components/ui/Dialog.tsx', 'components/ui/ConfirmDialog.tsx']
   /** Drawn by a host that is not in the table, and why. */
@@ -535,16 +619,15 @@ describe('the table', () => {
     'components/agent/AgentList.tsx': 'the delete question: its own effect over `returnFocus` (`AgentList.test.tsx`)',
     'components/layout/RestoreModal.tsx': 'the first thing of the window: nothing had the focus before it',
     'components/slot/AgentMonitoringPicker.tsx': 'gives it back after a dismissal alone, not after a choice (ADR-0531 decision 5)',
-    'device/BlockedLaunchDialog.tsx': 'its store keeps the opener, `PhoneDialogs.tsx` gives it the focus (`PhoneDialogs.test.tsx`)',
-    'device/FolderPickerDialog.tsx': 'as `BlockedLaunchDialog.tsx`',
     'device/MoveUnderPicker.tsx': '★gives none★: its host is `AgentList.tsx`',
   }
   // A question asked through `useConfirm` has it without the caller's doing.
   const direct = DIALOGS.filter(({ dialog }) => /<(?:Modal|Dialog|ConfirmDialog)\b/.test(sources.find(({ path }) => path === dialog)?.text ?? ''))
 
-  it('has every source that draws a dialog', () => {
+  it('counts every dialog that is drawn', () => {
     const drawn = drawing('Modal', 'Dialog', 'ConfirmDialog').filter(path => !PARTS.includes(path))
-    expect(drawn).toEqual([...new Set([...direct.map(row => row.dialog), ...Object.keys(APART)])].sort())
+    const listed = [...new Set([...direct.map(row => row.dialog), ...Object.keys(APART)])]
+    expect(drawn).toEqual(listed.flatMap(path => Array<string>(TAGS[path] ?? 1).fill(path)).sort())
   })
 
   it.each([...new Map(DIALOGS.map(({ dialog, host = dialog }) => [dialog, host]))])('%s is mounted by its host alone, which gives the focus back', (dialog, host) => {
