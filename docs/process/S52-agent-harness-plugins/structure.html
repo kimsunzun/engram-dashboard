@@ -25,11 +25,16 @@ summary:focus-visible{outline:2px solid var(--host)}details .in{padding:0 16px 1
 .h{fill:var(--ht);stroke:var(--host);stroke-width:1.4}.g{fill:var(--gt);stroke:var(--guest);stroke-width:1.6;stroke-dasharray:6 4}.c{fill:var(--ct);stroke:var(--child);stroke-width:1.4}.p{fill:var(--panel2);stroke:var(--faint);stroke-width:1.2}
 .n{fill:var(--fg);font-size:13.5px;font-weight:700;text-anchor:middle}.k{fill:var(--muted);font-size:12px;text-anchor:middle}
 .l{fill:var(--fg);font-size:12px}.a{fill:none;stroke:var(--host);stroke-width:1.5}.ag{fill:none;stroke:var(--guest);stroke-width:1.7}.ac{fill:none;stroke:var(--child);stroke-width:1.6}.ad{fill:none;stroke:var(--faint);stroke-width:1.4;stroke-dasharray:4 4}
+.nb{fill:var(--bg);stroke:var(--fg);stroke-width:1.3}.nt{fill:var(--fg);font-size:11.5px;font-weight:700;text-anchor:middle}
+.no{display:inline-block;min-width:1.55em;line-height:1.45em;border:1.3px solid var(--fg);border-radius:50%;text-align:center;font-size:.8rem;font-weight:700}
+pre{margin:0;padding:12px 16px;background:var(--panel2);border-radius:8px;overflow-x:auto;font:.86rem/1.7 Consolas,"D2Coding",monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+h3{margin:0;font-size:1.05rem;line-height:1.4}
 svg text{font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
 </style></head><body><main>
 <header><h1>claude · codex 플러그인 구조</h1>
 <p><strong>claude와 codex에만 해당하는 규칙을 wasm 플러그인 하나로 뺐고, 데몬은 공통 인터페이스로만 그 플러그인을 부른다.</strong></p>
-<p>전에는 이 규칙이 데몬 안에 같이 컴파일돼 있어서, 다른 에이전트를 더하려면 데몬 코드를 고쳐야 했다. 이렇게 에이전트 프로그램 하나를 다루는 규칙 묶음을 코드에서 <strong>하네스</strong>(<code>AgentHarness</code>)라고 부른다.</p></header>
+<p>전에는 이 규칙이 데몬 안에 같이 컴파일돼 있어서, 다른 에이전트를 더하려면 데몬 코드를 고쳐야 했다. 이렇게 에이전트 프로그램 하나를 다루는 규칙 묶음을 코드에서 <strong>하네스</strong>(<code>AgentHarness</code>)라고 부른다.</p>
+<p>언리얼 플러그인과 비교하면 <code>plugin.toml</code>은 <code>.uplugin</code>, <code>harnesses.wasm</code>은 모듈 DLL, <code>AgentHarness</code>는 모듈 인터페이스에 해당한다. 다른 점은 격리다. DLL은 에디터 안에서 무엇이든 할 수 있지만, wasm은 데몬과 메모리를 나누지 않는다. 그래서 파일을 쓰거나 프로세스를 띄우지 못하고, <strong>질문을 받으면 값으로 답하기만 한다.</strong></p></header>
 <section><h2>전체 구조</h2><figure><div class="frame"><svg viewBox="0 0 1090 690" role="img" aria-label="앱은 WebSocket으로 데몬의 매니저와 통신한다. 매니저는 레지스트리에서 하네스를 찾아 PluginHarness를 부르고, PluginHarness는 샌드박스 안의 wasm 모듈에 묻는다. 매니저는 터미널 모드면 PTY로 CLI를, 채팅 모드면 ACP 어댑터를 거쳐 CLI를 띄운다."><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker><marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--guest)"/></marker><marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--child)"/></marker><marker id="ad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--faint)"/></marker></defs>
 <rect x="200" y="100" width="590" height="576" rx="12" class="fr"/><text x="214" y="121" class="fl">데몬 프로세스</text>
 <rect x="845" y="318" width="232" height="358" rx="12" class="fr"/><text x="859" y="339" class="fl">에이전트 프로세스</text>
@@ -59,9 +64,21 @@ svg text{font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
 <polyline points="762,383 858,383" class="ac" marker-end="url(#ac)" marker-start="url(#ac)"/><text x="818" y="374" class="l" text-anchor="middle">PTY</text>
 <polyline points="762,503 858,503" class="ac" marker-end="url(#ac)" marker-start="url(#ac)"/><text x="818" y="494" class="l" text-anchor="middle">ACP</text>
 <polyline points="961,536 961,590" class="ac" marker-end="url(#ac)" marker-start="url(#ac)"/>
+<circle cx="612" cy="86" r="9.5" class="nb"/><text x="612" y="90" class="nt">1</text><circle cx="466" cy="190" r="9.5" class="nb"/><text x="466" y="194" class="nt">2</text><circle cx="515" cy="250" r="9.5" class="nb"/><text x="515" y="254" class="nt">3</text><circle cx="325" cy="388" r="9.5" class="nb"/><text x="325" y="392" class="nt">4</text><circle cx="189" cy="478" r="9.5" class="nb"/><text x="189" y="482" class="nt">5</text><circle cx="180" cy="156" r="9.5" class="nb"/><text x="180" y="160" class="nt">6</text><circle cx="675" cy="240" r="9.5" class="nb"/><text x="675" y="244" class="nt">7</text><circle cx="555" cy="372" r="9.5" class="nb"/><text x="555" y="376" class="nt">8</text><circle cx="658" cy="566" r="9.5" class="nb"/><text x="658" y="570" class="nt">9</text>
 </svg></div>
 <div class="legend"><span><i class="lh"></i>데몬에 컴파일된 코드</span><span><i class="lg"></i>wasm 플러그인</span><span><i class="lc"></i>따로 뜨는 프로세스</span></div>
-<figcaption>claude · codex의 실행 · 설정 · 사용량 규칙은 노란 점선 안에 있다. 플러그인은 프로세스를 띄우거나 파일을 쓰지 않는다. 그 일은 파란 쪽이 하고, 채팅의 CLI만 어댑터가 띄운다.</figcaption></figure>
+<figcaption>화살표는 부르거나 넘겨주는 방향이고, 양쪽 화살표는 서로 주고받는다는 뜻이다. claude · codex의 실행 · 설정 · 사용량 규칙은 노란 점선 안에 있다. 플러그인은 프로세스를 띄우거나 파일을 쓰지 않는다. 그 일은 파란 쪽이 하고, 채팅의 CLI만 어댑터가 띄운다.</figcaption></figure>
+<div class="tw"><table><thead><tr><th>번호</th><th>어디서 → 어디로</th><th>하는 일</th><th>알아둘 것</th></tr></thead><tbody>
+<tr><td><span class="no">1</span></td><td>앱 ↔ 매니저</td><td>만들기 · 입력 · 중단 요청을 보내고, 화면에 보일 출력을 받는다</td><td>에이전트는 데몬이 갖고 있다. 그래서 창을 닫아 트레이로 숨겨도 계속 돈다</td></tr>
+<tr><td><span class="no">2</span></td><td>매니저 → 레지스트리</td><td><code>claude</code> 같은 id로 하네스를 찾는다</td><td>매니저 코드에는 claude · codex 전용 분기가 없다</td></tr>
+<tr><td><span class="no">3</span></td><td>매니저 → <code>PluginHarness</code></td><td>놓을 파일과 실행 명령을 달라고 한다</td><td>매니저는 상대가 wasm인지 모르고 <code>AgentHarness</code> 인터페이스만 본다</td></tr>
+<tr><td><span class="no">4</span></td><td><code>PluginHarness</code> ↔ wasm</td><td>질문을 넘기고 값으로 된 답을 받는다</td><td><strong>플러그인이 거절하거나 답하지 못하면 에이전트는 뜨지 않는다.</strong> 대신 쓰는 기본 동작은 없다</td></tr>
+<tr><td><span class="no">5</span></td><td>내장 플러그인 → 데몬</td><td>데몬이 켜진 직후 wasm을 불러온다</td><td><strong>claude와 codex가 한 파일에 있다.</strong> 불러오기에 실패하면 둘 다 새로 띄울 수 없다</td></tr>
+<tr><td><span class="no">6</span></td><td>다른 플러그인 ⇢ 레지스트리</td><td>폴더를 훑어 목록에 올린다</td><td>아직 실행하지 않는다. 이유는 아래 상자에 있다</td></tr>
+<tr><td><span class="no">7</span></td><td>매니저 → PTY → CLI</td><td>터미널 모드. CLI 화면을 글자 그대로 주고받는다</td><td>예전과 같은 방식이고, 실행 명령만 플러그인이 정한다</td></tr>
+<tr><td><span class="no">8</span></td><td>매니저 → ACP → 어댑터 → CLI</td><td>채팅 모드. 메시지 · 도구 실행 · 중단을 JSON으로 주고받는다</td><td>CLI는 데몬이 아니라 어댑터가 띄운다</td></tr>
+<tr><td><span class="no">9</span></td><td>런타임 저장소 → ACP 연결</td><td>채팅에 필요한 Node.js와 어댑터를 설치해 둔다</td><td>개발 빌드는 내려받고, 릴리스는 함께 들어 있는 것을 복사한다</td></tr>
+</tbody></table></div>
 <div class="note"><p><strong>남이 만든 플러그인은 아직 실행되지 않는다.</strong> 데이터 폴더에 넣고 데몬을 다시 시작하면 <code>harness.list</code> 명령의 목록에는 나온다(보여 주는 화면은 아직 없다). 하지만 사용자가 「이 플러그인을 믿는다」고 허용하는 기능이 아직 없어서 코드를 불러오지 않는다(ADR-0453 · ADR-0458). 지금 실제로 도는 플러그인은 내장 claude · codex뿐이다.</p></div></section>
 <section><h2>에이전트를 띄울 때</h2><figure><div class="frame"><svg viewBox="0 0 1160 400" role="img" aria-label="실행 순서. 하네스 찾기, 채팅만 어댑터 준비 확인, 설정 검사, 재료 파일 쓰기, 실행 명령 완성까지 같은 길이고, 그 뒤 터미널은 PTY로 CLI를, 채팅은 어댑터를 띄워 ACP로 연결한다. 설정 검사, 재료, 명령 단계에서 플러그인에 묻는다."><defs><marker id="bh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker><marker id="bg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--guest)"/></marker><marker id="bc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--child)"/></marker><marker id="bd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--faint)"/></marker></defs>
 <rect x="10" y="14" width="1140" height="104" rx="10" style="fill:var(--gt)"/><text x="24" y="36" class="fl">플러그인 (wasm)</text>
@@ -82,13 +99,30 @@ svg text{font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
 <polyline points="968,182 1008,182" class="ac" marker-end="url(#bc)"/><polyline points="968,330 1008,330" class="ac" marker-end="url(#bc)"/>
 </svg></div>
 <figcaption>두 모드는 실행 명령을 완성할 때까지 같은 길을 가고, 그 뒤에 갈라진다. 플러그인에는 설정 검사에서 여러 번, 쓸 파일과 실행 명령은 한 번씩 묻고, 플러그인은 값으로만 답한다. 지시서는 데몬이 직접 합쳐 쓰고, 플러그인은 스킬 링크와 설정 파일을 정한다.</figcaption></figure>
-<p>채팅 모드가 어댑터를 거치는 이유는 <strong>claude와 codex를 같은 프로토콜(ACP)로 다루기 위해서</strong>다. 전에는 CLI마다 채팅 변환 코드를 따로 두었다. 어댑터를 설치하는 중이면 에이전트는 「에이전트 런타임 준비 중」으로 기다리고, 설치할 수 없는 상태면 바로 실패한다.</p></section>
+<p>채팅 모드가 어댑터를 거치는 이유는 <strong>claude와 codex를 같은 프로토콜(ACP)로 다루기 위해서</strong>다. 전에는 CLI마다 채팅 변환 코드를 따로 두었다. 어댑터를 설치하는 중이면 에이전트는 「에이전트 런타임 준비 중」으로 기다리고, 설치할 수 없는 상태면 바로 실패한다.</p>
+<h3>예: 꺼 둔 claude 터미널 에이전트를 다시 켤 때</h3>
+<div class="tw"><table><thead><tr><th>순서</th><th>데몬이 하는 일</th><th>플러그인의 답</th></tr></thead><tbody>
+<tr><td>1. 하네스 찾기</td><td>id <code>claude</code>로 찾는다</td><td>묻지 않음</td></tr>
+<tr><td>2. 설정 검사</td><td>작업 폴더와 프리셋에 있는 지시서 · 스킬 · 설정을 읽어 넘긴다</td><td>「이대로 띄워도 된다」</td></tr>
+<tr><td>3. 토큰 발급</td><td>이번 실행에만 쓰는 토큰을 만들고 MCP 설정 파일에 적는다</td><td>묻지 않음. 플러그인에는 파일 경로만 넘어간다</td></tr>
+<tr><td>4. 재료 파일 쓰기</td><td>답에 적힌 대로 링크와 파일을 만든다</td><td>「스킬 폴더 링크와 설정 파일을 만들어라」</td></tr>
+<tr><td>5. 실행 명령 완성</td><td>답에 <code>ENGRAM_TOKEN</code> 환경변수를 더한다</td><td>프로그램 이름, 인자, 환경변수</td></tr>
+<tr><td>6. 실행</td><td>PTY를 열고 완성된 명령을 띄운다</td><td>묻지 않음</td></tr></tbody></table></div>
+<p>5번에서 나오는 명령은 이런 모양이다(일부 인자는 뺐다).</p>
+<pre>claude --permission-mode bypassPermissions --resume &lt;세션 id&gt; --mcp-config &lt;MCP 설정 파일&gt; --append-system-prompt-file &lt;지시서&gt; --settings &lt;설정 파일&gt;</pre>
+<h3>같은 질문에 claude와 codex가 다르게 답한다</h3>
+<p>데몬은 두 CLI에 같은 질문을 하고, 아래 차이는 모두 플러그인 안에 있다. 플러그인으로 나눈 이유가 이것이다. 표는 터미널 모드 기준이다.</p>
+<div class="tw"><table><thead><tr><th>질문</th><th>claude의 답</th><th>codex의 답</th></tr></thead><tbody>
+<tr><td>지난 대화 잇기</td><td><code>--resume &lt;세션 id&gt;</code></td><td><code>resume &lt;세션 id&gt;</code> (맨 앞에 와야 한다)</td></tr>
+<tr><td>지시서 넘기기</td><td><code>--append-system-prompt-file &lt;파일&gt;</code></td><td><code>-c developer_instructions='…'</code> (Engram 기본 지시만)</td></tr>
+<tr><td>Engram 연결하기</td><td><code>--mcp-config &lt;파일&gt;</code></td><td><code>-c mcp_servers.engram={url='…', …}</code></td></tr>
+<tr><td>스킬 싣기</td><td><code>--plugin-dir &lt;폴더&gt;</code></td><td>싣지 않는다</td></tr></tbody></table></div></section>
 <section><h2>플러그인과 데몬이 나눠 맡는 일</h2><div class="tw"><table><thead><tr><th>일</th><th>플러그인이 답하는 것</th><th>데몬이 하는 것</th></tr></thead><tbody>
 <tr><td>실행</td><td>CLI 인자, 환경변수, 놓을 파일 목록. 예: claude는 <code>--resume &lt;세션 id&gt;</code>, codex는 <code>resume &lt;세션 id&gt;</code></td><td>파일을 쓰고, 토큰을 넣고, 프로세스를 띄운다</td></tr>
 <tr><td>설정 검사</td><td>이 폴더에서 어떤 지시서 · 규칙 · 스킬 · 서브에이전트 · 명령을 읽는지, 이 설정으로 띄워도 되는지</td><td>폴더를 읽어 내용을 넘긴다</td></tr>
 <tr><td>사용량</td><td>무엇을 실행해 물어볼지, 출력에서 5시간 · 주간 수치 읽기</td><td>조회 프로세스를 띄우고 출력을 모은다</td></tr>
 <tr><td>채팅</td><td>어댑터 실행 명령과 세션 옵션</td><td>ACP로 메시지를 주고받고, 대기 입력과 중단을 관리한다</td></tr></tbody></table></div>
-<p>플러그인은 <strong>데몬 토큰을 볼 수 없다</strong>. 플러그인에는 토큰 대신 임시 표식이나 설정 파일 경로만 넘어가고, 진짜 토큰은 플러그인이 답한 뒤 데몬이 넣는다. 이 보호는 Engram 토큰에만 해당한다. <code>ANTHROPIC_API_KEY</code> 같은 다른 환경변수는 플러그인이 읽을 수 있고, 내장 claude는 사용량이 같은 계정 것인지 비교할 때만 쓴다.</p>
+<p>플러그인은 <strong>데몬 토큰을 볼 수 없다</strong>. 플러그인에는 토큰 대신 임시 표식이나 설정 파일 경로만 넘어가고, 진짜 토큰은 플러그인이 답한 뒤 데몬이 넣는다. 파일은 데몬을 거쳐 읽을 수만 있고, Engram 데이터 폴더는 읽을 수 없다. 토큰 보호는 Engram 토큰에만 해당한다. <code>ANTHROPIC_API_KEY</code> 같은 다른 환경변수는 플러그인이 읽을 수 있고, 내장 claude는 사용량이 같은 계정 것인지 비교할 때만 쓴다.</p>
 <p>호출 한 번에는 시간 제한(최대 5초)과 연산량 제한이 있어서, 무한 루프에 빠진 호출은 끊긴다. <strong>이런 일이 1분 안에 세 번 나면 데몬을 다시 시작할 때까지 플러그인이 꺼진다.</strong> claude와 codex는 한 플러그인에 들어 있어서, 이때는 둘 다 새로 띄울 수 없다.</p></section>
 <section><h2>핵심 인터페이스 둘</h2><div class="tw"><table><thead><tr><th>인터페이스</th><th>누가 누구를 부르나</th><th>주요 함수</th></tr></thead><tbody>
 <tr><td><code>AgentHarness</code><br>Rust trait (C++의 순수 가상 인터페이스)</td><td>매니저 → <code>PluginHarness</code>. <code>settings_view</code>는 라이브러리 쪽이, <code>usage_probe</code>는 사용량 조회가 부른다</td><td><code>materialize</code> 재료 놓기 · <code>build_spec</code> 터미널 명령 · <code>chat_launch</code> 채팅 명령 · <code>settings_view</code> 설정 검사 · <code>usage_probe</code> 사용량</td></tr>
