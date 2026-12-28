@@ -615,7 +615,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0566](0566-every-popup-closes-through-one-hook-layer-numbers-live-in.md) | Every popup closes through one hook, layer numbers live in one table and a box opened in a dialog belongs to that dialog | Accepted |
 | [0567](0567-a-terminal-replay-draws-each-part-of-the-history-at-the-size.md) | A terminal replay draws each part of the history at the size it was written at | Accepted |
 | [0568](0568-default-shortcuts-are-the-keys-widely-known-products-share.md) | Default shortcuts are the keys widely known products share, and a focused terminal keeps Ctrl+T and Ctrl+W | Accepted |
-| [0569](0569-the-keyboard-focus-goes-back-into-the-shown-tab-when-a-tab.md) | The keyboard focus goes back into the shown tab when a tab change, a closed slot or a press beside a terminal took it | Accepted |
+| [0569](0569-the-keyboard-focus-goes-back-into-the-shown-tab-when-a-tab.md) | The keyboard focus goes back into the shown tab when a tab change, a closed slot or a press beside a terminal took it | Accepted (partly replaced by ADR-0577: consequence, the picker's case left open) |
 | [0570](0570-the-app-turns-off-v8s-compilation-cache-with-a-browser-flag.md) | The app turns off V8's compilation cache with a browser flag | Accepted |
 | [0571](0571-f6-moves-the-keyboard-focus-through-every-slot-of-the-tab.md) | F6 moves the keyboard focus through every slot of the tab, and the focus ring stays on the last content slot | Accepted |
 | [0574](0574-one-slot-can-fill-its-tab-as-a-flag-of-the-tab-in-the-shell.md) | One slot can fill its tab, as a flag of the tab in the shell; showing anything else in the tab ends it | Accepted |

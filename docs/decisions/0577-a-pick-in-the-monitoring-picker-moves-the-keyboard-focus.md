@@ -1,7 +1,7 @@
 # ADR-0577: A pick in the monitoring picker moves the keyboard focus into the slot it fills
 
 - Status: Accepted (2026-12-29, basis: the user's rule of 2026-12-28 「사례 없으면 나에게 물어보고 아니면 얘기하고 진행하면됨」, 「범용사례여야됨」; precedent VS Code)
-- Related: Amends ADR-0531 (decision 5, focus after a selection) · ADR-0569 (who gets a lost focus in the shown tab) · `docs/conventions/ui-rules.md` R44 · `docs/research/open-ui-choices-other-products-2026-12-28.md` 9 · tracking T-273
+- Related: Amends ADR-0531 (decision 5, focus after a selection) · ADR-0569 (who gets a lost focus in the shown tab) · `docs/conventions/ui-rules.md` R44 · `docs/research/open-ui-choices-other-products-2026-12-28.md` 9 · tracking T-273 · Amends ADR-0569 (consequence, the picker's case left open)
 
 ## Context
 After an agent was chosen in the picker the focus stayed on the page body and typing went nowhere. ADR-0531 left the choice open.

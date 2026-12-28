@@ -17,7 +17,6 @@ User 2026-12-28: 「일단 버그든 뭐든 사례 없으면 나에게 물어보
 | 7 | T-338 (2) | a new agent looks started before it is | the app's own "Starting…" cue (ADR-0550) |
 | 8 | T-340 (4), part | see-through covers in e-ink | Windows contrast themes: solid surfaces, 2 px borders; ADR-0546 decision 8 |
 | 9 | T-356 | the DOM-drawn terminal breaks and doubles lines | read from an xterm buffer, as VS Code and our own terminal slot do |
-
 | 10 | — | tests that failed by themselves: `LeavePrompt` and four others started the real client, whose retries warn; a 5 s limit on tests that start git or read the repository (T-308) | the CI logs since 2026-11-03 (S93 README, 4) |
 | 11 | T-273 | the focus after a pick in the monitoring picker (ADR-0577) | VS Code quick open, WAI-ARIA dialog pattern |
 | 12 | — | a key still held does nothing where the focus went; found by the review of 11 | our own rule for Ctrl+W (ADR-0568) |
