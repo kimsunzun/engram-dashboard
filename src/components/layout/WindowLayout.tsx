@@ -39,6 +39,7 @@ import { windowFrame } from './dock/windowFrame'
 import { useWindowDrop } from './dock/useWindowDrop'
 import { useShownTab } from './tabStrip/useTabDragSource'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
+import StopQuestion from '../agent/StopQuestion'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
 import { TabShownContext } from '../ui/tabShown'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
@@ -351,6 +352,8 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       {tabs && <AgentMonitoringPicker key={openId} />}
       {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
       <LeavePrompt label={label} />
+      {/* ADR-0576: the question of a person's stop — here and not in the agent tree, which a pop-out has none of. */}
+      <StopQuestion />
     </div>
   )
 }

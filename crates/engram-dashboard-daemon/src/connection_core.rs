@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
-use engram_dashboard_agent::manager::AgentManager;
+use engram_dashboard_agent::manager::{AgentManager, StopCondition, StopOutcome};
 use engram_dashboard_agent::types::{AgentId, OutputSink};
 use engram_dashboard_messaging::envelope::EnvelopeFormat as CoreEnvelopeFormat;
 use engram_dashboard_protocol::{
-    AgentCommand, AgentEvent, EnvelopeFormat as WireEnvelopeFormat, RequestId, PROTOCOL_VERSION,
+    AgentCommand, AgentEvent, EnvelopeFormat as WireEnvelopeFormat, KillHeldReason, RequestId,
+    PROTOCOL_VERSION,
 };
 use tokio::sync::watch;
 
@@ -287,7 +288,16 @@ impl ConnectionCore {
             AgentCommand::Kill {
                 agent_id,
                 request_id,
-            } => self.handle_kill(agent_id, request_id, session, sink).await,
+                unless_working,
+                epoch,
+            } => {
+                let condition = StopCondition {
+                    unless_working,
+                    epoch,
+                };
+                self.handle_kill(agent_id, condition, request_id, session, sink)
+                    .await
+            }
             AgentCommand::Interrupt {
                 agent_id,
                 request_id,
@@ -469,22 +479,35 @@ impl ConnectionCore {
     async fn handle_kill(
         &self,
         agent_id: AgentId,
+        condition: StopCondition,
         request_id: RequestId,
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
-        // Off the async worker: `kill_agent` blocks until the transport shuts down, and a blocked worker starves tasks in its unstealable
+        // Off the async worker: `stop_agent` blocks until the transport shuts down, and a blocked worker starves tasks in its unstealable
         // LIFO slot, this connection's writer included (T-79). Awaited, so the reply still follows the kill.
         let mgr = self.manager.clone();
         let origin = session.origin.clone();
         let result = tokio::task::spawn_blocking(move || {
             may_start(&origin)?;
-            mgr.kill_agent(agent_id)
+            mgr.stop_agent(agent_id, condition)
         })
         .await
         .map_err(|e| format!("kill task failed: {e}"))
-        .and_then(|killed| killed.map_err(|e| e.to_string()));
-        reply(sink, request_id, result);
+        .and_then(|stopped| stopped.map_err(|e| e.to_string()));
+        // ADR-0576: `Ack` says "stopped" and nothing else.
+        let (reason, epoch) = match result {
+            Ok(StopOutcome::Working { epoch }) => (KillHeldReason::Working, epoch),
+            Ok(StopOutcome::Replaced { epoch }) => (KillHeldReason::Replaced, epoch),
+            Ok(StopOutcome::Stopped) => return reply(sink, request_id, Ok(())),
+            Err(message) => return reply(sink, request_id, Err(message)),
+        };
+        let _ = sink.enqueue(Outbound::event(AgentEvent::KillHeld {
+            request_id,
+            agent_id,
+            reason,
+            epoch,
+        }));
     }
 
     fn handle_get_snapshot(

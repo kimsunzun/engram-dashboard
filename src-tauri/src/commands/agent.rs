@@ -41,9 +41,12 @@ pub async fn agent_kill(
     agent_id: String,
 ) -> Result<(), String> {
     let agent_id: AgentId = parse_uuid(&agent_id, "agent_id")?;
+    // ADR-0576: no condition — a program is not asked, and `expect_ack` would read a `KillHeld` as "stopped".
     let cmd = AgentCommand::Kill {
         agent_id,
         request_id: RequestId::new(),
+        unless_working: false,
+        epoch: None,
     };
     expect_ack(client.send_command(cmd).await)
 }

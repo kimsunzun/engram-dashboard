@@ -829,11 +829,12 @@ export function RequestBody({ request: r }: { request: PeerStateRequest }) {
       ))}
       {details.length > 0 && (
         <div>
-          <DisclosureButton open={open} held={held} onClick={() => setOpen(o => !o)}>
+          {/* No negative margin below: it is the last line of the popup's own scroller, which would count it as 2 px to scroll. */}
+          <DisclosureButton open={open} held={held} onClick={() => setOpen(o => !o)} className="mb-0">
             {t('pcLink.details')}
           </DisclosureButton>
           {open && (
-            <div className="ui-dialog-block mt-1.5" data-testid="peers-request-details">
+            <div className="ui-dialog-block mt-1" data-testid="peers-request-details">
               {details.map(({ label, value }, i) => (
                 <div key={i}>
                   <span style={muted}>

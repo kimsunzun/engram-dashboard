@@ -140,6 +140,8 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         // ADR-0231
         | AgentEvent::QueuedInputs { request_id, .. }
         | AgentEvent::QueuedInputCancelReply { request_id, .. }
+        // ADR-0576
+        | AgentEvent::KillHeld { request_id, .. }
         | AgentEvent::Spawned { request_id, .. } => Some(*request_id),
         // A command reply is a correlation target too — the pair of the `RequestIdAt::InEnvelope` branch above (ADR-0155); `Some` on the request side with `None` here leaves the slot unreleased until the connection drops.
         // ADR-0272 decisions 4 · 6: unpack the reply and read the number — a broken reply has no number (`reply_from_wire`). Picking out just the number is rejected (the ADR's 「Rejected alternatives」 — partial parsing).
@@ -375,6 +377,8 @@ mod tests {
         let kill = AgentCommand::Kill {
             agent_id: uuid::Uuid::new_v4(),
             request_id: r,
+            unless_working: false,
+            epoch: None,
         };
         assert_eq!(command_request_id(&kill), Some(r));
 
@@ -409,6 +413,16 @@ mod tests {
             event_reply_request_id(&AgentEvent::Ack { request_id: r }),
             Some(r),
             "Ack is a reply"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::KillHeld {
+                request_id: r,
+                agent_id: uuid::Uuid::new_v4(),
+                reason: engram_dashboard_protocol::KillHeldReason::Working,
+                epoch: 1,
+            }),
+            Some(r),
+            "KillHeld answers a Kill — without this the stop hangs until its deadline"
         );
         assert_eq!(
             event_reply_request_id(&AgentEvent::Error {

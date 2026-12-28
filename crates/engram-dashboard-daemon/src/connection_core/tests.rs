@@ -132,7 +132,9 @@ fn only_kill_jumps_the_queue_when_it_is_saturated() {
     assert_eq!(
         inbound_lane(&AgentCommand::Kill {
             agent_id,
-            request_id: rid()
+            request_id: rid(),
+            unless_working: false,
+            epoch: None,
         }),
         InboundLane::Bypass,
         "Kill is the only handle that actually unblocks a blocked lane"
@@ -1542,6 +1544,8 @@ async fn kill_unknown_agent_errors() {
         AgentCommand::Kill {
             agent_id: uuid::Uuid::new_v4(),
             request_id: rid(),
+            unless_working: false,
+            epoch: None,
         },
         &session,
         &mock,
@@ -1551,6 +1555,55 @@ async fn kill_unknown_agent_errors() {
         matches!(mock.events().as_slice(), [AgentEvent::Error { .. }]),
         "killing a nonexistent agent is an Error"
     );
+}
+
+/// A stop with a condition answers what it left alone, with the incarnation the next request names; only a stop answers `Ack` (ADR-0576).
+#[tokio::test]
+async fn a_conditional_kill_answers_what_it_left_running() {
+    use engram_dashboard_agent::turn::TurnSignal;
+    use engram_dashboard_protocol::KillHeldReason;
+    use std::sync::atomic::AtomicUsize;
+
+    let (core, _rx) = test_core();
+    let shutdowns = Arc::new(AtomicUsize::new(0));
+    let counted = shutdowns.clone();
+    let agent_id = queued_seam::insert_with_shutdown(&core.manager, move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let running = core.manager.agent_epoch(agent_id).unwrap();
+    core.manager
+        .turns()
+        .observe(agent_id, running, 1, TurnSignal::Progress);
+    let kill = |unless_working, epoch| AgentCommand::Kill {
+        agent_id,
+        request_id: rid(),
+        unless_working,
+        epoch,
+    };
+
+    for (command, why) in [
+        (kill(true, None), KillHeldReason::Working),
+        (kill(false, Some(running + 1)), KillHeldReason::Replaced),
+    ] {
+        match dispatch_one(&core, 1, command).await.as_slice() {
+            [AgentEvent::KillHeld {
+                agent_id: held,
+                reason,
+                epoch,
+                ..
+            }] => assert_eq!((*held, *reason, *epoch), (agent_id, why, running)),
+            other => panic!("{why:?}: {other:?}"),
+        }
+    }
+    assert_eq!(shutdowns.load(Ordering::SeqCst), 0, "it was left alone");
+
+    assert!(matches!(
+        dispatch_one(&core, 1, kill(false, Some(running)))
+            .await
+            .as_slice(),
+        [AgentEvent::Ack { .. }]
+    ));
+    assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
 }
 
 // ── WriteStdin: the lease held by another conn ─────────────────────────────────────────
@@ -1898,6 +1951,8 @@ async fn a_kill_in_progress_leaves_the_runtime_free() {
                 AgentCommand::Kill {
                     agent_id,
                     request_id: req,
+                    unless_working: false,
+                    epoch: None,
                 },
             )
             .await;

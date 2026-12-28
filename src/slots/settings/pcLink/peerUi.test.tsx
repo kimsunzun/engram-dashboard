@@ -137,6 +137,13 @@ describe('RequestBody (ADR-0549)', () => {
     expect(screen.getByTestId('peers-request-details').textContent).toBe('Request r1')
   })
 
+  // jsdom measures nothing: what is checked is that the last line gives back no margin, which the popup's scroller would count as 2 px to scroll.
+  it('the closed details line keeps no negative margin below it', () => {
+    render(<RequestBody request={fields} />)
+    const margins = screen.getByRole('button', { name: t('pcLink.details') }).className.split(' ').filter(c => /^-?m[yb]-/.test(c))
+    expect(margins).toEqual(['-my-0.5', 'mb-0'])
+  })
+
   it('a change without a label shows only its values', () => {
     render(<RequestBody request={question({ title_text: 'Agent “builder” wants to rename the PC “laptop”', changes: [{ label: '', from: '"laptop"', to: '"office"' }] })} />)
     expect(screen.getByTestId('peers-request-changes').textContent).toBe('"laptop" → "office"')

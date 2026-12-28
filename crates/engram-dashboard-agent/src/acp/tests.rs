@@ -1362,6 +1362,7 @@ fn mail_sent_while_the_handshake_waits_is_held_until_ready() {
         h.in_turn(),
         "the publication hold keeps the agent busy for mail"
     );
+    assert!(h.link.in_handshake());
     h.mail("M");
     assert_eq!(
         h.turn(|s| (s.phase == Phase::Handshake, s.turn.queued())),
@@ -4140,6 +4141,42 @@ fn a_restart_reopens_the_session_closes_the_hold_and_drops_the_old_adapters_late
     );
     assert_eq!(h.first_turns.lock().unwrap().len(), 1);
     assert_eq!(restarts_done(&h), 1);
+}
+
+/// What a stop's check asks the link (ADR-0576): a cancel hold is the cancelled turn still ending, a restart is a handshake.
+#[test]
+fn a_cancel_hold_is_no_handshake_and_a_restart_is_one_until_it_is_done() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    assert!(!h.link.in_handshake());
+    let (entered, released) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    {
+        let (entered, released) = (entered.clone(), released.clone());
+        *sync::lock(&h.link.inner().seams.after_respawn) = Some(Box::new(move || {
+            entered.store(true, Ordering::SeqCst);
+            assert!(wait_until(GUARD, || released.load(Ordering::SeqCst)));
+        }));
+    }
+    h.user("A");
+    h.wait_events("the first turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    assert!(h.turn(|s| s.turn.holding()));
+    assert!(h.in_turn() && !h.link.in_handshake(), "the hold");
+
+    h.clock.advance(RESTART_AFTER);
+    assert!(wait_until(GUARD, || entered.load(Ordering::SeqCst)));
+    assert!(h.in_turn() && h.link.in_handshake(), "the restart");
+    released.store(true, Ordering::SeqCst);
+    assert!(wait_until(GUARD, || h.turn(|s| s.phase == Phase::Ready)));
+    assert!(!h.in_turn() && !h.link.in_handshake());
 }
 
 #[test]

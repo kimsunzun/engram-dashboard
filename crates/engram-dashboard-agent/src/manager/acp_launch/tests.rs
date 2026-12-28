@@ -25,7 +25,9 @@ use crate::launch::{
     LaunchPorts, NoopLaunchKits, Notice, PrepareError, Reason,
 };
 use crate::manager::preparing::{PendingPoint, PREPARING_INPUT_REFUSAL, STORE_STOPPED};
-use crate::manager::{AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
+use crate::manager::{
+    AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome, StopCondition, StopOutcome,
+};
 use crate::pending_launch::Phase;
 use crate::persistence::FileProfileStore;
 use crate::profile::{
@@ -524,6 +526,11 @@ fn an_acp_launch_goes_from_spawn_through_handshake_and_a_turn_to_stop() {
     assert!(
         manager.turns().is_in_turn(id, epoch),
         "the session was published without the handshake hold"
+    );
+    let session = manager.get_session(id).unwrap();
+    assert!(
+        !manager.is_working(&session),
+        "the handshake counts as work"
     );
     std::fs::write(&gate, b"").unwrap();
     activation
@@ -1730,6 +1737,50 @@ fn a_stop_removes_a_waiting_launch_without_a_failure() {
         manager.kill_agent(asleep.id),
         Err(PtyError::NotFound(_))
     ));
+}
+
+/// ★A pending launch is not the incarnation a question was about★: a stop with an epoch leaves it waiting; one without stops it, working or not.
+// ADR-0576
+#[test]
+fn a_stop_with_an_epoch_leaves_a_waiting_launch_and_one_unless_working_stops_it() {
+    let dir = Scratch::new();
+    let harness = AcpHarness::new(&dir, Some(key("test-adapter")));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
+    let id = profile.id;
+    manager
+        .activate_profile(&profile, SpawnMode::Fresh)
+        .expect("preparing");
+    let waiting = manager.pending_row(id).expect("a pending row").epoch;
+
+    assert_eq!(
+        manager
+            .stop_agent(
+                id,
+                StopCondition {
+                    unless_working: false,
+                    epoch: Some(waiting.wrapping_add(1)),
+                }
+            )
+            .unwrap(),
+        StopOutcome::Replaced { epoch: waiting }
+    );
+    assert_eq!(phase_of(&manager, id), Some(Phase::Waiting));
+
+    assert_eq!(
+        manager
+            .stop_agent(
+                id,
+                StopCondition {
+                    unless_working: true,
+                    epoch: None,
+                }
+            )
+            .unwrap(),
+        StopOutcome::Stopped
+    );
+    assert_eq!(phase_of(&manager, id), None);
 }
 
 /// ★A stop while the launch opens cancels it★ — the stop marks the entry (a second stop too) and the opener settles it: nothing

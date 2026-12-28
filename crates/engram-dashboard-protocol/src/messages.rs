@@ -44,10 +44,22 @@ pub enum AgentCommand {
         profile_id: ProfileId,
         request_id: RequestId,
     },
+    /// Stops the agent. The answer is [`AgentEvent::Ack`] once it is stopped, or [`AgentEvent::KillHeld`] when one of the two conditions left it
+    /// alone. A sender that gives neither (the shell's own `agent_kill`, a program) stops whatever stands for the agent and never gets the second.
+    // ADR-0576
     Kill {
         #[ts(type = "string")]
         agent_id: AgentId,
         request_id: RequestId,
+        /// Leave an agent that works alone: its turn runs, or an input waits to be sent. Absent = `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        unless_working: bool,
+        /// Stop this incarnation only (the `epoch` of a [`AgentEvent::KillHeld`]) — another one, or a pending launch, is left alone; with no
+        /// agent there any more the answer is `Ack`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        epoch: Option<u32>,
     },
     /// Interrupts only the in-progress work. The process survives. Terminal mode (PTY) is refused — the terminal receives keys directly (ADR-0245).
     Interrupt {
@@ -511,6 +523,18 @@ impl AgentCommand {
     }
 }
 
+/// Why [`AgentEvent::KillHeld`].
+// ADR-0576
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum KillHeldReason {
+    /// It works, and the sender asked with `unless_working`.
+    Working,
+    /// Another incarnation than the `epoch` asked for, or a pending launch.
+    Replaced,
+}
+
 /// The size a terminal's replay was drawn for, and whether that terminal is a Windows console (ConPTY).
 // ADR-0564
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
@@ -534,6 +558,15 @@ pub enum AgentEvent {
     /// Acknowledgement of receiving/handling a side-effect command.
     Ack {
         request_id: RequestId,
+    },
+    /// [`AgentCommand::Kill`] left the agent alone (dedicated reply). `epoch` = the incarnation that runs on.
+    // ADR-0576
+    KillHeld {
+        request_id: RequestId,
+        #[ts(type = "string")]
+        agent_id: AgentId,
+        reason: KillHeldReason,
+        epoch: u32,
     },
     SubscribeAck {
         #[ts(type = "string")]
@@ -2101,10 +2134,56 @@ mod tests {
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
     }
 
-    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v16, S79).
+    /// A stop without a condition keeps the bytes it had, and both conditions and both reasons go by their names.
+    // ADR-0576
+    #[test]
+    fn a_conditional_kill_and_its_answer_json_golden_and_roundtrip() {
+        const NIL: &str = "00000000-0000-0000-0000-000000000000";
+        let kill = |unless_working, epoch| AgentCommand::Kill {
+            agent_id: AgentId::nil(),
+            request_id: RequestId(uuid::Uuid::nil()),
+            unless_working,
+            epoch,
+        };
+        for (command, fields) in [
+            (kill(false, None), ""),
+            (kill(true, None), r#","unless_working":true"#),
+            (kill(false, Some(7)), r#","epoch":7"#),
+        ] {
+            let json = serde_json::to_string(&command).unwrap();
+            assert_eq!(
+                json,
+                format!(r#"{{"Kill":{{"agent_id":"{NIL}","request_id":"{NIL}"{fields}}}}}"#)
+            );
+            let back: AgentCommand = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
+        for (reason, word) in [
+            (KillHeldReason::Working, "working"),
+            (KillHeldReason::Replaced, "replaced"),
+        ] {
+            let json = serde_json::to_string(&AgentEvent::KillHeld {
+                request_id: RequestId(uuid::Uuid::nil()),
+                agent_id: AgentId::nil(),
+                reason,
+                epoch: 7,
+            })
+            .unwrap();
+            assert_eq!(
+                json,
+                format!(
+                    r#"{{"KillHeld":{{"request_id":"{NIL}","agent_id":"{NIL}","reason":"{word}","epoch":7}}}}"#
+                )
+            );
+            let back: AgentEvent = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
+    }
+
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v17, S92).
     #[test]
     fn the_protocol_version_is_the_last_listed_bump() {
-        assert_eq!(crate::PROTOCOL_VERSION, 16);
+        assert_eq!(crate::PROTOCOL_VERSION, 17);
     }
 
     #[test]

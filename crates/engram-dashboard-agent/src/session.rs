@@ -491,6 +491,12 @@ impl AgentSession {
         (overlay_unconfirmed(rows, &unconfirmed), as_of_seq)
     }
 
+    /// Whether the link is in a handshake now ([`AgentTransport::in_handshake`]).
+    // ADR-0576
+    pub(crate) fn in_handshake(&self) -> bool {
+        self.transport.in_handshake()
+    }
+
     /// `true` = the size is another one now. ★One resize at a time★, the terminal's own included: of two that overlap, the size kept here would
     ///   otherwise not have to be the terminal's, and neither might see a change.
     // ADR-0555

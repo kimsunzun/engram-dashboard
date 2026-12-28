@@ -10,6 +10,7 @@ import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({
+  killAgent: vi.fn(async (_id: string, _condition?: unknown) => ({ reason: 'working', epoch: 1 })),
   peerCommand: vi.fn(async (_name: string, _args: Record<string, unknown>) => ({}) as unknown),
 }))
 /** The rename plan the daemon asks to confirm. */
@@ -64,6 +65,8 @@ import { phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkStat
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
 import { usePeerStore } from '../../store/peerStore'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import StopQuestion from '../agent/StopQuestion'
+import { stopAsPerson } from '../agent/stopAgent'
 import { closeAsking, giveUpClose } from '../preset/draftClose'
 import DraftQuestionHost from '../preset/DraftQuestionHost'
 import { PresetDraftBinding } from '../preset/presetDraftBinding'
@@ -339,6 +342,14 @@ const DIALOGS: Row[] = [
     Host: PhoneDialogs,
     open: () => act(() => showBlockedLaunch('a1', [])),
     close: clicks('blocked-launch-close'),
+    back: opener,
+  },
+  {
+    name: 'stopping an agent that works',
+    dialog: 'components/agent/StopQuestion.tsx',
+    Host: StopQuestion,
+    open: () => act(async () => void stopAsPerson('a1')),
+    close: clicks('agent-stop-cancel'),
     back: opener,
   },
   {

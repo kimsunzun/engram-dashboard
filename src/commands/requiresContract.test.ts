@@ -33,6 +33,8 @@ vi.mock('../api/clientFactory', () => {
       get: (_target, name) =>
         vi.fn(async (...args: unknown[]) => {
           if (typeof name === 'string' && name in harnessAt) needHarness(args[harnessAt[name]])
+          // Stopped: any other answer is a stop left alone, which waits for a person (ADR-0576).
+          if (name === 'killAgent') return undefined
           // A list: the create commands read the agent list back.
           return name === 'listProfiles' ? [] : answer
         }),

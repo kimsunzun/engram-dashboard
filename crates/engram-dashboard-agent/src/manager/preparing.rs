@@ -132,6 +132,15 @@ impl AgentManager {
         self.pending_launches.lock().entries.contains_key(&id)
     }
 
+    /// The incarnation tag of `id`'s pending launch, if it has one.
+    pub(super) fn pending_epoch(&self, id: AgentId) -> Option<u32> {
+        self.pending_launches
+            .lock()
+            .entries
+            .get(&id)
+            .map(|entry| entry.epoch)
+    }
+
     /// The pending row of `id`, if its launch is preparing.
     pub(super) fn pending_row(&self, id: AgentId) -> Option<AgentInfo> {
         self.pending_launches.row(id, &self.profiles)

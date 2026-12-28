@@ -77,6 +77,7 @@ import DraftQuestionHost from '../preset/DraftQuestionHost'
 import { Modal, MODAL_GUARD_MS } from '../ui/Modal'
 import { entryArgs } from '../preset/presetDraft'
 import { PresetDraftBinding } from '../preset/presetDraftBinding'
+import '../../commands/slotContentCommands' // `agent.kill`
 import '../../commands/tabCommands' // Registration of `window.close`, which 0-tab self-close calls (in production it is the contributions of `App.tsx`)
 import WindowLayout from './WindowLayout'
 import { __resetCanvasReportForTest } from './windowCanvasReport'
@@ -86,6 +87,8 @@ import { localDrag } from './dock/localDrag'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 import { buildTabDragType, buildTabDragValue } from './dock/tabDragData'
 import { useViewStore } from '../../store/viewStore'
+import { agentClient } from '../../api/clientFactory'
+import { runAsHuman } from '../../commands/registry'
 import { register as registerPanel } from '../../slots/settings/leaveCheck'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import type { ViewSnapshot } from '../../api/layoutTypes'
@@ -186,6 +189,21 @@ describe('WindowLayout — initial pull + keep-alive canvas', () => {
       expect(props!.version).toBe(cached!.version)
       expect(props!.foreignSlots).toBe(cached!.foreignSlots)
     })
+  })
+})
+
+// ADR-0576: the question is the window's, not the agent tree's.
+describe("WindowLayout — the question of a person's stop", () => {
+  it('a pop-out without an agent tree asks about an agent that works, for a stop from its slot menu', async () => {
+    const kill = vi.spyOn(agentClient, 'killAgent').mockResolvedValueOnce({ reason: 'working', epoch: 3 }).mockResolvedValueOnce(undefined)
+    render(<WindowLayout label="slot-popup-1" />)
+    await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+    const stop = runAsHuman('agent.kill', { agentId: 'a1' })
+    fireEvent.click(await screen.findByTestId('agent-stop-confirm'))
+    await stop
+    expect(kill.mock.calls).toEqual([['a1', { unlessWorking: true }], ['a1', { epoch: 3 }]])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    kill.mockRestore()
   })
 })
 

@@ -1108,6 +1108,7 @@ pub(crate) fn emit_broadcast(
         | AgentEvent::CommandList { .. }
         | AgentEvent::QueuedInputs { .. }
         | AgentEvent::QueuedInputCancelReply { .. }
+        | AgentEvent::KillHeld { .. }
         | AgentEvent::Error {
             request_id: Some(_),
             ..

@@ -6,7 +6,7 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first) — the shared `ContextMenu`, also opened from the keyboard on the focused row
+//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first, kill while the agent works (`stopAgent.ts`)) — the shared `ContextMenu`, also opened from the keyboard on the focused row
 //!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
@@ -63,6 +63,7 @@ import {
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
 import { showAgentHere } from './showAgentHere'
+import { stopAsPerson } from './stopAgent'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
@@ -102,6 +103,7 @@ type RowError =
       key:
         | 'agent.openFailedNoSlot'
         | 'agent.openFailedNoEmptySlot'
+        | 'agent.stopReplaced'
         // On a row of another PC's agent.
         | 'agentTree.copyMailAddressFailed'
     }
@@ -1097,8 +1099,10 @@ export default function AgentList() {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
     const shown = stopShown(agentId, listsNow())
-    agentClient
-      .killAgent(agentId)
+    stopAsPerson(agentId)
+      .then(result => {
+        if (result === 'replaced') setError(agentId, { key: 'agent.stopReplaced' })
+      })
       .catch(e => {
         console.error('[kill]', e)
         if (answerLost(agentId, 'kill', e, 'agent.killMayFinish', shown)) return

@@ -97,6 +97,9 @@ export const ko = {
     deleteTitle: '「{name}」 에이전트를 삭제할까요?',
     deleteBody: '이 작업은 되돌릴 수 없습니다.',
     deleteBodyWithChildren: '이 작업은 되돌릴 수 없습니다. 그 아래 에이전트는 삭제되지 않고 한 단계 위로 올라갑니다.',
+    stopTitle: '「{name}」 에이전트를 종료할까요?',
+    stopBody: '하던 작업과 실행 중인 명령이 중단됩니다.',
+    stopReplaced: '그사이 다시 시작되어 종료하지 않았습니다.',
     doubleClickToActivate: '더블클릭으로 활성화(spawn)', // reserved row title hint.
     // Row glyph hover text / spoken name while waiting for the answer: reading the optimistic `Running` would restore by sound the lie removed from the screen.
     glyphPending: '진행 중…',

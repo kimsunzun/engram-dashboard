@@ -784,6 +784,8 @@ mod tests {
         let kill = AgentCommand::Kill {
             agent_id: agent,
             request_id: RequestId::new(),
+            unless_working: false,
+            epoch: None,
         };
         assert_eq!(
             launch_seen(&kill, &refused(Some(vec![row("x")]), None)),

@@ -5,6 +5,7 @@
 // Single implementation: ProtocolClient (protocol semantics) + a carrier (TauriTransport, ADR-0020); daemon-only (ADR-0029).
 // Transport and base64/decoding stay inside the transport — the interface exposes only decoded byte chunks.
 
+import type { KillHeldReason } from '../../crates/engram-dashboard-protocol/bindings/KillHeldReason'
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
@@ -117,6 +118,22 @@ import type {
   RestoreReport,
   RuntimeSnapshot,
 } from './types'
+
+/** When a stop leaves the agent alone (WS `Kill`) — the daemon checks and stops in one request. */
+// ADR-0576
+export interface StopCondition {
+  /** While it works: its turn runs, or an input waits to be sent. */
+  unlessWorking?: boolean
+  /** When another incarnation than this one stands for it; with none left there it counts as stopped. */
+  epoch?: number
+}
+
+/** A stop that left the agent alone (WS `KillHeld`); `epoch` = the incarnation that runs on. */
+// ADR-0576
+export interface HeldStop {
+  reason: KillHeldReason
+  epoch: number
+}
 
 /**
  * Answer of the queued input list query (ADR-0231) — same shape and words as the bus `agent.listQueuedInputs`. `inputs` = entries before their outcome, oldest first.
@@ -639,7 +656,12 @@ export interface AgentClient {
    * resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons or a created-asleep agent rejects with [`LaunchRefusedError`].
    */
   spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<SpawnAnswer>
-  killAgent(agentId: string): Promise<void>
+  /**
+   * Stops the agent. resolve = `undefined` once it is stopped, or what `condition` left running ([`HeldStop`]). Without one it stops whatever stands for
+   * the agent and always resolves `undefined` — a person's stop goes through `stopAsPerson` (`components/agent/stopAgent.ts`), which asks.
+   */
+  // ADR-0576
+  killAgent(agentId: string, condition?: StopCondition): Promise<HeldStop | undefined>
   interruptAgent(agentId: string): Promise<void>
   writeStdin(agentId: string, data: Uint8Array): Promise<void>
   resizePty(agentId: string, cols: number, rows: number): Promise<void>

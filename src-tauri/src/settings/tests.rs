@@ -118,6 +118,7 @@ fn an_unknown_confirmation_id_is_refused_with_the_ids_and_writes_nothing() {
             unknown: vec!["no-such-confirmation".to_string()],
             unknown_count: 1,
             known: vec![
+                "agent-stop".to_string(),
                 "app.quit".to_string(),
                 "detach-default".to_string(),
                 "mount-remove".to_string()

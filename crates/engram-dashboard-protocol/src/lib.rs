@@ -51,9 +51,9 @@ pub use domain::{
 };
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
-    AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk, PtyFacts,
-    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, RequestIdAt, SpawnDelivery,
-    StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
+    AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, KillHeldReason,
+    OutputChunk, PtyFacts, QueuedInputCancel, QueuedInputEvent, QueuedInputRow, RequestIdAt,
+    SpawnDelivery, StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
     PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
@@ -154,6 +154,10 @@ pub use secret::Secret;
 ///   agents, with nothing loud. (New daemon + old shell: the field is absent = false, no rows
 ///   are sent and the old tree shows what it always did — not a reason.)
 ///
+/// - v17: a stop that leaves a working agent alone (ADR-0576) — `AgentCommand::Kill` gains `unless_working` · `epoch`, answered by
+///   [`AgentEvent::KillHeld`]. An old daemon drops the unknown fields: it stops a working agent, or another incarnation than the one asked
+///   for, without a question and answers `Ack`. (New daemon + old shell: neither field comes, so it stops as before — not a reason.)
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
@@ -166,7 +170,7 @@ pub use secret::Secret;
 /// Phones (ADR-0552) — `PeerState::phone_access` · `phones` and `PeerStateKnock::kind`, and the `phone.*` bus commands: a new page behind
 /// an old daemon reads "access off, no phones", which is so there; an old page behind a new daemon drops the keys. Its one wrong reading is
 /// loud enough: a phone asking to connect shows there as a PC, and adding it as one gives it no more than mail.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// The name of the protocol a phone speaks to a daemon over iroh: the messages of this crate, one JSON message per text frame, as the
 /// PC app sends them (ADR-0552, the name ADR-0388 reserved). The other protocol of the same endpoint, between PCs, is the daemon's own.

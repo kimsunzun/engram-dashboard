@@ -73,6 +73,15 @@ pub trait AgentTransport: Send + Sync {
         Vec::new()
     }
 
+    /// Whether the link is in a handshake now — its first one, or a restart's. The turn table then says "in a turn" for mail while no turn runs
+    ///   (`manager/spawn.rs`, the handshake hold); what asks whether the agent works (`AgentManager::is_working`) looks here besides.
+    /// ★A link that has one folds that hold before this turns false★. Path state at the query moment, asked with no lock held. Default =
+    ///   `false` (a path without a handshake).
+    // ADR-0576
+    fn in_handshake(&self) -> bool {
+        false
+    }
+
     /// ★Wait until the input accepted up to this call **has actually gone out**★ — `Ok` = gone out.
     ///
     /// ★Why★: [`AgentTransport::send_input`]'s `Ok` is 「received」, not 「gone」; one caller **must not put that difference on the delivery
@@ -224,6 +233,11 @@ mod tests {
     fn the_default_transport_holds_no_unconfirmed_input() {
         let t = RawOnly(Mutex::new(Vec::new()));
         assert!(t.unconfirmed_inputs().is_empty());
+    }
+
+    #[test]
+    fn the_default_transport_is_never_in_a_handshake() {
+        assert!(!RawOnly(Mutex::new(Vec::new())).in_handshake());
     }
 }
 

@@ -58,6 +58,8 @@ mod profile_edit;
 mod roster_edit;
 mod session_handle;
 mod spawn;
+// ADR-0576
+mod stop;
 #[cfg(test)]
 mod tests;
 
@@ -69,6 +71,7 @@ use launch_notices::PendingNotices;
 pub use roster_edit::{WorkspaceRefusal, WorkspaceSet};
 use spawn::Reservations;
 pub use spawn::SpawnOutcome;
+pub use stop::{StopCondition, StopOutcome};
 
 pub(crate) const DEFAULT_COLS: u16 = 80;
 pub(crate) const DEFAULT_ROWS: u16 = 24;
@@ -736,13 +739,15 @@ impl AgentManager {
 
     /// Agent termination (delegated to the ADR-0019 reaper). **No map removal, disposition or notification here** — the reaper singly consumes the pump's ReapMsg, so the session may remain in the map right
     /// after return; a caller asserting "gone" must poll (headless tests do).
-    /// ★The pending table is consulted first★ (ADR-0475): a waiting launch is removed here, an opening one is marked cancelled and its
-    ///   opener settles it; only an agent with no pending launch reaches the session path, so a stop finds the entry or the session.
+    /// No condition: whatever stands for the agent is stopped ([`Self::stop_agent`]).
     pub fn kill_agent(&self, agent_id: AgentId) -> Result<(), PtyError> {
-        if self.stop_pending(agent_id) {
-            return Ok(());
-        }
-        let session = self.get_session(agent_id)?;
+        self.stop_agent(agent_id, StopCondition::default())
+            .map(|_| ())
+    }
+
+    /// Ends this one incarnation, in the order of ADR-0001.
+    fn kill_session(&self, session: &AgentSession) {
+        let agent_id = session.id;
         // ★The retreat notice is the first step — before the permission revoke · intent · `Exiting` · `session.kill`★: it narrows the window where the link's background work overlaps the termination. It collects no
         //   resources, so the ADR-0001 causality is unchanged; the roster lock was released by `get_session` (ADR-0006).
         session.begin_retire();
@@ -765,8 +770,6 @@ impl AgentManager {
 
         // 7. Release session tracking (S9 — prevents zombie watcher entries). The reaper does not know the tracker.
         self.tracker.unwatch(agent_id);
-
-        Ok(())
     }
 
     // ── Lookup/termination ─────────────────────────────────────────────────────────────

@@ -112,6 +112,10 @@ export const en = {
     deleteTitle: 'Delete “{name}”?',
     deleteBody: 'This cannot be undone.',
     deleteBodyWithChildren: 'This cannot be undone. The agents under it are not deleted; they move up one level.',
+    // ADR-0576: the question before a stop, while the agent works; its button is `rowKill`.
+    stopTitle: 'Stop “{name}”?',
+    stopBody: 'Its current work and running commands will stop.',
+    stopReplaced: 'It was started again meanwhile, so it was not stopped.', // The agent the question was about is not the one there now.
     doubleClickToActivate: 'Double-click to activate (spawn).', // Reserved-row title hint.
     // Row glyph (spinning) while waiting for the answer — hover text and accessible name. Reading the optimistic `Running`
     //   aloud would bring back by sound the lie removed from the screen, so this span replaces the status word.

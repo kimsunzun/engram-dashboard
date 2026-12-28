@@ -1744,6 +1744,8 @@ async fn case15_ws_kill_ack_and_list_excludes() {
     c.send(&WireCommand::Kill {
         agent_id: profile_id,
         request_id: req_kill,
+        unless_working: false,
+        epoch: None,
     })
     .await;
     c.await_kill(profile_id, req_kill).await;
@@ -2090,6 +2092,8 @@ async fn case24_ws_kill_unknown_agent_error() {
     c.send(&WireCommand::Kill {
         agent_id: Uuid::new_v4(),
         request_id: req,
+        unless_working: false,
+        epoch: None,
     })
     .await;
     let msg = c.await_error(req).await;

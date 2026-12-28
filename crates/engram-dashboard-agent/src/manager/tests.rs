@@ -946,7 +946,7 @@ fn a_dormant_agent_with_a_display_name_does_not_depend_on_the_filesystem() {
 }
 
 /// The manager's production files — `manager.rs` and every file under `manager/` ([`manager_production`] fails on one that is not here).
-const MANAGER_FILES: [(&str, &str); 12] = [
+const MANAGER_FILES: [(&str, &str); 13] = [
     ("manager.rs", include_str!("../manager.rs")),
     ("manager/acp_launch.rs", include_str!("acp_launch.rs")),
     ("manager/activation.rs", include_str!("activation.rs")),
@@ -968,6 +968,7 @@ const MANAGER_FILES: [(&str, &str); 12] = [
         include_str!("session_handle.rs"),
     ),
     ("manager/spawn.rs", include_str!("spawn.rs")),
+    ("manager/stop.rs", include_str!("stop.rs")),
 ];
 
 /// [`MANAGER_FILES`] with each file cut before its inline test module.
