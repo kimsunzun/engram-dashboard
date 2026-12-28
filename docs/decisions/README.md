@@ -614,3 +614,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0565](0565-a-loaded-history-ends-with-one-turn-end-and-no-wait-row.md) | A loaded history ends with one turn end, and no wait row shows while it loads | Accepted |
 | [0566](0566-every-popup-closes-through-one-hook-layer-numbers-live-in.md) | Every popup closes through one hook, layer numbers live in one table and a box opened in a dialog belongs to that dialog | Accepted |
 | [0567](0567-a-terminal-replay-draws-each-part-of-the-history-at-the-size.md) | A terminal replay draws each part of the history at the size it was written at | Accepted |
+| [0570](0570-the-app-turns-off-v8s-compilation-cache-with-a-browser-flag.md) | The app turns off V8's compilation cache with a browser flag | Accepted |
