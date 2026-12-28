@@ -1,8 +1,9 @@
 import { create } from 'zustand'
 
-export type ThemeName = 'dark' | 'light' | 'e-ink'
+/** The one list of the themes, spelled and ordered as the shell's `UiTheme::ALL` — a test in `src-tauri/src/ui_theme.rs` reads this line. */
+export const THEME_NAMES = ['dark', 'light', 'e-ink'] as const
 
-const THEME_NAMES: readonly ThemeName[] = ['dark', 'light', 'e-ink']
+export type ThemeName = (typeof THEME_NAMES)[number]
 
 export function isThemeName(raw: unknown): raw is ThemeName {
   return typeof raw === 'string' && (THEME_NAMES as readonly string[]).includes(raw)

@@ -4,20 +4,11 @@
 
 import { describe, expect, it } from 'vitest'
 
-// Reads the css sources with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
-declare function require(id: string): {
-  readFileSync(p: string, enc: string): string
-  readdirSync(p: string, opts: { recursive: true }): string[]
-}
-declare const process: { cwd(): string }
+import { THEME_NAMES as THEMES, type ThemeName as Theme } from '../store/themeStore'
+import { rules, sources } from './testing/sources'
 
-const THEMES = ['dark', 'light', 'e-ink'] as const
-type Theme = (typeof THEMES)[number]
 type Env = Map<string, string>
 type Rgba = [number, number, number, number]
-
-const read = (path: string): string => require('node:fs').readFileSync(`${process.cwd()}/${path}`, 'utf8')
-const rules = (path: string): string => read(path).replace(/\/\*[\s\S]*?\*\//g, '')
 
 const themeCss = rules('src/styles/theme.css')
 const rowCss = rules('src/styles/rowStates.css')
@@ -109,7 +100,7 @@ function contrast(one: Rgba, two: Rgba): number {
 }
 
 const rootOf = (theme: Theme): Env =>
-  computed(new Map([...declared(themeCss, `:root[data-theme='${theme}']`), ...declared(rowCss, ':root')]))
+  computed(new Map([...declared(themeCss, ':root'), ...declared(themeCss, `:root[data-theme='${theme}']`), ...declared(rowCss, ':root')]))
 const selectedRowOf = (root: Env): Env => computed(declared(rowCss, '@utility row-selected-look'), root)
 const ownFillOf = (row: Env): Env => computed(declared(rowCss, '.row-own-fill'), row)
 
@@ -235,16 +226,6 @@ describe('theme contrast', () => {
     expect(low).toEqual([])
   })
 })
-
-/** The shipped style and component sources, relative to `src`. */
-function sources(): string[] {
-  const files = require('node:fs')
-    .readdirSync(`${process.cwd()}/src`, { recursive: true })
-    .map(path => path.replace(/\\/g, '/'))
-    .filter(path => /\.(tsx?|css)$/.test(path) && !path.includes('.test.'))
-  expect(files.length).toBeGreaterThan(100)
-  return files
-}
 
 /** What a rule paints itself: its declarations that are not custom properties. */
 const painted = (css: string, selector: string) => Object.fromEntries([...declarations(css, selector)].filter(([name]) => !name.startsWith('--')))
