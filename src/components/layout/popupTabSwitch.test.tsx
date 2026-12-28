@@ -18,7 +18,7 @@ const shell = vi.hoisted(() => ({ active: 'v1', version: 1 }))
 const tabsOf = () => ({
   label: 'main',
   window_id: 'wid-main',
-  tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+  tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
   active: shell.active,
   version: shell.version,
 })
@@ -40,6 +40,7 @@ vi.mock('@tauri-apps/api/core', () => ({
           view_id: viewId,
           layout: { type: 'slot', id: `s-${viewId}`, content: { type: 'empty' } },
           focused_slot_id: `s-${viewId}`,
+          expanded: false,
           foreign_slots: [],
           slot_spatial: [],
           slot_rects: [],

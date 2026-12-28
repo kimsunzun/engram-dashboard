@@ -97,6 +97,7 @@ function slotSnap(viewId: string, version: number): ViewSnapshot {
     view_id: viewId,
     layout: { type: 'slot', id: `s-${viewId}`, content: { type: 'empty' } }, // ADR-0060
     focused_slot_id: `s-${viewId}`,
+    expanded: false,
     foreign_slots: [],
     slot_spatial: [], // ADR-0068: space derivation (this test does not use it — an empty array satisfies the type)
     slot_rects: [], // ADR-0227: shell geometry (this test does not use it)
@@ -136,7 +137,7 @@ beforeEach(() => {
       return {
         label: (args as { window: string }).window,
         window_id: `wid-${(args as { window: string }).window}`,
-        tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+        tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
         active: 'v1',
         version: 1,
       }
@@ -209,7 +210,7 @@ describe('WindowLayout — mount-race (initial pull vs latest emit, S4-F4)', () 
 
     emit('window:tabs-updated', {
       label: 'slot-popup-1',
-      tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+      tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
       active: 'v2',
       version: 5,
     })
@@ -217,7 +218,7 @@ describe('WindowLayout — mount-race (initial pull vs latest emit, S4-F4)', () 
 
     resolveListTabs({
       label: 'slot-popup-1',
-      tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+      tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
       active: 'v1',
       version: 1,
     })
@@ -241,7 +242,7 @@ describe('WindowLayout — boot pull retry/surfacing (ADR-0102)', () => {
         if (listTabsCalls <= 2) throw new Error(`state not ready ${listTabsCalls}`)
         return {
           label: (args as { window: string }).window,
-          tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+          tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }],
           active: 'v1',
           version: 1,
         }
@@ -316,7 +317,7 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     await act(async () =>
       answerTabs({
         label: 'slot-popup-10',
-        tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+        tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
         active: 'v1',
         version: 1,
       }),
@@ -348,7 +349,7 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     const order: string[] = []
     invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'list_tabs') {
-        return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true }], active: 'v1', version: 1 }
+        return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }
       }
       if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
       if (cmd === 'report_window_min_width') {
@@ -376,7 +377,7 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     try {
       invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
         if (cmd === 'list_tabs') {
-          return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true }], active: 'v1', version: 1 }
+          return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }
         }
         if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
         if (cmd === 'report_window_min_width') {
@@ -422,7 +423,7 @@ describe('WindowLayout — get_view keep-alive retry self-heal (FIX-3)', () => {
       if (cmd === 'list_tabs') {
         return {
           label: (args as { window: string }).window,
-          tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+          tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }],
           active: 'v1',
           version: 1,
         }
@@ -456,7 +457,7 @@ describe('WindowLayout — tab canvas waiting for its view', () => {
       if (cmd === 'list_tabs') {
         return {
           label: (args as { window: string }).window,
-          tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+          tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }],
           active: 'v1',
           version: 1,
         }
@@ -478,7 +479,7 @@ describe('WindowLayout — window:tabs-updated own-label filter', () => {
     await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
     emit('window:tabs-updated', {
       label: 'main',
-      tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+      tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
       active: 'v2',
       version: 2,
     })
@@ -495,7 +496,7 @@ describe('WindowLayout — window:tabs-updated own-label filter', () => {
     await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
     emit('window:tabs-updated', {
       label: 'slot-popup-9',
-      tabs: [{ id: 'x1', name: 'X', named: true }],
+      tabs: [{ id: 'x1', name: 'X', named: true, expanded: false }],
       active: 'x1',
       version: 99,
     })
@@ -523,7 +524,7 @@ describe('WindowLayout — keep-alive no-remount(ADR-0056, S4-F5)', () => {
 
     emit('window:tabs-updated', {
       label: 'main',
-      tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+      tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
       active: 'v2',
       version: 2,
     })
@@ -572,7 +573,7 @@ describe('WindowLayout — 0-tab self-close (§5-2/G2 · TRD S26-window-chrome �
       emit('window:tabs-updated', {
         label: 'slot-popup-1',
         window_id: 'wid-slot-popup-1',
-        tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+        tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }],
         active: 'v1',
         version: 6,
       }),
@@ -735,7 +736,7 @@ describe('WindowLayout — window canvas report (ADR-0227, TRD §2d)', () => {
 
     resolveListTabs({
       label: 'main',
-      tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+      tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
       active: 'v1',
       version: 1,
     })
@@ -1035,7 +1036,7 @@ describe('WindowLayout — window canvas report (ADR-0227, TRD §2d)', () => {
     act(() =>
       emit('window:tabs-updated', {
         label: 'main',
-        tabs: [{ id: 'v1', name: 'Tab 1', named: true }, { id: 'v2', name: 'Tab 2', named: true }],
+        tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }, { id: 'v2', name: 'Tab 2', named: true, expanded: false }],
         active: 'v2',
         version: 2,
       }),
@@ -1116,7 +1117,7 @@ describe('WindowLayout — title row', () => {
   function tabsWithNumber(label: string, number: number) {
     invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'list_tabs') {
-        return { label, window_id: `wid-${label}`, number, tabs: [{ id: 'v1', name: 'Tab 1', named: true }], active: 'v1', version: 1 }
+        return { label, window_id: `wid-${label}`, number, tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }
       }
       if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
       if (cmd === 'window_frame') return FRAME
@@ -1267,7 +1268,7 @@ describe('WindowLayout — the notice\'s dismissal memory survives screen change
     fireEvent.click(screen.getByTestId('notice-dismiss'))
 
     await act(async () =>
-      answerTabs({ label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true }], active: 'v1', version: 1 }),
+      answerTabs({ label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }),
     )
     await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
     expect(screen.getByTestId('notice-dismissed')).toBeTruthy()
@@ -1289,7 +1290,7 @@ describe('WindowLayout — the notice\'s dismissal memory survives screen change
         label: 'main',
         window_id: 'wid-main',
         number: 1,
-        tabs: [{ id: 'v1', name: 'Tab 1', named: true }],
+        tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }],
         active: 'v1',
         version: 2,
       }),
@@ -1363,7 +1364,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
         if (cmd === 'get_view' && gone && (args as { viewId: string }).viewId === 'v1') throw 'view not found: v1'
         const answer = await base(cmd, args)
         if (cmd !== 'list_tabs' || !gone) return answer
-        return { ...(answer as object), tabs: [{ id: 'v2', name: 'Tab 2', named: true }], active: 'v2', version: 2 }
+        return { ...(answer as object), tabs: [{ id: 'v2', name: 'Tab 2', named: true, expanded: false }], active: 'v2', version: 2 }
       })
       render(<WindowLayout label="main" />)
       await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
@@ -1410,7 +1411,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       }
       if (closing && cmd === 'list_tabs') {
         if (tabs === null) throw 'window not found: slot-popup-1'
-        return { ...((await base(cmd, args)) as object), tabs: tabs.map(id => ({ id, name: id, named: true })), active: tabs[0], version: 2 }
+        return { ...((await base(cmd, args)) as object), tabs: tabs.map(id => ({ id, name: id, named: true, expanded: false })), active: tabs[0], version: 2 }
       }
       if (closing && cmd === 'get_view' && view !== null) throw view
       return base(cmd, args)
@@ -1582,8 +1583,8 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
 // ── ★Tab drag wiring (TRD S21-slot-docking §4)★ — root receiving and the guide layer (`useWindowDrop`) · blocking file drops ──
 // The rectangles of the tab bar row · `+` · canvas are given by hand (jsdom has no layout): row x 0..800 · y 0..28 · `+` 32 · canvas origin (0, 29).
 const TWO_TABS = [
-  { id: 'v1', name: 'Tab 1', named: true },
-  { id: 'v2', name: 'Tab 2', named: true },
+  { id: 'v1', name: 'Tab 1', named: true, expanded: false },
+  { id: 'v2', name: 'Tab 2', named: true, expanded: false },
 ]
 
 async function mountDockWindow(label: string, tabs = TWO_TABS, active = 'v1') {
@@ -1917,7 +1918,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
   it('spare:adopted → normal mode: pulls and draws the adopted tabs with list_tabs, and 0-tab self-close revives', async () => {
     invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'list_tabs')
-        return { label: SPARE, window_id: 'w-spare', tabs: [{ id: 'p1', name: 'Pop', named: true }], active: 'p1', version: 3 }
+        return { label: SPARE, window_id: 'w-spare', tabs: [{ id: 'p1', name: 'Pop', named: true, expanded: false }], active: 'p1', version: 3 }
       if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
       if (cmd === 'window_control') return KEPT
       return undefined
@@ -1942,7 +1943,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
   it('a waiting window does not pull the window fact (window_frame) — outside the shell window model · it pulls when adopted', async () => {
     const frameCalls = () => invokeMock.mock.calls.filter(c => c[0] === 'window_frame')
     invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
-      if (cmd === 'list_tabs') return { label: SPARE, tabs: [{ id: 'p1', name: 'Pop', named: true }], active: 'p1', version: 3 }
+      if (cmd === 'list_tabs') return { label: SPARE, tabs: [{ id: 'p1', name: 'Pop', named: true, expanded: false }], active: 'p1', version: 3 }
       if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
       if (cmd === 'window_frame')
         return {
@@ -1979,7 +1980,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
     expect(screen.queryByTestId('window-loading')).toBeNull()
     expect(screen.getByTestId('tab-strip-row')).toBe(row)
 
-    await act(async () => answer({ label: SPARE, tabs: [{ id: 'p1', name: 'Pop', named: true }], active: 'p1', version: 3 }))
+    await act(async () => answer({ label: SPARE, tabs: [{ id: 'p1', name: 'Pop', named: true, expanded: false }], active: 'p1', version: 3 }))
     await waitFor(() => expect(screen.getAllByTestId('tab-canvas')).toHaveLength(1))
     expect(screen.queryByTestId('spare-canvas')).toBeNull()
     expect(screen.getByTestId('tab-strip-row')).toBe(row)
@@ -1996,7 +1997,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
     await mountSpare()
 
     act(() =>
-      useViewStore.getState().applyWindowTabsUpdated({ label: SPARE, window_id: 'w-spare', number: 2, title: 'Pop - Engram:2', tabs: [{ id: 'p1', name: 'Pop', named: true }], active: 'p1', version: 7 }),
+      useViewStore.getState().applyWindowTabsUpdated({ label: SPARE, window_id: 'w-spare', number: 2, title: 'Pop - Engram:2', tabs: [{ id: 'p1', name: 'Pop', named: true, expanded: false }], active: 'p1', version: 7 }),
     )
     expect(screen.getByTestId('spare-canvas')).toBeTruthy()
     expect(headIds()).toEqual([])
@@ -2045,7 +2046,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
 // ── Prewarmed window adoption · first screen notice (TRD S21-slot-docking §3-9 I26 · I28) — the shell door of the adopted window receives only the notice carrying that adoption number ──
 describe('WindowLayout — adoption number · first-screen re-notice', () => {
   const SPARE = 'slot-popup-7'
-  const TABS = { label: SPARE, window_id: 'w-spare', number: 2, title: 'Pop - Engram:2', tabs: [{ id: 'p1', name: 'Pop', named: true }], active: 'p1', version: 3 }
+  const TABS = { label: SPARE, window_id: 'w-spare', number: 2, title: 'Pop - Engram:2', tabs: [{ id: 'p1', name: 'Pop', named: true, expanded: false }], active: 'p1', version: 3 }
 
   beforeEach(() => {
     currentWindow.label = SPARE

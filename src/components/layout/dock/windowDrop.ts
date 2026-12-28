@@ -22,6 +22,8 @@ export const GUIDE_IDLE_MS = 300
 /** Cache of the visible tab — material for the band computation (fields of `viewStore.CachedView`). It must be the same object for the same cache so bands are not recomputed. */
 export interface DropView {
   layout: LayoutNode
+  /** One slot fills the tab (ADR-0574). */
+  expanded: boolean
   ratioMin: number
   ratioMax: number
 }
@@ -91,7 +93,7 @@ interface Bands {
   self: boolean
   zone: RectCss | null
   canvas: Canvas
-  /** `null` = no bands (the canvas where the dragged tab itself is visible — `SelfTarget` · no cache of the visible tab · no canvas). */
+  /** `null` = no bands (the canvas where the dragged tab itself is visible — `SelfTarget` · a tab that one slot fills, which the shell refuses too — `TabExpanded` · no cache of the visible tab · no canvas). */
   bands: WindowBands | null
 }
 
@@ -191,7 +193,7 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
     }
     const size = s.canvas.size
     const bands =
-      view === null || self || size === null
+      view === null || view.expanded || self || size === null
         ? null
         : windowBands({
             canvas: size,

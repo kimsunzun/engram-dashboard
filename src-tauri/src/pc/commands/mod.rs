@@ -13,6 +13,8 @@ pub mod local_os;
 pub mod main_ui;
 // ADR-0525: the quit held for unwritten preset edit drafts.
 pub mod quit_drafts;
+// Invoke `toggle_slot_expand` (ADR-0574).
+pub mod slot_expand;
 // Snap layout overlay invoke `report_max_button_rect` (TRD S26-window-chrome §8-4) — behind the shell feature `snap-overlay` (default off ·
 //   user decision Q1 2026-10-24).
 #[cfg(feature = "snap-overlay")]

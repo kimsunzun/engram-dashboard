@@ -45,8 +45,9 @@ function snap(overrides: Partial<ViewSnapshot> = {}): ViewSnapshot {
     view_id: 'v1',
     layout: { type: 'slot', id: 's1', content: { type: 'empty' } }, // ADR-0060
     focused_slot_id: 's1',
+    expanded: false,
     foreign_slots: [],
-    slot_spatial: [], // ADR-0068: space derivation (not used in this test — fills the type with an empty array)
+    slot_spatial: [],
     slot_rects: [{ slot_id: 's1', x0: 0, y0: 0, x1: 1, y1: 1 }], // ADR-0227
     split_rects: [],
     ratio_min: 0.1,
@@ -63,7 +64,7 @@ function tabsPayload(overrides: Partial<WindowTabsPayload> = {}): WindowTabsPayl
     window_id: 'main',
     number: 1,
     title: 'View 1 - Engram:1',
-    tabs: [{ id: 'v1', name: 'View 1', named: true }],
+    tabs: [{ id: 'v1', name: 'View 1', named: true, expanded: false }],
     active: 'v1',
     version: 1,
     ...overrides,
@@ -260,7 +261,7 @@ describe('viewStore emit receipt → state update', () => {
     expect(cached.layout).toEqual({ type: 'slot', id: 's1', content: { type: 'empty' } })
   })
 
-  it('layout:updated → keeps the shell geometry (slot_rects/split_rects) and the ratio limits in the cache entry as is (ADR-0227)', async () => {
+  it('layout:updated → keeps the shell geometry (slot_rects/split_rects), the screen order (slot_spatial) and the ratio limits in the cache entry as is (ADR-0227)', async () => {
     {
       const { ready } = subscribeViewEvents()
       await ready
@@ -284,14 +285,18 @@ describe('viewStore emit receipt → state update', () => {
         b: { type: 'slot', id: 'b', content: { type: 'empty' } },
       },
       focused_slot_id: 'a',
+      expanded: true,
       slot_rects: slotRects,
       split_rects: splitRects,
+      slot_spatial: ['b', 'a'].map((slot_id, ordinal) => ({ slot_id, ordinal, neighbors: { left: null, right: null, up: null, down: null } })),
       ratio_min: 0.15,
       ratio_max: 0.85,
     }))
     const cached = useViewStore.getState().layouts['v1']
+    expect(cached.expanded).toBe(true)
     expect(cached.slotRects).toEqual(slotRects)
     expect(cached.splitRects).toEqual(splitRects)
+    expect(cached.screenOrder).toEqual(['b', 'a'])
     expect(cached.ratioMin).toBe(0.15)
     expect(cached.ratioMax).toBe(0.85)
   })
@@ -318,7 +323,7 @@ describe('viewStore emit receipt → state update', () => {
       label: 'slot-popup-1',
       window_id: 'w-popup',
       number: 3,
-      tabs: [{ id: 'v1', name: 'View 1', named: true }, { id: 'v2', name: 'View 2', named: true }],
+      tabs: [{ id: 'v1', name: 'View 1', named: true, expanded: false }, { id: 'v2', name: 'View 2', named: true, expanded: false }],
       active: 'v2',
       version: 4,
     }))
@@ -338,7 +343,7 @@ describe('viewStore emit receipt → state update', () => {
     emit('window:tabs-updated', tabsPayload({ label: 'main', active: 'v1', version: 1 }))
     emit('window:tabs-updated', tabsPayload({
       label: 'slot-popup-1',
-      tabs: [{ id: 'p1', name: 'Popup Tab', named: true }],
+      tabs: [{ id: 'p1', name: 'Popup Tab', named: true, expanded: false }],
       active: 'p1',
       version: 2,
     }))
@@ -401,7 +406,7 @@ describe('initMainWindowFromBackend boot init (read-only pull)', () => {
     invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'list_tabs') {
         expect(args).toEqual({ window: 'main' })
-        return tabsPayload({ label: 'main', tabs: [{ id: 'v1', name: 'View 1', named: true }], active: 'v1', version: 0 })
+        return tabsPayload({ label: 'main', tabs: [{ id: 'v1', name: 'View 1', named: true, expanded: false }], active: 'v1', version: 0 })
       }
       if (cmd === 'get_view') return snap({ view_id: 'v1', version: 0, focused_slot_id: 's1' })
       return undefined
@@ -421,7 +426,7 @@ describe('initMainWindowFromBackend boot init (read-only pull)', () => {
       if (cmd === 'list_tabs') {
         listTabsCalls += 1
         if (listTabsCalls <= 2) throw new Error(`state not ready ${listTabsCalls}`)
-        return tabsPayload({ label: 'main', tabs: [{ id: 'v1', name: 'View 1', named: true }], active: 'v1', version: 0 })
+        return tabsPayload({ label: 'main', tabs: [{ id: 'v1', name: 'View 1', named: true, expanded: false }], active: 'v1', version: 0 })
       }
       if (cmd === 'get_view') return snap({ view_id: 'v1', version: 0, focused_slot_id: 's1' })
       return undefined
@@ -458,7 +463,7 @@ describe('initMainWindowFromBackend boot init (read-only pull)', () => {
     // Then the init's get_view pull (stale version 0), completed late, arrives.
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_tabs') {
-        return tabsPayload({ label: 'main', tabs: [{ id: 'v1', name: 'View 1', named: true }], active: 'v1', version: 0 })
+        return tabsPayload({ label: 'main', tabs: [{ id: 'v1', name: 'View 1', named: true, expanded: false }], active: 'v1', version: 0 })
       }
       if (cmd === 'get_view') return snap({ view_id: 'v1', version: 0, focused_slot_id: 's-old' })
       return undefined
@@ -656,7 +661,7 @@ describe('readWindowLabelFromHash + currentViewId (window context resolution, AD
   it('currentViewId: windows["main"].active for the main window', () => {
     window.location.hash = '#/'
     useViewStore.setState({
-      windows: { main: { windowId: 'main', number: 1, tabs: [{ id: 'v9', name: 'V9', named: true }], active: 'v9', version: 1 } },
+      windows: { main: { windowId: 'main', number: 1, tabs: [{ id: 'v9', name: 'V9', named: true, expanded: false }], active: 'v9', version: 1 } },
     })
     expect(currentViewId()).toBe('v9')
   })
@@ -665,11 +670,11 @@ describe('readWindowLabelFromHash + currentViewId (window context resolution, AD
     window.location.hash = '#/popup?window=slot-popup-1'
     useViewStore.setState({
       windows: {
-        main: { windowId: 'main', number: 1, tabs: [{ id: 'vм', name: 'main', named: true }], active: 'vм', version: 1 },
+        main: { windowId: 'main', number: 1, tabs: [{ id: 'vм', name: 'main', named: true, expanded: false }], active: 'vм', version: 1 },
         'slot-popup-1': {
           windowId: 'w-popup',
           number: 2,
-          tabs: [{ id: 'p1', name: 'p1', named: true }],
+          tabs: [{ id: 'p1', name: 'p1', named: true, expanded: false }],
           active: 'p1',
           version: 1,
         },
@@ -682,7 +687,7 @@ describe('readWindowLabelFromHash + currentViewId (window context resolution, AD
     window.location.hash = '#/unknown'
     useViewStore.setState({
       windows: {
-        main: { windowId: 'main', number: 1, tabs: [{ id: 'vmain', name: 'main', named: true }], active: 'vmain', version: 1 },
+        main: { windowId: 'main', number: 1, tabs: [{ id: 'vmain', name: 'main', named: true, expanded: false }], active: 'vmain', version: 1 },
       },
     })
     expect(currentViewId()).toBe('vmain')

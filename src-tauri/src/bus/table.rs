@@ -19,7 +19,8 @@ use super::show_verbs::{
 };
 use super::slot_verbs::{
     verb_resolve_spatial, verb_set_slot_content, verb_slot_assign_agent, verb_slot_close,
-    verb_slot_focus, verb_slot_popout, verb_slot_split, verb_split_list, verb_split_set_ratio,
+    verb_slot_collapse, verb_slot_expand, verb_slot_focus, verb_slot_popout, verb_slot_split,
+    verb_split_list, verb_split_set_ratio,
 };
 use super::spawn_verb::SpawnInto;
 use super::tab_verbs::{
@@ -163,6 +164,11 @@ pub fn make_table(ports: ShellPorts) -> CommandTable {
     );
     table.plug("slot.popout", targeted_handler(&ports, verb_slot_popout));
     table.plug("slot.focus", targeted_handler(&ports, verb_slot_focus));
+    table.plug("slot.expand", targeted_handler(&ports, verb_slot_expand));
+    table.plug(
+        "slot.collapse",
+        targeted_handler(&ports, verb_slot_collapse),
+    );
     table.plug(
         "slot.assignAgent",
         targeted_handler(&ports, verb_slot_assign_agent),

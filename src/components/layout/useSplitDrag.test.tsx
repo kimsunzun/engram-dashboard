@@ -33,6 +33,7 @@ function snap(version: number, p: { a?: number; cAt?: number; withC?: boolean } 
     view_id: VIEW,
     layout: { type: 'slot', id: 's1', content: { type: 'empty' } },
     focused_slot_id: null,
+    expanded: false,
     foreign_slots: [],
     slot_spatial: [],
     slot_rects: [
@@ -67,6 +68,7 @@ function snapV2(version: number, at = 0.5): ViewSnapshot {
     view_id: VIEW2,
     layout: { type: 'slot', id: 'w1', content: { type: 'empty' } },
     focused_slot_id: null,
+    expanded: false,
     foreign_slots: [],
     slot_spatial: [],
     slot_rects: [

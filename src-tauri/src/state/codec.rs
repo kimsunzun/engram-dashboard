@@ -3,7 +3,7 @@
 //! - Unusable as a whole ([`Unusable`]) — corrupt (`not JSON` · `not a JSON object` · `` `version` is not an integer of 1 or more `` · the head (`saved_at_ms` · `clean_exit` · `resolved_crash_copy` · the `windows` array) unreadable · `exceeded the {cap} byte cap` · not UTF-8) or a `version` newer than this shell. Without `version` it is version 1.
 //! - Skip only that window — unknown `kind` · an unreadable window field (tab fields included).
 //! - Skip only that tab — an unreadable tab (unknown node kind · slot content that is not an object, etc.).
-//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
+//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
 
 use std::fmt;
 
@@ -473,6 +473,7 @@ mod tests {
             name: name.to_string(),
             named: Some(true),
             focused_slot_id: None,
+            expanded: Some(false),
             layout,
         }
     }
@@ -484,6 +485,7 @@ mod tests {
             name: "Empty slot".to_string(),
             named: Some(false),
             focused_slot_id: Some(focused),
+            expanded: Some(true),
             layout: PersistedNode::Split {
                 id: Uuid::new_v4(),
                 dir: SplitDir::LeftRight,
@@ -577,7 +579,7 @@ mod tests {
 
     fn tab_json(content: Value) -> Value {
         json!({
-            "id": Uuid::new_v4(), "name": "t", "named": false, "focused_slot_id": null,
+            "id": Uuid::new_v4(), "name": "t", "named": false, "focused_slot_id": null, "expanded": false,
             "layout": { "type": "slot", "id": Uuid::new_v4(), "content": content },
         })
     }

@@ -355,6 +355,7 @@ macro_rules! invoke_handler {
             crate::commands::set_split_ratio,
             crate::commands::close_slot,
             crate::commands::focus_slot,
+            crate::commands::collapse_slot,
             crate::commands::rename_tab,
             crate::commands::assign_agent,
             crate::commands::set_slot_content,

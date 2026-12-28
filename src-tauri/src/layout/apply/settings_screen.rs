@@ -128,7 +128,7 @@ fn settings_slot(mgr: &ViewManager) -> Option<(WindowLabel, ViewId, Uuid)> {
         })
 }
 
-// Under the lock: sets the slot's tab (if one was asked and it differs) and makes its tab the window's visible one.
+// Under the lock: sets the slot's tab (if one was asked and it differs) and makes its tab the window's visible one, with every slot of it shown.
 fn show_settings(
     mgr: &mut ViewManager,
     subs: &dyn SubscriptionSync,
@@ -148,6 +148,8 @@ fn show_settings(
     if mgr.list_tabs(&label).map_err(not_applied)?.active != view {
         mgr.switch_tab(&label, view).map_err(not_applied)?;
     }
+    // ADR-0574: a settings slot never fills its tab, and when it already shows what was asked no write above ends another slot's expansion.
+    mgr.collapse(view).map_err(not_applied)?;
     subs.resync(mgr);
     let window = NewWindow::in_model(mgr, &label)
         .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;

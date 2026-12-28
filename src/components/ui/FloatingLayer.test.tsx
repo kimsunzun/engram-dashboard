@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import FloatingLayer from './FloatingLayer'
 import { ANCHOR_GAP, FLOATING_MARGIN } from './floatingPlacement'
+import { ownerSlotOf, OwnerSlotContext } from './ownerSlot'
+import { PopupSurface } from './PopupSurface'
 import { TabShownContext } from './tabShown'
 
 let size = { width: 100, height: 50 }
@@ -43,6 +45,34 @@ afterEach(() => {
 
 const box = () => screen.getByRole('menu')
 const px = (v: string) => parseInt(v, 10)
+
+describe('FloatingLayer — knows the slot it was opened from', () => {
+  const at = { kind: 'point', x: 10, y: 10 } as const
+  const boxes = (
+    // As the preset detail card, which registers as no popup, and a box opened from it.
+    <PopupSurface closing="own" anchor={at} data-testid="card">
+      <FloatingLayer onBack="not-a-layer" anchor={at} data-testid="nested" />
+    </PopupSurface>
+  )
+
+  it('in the body, and one opened from another', () => {
+    render(
+      <div className="engram-slot-frame" data-slot-id="s1">
+        <OwnerSlotContext value="s1">{boxes}</OwnerSlotContext>
+      </div>,
+    )
+    for (const id of ['card', 'nested']) {
+      expect(screen.getByTestId(id).closest('[data-slot-id]')).toBeNull()
+      expect(ownerSlotOf(screen.getByTestId(id))).toBe('s1')
+    }
+    expect(ownerSlotOf(document.querySelector('[data-slot-id]'))).toBe('s1')
+  })
+
+  it('none for one opened outside the slots', () => {
+    render(boxes)
+    expect(ownerSlotOf(screen.getByTestId('nested'))).toBeNull()
+  })
+})
 
 describe('FloatingLayer — goes with its tab', () => {
   const inTab = (shown: boolean, onTabHidden?: () => void) => (

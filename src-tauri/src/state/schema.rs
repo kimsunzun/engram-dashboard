@@ -97,6 +97,10 @@ pub struct TabEntry {
     #[serde(default, deserialize_with = "lenient_bool")]
     pub named: Option<bool>,
     pub focused_slot_id: Option<Uuid>,
+    /// `View::expanded`. A write is always a value; a read folds an absent field · a non-bool to `None`, which is `false`.
+    // ADR-0574
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub expanded: Option<bool>,
     pub layout: PersistedNode,
 }
 
@@ -209,6 +213,7 @@ mod tests {
             name: _,
             layout,
             focused_slot_id,
+            expanded: _,
         } = view;
         seen.insert(match focused_slot_id {
             Some(_) => "focused_slot_id=some",
@@ -276,6 +281,7 @@ mod tests {
                     ),
                 ),
                 focused_slot_id: Some(Uuid::new_v4()),
+                expanded: true,
             },
             View {
                 id: Uuid::new_v4(),
@@ -302,6 +308,7 @@ mod tests {
                     ),
                 ),
                 focused_slot_id: None,
+                expanded: false,
             },
         ];
 

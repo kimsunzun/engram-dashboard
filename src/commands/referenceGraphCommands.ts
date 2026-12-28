@@ -244,12 +244,13 @@ register({
 })
 
 // ADR-0505: a key on a focused graph node — the viewer provides both handlers on its node container (`ReferenceGraphSlot.tsx`); clicks stay
-//   its own. Only these modifier combinations, on purpose: any other (Alt+Enter, Meta+Space …) reaches the node untouched.
+//   its own. Only these modifier combinations, on purpose: any other (Alt+Enter, Meta+Space …) reaches the node untouched. Ctrl+Shift+Enter is
+//   the app's everywhere (ADR-0574, `slotExpandCommands.ts`).
 registerWidgetCommand({ id: 'referenceGraph.activateNode', title: () => t('referenceGraph.activateNodeCommand') })
 registerWidgetCommand({ id: 'referenceGraph.focusNode', title: () => t('referenceGraph.focusNodeCommand') })
 registerDefaultKeybindings([
   ...['enter', 'ctrl+enter'].map(key => ({ key, area: AREA.referenceGraph, command: 'referenceGraph.activateNode' })),
-  ...['shift+enter', 'ctrl+shift+enter', 'space', 'shift+space', 'ctrl+space'].map(key => ({
+  ...['shift+enter', 'space', 'shift+space', 'ctrl+space'].map(key => ({
     key,
     area: AREA.referenceGraph,
     command: 'referenceGraph.focusNode',

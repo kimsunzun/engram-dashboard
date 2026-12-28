@@ -953,6 +953,7 @@ mod tests {
             name: "Tab".into(),
             named: Some(true),
             focused_slot_id: None,
+            expanded: None,
             layout: PersistedNode::Slot {
                 id: Uuid::new_v4(),
                 content: PersistedContent::Known(crate::layout::SlotContent::Empty),

@@ -10,10 +10,11 @@ use super::pick::{Assignee, SlotPick};
 use super::refusals::{not_applied, target_error};
 use super::{
     LayoutSetSlotContentArgs, LayoutSetSlotContentOk, RatioOutcome, ShellPorts,
-    SlotAssignAgentArgs, SlotAssignAgentOk, SlotCloseArgs, SlotCloseOk, SlotContentKind,
-    SlotFocusArgs, SlotFocusOk, SlotPopoutArgs, SlotPopoutOk, SlotResolveSpatialArgs,
-    SlotResolveSpatialOk, SlotSplitArgs, SlotSplitOk, SplitDirection, SplitListArgs, SplitListOk,
-    SplitRow, SplitSetRatioArgs, SplitSetRatioOk,
+    SlotAssignAgentArgs, SlotAssignAgentOk, SlotCloseArgs, SlotCloseOk, SlotCollapseArgs,
+    SlotCollapseOk, SlotContentKind, SlotExpandArgs, SlotExpandOk, SlotFocusArgs, SlotFocusOk,
+    SlotPopoutArgs, SlotPopoutOk, SlotResolveSpatialArgs, SlotResolveSpatialOk, SlotSplitArgs,
+    SlotSplitOk, SplitDirection, SplitListArgs, SplitListOk, SplitRow, SplitSetRatioArgs,
+    SplitSetRatioOk,
 };
 use crate::layout::apply;
 use crate::layout::types::check_library_number;
@@ -109,6 +110,46 @@ pub(super) fn verb_slot_focus(
         .map_err(|error| target_error(&ports.state, error, &pick.said))?;
     Ok(SlotFocusOk {
         layout: layout_of(focused.rows),
+    })
+}
+
+// ADR-0574
+pub(super) fn verb_slot_expand(
+    ports: &ShellPorts,
+    args: SlotExpandArgs,
+) -> Result<SlotExpandOk, CommandError> {
+    let pick = SlotPick::read(
+        args.view_id.as_deref(),
+        args.slot_id.as_deref(),
+        args.slot_of.as_deref(),
+        args.at.as_deref(),
+        args.window.as_deref(),
+    )?;
+    let target = pick.target(ports)?;
+    let expanded = apply::expand_slot_at(&ports.state, ports.events.as_ref(), &target)
+        .map_err(|error| target_error(&ports.state, error, &pick.said))?;
+    Ok(SlotExpandOk {
+        layout: layout_of(expanded.rows),
+    })
+}
+
+// ADR-0574
+pub(super) fn verb_slot_collapse(
+    ports: &ShellPorts,
+    args: SlotCollapseArgs,
+) -> Result<SlotCollapseOk, CommandError> {
+    let pick = SlotPick::read(
+        args.view_id.as_deref(),
+        args.slot_id.as_deref(),
+        args.slot_of.as_deref(),
+        args.at.as_deref(),
+        args.window.as_deref(),
+    )?;
+    let target = pick.target(ports)?;
+    let collapsed = apply::collapse_slot_at(&ports.state, ports.events.as_ref(), &target)
+        .map_err(|error| target_error(&ports.state, error, &pick.said))?;
+    Ok(SlotCollapseOk {
+        layout: layout_of(collapsed.rows),
     })
 }
 

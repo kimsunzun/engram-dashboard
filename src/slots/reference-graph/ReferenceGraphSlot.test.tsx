@@ -452,7 +452,6 @@ describe('ReferenceGraphSlot — node keys through the keymap', () => {
 
   it.each([
     ['shift+enter', { key: 'Enter', shiftKey: true }],
-    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
     ['space', { key: ' ' }],
     ['shift+space', { key: ' ', shiftKey: true }],
     ['ctrl+space', { key: ' ', ctrlKey: true }],
@@ -465,6 +464,7 @@ describe('ReferenceGraphSlot — node keys through the keymap', () => {
   it.each([
     ['alt+enter', { key: 'Enter', altKey: true }],
     ['meta+enter', { key: 'Enter', metaKey: true }],
+    ['alt+shift+enter', { key: 'Enter', altKey: true, shiftKey: true }],
     ['alt+space', { key: ' ', altKey: true }],
     ['ctrl+alt+space', { key: ' ', ctrlKey: true, altKey: true }],
   ])('%s, a combination outside the default rows, neither selects nor focuses', async (_key, init) => {
