@@ -576,7 +576,7 @@ pub enum AgentEvent {
     },
     /// The daemon ended this subscription because the viewer fell too far behind: the frames before this one are the last of it. The viewer
     /// asks for the replay again. Sent only to a phone, beside a PC app that keeps up — a viewer that is alone slows its agent down instead.
-    // ADR-0562
+    // ADR-0563
     OutputLost {
         #[ts(type = "string")]
         agent_id: AgentId,

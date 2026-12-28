@@ -60,6 +60,7 @@ use crate::usage_service::UsageService;
 /// one — past [`PHONE_ENDS_AT`] it says `OutputLost` behind what it has queued and ends, and the phone asks for the replay once it has read
 /// that far.
 // ADR-0562
+// ADR-0563
 pub struct FrameOutputSink {
     frames: Arc<dyn FrameSink>,
     /// Whether a try_send failure (frame drop) happened during the replay phase. handle_subscribe checks it just before ReplayComplete and

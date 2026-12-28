@@ -35,7 +35,7 @@ pub(crate) const MARKS: Marks = Marks {
 
 /// Where a phone's subscription ends while the PC's app views the same agent and so sets its speed: a whole replay (the agent ring's 4,096
 ///   events, 2 MiB) and a live share. Alone, a phone pauses its agent long before.
-// ADR-0562
+// ADR-0563
 pub(crate) const PHONE_ENDS_AT: Backlogged = Backlogged {
     bytes: 2 * 1024 * 1024 + MARKS.high_bytes,
     frames: 4_096 + MARKS.high_frames,

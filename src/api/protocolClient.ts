@@ -398,7 +398,7 @@ export class ProtocolClient implements AgentClient {
    * As at the hold cap, the same incarnation goes on: what the ring still has is drawn, what it lost is skipped. A buffering view asks again too —
    * the cut may have hit the subscription its replay is on. Output from before the cut may still arrive after this; it waits in the buffer.
    */
-  // ADR-0562
+  // ADR-0563
   private outputLost(agentId: string): void {
     for (const st of this.viewsForAgent(agentId)) {
       if (st.phase !== 'live' && st.phase !== 'buffering') continue

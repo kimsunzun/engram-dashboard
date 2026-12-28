@@ -32,7 +32,7 @@ pub(crate) trait DaemonEvents: Send + Sync {
     fn restore_result(&self, report: &RestoreReport);
 
     /// The daemon ended this agent's output because this link fell too far behind — every view of the agent asks for the replay again.
-    // ADR-0562
+    // ADR-0563
     fn output_lost(&self, agent_id: &AgentId);
 
     fn profile_list_updated(&self, profiles: &[AgentProfile]);

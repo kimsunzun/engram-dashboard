@@ -297,7 +297,7 @@ export class TauriTransport implements Transport {
           })
         }),
       )
-      // ADR-0562: the payload is the agent id alone.
+      // ADR-0563: the payload is the agent id alone.
       registered.push(
         await listen<string>('output-lost', (e) => {
           this.messageCb?.({ kind: 'control', event: { OutputLost: { agent_id: e.payload } } })

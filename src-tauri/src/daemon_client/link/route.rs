@@ -1055,7 +1055,7 @@ pub(crate) fn emit_broadcast(
             events.profile_list_updated(profiles);
         }
         // Not the driver's: no replay flight ends with it, and only a view can ask for its next replay.
-        // ADR-0562
+        // ADR-0563
         AgentEvent::OutputLost { agent_id } => {
             events.output_lost(agent_id);
         }

@@ -12,6 +12,7 @@
 //!   the subscribers lock, inside a `Drop`. The whole condition the waiter looks at lives under it; looking at the subscribers list
 //!   from here would invert that order.
 // ADR-0562
+// ADR-0563
 // ADR-0006
 
 #[cfg(test)]

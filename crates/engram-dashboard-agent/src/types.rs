@@ -1230,7 +1230,7 @@ pub trait OutputSink: Send + Sync + 'static {
     fn attach_backlog(&self, _reporter: crate::output_pause::BacklogReporter) {}
     /// Whether "behind" from this sink counts only while every subscribed sink gives way — asked once, when it is subscribed. The terminal
     ///   then outruns it, so such a sink bounds its own backlog (it ends itself by an `Err` from [`Self::send`]).
-    // ADR-0562
+    // ADR-0563
     fn gives_way(&self) -> bool {
         false
     }

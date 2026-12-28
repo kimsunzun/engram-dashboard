@@ -27,7 +27,7 @@ What to build is settled in `README.md`: the PC screens as they are; long press 
 |---|---|
 | `draft_quit_held`, `draft_quit_cancel` | the quit question is not mounted: nothing quits a phone |
 | `show_launch_blocked` and its two companions | not called; nothing can be launched before stage 3, which shows the reasons as a dialog in main |
-| `os_pick_folder` | the button is disabled until stage 3 brings the picker |
+| `os_pick_folder` | not called: a phone asks in the page (stage 3, L5b); until then the button was disabled |
 | `os_open_path`, `os_reveal` | "Open" and "Show in folder" are not shown; a tap on a library file opens its detail pane |
 | `show_main_ui`, `hide_main_ui`, autostart, pre-warmed window, snap overlay, `discover_daemon`, `read_daemon_info` | not called: their controls are hidden (section 5) |
 
