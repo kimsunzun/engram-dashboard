@@ -7,9 +7,9 @@
 - **Decided:** ask only while the agent really works; a chat agent = while its turn runs; Stop has normal text and keeps its place; no question when it is idle.
 - **Terminals:** stage B, measured first, with a TRD of its own (`trd.md` §4). Research: `docs/research/stop-confirmation-and-working-signal-2026-12-28.md`, `docs/research/osc-7501-through-conpty-2026-12-28.md`.
 - **Same branch:** the user's feedback on the S79 screens (`ui-feedback-2026-12-29.md`; ADR-0572, ADR-0573).
-- **Built so far:** the colours and the wording (43b3a187b, 37d7d72ad) and the feedback batch, reviewed and tested together 2026-12-29.
+- **Built so far:** the colours and the wording (43b3a187b, 37d7d72ad) and the feedback batch, reviewed and tested together 2026-12-29; the question before Stop for chat agents (ADR-0576).
 - **Follows:** S79 (ADR-0546 decision 7, ui-rules R34 and R42).
 
 ## TRD files
 
-- `trd.md` - the question before Stop: stage A (chat) reviewed 2026-12-29, not built; stage B (terminals) handed over.
+- `trd.md` - the question before Stop: stage A (chat) implemented 2026-12-29; stage B (terminals) handed over, measured first.
