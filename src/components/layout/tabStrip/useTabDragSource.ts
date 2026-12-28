@@ -28,7 +28,7 @@ import { dragGrab, dragSizes } from '../dock/dragSize'
 import { localDrag, type StripGeometry } from '../dock/localDrag'
 import { tabDropClient } from '../dock/tabDrop'
 import { buildTabDragType, buildTabDragValue, shapeOf } from '../dock/tabDragData'
-import { windowFrame } from '../dock/windowFrame'
+import { windowFrame, windowZoom } from '../dock/windowFrame'
 import { titleRowHeight } from '../titleRow/metrics'
 import { createAppIdentifier } from './appIdentifier'
 import { createDragSource, type DragSource, type DragSourcePorts, type DragSourceSnapshot, type DragStart } from './dragSource'
@@ -261,6 +261,9 @@ function usePressing(): [boolean, (on: boolean) => void] {
   return [pressing, set]
 }
 
+/** Page px → window px (ADR-0578). */
+const scaled = (s: SizeCss, by: number): SizeCss => ({ w: s.w * by, h: s.h * by })
+
 /** Carrying · size · starting values of dragstart. If they cannot be carried (tab bar unknown · no identifier), `null` — the drag is not opened. */
 function plan(
   o: UseTabDragSourceOptions,
@@ -288,6 +291,9 @@ function plan(
   const restored = frame?.restored ?? null
   const maximized = frame?.maximized ?? false
   const single = o.label !== MAIN_WINDOW_LABEL && o.tabs.length === 1
+  // ADR-0578: what leaves the page — the new window's size and grab point, the tab's original size — is window px, as `restored`, `insets` and `screen.avail*` are; only this page's own measures are
+  //   multiplied. The new window starts with this window's zoom, so its tab bar is drawn as large as this one.
+  const zoom = windowZoom()
   const viewport: SizeCss = { w: window.innerWidth, h: window.innerHeight }
   // The new window (or the restored one for a single-tab popout) comes up in normal state — the maximized source's title row has no top margin (TRD S26-window-chrome §7-6), so the new chrome and tab bar vertical position differ by that amount; not subtracting it would shift the new window from the cursor.
   const rowGrowth = o.titleRow?.current == null ? 0 : titleRowHeight(false) - titleRowHeight(maximized)
@@ -295,16 +301,17 @@ function plan(
     restored,
     maximized,
     insets: frame?.insets ?? NO_INSETS,
-    viewport,
+    viewport: scaled(viewport, zoom),
     work: { w: window.screen.availWidth, h: window.screen.availHeight },
-    chrome: chromeOf(o.canvas?.() ?? null, viewport, rowGrowth),
+    chrome: scaled(chromeOf(o.canvas?.() ?? null, viewport, rowGrowth), zoom),
     single,
   })
   // W1 of `dragGrab` = the single-tab head width in the new window's tab bar: the popout tab bar row is the whole inner width and `+` the same width as here (no chrome left/right of the tab bar — `PopoutPage` · [untested] TRD §9-2 · M2 measures it). A maximized single-tab popout uses the restored window width (TRD §3-5).
   const newWidth = sizes.size !== null ? sizes.size.w : maximized && restored !== null ? restored.w : null
   const addW = o.add.current?.getBoundingClientRect().width ?? 0
-  const headRoom = newWidth === null ? null : Math.max(0, newWidth - addW)
-  const grab = dragGrab({ pressed: { x: pressed.x, y: pressed.y + rowGrowth }, head, stripLeft, headRoom, single, maximized })
+  const headRoom = newWidth === null ? null : Math.max(0, newWidth / zoom - addW)
+  const at0 = dragGrab({ pressed: { x: pressed.x, y: pressed.y + rowGrowth }, head, stripLeft, headRoom, single, maximized })
+  const grab: PointCss = { x: at0.x * zoom, y: at0.y * zoom }
 
   const drag = crypto.randomUUID()
   const layout = useViewStore.getState().layouts[view]?.layout

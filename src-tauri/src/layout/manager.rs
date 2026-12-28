@@ -187,6 +187,9 @@ pub struct WindowAttrs {
     pub bounds: Option<WindowBounds>,
     /// Restore places it with `bounds` and then maximizes (user decision F8).
     pub maximized: bool,
+    /// The zoom of the window's page, always a level [`super::zoom::clamp_level`] gives. The page alone converts by it: every size and position in the shell is in window pixels, but what a page measures of itself for itself (`WindowTabs::canvas` · `metrics`) is in page pixels, so two windows' canvases compare only after each is multiplied by its own factor (`target::seam_share`). The OS window must have the same level: each place that builds one or takes a prewarmed one sets it.
+    // ADR-0578
+    pub zoom_level: i8,
 }
 
 impl WindowAttrs {
@@ -223,6 +226,13 @@ impl WindowAttrs {
     pub(crate) fn set_theme(&mut self, theme: Option<UiTheme>) -> bool {
         let changed = self.theme != theme;
         self.theme = theme;
+        changed
+    }
+
+    /// `true` if changed.
+    pub(crate) fn set_zoom_level(&mut self, level: i8) -> bool {
+        let changed = self.zoom_level != level;
+        self.zoom_level = level;
         changed
     }
 }
@@ -1867,6 +1877,17 @@ impl ViewManager {
         theme: Option<UiTheme>,
     ) -> Result<(), LayoutError> {
         self.update_attrs(label, |attrs| attrs.set_theme(theme))
+    }
+
+    /// `level` = a clamped one. It does not reach the OS window ([`super::zoom::set_window_zoom`] does both).
+    pub fn set_window_zoom(&mut self, label: &str, level: i8) -> Result<(), LayoutError> {
+        self.update_attrs(label, |attrs| attrs.set_zoom_level(level))
+    }
+
+    /// The zoom level of the window that has `view` as a tab; 0 for a tab in none.
+    pub(crate) fn zoom_level_of(&self, view: ViewId) -> i8 {
+        self.tab_window(view)
+            .map_or(0, |label| self.windows[label].attrs.zoom_level)
     }
 
     /// Records only the maximize marker; `bounds` stays. Used when deferring or clearing the maximize of a window that is not visible (when that window is shown and the wish is applied, the position record writes the same value again). (TRD S26-window-chrome §5-2)
@@ -4024,6 +4045,7 @@ mod tests {
                 theme: Some(UiTheme::Light),
                 bounds: Some(bounds(80.0)),
                 maximized: false,
+                zoom_level: 0,
             })
         );
 
@@ -4037,6 +4059,12 @@ mod tests {
         mgr.set_window_theme(MAIN_WINDOW_LABEL, None).unwrap();
         assert_eq!(mgr.attrs_rev(), 3);
         assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().theme, None);
+        // ADR-0578
+        for _ in 0..2 {
+            mgr.set_window_zoom(MAIN_WINDOW_LABEL, 2).unwrap();
+            assert_eq!(mgr.attrs_rev(), 4);
+        }
+        assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom_level, 2);
         assert_eq!(mgr.version, version);
     }
 
@@ -4046,6 +4074,10 @@ mod tests {
         for label in ["no-such", "slot-popup-9"] {
             assert_eq!(
                 mgr.set_window_theme(label, Some(UiTheme::Dark)),
+                Err(LayoutError::WindowNotFound(label.into()))
+            );
+            assert_eq!(
+                mgr.set_window_zoom(label, 1),
                 Err(LayoutError::WindowNotFound(label.into()))
             );
             assert_eq!(
@@ -4554,6 +4586,7 @@ mod tests {
                 theme: Some(UiTheme::Dark),
                 bounds: Some(bounds(1.0)),
                 maximized: true,
+                zoom_level: -1,
             },
             tabs,
             active,

@@ -835,6 +835,7 @@ mod tests {
                     h: 600.0,
                 }),
                 maximized: false,
+                zoom_level: 0,
             }]))
         }
     }

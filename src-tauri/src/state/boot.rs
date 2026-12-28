@@ -566,6 +566,13 @@ fn report_decode_warning(file: &str, warning: &DecodeWarning) {
             raw = %raw,
             "the window theme in the state file is unknown — following the global theme"
         ),
+        DecodeWarning::ZoomDropped { window_id, raw } => tracing::warn!(
+            module = "state",
+            file,
+            window_id = %window_id,
+            raw = %raw,
+            "the window zoom level in the state file is unusable — opening at 100%"
+        ),
         DecodeWarning::NumberDropped { window_id, raw } => tracing::warn!(
             module = "state",
             file,
@@ -901,6 +908,7 @@ mod tests {
                 h: 400.0,
             }),
             maximized: false,
+            zoom_level: 0,
         }
     }
 

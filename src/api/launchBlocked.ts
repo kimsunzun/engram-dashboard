@@ -8,6 +8,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { BlockAnchor } from '../../src-tauri/bindings/BlockAnchor'
 import type { ShowBlockedAnswer } from '../../src-tauri/bindings/ShowBlockedAnswer'
+import { windowZoom } from '../components/layout/dock/windowFrame'
 import { showBlockedLaunch } from '../device/blockedLaunch'
 import { isPhone } from '../device/phone'
 import { useAgentStore } from '../store/agentStore'
@@ -17,13 +18,15 @@ export type { BlockAnchor, ShowBlockedAnswer }
 
 /**
  * Asks the shell to show `agentId`'s block window (an agent id, not a name) beside `anchor` — the agent tree row's
- * rectangle in CSS px of this window's client area (`getBoundingClientRect`); `null` = not anchored. A shell refusal
+ * rectangle in page px (`getBoundingClientRect`), sent in window px (ADR-0578); `null` = not anchored. A shell refusal
  * (`ShowBlockedRefusal`) rejects as a `BusCommandError`; an invoke that never reached the command, as an `Error`.
  */
 export async function showLaunchBlocked(agentId: string, anchor: BlockAnchor | null): Promise<ShowBlockedAnswer> {
   const { daemon } = useAgentStore.getState()
+  const zoom = windowZoom()
+  const inWindow = anchor && { x: anchor.x * zoom, y: anchor.y * zoom, w: anchor.w * zoom, h: anchor.h * zoom }
   try {
-    const answer = await invoke<ShowBlockedAnswer>('show_launch_blocked', { agentId, anchor })
+    const answer = await invoke<ShowBlockedAnswer>('show_launch_blocked', { agentId, anchor: inWindow })
     // ADR-0554: the agent of a PC the phone has left meanwhile is none of the next one's.
     const samePc = useAgentStore.getState().daemon === daemon
     if (isPhone() && samePc && answer.shown === 'Opened') showBlockedLaunch(agentId, answer.reasons)

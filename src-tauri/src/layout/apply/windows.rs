@@ -110,7 +110,7 @@ pub fn create_window(
     labels: &dyn LabelSource,
 ) -> Result<NewWindow, String> {
     let (label, claim) = new_window_label(host, labels)?;
-    host.open(&label)?;
+    host.open(&label, 0)?;
 
     let inserted = state
         .0

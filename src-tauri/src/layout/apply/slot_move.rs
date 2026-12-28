@@ -108,9 +108,16 @@ fn move_slot<T>(
             .prepare_detached_view(view_id, slot_id)
             .map_err(applied)?;
         subs.resync(&mgr);
-        Ok((view_id, slot_id, picked, detached))
+        Ok((
+            view_id,
+            slot_id,
+            picked,
+            detached,
+            mgr.zoom_level_of(view_id),
+        ))
     });
-    let (view_id, slot_id, picked, (tmp_view, src_content)) = match detached {
+    // ADR-0578: a new window starts with the zoom of the window the slot comes from — read here once, for the OS window and the model alike.
+    let (view_id, slot_id, picked, (tmp_view, src_content), zoom_level) = match detached {
         Ok(detached) => detached,
         Err(e) => {
             // No window opened yet; only the handed-over prewarmed window is returned.
@@ -123,7 +130,7 @@ fn move_slot<T>(
 
     // ── phase B (unlocked): a new-window target builds the webview; an existing-window target only confirms existence ─────────────────
     if is_new_window {
-        if let Err(e) = host.open(&target_label) {
+        if let Err(e) = host.open(&target_label, zoom_level) {
             rollback_detached(state, subs, tmp_view);
             return Err(TargetError::Apply(e));
         }
@@ -177,6 +184,7 @@ fn move_slot<T>(
         }
         let inserted = if is_new_window {
             mgr.attach_view_as_new_window(&target_label, tmp_view)
+                .and_then(|()| mgr.set_window_zoom(&target_label, zoom_level))
         } else {
             mgr.insert_tab_into(&target_label, tmp_view)
         };

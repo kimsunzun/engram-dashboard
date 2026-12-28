@@ -14,6 +14,7 @@ const invokeMock = vi.hoisted(() =>
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+          zoom: 1,
         }
       : undefined,
   ),
@@ -40,9 +41,11 @@ import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fa
 import { t } from '../../i18n'
 import { installKeybindings } from '../../commands/keybindings'
 import type { ViewMeta } from '../../api/layoutTypes'
+import { DOCK_CONSTANTS } from '../../../src-tauri/bindings/DockConstants'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import { localDrag } from './dock/localDrag'
+import type { TabDragValue } from './dock/tabDragData'
 import { TAB_EXPANDED_W, TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 import { longPress, mainPointer } from '../../device/testing/finger'
@@ -740,6 +743,7 @@ const FRAME = {
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+  zoom: 1,
 }
 
 const ticks = async (): Promise<void> => {
@@ -811,7 +815,7 @@ function drag(type: 'dragStart' | 'dragEnd', el: HTMLElement, dt: FakeDt, x = 19
 }
 
 const typeOf = (dt: FakeDt) => [...dt.data.keys()][0]
-const valueOf = (dt: FakeDt) => JSON.parse(dt.data.get(typeOf(dt))!) as { drag: string; view: string; initial: string | null }
+const valueOf = (dt: FakeDt) => JSON.parse(dt.data.get(typeOf(dt))!) as TabDragValue
 
 /** A task different from dragstart — not a drag the engine folded. */
 const nextTask = () =>
@@ -1142,6 +1146,38 @@ describe('TabBar — tab drag (OS drag source)', () => {
     const value = valueOf(dt)
     expect(typeOf(dt)).toBe(`application/x-engram-tab;app=com.engram.test;drag=${value.drag};w=1000;h=666`)
     expect(value).toMatchObject({ size: { w: 1000, h: 700 }, grab: { x: 180, y: 56 } })
+  })
+
+  // ADR-0578 — `restored`, the insets and `screen.avail*` are window px; the viewport, the canvas and the pointer are page px.
+  it.each([-3, -1, 0, 1, 6])('a tab released from a window at zoom level %i — size, grabbed point and original size are window px', async level => {
+    const zoom = 1.2 ** level
+    for (const restored of [FRAME.restored, null]) {
+      cleanup()
+      const facts = { ...FRAME, restored, zoom }
+      invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? facts : undefined))
+      const bar = await mount('b')
+      const canvas = document.createElement('div')
+      canvas.dataset.testid = 'tab-canvas'
+      bar.rerender({ canvas: () => canvas })
+      fireEvent.pointerDown(head('a'), { button: 0, pointerId: 1, clientX: 180, clientY: 50 })
+      bar.rerender({ active: 'a' })
+      const dt = fakeDt()
+      drag('dragStart', head('a'), dt)
+
+      const { size, grab } = valueOf(dt)
+      // jsdom's viewport is 1024 × 768; more than the work area 1920 × 1080 less the insets is cut to it.
+      const { MAXIMIZED_INSET_DIP } = DOCK_CONSTANTS
+      const page = (px: number, area: number) => (px * zoom > area ? area - 2 * MAXIMIZED_INSET_DIP : px * zoom)
+      const want = restored ?? { w: page(1024, 1920 - 16), h: page(768, 1080 - 39) }
+      expect(size!.w).toBeCloseTo(want.w, 6)
+      expect(size!.h).toBeCloseTo(want.h, 6)
+      // Half of the head of 160 that begins at 100, in the new window as in this one.
+      expect(grab.x).toBeCloseTo(180 * zoom, 6)
+      expect(grab.y).toBeCloseTo(50 * zoom, 6)
+      // Less the chrome of 28 page px.
+      const original = [Math.round(want.w), Math.round(want.h - 28 * zoom)]
+      expect(typeOf(dt)).toContain(`;w=${original[0]};h=${original[1]}`)
+    }
   })
 
   it('a drag pressed on the close button (the engine fires it on the head) · a text drag started from the name input → cancelled · no data · reaches window', async () => {

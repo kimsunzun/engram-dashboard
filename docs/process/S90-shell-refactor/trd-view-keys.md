@@ -91,7 +91,7 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 - Phone: none of the four; the shell refuses with a reason.
 
 ## 4. Units (one after the other; each green and reviewed)
-1. F6 (page) - Implemented. 2. Expand a slot (shell + page) - Implemented. 3. Zoom (shell + page). 4. Full screen (shell + page). Zoom and full screen changed places 2026-12-29.
+1. F6 (page) - Implemented. 2. Expand a slot (shell + page) - Implemented. 3. Zoom (shell + page) - Implemented. 4. Full screen (shell + page). Zoom and full screen changed places 2026-12-29.
 ADRs before unit 1 (A with B, C, D): the decisions above that later work relies on; C also amends ADR-0303, ADR-0540, ADR-0484 decision 1 and the modal line of ADR-0505, and ui-rules R15, B amends ADR-0569 and R45.
 
 ## 5. Measured before the units (results: `measured-zoom-fullscreen.md`)

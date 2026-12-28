@@ -16,6 +16,7 @@ import { shownTab } from './dragOverride'
 import { localDrag } from './localDrag'
 import type { OverlayView } from './overlayTypes'
 import { tabDropClient } from './tabDrop'
+import { windowZoom } from './windowFrame'
 import { createWindowDrop, type DropModel, type WindowDrop, type WindowDropPorts } from './windowDrop'
 
 const MOVE_LISTEN: AddEventListenerOptions = { capture: true, passive: true }
@@ -79,6 +80,7 @@ function portsOf(live: { readonly current: UseWindowDropOptions }): WindowDropPo
   return {
     app: currentAppIdentifier,
     local: localDrag,
+    zoom: windowZoom,
     canvasRect: () => live.current.canvas()?.getBoundingClientRect() ?? null,
     // The tab that `WindowLayout` draws (same computation as `useShownTab`).
     shownTab: () => {

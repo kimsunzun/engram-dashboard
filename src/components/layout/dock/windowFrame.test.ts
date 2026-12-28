@@ -25,6 +25,7 @@ const PULLED: WindowFrame = {
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: true,
   caption: CAPTION,
+  zoom: 1.2,
 }
 const PUSHED: WindowFrame = {
   restored: { w: 1000, h: 700 },
@@ -32,6 +33,7 @@ const PUSHED: WindowFrame = {
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: false,
   caption: CAPTION,
+  zoom: 1.2,
 }
 
 function fakeIpc() {
@@ -110,11 +112,14 @@ describe('windowFrame', () => {
       { ...PUSHED, focused: 'yes' },
       { ...PUSHED, caption: undefined },
       { ...PUSHED, caption: { buttons: true, leading_inset: 0 } },
+      { ...PUSHED, zoom: undefined },
+      { ...PUSHED, zoom: 0 },
+      { ...PUSHED, zoom: Number.NaN },
     ]) {
       f.push(bad)
     }
     expect(src.current()).toBeNull()
-    expect(warn).toHaveBeenCalledTimes(8)
+    expect(warn).toHaveBeenCalledTimes(11)
   })
 
   it('on detach it releases the registration and does not pass on later events', async () => {

@@ -1,9 +1,9 @@
 // @vitest-environment node
 // ADR-0302 — window state command
 // AC10 gate (TRD S26-window-chrome §10-4) — the web never calls the Tauri window control API. Closing, minimizing, maximizing, showing and focusing a window all go through the shell invoke `window_control` (registry `window.*` — §6-4 · 0-tab self-close — §5-5). Two layers — ① a source type check ② a runtime backstop that no capability grants that permission to the web (§9 — the "capability" section below).
-// ★Do not turn this into a one-line rg★: string matching is bypassed by line breaks, aliases (`const w = getCurrentWindow(); w.close()`) and destructuring. So the project tsconfig type-checks `src` and finds accesses whose receiver type is `Window` or `WebviewWindow` of `@tauri-apps/api` (including child classes and type parameters constrained by them) — property access, literal-key access, and destructuring (declarations · parameters · assignments).
+// ★Do not turn this into a one-line rg★: string matching is bypassed by line breaks, aliases (`const w = getCurrentWindow(); w.close()`) and destructuring. So the project tsconfig type-checks `src` and finds accesses whose receiver type is `Window`, `WebviewWindow` or `Webview` of `@tauri-apps/api` (including child classes and type parameters constrained by them) — property access, literal-key access, and destructuring (declarations · parameters · assignments).
 // ★Pair★ — put one virtual file containing a violating form into the same program and check it is caught exactly, and that the real code also shows a receiver of that type (`getCurrentWindow().label`). If the receiver check goes blind (package path or type name changes, or the type resolves to `any`), zero hits would pass unchanged, so that must fail red.
-// Remaining holes (① cannot see them) — computed names (`w[name]()`) · `Reflect.get` · types erased to `any` or `unknown` · nested assignment destructuring · structural upcasts to a local or port type (`const p: { close(): Promise<void> } = getCurrentWindow()`) · mapped types like `Pick` or `Omit` · a `Webview` receiver (`getCurrentWebview()` has its own close, hide, show and focus) · calling the plugin command (`plugin:window|close`) directly through invoke. ② is the backstop: without the permission the shell rejects the call (structural upcasts, `Pick`, `Omit` and `Webview` give 0 hits in ①).
+// Remaining holes (① cannot see them) — computed names (`w[name]()`) · `Reflect.get` · types erased to `any` or `unknown` · nested assignment destructuring · structural upcasts to a local or port type (`const p: { close(): Promise<void> } = getCurrentWindow()`) · mapped types like `Pick` or `Omit` · calling the plugin command (`plugin:window|close`) directly through invoke. ② is the backstop: without the permission the shell rejects the call (structural upcasts, `Pick` and `Omit` give 0 hits in ①).
 // Holes in ② — capabilities outside `src-tauri/capabilities` (inline in a config file · overlaid at build time through `TAURI_CONFIG`) and bundles like `core:default` that later come to include window control.
 
 import ts from 'typescript'
@@ -20,8 +20,10 @@ const BANNED = new Set([
   'hide',
   'setFocus',
   'unminimize',
+  // ADR-0578: the zoom is asked for with invoke `zoom_window`.
+  'setZoom',
 ])
-const RECEIVERS = new Set(['Window', 'WebviewWindow'])
+const RECEIVERS = new Set(['Window', 'WebviewWindow', 'Webview'])
 const TEST_FILE = /\.test\.tsx?$/
 
 const slash = (p: string): string => p.replace(/\\/g, '/')
@@ -32,6 +34,7 @@ const ROOT = slash(ts.sys.getCurrentDirectory())
 const PROBE = `${ROOT}/src/__no_window_control_probe__.ts`
 const PROBE_SOURCE = `
 import { getCurrentWindow, Window } from '@tauri-apps/api/window'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWebviewWindow, type WebviewWindow } from '@tauri-apps/api/webviewWindow'
 
 const w = getCurrentWindow()
@@ -42,6 +45,8 @@ const { hide } = getCurrentWindow()
 const { show: reveal } = w
 w['maximize']()
 getCurrentWebviewWindow().setFocus()
+getCurrentWebviewWindow().setZoom(1.2)
+getCurrentWebview().setZoom(1.2)
 function takesWindow({ destroy }: Window) {
   return destroy
 }
@@ -72,6 +77,8 @@ const PROBE_HITS = [
   'show',
   'maximize',
   'setFocus',
+  'setZoom',
+  'setZoom',
   'destroy',
   'toggleMaximize',
   'minimize',
@@ -179,7 +186,7 @@ function buildProgram(): ts.Program {
 }
 
 describe('AC10 — the web does not call the Tauri window control API', () => {
-  it('in src (test files excluded) there is no window control access whose receiver is a Tauri Window · WebviewWindow · a hypothetical violation file is all caught', () => {
+  it('in src (test files excluded) there is no window control access whose receiver is a Tauri Window · WebviewWindow · Webview · a hypothetical violation file is all caught', () => {
     const program = buildProgram()
     const checker = program.getTypeChecker()
     const real: Scan = { hits: [], labelReads: 0 }
@@ -211,7 +218,7 @@ const BANNED_PERMISSIONS = new Set([
   ...['close', 'destroy', 'minimize', 'maximize', 'unmaximize', 'toggle-maximize', 'show', 'hide', 'set-focus', 'unminimize'].map(
     name => `core:window:allow-${name}`,
   ),
-  ...['webview-close', 'webview-hide', 'webview-show', 'set-webview-focus'].map(name => `core:webview:allow-${name}`),
+  ...['webview-close', 'webview-hide', 'webview-show', 'set-webview-focus', 'set-webview-zoom'].map(name => `core:webview:allow-${name}`),
 ])
 
 function isBannedPermission(id: string): boolean {
@@ -262,8 +269,8 @@ function readCapabilities(): CapabilityRead {
 }
 
 describe('AC10 support — no capability gives the web window · webview control permission', () => {
-  it('the self-test of the verdict — forbidden names 14 · wildcard is caught and title row drag · the default bundle pass', () => {
-    expect(BANNED_PERMISSIONS.size).toBe(14)
+  it('the self-test of the verdict — forbidden names 15 · wildcard is caught and title row drag · the default bundle pass', () => {
+    expect(BANNED_PERMISSIONS.size).toBe(15)
     for (const id of [...BANNED_PERMISSIONS, 'core:window:allow-*', 'core:webview:allow-*', 'core:window:*']) {
       expect(isBannedPermission(id), id).toBe(true)
     }
