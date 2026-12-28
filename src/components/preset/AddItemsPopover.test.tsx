@@ -44,6 +44,7 @@ import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from
 import type { LibraryListOk, LibraryRelinkOk, PresetGetOk } from '../../api/busTypes'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import { installKeybindings } from '../../commands/keybindings'
+import { registerKeymapCommands } from '../../keymap/coreBindings'
 import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { useLibraryTriggers } from '../../slots/library/useLibraryTriggers'
@@ -897,6 +898,7 @@ describe('wired into PresetEditor', () => {
     answers.set('preset.get', view())
     answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
     listRows = [searchRow('team/x', 'Skill')]
+    registerKeymapCommands()
     const dispose = installKeybindings()
     try {
       render(

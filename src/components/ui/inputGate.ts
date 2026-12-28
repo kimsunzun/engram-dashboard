@@ -192,7 +192,8 @@ export function useInputGate({
       onPointerCancelCapture: e => began.current.presses.delete(e.pointerId),
       onMouseDownCapture: e => {
         const b = began.current
-        if (e.detail <= 1 && inBox(e)) b.ownPress = b.presses.get(b.last) === true
+        // A first press on a popup of the dialog is outside the box: its later clicks can land on the dialog, once the popup closed.
+        if (e.detail <= 1) b.ownPress = inBox(e) && b.presses.get(b.last) === true
       },
       onClickCapture: e => {
         if (!inBox(e)) return

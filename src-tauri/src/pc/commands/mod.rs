@@ -1,4 +1,5 @@
 //! The invokes only the PC has, or answers in its own way — a phone registers its own under the same names where the page needs an answer.
+//! A changed name, argument or answer of such an invoke changes in `crate::mobile::invokes` too: a PC build does not compile that file, `src/device/phoneInvokes.test.ts` compares the two.
 // ADR-0551
 
 pub mod autostart;

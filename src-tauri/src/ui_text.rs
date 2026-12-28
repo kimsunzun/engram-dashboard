@@ -1,4 +1,4 @@
-//! Shell-made UI text in both UI languages — the command-refusal box, the UI restart box, the launch-block window's title, and the words of automatic tab names (the texts only a PC has — tray, start at sign-in, first-hide notice, Quit confirmation — are in `pc/ui_text.rs`, under the same rules). Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
+//! Shell-made UI text in both UI languages — the command-refusal box, the sentence of a UI that could not open, and the words of automatic tab names (the texts only a PC has — tray, start at sign-in, first-hide notice, the titles of the UI restart box and of the launch-block window, Quit confirmation — are in `pc/ui_text.rs`, under the same rules). Pure: every function takes the [`Lang`] explicitly; nothing here knows Tauri.
 //! There is no process-global language: the layout's language is a `ViewManager` field (changed under the layout lock, bumping the version when an automatic tab name changes), and the tray and the refusal box read the effective `ui.language` setting when needed. A global would make parallel tests share one language and let a late settings hook apply an older value last.
 //! The frontend has its own tables (`src/i18n/en.ts` · `ko.ts`) — the shell does not read them; the one word pinned equal on both sides is the `Foreign` tab-name word, by `layout::tab_name`'s test against `slot.foreignContent`.
 //! The daemon keeps a third en/ko table, for the native approval dialogs it shows (`crates/engram-dashboard-daemon/src/link/peer/approvals/text.rs`;
@@ -73,30 +73,13 @@ pub(crate) fn refusal_body(lang: Lang, lead: &str, daemon_message: &str) -> Stri
     }
 }
 
-pub(crate) const fn ui_failed_title(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "Engram — Window could not open",
-        Lang::Ko => "Engram — 창을 열 수 없음", // hangul-ok: the Korean UI table
-    }
-}
-
-/// The restart box after the UI build failed — the English sentence is also the error an LLM show gets in that state.
+/// The body of the restart box after the UI build failed (its title is in `pc/ui_text.rs`). Shared, because the English sentence is also the error an LLM show gets in that state (`bus`'s `show_all_reply`).
 // ADR-0443 decision 8
 pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "The Engram window could not be opened in this session. Restart Engram.",
         Lang::Ko => "이번 세션에서는 Engram 창을 열 수 없습니다. Engram을 다시 시작하세요.", // hangul-ok: the Korean UI table
     }
-}
-
-/// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
-/// last). Built once, when the window opens.
-pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
-    let content = match lang {
-        Lang::En => "Launch blocked",
-        Lang::Ko => "실행 막힘",
-    };
-    format!("{content} - {agent} - Engram")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,22 +182,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_ui_restart_box_exists_in_both_languages() {
-        for lang in Lang::ALL {
-            assert_distinct_and_filled(
-                &[ui_failed_title(lang), ui_failed_body(lang)],
-                &format!("{lang:?} restart box"),
-            );
-        }
-        assert_ne!(ui_failed_title(Lang::En), ui_failed_title(Lang::Ko));
-        assert_ne!(ui_failed_body(Lang::En), ui_failed_body(Lang::Ko));
-        assert_eq!(
-            ui_failed_body(Lang::En),
-            "The Engram window could not be opened in this session. Restart Engram."
-        );
-    }
-
-    #[test]
     fn every_tab_word_exists_in_both_languages_and_the_languages_do_not_share_a_word() {
         let mut all = Vec::new();
         for lang in Lang::ALL {
@@ -223,17 +190,5 @@ pub(crate) mod tests {
             all.extend(words);
         }
         assert_distinct_and_filled(&all, "both languages");
-    }
-
-    // PRD SD42: content first, the agent next, the app name last — in both languages.
-    #[test]
-    fn the_block_window_title_reads_content_agent_then_app() {
-        assert_eq!(
-            launch_blocked_title(Lang::En, "reviewer"),
-            "Launch blocked - reviewer - Engram"
-        );
-        let ko = launch_blocked_title(Lang::Ko, "reviewer");
-        assert!(ko.ends_with(" - reviewer - Engram"), "{ko}");
-        assert_ne!(ko, launch_blocked_title(Lang::En, "reviewer"));
     }
 }

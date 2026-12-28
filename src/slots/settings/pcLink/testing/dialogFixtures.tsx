@@ -2,7 +2,7 @@
 //   daemon behind the test file's mocked `agentClient.peerCommand`, and the tab's side of the dialog seam over the real peer store.
 
 import { act, fireEvent, render } from '@testing-library/react'
-import { useState, type ReactElement } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import { vi, type Mock } from 'vitest'
 
 import type { PeerState } from '../../../../../crates/engram-dashboard-protocol/bindings/PeerState'
@@ -87,12 +87,14 @@ export const seam = {
 function Tab({ first }: { first: PcDialogRequest | null }) {
   const [request, setRequest] = useState<PcDialogRequest | null>(first)
   const s = usePeerStore(x => x.state)
+  const page = useRef<HTMLElement>(null)
   seam.ask = setRequest
   if (s === null) return null
   return (
     <PcDialogHost
       request={request}
       state={s}
+      page={page}
       onClose={() => {
         seam.closed += 1
         setRequest(null)

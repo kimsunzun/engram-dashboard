@@ -30,13 +30,13 @@
 //   the popup goes with it.
 // ADR-0394
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { Dialog } from '../../../components/ui/Dialog'
-import { mayTakeFocus } from '../../../components/ui/modalStack'
+import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
@@ -69,18 +69,8 @@ export default function ApprovalPopup() {
   const gone = answered !== null && !listed
   // An answer on its way or refused keeps its question up, also when the daemon has put another one forward meanwhile.
   const shown = gone ? answered.request : (row ?? requests.find(r => r.popup && r.put_off !== true))
-  // What had the focus before the first question — kept across questions, given back when the last one goes.
-  const returnTo = useRef<Element | null>(null)
-  const open = shown !== undefined
-  // Read in render, before the dialog's modal layer makes main inert and its focus moves to the box.
-  if (open && returnTo.current === null) returnTo.current = document.activeElement
-  useEffect(() => {
-    if (open) return
-    const el = returnTo.current
-    returnTo.current = null
-    // After the dialog's unmount, which took it off the modal stack.
-    if (mayTakeFocus(el)) el.focus()
-  }, [open])
+  // Kept across questions: the focus goes back when the last one goes.
+  useDialogReturn(shown !== undefined)
   if (!shown) return null
   const answer = (request: PeerStateRequest): number => {
     tokens.current += 1

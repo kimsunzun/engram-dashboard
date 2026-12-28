@@ -5,20 +5,15 @@
 //   shows under it, said to be found automatically unless it is the one typed in. ★The route is what the daemon says now★ (R36): a link can start
 //   over the relay and turn direct while the dialog is open; nothing said = nothing shown.
 // ★[Save] sends only the values on screen, and only those that differ★ (`peers.rename`, then `peers.setAddress` — an empty address
-//   clears it), as one lock group (`useDaemonWait`) across both, each with its own deadline; the fields are read-only meanwhile.
+//   clears it), as one send (`useDialogSubmit.ts`) across both, each with its own deadline; the fields are read-only meanwhile.
 //   ★A typed value is a draft only while its word differs from the saved value★ (ADR-0512's card rule, PRD O15): it ends when the
 //   saved value comes to equal it, and typed back to the saved value it is no draft (shown only while focused); a saved value changed
 //   elsewhere to something else keeps a pending draft on screen and pending — [Save] then sends it over that value. ★After a refusal★ the dialog reads the
 //   list (`peerStore.read`): its own answer brings the saved values, so a field that landed is no longer pending and [Save] then sends
-//   only the rest; a read that failed or was overtaken says the state may be out of date. ★After no answer★ it infers nothing: the
-//   line says the change may or may not have been made, the fields stay and both buttons are on again. Nothing here turns
-//   exposure on.
+//   only the rest; a read that failed or was overtaken says the state may be out of date. Nothing here turns exposure on.
 // ★A name the daemon's name rule refuses (`pcName.ts`) is never sent★: its line shows under the field and [Save] stays off; a name the
 //   daemon still refuses shows its refusal.
 // A PC removed while the dialog is open → it says so and offers only [Close].
-// ★While [Save] waits, Esc does nothing★; the way out says Close, as after a [Save] that did not land whole — it takes nothing back (what
-//   landed stays, the outcome is then only logged — `daemonWait.tsx`). A
-//   press on the backdrop never closes it (`Modal`).
 // ADR-0394
 
 import { useEffect, useRef, useState } from 'react'
@@ -26,14 +21,14 @@ import { useEffect, useRef, useState } from 'react'
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
-import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { Dialog } from '../../../components/ui/Dialog'
-import { TextField } from '../../../components/ui/Field'
+import { ReadOnlyValue, TextField } from '../../../components/ui/Field'
+import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
-import { ReadOnlyValue } from './dialogParts'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, Outside, peerCall, SendButton, Sentence, type Notice } from './peerUi'
+import { groupId, NoticeLine, Outside, peerCall, Sentence } from './peerUi'
+import { useDialogSubmit } from './useDialogSubmit'
 
 /**
  * A field's value: what the person typed, else the saved value (`null` = the PC is gone). Typed text whose word equals the saved
@@ -76,21 +71,12 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const direct = state.network?.direct === true
   const name = useDraft(pc?.name ?? null)
   const address = useDraft(pc === null ? null : (pc.address ?? ''))
-  const wait = useDaemonWait()
-  const [refusal, setRefusal] = useState<Notice | undefined>(undefined)
   const [readFailed, setReadFailed] = useState(false)
-  const mounted = useRef(false)
   const nameField = useRef<HTMLInputElement>(null)
   const modalBox = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    mounted.current = true
-    nameField.current?.focus()
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  useEffect(() => nameField.current?.focus(), [])
 
   const gone = pc === null
   // A PC gone takes [Save] away: when the focus went with it, it goes to [Close] — never to the body, where Esc would miss the dialog. The focus on the
@@ -107,44 +93,32 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const newAddress = direct ? address.pending() : undefined
   const nameError = newName !== undefined ? pcNameError(newName) : null
   const canSave =
-    !wait.waiting && !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== '' && nameError === null
+    !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== '' && nameError === null
 
-  // A [Save] was sent: what it changed is not taken back by leaving.
-  const [sent, setSent] = useState(false)
   const inUse = pc?.route === 'direct' ? (pc.address_in_use ?? null) : null
 
-  const save = async () => {
-    const result = await wait.run(
-      async () => {
-        setRefusal(undefined)
-        setReadFailed(false)
-        setSent(true)
-        // ADR-0519: an address refused after the rename landed says the name was saved.
-        let renamed = false
-        if (newName !== undefined) {
-          await peerCall('rename', () => runAsHuman('peers.rename', { id, name: newName }))
-          renamed = true
-        }
-        if (newAddress !== undefined) {
-          const op = renamed ? 'setAddressAfterRename' : 'setAddress'
-          await peerCall(op, () => runAsHuman('peers.setAddress', { id, address: newAddress }))
-        }
-      },
-      'save',
-      { noAnswerLabel: 'pcLink.noAnswerChange' },
-    )
-    if ('busy' in result || !mounted.current) return
-    if ('ok' in result) {
-      onClose()
-    } else if ('noAnswer' in result) {
-      setRefusal({ kind: 'line', key: 'pcLink.noAnswerChange' })
-    } else {
-      setRefusal(result.failed)
-      // The rebase (head): the group stays locked while the list is read, so [Save] sends what is pending after it.
-      const read = await wait.run(() => usePeerStore.getState().read(), 'rebase')
-      if (mounted.current && 'ok' in read && 'failed' in read.ok) setReadFailed(true)
+  const send = async () => {
+    setReadFailed(false)
+    // ADR-0519: an address refused after the rename landed says the name was saved.
+    let renamed = false
+    if (newName !== undefined) {
+      await peerCall('rename', () => runAsHuman('peers.rename', { id, name: newName }))
+      renamed = true
+    }
+    if (newAddress !== undefined) {
+      const op = renamed ? 'setAddressAfterRename' : 'setAddress'
+      await peerCall(op, () => runAsHuman('peers.setAddress', { id, address: newAddress }))
     }
   }
+  const save = useDialogSubmit({
+    send: canSave ? send : null,
+    onClose,
+    // The rebase (head): the group stays locked while the list is read, so [Save] sends what is pending after it.
+    onRefused: async wait => {
+      const read = await wait.run(() => usePeerStore.getState().read(), 'rebase')
+      if ('ok' in read && 'failed' in read.ok) setReadFailed(true)
+    },
+  })
 
   return (
     <Dialog
@@ -153,27 +127,13 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
       maxWidth={440}
       boxRef={modalBox}
       onTopAgain={lead}
-      onEscape={() => {
-        if (!wait.waiting) onClose()
-      }}
-      onBack={wait.waiting ? 'must-answer' : onClose}
+      {...save.dialog}
       actions={
         <>
           <Button ref={closeButton} testId="pc-edit-close" onClick={onClose}>
-            {gone || sent ? t('pcLink.close') : t('peers.cancel')}
+            {gone || save.sent ? t('pcLink.close') : t('peers.cancel')}
           </Button>
-          {!gone && (
-            <SendButton
-              kind="main"
-              testId="pc-edit-save"
-              wait={wait}
-              tag="save"
-              disabled={!canSave}
-              label={t('peers.save')}
-              busyLabel={t('pcLink.saving')}
-              onClick={() => void save()}
-            />
-          )}
+          {!gone && <SendButton {...save.button} kind="main" testId="pc-edit-save" label={t('peers.save')} busyLabel={t('pcLink.saving')} />}
         </>
       }
     >
@@ -185,12 +145,12 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           label={t('pcLink.name')}
           help={<Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: name.text.trim() }} />}
           error={!gone && nameError !== null && t(nameError)}
-          readOnly={gone || wait.waiting}
+          readOnly={gone || save.waiting}
           value={name.text}
           onBlur={name.blur}
           onChange={e => {
             name.set(e.target.value)
-            setRefusal(undefined)
+            save.clearNotice()
           }}
         />
       </div>
@@ -211,12 +171,12 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           </>
         }
         disabled={!direct}
-        readOnly={gone || wait.waiting}
+        readOnly={gone || save.waiting}
         value={address.text}
         onBlur={address.blur}
         onChange={e => {
           address.set(e.target.value)
-          setRefusal(undefined)
+          save.clearNotice()
         }}
       />
       <ReadOnlyValue label={t('pcLink.id')} testId="pc-edit-id">
@@ -232,7 +192,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           {t('pcLink.alreadyRemoved')}
         </p>
       )}
-      <NoticeLine notice={refusal} />
+      <NoticeLine notice={save.notice} />
       {readFailed && (
         <p role="status" data-testid="pc-edit-read-failed">
           {t('pcLink.readFailedStale')}

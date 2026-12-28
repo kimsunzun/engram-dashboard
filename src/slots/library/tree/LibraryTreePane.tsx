@@ -11,7 +11,7 @@
 //   a plain folder and a mount are no graph node, so theirs has none (PRD OD6, main's default Q10).
 // ADR-0428
 
-import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, FolderRoot, PackageOpen, RefreshCw, X } from 'lucide-react'
 import { Tree, type NodeApi, type NodeRendererProps, type TreeApi } from 'react-arborist'
 
@@ -22,7 +22,9 @@ import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import { useOpenerPress } from '../../../components/ui/openerPress'
 import { RowMenu } from '../../../components/ui/RowMenu'
+import { focusOnBody } from '../../../components/ui/returnFocus'
 import { SectionHead } from '../../../components/ui/SectionHead'
+import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { useRowHeight } from '../../../device/pointer'
 import { t } from '../../../i18n'
 import { isMenuKey } from '../../../lib/contextMenuKey'
@@ -73,9 +75,12 @@ const RowContext = createContext<RowHandlers | null>(null)
 export default function LibraryTreePane({ number, view, status, actions }: LibraryPaneProps) {
   const folders = useLibraryFolders()
   const headOpen = useLibraryCollapse()[TREE_HEAD_COLLAPSE_ID] ?? true
-  const { ask, dialog } = useConfirm()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const treeEl = () => rootRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null
+  const { ask, dialog } = useConfirm({ fallback: treeEl })
   const [menu, setMenu] = useState<Menu | null>(null)
   const [prompt, setPrompt] = useState<Prompt | null>(null)
+  useDialogReturn(prompt !== null, { fallback: treeEl })
   const [alert, setAlert] = useState<Alert | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   // A rename or remove settles after the shell's notices may have moved the view on.
@@ -241,7 +246,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
   const moreOpener = useOpenerPress(moreOpen)
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-library-tree="">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col" data-library-tree="">
       <div
         className="flex shrink-0 flex-wrap items-center gap-x-0.5 pb-1"
         onContextMenu={e => {
@@ -290,7 +295,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         >
           <Ellipsis aria-hidden="true" />
         </IconButton>
-        <UnsavedDrafts daemonId={status.data?.daemon_id ?? null} />
+        <UnsavedDrafts daemonId={status.data?.daemon_id ?? null} focusFallback={treeEl} />
       </div>
       {alert !== null && (
         // The detail (each path and why) is in the text itself, not a tooltip — a keyboard user reads it too, as in the list's notice.
@@ -425,6 +430,13 @@ function MountTree({
     if (changed) setPass(n => n + 1)
   }
   useEffect(resync)
+
+  // A row that goes with the focus in it (its mount removed or renamed — the answer of a dialog that gave the focus back to it) leaves it to the
+  //   tree, which hands it to a row. Read in render, while the row is still there.
+  const hadFocus = boxRef.current?.contains(document.activeElement) === true
+  useLayoutEffect(() => {
+    if (hadFocus && focusOnBody()) boxRef.current?.querySelector<HTMLElement>('[role="tree"]')?.focus()
+  })
 
   const toggled = (id: string) => {
     const tree = treeRef.current

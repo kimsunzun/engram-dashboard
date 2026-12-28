@@ -15,11 +15,12 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 import '../../../commands/peerCommands' // side-effect: peers.* and phones.* registration
 import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { pressButton } from '../../../components/ui/testing/pressButton'
 import { answerBack } from '../../../device/backLayers'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import PcConnectionTab from './PcConnectionTab'
 import { groupId } from './peerUi'
-import { advance, click, daemon, isOff, push, state, type } from './testing/dialogFixtures'
+import { advance, click, daemon, isOff, pc, push, state, type } from './testing/dialogFixtures'
 
 const PHONE = 'd'.repeat(56) + '77777777'
 const OTHER = 'c'.repeat(56) + '4e0a4e0a'
@@ -112,6 +113,47 @@ describe('a phone that asks', () => {
     expect(within(el('phone-add-overlay')).getByRole('status').textContent).toContain('Engram did not answer in time.')
     push(state({ phones: [phone()] }))
     expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
+  })
+
+  it.each(['the list, then the dialog', 'the dialog, then the list'])('added, its [Add] goes and the focus stays on the page: %s', async order => {
+    let answer = (_: unknown) => {}
+    daemon.answers['phone.add'] = () => new Promise(resolve => (answer = resolve))
+    await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    pressButton(el('phone-knock-add'))
+    await act(async () => {})
+    await click(el('phone-add-submit'))
+    const listed = () => push(state({ phones: [phone()] }))
+    if (order.startsWith('the list')) {
+      listed()
+      expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
+      expect(document.activeElement).toBe(el('phone-more'))
+    } else {
+      await act(async () => answer({}))
+      expect(document.activeElement).toBe(el('phone-knock-add'))
+      listed()
+      expect(screen.queryByTestId('phone-knock-add')).toBeNull()
+      // The section hands it on by itself (`KnocksSection`).
+      expect(document.activeElement).toBe(within(el('phone-knocks')).getByRole('heading'))
+    }
+  })
+
+  it.each(['the list, then the dialog', 'the dialog, then the list'])('a PC nearby that was added: the focus goes to its row when its [Add] has gone: %s', async order => {
+    const other = pc('online', { id: OTHER, name: 'laptop' })
+    const near = { nearby: [{ id: OTHER, name: 'laptop', addresses: [], last_seen_ms: NOW }], network: { ...state().network!, enabled: false } }
+    daemon.answers['peer.add'] = () => ({ outcome: 'applied', request: null, message: 'm', entry: 'e1' })
+    await mount(state(near))
+    pressButton(el('pc-nearby-add'))
+    await act(async () => {})
+    if (order.startsWith('the list')) push(state({ pcs: [other] }))
+    // With no link up the add waits for no PC, so its answer closes the dialog.
+    await click(el(order.startsWith('the list') ? 'pc-add-close' : 'pc-add-submit'))
+    expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
+    if (!order.startsWith('the list')) {
+      expect(document.activeElement).toBe(el('pc-nearby-add'))
+      push(state({ pcs: [other] }))
+    }
+    expect(screen.queryByTestId('pc-nearby-add')).toBeNull()
+    expect(document.activeElement).toBe(el('pc-more'))
   })
 
   it('[Ignore] sends phone.ignore', async () => {

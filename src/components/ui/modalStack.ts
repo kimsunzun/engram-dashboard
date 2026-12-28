@@ -18,7 +18,10 @@
 // ★It also knows whether a modal is open or has just closed★ and tells a modal so as it registers (`onRegistered`) — the one place that does,
 //   so a dialog that comes up right after another holds its input with no flag passed along by the callers (`inputGate.ts`).
 
-import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
+import { createContext, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
+
+import { POPUP_SELECTOR } from '../../keymap/areas'
+import { viewportRect, type Rect } from './floatingPlacement'
 
 const MODAL_LIVE_ATTR = 'data-modal-live'
 
@@ -30,9 +33,23 @@ export const MODAL_LIVE = { [MODAL_LIVE_ATTR]: '' } as const
 /** CSS variable = the current height of the window's title row, which a modal's overlay starts below; unset in a window without one. */
 export const TITLE_ROW_HEIGHT_VAR = '--title-row-height'
 
+/** The window below its title row, which stays free to press and to move the window by (ADR-0540); a window without one = all of it. */
+export function belowTitleRow(): Rect {
+  const height = parseFloat(document.documentElement.style.getPropertyValue(TITLE_ROW_HEIGHT_VAR))
+  return { ...viewportRect(), top: Number.isNaN(height) ? 0 : height }
+}
+
+/**
+ * Where the menus, popovers and tooltips opened from inside a dialog render (`FloatingLayer`): an element of that dialog's overlay, so they are
+ * usable while everything outside the overlay is inert, and above the dialog. `null` = not in a dialog: the document body.
+ */
+export const ModalBoxesContext = createContext<HTMLElement | null>(null)
+
 export interface ModalLayerOptions {
   /** The dialog box inside the overlay — a press anywhere else is outside; absent = the whole overlay is the box. */
   box?: () => HTMLElement | null
+  /** Holds what was opened from the box (`ModalBoxesContext`): a press there is not outside. */
+  boxes?: HTMLElement
   /** This modal was put on the stack; `sinceOther` = how long ago (ms) another modal of this window was open, 0 = one is. */
   onRegistered?: (sinceOther: number) => void
   /** This modal is on top again (a modal above it closed). */
@@ -80,6 +97,12 @@ export function isTopModal(overlay: HTMLElement | null): boolean {
   return overlay !== null && stack[stack.length - 1]?.overlay === overlay
 }
 
+/** Whether a modal covers `el`: one is open and `el` is not in the topmost one. */
+export function isUnderModal(el: Element): boolean {
+  const top = stack[stack.length - 1]
+  return top !== undefined && !top.overlay.contains(el)
+}
+
 // ADR-0540: a live title-row button has no inert ancestor under a modal — without the stack check a popup closing beneath another modal
 //   would hand it the focus.
 // ADR-0547 decision 6: a dialog that closes over a question that came up by itself must not hand the focus to one of its buttons.
@@ -101,19 +124,21 @@ function isModal(node: Node): boolean {
   return stack.some(({ overlay }) => overlay.contains(node))
 }
 
-/** The top modal when `target` is outside its box. */
+/** The top modal when `target` is outside its box and what was opened from it. */
 function topOutside(target: EventTarget | null): ModalLayerOptions | null {
   const top = stack[stack.length - 1]
   if (!top) return null
   const options = top.options()
   const box = options.box?.() ?? top.overlay
-  return target instanceof Node && box.contains(target) ? null : options
+  return target instanceof Node && (box.contains(target) || options.boxes?.contains(target)) ? null : options
 }
 
 function onPress(e: MouseEvent): void {
   const top = topOutside(e.target)
   if (top === null) return
   e.preventDefault()
+  // One press closes one thing: a popup open in the modal closes on it by itself.
+  if (top.boxes?.querySelector(POPUP_SELECTOR)) return
   // Primary only: a right press would leave its contextmenu to land beneath the closed overlay.
   if (e.button === 0) top.onOutsidePress?.()
 }

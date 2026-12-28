@@ -215,7 +215,7 @@ pub(crate) fn run() {
                         local_link = Some(local);
                         link
                     },
-                    windows: std::sync::Arc::new(crate::pc::windows::popout::OwnedWindowHost {
+                    windows: std::sync::Arc::new(crate::pc::windows::popout::TauriWindowHost {
                         app: app.handle().clone(),
                     }),
                     window_control: std::sync::Arc::new(

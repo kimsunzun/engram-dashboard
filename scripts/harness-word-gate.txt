@@ -131,7 +131,7 @@ src-tauri/src/bus/slot_verbs.rs@slot_content · usage-chain · T-263
 src/api/types.ts@AgentBackendKind · usage-chain · T-263
 src/commands/usageCommands.ts · usage-chain · T-263
 src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
-src/commands/tabCommands.ts@USAGE_SHOW_FIELDS · usage-chain · T-263
+src/api/slotContentKinds.ts@USAGE_SHOW_FIELDS · usage-chain · T-263
 src/components/slot/UsageSlot.tsx · usage-chain · T-263
 src/components/slot/VendorIcon.tsx · usage-chain · T-263
 src/store/usageStore.ts · usage-chain · T-263
@@ -151,6 +151,13 @@ crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · p
 crates/engram-dashboard-agent/src/commands/tests.rs · test-module · permanent
 crates/engram-dashboard-agent/src/library_commands/fake.rs · test-module · permanent
 crates/engram-dashboard-agent/src/library_commands/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/activation/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/activation_verdict/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/launch_notices/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/preparing/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/session_handle/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/spawn/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/manager/tests.rs · test-module · permanent
 crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
 crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent

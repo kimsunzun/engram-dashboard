@@ -47,6 +47,7 @@ import type { AgentPresetsOk, PresetGetOk, ProblemRow } from '../../api/busTypes
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { setLanguage } from '../../i18n'
 import { ko } from '../../i18n/ko'
+import { pressButton } from '../../components/ui/testing/pressButton'
 import { clearLibraryQueriesForTest } from '../library/libraryQueries'
 import AgentPresetsSlot from './AgentPresetsSlot'
 import { resetAgentPresetsCollapseForTest } from './agentPresetsCollapse'
@@ -257,6 +258,47 @@ describe('AgentPresetsSlot — a claude agent', () => {
     expect(row('review.yaml').getAttribute('data-expanded')).toBe('true')
     expect(document.activeElement).toBe(row('rules.md'))
     expect(row('rules.md').querySelector('[data-row-mark="blocking"]')).toBeTruthy()
+  })
+
+  describe('a problem line whose row is drawn only after the person went on', () => {
+    const lines = () => within(problemList()!).getAllByRole('button')
+    async function pressThen(goOn: () => void): Promise<void> {
+      let read!: (view: PresetGetOk) => void
+      answer(`preset.get ${ATTACHED}`, () => new Promise(resolve => (read = resolve)))
+      answer('agent.presets', agentView({ problems: [{ kind: 'broken', item: 'team/rules.md', via: [ATTACHED], code: 'yaml-syntax', args: {} }] }))
+      await mount()
+      pressButton(lines()[0])
+      await advance()
+      goOn()
+      await advance()
+      read(ATTACHED_VIEW)
+      await advance()
+      expect(row('rules.md')).toBeTruthy()
+    }
+
+    it('leaves the search popover opened meanwhile open, with the typed term and the focus', async () => {
+      const field = () => screen.getByRole<HTMLInputElement>('searchbox')
+      await pressThen(() => {
+        pressButton(within(area('Presets')).getByRole('button', { name: 'Add to Presets' }))
+        fireEvent.change(field(), { target: { value: 'typed' } })
+      })
+      expect(field().value).toBe('typed')
+      expect(document.activeElement).toBe(field())
+    })
+
+    it('leaves the focus on another control of the editor', async () => {
+      await pressThen(() => act(() => folderInput().focus()))
+      expect(document.activeElement).toBe(folderInput())
+      // The request is over: nothing jumps later.
+      act(() => folderInput().blur())
+      await advance()
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('takes the focus while it is still on the line', async () => {
+      await pressThen(() => {})
+      expect(document.activeElement).toBe(row('rules.md'))
+    })
   })
 
   it('a not-found attached preset is a dotted "Not found" row with ⚠ "will be skipped"', async () => {
@@ -800,6 +842,37 @@ describe('AgentPresetsSlot — folding keeps what an area holds', () => {
     await advance()
     expect(row('review.yaml').getAttribute('data-expanded')).toBe('true')
     expect(document.activeElement).toBe(row('rules.md'))
+  })
+
+  it('a working-folder line whose area opens after the person went on leaves the search popover open and the focus in it', async () => {
+    answer('agent.launchBlocks', { agent_id: AGENT, name: 'reviewer', reasons: [{ kind: 'missing', item: 'working-folder:D:/work', via: [], code: 'workspace-not-found', args: { cwd: 'D:/work', why: 'missing' } }] })
+    shell.collapse = { working_folder: true, presets: false }
+    let opened!: () => void
+    const answerShell = shell.invoke.getMockImplementation()!
+    shell.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'library_screen_command') await new Promise<void>(resolve => (opened = resolve))
+      return answerShell(cmd, args)
+    })
+    await mount()
+    const line = within(problemList()!).getByRole('button')
+    const pressLine = async () => {
+      pressButton(line)
+      await advance()
+    }
+    await pressLine()
+    pressButton(within(area('Presets')).getByRole('button', { name: 'Add to Presets' }))
+    const field = screen.getByRole<HTMLInputElement>('searchbox')
+    fireEvent.change(field, { target: { value: 'typed' } })
+    opened()
+    await advance()
+    await advance()
+    expect(folderInput().closest('[hidden]')).toBeNull()
+    expect(field.isConnected).toBe(true)
+    expect(document.activeElement).toBe(field)
+    // The same line takes the focus to the field when nothing came between.
+    fireEvent.keyDown(field, { key: 'Escape' })
+    await pressLine()
+    expect(document.activeElement).toBe(folderInput())
   })
 
   it('a problem line in a folded area whose open can be followed neither by a listener nor by a read says why', async () => {

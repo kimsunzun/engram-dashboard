@@ -12,9 +12,8 @@ use crate::commands::layout::{RouterSubs, TauriEvents};
 use crate::commands::tab_drop::TauriDropShell;
 use crate::daemon_client::DaemonClient;
 use crate::layout::labels::PopupCounter;
-use crate::layout::{LayoutState, WindowAttrs};
+use crate::layout::{LayoutState, WindowAttrs, WindowHost};
 use crate::output_router::OutputRouter;
-use crate::pc::windows::popout::TauriWindowHost;
 use crate::tab_drop::plan::{InputNow, PhysPoint, TopAt};
 use crate::tab_drop::wire::{DropTo, TabDrop, TabDropReply};
 use crate::tab_drop::{self, Arrival, DropBook, DropPorts};
@@ -35,6 +34,7 @@ pub async fn tab_drop(
     router: State<'_, Arc<OutputRouter>>,
     counter: State<'_, Arc<PopupCounter>>,
     client: State<'_, Arc<DaemonClient>>,
+    host: State<'_, Arc<dyn WindowHost>>,
     drop: TabDrop,
 ) -> Result<TabDropReply, String> {
     let caller = window.label().to_owned();
@@ -64,7 +64,7 @@ pub async fn tab_drop(
             client: &client,
         },
         events: &TauriEvents { app: &app },
-        host: &TauriWindowHost { app: &app },
+        host: &**host,
         labels: &**counter,
         shell: &TauriDropShell { app: &app },
     };

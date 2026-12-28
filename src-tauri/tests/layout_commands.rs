@@ -62,10 +62,10 @@ use engram_dashboard_lib::layout::window_ctl::{
 };
 use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
-    tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
-    SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SplitRatioOutcome, SubscriptionSync,
-    UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowHost, WindowPlace, WindowTabsPayload,
-    MAIN_WINDOW_LABEL,
+    tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SettingsTabId,
+    SlotContent, SpareClaim, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied,
+    SplitRatioOutcome, SubscriptionSync, UiMetrics, ViewManager, ViewSnapshot, WindowBounds,
+    WindowHost, WindowPlace, WindowTabsPayload, MAIN_WINDOW_LABEL,
 };
 use engram_dashboard_lib::settings::{
     SettingItem, SettingsEvents, SettingsService, SettingsSnapshot, THEME_DEFAULT,
@@ -1200,6 +1200,106 @@ fn every_declaration_carries_a_usable_json_shape() {
 #[test]
 fn no_two_declarations_claim_the_same_name() {
     assert_eq!(duplicate_command_names(), Vec::<&str>::new());
+}
+
+/// The words of the enum field at `pointer` in a declaration's schema.
+fn enum_words(schema: &str, pointer: &str) -> BTreeSet<String> {
+    let shape: serde_json::Value = serde_json::from_str(schema).expect("the schema is JSON");
+    shape
+        .pointer(pointer)
+        .and_then(|words| words.as_array())
+        .unwrap_or_else(|| panic!("no enum at {pointer}: {shape}"))
+        .iter()
+        .map(|word| word.as_str().expect("an enum word").to_owned())
+        .collect()
+}
+
+/// The slot kinds an agent may place (`SlotContentKind`).
+fn placeable_kinds() -> BTreeSet<String> {
+    let spec = spec_of("layout.setSlotContent").expect("is declared");
+    enum_words(spec.args_schema, "/properties/content/enum")
+}
+
+/// The slot kinds the layout rows tell (`SlotKind`).
+fn row_kinds() -> BTreeSet<String> {
+    let spec = spec_of("layout.get").expect("is declared");
+    enum_words(
+        spec.ok_schema,
+        "/properties/rows/items/properties/content/enum",
+    )
+}
+
+/// The compiler forces a new `SlotContent` variant into `SlotKind` only — left out of `SlotContentKind`, agents would see the kind and not be able to place it.
+// ADR-0428
+#[test]
+fn every_slot_content_variant_can_be_placed_and_is_told_by_the_rows() {
+    // The TypeScript text comes from the type itself, so it holds every variant: `{ "type": "agent_list" } | …`.
+    let variants: BTreeSet<String> = <SlotContent as ts_rs::TS>::inline()
+        .split("\"type\": \"")
+        .skip(1)
+        .map(|rest| {
+            let tag = rest.split('"').next().expect("a closing quote");
+            tag.split('_')
+                .map(|part| part[..1].to_uppercase() + &part[1..])
+                .collect::<String>()
+        })
+        .collect();
+
+    assert_eq!(placeable_kinds(), variants);
+    let mut told = variants;
+    told.insert("Unknown".to_owned());
+    assert_eq!(row_kinds(), told);
+}
+
+/// The help body agents read (`engram help`).
+fn help_text() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../prompts/engram-help.md");
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The `a|b|c` list the help body writes right after `before`, up to its closing bracket.
+fn help_list(help: &str, before: &str) -> BTreeSet<String> {
+    let (_, rest) = help
+        .split_once(before)
+        .unwrap_or_else(|| panic!("the help body lacks {before}"));
+    let list = rest.split(['>', ')']).next().expect("a closing bracket");
+    list.split('|').map(str::to_owned).collect()
+}
+
+#[test]
+fn the_help_body_lists_every_slot_kind_and_every_settings_tab() {
+    let help = help_text();
+    assert_eq!(
+        help_list(&help, "{tool} layout.setSlotContent <area> --content <"),
+        placeable_kinds()
+    );
+    assert_eq!(help_list(&help, " content("), row_kinds());
+
+    let tabs: BTreeSet<String> = SettingsTabId::ALL
+        .iter()
+        .map(|tab| tab.id().to_owned())
+        .collect();
+    assert_eq!(help_list(&help, "[--settings_tab <"), tabs);
+    assert_eq!(help_list(&help, "{tool} settings.open [--tab <"), tabs);
+}
+
+#[test]
+fn the_help_body_names_every_shell_command() {
+    // Left out: the help has agents name an area by `--at <word>`, which takes the words this command resolves, with no query for an id first.
+    // ADR-0307
+    const LEFT_OUT: [&str; 1] = ["slot.resolveSpatial"];
+    let help = help_text();
+    let missing: Vec<&str> = COMMAND_SPECS
+        .iter()
+        .map(|spec| spec.name)
+        .filter(|name| {
+            !help
+                .split(&format!("{{tool}} {name}"))
+                .skip(1)
+                .any(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '.'))
+        })
+        .collect();
+    assert_eq!(missing, LEFT_OUT);
 }
 
 // ── (B) Delivery ─────────────────────────────────────────────────────────────────

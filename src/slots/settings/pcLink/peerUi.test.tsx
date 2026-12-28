@@ -1,5 +1,5 @@
 // peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab, its dialogs and the
-// approval popup): the button that waits (`SendButton`), the two-step button (`ConfirmButton`), the question drawn from the daemon's fields
+// approval popup): the two-step button (`ConfirmButton`), the question drawn from the daemon's fields
 // (`RequestBody`), the answers that name its asking, and which notice a new ID gets — by the operation the daemon's answer names
 // (`id_change`), not by the button pressed or the state (`noticeOf`, `NoticeLine`); and a refusal's line by its tagged operation, code
 // and reason (`peerCall`, `refusalLine` — ADR-0519).
@@ -21,7 +21,6 @@ import {
   ProblemText,
   RequestBody,
   RequestButtons,
-  SendButton,
   groupId,
   noticeOf,
   peerCall,
@@ -38,20 +37,6 @@ afterEach(() => {
 })
 
 const waitOf = (over: Partial<DaemonWait> = {}): DaemonWait => ({ run: vi.fn(), waiting: false, showing: false, tag: null, ...over })
-
-describe('SendButton', () => {
-  const button = (wait: DaemonWait) => <SendButton wait={wait} tag="yes" label="Allow" busyLabel="Allowing…" testId="btn" onClick={() => {}} />
-
-  it('is off while its group waits, and says so only once its own run shows', () => {
-    const { rerender } = render(button(waitOf({ waiting: true, tag: 'yes' })))
-    const btn = screen.getByTestId('btn')
-    expect([btn.textContent, btn.getAttribute('aria-disabled'), btn.getAttribute('aria-busy')]).toEqual(['Allow', 'true', 'true'])
-    rerender(button(waitOf({ waiting: true, showing: true, tag: 'yes' })))
-    expect(btn.textContent).toBe('Allowing…')
-    rerender(button(waitOf({ waiting: true, showing: true, tag: 'no' })))
-    expect([btn.textContent, btn.getAttribute('aria-disabled'), btn.getAttribute('aria-busy')]).toEqual(['Allow', 'true', null])
-  })
-})
 
 describe('ConfirmButton', () => {
   function mountConfirm() {

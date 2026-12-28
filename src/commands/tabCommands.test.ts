@@ -477,6 +477,27 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [{ type: 'agent' }, 'agent variant requires a string agent_id'],
+    [{ type: 'agent_presets', agent_id: '' }, 'agent_presets variant requires a string agent_id'],
+    [{ type: 'settings', tab: 3 }, 'settings variant requires a string tab'],
+    [{ type: 'library', number: 1.5 }, 'library variant requires an integer number'],
+    [{ type: 'library', number: '1' }, 'library variant requires an integer number'],
+    [{ type: 'usage', show_codex: 1 }, 'show_codex of the usage variant must be a boolean'],
+  ])('a refused shape names the command, the field and what was sent: %j', (content, reason) => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content })).toThrow(
+      new Error(`[layout.setSlotContent] ${reason} (got: ${JSON.stringify(content)})`),
+    )
+    expect(setSlotContentSpy).not.toHaveBeenCalled()
+  })
+
+  it('library and agent_presets variants pass the whitelist with their field', () => {
+    for (const content of [{ type: 'library', number: 2 }, { type: 'agent_presets', agent_id: 'a-1' }]) {
+      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content })
+      expect(setSlotContentSpy).toHaveBeenLastCalledWith('v1', 's1', content)
+    }
+  })
+
   it('only the letter case is folded — a different spelling still throws', () => {
     expect(() =>
       run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'agentlist' } }),

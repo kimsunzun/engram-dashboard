@@ -178,7 +178,6 @@
 
 /* Inside the popup — its frame is `PopupSurface`'s; placement, cap, scrolling and the tooltip's clipping are `FloatingLayer`'s (ADR-0429). */
 .rg-popup {
-  z-index: 10000;
   padding: 8px 10px;
   line-height: 1.5;
   white-space: pre-wrap;

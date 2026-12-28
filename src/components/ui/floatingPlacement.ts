@@ -26,12 +26,14 @@ export type Side = 'top' | 'bottom' | 'left' | 'right'
  * What the floating box attaches to.
  * - `point` — a pointer position (context menus): opens toward the lower right, `gap` away on both axes; each axis flips on its own.
  * - `side` — an element's rectangle: on `side` of it, aligned with its start (top for left/right, left for top/bottom); flips to the opposite side.
+ *   `corner` (top/bottom) = placed as a menu opened at the rectangle's lower left corner, but clear of the rectangle when it flips up: `gap`
+ *   away and flipping on the horizontal axis too, and pushed from that corner when neither side fits (the usage popup).
  * - `fullHeight` — the detail card: placed on `side` of `rect` like `side`, but fixed vertically to `area` (top = area top, height = area height, both kept inside the boundary).
  *   `area` may be other than `rect` — the window around an agent slot, or the library's right-hand area the card attaches to.
  */
 export type FloatingAnchor =
   | { kind: 'point'; x: number; y: number }
-  | { kind: 'side'; rect: Rect; side: Side }
+  | { kind: 'side'; rect: Rect; side: Side; corner?: boolean }
   | { kind: 'fullHeight'; rect: Rect; side: 'left' | 'right'; area: Rect }
 
 export interface PlaceRequest {
@@ -77,35 +79,22 @@ export function placeFloating({ anchor, size, boundary, gap = ANCHOR_GAP }: Plac
     }
     return { left, top: alignOnAxis(rect.top, size.height, boundary.top, boundary.bottom) }
   }
+  if (anchor.kind === 'side' && anchor.corner) {
+    return {
+      left: placeOnAxis(rect.left, rect.left, size.width, boundary.left, boundary.right, gap, false),
+      top: placeOnAxis(rect.top, rect.bottom, size.height, boundary.top, boundary.bottom, gap, before, rect.bottom),
+    }
+  }
   return {
     left: alignOnAxis(rect.left, size.width, boundary.left, boundary.right),
     top: placeOnAxis(rect.top, rect.bottom, size.height, boundary.top, boundary.bottom, gap, before),
   }
 }
 
-/**
- * The menu placement of a pointer-opened menu inside the window — `placeFloating` with a `point` anchor. The anchor stays `ANCHOR_GAP` outside the menu whichever way it is placed (Bug1).
- */
-export function clampMenuPosition(
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  vw: number,
-  vh: number,
-): { top: number; left: number } {
-  const { top, left } = placeFloating({
-    anchor: { kind: 'point', x, y },
-    size: { width: w, height: h },
-    boundary: { left: 0, top: 0, right: vw, bottom: vh },
-  })
-  return { top, left }
-}
-
 // ★Flip, do not push★: pushing moves the anchor *inside* the box and puts an item under the cursor; one double-click on a menu opened at the pointer would then run the item under it (Close removes the slot). Flipping keeps the anchor outside in any direction.
 // ★gap is added in both directions (ADR-0143 decision 4)★: merely touching the corner lets a double-click's second click land on an item — the gap is applied in this one helper so both axes and directions share the rule.
-// Only when it still leaves the boundary after flipping (box larger than the room on either side) does it fall back to pushing from the anchor's start — "stays on screen" then beats the anchor rule.
-function placeOnAxis(start: number, end: number, size: number, min: number, max: number, gap: number, preferBefore: boolean): number {
+// Only when it still leaves the boundary after flipping (box larger than the room on either side) does it fall back to pushing from the anchor's start (`from`) — "stays on screen" then beats the anchor rule.
+function placeOnAxis(start: number, end: number, size: number, min: number, max: number, gap: number, preferBefore: boolean, from = start): number {
   const after = end + gap
   const before = start - gap - size
   // Both edges are checked: an anchor outside the boundary (a boundary that is not the window, or a window shrunk past it) must not place the box outside too.
@@ -113,7 +102,7 @@ function placeOnAxis(start: number, end: number, size: number, min: number, max:
   const fitsBefore = before >= min && before + size <= max
   if (preferBefore ? fitsBefore : fitsAfter) return preferBefore ? before : after
   if (preferBefore ? fitsAfter : fitsBefore) return preferBefore ? after : before
-  return shiftInside(start, size, min, max)
+  return shiftInside(from, size, min, max)
 }
 
 /** Cross axis of an element anchor: aligned with the anchor's start while that fits, else pushed inside. */

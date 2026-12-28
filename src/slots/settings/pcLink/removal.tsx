@@ -7,6 +7,7 @@ import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait, type DaemonWait } from '../../../components/ui/daemonWait'
+import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { groupId, NoticeLine, Outside, peerCall, Sentence, type LineKey, type Notice } from './peerUi'
 import { sectionOf } from './rowParts'
@@ -26,7 +27,7 @@ export interface Removal {
   /** The attribute of a row that holds its entry's ID, and the `testId` of the row's ⋮. */
   row: string
   more: string
-  /** What takes the focus when the row it was in has gone. */
+  /** What takes the focus when the row it was in has gone ([`heirOf`]). */
   heir: string
 }
 
@@ -59,6 +60,18 @@ export const PHONE_REMOVAL: Removal = {
   heir: 'phone-access',
 }
 
+/** Where the focus goes when a row of the list has gone. A phone's page has no [Add PC] over the other PCs: there it is the ⋮ of the PC they are read from. */
+function heirOf(page: RefObject<HTMLElement | null>, what: Removal): HTMLElement | null {
+  return sectionOf(page, what.heir) ?? sectionOf(page, 'phone-pc-more')
+}
+
+/** The ⋮ of the row of `id`; with no such row, the list's heir — WAI-ARIA APG dialog pattern: the focus goes to the invoking element, or to one in the
+ *  logical work flow when it no longer exists. */
+export function rowOrHeir(page: RefObject<HTMLElement | null>, what: Removal, id: string | null): HTMLElement | null {
+  const row = [...(page.current?.querySelectorAll<HTMLElement>(`[${what.row}]`) ?? [])].find(el => el.getAttribute(what.row) === id)
+  return row?.querySelector<HTMLElement>(`[data-testid="${what.more}"]`) ?? heirOf(page, what)
+}
+
 interface Removable {
   id: string
   name: string
@@ -89,25 +102,17 @@ export function RemovableRows<E extends Removable>({
 }) {
   // The entry whose remove confirm is open, named as its row showed it when Remove… was pressed.
   const [asking, setAsking] = useState<Removable | null>(null)
-  const wasAsking = useRef<string | null>(null)
   // A row went with the focus inside it (its ⋮ after a confirm closed, say): the focus goes to the list's heir, not to the body.
   const focusLost = useRef(false)
   useLayoutEffect(() => {
     if (!focusLost.current) return
     focusLost.current = false
-    const heir = sectionOf(page, what.heir)
+    const heir = heirOf(page, what)
     if (heir && heir.closest('[inert]') === null) heir.focus()
   })
-  // Back to the row's ⋮ once the confirm is gone and the window is no longer inert; with the row gone, to the heir — WAI-ARIA
-  //   APG dialog pattern: focus goes to the invoking element, or to one in the logical work flow when it no longer exists.
-  useEffect(() => {
-    const was = wasAsking.current
-    wasAsking.current = asking?.id ?? null
-    if (was === null || asking !== null) return
-    const rowEl = [...(page.current?.querySelectorAll<HTMLElement>(`[${what.row}]`) ?? [])].find(el => el.getAttribute(what.row) === was)
-    const back = rowEl?.querySelector<HTMLElement>(`[data-testid="${what.more}"]`) ?? sectionOf(page, what.heir)
-    back?.focus()
-  }, [asking]) // eslint-disable-line react-hooks/exhaustive-deps
+  const asked = useRef<string | null>(null)
+  if (asking !== null) asked.current = asking.id
+  useDialogReturn(asking !== null, { fallback: () => rowOrHeir(page, what, asked.current) })
   const listed = entries.map(entry => entry.id)
   return (
     // The open confirm's entry keeps its guard once no longer listed, so its [Remove] can be pressed again after no answer (`RemoveConfirm`).

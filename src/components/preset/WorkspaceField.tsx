@@ -21,6 +21,7 @@ import { refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { Button } from '../ui/Button'
 import { TextField } from '../ui/Field'
 import { FIELD_ROW_BUTTONS, FIELD_ROW_FAILURE } from './EditorSection'
+import { mayTakeRequestedFocus } from './lateFocus'
 import { failureText } from './presetWords'
 
 /** `workspace-not-found`'s `why` when the folder did not answer in time (agent `launch.rs` `STAT_TIMED_OUT`). */
@@ -84,7 +85,7 @@ export interface WorkspaceFieldProps {
   cwd: string
   /** `workspace_lock` — `null` = it can be changed. */
   lock: string | null
-  /** A problem line about the working folder was pressed: the field takes the focus, then calls `onFocused`. */
+  /** A problem line about the working folder was pressed: the field takes the focus, unless the person went on meanwhile, then calls `onFocused`. */
   focusRequested: boolean
   onFocused: () => void
 }
@@ -107,7 +108,9 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
 
   useEffect(() => {
     if (!focusRequested) return
-    inputRef.current?.focus()
+    // A folded area opens first, by the shell's answer.
+    const field = inputRef.current
+    if (field !== null && mayTakeRequestedFocus(field)) field.focus()
     onFocused()
   }, [focusRequested, onFocused])
 

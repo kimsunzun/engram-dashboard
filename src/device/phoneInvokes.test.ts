@@ -2,6 +2,7 @@
 // Every invoke the page names exists on a phone, or stands here with what the page does instead. A new one that only a PC has fails this test until its
 //   caller is dealt with on a phone. Read from the sources: neither side can be asked at run time. A name that cannot be read (built
 //   at run time) fails it too.
+// The invokes the PC and the phone each define are compared as well: a PC build does not compile the phone's, so nothing else tells that the two grew apart.
 // ADR-0551
 
 import ts from 'typescript'
@@ -11,7 +12,7 @@ const ROOT = `${ts.sys.getCurrentDirectory().replace(/\\/g, '/')}/`
 function read(path: string): string {
   const text = ts.sys.readFile(ROOT + path)
   if (text === undefined) throw new Error(`cannot read ${path}`)
-  return text
+  return text.replace(/\r\n/g, '\n')
 }
 
 /** What a phone's shell does not have. */
@@ -28,12 +29,37 @@ const PC_ONLY: Record<string, string> = {
   report_max_button_rect: 'no window buttons are drawn',
 }
 
+/** What only a phone's shell has. */
+const PHONE_ONLY = [
+  'app_to_background',
+  'phone_link_ask_again',
+  'phone_link_new_id',
+  'phone_link_remove_pc',
+  'phone_link_set_methods',
+  'phone_link_set_pc',
+  'phone_link_state',
+  'report_start',
+]
+
+/** Where an invoke of the phone differs from the PC's of the same name (`differences`). Tauri drops an argument that a command does not declare. */
+const DIFFERS: Record<string, string[]> = {
+  // It asks the PC instead of starting a daemon. The page uses no answer of either and takes both forms of a refusal (`daemonControl.ts`).
+  daemon_start: ['PC only: timeout_ms: Option<u64>', 'PC only: console: Option<bool>', 'answer: DaemonInfoDto | ()', 'refusal: StartFailure | String'],
+  // The system sizes the window.
+  report_window_min_width: ['PC only: width: u32', 'PC only: height: u32', 'PC only: seq: u32', 'PC only: epoch: u64'],
+  // The page shows the reasons, not a window beside the row.
+  show_launch_blocked: ['PC only: anchor: Option<BlockAnchor>'],
+  // No window is made ahead of its use.
+  webview_painted: ['PC only: generation: Option<u32>'],
+  window_role: ['PC only: adoptable: bool'],
+}
+
 /** The entries of the handler list that starts at `marker`, without paths. */
 function handlers(source: string, marker: string): string[] {
   const start = source.indexOf(marker)
   if (start < 0) throw new Error(`no ${marker}`)
-  const list = source.slice(start + marker.length, source.indexOf(']', start)).replace(/#\[[^\]]*\]|\/\/.*$/gm, '')
-  return [...list.matchAll(/(\w+)\s*(?:,|$)/g)].map(m => m[1])
+  const list = source.slice(start + marker.length).replace(/#\[[^\]]*\]|\/\/.*$/gm, '')
+  return [...list.slice(0, list.indexOf(']')).matchAll(/(\w+)\s*(?:,|$)/g)].map(m => m[1])
 }
 
 /** The page's own sources, without tests and their helpers. */
@@ -95,6 +121,79 @@ function invokes(path: string, text = read(path)): { names: string[]; unread: st
   return { names, unread }
 }
 
+/** The sources of one side's folder of the shell, as one text. */
+const side = (folder: string) =>
+  ts.sys
+    .readDirectory(`${ROOT}src-tauri/src/${folder}`, ['.rs'])
+    .map(path => read(path.replace(/\\/g, '/').slice(ROOT.length)))
+    .join('\n')
+
+/** What the page sees of a command; `refusal` is absent where it never refuses. */
+interface Command {
+  args: string[]
+  answer: string
+  refusal?: string
+}
+
+/** Splits at the commas that stand in no bracket. */
+function parts(list: string): string[] {
+  const found = ['']
+  let depth = 0
+  for (const [piece] of list.matchAll(/->|[^]/g)) {
+    if ('<([{'.includes(piece)) depth++
+    if ('>)]}'.includes(piece)) depth--
+    if (piece === ',' && depth === 0) found.push('')
+    else found[found.length - 1] += piece
+  }
+  return found.map(part => part.trim()).filter(part => part !== '')
+}
+
+/** The commands a Rust source declares (as rustfmt writes them), without the parameters Tauri fills in. Throws at one it cannot read whole: a part left out would pass as no difference. */
+function commands(source: string): Map<string, Command> {
+  const found = new Map<string, Command>()
+  const code = source.replace(/\/\/.*$/gm, '')
+  const declared = /^#\[tauri::command\]\n(?:(?:#\[.*| *)\n)*(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)\(([^]*?)\)(?: -> ([^{]+?))? \{/gm
+  const plain = (type: string) => type.replace(/\s+/g, ' ').replace(/< /g, '<').replace(/,? >/g, '>').replace(/\b\w+::/g, '').trim()
+  for (const [, name, params, returns] of code.matchAll(declared)) {
+    // Two forms of one command, each under its own cfg.
+    if (found.has(name)) throw new Error(`${name} is declared twice`)
+    const args = parts(plain(params.replace(/#\[[^\]]*\]/g, ''))).map(arg => arg.replace(/^mut /, ''))
+    for (const arg of args) if (!/^\w+: ./.test(arg)) throw new Error(`${name} has a parameter that is not "name: Type": ${arg}`)
+    const answer = plain(returns ?? '()')
+    const result = /^Result<(.*), (\w+)>$/.exec(answer)
+    found.set(name, {
+      args: args.filter(arg => !/: (?:State<.*|AppHandle|Window|WebviewWindow)$/.test(arg)),
+      answer: result?.[1] ?? answer,
+      refusal: result?.[2],
+    })
+  }
+  const marked = code.split('#[tauri::command').length - 1
+  if (marked !== found.size) throw new Error(`${marked} commands are marked, ${found.size} can be read`)
+  return found
+}
+
+const typesOf = ({ args, answer, refusal }: Command): string[] => [...args, answer, refusal ?? ''].join(' ').match(/\b[A-Z]\w+/g) ?? []
+
+/** For each command both sources declare, what the page would see differently. A type that both name and one of them declares counts too: two types of one name can grow apart. A phone may refuse less than the PC (the page is ready for a refusal), never more or in another form. */
+function differences(pc: string, phone: string): Record<string, string[]> {
+  const found: Record<string, string[]> = {}
+  const onPhone = commands(phone)
+  for (const [name, a] of commands(pc)) {
+    const b = onPhone.get(name)
+    if (b === undefined) continue
+    const lines = [
+      ...a.args.filter(arg => !b.args.includes(arg)).map(arg => `PC only: ${arg}`),
+      ...b.args.filter(arg => !a.args.includes(arg)).map(arg => `phone only: ${arg}`),
+    ]
+    if (a.answer !== b.answer) lines.push(`answer: ${a.answer} | ${b.answer}`)
+    if (b.refusal !== undefined && a.refusal !== b.refusal) lines.push(`refusal: ${a.refusal ?? 'none'} | ${b.refusal}`)
+    const own = (type: string) => [pc, phone].some(source => new RegExp(`\\b(?:struct|enum|type) ${type}\\b`).test(source))
+    lines.push(...new Set(typesOf(a).filter(type => typesOf(b).includes(type) && own(type)).map(type => `not one shared type: ${type}`)))
+    if (lines.length > 0) found[name] = lines
+  }
+  return found
+}
+
 it('the page calls no invoke a phone does not have, but for the ones dealt with', () => {
   const phone = new Set([
     ...handlers(read('src-tauri/src/shell.rs'), 'tauri::generate_handler!['),
@@ -114,4 +213,64 @@ it('a constant that two files give different values is read from its own file, a
   expect(CONSTANTS.get('CMD_GET')?.size).toBeGreaterThan(1)
   expect(invokes('own.ts', "const CMD_GET = 'its_own'\ninvoke(CMD_GET)").names).toEqual(['its_own'])
   expect(invokes('other.ts', 'invoke(CMD_GET)')).toEqual({ names: [], unread: ['other.ts: invoke(CMD_GET)'] })
+})
+
+it('an invoke that the PC and the phone both define is one to the page, but for the differences dealt with', () => {
+  const [pc, phone] = [side('pc'), side('mobile')]
+  const ofPc = handlers(read('src-tauri/src/pc/run.rs'), 'shell::invoke_handler![')
+  const ofPhone = handlers(read('src-tauri/src/mobile/run.rs'), 'shell::invoke_handler![')
+  // A name changed on one side only shows here.
+  expect(ofPhone.filter(name => !ofPc.includes(name)).sort()).toEqual(PHONE_ONLY)
+  // Each is read below.
+  expect([...commands(pc).keys()]).toEqual(expect.arrayContaining(ofPc))
+  expect([...commands(phone).keys()]).toEqual(expect.arrayContaining(ofPhone))
+  expect(differences(pc, phone)).toEqual(DIFFERS)
+})
+
+it('every way in which two commands of one name differ is told', () => {
+  const pc = [
+    '#[tauri::command]',
+    '#[allow(clippy::too_many_arguments)]',
+    'pub async fn drop_it(',
+    '    window: Window,',
+    "    book: tauri::State<'_, Arc<Mutex<Book>>>,",
+    '    at: Option<crate::wire::Place>,',
+    '    w: u32,',
+    ') -> Result<Reply, String> {',
+  ].join('\n')
+  expect([...commands(pc)]).toEqual([['drop_it', { args: ['at: Option<Place>', 'w: u32'], answer: 'Reply', refusal: 'String' }]])
+
+  const phone = (params: string, returns: string, rest = '') => `#[tauri::command]\npub(crate) fn drop_it(${params})${returns} {\n}\n${rest}`
+  const same = 'app: AppHandle, at: Option<Place>, w: u32'
+  expect(differences(pc, phone(same, ' -> Result<Reply, String>'))).toEqual({})
+  // Less refused on the phone is none, more is one.
+  expect(differences(pc, phone(same, ' -> Reply'))).toEqual({})
+  expect(differences(phone(same, ' -> Reply'), pc)).toEqual({ drop_it: ['refusal: none | String'] })
+  for (const [other, line] of [
+    [phone('w: u32', ' -> Reply'), ['PC only: at: Option<Place>']],
+    [phone(`${same}, h: u32`, ' -> Reply'), ['phone only: h: u32']],
+    [phone('at: Option<Place>, w: u64', ' -> Reply'), ['PC only: w: u32', 'phone only: w: u64']],
+    [phone(same, ''), ['answer: Reply | ()']],
+    [phone(same, ' -> Result<Reply, Refusal>'), ['refusal: String | Refusal']],
+    [phone(same, ' -> Reply', 'struct Reply {'), ['not one shared type: Reply']],
+  ] as const) {
+    expect(differences(pc, other)).toEqual({ drop_it: line })
+  }
+})
+
+it.each([
+  ['a comment line', '// Where it was let go, if it was.\n    at: Place'],
+  ['a comment with a signature in it', '// once (at: Place) -> Reply {\n    at: Place'],
+  ['an attribute', '#[allow(unused_variables)]\n    at: Place'],
+  ['mut', 'mut at: Place'],
+])('%s in front of an argument does not hide it', (_, argument) => {
+  const source = `#[tauri::command]\npub fn drop_it(\n    book: State<'_, Arc<Book>>,\n    ${argument},\n    w: u32,\n) -> Reply {`
+  expect(commands(source).get('drop_it')?.args).toEqual(['at: Place', 'w: u32'])
+})
+
+it('a command that cannot be read whole is an error', () => {
+  const command = (params: string) => `#[tauri::command]\nfn drop_it(${params}) {\n}\n`
+  expect(() => commands(command("book: State<'_, Book>, Place { x, y }: Place"))).toThrow('drop_it has a parameter that is not "name: Type": Place { x, y }: Place')
+  expect(() => commands(`#[cfg(windows)]\n${command('w: u32')}#[cfg(unix)]\n${command('w: u64')}`)).toThrow('drop_it is declared twice')
+  expect(() => commands(command('w: u32').replace('command]', 'command(async)]'))).toThrow('1 commands are marked, 0 can be read')
 })

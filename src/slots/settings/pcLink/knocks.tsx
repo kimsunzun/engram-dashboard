@@ -7,9 +7,10 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
+import { SendButton } from '../../../components/ui/SendButton'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
-import { HOLD_MS, NoticeLine, noKeyRepeat, Outside, SendButton, type Notice, type RunCommand } from './peerUi'
+import { HOLD_MS, NoticeLine, noKeyRepeat, Outside, type Notice, type RunCommand } from './peerUi'
 import { ago, AnnouncedName, endOf, sectionOf, useLostFocus } from './rowParts'
 
 export type Knock = PeerState['knocks'][number]

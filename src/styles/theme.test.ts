@@ -1,14 +1,22 @@
 // Theme-wide rules read from the theme.css source: color-scheme is set once on :root; the S25 row-state and state-cue tokens (PRD R60 · SD23) and the
-// notice-band tokens exist in every theme with the same names — a token missing from one theme would fall back to nothing there and its cue would
-// vanish in that theme only.
+// notice-band tokens exist in every theme with the same names, in its own rules or once for all — a token missing from one theme would fall back to nothing
+// there and its cue would vanish in that theme only.
 
 import { describe, expect, it } from 'vitest'
 
-// Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
-declare function require(id: string): { readFileSync(p: string, enc: string): string }
-declare const process: { cwd(): string }
+import { THEME_NAMES as THEMES } from '../store/themeStore'
+import { rules } from './testing/sources'
 
-const THEMES = ['dark', 'light', 'e-ink'] as const
+const css = rules('src/styles/theme.css')
+
+/** Every declaration that reaches `theme`: those of the plain `:root` rules, then the theme's own. */
+function declarationsFor(theme: string): [name: string, value: string][] {
+  const bodies = (selector: string) => [...css.matchAll(new RegExp(`${selector}\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1])
+  return [...bodies(':root'), ...bodies(`:root\\[data-theme='${theme}'\\]`)].flatMap(body =>
+    [...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)].map((m): [string, string] => [m[1], m[2].trim()]),
+  )
+}
+
 const S25_TOKENS = [
   '--row-selected-bg',
   '--row-selected-fg',
@@ -33,16 +41,12 @@ const S25_TOKENS = [
   '--cue-edited-decoration',
 ]
 
-function declaredRowTokens(theme: string): string[] {
-  const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  const blocks = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1])
-  return blocks.flatMap(body => [...body.matchAll(/(--(?:row|cue)-[\w-]+)\s*:/g)].map(m => m[1])).sort()
-}
+const declaredRowTokens = (theme: string): string[] =>
+  declarationsFor(theme).map(([name]) => name).filter(name => /^--(?:row|cue)-/.test(name)).sort()
 
 describe('color-scheme', () => {
   // WebView2 draws native scrollbars and form controls light unless told the scheme; one root line covers every slot, portal and window.
   it('is set once on :root from the theme token', () => {
-    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     expect([...css.matchAll(/:root\s*\{\s*color-scheme:\s*var\(--color-scheme\);?\s*\}/g)]).toHaveLength(1)
   })
 })
@@ -53,7 +57,6 @@ describe('S25 row-state tokens', () => {
   })
 
   it('e-ink marks a selected row and a dimmed row by shape, not only by colour', () => {
-    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const eink = [...css.matchAll(/:root\[data-theme='e-ink'\]\s*\{([^}]*)\}/g)].map(m => m[1]).join(';')
     expect(eink).toMatch(/--row-selected-font-weight:\s*600/)
     expect(eink).toMatch(/--row-dimmed-font-style:\s*italic/)
@@ -80,11 +83,7 @@ describe('surface, field and button tokens', () => {
     '--on-danger',
     '--scrim',
   ]
-  const surfaceTokens = (theme: string): Map<string, string> => {
-    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-    const body = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1]).join(';')
-    return new Map([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)].map(m => [m[1], m[2].trim()]))
-  }
+  const surfaceTokens = (theme: string): Map<string, string> => new Map(declarationsFor(theme))
 
   it.each(THEMES)('the %s theme declares every one', theme => {
     const tokens = surfaceTokens(theme)
@@ -100,11 +99,7 @@ describe('surface, field and button tokens', () => {
 })
 
 describe('notice-band tokens', () => {
-  function bandTokens(theme: string): Map<string, string> {
-    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-    const body = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1]).join(';')
-    return new Map([...body.matchAll(/(--band-[\w-]+)\s*:\s*([^;]+)/g)].map(m => [m[1], m[2].trim()]))
-  }
+  const bandTokens = (theme: string): Map<string, string> => new Map(declarationsFor(theme).filter(([name]) => name.startsWith('--band-')))
 
   // ADR-0276: a band covers the canvas, so its surface lets nothing through.
   it.each(THEMES)('the %s theme declares all four, and both surfaces are opaque', theme => {

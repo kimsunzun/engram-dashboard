@@ -138,7 +138,7 @@ export default function ViewLayoutRenderer({
   // If the view coordinate or ratio limits are unknown, lock the dividers — there is neither a place nor a range to commit to (leaf focus is also a no-op when the view is unconfirmed).
   const locked = viewId === null || ratioBounds === undefined
   return (
-    // ★Do not apply transform · contain★ — SlotContextMenu and the usage popup (`UsageSlot.tsx`) inside a leaf are position:fixed, so an ancestor's transform breaks their coordinate system.
+    // ★Do not apply transform · contain★ — SlotContextMenu inside a leaf is position:fixed, so an ancestor's transform breaks their coordinate system.
     <div ref={rootRef} style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
       {leafRects.map(r => {
         const leaf = slotNodes.get(r.slot_id)

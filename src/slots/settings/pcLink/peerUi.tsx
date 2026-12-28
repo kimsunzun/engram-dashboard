@@ -34,6 +34,7 @@ import { tagged, useDaemonWait, type DaemonWait, type Refusal, type RunResult } 
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { PressHoldContext } from '../../../components/ui/pressHold'
+import { SendButton } from '../../../components/ui/SendButton'
 import { SettingsRow } from '../../../components/ui/SettingsParts'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
@@ -391,27 +392,6 @@ export function noticeOf(command: string, answer: unknown): Notice {
 // ── parts ────────────────────────────────────────────────────────────────────
 
 const muted: CSSProperties = { color: 'var(--text-muted)' }
-
-/**
- * A button whose press waits for the daemon: off with its whole lock group (`wait`), and once its own run (`tag`) shows, `busyLabel`
- * with a spinner.
- */
-export function SendButton({
-  wait,
-  tag,
-  label,
-  busyLabel,
-  disabled,
-  ...button
-}: Omit<ButtonProps, 'busy' | 'children'> & { wait: DaemonWait; tag: string; label: ReactNode; busyLabel: ReactNode }) {
-  const mine = wait.waiting && wait.tag === tag
-  const busy = mine && wait.showing
-  return (
-    <Button {...button} disabled={disabled || wait.waiting} busy={busy} aria-busy={mine || undefined}>
-      {busy ? busyLabel : label}
-    </Button>
-  )
-}
 
 /** For a button a key must be pressed anew for: a held Enter clicks with every repeat of the key, and without its keydown there is no click. */
 export function noKeyRepeat(e: KeyboardEvent): void {

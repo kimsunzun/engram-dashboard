@@ -67,10 +67,30 @@ mod tests {
         }
     }
 
+    /// A theme only one side knows gets no colours in the page or cannot be chosen.
+    #[test]
+    fn the_theme_names_of_the_page_are_the_variants_of_this_enum() {
+        // `ALL` is written by hand, so its length is held against the enum itself.
+        let variants = include_str!("ui_theme.rs")
+            .split_once("pub enum UiTheme {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body.lines().filter(|l| l.trim().ends_with(',')).count());
+        assert_eq!(variants, Some(UiTheme::ALL.len()));
+
+        let names = UiTheme::ALL
+            .map(|theme| format!("'{}'", theme.as_wire()))
+            .join(", ");
+        assert!(
+            include_str!("../../src/store/themeStore.ts")
+                .contains(&format!("export const THEME_NAMES = [{names}] as const")),
+            "THEME_NAMES in src/store/themeStore.ts is not [{names}]"
+        );
+    }
+
     #[test]
     fn the_page_background_is_the_themes_bg_token_in_theme_css() {
         let css = include_str!("../../src/styles/theme.css");
-        for theme in [UiTheme::Dark, UiTheme::Light, UiTheme::EInk] {
+        for theme in UiTheme::ALL {
             let selector = format!(":root[data-theme='{}']", theme.as_wire());
             let token = css
                 .lines()

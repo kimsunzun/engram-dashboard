@@ -1,7 +1,7 @@
 # ADR-0498: Shared floating placement is the app's own rule; a failed hidden-confirmation save shows in its dialog; unregistered key rows fall through
 
-- Status: Accepted (2026-12-11, basis: main decisions in S25 step 13 ⓪ — TRD §2-4 hold 10 closed with its default; review findings)
-- Related: ADR-0493 · ADR-0429 · ADR-0143 · ADR-0167 · ADR-0446 · ADR-0484
+- Status: Accepted (2026-12-11, basis: main decisions in S25 step 13 ⓪ — TRD §2-4 hold 10 closed with its default; review findings) · partly replaced by ADR-0566 (clampMenuPosition and the usage popup)
+- Related: ADR-0493 · ADR-0429 · ADR-0143 · ADR-0167 · ADR-0446 · ADR-0484 · Amended by ADR-0566 (clampMenuPosition and the usage popup)
 
 ## Context
 S25 step 13 ⓪ built the shared parts the library and preset screens stand on (PRD R59 — one unit each with per-use options): `FloatingLayer` (ADR-0493 names it the one placement part), the shared `ConfirmDialog` with "Do not ask me again" over the shell's `confirm.hidden` set, and focus-gated keybinding rows for the preset editor. TRD §2-4 hold 10 left the engine under `FloatingLayer` open (the brief had assumed "the Radix positioning already in use", which the app does not have). Review raised that a failed "Do not ask me again" save was only logged. The keybinding table used to swallow a key whose command was not registered.
