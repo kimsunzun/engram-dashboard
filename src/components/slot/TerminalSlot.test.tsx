@@ -140,6 +140,8 @@ vi.mock('@xterm/xterm', () => ({
     reset = termState.reset
     write = (data: unknown, parsed?: () => void) => {
       termState.write(data)
+      // ESC c (RIS): xterm's parser calls its own reset().
+      if (String(data) === '27,99') this.reset()
       parsed?.()
     }
     buffer = {

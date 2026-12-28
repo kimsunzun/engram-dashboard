@@ -443,7 +443,7 @@ export interface OutputSubscription {
 /**
  * View output phase — the `onState` notification value and the value set of [`ViewOutputState.phase`].
  *
- * - `detached` — **no agent to attach to**: the connection dropped, or the known roster does not have that id. Waits without sending requests; drawn content is **not erased**
+ * - `detached` — **no agent to attach to**: there is no connection, or the known roster does not have that id. Waits without sending requests; drawn content is **not erased**
  *   (the intent "this slot watches this agent" outlives the connection). "The roster itself is not known yet" (boot · webview reload · roster query failure) is not this value —
  *   there it just sends requests without a notification (unknown ≠ absent; merging them blocks output on one failed query).
  *   So receiving this while connected means the roster said that agent does not exist.
@@ -533,7 +533,7 @@ export interface AgentClient {
    * Per-view (slot) output subscription (ADR-0046). viewId = slot id — N views on the same agentId each have independent progress. Decoded bytes go to onChunk.
    * onState (optional) = phase notification ([`ViewPhase`]), with [`ReplayLiveInfo`] as the second argument only for `'live'`. onReset (optional) = clear signal ([`ViewResetFn`]).
    * onReplayStart (optional) = the terminal a replay was drawn on ([`ReplayStartFn`]).
-   * Released with the returned handle's unsubscribe.
+   * Released with the returned handle's unsubscribe. A missing connection does not reject: the view starts as `detached` and attaches when the agent list comes.
    */
   subscribeOutput(
     viewId: string,

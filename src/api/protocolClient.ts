@@ -1045,26 +1045,23 @@ export class ProtocolClient implements AgentClient {
     // ★subs.set runs synchronously *before* the await (blocks the StrictMode double-subscribe race)★: this function is async and yields at `await ensureReady()`; StrictMode runs the subscribe effect twice in quick succession —
     //   different viewIds are different SubStates (normal), the same viewId (resubscribe) needs the set hoisted so the final surviving SubState is settled. Premise of the replay issue guard below.
     this.subs.set(viewId, st)
-    // ★Zombie subscription rollback when ensureReady fails★: the set moved before the await, so on reject/hang st would stay in subs and frames leak into a dead subscription. Only its own registration is rolled back (the token guard protects a normal resubscribe).
+    // ★A failed connection wait does not remove the view and does not throw★: the slot stays mounted and nothing subscribes it again, so it would stay empty after the reconnect. It waits as `detached`, as a view whose
+    //   connection dropped: no frame reaches it, and the next agent list attaches it (observeRoster). The caller gets its handle, so its unsubscribe removes the view.
+    let linked = true
     try {
       await this.transport.ensureReady()
     } catch (e) {
-      if (this.subs.get(viewId)?.token === token) {
-        this.clearTimers(st)
-        this.subs.delete(viewId)
-      }
-      throw e
+      // The connection can be back before the rejection lands here.
+      linked = this.transport.connectionState === 'connected'
+      console.warn(`[ProtocolClient] subscribe without a connection (agent=${agentId}):`, e)
     }
     // ★Only the surviving subscriber issues the replay (suppresses StrictMode duplicate invokes)★: a replaced old st is skipped (no duplicate re-request storm); single-flight merges overlap with the assignment-triggered replay of a normal mount.
     if (this.subs.get(viewId)?.token === token) {
       // Mount uses the same rule as re-attach (all in `canAttach`, so one question has one answer): the old unconditional fire at a missing agent hardened into refusal → ladder → error.
-      if (this.canAttach(st.agentId)) {
-        this.issueReplay(st)
-      } else {
-        // While the roster says "absent", nothing is sent. Reviving is the roster observation's job (observeRoster).
-        st.phase = 'detached'
-        st.onState?.('detached')
-      }
+      // While there is no connection or the roster says "absent", nothing is sent. Reviving is the roster observation's job (observeRoster).
+      if (!linked || !this.canAttach(st.agentId)) this.detachView(st)
+      // A drop and a reconnect during the wait above hand the view to observeRoster, which asks by itself. Without a drop it passes over a buffering view, so the first request is sent here.
+      else if (st.phase === 'buffering' && st.replayAsk === 0) this.issueReplay(st)
     } else {
       // A replaced old st drops out quietly without timers (the surviving subscriber issues); its buffer does not fill either (fan-out hits only live sts and viewsForAgent does not catch it).
       this.clearTimers(st)
@@ -1129,7 +1126,7 @@ export class ProtocolClient implements AgentClient {
   }
   async resizePty(agentId: string, cols: number, rows: number): Promise<void> {
     await this.transport.ensureReady()
-    this.transport.send({ Resize: { agent_id: agentId, cols, rows, viewport_id: null } })
+    await this.transport.send({ Resize: { agent_id: agentId, cols, rows, viewport_id: null } })
   }
   async getAgents(): Promise<AgentInfo[]> {
     const agents = await this.sendCommand<AgentInfo[]>((request_id) => ({ ListAgents: { request_id } }))

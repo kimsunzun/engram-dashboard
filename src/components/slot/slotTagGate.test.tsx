@@ -113,6 +113,7 @@ describe('TerminalSlot — tag gate (FIX-1)', () => {
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
     expect(captured.onChunk).toBeTruthy()
+    xtermWrite.mockClear() // the reset of the mount
 
     act(() => captured.onChunk!(tag0(0, 'hello')))
     const calls = xtermWrite.mock.calls.map((c) => new TextDecoder().decode(c[0] as Uint8Array))
@@ -122,6 +123,7 @@ describe('TerminalSlot — tag gate (FIX-1)', () => {
   it('a chunk of tag1 (StructuredEvent JSON) is ignored — not written to xterm (prevents pollution)', async () => {
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    xtermWrite.mockClear() // the reset of the mount
 
     act(() => captured.onChunk!(tag1(0, '{"kind":"TextDelta","text":"x"}')))
     expect(xtermWrite).not.toHaveBeenCalled()
@@ -130,6 +132,7 @@ describe('TerminalSlot — tag gate (FIX-1)', () => {
   it('even skipping tag1 the seq dedup is consistent — the following tag0 is written normally (one seq space)', async () => {
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    xtermWrite.mockClear() // the reset of the mount
 
     act(() => captured.onChunk!(tag1(0, '{"kind":"TextDelta"}'))) // seq 0 — ignored but seq advances
     act(() => captured.onChunk!(tag0(1, 'after')))

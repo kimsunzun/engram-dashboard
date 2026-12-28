@@ -1,6 +1,6 @@
 // Regression for the hidden guard on the initial size report of an attach — a size that cannot be measured is not sent, and another path emits it once visible.
 // Why: when the replay is drawn the slot emits its current size to the PTY once (ADR-0036 · ADR-0564). Without a guard, a hidden tab (keep-alive = display:none, ADR-0056) or a collapsed box would send an untrustworthy grid from fit() in an unmeasurable state and overwrite the PTY size a visible slot viewing the same agent had set. Industry rule = do not send a size that cannot be measured, keep the last size (docs/research/hidden-tab-terminal-subscription-survey-2026-09-25.md).
-// ★Measuring the guard alone also passes an implementation that "never sends"★ — so we also measure that on the transition to visible after skipping the visibility effect (WebGL attach) emits it, and that if the attach fails RO emits the size.
+// ★Measuring the guard alone also passes an implementation that "never sends"★ — so we also measure that on the transition to visible after skipping the visibility effect (WebGL attach) emits it, and that a failed attach emits it too, as RO does.
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -187,6 +187,7 @@ describe('TerminalSlot — the hide guard of the initial size of an attach', () 
   it('a visible slot sends the measured size exactly once the moment its replay is drawn', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    fireVisibility(true)
     fitAddonFit.mockClear()
 
     await endReplays()
@@ -219,6 +220,7 @@ describe('TerminalSlot — the hide guard of the initial size of an attach', () 
     layout.width = width
     layout.height = height
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
+    fireVisibility(true)
     fitAddonFit.mockClear()
 
     await endReplays()
@@ -237,6 +239,8 @@ describe('TerminalSlot — the hide guard of the initial size of an attach', () 
       </>,
     )
     Object.defineProperty(containers()[1], 'offsetParent', { value: null, configurable: true })
+    // Both were seen: what holds the second back is that it is hidden now.
+    for (const { cb } of ioState.instances) act(() => cb([{ isIntersecting: true, intersectionRatio: 1 }]))
     expect(agentClient.subscribeOutput).toHaveBeenCalledTimes(2)
 
     await endReplays()
@@ -262,8 +266,8 @@ describe('TerminalSlot — a size skipped while hidden is produced by another pa
     expect(agentClient.resizePty).toHaveBeenCalledWith(AGENT, 137, 25)
   })
 
-  // If the WebGL attach fails, the size propagation bundled inside it is dropped too — only RO is left; leaving hiding is itself a container size change (0×0 → real), so RO fires.
-  it('even if the WebGL attach fails the RO fired as the container grows produces the size', async () => {
+  // T-149: a failed attach falls back to the DOM renderer, and that slot needs its size as well — from the end of the attempt, and from every size change after it.
+  it('even if the WebGL attach fails the size is produced, and the RO produces the next one', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     layout.visible = false
@@ -276,7 +280,9 @@ describe('TerminalSlot — a size skipped while hidden is produced by another pa
       throw new Error('webgl unavailable')
     })
     fireVisibility(true)
-    expect(agentClient.resizePty).not.toHaveBeenCalled()
+    expect(agentClient.resizePty).toHaveBeenCalledTimes(1)
+    expect(agentClient.resizePty).toHaveBeenCalledWith(AGENT, 137, 25)
+    vi.mocked(agentClient.resizePty).mockClear()
 
     vi.useFakeTimers()
     fireResize(800, 400)

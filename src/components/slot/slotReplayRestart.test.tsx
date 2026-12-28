@@ -8,14 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputChunk, ViewPhase } from '../../api/agentClient'
 
-// Two observers jsdom lacks, created by TerminalSlot at mount (size tracking · ADR-0056 WebGL visibility): no-ops that never fire, leaving only the data path.
+// Two observers jsdom lacks, created by TerminalSlot at mount (size tracking · ADR-0056 WebGL visibility). The size one never fires; the visibility one says once, on observing, that the slot is seen — without that no size is taken.
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver
 globalThis.IntersectionObserver = class {
-  observe() {}
+  constructor(private cb: (entries: unknown[]) => void) {}
+  observe() {
+    this.cb([{ isIntersecting: true, intersectionRatio: 1 }])
+  }
   unobserve() {}
   disconnect() {}
   takeRecords() {
@@ -64,7 +67,13 @@ vi.mock('../../store/agentStore', () => ({
 
 // xterm stub — shares reset/write through a static holder so calls are counted regardless of instance replacement.
 const xtermReset = vi.hoisted(() => vi.fn())
-const xtermWrite = vi.hoisted(() => vi.fn((_data: unknown, parsed?: () => void) => parsed?.()))
+const xtermWrite = vi.hoisted(() =>
+  vi.fn((data: unknown, parsed?: () => void) => {
+    // ESC c (RIS): xterm's parser calls its own reset().
+    if (String(data) === '27,99') xtermReset()
+    parsed?.()
+  }),
+)
 // Size read through a holder to tell by value whether it was read after fit() reflected a measurement (80×24 before fit; the test plants the value after).
 const xtermDims = vi.hoisted(() => ({ cols: 80, rows: 24 }))
 vi.mock('@xterm/xterm', () => ({
@@ -118,9 +127,9 @@ function fireReset(): void {
 /** The full phase vocabulary — measure "never clears with any value" as a set, not one at a time. */
 const ALL_PHASES: ViewPhase[] = ['detached', 'buffering', 'live', 'error']
 
-/** The bytes drawn — the empty write that carries only a callback is none. */
+/** The bytes drawn — the empty write that carries only a callback is none, nor is the reset. */
 function written(): string[] {
-  return xtermWrite.mock.calls.filter((c) => c[0] !== '').map((c) => new TextDecoder().decode(c[0] as Uint8Array))
+  return xtermWrite.mock.calls.filter((c) => c[0] !== '' && String(c[0]) !== '27,99').map((c) => new TextDecoder().decode(c[0] as Uint8Array))
 }
 
 /**

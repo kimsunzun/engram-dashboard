@@ -18,7 +18,11 @@ globalThis.ResizeObserver = class {
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver
+const io = vi.hoisted(() => ({ cb: null as ((entries: unknown[]) => void) | null }))
 globalThis.IntersectionObserver = class {
+  constructor(cb: (entries: unknown[]) => void) {
+    io.cb = cb
+  }
   observe() {}
   unobserve() {}
   disconnect() {}
@@ -65,11 +69,12 @@ const state = vi.hoisted(() => ({
   console: null as { resize(rows: number): string } | null,
   onChunk: null as ((c: OutputChunk) => void) | null,
   onState: null as ((s: ViewPhase) => void) | null,
+  onReset: null as (() => void) | null,
   onReplayStart: null as ReplayStartFn | null,
 }))
 
-const write = (text: string) =>
-  state.onChunk!({ seq: state.seq++, tag: FRAME_TAG_TERMINAL_BYTES, bytes: new TextEncoder().encode(text) })
+const writeBytes = (bytes: Uint8Array) => state.onChunk!({ seq: state.seq++, tag: FRAME_TAG_TERMINAL_BYTES, bytes })
+const write = (text: string) => writeBytes(new TextEncoder().encode(text))
 
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
@@ -79,10 +84,10 @@ vi.mock('../../api/clientFactory', () => ({
         _agentId: string,
         onChunk: (c: OutputChunk) => void,
         onState: (s: ViewPhase) => void,
-        _onReset: () => void,
+        onReset: () => void,
         onReplayStart: ReplayStartFn,
       ) => {
-        Object.assign(state, { onChunk, onState, onReplayStart })
+        Object.assign(state, { onChunk, onState, onReset, onReplayStart })
         return { unsubscribe: vi.fn() }
       },
     ),
@@ -132,7 +137,13 @@ vi.mock('@xterm/addon-fit', () => ({
     }
   },
 }))
-vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }))
+vi.mock('@xterm/addon-webgl', () => ({
+  WebglAddon: class {
+    activate() {}
+    dispose() {}
+    onContextLoss() {}
+  },
+}))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 import TerminalSlot from './TerminalSlot'
@@ -150,6 +161,7 @@ async function attach(slotRows: number, history: (console: ConsoleStandIn) => st
   const console = new ConsoleStandIn(printed, 36)
   Object.assign(state, { console, slotRows })
   render(<TerminalSlot viewId="v1" agentId="agent-1" />)
+  act(() => io.cb!([{ isIntersecting: true, intersectionRatio: 1 }]))
   await settle()
   act(() => {
     state.onReplayStart!({ cols: COLS, rows: 36, conpty: true })
@@ -187,6 +199,28 @@ describe('the lines of a terminal stay when its size changes', () => {
     await attach(50, console => lines + console.redraw())
     expect((state.terminal as XTerm).rows).toBe(50)
     expect(drawn()).toEqual([...printed, PROMPT])
+  })
+})
+
+describe('another incarnation: nothing of the one before is on its screen', () => {
+  const text = (s: string) => new TextEncoder().encode(s)
+  it.each<[string, Uint8Array]>([
+    ['a whole line', text('old line\r\n')],
+    ['the middle of a CSI sequence', text('old line\x1b[3')],
+    ['the middle of an OSC string', text('old line\x1b]0;tit')],
+    ['the middle of a character', new Uint8Array([0x6f, 0x6c, 0x64, 0xe2, 0x94])],
+  ])('bytes of before that still wait and end in %s', async (_what, before) => {
+    await attach(36, () => lines)
+    act(() => {
+      writeBytes(before)
+      state.onReset!()
+      state.onReplayStart!({ cols: COLS, rows: 36, conpty: true })
+      // An unfinished CSI sequence would take the first letter for its end.
+      write('my replay')
+      state.onState!('live')
+    })
+    await settle()
+    expect(drawn()).toEqual(['my replay'])
   })
 })
 

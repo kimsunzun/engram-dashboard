@@ -1981,19 +1981,99 @@ describe('epoch guard (live)', () => {
   })
 })
 
-// ── FIX: ensureReady reject → zombie subscription rollback ────────────────────────────────────────────
-describe('ensureReady reject → zombie subscription rollback', () => {
-  it('ensureReady reject → no zombie left in subs + rethrow', async () => {
+// ── subscribe without a connection ────────────────────────────────────────────
+//
+// The slot that asked stays mounted and nothing subscribes it again: a view removed here would stay empty after the reconnect.
+describe('subscribe without a connection → the view waits detached', () => {
+  const roster = (t: MockTransport) => t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 1 }] } })
+  /** A client without a connection, and the end of its connection wait in the test's hand. */
+  function away() {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const t = new MockTransport('reconnecting')
+    const c = new ProtocolClient(t)
+    const wait = { resolve: () => {}, reject: (_e: Error) => {} }
+    t.ensureReadyImpl = () => new Promise<void>((resolve, reject) => Object.assign(wait, { resolve, reject }))
+    const states: string[] = []
+    const got: number[] = []
+    const subscribed = c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq), (s) => states.push(s))
+    return { t, c, wait, states, got, subscribed }
+  }
+
+  it('it says so, takes no frame, and the agent list after the reconnect attaches it', async () => {
+    const { t, c, wait, states, got, subscribed } = away()
+    wait.reject(new Error('daemon down'))
+    await subscribed
+    expect(states).toEqual(['detached'])
+    t.output(AGENT, 1, 0)
+    expect(c.getViewOutputState(V1)).toMatchObject({ phase: 'detached', buffered: 0 })
+    expect(t.replayCalls).toHaveLength(0)
+
+    t.setState('connected')
+    roster(t)
+    expect(t.replayCalls).toHaveLength(1)
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    await Promise.resolve()
+    expect(got).toEqual([0])
+    expect(states).toEqual(['detached', 'buffering', 'live'])
+  })
+
+  it('its handle removes it: no list brings it back', async () => {
+    const { t, c, wait, subscribed } = away()
+    wait.reject(new Error('daemon down'))
+    ;(await subscribed).unsubscribe()
+    expect(c.getViewOutputState(V1)).toBeNull()
+    t.setState('connected')
+    roster(t)
+    expect(t.replayCalls).toHaveLength(0)
+  })
+
+  it('a failure that lands after the connection and its list came asks for the replay at once', async () => {
+    const { t, wait, states, subscribed } = away()
+    t.setState('connected')
+    roster(t)
+    // The list passes over a view that has not asked yet.
+    expect(t.replayCalls).toHaveLength(0)
+    wait.reject(new Error('daemon down'))
+    await subscribed
+    expect(t.replayCalls).toHaveLength(1)
+    expect(states).toEqual([])
+  })
+
+  it.each(['resolve', 'reject'] as const)('a drop and a reconnect during the wait, which then %ss: one request', async (end) => {
+    const { t, c, wait, subscribed } = away()
+    t.setState('connected')
+    t.setState('reconnecting')
+    t.setState('connected')
+    roster(t)
+    expect(t.replayCalls).toHaveLength(1)
+    wait[end](new Error('daemon down'))
+    await subscribed
+    expect(t.replayCalls).toHaveLength(1)
+    expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+  })
+
+  it('a failure of a subscription that was replaced does not touch the one that replaced it', async () => {
+    const { t, c, wait, states, subscribed } = away()
+    t.ensureReadyImpl = null
+    t.setState('connected')
+    const later: string[] = []
+    await c.subscribeOutput(V1, AGENT, () => {}, (s) => later.push(s))
+    wait.reject(new Error('daemon down'))
+    ;(await subscribed).unsubscribe()
+    expect([states, later]).toEqual([[], []])
+    expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+    expect(t.replayCalls).toHaveLength(1)
+  })
+})
+
+describe('resizePty', () => {
+  it('rejects when its send fails', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
-    t.ensureReadyImpl = () => Promise.reject(new Error('daemon down'))
-    const got: number[] = []
-    await expect(c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))).rejects.toThrow(
-      'daemon down',
-    )
-    t.output(AGENT, 1, 0)
-    expect(got).toEqual([])
-    expect(c.getViewOutputState(V1)).toBeNull()
+    t.sendCompletion = Promise.reject(new Error('not sent'))
+    await expect(c.resizePty(AGENT, 120, 50)).rejects.toThrow('not sent')
+    expect(t.lastSent('Resize')).toEqual({ agent_id: AGENT, cols: 120, rows: 50, viewport_id: null })
   })
 })
 

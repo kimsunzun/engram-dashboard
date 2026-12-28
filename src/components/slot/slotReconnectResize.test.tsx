@@ -8,14 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { OutputChunk, ViewPhase } from '../../api/agentClient'
 
-// Two observers jsdom lacks — no-ops that never fire, leaving only the connection path (no mixing with size-change / visibility propagation).
+// Two observers jsdom lacks. The size one never fires; the visibility one says once, on observing, that the slot is seen — without that no size is taken. No later event of either mixes with the connection path.
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver
 globalThis.IntersectionObserver = class {
-  observe() {}
+  constructor(private cb: (entries: unknown[]) => void) {}
+  observe() {
+    this.cb([{ isIntersecting: true, intersectionRatio: 1 }])
+  }
   unobserve() {}
   disconnect() {}
   takeRecords() {

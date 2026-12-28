@@ -85,7 +85,7 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
         }
         sub = handle
       })
-      .catch(() => {})
+      .catch((e: unknown) => console.error('[DomSlot] subscribe failed:', e)) // as TerminalSlot
 
     return () => {
       cancelled = true

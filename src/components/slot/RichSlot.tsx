@@ -238,8 +238,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         }
         sub = handle
       })
-      // A subscription failure (just-before kill etc.) is absorbed to prevent an unhandled rejection.
-      .catch(() => {})
+      .catch((e: unknown) => console.error('[RichSlot] subscribe failed:', e)) // as TerminalSlot
 
     return () => {
       cancelled = true

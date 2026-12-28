@@ -30,14 +30,30 @@ const RESIZE_REST_MS = 50
 // ADR-0564
 const WINDOWS_CONSOLE = { backend: 'conpty', buildNumber: 21376 } as const
 
+/**
+ * RIS: xterm's own `reset()`, but in order with the bytes it already has. `Terminal.reset()` acts at once and leaves those bytes to be drawn into the empty screen. RIS also ends the
+ * sequence or the character they may stop in the middle of. Bytes, not a string: only bytes end an unfinished UTF-8 character.
+ */
+// ADR-0564
+const TERMINAL_RESET = new Uint8Array([0x1b, 0x63])
+
+/** Every write to xterm goes through here. xterm throws while 50 MB wait to be parsed, and a throw would stop the flush of a replay halfway: the view would never go live. */
+function writeTerminal(terminal: Terminal, data: Uint8Array | string, parsed?: () => void): void {
+  try {
+    terminal.write(data, parsed)
+  } catch (e) {
+    console.error('[TerminalSlot] terminal write failed:', e)
+  }
+}
+
 /** Runs `change` once xterm has parsed the bytes it already has. A throw inside a write callback stops xterm's parser for good, so none leaves it. */
 // ADR-0564
 function whenParsed(terminal: Terminal, change: () => void): void {
-  terminal.write('', () => {
+  writeTerminal(terminal, '', () => {
     try {
       change()
     } catch (e) {
-      console.error('[TerminalSlot] terminal size not changed:', e)
+      console.error('[TerminalSlot] terminal change failed:', e)
     }
   })
 }
@@ -67,8 +83,10 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   const [phase, setPhase] = useState<ViewPhase | null>(null)
   // The same phase for `changeSize`, which runs outside a render.
   const phaseRef = useRef<ViewPhase | null>(null)
-  /** Counts the replays that started; a size step of before one is void after it (`changeSize`). */
-  const replayRoundRef = useRef(0)
+  /** The number of the newest size step; every step before it is void (`changeSize`). */
+  const sizeStepRef = useRef(0)
+  /** Whether this visible slot has the renderer it will be measured with: set after the WebGL attach attempt, failed or not, and cleared when the slot is hidden (`changeSize`). */
+  const rendererSettledRef = useRef(false)
   /** `gone` below, for `changeSize` too. */
   const goneRef = useRef(false)
 
@@ -105,16 +123,20 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   //   When one side cannot change, neither does; the next event that lifts the obstacle runs the step again. Only a terminal whose agent is gone is fitted alone: no console is left to redraw.
   // ★The one exception is the `fit()` at mount★: nothing is drawn yet, so no line can be lost, and without facts from an older daemon it is what sizes the terminal.
   // Every guard is read when the bytes of before are parsed, not when the step is asked for: until then the slot can be hidden, cut off, or show another agent.
+  // Only the newest step runs, so a size goes out once, and a step of before a replay never runs in the middle of it: the end of every replay asks for a new one.
+  // While the 50 ms timer runs the size has not rested; the timer asks for the step.
+  // The DOM renderer's cells are wider than WebGL's (7.619 against 7.2 px): before the attach attempt the slot would measure too few columns, send them, and lose wrapped lines when it takes the right ones. The end of `attachWebgl` asks for the step.
   // A size sent while a replay is awaited would change the PTY under bytes made for the old size, so the step after that replay does it. A replay that failed for good ('error') is not awaited: the living agent still has to learn the size.
   // If two visible slots view the same agent, the last sender wins.
   const changeSize = () => {
     const terminal = terminalRef.current
     const fitAddon = fitAddonRef.current
     if (!terminal || !fitAddon) return
-    const round = replayRoundRef.current
+    const step = ++sizeStepRef.current
     whenParsed(terminal, () => {
       const aid = agentIdRef.current
-      if (terminalRef.current !== terminal || round !== replayRoundRef.current || !aid) return
+      if (terminalRef.current !== terminal || step !== sizeStepRef.current || !aid) return
+      if (resizeTimerRef.current !== null || !rendererSettledRef.current) return
       if (agentClient.connectionState !== 'connected' || !measurable()) return
       const agentGone = goneRef.current
       const now = phaseRef.current
@@ -202,6 +224,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       endPan?.()
       ro.disconnect()
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
+      resizeTimerRef.current = null // The refs outlive a StrictMode remount, and `changeSize` waits for a timer that is set.
       // ADR-0056: Terminal dispose alone does not free the GPU seat until GC (see the releaseWebgl comment below).
       releaseWebgl()
       term.dispose()
@@ -217,6 +240,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   //   on the unmount path would find null, skip the canvas loop, never call loseContext, and leak the seat until GC (closing a tab/slot is exactly the path that needs the return). So at attach time (right after loadAddon succeeds) the GL context is
   //   grabbed into glRef and loseContext is called with it — it survives ref-null and DOM removal. (A detached canvas's context stays valid until lose/dispose; optional chaining throughout + try-catch — never throws if the context cannot be obtained.)
   const releaseWebgl = () => {
+    rendererSettledRef.current = false
     const addon = webglAddonRef.current
     if (!addon) return
     try {
@@ -269,8 +293,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
             }
           }
         }
-        // Visible again: the size this slot could not take while it was hidden. The refresh lets the newly attached GPU renderer draw the current buffer at once.
-        changeSize()
+        // The refresh lets the newly attached GPU renderer draw the current buffer at once.
         // If rows===0 (before measurement etc.), refresh(0, -1) results and is meaningless/misbehaves → refresh only when rows>0.
         if (term.rows > 0) term.refresh(0, term.rows - 1)
       } catch (e) {
@@ -278,6 +301,9 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         webgl?.dispose()
         console.warn('[TerminalSlot] WebGL disabled → falling back to the DOM renderer', e)
       }
+      // ADR-0564: the size this slot could not take before now, hidden or without its renderer. ★Not inside the try, and behind the dispose★: a slot whose attach failed needs its size too (T-149), measured with the DOM renderer it falls back to.
+      rendererSettledRef.current = true
+      changeSize()
     }
 
     const io = new IntersectionObserver(entries => {
@@ -299,7 +325,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     let sub: OutputSubscription | null = null
     let cancelled = false
 
-    terminal.reset() // C2: StrictMode duplicate prevention
+    writeTerminal(terminal, TERMINAL_RESET) // C2: StrictMode duplicate prevention
     phaseRef.current = null
     setPhase(null) // The phase of a new subscription is set again by that subscription's notification.
     const lastSeq = { current: -1 } // T-2/G-2: seq dedup (component defense — the client also dedups internally)
@@ -315,34 +341,34 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           // ★tag gate (S15/ADR-0045)★: this slot writes only terminal raw bytes (tag0) to xterm; tag1 (StructuredEvent JSON) is ignored — symmetric with RichSlot ignoring tag0.
           //   A terminal slot attached to a structured agent (renderModeOverride · multiple subscriptions) or a wiring bug leaking tag1 into the shared stream would otherwise print JSON bytes into xterm. seq was already advanced above (one seq space), so skipping tag1 keeps dedup consistent.
           if (chunk.tag !== FRAME_TAG_TERMINAL_BYTES) return
-          terminal.write(chunk.bytes) // Decoding ends inside the client (transport encapsulation)
+          writeTerminal(terminal, chunk.bytes) // Decoding ends inside the client (transport encapsulation)
         },
         // The screen is not touched on a phase — 'buffering' includes same-incarnation resume, so clearing there would flicker a briefly disconnected slot every time. The value is used only for the absent curtain and the size step.
         state => {
           if (cancelled) return
           phaseRef.current = state
           setPhase(state)
-          // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect.
+          // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect — but a slot not seen yet takes its size at the end of `attachWebgl`.
           if (state === 'live' || state === 'error') changeSize()
           // The replay is written by now but not parsed: only after that the cursor is where the program left it.
-          if (phone && state === 'live') terminal.write('', showCursor)
+          if (phone && state === 'live') whenParsed(terminal, showCursor)
         },
         // ★The clearing callback must be passed in all three slots (canonical statement — DomSlot·RichSlot mirror this place)★: right after calling it the router delivers another incarnation's full replay in the same tick and drops the progress cursor.
         //   Without it only the cursor goes back to 0 while the screen holds the previous incarnation, so the replay is drawn over it with no error anywhere. The screen and this local guard are cleared **together** — guard only: content piles up; screen only: frames renumbered from 0 are all dropped and it stays blank.
+        //   The guard filters what is handed over from here on, so it is cleared at once; the screen is cleared behind the bytes handed over before.
         () => {
           if (cancelled) return
-          terminal.reset()
+          writeTerminal(terminal, TERMINAL_RESET)
           lastSeq.current = -1
         },
-        // ADR-0564: the bytes that follow were made for this size, so they are drawn at it; the slot's size comes after them ('live' above). `resize` acts at once, so it waits for the bytes of before.
+        // ADR-0564: the bytes that follow were made for this size, so they are drawn at it; the slot's size comes after them ('live' above). The option and `resize` act at once, so both wait for the bytes of before.
         // ADR-0555: a phone draws at the listed size.
         pty => {
           if (cancelled) return
-          replayRoundRef.current += 1
-          terminal.options.windowsPty = pty.conpty ? WINDOWS_CONSOLE : {}
-          if (phone) return
           whenParsed(terminal, () => {
-            if (!cancelled) terminal.resize(pty.cols, pty.rows)
+            if (cancelled) return
+            terminal.options.windowsPty = pty.conpty ? WINDOWS_CONSOLE : {}
+            if (!phone) terminal.resize(pty.cols, pty.rows)
           })
         },
       )
@@ -353,15 +379,15 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         }
         sub = handle
       })
-      // A subscription failure (e.g. NotFound from a just-before kill) is absorbed to prevent an unhandled rejection.
-      .catch(() => {})
+      // Not the way a missing connection or agent shows: those are phases.
+      .catch((e: unknown) => console.error('[TerminalSlot] subscribe failed:', e))
 
     return () => {
       cancelled = true
       // ADR-0046: detaches this view's callback only — the window's output Channel stays (`tauriTransport.ts`) and no wire Unsubscribe is sent from here.
       sub?.unsubscribe()
     }
-    // ★The incarnation (epoch) is not in this trigger★: clearing the screen is onReset alone. Mixed in here, every span where the value wavers (re-spawn, daemon restart) would replace the whole subscription, so **before the replay arrives** the terminal.reset() above erases the screen (the daemon ring is already gone — no recovery),
+    // ★The incarnation (epoch) is not in this trigger★: clearing the screen is onReset alone. Mixed in here, every span where the value wavers (re-spawn, daemon restart) would replace the whole subscription, so **before the replay arrives** the reset above erases the screen (the daemon ring is already gone — no recovery),
     //   and the replacement loses the incarnation marker so the rotation decision (protocolClient.observeRoster, ADR-0164) cannot stand.
     // viewId included — it is the subscription key (ADR-0046) so a change resubscribes (in practice key=viewId so a slot swap is a remount).
   }, [viewId, agentId])
