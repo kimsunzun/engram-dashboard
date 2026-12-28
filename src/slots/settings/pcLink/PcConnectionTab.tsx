@@ -859,7 +859,7 @@ function NewKeyRow({
         name={t('pcLink.newKey')}
         description={t('pcLink.newKeyLine')}
         control={
-          <Button danger testId="pc-new-key" disabled={wait.waiting} onClick={() => setAsking(true)}>
+          <Button testId="pc-new-key" disabled={wait.waiting} onClick={() => setAsking(true)}>
             {t('pcLink.newKeyButton')}
           </Button>
         }

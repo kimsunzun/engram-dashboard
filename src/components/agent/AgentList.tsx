@@ -1228,7 +1228,7 @@ export default function AgentList() {
   }
   /** The agents `agentId` can go under. */
   const moveTargets = (agentId: string): AgentTreeNode[] => forest.filter(root => root.hasProfile && root.id !== agentId)
-  // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the red item that ends or removes it — a separator between.
+  // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the item that ends it or, red, removes it — a separator between.
   const agentRowItems = (agentId: string, kind: 'running' | 'reserved'): ContextMenuItem[] => {
     const busy = busyIds.has(agentId)
     // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile it shows the Error inline (not fabricated).
@@ -1275,7 +1275,7 @@ export default function AgentList() {
       ...moveUnder,
       // ★Coming soon (no backend command)★: protocolClient has no dedicated restart command (only kill→re-spawn). Do not fabricate — wire it when a real command exists (ADR-0011).
       { id: 'restart', label: t('agent.rowRestart'), disabled: true },
-      { id: 'kill', label: t('agent.rowKill'), danger: true, separatorBefore: true, disabled: busy, onSelect: () => killAgentGuarded(agentId) },
+      { id: 'kill', label: t('agent.rowKill'), separatorBefore: true, disabled: busy, onSelect: () => killAgentGuarded(agentId) },
     ]
   }
   // ADR-0373: `id` is the React key — a label is translated text and must not be one.

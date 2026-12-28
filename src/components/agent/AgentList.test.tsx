@@ -2365,7 +2365,7 @@ describe('agent tree polish (S25 edition 1)', () => {
     expect(document.activeElement).toBe(treeitemOf(ID1))
   })
 
-  // ui-rules R34: the item that ends or removes the agent is red and stands apart at the end.
+  // ui-rules R34: the item that ends or removes the agent stands apart at the end; only the one that removes it is red.
   it.each([
     [
       'reserved',
@@ -2375,11 +2375,11 @@ describe('agent tree polish (S25 edition 1)', () => {
     [
       'running',
       { agents: [agent(ID1, 'C:/r')], profiles: [profile(ID1, 'C:/r')] },
-      ['Open', '|', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)', '|', 'Stop (red)'],
+      ['Open', '|', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Restart (coming soon)', '|', 'Stop'],
     ],
     // No profile: neither "Presets…" nor "Duplicate" — the group keeps its separator.
-    ['running without a profile', { agents: [agent(ID1, 'C:/r')] }, ['Open', '|', 'Show in reference graph', 'Rename', 'Restart (coming soon)', '|', 'Stop (red)']],
-  ])('a %s row: its menu in groups, the red item last', (_name, agents, expected) => {
+    ['running without a profile', { agents: [agent(ID1, 'C:/r')] }, ['Open', '|', 'Show in reference graph', 'Rename', 'Restart (coming soon)', '|', 'Stop']],
+  ])('a %s row: its menu in groups, what ends or removes it last', (_name, agents, expected) => {
     useAgentStore.setState(agents)
     render(<AgentList />)
     fireEvent.contextMenu(rowOf(ID1))

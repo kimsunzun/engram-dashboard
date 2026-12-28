@@ -177,15 +177,15 @@ describe('core content (slotContentCommands) routing', () => {
   })
 })
 
-// ui-rules R34: red is for what removes or ends something. Closing or clearing a slot ends no agent.
+// ui-rules R34: red is for what removes something for good. A slot menu holds nothing of the kind: a stopped agent can be started again.
 describe('the red items of the slot menus', () => {
   type Item = ReturnType<typeof buildSlotMenu>[number]
   const red = (items: Item[]): string[] => items.flatMap(i => [...(i.danger ? [i.id] : []), ...red(i.children ?? [])])
 
-  it('"Stop agent" in an agent slot, and no other item of any slot', () => {
+  it('none: "Stop agent" removes nothing', () => {
     const types = ['agent', 'empty', 'agent_list', 'usage', 'reference_graph', 'settings', 'library', 'agent_presets'] as const
     expect(Object.fromEntries(types.map(type => [type, red(buildSlotMenu(type))]))).toEqual({
-      agent: ['agent.kill'],
+      agent: [],
       empty: [],
       agent_list: [],
       usage: [],

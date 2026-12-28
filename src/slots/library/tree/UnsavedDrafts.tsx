@@ -196,7 +196,7 @@ export default function UnsavedDrafts({ daemonId, focusFallback }: { daemonId: s
             </p>
           ) : null}
           <div className="mt-1.5 flex flex-wrap justify-end gap-2 border-t border-border px-1 pt-2 pb-1">
-            <Button small danger disabled={busy || rows.length === 0} onClick={() => void discardAll()}>
+            <Button small disabled={busy || rows.length === 0} onClick={() => void discardAll()}>
               {t('presetDrafts.discardAll')}
             </Button>
             <Button small kind="main" disabled={busy || rows.length === 0} onClick={saveAll}>

@@ -95,8 +95,8 @@ export const ko = {
     rowRename: '이름 변경', // running/reserved row (ADR-0061 enrichment).
     rowRestart: '재시작 (준비 중)', // Disabled because there is no backend command.
     deleteTitle: '「{name}」 에이전트를 삭제할까요?',
-    deleteBody: '되돌릴 수 없습니다.',
-    deleteBodyWithChildren: '되돌릴 수 없습니다. 그 아래 에이전트는 삭제되지 않고 한 단계 위로 올라갑니다.',
+    deleteBody: '이 작업은 되돌릴 수 없습니다.',
+    deleteBodyWithChildren: '이 작업은 되돌릴 수 없습니다. 그 아래 에이전트는 삭제되지 않고 한 단계 위로 올라갑니다.',
     doubleClickToActivate: '더블클릭으로 활성화(spawn)', // reserved row title hint.
     // Row glyph hover text / spoken name while waiting for the answer: reading the optimistic `Running` would restore by sound the lie removed from the screen.
     glyphPending: '진행 중…',
@@ -312,7 +312,7 @@ export const ko = {
     count: '{count}개',
     accept: '이전 화면 복원',
     reject: '새로 시작',
-    rejectWarning: '「새로 시작」을 고르면 저장된 이전 화면을 지웁니다. 되돌릴 수 없습니다.',
+    rejectWarning: '「새로 시작」을 고르면 저장된 이전 화면을 지웁니다. 이 작업은 되돌릴 수 없습니다.',
     // `durable:false` — this run saves nothing, so a refusal cannot delete the copy. Several causes (unreadable `state.json` · one saved by a newer version · copy not made), so no file name.
     rejectWarningNotSaving:
       '이번 실행은 화면 상태를 저장하지 않습니다. 「새로 시작」을 골라도 저장된 이전 화면은 그대로 남고, 다음 실행 때 다시 묻습니다.',

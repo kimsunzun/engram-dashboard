@@ -248,7 +248,7 @@ function NewIdRow({ page }: { page: RefObject<HTMLElement | null> }) {
         name={t('pcLink.newKey')}
         description={t('phone.newIdLine')}
         control={
-          <Button danger testId="phone-new-id" disabled={wait.waiting} onClick={() => setAsking(true)}>
+          <Button testId="phone-new-id" disabled={wait.waiting} onClick={() => setAsking(true)}>
             {t('pcLink.newKeyButton')}
           </Button>
         }

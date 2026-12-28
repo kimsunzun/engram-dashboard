@@ -45,7 +45,7 @@ export interface SlotMenuItem {
   checked?: (ctx: SlotMenuCtx) => boolean
   /** False → drawn disabled. Same rule as `checked` (★reads only ctx★). Not the command's `when`, which the menu does not read. Not for containers. */
   enabled?: (ctx: SlotMenuCtx) => boolean
-  /** It removes or ends something: red text (ui-rules R34). Closing or clearing a slot is not one — its agent keeps running. Not for containers. */
+  /** It removes something for good: red text (ui-rules R34). Stopping an agent is not one — it can be started again. Not for containers. */
   danger?: boolean
   /** ADR-0551: it needs what only a PC's shell has, such as a second window — left out on a phone, at the top level only. */
   pcOnly?: boolean
