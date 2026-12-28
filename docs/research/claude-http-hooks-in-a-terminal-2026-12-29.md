@@ -37,9 +37,9 @@ The raw output of the same runs holds claude's titles (OSC 0, rewritten by ConPT
 | A question waits for the person | `✳` |
 | A turn from a queued prompt, a turn after a background shell ended | `◐`, `◑`: both gaps of the hooks are covered |
 | Before the first prompt line | `claude`, `Claude Code` without a sign |
-| Exit | empty title |
+| Exit (not when killed) | empty title |
 
-Read from the raw stream in order, without times; the glyphs are documented nowhere we found, and orca, herdr and agent-deck use them as a fallback (stop-confirmation report, §4 and §5).
+Read from the raw stream in order, without times; claude's documentation does not name the glyphs. herdr's rule for claude (`claude.toml` at `fc0f99a5c`) matches U+25D0 - U+25D3, and braille for versions up to 2.1.227; orca and agent-deck read them too (stop-confirmation report, §4 and §5).
 
 ## Settings that worked (the same block for each event)
 
