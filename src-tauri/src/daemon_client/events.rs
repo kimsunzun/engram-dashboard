@@ -31,6 +31,10 @@ pub(crate) trait DaemonEvents: Send + Sync {
 
     fn restore_result(&self, report: &RestoreReport);
 
+    /// The daemon ended this agent's output because this link fell too far behind — every view of the agent asks for the replay again.
+    // ADR-0562
+    fn output_lost(&self, agent_id: &AgentId);
+
     fn profile_list_updated(&self, profiles: &[AgentProfile]);
 
     /// The library changed (the daemon's bare `LibraryChanged`) — no payload; a view showing library data asks again.
@@ -118,6 +122,10 @@ impl DaemonEvents for TauriEmitter {
         );
     }
 
+    fn output_lost(&self, agent_id: &AgentId) {
+        let _ = self.0.emit("output-lost", agent_id);
+    }
+
     fn profile_list_updated(&self, profiles: &[AgentProfile]) {
         let _ = self.0.emit("profile-list-updated", profiles);
     }
@@ -179,6 +187,7 @@ impl DaemonEvents for NoDaemonEvents {
     fn agent_list_updated(&self, _agents: &[AgentInfo]) {}
     fn status_changed(&self, _agent_id: &AgentId, _status: &AgentStatus, _epoch: u32) {}
     fn restore_result(&self, _report: &RestoreReport) {}
+    fn output_lost(&self, _agent_id: &AgentId) {}
     fn profile_list_updated(&self, _profiles: &[AgentProfile]) {}
     fn library_changed(&self) {}
     fn harnesses_changed(&self, _revision: u64) {}

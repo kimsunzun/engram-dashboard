@@ -148,6 +148,10 @@ impl DaemonEvents for RecordingEvents {
         self.record("restore".to_string());
     }
 
+    fn output_lost(&self, agent_id: &AgentId) {
+        self.record(format!("output_lost:{agent_id}"));
+    }
+
     fn profile_list_updated(&self, profiles: &[AgentProfile]) {
         self.record(format!("profile_list:{}", profiles.len()));
     }

@@ -141,11 +141,10 @@ mod tests {
     use std::sync::OnceLock;
 
     use engram_dashboard_transport::testing::{settle, settle_until, ManualClock};
-    use tokio::sync::mpsc;
 
     use crate::link::peer::id::PeerId;
     use crate::phone::admission::{AdmissionBook, PhoneCut};
-    use crate::test_doubles::FakeFrameSink;
+    use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx};
 
     struct Rig {
         clock: ManualClock,
@@ -176,8 +175,8 @@ mod tests {
     }
 
     /// A phone connection, its first list read.
-    fn phone(rig: &Rig, conn: ConnId) -> mpsc::Receiver<Frame> {
-        let (tx, mut rx) = mpsc::channel(8);
+    fn phone(rig: &Rig, conn: ConnId) -> FrameRx {
+        let (tx, mut rx) = frame_channel(8);
         rig.notice
             .greet(conn, Arc::new(FakeFrameSink::new(tx)), &admission().1);
         assert!(next(&mut rx).is_some(), "the first list");
@@ -185,7 +184,7 @@ mod tests {
         rx
     }
 
-    fn next(inbox: &mut mpsc::Receiver<Frame>) -> Option<String> {
+    fn next(inbox: &mut FrameRx) -> Option<String> {
         match inbox.try_recv() {
             Ok(Frame::Text(text)) => Some(text),
             Ok(other) => panic!("expected text: {other:?}"),
@@ -258,6 +257,13 @@ mod tests {
                 self.1.lock().unwrap().push(in_turn(&self.0));
                 Ok(())
             }
+            fn try_send_counted(
+                &self,
+                _: Vec<u8>,
+                _: Box<dyn Send>,
+            ) -> Result<(), crate::conn_port::FrameError> {
+                unreachable!("a list is text")
+            }
             fn send(
                 &self,
                 frame: Frame,
@@ -305,7 +311,7 @@ mod tests {
             })
         });
         let _ = cell.set(notice.clone());
-        let (tx, mut inbox) = mpsc::channel(8);
+        let (tx, mut inbox) = frame_channel(8);
 
         notice.greet(1, Arc::new(FakeFrameSink::new(tx)), &admission().1);
 
@@ -332,7 +338,7 @@ mod tests {
                     Some("list".to_string())
                 })
             });
-            let (tx, mut inbox) = mpsc::channel(8);
+            let (tx, mut inbox) = frame_channel(8);
             notice.greet(1, Arc::new(FakeFrameSink::new(tx)), &admission);
             notice.send();
             let mut lists = 0;

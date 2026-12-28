@@ -393,6 +393,19 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
+  /**
+   * The daemon cut this agent's output off because this device fell too far behind; without a new replay the views stand still for good.
+   * As at the hold cap, the same incarnation goes on: what the ring still has is drawn, what it lost is skipped. A buffering view asks again too —
+   * the cut may have hit the subscription its replay is on. Output from before the cut may still arrive after this; it waits in the buffer.
+   */
+  // ADR-0562
+  private outputLost(agentId: string): void {
+    for (const st of this.viewsForAgent(agentId)) {
+      if (st.phase !== 'live' && st.phase !== 'buffering') continue
+      this.startBuffering(st, st.epoch, /*resetLadder*/ false, /*newSession*/ false)
+    }
+  }
+
   /** Passes the held frames connected from `lastDeliveredSeq+1` in order. */
   private releaseHeld(st: SubState): void {
     let next = st.heldFrames.get(st.lastDeliveredSeq + 1)
@@ -786,6 +799,10 @@ export class ProtocolClient implements AgentClient {
     if ('ProfileListUpdated' in msg) {
       const profiles = (msg.ProfileListUpdated as { profiles: AgentProfile[] }).profiles
       for (const cb of this.profileListCbs) cb(profiles)
+      return
+    }
+    if ('OutputLost' in msg) {
+      this.outputLost((msg.OutputLost as { agent_id: string }).agent_id)
       return
     }
     // ADR-0426: bare — nothing to read.

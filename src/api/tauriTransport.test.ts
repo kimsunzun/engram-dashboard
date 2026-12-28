@@ -52,8 +52,8 @@ function status(state: string, band: unknown = null, cause: unknown = null): unk
   return { state, band, cause }
 }
 
-// ★Yield many microtasks★: doConnect chains registerListeners (7× await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
-async function flush(ticks = 12): Promise<void> {
+// ★Yield many microtasks★: doConnect chains registerListeners (one tick per await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
+async function flush(ticks = 16): Promise<void> {
   for (let i = 0; i < ticks; i++) await Promise.resolve()
 }
 
@@ -969,6 +969,16 @@ describe('TauriTransport control broadcast', () => {
 
 // The two broadcasts a reference-graph view re-asks on (ADR-0426): the shell's Tauri events up to the AgentClient subscriptions.
 describe('TauriTransport library and profile-list broadcasts', () => {
+  // ADR-0562
+  it('output-lost listen → control OutputLost{agent_id}', async () => {
+    const t = new TauriTransport()
+    const got: unknown[] = []
+    t.onMessage((m) => got.push(m))
+    await t.start()
+    emit('output-lost', 'a1')
+    expect(got).toContainEqual({ kind: 'control', event: { OutputLost: { agent_id: 'a1' } } })
+  })
+
   it('library-changed listen → control LibraryChanged{} → onLibraryChanged, whatever the payload', async () => {
     const t = new TauriTransport()
     const got: InboundMessage[] = []

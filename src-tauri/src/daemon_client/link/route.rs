@@ -1054,6 +1054,11 @@ pub(crate) fn emit_broadcast(
         AgentEvent::ProfileListUpdated { profiles } => {
             events.profile_list_updated(profiles);
         }
+        // Not the driver's: no replay flight ends with it, and only a view can ask for its next replay.
+        // ADR-0562
+        AgentEvent::OutputLost { agent_id } => {
+            events.output_lost(agent_id);
+        }
         // ADR-0426
         AgentEvent::LibraryChanged {} => {
             events.library_changed();
@@ -2374,6 +2379,7 @@ mod tests {
             },
             AgentEvent::ProfileListUpdated { profiles: vec![] },
             AgentEvent::LibraryChanged {},
+            AgentEvent::OutputLost { agent_id: agent },
             AgentEvent::Error {
                 request_id: None,
                 message: "x".into(),
@@ -2471,6 +2477,9 @@ mod tests {
         fn peer_agents_updated(&self, _agents: &engram_dashboard_protocol::PeerAgents) {
             self.push("peer-agents".into());
         }
+        fn output_lost(&self, agent_id: &AgentId) {
+            self.push(format!("output-lost:{agent_id}"));
+        }
     }
 
     impl AgentNamesSink for Recorder {
@@ -2502,6 +2511,15 @@ mod tests {
         // ADR-0441: the harness broadcast rides the same path, with its revision.
         emit_broadcast(&rec, &rec, &AgentEvent::HarnessesChanged { revision: 3 });
         assert_eq!(rec.lines(), ["library", "profiles", "harnesses:3"]);
+    }
+
+    // ADR-0562: a view whose output was cut off hears of it, or it stands still for good.
+    #[test]
+    fn lost_output_reaches_the_frontend_port_with_its_agent() {
+        let rec = Recorder::default();
+        let agent_id = uuid::Uuid::from_u128(7);
+        emit_broadcast(&rec, &rec, &AgentEvent::OutputLost { agent_id });
+        assert_eq!(rec.lines(), [format!("output-lost:{agent_id}")]);
     }
 
     // ADR-0475: the runtime push goes to the driver, which relays it to every window with the socket marker it came on

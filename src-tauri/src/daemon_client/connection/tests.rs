@@ -2490,6 +2490,7 @@ impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
     ) {
     }
     fn restore_result(&self, _: &engram_dashboard_protocol::RestoreReport) {}
+    fn output_lost(&self, _: &engram_dashboard_protocol::AgentId) {}
     fn profile_list_updated(&self, _: &[engram_dashboard_protocol::AgentProfile]) {}
     fn library_changed(&self) {}
     fn harnesses_changed(&self, _: u64) {}

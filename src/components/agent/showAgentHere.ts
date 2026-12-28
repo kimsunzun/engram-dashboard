@@ -1,0 +1,56 @@
+// showAgentHere — what a finger's tap on an agent's row opens (ui-rules R43): the place that shows the agent already, else the slot "Open" of
+//   the row's menu would take, else a new tab. A phone's usual tab holds only the agent tree, so "Open" alone would end at "no empty slot".
+
+import { invoke } from '@tauri-apps/api/core'
+
+import type { LayoutNode, ViewSnapshot } from '../../api/layoutTypes'
+import { currentViewId, readWindowLabelFromHash, selectView, useViewStore } from '../../store/viewStore'
+import { selectOpenTarget } from './selectOpenTarget'
+
+function slotOf(node: LayoutNode, agentId: string): string | null {
+  if (node.type === 'slot') return node.content.type === 'agent' && node.content.agent_id === agentId ? node.id : null
+  return slotOf(node.a, agentId) ?? slotOf(node.b, agentId)
+}
+
+/**
+ * Shows `agentId` in this window. `false` = the window's tab is not known yet, nothing done; a refused step rejects with the shell's error, and
+ * a tab made here is gone again.
+ */
+export async function showAgentHere(agentId: string): Promise<boolean> {
+  const label = readWindowLabelFromHash()
+  const store = useViewStore.getState()
+  const here = currentViewId()
+  const view = selectView(store, here)
+  if (!here || !view) return false
+
+  // The tab in front first: the agent can stand in several.
+  for (const viewId of [here, ...(store.windows[label]?.tabs ?? []).map(tab => tab.id).filter(id => id !== here)]) {
+    const layout = selectView(store, viewId)?.layout
+    const slotId = layout ? slotOf(layout, agentId) : null
+    if (slotId === null) continue
+    if (viewId !== here) await store.switchTab(label, viewId)
+    await store.focusSlot(viewId, slotId)
+    return true
+  }
+
+  const free = selectOpenTarget(view.layout, view.focusedSlotId, view.foreignSlots)
+  if (free !== null) {
+    await store.assignAgent(here, free, agentId)
+    return true
+  }
+
+  const tab = await store.createTab(label)
+  try {
+    // Asked for: the new tab's layout event may come after the answer of `createTab`.
+    const made = await invoke<ViewSnapshot>('get_view', { viewId: tab })
+    const slotId = selectOpenTarget(made.layout, made.focused_slot_id, made.foreign_slots)
+    if (slotId === null) throw new Error('the new tab has no empty slot')
+    await store.assignAgent(tab, slotId, agentId)
+  } catch (e) {
+    // Back first, and only from the new tab: closing it would otherwise put its neighbour in front.
+    await store.switchTabIf(label, here, tab).catch((err: unknown) => console.error('[showAgentHere] switchTabIf', err))
+    await store.closeTab(label, tab).catch((err: unknown) => console.error('[showAgentHere] closeTab', err))
+    throw e
+  }
+  return true
+}

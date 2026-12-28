@@ -384,14 +384,17 @@ fn the_default_preset_check_runs_on_the_blocking_pool() {
     }
 }
 
+/// Slots for one whole replay (the agent ring's 4,096 events) with room for control frames.
+const REPLAY_ROOM: usize = 4_096 + 512;
+
 /// The output plane is not mocked — it flows to the real frame outlet (conn_tx), riding the same single-writer queue as control so FIFO order is observable.
 struct MockOutboundSink {
     events: Arc<StdMutex<Vec<AgentEvent>>>,
-    conn_tx: tokio::sync::mpsc::Sender<frame_port::Frame>,
+    conn_tx: crate::test_doubles::FrameTx,
 }
 
 impl MockOutboundSink {
-    fn new(conn_tx: tokio::sync::mpsc::Sender<frame_port::Frame>) -> Self {
+    fn new(conn_tx: crate::test_doubles::FrameTx) -> Self {
         Self {
             events: Arc::new(StdMutex::new(Vec::new())),
             conn_tx,
@@ -407,17 +410,17 @@ impl OutboundSink for MockOutboundSink {
         match out {
             Outbound::Event(ev) => {
                 if let Some(text) = event_json(&ev) {
-                    let _ = self.conn_tx.try_send(frame_port::Frame::Text(text));
+                    let _ = self.conn_tx.try_send(frame_port::Frame::Text(text).into());
                 }
                 self.events.lock().unwrap().push(*ev);
                 Ok(())
             }
             Outbound::Binary(b) => {
-                let _ = self.conn_tx.try_send(frame_port::Frame::Binary(b));
+                let _ = self.conn_tx.try_send(frame_port::Frame::Binary(b).into());
                 Ok(())
             }
             Outbound::Close(r) => {
-                let _ = self.conn_tx.try_send(frame_port::Frame::Close(r));
+                let _ = self.conn_tx.try_send(frame_port::Frame::Close(r).into());
                 Ok(())
             }
         }
@@ -708,7 +711,7 @@ async fn ws_spawn_profile_announces_the_profile_list_even_when_activation_fails(
         .expect("registration");
     let before = fanout.texts().len();
 
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -763,7 +766,7 @@ async fn ws_spawn_profile_does_not_resume_a_profile_whose_backend_cannot_resume(
         "premise: the sid must be planted for this item to measure that branch"
     );
 
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -808,7 +811,7 @@ async fn ws_spawn_profile_still_honours_an_explicit_resume_request() {
         .try_create_agent(profile)
         .expect("registration");
 
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -888,7 +891,7 @@ async fn subscribe_emits_ack_then_replay_then_complete_in_order() {
         waited += 1;
     }
 
-    let (tx, mut conn_rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(4608);
+    let (tx, mut conn_rx) = crate::test_doubles::frame_channel(REPLAY_ROOM);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
 
@@ -985,7 +988,7 @@ async fn subscribe_closes_the_connection_when_replay_complete_cannot_be_queued()
         .expect("this call really launches (not a duplicate request)");
     let agent_id = info.id;
 
-    let (tx, _conn_rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(4608);
+    let (tx, _conn_rx) = crate::test_doubles::frame_channel(REPLAY_ROOM);
     let sink = DropsReplayComplete(MockOutboundSink::new(tx));
     let session = ConnectionSession::new(1);
 
@@ -1022,7 +1025,7 @@ async fn subscribe_closes_the_connection_when_replay_complete_cannot_be_queued()
 #[tokio::test]
 async fn subscribe_unknown_agent_emits_subscribe_failed_no_ack() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let missing = uuid::Uuid::new_v4();
@@ -1048,7 +1051,7 @@ async fn subscribe_unknown_agent_emits_subscribe_failed_no_ack() {
 // The dispatch case above sees only the variant and owner; here the body runs directly to pin the notice content (agent_id · reason).
 #[test]
 fn refuse_subscribe_carries_agent_id_and_reason() {
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let agent_id = uuid::Uuid::new_v4();
     refuse_subscribe(&mock, agent_id, "subscribe failed: agent not found".into());
@@ -1153,7 +1156,7 @@ async fn subscribe_ack_carries_whether_the_incarnation_continues_a_conversation(
             printed,
             "the shell output did not reach the replay ring within 5 seconds — a test premise failure (shell startup delay or output path), not a subscription replay defect"
         );
-        let (tx, mut conn_rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(4608);
+        let (tx, mut conn_rx) = crate::test_doubles::frame_channel(REPLAY_ROOM);
         let mock = MockOutboundSink::new(tx);
         core.dispatch(
             AgentCommand::Subscribe {
@@ -1253,7 +1256,7 @@ async fn subscribe_ack_carries_whether_the_incarnation_continues_a_conversation(
 #[tokio::test]
 async fn spawn_missing_profile_errors() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -1296,7 +1299,7 @@ async fn reparent_rejected_emits_error_no_ack_no_broadcast() {
         .try_create_agent(child)
         .expect("registration succeeded");
 
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -1369,7 +1372,7 @@ async fn kept_agents_stay_off_the_wire_and_moves_refused_because_of_them_say_why
         "premise: the stored link is kept"
     );
 
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -1471,7 +1474,7 @@ async fn kept_agents_stay_off_the_wire_and_moves_refused_because_of_them_say_why
 #[tokio::test]
 async fn kill_unknown_agent_errors() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -1495,7 +1498,7 @@ async fn write_stdin_denied_when_lease_held_by_other() {
     let (core, _rx) = test_core();
     let agent_id = uuid::Uuid::new_v4();
     let _ = core.multiview.acquire(agent_id, 2);
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -1571,7 +1574,7 @@ async fn a_phone_cut_behind_the_first_look_reaches_no_manager() {
             ),
         ];
         for (name, call) in calls {
-            let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+            let (tx, _rx2) = crate::test_doubles::frame_channel(16);
             let mock = MockOutboundSink::new(tx);
             call(&mock);
             let answer = format!("{:?}", mock.events());
@@ -1612,6 +1615,8 @@ pub(crate) mod queued_seam {
         unconfirmed: Vec<String>,
         /// Runs inside `shutdown()` — lets a test hold the kill path on whichever thread runs it.
         on_shutdown: Option<Box<dyn Fn() + Send + Sync>>,
+        /// The same inside `resize()`, with the size.
+        on_resize: Option<Box<dyn Fn(u16, u16) + Send + Sync>>,
     }
     impl AgentTransport for SeamTransport {
         fn start(&self, _core: Arc<OutputCore>) {}
@@ -1621,7 +1626,10 @@ pub(crate) mod queued_seam {
         fn unconfirmed_inputs(&self) -> Vec<String> {
             self.unconfirmed.clone()
         }
-        fn resize(&self, _c: u16, _r: u16) -> Result<(), PtyError> {
+        fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+            if let Some(on_resize) = &self.on_resize {
+                on_resize(cols, rows);
+            }
             Ok(())
         }
         fn interrupt(&self) -> Result<(), PtyError> {
@@ -1671,6 +1679,7 @@ pub(crate) mod queued_seam {
             SeamTransport {
                 unconfirmed: unconfirmed.iter().map(|id| id.to_string()).collect(),
                 on_shutdown: None,
+                on_resize: None,
             },
         )
     }
@@ -1687,8 +1696,36 @@ pub(crate) mod queued_seam {
             SeamTransport {
                 unconfirmed: Vec::new(),
                 on_shutdown: Some(Box::new(on_shutdown)),
+                on_resize: None,
             },
         )
+    }
+
+    /// A live session whose transport runs `on_resize` when it is resized.
+    pub(super) fn insert_with_resize(
+        manager: &Arc<AgentManager>,
+        on_resize: impl Fn(u16, u16) + Send + Sync + 'static,
+    ) -> AgentId {
+        insert_seam(
+            manager,
+            0,
+            Vec::new(),
+            SeamTransport {
+                unconfirmed: Vec::new(),
+                on_shutdown: None,
+                on_resize: Some(Box::new(on_resize)),
+            },
+        )
+    }
+
+    /// A live session and the core its output is emitted through.
+    pub(crate) fn insert_writing(manager: &Arc<AgentManager>) -> (AgentId, Arc<OutputCore>) {
+        let transport = SeamTransport {
+            unconfirmed: Vec::new(),
+            on_shutdown: None,
+            on_resize: None,
+        };
+        insert_with_core(manager, 0, Vec::new(), transport)
     }
 
     fn insert_seam(
@@ -1697,6 +1734,15 @@ pub(crate) mod queued_seam {
         events: Vec<QueuedInputEvent>,
         transport: SeamTransport,
     ) -> AgentId {
+        insert_with_core(manager, epoch, events, transport).0
+    }
+
+    fn insert_with_core(
+        manager: &Arc<AgentManager>,
+        epoch: u32,
+        events: Vec<QueuedInputEvent>,
+        transport: SeamTransport,
+    ) -> (AgentId, Arc<OutputCore>) {
         let id = AgentId::new_v4();
         let core = Arc::new(OutputCore::new(
             id,
@@ -1728,11 +1774,11 @@ pub(crate) mod queued_seam {
             },
             InputEncoder::TransportFramed,
             true,
-            core,
+            core.clone(),
             Box::new(transport),
         ));
         manager.insert_test_session(session);
-        id
+        (id, core)
     }
 }
 
@@ -1741,7 +1787,7 @@ async fn dispatch_one(
     conn_id: ConnId,
     cmd: AgentCommand,
 ) -> Vec<AgentEvent> {
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(conn_id);
     core.dispatch(cmd, &session, &mock).await;
@@ -1808,6 +1854,158 @@ async fn a_kill_in_progress_leaves_the_runtime_free() {
         [AgentEvent::Ack { request_id }] => assert_eq!(*request_id, req),
         other => panic!("the kill must be answered with its Ack: {other:?}"),
     }
+}
+
+/// A resize that waits, as the one of a paused terminal can on Windows: it signals "entered" and waits up to 2 s for a release that only
+///   `canary` sends. On this current-thread runtime a resize on the worker blocks the canary until the timeout.
+struct WaitingResize {
+    agent_id: AgentId,
+    /// The sizes, each with whether it was released.
+    done: Arc<StdMutex<Vec<(u16, u16, bool)>>>,
+    entered: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl WaitingResize {
+    fn insert(core: &ConnectionCore) -> Self {
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let release_rx = StdMutex::new(release_rx);
+        let done = Arc::new(StdMutex::new(Vec::new()));
+        let log = done.clone();
+        let agent_id = queued_seam::insert_with_resize(&core.manager, move |cols, rows| {
+            let _ = entered_tx.send(());
+            let got = release_rx
+                .lock()
+                .expect("release poisoned")
+                .recv_timeout(Duration::from_secs(2));
+            log.lock().unwrap().push((cols, rows, got.is_ok()));
+        });
+        Self {
+            agent_id,
+            done,
+            entered,
+            release,
+        }
+    }
+
+    async fn canary(&self) {
+        use std::sync::mpsc::TryRecvError;
+        loop {
+            match self.entered.try_recv() {
+                Ok(()) => break,
+                Err(TryRecvError::Empty) => tokio::time::sleep(Duration::from_millis(1)).await,
+                Err(TryRecvError::Disconnected) => panic!("the resize was never called"),
+            }
+        }
+        let _ = self.release.send(());
+    }
+
+    fn done(&self) -> Vec<(u16, u16, bool)> {
+        self.done.lock().unwrap().clone()
+    }
+}
+
+/// A resize that waits must not hold the async worker — the link's writer may be the task it starves, and only that writer ends the
+///   pause it waits for. The dispatch returns after it, so the connection's next command keeps its place.
+// ADR-0562
+#[tokio::test]
+async fn a_resize_that_waits_leaves_the_runtime_free_and_the_lane_in_order() {
+    let (core, _rx) = test_core();
+    let resize = WaitingResize::insert(&core);
+    let ((events, done_at_return), ()) = tokio::join!(
+        async {
+            let cmd = AgentCommand::Resize {
+                agent_id: resize.agent_id,
+                cols: 100,
+                rows: 30,
+                viewport_id: None,
+            };
+            let events = dispatch_one(&core, 1, cmd).await;
+            (events, resize.done())
+        },
+        resize.canary()
+    );
+    assert_eq!(
+        done_at_return,
+        [(100, 30, true)],
+        "the resize must run off the async worker, and the dispatch return only after it"
+    );
+    assert!(events.is_empty(), "{events:?}");
+}
+
+/// Three viewers of one agent. While the first one's resize waits, the two others agree on a smaller size; whatever order their resizes run
+///   in, each applies the size agreed on by then, and never two at once.
+// ADR-0562
+#[tokio::test]
+async fn resizes_of_several_viewers_run_one_by_one_and_end_at_the_agreed_size() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    let (core, _rx) = test_core();
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let release_rx = StdMutex::new(release_rx);
+    let done = Arc::new(StdMutex::new(Vec::new()));
+    let log = done.clone();
+    let running = AtomicUsize::new(0);
+    let agent_id = queued_seam::insert_with_resize(&core.manager, move |cols, rows| {
+        let alone = running.fetch_add(1, Ordering::SeqCst) == 0;
+        let _ = entered_tx.send(());
+        let _ = release_rx
+            .lock()
+            .expect("release poisoned")
+            .recv_timeout(Duration::from_secs(10));
+        running.fetch_sub(1, Ordering::SeqCst);
+        log.lock().unwrap().push((cols, rows, alone));
+    });
+    let resize = |conn, viewport: &str, cols, rows| {
+        let cmd = AgentCommand::Resize {
+            agent_id,
+            cols,
+            rows,
+            viewport_id: Some(viewport.into()),
+        };
+        dispatch_one(&core, conn, cmd)
+    };
+
+    tokio::join!(resize(1, "a", 100, 30), async {
+        while entered.try_recv().is_err() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::join!(resize(2, "b", 80, 24), resize(3, "c", 60, 20), async {
+            // Both others have stated their size once every branch here was polled.
+            tokio::task::yield_now().await;
+            for _ in 0..3 {
+                let _ = release.send(());
+            }
+        });
+    });
+    assert_eq!(
+        *done.lock().unwrap(),
+        [(100, 30, true), (60, 20, true), (60, 20, true)]
+    );
+}
+
+/// The same for the resize to the viewers left behind by a connection that ended. Its cleanup does not wait for it.
+// ADR-0562
+#[tokio::test]
+async fn the_resize_after_a_disconnect_leaves_the_runtime_free_too() {
+    let (core, _rx) = test_core();
+    let resize = WaitingResize::insert(&core);
+    let id = resize.agent_id;
+    core.multiview.set_viewport(id, "stays".into(), 120, 40);
+    core.multiview.set_viewport(id, "goes".into(), 80, 24);
+
+    core.drop_viewports(&[(id, "goes".into())]);
+    assert!(resize.done().is_empty(), "it ran on this worker");
+    resize.canary().await;
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(10);
+    while resize.done().is_empty() {
+        assert!(std::time::Instant::now() < hang_guard, "the resize hangs");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(resize.done(), [(120, 40, true)]);
 }
 
 /// A list lookup does not look at the lease — an agent whose lease another holds is read as is. The response carries the roster's reduced
@@ -2047,7 +2245,7 @@ async fn cancel_queued_input_is_not_found_today() {
 async fn acquire_input_acks_and_broadcasts() {
     let (core, _rx) = test_core();
     let agent_id = uuid::Uuid::new_v4();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -2064,7 +2262,7 @@ async fn acquire_input_acks_and_broadcasts() {
         [AgentEvent::Ack { request_id }] => assert_eq!(*request_id, req),
         other => panic!("expected an Ack: {other:?}"),
     }
-    let (tx2, _r) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx2, _r) = crate::test_doubles::frame_channel(16);
     let mock2 = MockOutboundSink::new(tx2);
     core.dispatch(
         AgentCommand::AcquireInput {
@@ -2085,7 +2283,7 @@ async fn acquire_input_acks_and_broadcasts() {
 #[tokio::test]
 async fn list_agents_returns_agent_list() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -2226,7 +2424,7 @@ fn attached(core: &ConnectionCore, conn_id: ConnId) -> ConnectionSession {
     // Only the place is filled (measuring that table is `command_roster`'s side).
     // The receiving side dies with this function: nothing can go out through the outlet here, so an assertion on delivery would come up
     //   empty — change this helper to hand the receiver back first.
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(1);
+    let (tx, _rx) = crate::test_doubles::frame_channel(1);
     let frames: Arc<dyn frame_port::FrameSink> =
         Arc::new(crate::test_doubles::FakeFrameSink::new(tx));
     core.commands().attach(conn_id, &frames);
@@ -2236,7 +2434,7 @@ fn attached(core: &ConnectionCore, conn_id: ConnId) -> ConnectionSession {
 #[tokio::test]
 async fn register_commands_acks_and_fills_the_roster() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     let req = rid();
@@ -2261,7 +2459,7 @@ async fn register_commands_acks_and_fills_the_roster() {
 #[tokio::test]
 async fn update_commands_acks_and_applies_the_delta() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     core.dispatch(
@@ -2301,7 +2499,7 @@ async fn update_commands_acks_and_applies_the_delta() {
 #[tokio::test]
 async fn the_register_slot_hands_agent_args_to_the_roster() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
 
@@ -2365,7 +2563,7 @@ fn a_registered_deadline_class_reaches_the_roster_and_an_old_item_is_ordinary() 
     let decls = decls_from_wire(&raw).expect("the list unpacks");
     let commands = CommandRoster::new();
     let (sink, _inbox) = {
-        let (tx, rx) = tokio::sync::mpsc::channel::<crate::conn_port::Frame>(4);
+        let (tx, rx) = crate::test_doubles::frame_channel(4);
         let sink: Arc<dyn crate::conn_port::FrameSink> =
             Arc::new(crate::test_doubles::FakeFrameSink::new(tx));
         (sink, rx)
@@ -2413,7 +2611,7 @@ fn an_old_register_slot_unpacks_to_no_agent_args() {
 #[tokio::test]
 async fn a_broken_register_slot_is_refused_with_its_request_id_and_applies_nothing() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     core.dispatch(register(vec![decl("tab.create")], rid()), &session, &mock)
@@ -2493,7 +2691,7 @@ async fn a_broken_register_slot_is_refused_with_its_request_id_and_applies_nothi
 #[tokio::test]
 async fn an_unknown_deadline_class_refuses_the_whole_packet_with_its_request_id() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     core.dispatch(register(vec![decl("tab.create")], rid()), &session, &mock)
@@ -2577,7 +2775,7 @@ async fn an_unknown_deadline_class_refuses_the_whole_packet_with_its_request_id(
 #[tokio::test]
 async fn list_commands_returns_the_roster_projection_with_the_help_bytes_intact() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     let opaque = "not json at all — arbitrary bytes {[(";
@@ -2631,7 +2829,7 @@ async fn list_commands_merges_the_daemons_own_names_and_wins_on_a_clash() {
     // Does not occur in an assembled server — this measures the port contract with an assembly plugging the table in late (production fills
     //   it before accepting connections); afterwards registration itself is rejected with `CONFLICT`.
     let (core, _rx, slot) = test_core_with_late_agent_table();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     core.dispatch(
@@ -2774,7 +2972,7 @@ async fn list_commands_merges_the_daemons_own_names_and_wins_on_a_clash() {
 #[tokio::test]
 async fn registering_a_name_this_daemon_answers_is_refused_as_a_conflict() {
     let (core, _rx) = test_core_with_own_agent_table();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
 
@@ -2895,11 +3093,8 @@ const STRAY_OUTCOME_WARN: &str = "logged once per connection";
 fn attached_with_inbox(
     core: &ConnectionCore,
     conn_id: ConnId,
-) -> (
-    ConnectionSession,
-    tokio::sync::mpsc::Receiver<frame_port::Frame>,
-) {
-    let (tx, rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+) -> (ConnectionSession, crate::test_doubles::FrameRx) {
+    let (tx, rx) = crate::test_doubles::frame_channel(16);
     let frames: Arc<dyn frame_port::FrameSink> =
         Arc::new(crate::test_doubles::FakeFrameSink::new(tx));
     core.commands().attach(conn_id, &frames);
@@ -2907,7 +3102,7 @@ fn attached_with_inbox(
 }
 
 /// Cap the wait so delivery to the wrong connection is a failure, not a hang (the same helper as in `command_delivery`).
-async fn next_frame_event(rx: &mut tokio::sync::mpsc::Receiver<frame_port::Frame>) -> AgentEvent {
+async fn next_frame_event(rx: &mut crate::test_doubles::FrameRx) -> AgentEvent {
     let frame = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
         .await
         .expect(
@@ -2927,7 +3122,7 @@ async fn a_command_is_delivered_to_its_owner_and_its_reply_returns_to_the_caller
     let (core, _rx) = test_core();
     let (owner, mut owner_inbox) = attached_with_inbox(&core, 1);
     let (caller, mut caller_inbox) = attached_with_inbox(&core, 2);
-    let (tx, _spill) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _spill) = crate::test_doubles::frame_channel(16);
     let owner_mock = MockOutboundSink::new(tx.clone());
     let caller_mock = MockOutboundSink::new(tx);
     core.dispatch(
@@ -3009,7 +3204,7 @@ async fn a_broken_envelope_is_refused_without_a_request_id_and_opens_no_round_tr
     let (core, _rx) = test_core();
     let (owner, mut owner_inbox) = attached_with_inbox(&core, 1);
     let (caller, _caller_inbox) = attached_with_inbox(&core, 2);
-    let (tx, _spill) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _spill) = crate::test_doubles::frame_channel(16);
     let owner_mock = MockOutboundSink::new(tx.clone());
     let caller_mock = MockOutboundSink::new(tx);
     core.dispatch(
@@ -3100,7 +3295,7 @@ async fn a_broken_outcome_is_refused_without_a_request_id_and_settles_nothing() 
     let (core, _rx) = test_core();
     let (owner, mut owner_inbox) = attached_with_inbox(&core, 1);
     let (caller, mut caller_inbox) = attached_with_inbox(&core, 2);
-    let (tx, _spill) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _spill) = crate::test_doubles::frame_channel(16);
     let owner_mock = MockOutboundSink::new(tx.clone());
     let caller_mock = MockOutboundSink::new(tx);
     core.dispatch(
@@ -3230,7 +3425,7 @@ fn a_command_whose_owner_never_answers_is_timed_out_exactly_once() {
             let (core, _rx, _fanout) = test_core_with(deliveries.clone());
             let (owner, mut owner_inbox) = attached_with_inbox(&core, 1);
             let (caller, mut caller_inbox) = attached_with_inbox(&core, 2);
-            let (tx, _spill) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+            let (tx, _spill) = crate::test_doubles::frame_channel(16);
             let mock = MockOutboundSink::new(tx);
             core.dispatch(register(vec![decl("tab.create")], rid()), &owner, &mock)
                 .await;
@@ -3308,7 +3503,7 @@ fn a_stray_outcome_is_refused_and_warns_once_per_connection() {
     let logged = capture_logs(|| {
         seen = Some(on_current_thread(async {
             let (core, _rx) = test_core();
-            let (tx, _spill) = tokio::sync::mpsc::channel::<frame_port::Frame>(32);
+            let (tx, _spill) = crate::test_doubles::frame_channel(32);
             let mock = MockOutboundSink::new(tx);
             let first = ConnectionSession::new(1);
             let second = ConnectionSession::new(2);
@@ -3365,7 +3560,7 @@ fn a_stray_outcome_is_refused_and_warns_once_per_connection() {
 #[tokio::test]
 async fn a_registration_dispatched_after_the_disconnect_is_refused() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     core.commands().detach(1);
@@ -3400,7 +3595,7 @@ async fn a_registration_dispatched_after_the_disconnect_is_refused() {
 #[tokio::test]
 async fn a_refused_registration_replies_with_the_error_code() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = attached(&core, 1);
     let req = rid();
@@ -3438,7 +3633,7 @@ async fn a_refused_registration_replies_with_the_error_code() {
 #[tokio::test]
 async fn an_update_from_another_connection_cannot_take_a_live_name() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let first = attached(&core, 1);
     let second = attached(&core, 2);
     let mock = MockOutboundSink::new(tx.clone());
@@ -3487,7 +3682,7 @@ async fn an_update_from_another_connection_cannot_take_a_live_name() {
 async fn set_ui_language_records_the_language_without_an_answer() {
     let (core, control_registry) = test_core_with_control_registry();
     assert_eq!(control_registry.ui_language(), crate::ask_user::Lang::En);
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -3511,7 +3706,7 @@ async fn set_envelope_format_acks_and_mutates_send_path_state() {
         CoreEnvelopeFormat::Xml,
         "the initial envelope format is xml (default, ADR-0103)"
     );
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -3556,7 +3751,7 @@ async fn create_profile_returns_created() {
     let (core, _rx) = test_core();
     // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
     let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -3598,7 +3793,7 @@ async fn create_profile_attaches_the_new_agent_preset() {
             "library/P.yaml".into(),
         ))
         .unwrap();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -3634,7 +3829,7 @@ async fn create_profile_attaches_no_preset_to_a_program() {
             "library/P.yaml".into(),
         ))
         .unwrap();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -3689,7 +3884,7 @@ async fn create_profile_gives_no_default_slot_while_the_default_preset_is_missin
     }
 
     let (core, _fanout) = test_core_with_kits(Arc::new(NoDefaultPreset));
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -3719,7 +3914,7 @@ async fn create_profile_gives_no_default_slot_while_the_default_preset_is_missin
 #[tokio::test]
 async fn create_profile_stream_json_stores_json_mode() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -3754,7 +3949,7 @@ async fn create_profile_stream_json_stores_json_mode() {
 #[tokio::test]
 async fn create_profile_without_a_backend_is_refused() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -3850,7 +4045,7 @@ async fn spawn_by_cwd_without_a_backend_is_refused() {
     let core = core.with_harnesses(Arc::new(CountingHarnesses {
         lists: lists.clone(),
     }));
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let req = rid();
@@ -3974,7 +4169,7 @@ async fn the_wire_doors_refuse_an_untrusted_harness_like_an_unknown_id() {
         } else {
             "Not created."
         };
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let (tx, _rx2) = crate::test_doubles::frame_channel(16);
         let mock = MockOutboundSink::new(tx);
         core.dispatch(command, &ConnectionSession::new(1), &mock)
             .await;
@@ -4068,7 +4263,7 @@ async fn the_wire_doors_refuse_a_mode_in_the_callers_words() {
                 "Not created.",
             ),
         };
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let (tx, _rx2) = crate::test_doubles::frame_channel(16);
         let mock = MockOutboundSink::new(tx);
         core.dispatch(command, &ConnectionSession::new(1), &mock)
             .await;
@@ -4103,7 +4298,7 @@ async fn the_wire_doors_refuse_an_unknown_id_with_the_old_wording() {
         lists: lists.clone(),
     }));
     for (door, word) in [("SpawnByCwd", "gemini"), ("CreateProfile", " Gemini ")] {
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let (tx, _rx2) = crate::test_doubles::frame_channel(16);
         let mock = MockOutboundSink::new(tx);
         let session = ConnectionSession::new(1);
         let req = rid();
@@ -4163,7 +4358,7 @@ async fn the_wire_doors_refuse_an_unknown_id_with_the_old_wording() {
 #[tokio::test]
 async fn create_profile_with_codex_stores_the_codex_command() {
     let (core, _rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -4209,7 +4404,7 @@ async fn create_profile_with_codex_terminal_is_not_upgraded_to_app_server() {
     let (core, _rx) = test_core();
     // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
     let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     core.dispatch(
@@ -4277,7 +4472,7 @@ fn codex_spawn_command_carries_the_mode_back_to_wire() {
 #[tokio::test]
 async fn stop_daemon_no_active_closes_and_signals() {
     let (core, mut rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let flow = core
@@ -4311,7 +4506,7 @@ async fn stop_daemon_survives_a_dispatch_dropped_after_one_poll() {
     use futures_util::FutureExt;
 
     let (core, mut rx) = test_core();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let polled_once = core
@@ -4854,7 +5049,7 @@ async fn deleting_a_renamed_profile_whose_session_is_live_keeps_its_mail_and_con
     use engram_dashboard_messaging::SenderIdentity;
 
     let (core, messaging) = test_core_with_messaging();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(64);
+    let (tx, _rx) = crate::test_doubles::frame_channel(64);
     let sink = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
 
@@ -5243,7 +5438,7 @@ async fn a_delete_profile_the_store_refuses_answers_an_error_without_the_hook_or
         core.control_registry.clone(),
     ));
     core.messaging.set(messaging.clone());
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(64);
+    let (tx, _rx) = crate::test_doubles::frame_channel(64);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let sleepy = unlaunchable_profile("sleepy");
@@ -5414,7 +5609,7 @@ async fn every_ws_roster_change_the_store_refuses_answers_an_error_and_broadcast
         ),
     ];
     for (label, file, cmd) in cases {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let (tx, _rx) = crate::test_doubles::frame_channel(16);
         let mock = MockOutboundSink::new(tx);
         core.dispatch(cmd, &session, &mock).await;
         match mock.events().as_slice() {
@@ -5440,7 +5635,7 @@ async fn every_ws_roster_change_the_store_refuses_answers_an_error_and_broadcast
 #[tokio::test]
 async fn a_ws_spawn_profile_the_store_refuses_answers_conflict_and_still_announces_the_list() {
     let (core, fanout, refusing) = test_core_refusable();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let profile = profile_with_a_session_to_clear("waker");
@@ -5495,7 +5690,7 @@ async fn a_ws_spawn_profile_the_store_refuses_answers_conflict_and_still_announc
 async fn a_ws_spawn_by_profile_id_the_store_refuses_answers_conflict_and_still_announces_the_list()
 {
     let (core, fanout, refusing) = test_core_refusable();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let profile = profile_with_a_session_to_clear("fresh-waker");
@@ -5545,7 +5740,7 @@ async fn a_ws_spawn_by_profile_id_the_store_refuses_answers_conflict_and_still_a
 #[tokio::test]
 async fn a_ws_spawn_by_cwd_the_store_refuses_answers_conflict_and_registers_nothing() {
     let (core, _fanout, refusing) = test_core_refusable();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     refusing.store(STORE_REFUSES, Ordering::SeqCst);
@@ -5591,7 +5786,7 @@ async fn a_ws_spawn_by_cwd_the_store_refuses_answers_conflict_and_registers_noth
 #[tokio::test]
 async fn a_ws_change_whose_store_write_fails_answers_internal() {
     let (core, fanout, refusing) = test_core_refusable();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let alpha = unlaunchable_profile("alpha");
@@ -5679,7 +5874,7 @@ fn live_profile(raw: &str) -> CoreProfile {
 #[tokio::test]
 async fn renaming_a_live_agent_broadcasts_the_agent_list_with_its_new_name() {
     let (core, fanout) = test_core_recording();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let profile = live_profile("live-raw");
@@ -5863,7 +6058,7 @@ fn the_harnesses_changed_port_broadcasts_the_revision_per_change() {
 #[tokio::test]
 async fn an_unchanged_rename_does_not_broadcast_the_agent_list() {
     let (core, fanout) = test_core_recording();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let session = ConnectionSession::new(1);
     let bob = unlaunchable_profile("bob");
@@ -5952,7 +6147,7 @@ async fn subscribe_control_order_ack_then_complete() {
 #[tokio::test]
 async fn the_daemons_own_agent_verbs_answer_over_the_bus() {
     let (core, _rx) = test_core_with_own_agent_table();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let (session, mut inbox) = attached_with_inbox(&core, 2);
 
@@ -6006,7 +6201,7 @@ async fn the_daemons_own_agent_verbs_answer_over_the_bus() {
 #[tokio::test]
 async fn a_typo_in_an_argument_is_refused_on_the_bus_too() {
     let (core, _rx) = test_core_with_own_agent_table();
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let (session, mut inbox) = attached_with_inbox(&core, 2);
 
@@ -6063,7 +6258,7 @@ async fn a_bus_cancel_from_a_non_holder_is_refused_with_the_ws_text() {
         &[],
     );
     let _ = core.multiview.acquire(live, 7);
-    let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
     let mock = MockOutboundSink::new(tx);
     let (stranger, mut stranger_inbox) = attached_with_inbox(&core, 2);
     let (holder, mut holder_inbox) = attached_with_inbox(&core, 7);
@@ -6312,7 +6507,7 @@ mod launch_replies {
             other => panic!("one Spawned with a token expected: {other:?}"),
         };
 
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let (tx, _rx2) = crate::test_doubles::frame_channel(16);
         let mock = MockOutboundSink::new(tx);
         let (session, mut inbox) = attached_with_inbox(&core, 2);
         for expected in [true, false] {
@@ -6348,7 +6543,7 @@ mod launch_replies {
     }
 
     async fn dispatch_events(core: &ConnectionCore, cmd: AgentCommand) -> Vec<AgentEvent> {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let (tx, _rx) = crate::test_doubles::frame_channel(16);
         let mock = MockOutboundSink::new(tx);
         core.dispatch(cmd, &ConnectionSession::new(1), &mock).await;
         mock.events()

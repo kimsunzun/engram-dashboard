@@ -5,8 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use engram_dashboard_agent::manager::AgentManager;
-use engram_dashboard_agent::profile::{ProfileRegistry, ProfileStore, StoreError, StoredProfiles};
+use engram_dashboard_agent::profile::{
+    AgentLaunch, AgentProfile, ProfileRegistry, ProfileStore, SpawnMode, StoreError, StoredProfiles,
+};
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
+use engram_dashboard_agent::types::{InputOrigin, OutputEvent};
 use engram_dashboard_command::{
     CommandDecl, CommandEnvelope, CommandReply, DeadlineClass, ErrorCode, RequestId as BusRequestId,
 };
@@ -15,7 +18,7 @@ use engram_dashboard_protocol::{
 };
 use engram_dashboard_transport::testing::{settle, settle_until, ManualClock};
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use super::admission::{AdmissionBook, PhoneCut};
 use super::size_notice::GATHER;
@@ -31,7 +34,9 @@ use crate::control::commands::{make_daemon_table, DaemonLocalCommands, NoLibrary
 use crate::control::mcp_server::{CommandTableSlot, MessagingSlot, RosterBroadcastSlot};
 use crate::control::registry::{BoundIdentity, ControlRegistry};
 use crate::link::peer::id::PeerId;
-use crate::test_doubles::{FakeFrameSink, RecordingFanout};
+use crate::output_backlog::tests::show_file;
+use crate::output_backlog::{MARKS, PHONE_ENDS_AT};
+use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx, RecordingFanout};
 
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
@@ -133,13 +138,17 @@ struct Conn {
     id: ConnId,
     handler: Arc<dyn ConnectionHandler>,
     frames: Arc<dyn FrameSink>,
-    inbox: mpsc::Receiver<Frame>,
+    inbox: FrameRx,
 }
 
 impl Rig {
     /// A greeted connection.
     async fn connect(&self, id: ConnId, origin: ConnOrigin) -> Conn {
-        let (tx, inbox) = mpsc::channel(64);
+        self.connect_with_queue(id, origin, 64).await
+    }
+
+    async fn connect_with_queue(&self, id: ConnId, origin: ConnOrigin, queue: usize) -> Conn {
+        let (tx, inbox) = frame_channel(queue);
         let frames: Arc<dyn FrameSink> = Arc::new(FakeFrameSink::new(tx));
         let handler = self.factory.handler_for(id, origin);
         handler.on_connect(id, &frames).await;
@@ -203,6 +212,18 @@ impl Conn {
             other => panic!("expected a command request: {other:?}"),
         }
     }
+}
+
+/// Binary frames counted, events decoded, without waiting.
+fn output_and_events(conn: &mut Conn) -> (usize, Vec<AgentEvent>) {
+    let (mut output, mut events) = (0, Vec::new());
+    while let Ok(frame) = conn.inbox.try_recv() {
+        match frame {
+            Frame::Binary(_) => output += 1,
+            text => events.push(event_of(text)),
+        }
+    }
+    (output, events)
 }
 
 fn event_of(frame: Frame) -> AgentEvent {
@@ -733,7 +754,7 @@ async fn a_stop_cuts_the_phones_before_the_agents_are_ended() {
 async fn a_phone_cut_at_the_door_is_not_told_the_agents() {
     let rig = rig();
     let admission = rig.book.admit(phone_id());
-    let (tx, inbox) = mpsc::channel(64);
+    let (tx, inbox) = frame_channel(64);
     let frames: Arc<dyn FrameSink> = Arc::new(FakeFrameSink::new(tx));
     let handler = rig.factory.handler_for(PHONE, ConnOrigin::Phone(admission));
     rig.book.cut(&phone_id(), PhoneCut::NotAdded);
@@ -772,7 +793,14 @@ fn resize(agent_id: uuid::Uuid, cols: u16, rows: u16, viewport: Option<&str>) ->
 
 /// Lets the armed notice go out and returns the sizes a phone read from it.
 async fn notified(rig: &Rig, phone: &mut Conn) -> Vec<(u16, u16)> {
-    assert!(rig.clock.sleeper_due_in(GATHER), "a notice is armed");
+    // The resize after a viewer left runs on a thread nobody waits for.
+    tokio::time::timeout(HANG_GUARD, async {
+        while !rig.clock.sleeper_due_in(GATHER) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("no notice is armed");
     rig.clock.advance(GATHER);
     match phone.next().await {
         AgentEvent::AgentListUpdated { agents } => agents
@@ -887,4 +915,112 @@ async fn a_resize_does_not_wait_for_a_profile_save() {
     saving.await.unwrap();
     assert!(rig.clock.sleeper_due_in(GATHER), "and the phone is told");
     assert_eq!(size_of(&rig.manager, agent_id), (100, 30));
+}
+
+// ── a phone that does not keep up with an agent the PC's app views too (ADR-0562) ───────────────────
+
+fn subscribe(agent_id: uuid::Uuid) -> AgentCommand {
+    AgentCommand::Subscribe {
+        agent_id,
+        epoch: None,
+        after_seq: None,
+    }
+}
+
+/// The phone's own subscription ends, told behind everything it has queued; its link, the PC's output and a replay it asks for afterwards
+///   go on.
+#[tokio::test]
+async fn a_phone_too_far_behind_is_told_its_output_is_lost_and_may_ask_again() {
+    let rig = rig();
+    let (agent_id, core) = queued_seam::insert_writing(&rig.manager);
+    let mut pc = rig.connect_with_queue(PC, ConnOrigin::App, 16_384).await;
+    let phone = ConnOrigin::Phone(rig.book.admit(phone_id()));
+    let mut phone = rig.connect_with_queue(PHONE, phone, 16_384).await;
+    for conn in [&mut pc, &mut phone] {
+        conn.send(&subscribe(agent_id)).await;
+        assert_eq!(output_and_events(conn).1.len(), 2, "Ack and ReplayComplete");
+    }
+
+    let holds = PHONE_ENDS_AT.frames;
+    for _ in 0..holds + 10 {
+        core.emit(OutputEvent::TerminalBytes(b"x".to_vec()));
+    }
+    let (output, events) = output_and_events(&mut pc);
+    assert_eq!((output, events.len()), (holds + 10, 0));
+    let mut last = None;
+    let mut output = 0;
+    while let Ok(frame) = phone.inbox.try_recv() {
+        output += usize::from(matches!(frame, Frame::Binary(_)));
+        last = Some(frame);
+    }
+    assert_eq!(output, holds);
+    let last = event_of(last.expect("a frame"));
+    assert!(
+        matches!(last, AgentEvent::OutputLost { agent_id: lost } if lost == agent_id),
+        "{last:?}"
+    );
+
+    assert_eq!(phone.send(&subscribe(agent_id)).await, ConnFlow::Continue);
+    let (replay, events) = output_and_events(&mut phone);
+    assert!(
+        replay > 0 && replay < holds,
+        "a replay fits below the end: {replay}"
+    );
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                AgentEvent::SubscribeAck { .. },
+                AgentEvent::ReplayComplete { .. }
+            ]
+        ),
+        "{events:?}"
+    );
+    core.emit(OutputEvent::TerminalBytes(b"y".to_vec()));
+    assert_eq!(output_and_events(&mut phone).0, 1, "live again");
+}
+
+/// A real terminal: the phone takes nothing at all, and what the PC's app sees goes on past the mark at which that phone would hold it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_reads_nothing_does_not_hold_the_agent_for_the_pc_app() {
+    let rig = rig();
+    let text =
+        std::env::temp_dir().join(format!("engram-phone-behind-{}.txt", uuid::Uuid::new_v4()));
+    let line = format!("{}\r\n", "0123456789abcdef".repeat(6));
+    std::fs::write(&text, line.repeat(3 * MARKS.high_bytes / line.len())).unwrap();
+    let profile = AgentProfile::new(
+        "spews".into(),
+        AgentLaunch::Program {
+            program: engram_dashboard_platform::shell::default_shell().into(),
+            args: vec![],
+        },
+        std::env::temp_dir(),
+        vec![],
+        false,
+    );
+    rig.manager
+        .spawn_agent(&profile, SpawnMode::Fresh)
+        .expect("spawn")
+        .into_started()
+        .expect("this call really launches");
+    let mut pc = rig.connect_with_queue(PC, ConnOrigin::App, 16_384).await;
+    let phone = ConnOrigin::Phone(rig.book.admit(phone_id()));
+    let phone = rig.connect_with_queue(PHONE, phone, 16_384).await;
+    pc.send(&subscribe(profile.id)).await;
+    phone.send(&subscribe(profile.id)).await;
+
+    rig.manager
+        .write_stdin(profile.id, show_file(&text).as_bytes(), InputOrigin::User)
+        .unwrap();
+    let mut bytes = 0;
+    while bytes < 2 * MARKS.high_bytes {
+        let frame = tokio::time::timeout(3 * HANG_GUARD, pc.inbox.recv())
+            .await
+            .unwrap_or_else(|_| panic!("the PC's output stands still after {bytes} bytes"));
+        if let Frame::Binary(frame) = frame.expect("the connection lives") {
+            bytes += frame.len();
+        }
+    }
+    rig.manager.kill_agent(profile.id).unwrap();
+    let _ = std::fs::remove_file(&text);
 }

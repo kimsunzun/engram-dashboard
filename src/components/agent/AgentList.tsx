@@ -52,6 +52,7 @@ import {
 } from './pcTree'
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
+import { showAgentHere } from './showAgentHere'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
@@ -952,10 +953,25 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
 
-  /** What a finger's tap does: "Open" of the row menu. A stopped agent is started first, and stays unopened when the person went to another row, tab or slot meanwhile. */
+  /** What a finger's tap does (`showAgentHere`). A stopped agent is started first, and stays unopened when the person went to another row, tab or slot meanwhile. */
   const openByTap = (node: AgentTreeNode) => {
+    const show = () => {
+      if (!beginInFlight(node.id)) return
+      clearError(node.id)
+      showAgentHere(node.id)
+        .then(
+          known => {
+            if (!known) setError(node.id, { key: 'agent.openFailedNoSlot' })
+          },
+          e => {
+            console.error('[showAgentHere]', e)
+            setError(node.id, { key: 'agent.openFailed', err: String(e), cause: causeOf(e) })
+          },
+        )
+        .finally(() => endInFlight(node.id))
+    }
     if (node.kind === 'running') {
-      openInFocusedSlot(node.id)
+      show()
       return
     }
     const place = () => {
@@ -965,7 +981,7 @@ export default function AgentList() {
     }
     const tappedAt = place()
     activateReserved(node.id, () => {
-      if (place() === tappedAt) openInFocusedSlot(node.id)
+      if (place() === tappedAt) show()
     })
   }
 

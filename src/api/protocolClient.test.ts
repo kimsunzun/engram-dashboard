@@ -2583,6 +2583,45 @@ describe('seq continuity (ADR-0231) — live hold · flush starting point = max(
     }
   })
 
+  // ADR-0562
+  it('OutputLost → the live view asks for the replay again and goes on from what the ring still has; other agents are left alone', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const got: number[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    t.control({ OutputLost: { agent_id: 'another-agent' } })
+    expect(t.replayCalls.length).toBe(1)
+
+    t.control({ OutputLost: { agent_id: AGENT } })
+    expect(t.replayCalls.length).toBe(2)
+    expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+    await Promise.resolve() // the new gen settles
+    t.output(AGENT, 1, 1) // sent before the cut, here after the notice
+    for (const seq of [40, 41]) t.output(AGENT, 1, seq)
+    t.marker(AGENT, 1, t.replayCalls[1].gen, { replayFrom: 40 })
+    expect(c.getViewOutputState(V1)?.phase).toBe('live')
+    expect(got).toEqual([0, 40, 41])
+    t.output(AGENT, 1, 42)
+    expect(got).toEqual([0, 40, 41, 42])
+  })
+
+  it('OutputLost while a view buffers → it waits for a replay asked for after the notice', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const got: number[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))
+    t.control({ OutputLost: { agent_id: AGENT } })
+    expect(t.replayCalls.length).toBe(2)
+    await Promise.resolve()
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(got).toEqual([])
+    t.marker(AGENT, 1, t.replayCalls[1].gen)
+    expect(got).toEqual([0])
+  })
+
   it('the same disposal when the held bytes exceed the cap (1 MiB — smaller than the ring\'s 2 MiB)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {

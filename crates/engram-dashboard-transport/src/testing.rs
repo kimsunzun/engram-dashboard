@@ -184,7 +184,11 @@ pub struct MemoryEndpoint {
     from_client: Mutex<mpsc::UnboundedReceiver<ClientMsg>>,
     stall_tx: watch::Sender<bool>,
     ping_stall_tx: watch::Sender<bool>,
+    pace: Arc<Mutex<Option<Pace>>>,
 }
+
+/// The clock and the time each write takes on it ([`MemoryEndpoint::slow_writes`]).
+type Pace = (Arc<dyn Clock>, Duration);
 
 impl MemoryEndpoint {
     pub fn take(&self) -> Option<ClientMsg> {
@@ -272,12 +276,18 @@ impl MemoryEndpoint {
     pub fn stall_pings(&self, on: bool) {
         let _ = self.ping_stall_tx.send(on);
     }
+
+    /// From the next write on, each of the client's `send` · `ping` takes `each` on `clock` — a peer that reads slowly but steadily.
+    pub fn slow_writes(&self, clock: Arc<dyn Clock>, each: Duration) {
+        *self.pace.lock().unwrap() = Some((clock, each));
+    }
 }
 
 struct MemTx {
     to_server: mpsc::UnboundedSender<ClientMsg>,
     stall_rx: watch::Receiver<bool>,
     ping_stall_rx: watch::Receiver<bool>,
+    pace: Arc<Mutex<Option<Pace>>>,
 }
 
 impl MemTx {
@@ -290,12 +300,20 @@ impl MemTx {
     async fn wait_writable(&mut self) {
         let _ = self.stall_rx.wait_for(|stalled| !*stalled).await;
     }
+
+    async fn take_its_time(&self) {
+        let pace = self.pace.lock().unwrap().clone();
+        if let Some((clock, each)) = pace {
+            clock.sleep(each).await;
+        }
+    }
 }
 
 impl LinkTx for MemTx {
     fn send(&mut self, frame: Frame) -> BoxFuture<'_, Result<(), LinkError>> {
         Box::pin(async move {
             self.wait_writable().await;
+            self.take_its_time().await;
             self.put(ClientMsg::Frame(frame))
         })
     }
@@ -304,6 +322,7 @@ impl LinkTx for MemTx {
         Box::pin(async move {
             self.wait_writable().await;
             let _ = self.ping_stall_rx.wait_for(|stalled| !*stalled).await;
+            self.take_its_time().await;
             self.put(ClientMsg::Ping)
         })
     }
@@ -464,17 +483,20 @@ impl Dialer for MemoryNetwork {
             let (stall_tx, stall_rx) = watch::channel(false);
             let (ping_stall_tx, ping_stall_rx) = watch::channel(false);
             let unread = Arc::new(AtomicUsize::new(0));
+            let pace = Arc::default();
             st.opened.push_back(Arc::new(MemoryEndpoint {
                 to_client,
                 unread: unread.clone(),
                 from_client: Mutex::new(from_client),
                 stall_tx,
                 ping_stall_tx,
+                pace: Arc::clone(&pace),
             }));
             let tx: Box<dyn LinkTx> = Box::new(MemTx {
                 to_server,
                 stall_rx,
                 ping_stall_rx,
+                pace,
             });
             let rx: Box<dyn LinkRx> = Box::new(MemRx {
                 from_server,

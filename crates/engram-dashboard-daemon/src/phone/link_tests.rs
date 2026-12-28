@@ -32,7 +32,7 @@ use engram_dashboard_transport::{
     Close, DialFailure, Dialer, LinkRefusal, LinkRx, LinkTx, SystemClock,
 };
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::agent_conn::AgentConnections;
@@ -66,7 +66,7 @@ use crate::link::peer::wire;
 use crate::link::server::{ConnRegistry, KeepaliveConfig, Server};
 use crate::peer_state::PeerStateHub;
 use crate::phone::tests::MemStore;
-use crate::test_doubles::FakeFrameSink;
+use crate::test_doubles::{frame_channel, FakeFrameSink};
 
 const AGENT: BoundIdentity = BoundIdentity {
     agent_id: uuid::Uuid::nil(),
@@ -1214,7 +1214,7 @@ async fn a_question_goes_to_the_dialog_when_only_a_phone_is_connected() {
 async fn an_agents_tab_create_reaches_the_pc_app_whatever_a_phone_does() {
     let phone = Phone::new(56).await;
     let pc = Pc::letting_in(&phone).await;
-    let (tx, mut app) = mpsc::channel::<Frame>(64);
+    let (tx, mut app) = frame_channel(64);
     let frames: Arc<dyn FrameSink> = Arc::new(FakeFrameSink::new(tx));
     let handler = pc.factory.handler_for(900, ConnOrigin::App);
     handler.on_connect(900, &frames).await;

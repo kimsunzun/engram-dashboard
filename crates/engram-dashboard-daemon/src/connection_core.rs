@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::manager::AgentManager;
-use engram_dashboard_agent::types::{AgentId, OutputSink, PtyError};
+use engram_dashboard_agent::types::{AgentId, OutputSink};
 use engram_dashboard_messaging::envelope::EnvelopeFormat as CoreEnvelopeFormat;
 use engram_dashboard_protocol::{
     AgentCommand, AgentEvent, EnvelopeFormat as WireEnvelopeFormat, RequestId, PROTOCOL_VERSION,
@@ -210,15 +210,6 @@ impl ConnectionCore {
         &self.size_notice
     }
 
-    /// ★The one way a viewer's size reaches a terminal★ — a call of the manager's `resize` elsewhere would leave a phone drawing the old size.
-    // ADR-0555
-    pub(crate) fn resize(&self, agent_id: AgentId, cols: u16, rows: u16) -> Result<(), PtyError> {
-        if self.manager.resize(agent_id, cols, rows)? {
-            self.size_notice.size_changed();
-        }
-        Ok(())
-    }
-
     pub fn multiview(&self) -> &MultiViewState {
         &self.multiview
     }
@@ -311,7 +302,10 @@ impl ConnectionCore {
                 cols,
                 rows,
                 viewport_id,
-            } => self.handle_resize(agent_id, cols, rows, viewport_id, session, sink),
+            } => {
+                self.handle_resize(agent_id, cols, rows, viewport_id, session, sink)
+                    .await
+            }
             AgentCommand::Subscribe {
                 agent_id,
                 epoch,

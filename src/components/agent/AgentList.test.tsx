@@ -71,13 +71,20 @@ const selectViewMock = vi.hoisted(() =>
     foreignSlots: [],
   })),
 )
+// The actions only a tap uses (`showAgentHere`, whose cases are in its own test).
+const tabActions = vi.hoisted(() => ({
+  createTab: vi.fn(async (_window: string): Promise<string> => 'new-view'),
+  focusSlot: vi.fn(async () => undefined),
+  switchTab: vi.fn(async () => undefined),
+}))
 const currentViewIdMock = vi.hoisted(() => vi.fn(() => 'main-view' as string | null))
 vi.mock('../../store/viewStore', () => ({
   useViewStore: Object.assign(
     (sel: (s: unknown) => unknown) => sel({ assignAgent: assignAgentMock }),
-    { getState: () => ({ assignAgent: assignAgentMock, layouts: {} }) },
+    { getState: () => ({ assignAgent: assignAgentMock, layouts: {}, windows: {}, ...tabActions }) },
   ),
   currentViewId: () => currentViewIdMock(),
+  readWindowLabelFromHash: () => 'main',
   selectView: () => selectViewMock(),
 }))
 
@@ -159,6 +166,7 @@ beforeEach(() => {
   showInReferenceGraphMock.mockReset()
   showInReferenceGraphMock.mockImplementation(async () => undefined)
   assignAgentMock.mockClear()
+  for (const action of Object.values(tabActions)) action.mockClear()
   // Reset to the default selectView/currentViewId (isolates what the safety-net suite swapped per test).
   selectViewMock.mockReset()
   selectViewMock.mockReturnValue({
@@ -653,6 +661,33 @@ describe('AgentList tree render', () => {
       expect(useAgentStore.getState().selectedAgentId).toBe('a1')
       expect(assignAgentMock.mock.calls).toEqual([['main-view', 'slot-1', 'a1']])
       expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+    })
+
+    const treeOnly = () =>
+      selectViewMock.mockReturnValue({ layout: { type: 'slot', id: 'tree', content: { type: 'agent_list' } }, focusedSlotId: null, foreignSlots: [] })
+
+    it('goes on to a new tab where "Open" of the menu ends at "no empty slot", and says why when that fails', async () => {
+      setup('finger')
+      treeOnly()
+      tabActions.createTab.mockRejectedValueOnce('no more tabs')
+      tap(rowOf('a1'), 1000)
+      await act(async () => {})
+      expect(tabActions.createTab.mock.calls).toEqual([['main']])
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.textContent).toBe('no more tabs')
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.getAttribute('title')).toBe(t('agent.openFailed', { err: 'no more tabs' }))
+
+      longPress(rowOf('a1'))
+      fireEvent.click(document.querySelector('[data-agent-row-menu-item="open"]')!)
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.textContent).toBe(t('agent.openFailedNoEmptySlot'))
+      expect(tabActions.createTab).toHaveBeenCalledTimes(1)
+    })
+
+    it('says so when this window does not know its tab yet', async () => {
+      setup('finger')
+      selectViewMock.mockReturnValue(null)
+      tap(rowOf('a1'), 1000)
+      await act(async () => {})
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.textContent).toBe(t('agent.openFailedNoSlot'))
     })
 
     it('that closes the menu of another row only selects', () => {

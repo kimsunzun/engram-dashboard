@@ -17,6 +17,7 @@ use engram_dashboard_base::panic::uncontained;
 
 use crate::backend::TurnClassifier;
 use crate::inputs_pending::InputsPendingTable;
+use crate::output_pause::PauseGate;
 use crate::queued_input::QueuedInputs;
 use crate::turn::{TurnEndKind, TurnObservations, TurnSignal};
 use crate::types::{
@@ -50,7 +51,13 @@ pub struct OutputCore {
     finalized: AtomicBool,
 
     // ── Output subscription ───────────────────────────────────
+    /// ★Add and remove only through [`Self::add_subscriber`] · [`Self::remove_subscribers`]★ — each entry has its subscription in
+    ///   `pause_gate`; one left there alone can hold the terminal for good.
+    // ADR-0562
     subscribers: Mutex<Vec<Arc<dyn OutputSink>>>,
+    /// Where a terminal's pump waits while a subscriber is behind. A leaf lock, taken under the subscribers lock here.
+    // ADR-0562
+    pause_gate: Arc<PauseGate>,
 
     // ── Replay buffer ─────────────────────────────────────────
     replay: Mutex<Ring>,
@@ -185,6 +192,7 @@ impl OutputCore {
             status: Mutex::new(AgentStatus::Running),
             finalized: AtomicBool::new(false),
             subscribers: Mutex::new(Vec::new()),
+            pause_gate: Arc::new(PauseGate::default()),
             replay: Mutex::new(Ring::new()),
             diagnostics: Mutex::new(String::new()),
             status_sink,
@@ -224,6 +232,12 @@ impl OutputCore {
         self.epoch
     }
 
+    /// This incarnation's gate, for the terminal whose pump waits at it (`transport/pty.rs`).
+    // ADR-0562
+    pub(crate) fn pause_gate(&self) -> &Arc<PauseGate> {
+        &self.pause_gate
+    }
+
     /// Inject the finalize-time hook — spawn_session calls it once before registering in the sessions map. The closure runs only on the
     ///   finalized.swap winner path (= exactly once). ★Race prevention★: inside it, intent · shutting_down must be snapshotted at that
     ///   moment to build and send the ReapMsg.
@@ -238,6 +252,8 @@ impl OutputCore {
     /// - No lock is held when `sink.send()` is called: snapshot the subscribers by clone, release the lock at once, then loop over the copy.
     /// - The replay lock and subscribers lock are not held at the same time (each briefly); holding both is an exception for subscribe
     ///   alone and strictly forbidden in emit.
+    ///
+    /// ★Never waits for a slow viewer★ — a terminal is slowed down before its next read, at the pause gate (ADR-0562).
     pub fn emit(&self, event: OutputEvent) {
         self.emit_inner(event);
     }
@@ -329,10 +345,7 @@ impl OutputCore {
             }
         }
         if !dead.is_empty() {
-            self.subscribers
-                .lock()
-                .expect("subscribers poisoned")
-                .retain(|s| !dead.contains(&s.sink_id()));
+            self.remove_subscribers(&dead);
         }
     }
 
@@ -408,10 +421,7 @@ impl OutputCore {
         }
 
         if !dead.is_empty() {
-            self.subscribers
-                .lock()
-                .expect("subscribers poisoned")
-                .retain(|s| !dead.contains(&s.sink_id()));
+            self.remove_subscribers(&dead);
         }
     }
 
@@ -752,7 +762,8 @@ impl OutputCore {
     ///   but the replay send is one-shot, so it is allowed.
     ///
     /// **Lock order rule 3 exception (LLD §10):** only the subscribe function takes both the subscribers→replay locks at once (always in
-    ///   this order); emit must never hold both.
+    ///   this order); emit must never hold both. The pause gate is a leaf taken under the subscribers lock (ADR-0562): registering
+    ///   the sink here, and its reports while the replay is sent.
     ///
     /// ★The replay ends at the first refused frame★: a refusal means the sink is dead, so encoding the rest is wasted. The sink stays
     ///   registered — the next emit reaps it, as it does a sink that dies live.
@@ -760,7 +771,7 @@ impl OutputCore {
         let sink_id = sink.sink_id();
 
         let mut subscribers_guard = self.subscribers.lock().expect("subscribers poisoned");
-        subscribers_guard.push(sink.clone());
+        self.add_subscriber(&mut subscribers_guard, &sink);
 
         let snapshot = {
             let replay_guard = self.replay.lock().expect("replay poisoned");
@@ -801,7 +812,7 @@ impl OutputCore {
     ) -> SubscribeOutcome {
         let sink_id = sink.sink_id();
         let mut subscribers_guard = self.subscribers.lock().expect("subscribers poisoned");
-        subscribers_guard.push(sink.clone());
+        self.add_subscriber(&mut subscribers_guard, &sink);
         // ★Read the next issue seq under the same replay lock as the snapshot★ — all issuing is inside that lock (emit ·
         //   seed · batch · list event · terminal synthesis), so this value is the first seq that will come right after the snapshot.
         let (snapshot, next_seq) = {
@@ -881,10 +892,27 @@ impl OutputCore {
     }
 
     pub fn unsubscribe(&self, sink_id: SinkId) {
-        self.subscribers
-            .lock()
-            .expect("subscribers poisoned")
-            .retain(|s| s.sink_id() != sink_id);
+        self.remove_subscribers(&[sink_id]);
+    }
+
+    /// Registers `sink` at the pause gate and hands it its reporter ★before the caller sends it anything★ — a sink that counts what
+    ///   it is given must be able to say so from the first replay frame.
+    // ADR-0562
+    fn add_subscriber(
+        &self,
+        subscribers: &mut Vec<Arc<dyn OutputSink>>,
+        sink: &Arc<dyn OutputSink>,
+    ) {
+        sink.attach_backlog(self.pause_gate.register(sink.sink_id(), sink.gives_way()));
+        subscribers.push(sink.clone());
+    }
+
+    /// Takes the sinks off the list and out of the pause gate — a removed one that was behind lets the terminal's pump go on.
+    // ADR-0562
+    fn remove_subscribers(&self, sinks: &[SinkId]) {
+        let mut subscribers = self.subscribers.lock().expect("subscribers poisoned");
+        subscribers.retain(|s| !sinks.contains(&s.sink_id()));
+        self.pause_gate.remove(sinks);
     }
 
     /// Replay snapshot — for the initial restore of a late-attaching window (get_snapshot → wire SnapshotChunk path).
@@ -1162,7 +1190,7 @@ fn opt_len(s: &Option<String>) -> usize {
 ///   (a generic `Ring<T>` is excessive — no other storage target).
 ///
 /// ★Why the event-count cap (S12 consult)★: with only a byte cap, runaway 1-byte chunks balloon the event count into the millions and a
-///   new subscriber's replay instantly fills the bounded mpsc, creating a permanent loop where every reconnect is cut as a slow-consumer.
+///   new subscriber's replay instantly fills the link's bounded outgoing queue, creating a permanent loop where every reconnect is closed again.
 ///   If either is exceeded, evict from the front.
 pub struct Ring {
     items: VecDeque<StoredOutput>,
@@ -1185,8 +1213,8 @@ impl Ring {
             items: VecDeque::new(),
             total_bytes: 0,
             max_bytes: REPLAY_MAX_BYTES,
-            // 4096: set at or below the daemon WS send queue cap (e.g. 4608) − control_slack (512) so that
-            // replay alone does not overflow a new subscriber's queue.
+            // One replay must fit the daemon's outgoing queue of a link (`CONN_TX_CAP`) with room for control frames — a replay is
+            //   queued at once and never waits.
             max_events: REPLAY_MAX_EVENTS,
         }
     }
@@ -2525,6 +2553,138 @@ mod tests {
         fn sink_id(&self) -> SinkId {
             self.id
         }
+    }
+
+    // ── The pause gate (ADR-0562) ──
+
+    type OnSend = Box<
+        dyn Fn(&crate::output_pause::BacklogReporter) -> Result<(), crate::types::SinkError>
+            + Send
+            + Sync,
+    >;
+
+    /// Reports "behind" as step 1 the moment it is attached, answers each frame with `on_send`, and notes the order of the two.
+    struct BehindSink {
+        id: SinkId,
+        on_send: OnSend,
+        reporter: Mutex<Option<crate::output_pause::BacklogReporter>>,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl BehindSink {
+        fn new(on_send: OnSend) -> Arc<Self> {
+            Arc::new(Self {
+                id: SinkId::new_v4(),
+                on_send,
+                reporter: Mutex::new(None),
+                log: Arc::default(),
+            })
+        }
+    }
+
+    impl OutputSink for BehindSink {
+        fn send(&self, _frame: OutputFrame<'_>) -> Result<(), crate::types::SinkError> {
+            self.log.lock().unwrap().push("frame");
+            let reporter = self.reporter.lock().unwrap().clone();
+            (self.on_send)(&reporter.expect("attached before the first frame"))
+        }
+        fn sink_id(&self) -> SinkId {
+            self.id
+        }
+        fn attach_backlog(&self, reporter: crate::output_pause::BacklogReporter) {
+            self.log.lock().unwrap().push("attached");
+            reporter.report(1, true);
+            *self.reporter.lock().unwrap() = Some(reporter);
+        }
+    }
+
+    #[test]
+    fn a_sink_gets_its_reporter_before_anything_is_sent_for_it() {
+        let core = new_core(MockStatusSink::new());
+        core.emit(OutputEvent::TerminalBytes(b"a".to_vec()));
+
+        let plain = BehindSink::new(Box::new(|_| Ok(())));
+        core.subscribe(plain.clone());
+        assert_eq!(*plain.log.lock().unwrap(), ["attached", "frame"]);
+
+        let ranged = BehindSink::new(Box::new(|_| Ok(())));
+        let log = ranged.log.clone();
+        core.subscribe_from(ranged.clone(), None, true, |_| {
+            log.lock().unwrap().push("ready")
+        });
+        assert_eq!(*ranged.log.lock().unwrap(), ["attached", "ready", "frame"]);
+    }
+
+    /// However a subscription ends — unsubscribed, or reaped by either fanout — what it reported stops holding the pump.
+    #[test]
+    fn a_subscription_that_ends_while_behind_frees_the_gate() {
+        let core = new_core(MockStatusSink::new());
+        let subscribe_behind = || {
+            let id = core.subscribe(BehindSink::new(Box::new(|_| Err(crate::types::SinkError))));
+            assert!(core.pause_gate().holds(), "premise");
+            id
+        };
+        core.unsubscribe(subscribe_behind());
+        assert!(!core.pause_gate().holds(), "unsubscribed");
+        subscribe_behind();
+        core.emit(OutputEvent::TerminalBytes(b"a".to_vec()));
+        assert!(!core.pause_gate().holds(), "reaped by emit");
+        subscribe_behind();
+        core.emit_batch_without_turn_observation(vec![OutputEvent::TerminalBytes(b"b".to_vec())]);
+        assert!(!core.pause_gate().holds(), "reaped by the batch fanout");
+    }
+
+    /// The pump itself calls `finish`, so there is nobody to let through; the end is announced though a viewer is still behind.
+    #[test]
+    fn finish_does_not_open_the_gate() {
+        let core = new_core(MockStatusSink::new());
+        core.subscribe(BehindSink::new(Box::new(|_| Ok(()))));
+        core.finish(TerminalReason::Exited { code: Some(0) });
+        assert!(core.pause_gate().holds());
+        assert!(!core.status().is_live());
+    }
+
+    /// The replay is sent under the subscribers lock and a refused frame reports from there. The pump is held between its check and
+    ///   its sleep at that moment, so a gate that looked at the subscribers would leave the two waiting for each other.
+    #[test]
+    fn a_replay_frame_refused_while_the_pump_is_about_to_wait_lets_it_go_on() {
+        use std::sync::mpsc::channel;
+        let guard = Duration::from_secs(10);
+        let core = Arc::new(new_core(MockStatusSink::new()));
+        core.emit(OutputEvent::TerminalBytes(b"a".to_vec()));
+
+        let (about_tx, about_to_wait) = channel();
+        core.pause_gate().on_sleep(Box::new(move || {
+            let _ = about_tx.send(());
+        }));
+        let (sending_tx, sending) = channel();
+        let about_to_wait = Mutex::new(about_to_wait);
+        let sink = BehindSink::new(Box::new(move |reporter| {
+            let _ = sending_tx.send(());
+            about_to_wait
+                .lock()
+                .unwrap()
+                .recv_timeout(guard)
+                .expect("the pump did not wait");
+            reporter.report(2, false);
+            Err(crate::types::SinkError)
+        }));
+        let (subscribed_tx, subscribed) = channel();
+        let (passed_tx, passed) = channel();
+        let subscriber = core.clone();
+        std::thread::spawn(move || {
+            subscriber.subscribe(sink);
+            let _ = subscribed_tx.send(());
+        });
+        sending.recv_timeout(guard).expect("the replay started");
+        std::thread::spawn(move || {
+            core.pause_gate().wait_until_free();
+            let _ = passed_tx.send(());
+        });
+        subscribed
+            .recv_timeout(guard)
+            .expect("the subscription hangs");
+        passed.recv_timeout(guard).expect("the pump is still held");
     }
 
     /// C4: the subscribers lock is held for the whole replay, so an emit that starts in the middle of it arrives behind it.

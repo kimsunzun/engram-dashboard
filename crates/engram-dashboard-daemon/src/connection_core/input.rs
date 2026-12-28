@@ -1,6 +1,8 @@
+use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::types::{AgentId, CancelError, InputOrigin, PtyError};
 use engram_dashboard_command::CommandError;
 use engram_dashboard_protocol::{AgentEvent, RequestId};
+use tokio::task::JoinHandle;
 
 use super::fanout::broadcast_lease_changed;
 use super::multiview::LeasePass;
@@ -78,7 +80,7 @@ impl ConnectionCore {
         reply(sink, request_id, result);
     }
 
-    pub(super) fn handle_resize(
+    pub(super) async fn handle_resize(
         &self,
         agent_id: AgentId,
         cols: u16,
@@ -87,7 +89,7 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
-        let target = match viewport_id {
+        let resizing = match viewport_id {
             Some(v) => {
                 {
                     let mut owned = session
@@ -98,16 +100,58 @@ impl ConnectionCore {
                         owned.push((agent_id, v.clone()));
                     }
                 }
-                self.multiview
-                    .set_viewport(agent_id, v, cols, rows)
-                    .unwrap_or((cols, rows))
+                self.multiview.set_viewport(agent_id, v, cols, rows);
+                self.resize_to_the_viewers(agent_id)
             }
             // No viewport_id (v1 frontend) = bypass negotiation, resize directly to that size.
-            None => (cols, rows),
+            None => self.resize_off_the_worker(move |manager| manager.resize(agent_id, cols, rows)),
         };
-        if let Err(e) = self.resize(agent_id, target.0, target.1) {
-            send_error(sink, None, format!("resize failed: {e}"));
+        let resized = resizing
+            .await
+            .map_err(|e| format!("resize task failed: {e}"))
+            .and_then(|resized| resized.map_err(|e| format!("resize failed: {e}")));
+        if let Err(message) = resized {
+            send_error(sink, None, message);
         }
+    }
+
+    /// Takes a gone connection's viewports out and resizes each agent to the smallest of the viewers left (as tmux growing back after a
+    ///   detach). Returns before the resizes have run — the disconnect cleanup is sync.
+    // ADR-0562
+    pub(crate) fn drop_viewports(&self, owned: &[(AgentId, String)]) {
+        for agent_id in self.multiview.remove_conn_viewports(owned) {
+            // Detached; the only failure is an agent that has ended meanwhile.
+            drop(self.resize_to_the_viewers(agent_id));
+        }
+    }
+
+    /// Resizes to the smallest of the agent's viewers. An agent with no viewer left keeps its last size.
+    fn resize_to_the_viewers(&self, agent_id: AgentId) -> JoinHandle<Result<(), PtyError>> {
+        let multiview = self.multiview.clone();
+        self.resize_off_the_worker(move |manager| {
+            multiview
+                .apply_agreed_size(agent_id, |cols, rows| manager.resize(agent_id, cols, rows))
+                .unwrap_or(Ok(false))
+        })
+    }
+
+    /// ★The daemon resizes an agent only through here, never on an async worker★ — on Windows the resize of a paused terminal can wait
+    ///   until the pause ends (`PtyTransport::resize`), and a blocked worker can starve the very writer whose progress ends it (the
+    ///   LIFO slot, as in `handle_kill`). A stop ends the pause too, so the wait never outlasts the agent. A resize elsewhere would also
+    ///   leave a phone drawing the old size. `resize` answers whether the size changed.
+    // ADR-0562, ADR-0555
+    fn resize_off_the_worker(
+        &self,
+        resize: impl FnOnce(&AgentManager) -> Result<bool, PtyError> + Send + 'static,
+    ) -> JoinHandle<Result<(), PtyError>> {
+        let manager = self.manager.clone();
+        let size_notice = self.size_notice.clone();
+        tokio::task::spawn_blocking(move || {
+            if resize(&manager)? {
+                size_notice.size_changed();
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn handle_acquire_input(
