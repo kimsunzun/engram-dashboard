@@ -51,7 +51,7 @@ Nothing is sent from a hidden or unmeasurable slot · the size goes out again on
 ## 4. Left open, one new tracking row
 
 - **Columns that grow over wrapped lines** still lose about 12 of 120 lines, as today - also when a slot attaches to a narrower PTY: xterm's reflow pulls lines back on its own path, and no option stops it while reflow is on. A correction that moves them out again worked in the measurement (0 lost), but it writes into the terminal behind the program's back and was not tried with full-screen programs.
-- **Size changes inside the history:** bytes of an older size are drawn at the last one. The cure is VS Code's: record size changes with the output and replay them (`terminalRecorder.ts`).
+- **Size changes inside the history:** bytes of an older size are drawn at the last one. QA in the app: a page reload after the rows grew loses 80 of 120 lines, the same as before this change. The cure is VS Code's: record size changes with the output and replay them (`terminalRecorder.ts`).
 - Shrinking the columns leaves 7 - 8 lines twice in the history. PowerShell can draw its input some rows away from the prompt after 120 → 60 → 120. Two slots of different size on one agent: the last sender wins.
 
 ## 5. Tests

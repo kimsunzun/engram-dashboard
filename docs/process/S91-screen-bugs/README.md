@@ -9,6 +9,10 @@
   6. T-338 (1) — a rename question shows an old name
 - Not in scope: the phone's screens (T-351, T-352, T-354; one rework of their own) · T-193 (cause not known, needs the live app).
 
+## Result (2026-12-28)
+
+QA at 1a569e57a, debug and release builds, a real console, 120 printed lines compared one by one: rows grown 0 lost, a view in a larger slot 0 lost (101 to 104 before), one size per attach. The agent tree, the tab close, the chat and T-341, T-342 of S89 pass in the app. T-338 (1) is not built yet. Left open: T-358 to T-361.
+
 ## Documents
 
 - `trd-resize.md` — T-348: Implemented (ADR-0564). The rest are bug fixes without a TRD.
