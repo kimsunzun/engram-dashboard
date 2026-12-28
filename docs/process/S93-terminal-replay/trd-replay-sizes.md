@@ -1,6 +1,6 @@
 # TRD — a replay draws each part of the history at the size it was written at
 
-Status: v2 · 2026-12-29 · canonical ADR: ADR-0567 (amends ADR-0564 and ADR-0555) · tracking T-358 (1) · no PRD: a bug fix, but it adds facts to the wire.
+Status: Implemented · v2 · 2026-12-29 · canonical ADR: ADR-0567 (amends ADR-0564 and ADR-0555) · tracking T-358 (1) · no PRD: a bug fix, but it adds facts to the wire.
 
 ## 1. Today
 

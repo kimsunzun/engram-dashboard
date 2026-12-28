@@ -2,6 +2,7 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-347** The page's memory grew while a terminal wrote without end — resolved 2026-12-29 by S93: V8's compilation cache is off (ADR-0570); 60 s of output: 519 MB before, at most 171 MB after · ADR-0562, ADR-0570, the S89 and S93 READMEs and the page survey of 2026-12-28 point to this number
 - **T-348** A terminal showed old lines overwritten after a resize — resolved 2026-12-28 by S91 (ADR-0564), what it leaves = T-358 · ADR-0564, its TRD and the S89 README point to this number
 - **T-344** Agent tree: Shift+F10 opened another row's menu, the focus was lost after a delete — resolved 2026-12-28 by S91 · the S91 README points to this number
 - **T-339** A wide table or formula in the chat was cut — resolved 2026-12-28 by S91 · the S91 README points to this number
