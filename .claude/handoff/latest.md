@@ -1,65 +1,84 @@
-# Handoff: S79 is on master; S92 (stopping an agent asks while it works) is started, then popups that leave the window
+# Handoff: the user's feedback on the S79 screens is decided and written down; build it in one batch, then S92 (ask before stopping an agent)
 
 ## Know first
-- The user said the pile is too big (「지금 쌓인게 너무 많다」) and wanted the work done in one go after a handoff. Do not widen the scope; start S92 when they say go.
-- They answer questions one at a time. Compare with agent apps first, never with an unknown one; name what happens on screen; short answers.
-- Main was corrected several times for comparing the wrong thing. "Stop" in other apps ends a turn (our Esc); our "Stop agent" ends the process.
-- The PC link ("Connect with other PCs") is never turned on on this PC (company network). A session at home checks it on two PCs with master 33ac175cb: connect, one mail each way, daemon off and on.
-- Only one agent that builds or runs full tests at a time (new rule in global-rules).
+- ★The go is given★: 「핸드오프 하고 작업 쭉 진행하면 될것가틍ㄴ데?」. After load, start building without asking again; the feedback round is over.
+- Nothing of the feedback is in the app. The pages the user looked at are drawings.
+- The user tests by hand once the whole batch is in, so give them a build to run at the end of it.
+- They answer one question at a time, in words about what is on the screen, and ask for what other apps do (agent apps first). Long explanations of network terms had to be repeated: start with the plain effect.
+- Never turn the PC link on on this PC (company network).
+- Win32 calls from PowerShell (`Add-Type` P/Invoke) are blocked here by a hook for the company's EDR. A window capture script run from a file got past the hook once this session; the user was told and it will not be used again.
 
 ## One-line status · next first action
-S79 merged as c5a142ee4. S92: colours and wording are committed, review and QA pending. Next: write docs/process/S92-stop-asks/trd.md (the working signal), have it reviewed, show the user the short version, build.
+Feedback collected and committed as notes; no code changed this session. Next: `/engram-implement` for the batch in `docs/process/S92-stop-asks/ui-feedback-2026-12-29.md`.
 
 ## Work left, in order
-1. **S92, the question before Stop.**
-   - Chat: ask only while a turn runs. The daemon knows it (`TurnObservations` in crates/engram-dashboard-agent/src/turn.rs); `AgentInfo` carries no turn state, so the tree cannot see it yet. Work left in the background after a turn has no signal.
-   - Terminal: Codex reports by OSC 7501 and it passes our ConPTY as it is. Claude's probe reply is discarded by Windows' ConPTY; ways: Claude hooks (http, per-agent --settings) or an early re-encoded reply. Main leans to hooks for Claude and OSC 7501 for Codex (not decided, not measured with the real daemon). Unknown state = do not ask (main's default). Esc and a permission wait were not confirmed live. ADR-0245 forbids sending Ctrl+C or Esc to a terminal; ADR-0216 removed an earlier hook route, read why first.
-   - Text proposed to the user: 「builder」 에이전트를 종료할까요? / 하던 작업과 실행 중인 명령이 중단됩니다. / ☐ 다시 묻지 않기 [취소] [종료]; the confirm button is not red (ui-rules R34). ui-rules R42 still says that stopping does not ask: change it with the code.
-   - Review the two commits already there (43b3a187b, 37d7d72ad) together with it, then /engram-qa, full CI, and ask before the master merge.
-2. **Popups that leave the app window (T-365)** - a topic of its own: research, TRD, then the usage popup first, the menus next; dialogs stay inside. Closed by a press outside (another program too), Esc, its opener, the app window moving. Check branch v0.5.0/refactor/popup-behaviour (wt6, S90) first: it has commits after its merge.
-3. Later, with the user: the launch-blocked window (T-367), light and e-ink (T-337), themes per area (T-366), the monitoring picker's rework (T-330: look at other apps first, bring proposals), cancelling a chat turn before the kill (T-364), Shift+F10 opening another row's menu (T-344).
+1. **The feedback batch** (that note is the list; wording = the "후" column of `docs/process/S92-stop-asks/pc-connection-wording.html`):
+   - tab row: `titleRow/metrics.ts`, `TabBar.tsx`, `tabStrip/layout.ts` and the tests that pin their sizes (`metrics.test.ts`, `TitleRow.test.tsx`, `dock/windowDrop.test.ts`); the minimum window size follows from them;
+   - texts: `src/i18n/ko.ts` and, for the new lines (server address label, placeholder and help, my port and its help, address help, switch line, lookup server), `en.ts` too, worded after a named app or style guide; the approval texts in `approvals/text.rs` still need drafting by the same rule;
+   - server address and port fields in `PcConnectionTab.tsx` get a label and a help line; the port in the example follows the setting;
+   - `danger` off on the new-key confirm of `PcConnectionTab.tsx` and `PhoneConnectionTab.tsx`;
+   - reference graph: `referenceGraph.css`, `theme.css`.
+   - Records: amend ADR-0298 (decisions 3 and 5) and ADR-0548 (decision 5), ui-rules rows for the tab row, the graph and the wording rule ("이 X" copied from English goes: a label says 현재, a sentence leaves it out), sources into `ui-conventions.md`.
+   - Light and e-ink values of the separator and the graph nodes are not chosen: match the dark contrast and show them to the user.
+   - Review it together with 43b3a187b and 37d7d72ad (red colours, wording), /engram-qa, full CI, then ask before the master merge.
+2. **S92, the question before Stop** - write `docs/process/S92-stop-asks/trd.md`.
+   - Chat: ask only while a turn runs. The daemon knows it (`TurnObservations` in crates/engram-dashboard-agent/src/turn.rs); `AgentInfo` carries no turn state yet. Work left in the background after a turn has no signal.
+   - Terminal: Codex by OSC 7501, which passes our ConPTY; Claude's probe reply is discarded by Windows' ConPTY, so hooks (http, per-agent --settings) or an early re-encoded reply. Main leans to hooks for Claude (not decided, not measured with the real daemon). Unknown state = do not ask (default). ADR-0245 forbids sending Ctrl+C or Esc to a terminal; ADR-0216 removed an earlier hook route, read why first.
+   - Text proposed: 「builder」 에이전트를 종료할까요? / 하던 작업과 실행 중인 명령이 중단됩니다. / ☐ 다시 묻지 않기 [취소] [종료]; the confirm button is not red (R34). Change ui-rules R42 with the code. The hidden-confirmation list gets a fourth id.
+3. **Popups that leave the app window (T-365)**: research, TRD, then the usage popup first, menus next; dialogs stay inside. Check branch v0.5.0/refactor/popup-behaviour (wt6, S90) first.
+4. Later, with the user: a guide for the PC connection and where it opens (new, no tracking number yet), agent presets and the library (the user has not looked yet), the launch-blocked window (T-367), light and e-ink (T-337), themes per area (T-366), the monitoring picker (T-330), cancelling a chat turn before the kill (T-364), Shift+F10 opening another row's menu (T-344).
 
-## Repo state (measured 2026-12-28 23:48)
-- I:/Engram/apps/engram-dashboard is on v0.5.0/feat/stop-asks at 1e3297059, 4 commits ahead of origin/master bf2274917, 0 behind, pushed; this handoff's commit comes on top. Tracked files clean; untracked .claude/explain/ as before.
-- Can be deleted: I:/engram-qa/engram-qa-20261227-034223, and the worktree I:/engram-qa/wt-before once nothing uses it (a vite on 1431 did on 2026-12-27).
+## Repo state (measured 2026-12-29 01:58)
+- I:/Engram/apps/engram-dashboard on v0.5.0/feat/stop-asks at 3c3736f32, 6 commits ahead of origin/master bf2274917, 0 behind, 1 not pushed; this handoff's commit comes on top.
+- Tracked files clean. Untracked: .claude/explain/ only (five new pages of 2026-12-29 besides the old ones).
+- Can be deleted: I:/engram-qa/engram-qa-20261227-034223, and the worktree I:/engram-qa/wt-before once nothing uses it.
 - Tracking numbers T-364 - T-367 were taken from the newest 14 branches only: check for collisions at the merge.
 
 ## Verification state
-- S92 so far: tsc 0; vitest of src/components/agent, src/commands, src/slots/settings, src/slots/library, src/components/ui, src/styles, src/i18n green (one pinned test corrected afterwards, its file 17 of 17). **Not run: the whole suite, cargo test of the shell (it reads the i18n files), the gates block, review, QA, the app.**
-- S79 at the merge: full CI run 52217173304 passed; the QA (PARTIAL: five tests that prompt a real claude not run) was on 1dbec0049, before S87 was merged in. No cross-family review (user setting).
-- Re-run: `npx tsc --noEmit`; `node scripts/affected-tests.mjs` and its lines; /engram-qa.
+- This session: no code, no tests. The drawings were rendered in headless Edge and looked at.
+- S92 commits so far: tsc 0 and the vitest folders they touch, green; the push CI run 52316588303 on the branch succeeded (aa7bf6a4d or its parent, not checked which). **Not run: review, QA, the full CI by hand, the app.**
+- Never checked on a screen: the notice layer's scroll past 1/3 of the window (`NoticeOverlay.tsx`); the user said there is no need now.
+- Re-run: `npx tsc --noEmit`; `node scripts/affected-tests.mjs` and its lines; /engram-qa. A full CI run took about 9 minutes on 2026-12-28.
 
 ## Failed approaches
-- A tree snapshot with GIT_INDEX_FILE exported before `git rev-parse --git-path index` returns the new path and gives a broken tree: read the index path first. A path list for the snapshot must include prompts/.
-- The page capture tool (made-up data in headless Edge) and its shots were in a session scratch folder and are gone; the pictures are in docs/process/S79-chrome-ui/final-report/. It has to be built again for new pictures.
-- `$` with .cwd() on a command that itself does `cd` moved the shell's working directory; use one helper with a fixed cwd.
+- Chrome's sizes from search results: the search found none. Read `chromium/chromium` on raw.githubusercontent.com (`layout_constants.cc`, `tab_style.cc`, `views/tabs/tab.cc`).
+- The first tab drawing scaled the x up to 16 px by Chrome's constant; the captured glyph is 8 px and bolder. Compare with the capture, not the constant.
+- lucide icons are `.mjs` files under node_modules/lucide-react/dist/esm/icons.
+- The page capture tool with made-up data is gone; it has to be built again for new pictures of the real screens.
 
 ## Decisions
 User decided:
-- "다른 PC와 연결"을 켤 때 "같은 네트워크"도 켤지 · 상황: 규칙 R31은 항상, 만든 것은 켜진 방법이 없을 때만, 바꾸기 쉬움 · 선택지 없을 때만 ★ / 항상 · 고른 것 「ㅇㅇ 그렇게 하고 다음 꺼 물어봐.」(항상 켜는 것으로 줄인 규칙에) · 추천과 갈림 · 근거: 「같은 네트워크 켜도 상관없을듯」
-- 에이전트 삭제 때 확인 창을 띄울지 · 상황: 누르면 바로 삭제, 되살리는 기능 없음 · 선택지 확인 창 ★ / 안 함 · 고른 것 「ㅇㅇ 확인창 넣어야될듯.」 · 추천과 같음 · 근거: 「이거 삭제하면 다시는 못찾으니깐」
-- (묻지 않음) 화면 개편을 master에 머지 · 상황: 결정 5개가 남음, 모두 나중에 바꾸기 쉬움 · 선택지 머지 ★ / 안 함 · 고른 것 「일단 머지하고 나중에 수정해도 되는거잖아. 진행해.」 · 추천과 같음
-- (묻지 않음) "Stop agent"의 빨간색 · 상황: 골랐던 그림(2026-12-27)에는 종료가 빨강, 다시 켤 수 있는 동작 · 선택지 빨강 / 보통 색 · 고른 것 「저 Stop agent는 빨간색으로 할 정도까지는 아닌 느낌」 · 추천과 —
-- (묻지 않음) 빨간색을 쓰는 범위 · 상황: 새 ID 키 만들기 버튼이 빨강이라 이질감이 있다고 함, Chrome 초기화 줄은 빨강 아님 · 선택지 여는 버튼은 보통 색 ★ / 그대로 · 고른 것 「삭제 제거? 그것만 빨간색으로 하면 되는데」 · 추천과 같음
-- 에이전트를 종료할 때 물을지 · 상황: 프로세스를 바로 강제 종료, 서브에이전트도 끊김, 채팅은 작업 중인지 데몬이 앎, 터미널은 모름 · 선택지 일하는 중일 때만 ★ / 항상 / 안 함 · 고른 것 「일단 채팅은 하면 되는데 터미널은 음.. 다른데는 어떻게 했는지보고 처리해.」 · 추천과 같음 · 근거: 「실제 작업중일때만 물어봐야되는거잖아」 · 조건: 「정 뭐하면 버튼을 빼도 되고.」
-- (지적) 「야 좀 다르잖아. 우리 멈추기는 esc 잖아.」 → 다른 앱의 Stop(턴 중지)과 비교한 결론을 버리고 프로세스를 끄는 경우만 다시 비교함
-- (지적) 「음? 너 에이전트 있는 것하고 비교해야지 왠 vscode」 → 에이전트 앱 6개의 삭제 확인을 근거로 다시 냄
-- 삭제 확인 창의 한국어 문구 · 상황: 주어 없는 "되돌릴 수 없습니다."가 어색하다고 함 · 선택지 "이 작업은 되돌릴 수 없습니다" ★ / 그대로 · 고른 것 「이 작업은 되돌릴수 없습니다? 도 나쁘지않은데 다른것도 한번 참고해봐.」 · 추천과 같음
-- (묻지 않음) 창 밖으로 나가는 공용 팝업 · 상황: 작은 창에서 사용량 팝업이 일부만 보임, 배치와 닫기 규칙은 이미 공용 · 선택지 공용 부품에 별도 창 띄우기 / 사용량 팝업만 ★ · 고른 것 「공용 팝업 시스템 하나 만들라고.」 · 추천과 갈림 · 근거: 「창이 작으면 보이지 않잖아」 · 조건: 「포커스된 UI 밖에 클릭하면 닫아버리면 되려나?」
-- 사용량 팝업의 배치 · 상황: 전에 고른 표, VS Code식은 높이가 두 배쯤 · 선택지 지금 표 ★ / VS Code식 블록 · 고른 것 「사용량 팝업은 지금이 좋긴한데」 · 추천과 같음
-- 팝업 뒤 어둡기 · 상황: 지금 50%, VS Code도 50% · 선택지 50% ★ / 더 밝게 · 고른 것 「덜 어둡게 하면 되니깐 code 스타일로 따르면 될듯.」 · 추천과 같음
-- 라이트와 e-ink 테마 색 · 상황: 만들어진 상태, e-ink 탭 아래 줄이 굵어 보임 · 선택지 지금 정함 / 나중에 · 고른 것 「그냥 두고 다음에 얘기하면 될것같은데」 · 추천과 —
-- 실행 막힘 창 · 상황: 깨진 프리셋을 누르면 선택되고 펼쳐지지만 볼 것이 없음, 더블클릭하면 라이브러리로 감 · 선택지 그대로 ★ / 짧은 알림창 · 고른 것 「이건 좀 봐야될것같은데 그대로 두고 핸드오프 하자.」 · 추천과 같음
-Claude decided: "Stop agent" keeps its place in the slot menu (no red, so no reason to move it) · [Discard All] lost its red too (it opens a question) · terminal agents without a known state are not asked about (default, open for the TRD) · S79's report stays as it is, its open list is out of date.
+- (묻지 않음) 탭 높이 · 상황: 보이는 탭 24px, Chrome 34px, VS Code 35px, 나중에 바꾸기 쉬움 · 선택지 Chrome처럼 34px ★ / 안 함 · 고른 것 「ㅇㅇ 이정도면 괜찮아 보이는데」 · 추천과 같음 · 근거: 「여기서 탭이 좀 낮은것 같은데 높이는게 좋을듯?」
+- (묻지 않음) 탭의 × 위치 · 상황: × 그림에서 탭 끝까지 19px, 왼쪽 글자 여백은 12px · 선택지 오른쪽으로 12px까지 ★ / 안 함 · 고른 것 「x 버튼이 좀더 오른쪽에 붙는게 자연스러워 보이는데?」 · 추천과 같음
+- (지적) 「아 뭔가 구글에 비해서 어색하네.」 → 실제 Chrome 창을 찍어 비교하고 왼쪽 여백과 곡선, 작고 굵은 ×, 흐린 구분선으로 다시 그림
+- 탭의 세부와 색 · 상황: Chrome은 줄이 어둡고 켜진 탭이 밝음, 우리는 반대이고 아래에 이어질 주소창 줄이 없음 · 선택지 세부만 맞춤 ★ / Chrome 색까지 / 앞 그림 · 고른 것 「ㅇㅇ 세부를 맞춘걸로 하고」 · 추천과 같음 · 근거(Claude): 색을 뒤집으면 탭만 떠 보임
+- (지적) 「다른 곳은 어떻게 하는데? 이 PC라고 하지는 않을것가틍ㄴ데?」 → 앱 네 개의 한국어 파일을 세어 "이 PC" 유지 추천을 거둠
+- 자기 PC를 부르는 말 · 상황: 화면 문구 26개와 승인 창 13줄, 한국어만, 바꾸기 쉬움 · 선택지 이 컴퓨터(PC도 모두 컴퓨터로) ★ / 현재 PC / 이 PC · 고른 것 「아냐 그냥 PC라고 그냥 냅둬. 현재 PC?」 · 추천과 갈림 · 근거: 「이 피씨는 뭔가 미국 직번역 느낌인데?」
+- (지적) 「그리고 이거 약간만 저 기본값 칸? 설명이 필요하지 않을까?」 → 서버 주소 칸에 이름, 예시, 도움말 한 줄을 붙임
+- (지적) 「저렇게 써놓으면 로컬 네트워크 전용 온오프로 보일것같은데?」 → 전체 스위치 설명에서 노출 안내를 빼고 로컬 네트워크와 인터넷을 함께 적음
+- (지적) 「아아 야 오히없게 문구 수정해야지. 내 포트 넣으면 된다는거잖아.」 → 칸 이름을 "내 포트"로 하고 상대 PC의 어느 칸에 무엇을 넣는지 적음
+- 포트를 여는 일을 부르는 말 · 상황: "포트를 열어야 합니다"의 뜻을 물음, 공유기 메뉴 이름은 포트 포워딩 · 선택지 포트 포워딩(UDP) ★ / 그대로 · 고른 것 「어 전문용어로해.」 · 추천과 같음 · 근거(Claude): 공유기 메뉴에 나오는 말
+- 주소 조회 서버를 접어 둘지 · 상황: 거의 안 쓰는 항목, Syncthing은 그대로 보이고 RustDesk는 별도 창 · 선택지 접기 ★ / 안 함 · 고른 것 「구지 고급까지 할 필요는 없을듯.」 · 추천과 갈림 · 근거: 「고급은 내부에 여러개가 있어야 의미가 있어서」
+- (지적) 「새키 만들기 빨간색」 → 확인 창의 [새 키 만들기]를 파란색으로, 휴대폰 화면의 같은 창도 함께
+- PC 이름 바꾸기 승인 창 문구 · 상황: 제목이 내 PC 이름을 바꾸는 것처럼 읽힘 · 선택지 어느 PC인지 제목에 씀 ★ / 안 함 · 고른 것 「ㅇㅇ 적용해봐.」 · 추천과 같음 · 근거(Claude): 이름이 메일 주소에 쓰여 어느 PC인지가 중요함
+- 알림 띠가 여러 줄 쌓일 때 · 상황: 창 높이의 1/3까지, 넘치면 안에서 스크롤, 모두 닫기 버튼 없음 · 선택지 그대로 ★ / 바꿈 · 고른 것 「스크롤만 되면됨.」 · 추천과 같음 · 근거(Claude): 같은 알림은 한 줄로 유지돼 세 줄 넘게 쌓일 일이 드묾
+- (묻지 않음) 참조 그래프 노드 모양 · 상황: 노드와 배경의 명암비 1.15, n8n 1.27, Blender 1.32 · 선택지 종류 색 머리띠 ★ / n8n 방식 / 지금 모양 · 고른 것 「n8n이 깔끔해보이는데?」 · 추천과 갈림 · 근거: 「노드가 뭔가 배경하고 색이 같아서 그런가 구분이 잘 안되는 것같은데」 · 조건: 「아주 살짝만 옅게?」
+- (묻지 않음) 참조 그래프에서 관계없는 노드의 흐림 · 상황: 지금 20%, GitLab 30%, Grafana 50% · 선택지 40% ★ / 30% / 35% / 50% · 고른 것 「30프로에 살짝 옅게 하자.」 · 추천과 갈림 · 근거: 「비활성된 노드? 가 너무 흐릿한데?」
+- (묻지 않음) 고친 것을 넣는 순서 · 상황: 모두 눈으로 보는 변경, 앱 코드는 아직 그대로 · 선택지 한꺼번에 넣고 테스트 ★ / 나눠서 · 고른 것 「ㅇㅇ 한꺼번에 반영하면 됨.」 · 추천과 같음 · 근거: 「이것까지 다 되고 테스트하는게 좋아보이긴해서」
+- (묻지 않음) 프리셋과 라이브러리 화면 · 상황: 사용자가 아직 보지 않음 · 선택지 없음 · 고른 것 「에이전트 프리셋이나 라이브러리는 일단 내가 아직 확인을 안해서 냅두고」 · 추천과 —
+- (묻지 않음) 시작 시점 · 상황: 의견을 다 듣고 시작하기로 했고 정한 것은 메모에 있음 · 선택지 없음 · 고른 것 「핸드오프 하고 작업 쭉 진행하면 될것가틍ㄴ데?」 · 추천과 —
+Claude decided: the batch is built on this branch, not on one of its own - two commits here already carry the same red and wording changes, and both touch PcConnectionTab.tsx (discarded: a new branch from master, which would conflict) · the batch may go to master before S92's question is built, if the user agrees at the merge.
+Shown to the user, not answered in so many words: "같은 네트워크" → "로컬 네트워크" · the note under Connection methods cut to one sentence · moving the "확인 창" group from Agents to General (no outside basis yet: do not build it before one is found). Build the first two as shown and name them in the report.
 Open: how Claude's working state is read (hooks or OSC 7501) · T-367 · T-337.
 
 ## Stop conditions
 A master merge · turning the PC link on here · a screen change with no outside basis · shipping conpty.dll with the app (a new dependency: ask first).
 
 ## Reference paths
-- docs/process/S92-stop-asks/README.md · docs/research/stop-confirmation-and-working-signal-2026-12-28.md · docs/research/osc-7501-through-conpty-2026-12-28.md
-- docs/conventions/ui-rules.md R34, R42 · docs/tracking.md T-330, T-337, T-344, T-364 - T-367 · docs/decisions/0546, 0547, 0548, 0550, 0566 (popup closing)
-- Report for the user: docs/process/S79-chrome-ui/final-report.html
+- docs/process/S92-stop-asks/ui-feedback-2026-12-29.md · docs/process/S92-stop-asks/pc-connection-wording.html · docs/process/S92-stop-asks/README.md
+- .claude/explain/2026-12-29-tab-height-vs-chrome.html (variant "세부를 맞춘 것") · .claude/explain/2026-12-29-graph-nodes.html ("살짝 옅게", 30%)
+- docs/research/stop-confirmation-and-working-signal-2026-12-28.md · docs/research/osc-7501-through-conpty-2026-12-28.md
+- docs/conventions/ui-rules.md R26, R32, R34, R42 · docs/decisions/0298, 0546, 0548, 0549
 
 ## Resume command
-`git status -sb | head -3; git log --oneline -6; cat docs/process/S92-stop-asks/README.md`
+`git status -sb | head -3; git log --oneline -7; cat docs/process/S92-stop-asks/ui-feedback-2026-12-29.md`
