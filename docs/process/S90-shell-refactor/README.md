@@ -5,22 +5,24 @@ Items from `../../refactoring/shell-survey-2026-12-28/` that change nothing on t
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
 | 1 | One body per layout write: a click and an LLM command run the same code (`layout/apply/slots.rs`, `tabs.rs`) | modules A2 | `v0.5.0/refactor/layout-one-write` | merged 2026-12-28 (8ccee9476) |
-| 2 | A forgotten slot kind fails the compiler or a test: one table on the page, one test in the shell | extensibility F1, F2, F4 | `v0.5.0/refactor/slot-kind-table`, merged into the branch of item 7 | with item 7 |
+| 2 | A forgotten slot kind fails the compiler or a test: one table on the page, one test in the shell | extensibility F1, F2, F4 | `v0.5.0/refactor/slot-kind-table`, merged into the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 3 | The bus command table leaves `layout/` (now `src-tauri/src/bus/`); a test holds what `layout/` may import and that no modules import each other in a circle | modules A1 | `v0.5.0/refactor/shell-bus-module` | merged 2026-12-28 (729361af5) |
 | 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | `v0.5.0/refactor/preset-drafts-split` | merged 2026-12-28 (0bd80e99e) |
-| 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | `v0.5.0/refactor/pc-phone-tidy`, merged into the branch of item 7 | with item 7 |
+| 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | `v0.5.0/refactor/pc-phone-tidy`, merged into the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 6 | Agent `manager.rs` split by subject (`manager/`) | `refactor-survey-2026-12-27.md` L1 (T-334) | `v0.5.0/refactor/agent-manager-split` | merged 2026-12-28 (dfc9e6f2b) |
 
 Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, colours, mechanisms shared by page, shell and daemon):
 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
-| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | built and reviewed (ADR-0566), CI passed; the look in the app is left (popups: Esc after a press on text, focus leaving, [Discard All] then Cancel, a dialog over a popup, the usage popup in a low window; windows: drag a tab out, pop a slot out, show main) |
-| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | after item 1 |
-| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | built and reviewed, merged into the branch of item 7; to look at in the app: library rename / remove / first folder and [Save All] / [Discard All], then arrow keys; tab close on a draft, Cancel; a phone or PC added |
+| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
+| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | next; the keys, the terminal rule and the missing commands stand below |
+| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
 | 12 | One palette block per theme, same colours; a colour written elsewhere fails a test | colour F1, F3 | `v0.5.0/refactor/theme-palette` | merged 2026-12-28 (917780440) |
+| 13 | A streaming chat renders at most once per frame, and once per replay (39 ms per message at 100 turns, 78 at 300) | performance 1 (b), then (d) | - | after S91 (RichSlot.tsx, StructuredTextView.tsx) |
+| 14 | Smaller ones: "listen first, then read" once, command argument checks once, `rowRequest` of the agent tree, one store of band entries, `useShellSetting` | logic F3, F4, F5; system F3 (a), F6 (1) | - | - |
 
 ## Decided by the user
 
@@ -35,3 +37,13 @@ Open: the colour of a failed action (red or amber, colour F4); the page's librar
 ## Documents
 
 - Item 1 has no TRD: no behaviour changes and no open decision (ADR-0081 decision 3 already asks for one path).
+
+## Item 8, default shortcuts - what is settled
+
+The user (2026-12-28): all by convention, all agreed keys registered. Source: `../../research/default-shortcuts-2026-12-28.md`.
+
+- Everywhere but the terminal: Ctrl+T new tab, Ctrl+W close tab, Ctrl+Shift+Tab previous tab (Ctrl+Tab exists), Ctrl+1 to 8 and Ctrl+9 = last tab, F2 rename, Del delete, Ctrl+, settings, Shift+F10 and the Menu key context menu, Ctrl+Plus / Minus / 0 zoom, F11 full screen, F6 / Shift+F6 next / previous slot.
+- In the terminal (area `terminal`): Ctrl+W and Ctrl+T go to the program (unbind rows); Ctrl+Shift+W and Ctrl+Shift+T do the app's action there; Ctrl+C copies with a selection and interrupts without; Ctrl+V pastes; Ctrl+Tab stays the app's.
+- No default key: split, close and pop out a slot, stop an agent (the apps differ).
+- Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
+- No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
