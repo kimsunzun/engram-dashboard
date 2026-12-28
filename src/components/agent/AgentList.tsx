@@ -14,7 +14,7 @@
 //! ★Other PCs' agents (ADR-0550)★: while another PC is listed the tree groups by PC (`pcTree.ts`), one level above the agents — every
 //!   level this file reads is counted from the agents' own (`agentLevel`). Their rows are view only: no drag, rename, start, stop or open.
 
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { Tree, type NodeApi, type NodeRendererProps, type RowRendererProps, type TreeApi } from 'react-arborist'
 
@@ -40,6 +40,16 @@ import { usePeerStore } from '../../store/peerStore'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
+import {
+  activateShown,
+  deleteShown,
+  duplicateShown,
+  moveShown,
+  renameShown,
+  stopShown,
+  type AgentLists,
+  type ShownByLists,
+} from './mayFinish'
 import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
 import {
   isAgentRow,
@@ -59,6 +69,7 @@ import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { DIMMED } from '../ui/dimmed'
+import { mayTakeFocus } from '../ui/modalStack'
 import { returnFocus } from '../ui/returnFocus'
 import { t } from '../../i18n'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
@@ -78,6 +89,7 @@ type RowMenu = {
 
 /** The line of an agent action whose answer was lost, by action. */
 type MayFinishKey =
+  | 'agentTree.duplicateMayFinish'
   | 'agent.activateMayFinish'
   | 'agent.killMayFinish'
   | 'agent.cancelReservedMayFinish'
@@ -90,11 +102,11 @@ type RowError =
       key:
         | 'agent.openFailedNoSlot'
         | 'agent.openFailedNoEmptySlot'
-        | 'agentTree.duplicateMayFinish'
         // On a row of another PC's agent.
         | 'agentTree.copyMailAddressFailed'
-        | MayFinishKey
     }
+  // It goes once the lists show that the action worked.
+  | { key: MayFinishKey; shown: ShownByLists }
   | {
       key:
         | 'agent.activateFailed'
@@ -185,6 +197,7 @@ type AgentRowContextValue = {
   draft: string
   setDraft: (draft: string) => void
   inputRef: React.RefObject<HTMLInputElement | null>
+  attachField: (field: HTMLInputElement | null) => void
   setSelectedAgent: (id: string | null) => void
   activateReserved: (agentId: string) => void
   openByTap: (node: AgentTreeNode) => void
@@ -372,6 +385,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
     draft,
     setDraft,
     inputRef,
+    attachField,
     setSelectedAgent,
     activateReserved,
     openByTap,
@@ -536,8 +550,8 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
           data-agent-rename-input={data.id}
           className="row-own-fill"
           value={draft}
-          autoFocus
-          ref={inputRef}
+          // No autoFocus: scrolling draws the field again, and it would take the focus from where the person went (`editField`).
+          ref={attachField}
           onChange={e => setDraft(e.target.value)}
           // Enter/Esc are keymap rows (handlers provided by this row, above); only the blur commit is the input's own.
           onBlur={() => commitEdit(data)}
@@ -624,16 +638,46 @@ export default function AgentList() {
 
   // ★Inline-edit local state (frontend-only draft, separate from the backend-authoritative name)★:
   //   renameProfile only on commit (Enter/blur).
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [draft, setDraft] = useState('')
-  // ADR-0373: the name the edit started from — the "unchanged" check compares with this, not with a name derived again at
+  // ADR-0373: `start` = the name the edit started from — the "unchanged" check compares with this, not with a name derived again at
   //   commit, which can change under the edit (a language switch turns a blank-path name into another language's word).
-  const [draftStart, setDraftStart] = useState('')
-  // ★Stable ref★: select() exactly once on entering edit — an inline callback ref re-attaches every render and breaks typing.
+  const [edit, setEdit] = useState<{ id: string; start: string } | null>(null)
+  const editingId = edit?.id ?? null
+  const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  // The field as drawn now: scrolled out of view and back it is a new element, and the focus effect below runs for it.
+  const [editField, setEditField] = useState<HTMLInputElement | null>(null)
+  // ★Stable ref★: an inline callback ref re-attaches every render and breaks typing.
+  const attachField = useCallback((field: HTMLInputElement | null) => {
+    inputRef.current = field
+    setEditField(field)
+  }, [])
+  /** The edit whose field has had the focus. */
+  const focusedEdit = useRef<typeof edit>(null)
+  // The field takes the focus when the edit opens; drawn again, only from the page body or its own row — not from a field the person went to.
+  // ★Here, not in the row★: react-arborist focuses the element of its focused row as that is drawn, and the blur would end the edit. A
+  //   parent's effect runs after the row's, and `editField` changes only after the commit that drew the row.
   useEffect(() => {
-    if (editingId !== null) inputRef.current?.select()
-  }, [editingId])
+    if (edit === null || !editField?.isConnected) return
+    const opened = focusedEdit.current !== edit
+    focusedEdit.current = edit
+    const active = document.activeElement
+    if (opened) {
+      editField.focus()
+      editField.select()
+    } else if (active === document.body || active === editField.closest('[role="treeitem"]')) {
+      editField.focus({ preventScroll: true })
+    }
+  }, [edit, editField])
+  // An element that goes with the focus in it tells React of no blur, so react-arborist would go on holding the focus and take it to its
+  //   focused row when that is drawn again.
+  useEffect(() => {
+    const left = (e: FocusEvent) => {
+      const tree = treeRef.current
+      if (tree?.hasFocus && !treeHostRef.current?.contains(e.target as Node)) tree.onBlur()
+    }
+    document.addEventListener('focusin', left)
+    return () => document.removeEventListener('focusin', left)
+  }, [])
   // Pressing the window-drag area (title row) also ends the edit — commit stays on onBlur.
   useBlurOnDragRegionPress(editingId !== null, inputRef)
 
@@ -715,6 +759,11 @@ export default function AgentList() {
   useLayoutEffect(() => {
     if (movingId !== null && moving === undefined) setMovingId(null)
   })
+  // And for the agent being renamed: with its row gone nothing could end the edit.
+  const editedGone = editingId !== null && !flatRows.some(r => r.id === editingId)
+  useLayoutEffect(() => {
+    if (editedGone) setEdit(null)
+  }, [editedGone])
   // Passive: the dialog has unmounted by then and the window takes the focus again.
   useEffect(() => {
     const opener = deleteOpener.current
@@ -722,6 +771,27 @@ export default function AgentList() {
     deleteOpener.current = null
     returnFocus(opener, null, () => treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null)
   }, [deleting])
+  /** The agent a confirmed delete was sent for, with the rows shown then. */
+  const deleted = useRef<{ id: string; order: string[] } | null>(null)
+  // The deleted row takes the focus with it: it goes to the row after it (the one before, for the last row), as in the preset editor
+  //   (`removeRow`). A focus the person put elsewhere stays, and with no row left there is none to take it.
+  useEffect(() => {
+    const was = deleted.current
+    if (was === null || !listLoaded || flatRows.some(r => r.id === was.id)) return
+    deleted.current = null
+    const tree = treeRef.current
+    const treeEl = treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]')
+    const active = document.activeElement
+    if (!tree || !mayTakeFocus(treeEl)) return
+    if (active !== document.body && !(active === treeEl && tree.focusedNode === null)) return
+    const at = was.order.indexOf(was.id)
+    const heir = [...was.order.slice(at + 1), ...was.order.slice(0, at).reverse()].find(id => tree.get(id) !== null)
+    if (heir === undefined) return
+    // The tree itself first, as in `agentTree.select`: the heir may be out of the drawn window.
+    treeEl.focus()
+    // Not in a hidden tab, where nothing takes the focus.
+    if (treeEl.contains(document.activeElement)) tree.focus(heir)
+  })
 
   const beginInFlight = (id: string): boolean => {
     if (busyRef.current.has(id)) return false
@@ -754,14 +824,28 @@ export default function AgentList() {
       delete next[id]
       return next
     })
+  // For good, as state and not a filter while drawing: a list that changes back brings no line back.
+  useLayoutEffect(() => {
+    if (!listLoaded) return
+    const settled = Object.entries(errorById).filter(([, error]) => 'shown' in error && error.shown({ agents, profiles }))
+    if (settled.length === 0) return
+    setErrorById(prev => {
+      const next = { ...prev }
+      for (const [id, error] of settled) if (next[id] === error) delete next[id]
+      return next
+    })
+  }, [errorById, agents, profiles, listLoaded])
+  /** The lists an action starts from (`mayFinish.ts`). */
+  const listsNow = (): AgentLists => useAgentStore.getState()
 
   /**
    * Whether `e` is a lost answer (past the shell's wait, the connection dropped): the action may have been applied, so the row says that
-   * instead of "failed" and the profile list is read again. `false` = a real failure, left to the caller.
+   * instead of "failed", until the lists show that it was (`shown`), and the profile list is read again. `false` = a real failure, left to
+   * the caller.
    */
-  const answerLost = (agentId: string, tag: string, e: unknown, key: MayFinishKey): boolean => {
+  const answerLost = (agentId: string, tag: string, e: unknown, key: MayFinishKey, shown: ShownByLists): boolean => {
     if (!isNoAnswer(e)) return false
-    setError(agentId, { key })
+    setError(agentId, { key, shown })
     refreshProfiles().catch(err => console.error(`[refreshProfiles] after ${tag} agent=${agentId}`, err))
     return true
   }
@@ -790,7 +874,7 @@ export default function AgentList() {
       e => {
         endLaunch()
         console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
-        if (answerLost(agentId, 'spawnProfile', e, 'agent.activateMayFinish')) return
+        if (answerLost(agentId, 'spawnProfile', e, 'agent.activateMayFinish', activateShown(agentId))) return
         launchRefused(agentId, e, true)
       },
     )
@@ -906,6 +990,7 @@ export default function AgentList() {
       error,
     }))
   const duplicate = (agentId: string) => {
+    const shown = duplicateShown(agentId, listsNow())
     const reread = () => refreshProfiles().catch(e => console.error(`[refreshProfiles] after agent.duplicate agent=${agentId}`, e))
     rowRequest(
       agentId,
@@ -921,7 +1006,7 @@ export default function AgentList() {
             throw e
           },
         ),
-      e => (isNoAnswer(e) ? { key: 'agentTree.duplicateMayFinish' } : { key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
+      e => (isNoAnswer(e) ? { key: 'agentTree.duplicateMayFinish', shown } : { key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
     )
   }
 
@@ -988,11 +1073,12 @@ export default function AgentList() {
   const killAgentGuarded = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
+    const shown = stopShown(agentId, listsNow())
     agentClient
       .killAgent(agentId)
       .catch(e => {
         console.error('[kill]', e)
-        if (answerLost(agentId, 'kill', e, 'agent.killMayFinish')) return
+        if (answerLost(agentId, 'kill', e, 'agent.killMayFinish', shown)) return
         setError(agentId, { key: 'agent.killFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
@@ -1008,12 +1094,14 @@ export default function AgentList() {
   const cancelReserved = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
+    deleted.current = { id: agentId, order: treeRef.current?.visibleNodes.map(node => node.id) ?? [] }
     agentClient
       .deleteProfile(agentId)
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[deleteProfile]', e)
-        if (answerLost(agentId, 'deleteProfile', e, 'agent.cancelReservedMayFinish')) return
+        if (answerLost(agentId, 'deleteProfile', e, 'agent.cancelReservedMayFinish', deleteShown(agentId))) return
+        deleted.current = null
         setError(agentId, { key: 'agent.cancelReservedFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
@@ -1033,36 +1121,43 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[reparentProfile]', e)
-        if (answerLost(childId, 'reparentProfile', e, 'agent.reparentMayFinish')) return
+        if (answerLost(childId, 'reparentProfile', e, 'agent.reparentMayFinish', moveShown(childId, parentId))) return
         setError(childId, { key: 'agent.reparentFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(childId))
   }
 
-  // Starting a rename seeds the draft and `draftStart` with the shown name. The row menu is closed by the caller.
+  // Starting a rename seeds the draft with the shown name. The row menu is closed by the caller.
   const beginEdit = (node: AgentTreeNode) => {
-    const name = treeDisplayName(node)
-    setEditingId(node.id)
-    setDraft(name)
-    setDraftStart(name)
+    if (edit?.id === node.id) {
+      // Still open, left without the focus (`editField`): a new object gives its field the focus again, with what was typed.
+      setEdit({ ...edit })
+    } else {
+      const name = treeDisplayName(node)
+      setEdit({ id: node.id, start: name })
+      setDraft(name)
+    }
+    // A row out of the drawn window has no field to end the edit in.
+    void treeRef.current?.scrollTo(node.id)
   }
-  const cancelEdit = () => setEditingId(null)
+  const cancelEdit = () => setEdit(null)
   // ★Idempotent★: if editingId is not this row, return at once — stops Enter from re-firing commitEdit via unmount→blur (same as TabBar). Sync duplicate-fire blocking is beginInFlight(busyRef).
   // ★refreshProfiles() on success — symmetric with spawnProfile/deleteProfile★: the display name normally arrives via RenameProfile → ProfileListUpdated (no optimistic update), but a missed broadcast (reconnect window, lost event) would leave only this window stale;
   //   activateReserved/cancelReserved already re-pull the authoritative list on success. A normal broadcast re-applies the same full list — harmless and idempotent.
   const commitEdit = (node: AgentTreeNode) => {
-    if (editingId !== node.id) return
+    if (edit?.id !== node.id) return
     const trimmed = draft.trim()
-    setEditingId(null)
-    if (trimmed.length === 0 || trimmed === draftStart) return
+    setEdit(null)
+    if (trimmed.length === 0 || trimmed === edit.start) return
     if (!beginInFlight(node.id)) return
     clearError(node.id)
+    const shown = renameShown(node.id, trimmed, listsNow())
     agentClient
       .renameProfile(node.id, trimmed)
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[renameProfile]', e)
-        if (answerLost(node.id, 'renameProfile', e, 'agent.renameMayFinish')) return
+        if (answerLost(node.id, 'renameProfile', e, 'agent.renameMayFinish', shown)) return
         setError(node.id, { key: 'agent.renameFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(node.id))
@@ -1070,6 +1165,8 @@ export default function AgentList() {
 
   const openRowMenu = (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => {
     setSelectedAgent(row.id)
+    // What a screen reader hears as selected is the row painted so.
+    treeRef.current?.setSelection({ ids: [row.id], anchor: row.id, mostRecent: row.id })
     setRowMenu({ at, agentId: row.id, kind: row.kind })
   }
   const copyMailAddress = (rowId: string) => {
@@ -1171,6 +1268,7 @@ export default function AgentList() {
     draft,
     setDraft,
     inputRef,
+    attachField,
     setSelectedAgent,
     activateReserved,
     openByTap,
@@ -1357,7 +1455,7 @@ export default function AgentList() {
 const RowDescriptionContext = createContext<(agentId: string) => string | undefined>(() => undefined)
 
 /**
- * The tree's row (react-arborist's `DefaultRow` with two attribute changes): a row without children has no `aria-expanded` —
+ * The tree's row (react-arborist's `DefaultRow` with two attribute changes and a right press): a row without children has no `aria-expanded` —
  * every node carries `children: []` for the drop rule (`disableDrop`), so react-arborist calls each leaf an open parent; and a row
  * with a failure is described by its full line, which the row itself cuts, so the keyboard reaches it.
  */
@@ -1371,6 +1469,11 @@ function AgentTreeRow({ node, attrs, innerRef, children }: RowRendererProps<Tree
       aria-describedby={describedBy}
       ref={innerRef}
       onFocus={e => e.stopPropagation()}
+      // A right press moves the browser's focus here but not react-arborist's focused row, which the Menu key reads. On the press, not as
+      //   the menu opens: the row takes the focus after that, which would close the menu. Not in the rename field, whose blur ends the edit.
+      onMouseDown={e => {
+        if (e.button === 2 && !(e.target as Element).closest('[data-agent-rename-input]')) node.tree.focus(node.id, { scroll: false })
+      }}
       // A PC and "N more" are no selection (`PcRowView`): the press puts the keyboard there and selects nothing, so what a screen reader
       //   hears as selected stays the row painted so.
       onClick={node.data.kind === 'pc' || node.data.kind === 'more' ? () => node.focus() : node.handleClick}
