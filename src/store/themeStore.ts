@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-/** The one list of the themes, spelled and ordered as the shell's `UiTheme::ALL` — a test in `src-tauri/src/ui_theme.rs` reads this line. */
+/** The page's themes, spelled and ordered as the shell's `UiTheme::ALL` — a test in `src-tauri/src/ui_theme.rs` reads this line. Some tests and the lab page still have a list of their own (`theme.css` names them). */
 export const THEME_NAMES = ['dark', 'light', 'e-ink'] as const
 
 export type ThemeName = (typeof THEME_NAMES)[number]

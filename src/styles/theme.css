@@ -2,16 +2,18 @@
    accent family (--accent*) and the status colours. Every other colour token points at them; `colourLiterals.test.ts` fails on a colour written anywhere else
    and names the exceptions. A pointer that is the same in every theme stands once, in a plain :root line of its section.
    - Another tone: the first two lines of that theme's palette (base tokens and --grey-*).
-   - Another accent: its accent line. --accent-selection and --accent-edited are tints of their own: change them with it.
-   - Another theme: a palette with the same names; a line in each section below that has one per theme; the rules by theme name in the other css files (`data-theme=`),
+   - Another accent: its whole accent line. --on-accent is the text on it; --accent-selection, --accent-on-selection and --accent-edited are tints of their own that do not follow it.
+   - Another theme: a palette with the same names; a line in each section below that has one per theme; the rules by theme name in other css and tsx files (search `data-theme=`),
      the code colours first; `THEME_NAMES` (`src/store/themeStore.ts`), `UiTheme` (`src-tauri/src/ui_theme.rs`) and the choices of `theme.default` (`settings/registry.rs`).
+     Nothing fails for these when they lack it (search `e-ink`): the lists of their own in the tests of uiParts, TitleRow, UsageSlot, chatCss and SettingsSlot and in the lab
+     page `UiPartsPage.tsx`; the texts in `bus/window_verbs.rs`, `bus/mod.rs`, `prompts/engram-help.md` and `defaults/instructions/priming.md`.
    What does not follow a palette: the vendor marks, the close button's red, the shadows and the graph's node kinds (below), the code colours (`chat.css`) and the
    terminal's ANSI colours (xterm's own). Copies of the dark --bg and --text to change by hand: the fallback in `index.css` and `TerminalSlot.tsx`, and for every
-   theme `page_background` in `ui_theme.rs` — a test fails until they match; no test holds the one in Android's `colors.xml`.
+   theme `page_background` in `ui_theme.rs` — a test fails until they match, and one of `webview_env.rs` holds that value too; no test holds the one in Android's `colors.xml`.
    Those tests and the shell's read --bg, --surface-elevated and --text here as hex, --bg first in its block and --text on the same line.
 
-   The greys: -selection = a selected row while its list has no focus · -bar = tab bar and title row · -bar-text = text there that is not the active tab's · -quiet = that text while the
-   window is not in front · -fill and -fill-raised = an ordinary button on the page and on a raised surface, each with its -line · -raised-line = the edge of a raised
+   The greys: -selection = a selected row while its list has no focus · -bar = tab bar and title row · -bar-text = text there that is not the active tab's, in
+   dark also the muted text of a selected row · -quiet = the bar's text while the window is not in front, in e-ink also -bar-text and the plain edge of the graph · -fill and -fill-raised = an ordinary button on the page and on a raised surface, each with its -line · -raised-line = the edge of a raised
    surface · -field-line = the edge of a field.
    e-ink is ink, paper and two greys: nearly everything points at --text or --bg. */
 :root[data-theme='dark'] { --bg: #1f1f1f; --surface-elevated: #2a2a2a; --text: #ececec; --text-muted: #a9a9a9; --border: #3a3a3a;

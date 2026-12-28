@@ -29,7 +29,7 @@ installPresses();
 installBackButton();
 installFingerDragOff();
 
-// ★Always plant data-theme before the first paint★ — color tokens exist only inside `:root[data-theme='…']` in `styles/theme.css`
+// ★Always plant data-theme before the first paint★ — the palettes the color tokens point at exist only inside `:root[data-theme='…']` in `styles/theme.css`
 // and have no fallback. While the attribute is absent `--text`·`--border` are entirely undefined, so index.css lays down only a dark background
 // and text · borders fall to the UA default (black) = black text on a black background. That span is as long as the IPC round trip until the theme the shell decided
 // is attached (`theme/uiSettings.ts`). If the shell planted a value while creating the window, that value is kept (that function's doc).
