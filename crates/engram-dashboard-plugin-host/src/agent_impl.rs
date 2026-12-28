@@ -43,7 +43,7 @@ use std::sync::Arc;
 
 use engram_dashboard_agent::acp::{
     ChatDeclarations, ChatLaunch, CliMatch, FirstTurnEvidence, InputTokens, LaunchRoles, LinkGuest,
-    McpHttp, RequestPermissionRequest,
+    McpHttp, RequestPermissionRequest, UsageCost,
 };
 use engram_dashboard_agent::backend::{
     no_turn_signals, AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder,
@@ -77,6 +77,7 @@ use crate::imports::is_engram_name;
 use crate::manifest::{
     Chat, FirstTurnEvidence as ManifestFirstTurnEvidence, InputTokens as ManifestInputTokens,
     McpChat, McpTerminal, SessionIdSource as SessionIdMechanism, Terminal,
+    UsageCost as ManifestUsageCost,
 };
 use crate::runtime::CallError;
 use crate::settings_view::PluginSettingsView;
@@ -637,6 +638,10 @@ impl AgentHarness for PluginHarness {
             first_turn_evidence: match chat.first_turn_evidence {
                 ManifestFirstTurnEvidence::Usage => FirstTurnEvidence::Usage,
                 ManifestFirstTurnEvidence::Update => FirstTurnEvidence::Update,
+            },
+            usage_cost: match chat.usage_cost {
+                ManifestUsageCost::Figure => UsageCost::Figure,
+                ManifestUsageCost::EndsWork => UsageCost::EndsWork,
             },
         }
     }

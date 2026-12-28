@@ -15,7 +15,9 @@
 //!   a named field that moved since the request is reported ([`Applied::NetworkMoved`]). A new-key request performs only the operation
 //!   its question showed ([`KeyChange`]); when the state has moved to the other one, nothing is applied and it is asked again from the
 //!   state now ([`Answered::Reasked`]) — a person never approves one operation and gets the other. A network change that would now put
-//!   something into use its question did not show as in use (`trusted::check_as_asked`) goes the same way.
+//!   something into use its question did not show as in use (`trusted::check_as_asked`) goes the same way. A request to change a listed PC
+//!   follows that PC while it waits ([`Approvals::sync_state`]): a question whose "from" values moved is asked again as the same request, and
+//!   one with nothing left to change is dropped — as an expired one, the agent learns it from `peer.list` only.
 //! - ★System questions★ derived from the peer state: the trusted-list accept question (changed outside Engram, or damaged) and the
 //!   adopt question (this account's identity under another machine id — one machine id at a time, so planted files cannot open a dialog
 //!   each). They stand while the state needs them. The accept question: "later" puts it off for [`NOT_NOW_HOLD`] — ★it stays listed★,
@@ -33,8 +35,8 @@
 //!
 //! ★Every answer takes its request atomically before anything is applied★ — it leaves the pending ones, so a second answer, or one after
 //!   expiry, finds nothing and is ignored; only "later" on the accept question leaves it listed. ★Each asking has its own number★
-//!   ([`PendingRow::presentation`]): "later" and the asking again after it draw a new one, and an answer that names an older number is
-//!   refused ([`NoRequest::Changed`]), so a stale popup or dialog never answers the asking after the one it shows. Answers come from a
+//!   ([`PendingRow::presentation`]): "later", the asking again after it and a question rewritten for a PC that changed draw a new one, and an
+//!   answer that names an older number is refused ([`NoRequest::Changed`]), so a stale popup or dialog never answers the asking after the one it shows. Answers come from a
 //!   human only: `peer.approve` / `peer.deny` from the app (a live shell connection — the command gate keeps agents out) or the OS
 //!   dialog. The change is applied after the take, outside this module's lock (the trust operations are blocking).
 //!
@@ -43,6 +45,7 @@
 //!
 //! The question text is built here in every UI language ([`text`]) from the state at the time it is asked.
 
+// T-338
 // ADR-0394, ADR-0467, ADR-0549, ADR-0389, ADR-0372
 
 use std::collections::{HashMap, HashSet};
@@ -388,7 +391,8 @@ pub(crate) enum NoRequest {
     NotRunning,
     /// "Start fresh" answers only the adopt question (the request stays).
     NotAdopt,
-    /// The answer names another asking than the one listed now — it was put off or asked again since (the request stays as it is).
+    /// The answer names another asking than the one listed now — it was put off, asked again or rewritten since (the request stays as it
+    ///   is).
     Changed,
 }
 
@@ -467,7 +471,7 @@ impl SystemKey {
 #[derive(Debug, Clone)]
 struct Request {
     id: String,
-    /// This asking's number, the seam's and the one answers name — drawn anew when the question is put off and when it is asked again.
+    /// This asking's number, the seam's and the one answers name — drawn anew whenever the question is put off, asked again or rewritten.
     question: QuestionId,
     /// The question as it was asked (every language).
     text: text::Worded,
@@ -1093,12 +1097,14 @@ impl Approvals {
         self.bump();
     }
 
-    /// Asks or withdraws the system questions the peer state needs now: accept the trusted list while it was changed outside Engram or
+    /// Keeps the open questions in step with the peer state: the agents' requests to change a listed PC ([`Approvals::sync_edits`]), and the
+    ///   system questions. Asks or withdraws the system questions the state needs now: accept the trusted list while it was changed outside Engram or
     ///   is damaged; adopt while this account's identity is found under another machine id — one question, the first machine id
     ///   (sorted) whose identity can be adopted, else the first, unless the user put the adopt question off for this run. A pending one whose
     ///   list is not the one the state has now goes, and a new one is asked. A question put off is asked again once its hold ended. The daemon
     ///   calls it on every peer-state change and on its timer.
     pub(crate) fn sync_state(&self, snapshot: &PeerSnapshot) {
+        self.sync_edits();
         let now = self.clock.now();
         let mut inner = lock(&self.inner);
         inner.see(snapshot);
@@ -1209,6 +1215,92 @@ impl Approvals {
         }
     }
 
+    /// The agents' requests to change a listed PC, against the list now: one whose PC is gone or already has every value asked for is dropped,
+    ///   its question withdrawn; one whose question would now show other values ("from") is asked again under a new number, keeping its id
+    ///   and its time — never under the old number, or a dialog still showing the old text would answer it. Nothing changes while the list
+    ///   is not usable: its rows are not known to be the user's then.
+    /// ★Judges only the requests that waited before it reads the state★ — a state older than a request would drop it for a PC listed since. One
+    ///   that came in between waits for the next call.
+    // T-338
+    fn sync_edits(&self) {
+        let now = self.clock.now();
+        let waiting: Vec<String> = lock(&self.inner)
+            .pending
+            .iter()
+            .filter(|r| {
+                !r.expired(now)
+                    && matches!(
+                        r.asked,
+                        Asked::Change {
+                            change: Change::Edit { .. },
+                            ..
+                        }
+                    )
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.ops().map(|ops| ops.snapshot()) else {
+            return;
+        };
+        if snapshot.status != PeerStatus::Ready {
+            return;
+        }
+        let mut inner = lock(&self.inner);
+        let inner = &mut *inner;
+        let mut changed = false;
+        for id in waiting {
+            // Answered meanwhile.
+            let Some(at) = inner.pending.iter().position(|r| r.id == id) else {
+                continue;
+            };
+            let Asked::Change {
+                change,
+                agent,
+                origin,
+                ..
+            } = &inner.pending[at].asked
+            else {
+                continue;
+            };
+            let Change::Edit { id: pc, edit } = change else {
+                continue;
+            };
+            let listed = snapshot.peers.iter().find(|row| row.peer.id == *pc);
+            if !listed.is_some_and(|row| edit.changes(&row.peer)) {
+                tracing::info!(request = %id, %pc, listed = listed.is_some(), "a request to change a PC has nothing left to change — dropped");
+                let dropped = inner.pending.remove(at);
+                self.ask.withdraw(dropped.question);
+                changed = true;
+                continue;
+            }
+            let text = change_question(
+                change,
+                Some(&snapshot),
+                &inner.seen_names,
+                agent,
+                origin.as_deref(),
+                &id,
+            );
+            if text == inner.pending[at].text {
+                continue;
+            }
+            tracing::info!(request = %id, %pc, "the PC a request would change was changed meanwhile — asked again");
+            let question = next_question(inner);
+            let request = &mut inner.pending[at];
+            let old = std::mem::replace(&mut request.question, question);
+            request.text = text;
+            self.ask.withdraw(old);
+            self.ask.ask(question, request.text.question());
+            changed = true;
+        }
+        if changed {
+            self.bump();
+        }
+    }
+
     fn bump(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -1224,7 +1316,7 @@ impl Drop for Approvals {
 /// How often [`follow`] drops expired requests and asks questions put off again without a state change.
 const FOLLOW_TICK: Duration = Duration::from_secs(60);
 
-/// Keeps the system questions in step with the peer state and drops expired requests — on every change of the state and on a timer;
+/// Keeps the open questions in step with the peer state and drops expired requests — on every change of the state and on a timer;
 ///   runs until its task is aborted (daemon shutdown).
 pub(crate) async fn follow(link: PeerLink, approvals: Arc<Approvals>) {
     let mut changes = link.changes();
@@ -1293,7 +1385,7 @@ fn change_summary(change: &Change) -> String {
     }
 }
 
-/// The question for an agent's change, from the state at request time.
+/// The question for an agent's change, from `snapshot` — the state it was checked against, or the one it is asked again from.
 fn change_question(
     change: &Change,
     snapshot: Option<&PeerSnapshot>,

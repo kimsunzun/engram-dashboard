@@ -25,7 +25,7 @@ use super::link::{
     adapter_reaped, open, terminal_teardown, AcpLaunch, AcpLink, ChatLaunch, LinkPorts,
     McpAttachWatch, McpHttp, Phase, State, INTERNAL_ERROR,
 };
-use super::map::{classify_turn, InputTokens, MAX_PROMPT_CALLS};
+use super::map::{classify_turn, InputTokens, UsageCost, MAX_PROMPT_CALLS};
 use super::schema::RequestPermissionRequest;
 use super::session::ACP_HANDSHAKE_BUDGET;
 use super::sweep::LaunchRoles;
@@ -275,6 +275,7 @@ fn base_launch(dir: &Scratch) -> AcpLaunch {
         instructions_changed: false,
         input_tokens: InputTokens::AsSent,
         first_turn_evidence: FirstTurnEvidence::Usage,
+        usage_cost: UsageCost::Figure,
     }
 }
 
@@ -2507,6 +2508,189 @@ fn an_update_with_no_prompt_in_flight_leaves_the_agent_idle_and_mail_flowing() {
     h.mail("M");
     h.wait_events("the mail turn ends", |e| turn_ends(e).len() == 2);
     assert_eq!(h.prompts(), vec!["A", "M"]);
+}
+
+/// The `usage_update` claude-agent-acp sends at the end of each piece of work, as recorded in `claude/prompt-turn.jsonl` (its `_meta` keys
+///   made neutral: they are not read here).
+fn cost_update() -> Value {
+    json!({
+        "sessionUpdate": "usage_update", "used": 24608, "size": 1000000,
+        "cost": { "amount": 0.0631538, "currency": "USD" },
+        "_meta": { "vendor/model": "m", "vendor/origin": { "kind": "human" } },
+    })
+}
+
+fn ends_work(launch: &mut AcpLaunch) {
+    launch.usage_cost = UsageCost::EndsWork;
+}
+
+/// T-355: what claude writes on its own, outside a prompt, ends at its cost — once, after everything it drew — and no turn is observed.
+// ADR-0565
+#[test]
+fn work_of_the_agents_own_ends_at_its_cost_unobserved() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                update(message_chunk(json!("answer"))),
+                update(cost_update()),
+                respond(prompt_result("end_turn", None)),
+                // The adapter's late figures draw nothing.
+                update(cost_update()),
+                wait_file(&gate),
+                update(message_chunk(json!("scheduled"))),
+                update(usage_update(json!({ "vendor/model": "m" }))),
+                update(message_chunk(json!(" work"))),
+                update(thought_chunk("last thought")),
+                update(cost_update()),
+                update(cost_update()),
+                update(message_chunk(json!("more"))),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, ends_work);
+    h.ready_and_idle();
+    h.user("A");
+    h.wait_events("A's turn ends", |e| turn_ends(e).len() == 1);
+    assert!(wait_until(GUARD, || h.rings() == 2));
+    let observed = h.turns.get(h.id, 1).map(|o| o.last_signal);
+
+    h.open_gate(&gate);
+    let events = h.wait_events("its own work", |e| texts(e).contains(&"more".to_owned()));
+    assert_eq!(texts(&events), ["answer", "scheduled", " work", "more"]);
+    assert_eq!(
+        turn_ends(&events),
+        [TurnOutcome::Completed, TurnOutcome::Completed]
+    );
+    let text = |wanted: &str| {
+        position(
+            &events,
+            |e| matches!(e, OutputEvent::TextDelta { text, .. } if text == wanted),
+        )
+    };
+    assert!(text("answer") < nth_turn_end(&events, 0));
+    assert!(nth_turn_end(&events, 0) < text("scheduled"));
+    let thought = position(
+        &events,
+        |e| matches!(e, OutputEvent::Structured { kind, .. } if kind == "thinking"),
+    );
+    assert!(text(" work") < thought && thought < nth_turn_end(&events, 1));
+    assert!(nth_turn_end(&events, 1) < text("more"));
+    assert!(!h.in_turn());
+    assert_eq!(h.rings(), 2, "the end of its own work is no turn's end");
+    assert_eq!(h.turns.get(h.id, 1).map(|o| o.last_signal), observed);
+
+    h.mail("M");
+    h.wait_events("the mail turn ends", |e| turn_ends(e).len() == 3);
+    assert_eq!(h.prompts(), vec!["A", "M"]);
+}
+
+/// A cost is a figure for an adapter that does not declare it, and a `usage_update` without one never ends anything.
+#[test]
+fn an_undeclared_cost_and_usage_without_a_cost_end_nothing() {
+    for (declared, usage) in [
+        (UsageCost::Figure, cost_update()),
+        (
+            UsageCost::EndsWork,
+            usage_update(json!({ "vendor/model": "m" })),
+        ),
+        (
+            UsageCost::EndsWork,
+            json!({ "sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": null }),
+        ),
+    ] {
+        let dir = Scratch::new();
+        let script = Script::new().handshake(caps_load(), "s").on(
+            "session/prompt",
+            vec![
+                respond(prompt_result("end_turn", None)),
+                update(message_chunk(json!("its own"))),
+                update(usage.clone()),
+                update(message_chunk(json!("after"))),
+            ],
+        );
+        let h = Harness::start(dir, script, true, |l| l.usage_cost = declared);
+        h.ready_and_idle();
+        h.user("A");
+        let events = h.wait_events("the update after the usage", |e| {
+            texts(e).contains(&"after".to_owned())
+        });
+        assert_eq!(turn_ends(&events).len(), 1, "{declared:?} {usage}");
+    }
+}
+
+/// While a prompt is in flight — cancelled or not — its cost comes before its response, which is the turn's end.
+#[test]
+fn a_cost_before_the_response_ends_neither_a_running_nor_a_cancelled_prompt() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                update(message_chunk(json!("one"))),
+                update(cost_update()),
+                update(message_chunk(json!("two"))),
+                wait_for("session/cancel", 1),
+                update(cost_update()),
+                update(message_chunk(json!("three"))),
+                wait_file(&gate),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, ends_work);
+    h.ready_and_idle();
+    h.user("A");
+    let events = h.wait_events("the running prompt", |e| {
+        texts(e).contains(&"two".to_owned())
+    });
+    assert_eq!(turn_ends(&events), []);
+    h.link.interrupt().unwrap();
+    let events = h.wait_events("the cancelled prompt", |e| {
+        texts(e).contains(&"three".to_owned())
+    });
+    assert_eq!(turn_ends(&events), []);
+    h.open_gate(&gate);
+    let events = h.wait_events("the cancelled turn's end", |e| !turn_ends(e).is_empty());
+    assert_eq!(turn_ends(&events), [TurnOutcome::Interrupted]);
+}
+
+/// The history of a `session/load` ends once, at its response, whatever cost the replay holds.
+// ADR-0565
+#[test]
+fn a_cost_inside_a_loaded_history_ends_nothing() {
+    let dir = Scratch::new();
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .on(
+            "session/load",
+            vec![
+                update(user_chunk("earlier")),
+                update(message_chunk(json!("answer"))),
+                update(cost_update()),
+                update(message_chunk(json!("rest"))),
+                respond(Value::Null),
+            ],
+        );
+    let h = Harness::start(dir, script, true, |l| {
+        l.resume = Some(SessionId::parse("stored-1").unwrap());
+        ends_work(l);
+    });
+    h.ready_and_idle();
+    let events = h.events();
+    assert_eq!(turn_ends(&events), [TurnOutcome::Completed]);
+    let rest = position(
+        &events,
+        |e| matches!(e, OutputEvent::TextDelta { text, .. } if text == "rest"),
+    );
+    assert!(rest < nth_turn_end(&events, 0));
 }
 
 #[test]
@@ -5518,6 +5702,38 @@ fn a_survivor_of_the_barrier_after_an_early_response_replaces_the_tree_at_seven_
         1,
         "the replacement ended a turn the response had already ended"
     );
+}
+
+/// The response came and the cancel hold still stands (its barrier waits for the survivor): what the agent writes meanwhile gets no end.
+#[cfg(windows)]
+#[test]
+fn a_cost_while_the_cancel_hold_outlasts_the_response_ends_nothing() {
+    let dir = Scratch::new();
+    let after = dir.path("after");
+    let script = Script::new().handshake(caps_both(), "s").on(
+        "session/prompt",
+        vec![
+            long_child("survivor", &["spared-u3"]),
+            update(message_chunk(json!("old"))),
+            wait_for("session/cancel", 1),
+            respond_to("session/prompt", prompt_result("cancelled", None)),
+            wait_file(&after),
+            update(message_chunk(json!("late"))),
+            update(cost_update()),
+            update(message_chunk(json!("after the cost"))),
+        ],
+    );
+    let h = Harness::start(dir, script, true, ends_work);
+    h.ready_and_idle();
+    let _spared = spare(&h, "spared-u3");
+    cancel_with_a_survivor(&h);
+    h.wait_events("the response's own turn end", |e| turn_ends(e).len() == 1);
+    h.open_gate(&after);
+    let events = h.wait_events("the update after the cost", |e| {
+        texts(e).contains(&"after the cost".to_owned())
+    });
+    assert!(h.turn(|s| s.turn.holding()), "premise: the hold stands");
+    assert_eq!(turn_ends(&events), [TurnOutcome::Interrupted]);
 }
 
 #[cfg(windows)]

@@ -2,7 +2,8 @@
 // ★Why onReset is not fired by hand★: a hand-fired clear signal measures only "does the slot react to the signal", not **does the signal arrive**. That is how the defect hid — the slot reacted well, but the parent passed the epoch down as a prop, so **before the signal came** the subscription was swapped wholesale and the screen erased (that swap also lost the incarnation marker so the rotation verdict could not stand), and the signal never came. Measuring that span needs the chain parent renderer → subscription → transport as one line.
 // Pinned: ① a daemon restart does not erase the slot **before the replacement replay arrives**. ② If that replay ends in failure the previous incarnation's screen **stays** (only the absence mark is laid on it).
 // ③ A slot opened while the daemon is away comes alive after the reconnect — all three kinds.
-// Observation slot = DomSlot — draws the same stream as plain <pre>, read via textContent (the terminal is a canvas). For ③ xterm is a stand-in that writes into the DOM.
+// Observation slot = DomSlot — draws the same stream as plain <pre>, read via textContent (the terminal is a canvas). For ③ the terminal slot's xterm writes its text into the DOM.
+// Virtual time: xterm parses in timers, and DomSlot draws by one.
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -57,27 +58,27 @@ vi.mock('../../store/agentStore', () => ({
   ),
 }))
 
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    cols = 80
-    rows = 24
-    options = {}
-    private screen = document.createElement('div')
-    open = (parent: HTMLElement) => parent.appendChild(this.screen)
-    write = (data: Uint8Array | string, parsed?: () => void) => {
-      // ESC c (RIS) empties the screen.
-      if (String(data) === '27,99') this.screen.textContent = ''
-      else if (typeof data !== 'string') this.screen.textContent += new TextDecoder().decode(data)
-      parsed?.()
-    }
-    loadAddon = vi.fn()
-    attachCustomKeyEventHandler = vi.fn()
-    resize = vi.fn()
-    onData = vi.fn(() => ({ dispose: vi.fn() }))
-    dispose = vi.fn()
+vi.mock('@xterm/xterm', async importActual => {
+  const actual = await importActual<typeof import('@xterm/xterm')>()
+  const { terminalBufferText } = await import('./terminalBufferText')
+  return {
+    Terminal: class extends actual.Terminal {
+      open(parent: HTMLElement): void {
+        const screen = parent.appendChild(document.createElement('div'))
+        this.onWriteParsed(() => {
+          screen.textContent = terminalBufferText(this)
+        })
+      }
+    },
+  }
+})
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    activate() {}
+    dispose() {}
+    fit() {}
   },
 }))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit = vi.fn() } }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 // Heavy siblings unrelated to the slot branch (the tree) are not stood up — this test's node is a single agent slot.
@@ -230,10 +231,14 @@ async function flush(): Promise<void> {
   })
 }
 
+/** What was handed over is parsed and drawn; shorter than any wait of the client. */
+const drawn = () => act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+
 let t: FakeTransport
 let client: ProtocolClient
 
 beforeEach(() => {
+  vi.useFakeTimers()
   t = new FakeTransport()
   client = new ProtocolClient(t)
   holder.client = client as unknown as Record<string, unknown>
@@ -250,6 +255,7 @@ afterEach(() => {
   cleanup()
   client.close()
   useViewStore.setState({ renderModeOverride: {} })
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -259,6 +265,7 @@ async function mountWithHistory() {
   await flush()
   t.output(7, 0, 'run-one output')
   t.marker(7, t.lastGen)
+  await drawn()
   expect(domText()).toBe('run-one output')
   return view
 }
@@ -275,6 +282,7 @@ describe('daemon restart — the slot is not erased before the replacement repla
     const { rerender } = await mountWithHistory()
 
     daemonGoesDown(rerender)
+    await drawn()
 
     // ★headline★ nothing has come yet — there is no ground to erase.
     expect(domText()).toBe('run-one output')
@@ -282,33 +290,28 @@ describe('daemon restart — the slot is not erased before the replacement repla
   })
 
   it('even if the attached replay ends in failure the previous incarnation\'s screen stays as is', async () => {
-    vi.useFakeTimers()
-    try {
-      const { rerender } = await mountWithHistory()
-      daemonGoesDown(rerender)
+    const { rerender } = await mountWithHistory()
+    daemonGoesDown(rerender)
 
-      // The socket stands again, and the roster speaks of that agent with a **different marker** (re-spawn).
-      t.setState('connected')
-      t.roster([{ id: AGENT, epoch: 8 }])
+    // The socket stands again, and the roster speaks of that agent with a **different marker** (re-spawn).
+    t.setState('connected')
+    t.roster([{ id: AGENT, epoch: 8 }])
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // Exhaust the ladder to the end — a failure at any step does not empty the screen.
+    for (let i = 0; i < 4; i++) {
+      t.marker(8, t.lastGen, /*failed*/ true)
       await act(async () => {
-        await Promise.resolve()
+        await vi.advanceTimersByTimeAsync(5000)
       })
-
-      // Exhaust the ladder to the end — a failure at any step does not empty the screen.
-      for (let i = 0; i < 4; i++) {
-        t.marker(8, t.lastGen, /*failed*/ true)
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(5000)
-        })
-      }
-
-      expect(client.getViewOutputState(SLOT)?.phase).toBe('error')
-      expect(domText()).toBe('run-one output')
-      // ★The exhausted ladder also remains on the surface★: without this it becomes an empty plate with neither signal nor recovery path.
-      expect(veil()).not.toBeNull()
-    } finally {
-      vi.useRealTimers()
     }
+
+    expect(client.getViewOutputState(SLOT)?.phase).toBe('error')
+    expect(domText()).toBe('run-one output')
+    // ★The exhausted ladder also remains on the surface★: without this it becomes an empty plate with neither signal nor recovery path.
+    expect(veil()).not.toBeNull()
   })
 
   it('when the new incarnation\'s replay arrives it is swapped in all at once then', async () => {
@@ -321,6 +324,7 @@ describe('daemon restart — the slot is not erased before the replacement repla
       await Promise.resolve()
     })
     // Attaching alone is still as is (no clearing at request time).
+    await drawn()
     expect(domText()).toBe('run-one output')
 
     // The new incarnation really came — the roster and store are also updated that way.
@@ -328,6 +332,7 @@ describe('daemon restart — the slot is not erased before the replacement repla
     t.output(8, 0, 'run-two output') // numbering restarts from 0
     t.marker(8, t.lastGen)
     act(() => rerender(<ViewLayoutRenderer node={node} focusedSlotId={null} />))
+    await drawn()
 
     // Neither stacked on top (leftover of the previous incarnation) nor dropped entirely (empty screen) — it remains as a single set only.
     expect(domText()).toBe('run-two output')
@@ -345,6 +350,7 @@ describe('daemon restart — the slot is not erased before the replacement repla
     })
     t.output(9, 0, 'respawned output')
     t.marker(9, t.lastGen)
+    await drawn()
 
     expect(domText()).toBe('respawned output')
   })
@@ -375,6 +381,7 @@ describe('a slot opened while the daemon is away', () => {
       await flush()
       t.output(7, 0, payload, tag)
       t.marker(7, t.lastGen)
+      await drawn()
       expect(text()).toContain('first output')
       expect(veil()).toBeNull()
       cleanup()
@@ -415,6 +422,7 @@ describe('another daemon — nothing of the first one stays in the slot, and the
     await flush()
     t.output(7, 0, 'run-one output')
     t.marker(7, t.lastGen)
+    await drawn()
     expect(domText()).toBe('run-one output')
   })
 })

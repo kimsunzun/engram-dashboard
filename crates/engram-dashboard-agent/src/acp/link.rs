@@ -56,7 +56,7 @@ use engram_dashboard_platform::env::env_key_eq;
 use engram_dashboard_platform::group::{GroupOwner, PinnedMember};
 use serde_json::Value;
 
-use super::map::{InputTokens, Mapper};
+use super::map::{InputTokens, Mapper, UsageCost};
 use super::permission;
 use super::redact::Secrets;
 use super::rpc::RpcError;
@@ -128,20 +128,22 @@ pub struct ChatLaunch {
     pub roles: LaunchRoles,
 }
 
-/// What a harness declares about reading its ACP chat (`AgentHarness::chat_declarations`) — manifest `chat.input_tokens` and
-///   `chat.first_turn_evidence`.
+/// What a harness declares about reading its ACP chat (`AgentHarness::chat_declarations`) — manifest `chat.input_tokens`,
+///   `chat.first_turn_evidence` and `chat.usage_cost`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChatDeclarations {
     pub input_tokens: InputTokens,
     pub first_turn_evidence: FirstTurnEvidence,
+    pub usage_cost: UsageCost,
 }
 
-/// The manifest defaults: `"as-sent"` and `"usage"`.
+/// The manifest defaults: `"as-sent"`, `"usage"` and `"figure"`.
 impl Default for ChatDeclarations {
     fn default() -> Self {
         Self {
             input_tokens: InputTokens::AsSent,
             first_turn_evidence: FirstTurnEvidence::Usage,
+            usage_cost: UsageCost::Figure,
         }
     }
 }
@@ -170,6 +172,7 @@ pub(crate) struct AcpLaunch {
     pub(crate) instructions_changed: bool,
     pub(crate) input_tokens: InputTokens,
     pub(crate) first_turn_evidence: FirstTurnEvidence,
+    pub(crate) usage_cost: UsageCost,
 }
 
 impl fmt::Debug for AcpLaunch {
@@ -180,6 +183,7 @@ impl fmt::Debug for AcpLaunch {
             .field("instructions_changed", &self.instructions_changed)
             .field("input_tokens", &self.input_tokens)
             .field("first_turn_evidence", &self.first_turn_evidence)
+            .field("usage_cost", &self.usage_cost)
             .finish()
     }
 }
@@ -380,6 +384,7 @@ pub(super) struct Inner {
     pub(super) attach: Arc<dyn McpAttachWatch>,
     pub(super) input_tokens: InputTokens,
     pub(super) evidence: FirstTurnEvidence,
+    pub(super) usage_cost: UsageCost,
     /// What every handshake sends — the first and each restart's.
     pub(super) plan: session::Plan,
     pub(super) guest: Option<Arc<dyn LinkGuest>>,
@@ -543,6 +548,7 @@ pub(crate) fn open(
         instructions_changed,
         input_tokens,
         first_turn_evidence,
+        usage_cost,
     } = launch;
     let ChatLaunch {
         spec,
@@ -633,6 +639,7 @@ pub(crate) fn open(
         attach: ports.attach,
         input_tokens,
         evidence: first_turn_evidence,
+        usage_cost,
         plan,
         guest: ports.guest,
         overrides_permission,

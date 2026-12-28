@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_agent::acp::{
-    ChatDeclarations, FirstTurnEvidence, InputTokens, RequestPermissionRequest,
+    ChatDeclarations, FirstTurnEvidence, InputTokens, RequestPermissionRequest, UsageCost,
 };
 use engram_dashboard_agent::backend::settings_check::{
     FolderEntry, InstructionLoad, NativePlaces, UnsureWhy,
@@ -1386,6 +1386,7 @@ fn a_chat_launch_of_a_harness_with_a_chat_table_goes_over_acp_and_answers_from_t
         ChatDeclarations {
             input_tokens: InputTokens::WithCache,
             first_turn_evidence: FirstTurnEvidence::Update,
+            usage_cost: UsageCost::EndsWork,
         }
     );
     assert_eq!(

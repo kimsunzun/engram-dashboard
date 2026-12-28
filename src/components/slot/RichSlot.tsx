@@ -34,6 +34,7 @@ import { harnessDisplay, launchHarness } from '../../harness-display/harnessDisp
 import { SlotAbsenceCover } from './RuntimePanels'
 import { useAgentAbsence } from './useAgentAbsence'
 import './richBranding.css' // Where the tone class is defined (the convention that a component imports the css next to it).
+import './slotUnavailable.css'
 import { ScrollArea } from '../ui/scroll-area' // ADR-0053: the app-wide Radix overlay scrollbar seam
 import { REPIN_ON_SEND, useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
@@ -477,8 +478,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             // Both have the radius of VS Code's chat input (ADR-0546); the empty state's is larger (ADR-0145).
             className={
               showEmpty
-                ? 'w-full max-w-[560px] resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-5 py-4 text-[14px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
-                : 'flex-1 resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-3 py-1.5 text-[13px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
+                ? 'chat-input w-full max-w-[560px] resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-5 py-4 text-[14px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
+                : 'chat-input flex-1 resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-3 py-1.5 text-[13px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
             }
           />
         </div>

@@ -554,9 +554,13 @@ pub(crate) struct Plan {
     pub(crate) entries: Vec<Value>,
 }
 
-/// Only `_meta` is read: `used` / `size` describe the context window, which the dashboard does not show.
+/// `_meta` is read, and whether there is a `cost` ([`super::UsageCost`]) — its amount is not; `used` / `size` describe the context window,
+///   which the dashboard does not show.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct UsageUpdate {
+    /// The session's cost so far (`{amount, currency}`); absent or `null` = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<Value>,
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub(crate) meta: Option<Value>,
 }
@@ -1257,7 +1261,10 @@ mod tests {
             SessionUpdate::Plan(Plan {
                 entries: Vec::new(),
             }),
-            SessionUpdate::UsageUpdate(UsageUpdate { meta: None }),
+            SessionUpdate::UsageUpdate(UsageUpdate {
+                cost: Some(json!({ "amount": 0.5, "currency": "USD" })),
+                meta: None,
+            }),
         ];
         for update in updates {
             let written = serde_json::to_value(&update).unwrap();
@@ -1278,7 +1285,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             update,
-            SessionUpdate::UsageUpdate(UsageUpdate { meta: Some(rate) })
+            SessionUpdate::UsageUpdate(UsageUpdate {
+                cost: None,
+                meta: Some(rate)
+            })
         );
         let quota = json!({ "quota": { "model_usage": { "m": 1 } } });
         let response: PromptResponse =
@@ -1408,7 +1418,7 @@ mod tests {
             "type": "diff", "path": MARKER, "oldText": MARKER, "newText": MARKER
         }));
         debug_hides_plan: of::<Plan>(json!({ "entries": [{ "content": MARKER }] }));
-        debug_hides_usage_update: of::<UsageUpdate>(json!({ "_meta": { MARKER: MARKER } }));
+        debug_hides_usage_update: of::<UsageUpdate>(json!({ "cost": { MARKER: MARKER }, "_meta": { MARKER: MARKER } }));
         debug_hides_permission_request: of::<RequestPermissionRequest>(json!({
             "sessionId": MARKER, "toolCall": marked_tool_update(),
             "options": [{ "optionId": MARKER, "name": MARKER, "kind": "allow_once" }], "_meta": { MARKER: MARKER }

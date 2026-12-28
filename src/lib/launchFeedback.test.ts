@@ -7,9 +7,20 @@ vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 
 import { LaunchRefusedError, type SpawnAnswer } from '../api/agentClient'
 import type { ProblemRow } from '../api/busTypes'
-import type { AgentInfo } from '../api/types'
+import type { AgentInfo, AgentProfile } from '../api/types'
 import { useLaunchNoticeQueue } from './launchNoticeQueue'
-import { handOverLaunch, handOverLaunchAnswer, loggable, onRefusedCreate, receiveLaunchRefusal, reportRefusedCreate } from './launchFeedback'
+import {
+  announceCreate,
+  handOverLaunch,
+  handOverLaunchAnswer,
+  loggable,
+  onRefusedCreate,
+  receiveLaunchRefusal,
+  reportRefusedCreate,
+  startingCreates,
+  subscribeStartingCreates,
+} from './launchFeedback'
+import { useAgentStore } from '../store/agentStore'
 
 beforeEach(() => {
   busCommand.mockClear()
@@ -168,5 +179,111 @@ describe('reportRefusedCreate', () => {
     // No tree shows the row: the caller has to show it elsewhere.
     expect(reportRefusedCreate('a9', refusal)).toBe(false)
     expect(heard).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ADR-0550 decision 1
+describe('announceCreate', () => {
+  const inFolder = (id: string, cwd: string) => ({ id, cwd })
+  const lists = (agents: ReturnType<typeof inFolder>[], profiles: ReturnType<typeof inFolder>[] = agents) => {
+    useAgentStore.getState().setAgents(agents as AgentInfo[])
+    useAgentStore.getState().setProfiles(profiles as AgentProfile[])
+  }
+  /** A create in `cwd` whose answer the test gives. */
+  function create(cwd: string) {
+    let started!: (id: string) => void
+    let failed!: (e: unknown) => void
+    const answered = announceCreate(
+      cwd,
+      new Promise<{ agent: { id: string } }>((resolve, reject) => {
+        started = id => resolve({ agent: { id } })
+        failed = reject
+      }),
+    )
+    const settled = answered.then(
+      () => undefined,
+      () => undefined,
+    )
+    return { answered, started: async (id: string) => (started(id), await settled), failed: async (e: unknown) => (failed(e), await settled) }
+  }
+  const starting = () => [...startingCreates()]
+
+  beforeEach(() => {
+    useAgentStore.getState().daemonReplaced()
+    lists([inFolder('old', 'C:/work')])
+  })
+
+  it('the agent that appears in that folder is starting until the answer, by the list that has it first and in either spelling', async () => {
+    const heard = vi.fn()
+    const off = subscribeStartingCreates(heard)
+    const made = create('C:\\work')
+    expect(starting()).toEqual([])
+    lists([inFolder('old', 'C:/work'), inFolder('else', 'C:/other')])
+    expect(starting()).toEqual([])
+    expect(heard).not.toHaveBeenCalled()
+    // The daemon lists the running agent before the saved one.
+    useAgentStore.getState().setAgents([inFolder('old', 'C:/work'), inFolder('new', 'C:\\work')] as AgentInfo[])
+    expect(starting()).toEqual(['new'])
+    lists([inFolder('old', 'C:/work'), inFolder('new', 'C:/work')])
+    expect(starting()).toEqual(['new'])
+    expect(heard).toHaveBeenCalledTimes(1)
+    await made.started('new')
+    expect(starting()).toEqual([])
+    expect(heard).toHaveBeenCalledTimes(2)
+    off()
+  })
+
+  it.each([
+    ['a refusal that names the agent', new LaunchRefusedError('refused', null, 'new')],
+    ['a lost answer', new Error('connection lost')],
+  ])('%s ends it too, and reaches the caller unchanged', async (_what, error) => {
+    const made = create('C:/work')
+    const caught = made.answered.catch((e: unknown) => e)
+    lists([inFolder('old', 'C:/work'), inFolder('new', 'C:/work')])
+    expect(starting()).toEqual(['new'])
+    await made.failed(error)
+    expect(starting()).toEqual([])
+    await expect(caught).resolves.toBe(error)
+  })
+
+  it('two creates in one folder at once: each row that appears is starting, and each answer ends the row it names', async () => {
+    const first = create('C:/work')
+    const second = create('C:/work')
+    lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work')])
+    expect(starting()).toEqual(['b'])
+    // The first row to come was the second create's.
+    await second.started('b')
+    expect(starting()).toEqual([])
+    lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work'), inFolder('a', 'C:/work')])
+    expect(starting()).toEqual(['a'])
+    await first.started('a')
+    expect(starting()).toEqual([])
+  })
+
+  it('two rows up when the answers cross: the one still without an answer stays starting', async () => {
+    const first = create('C:/work')
+    const second = create('C:/work')
+    lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work'), inFolder('a', 'C:/work')])
+    expect(starting().sort()).toEqual(['a', 'b'])
+    await second.started('b')
+    expect(starting()).toEqual(['a'])
+    await first.failed(new LaunchRefusedError('refused', null, 'a'))
+    expect(starting()).toEqual([])
+  })
+
+  it('no row is taken while the lists have not come, nor from the lists of another daemon', async () => {
+    useAgentStore.getState().daemonReplaced()
+    const early = create('C:/work')
+    lists([inFolder('old', 'C:/work')])
+    expect(starting()).toEqual([])
+    await early.started('new')
+
+    const made = create('C:/work')
+    lists([inFolder('old', 'C:/work'), inFolder('new', 'C:/work')])
+    useAgentStore.getState().daemonReplaced()
+    expect(starting()).toEqual([])
+    lists([inFolder('other', 'C:/work')])
+    expect(starting()).toEqual([])
+    await made.failed(new Error('gone'))
   })
 })

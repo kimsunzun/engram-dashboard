@@ -907,6 +907,8 @@ describe('RichSlot(live) — ADR-0148 agent absence expression', () => {
     expect(deadOverlay()?.querySelector('svg')).not.toBeNull()
     // The input box keeps its existing disabled handling.
     expect(textarea().disabled).toBe(true)
+    // Its e-ink look hangs on this name (`slotUnavailable.css`).
+    expect(textarea().matches('.chat-input')).toBe(true)
     expect(textarea().placeholder).toBe(t('agent.terminatedPlaceholder'))
   })
 
@@ -920,6 +922,7 @@ describe('RichSlot(live) — ADR-0148 agent absence expression', () => {
     expect(mascot()).not.toBeNull()
     expect(screen.getByText('Claude Code')).toBeTruthy()
     expect(deadOverlay()).not.toBeNull()
+    expect(textarea().matches('.chat-input:disabled')).toBe(true)
   })
 
   // ★The real outcome of a kill★: the reaper collects the session and **removes it from the registry** (the profile stays as a corpse), so status does not catch it; an id still unresolved after the registry is

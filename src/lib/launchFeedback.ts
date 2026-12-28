@@ -9,6 +9,7 @@
 import { LaunchRefusedError, type SpawnAnswer } from '../api/agentClient'
 import type { LaunchNoticeRow } from '../api/busTypes'
 import type { AgentInfo } from '../api/types'
+import { useAgentStore } from '../store/agentStore'
 import { queueLaunchNotices } from './launchNoticeQueue'
 import { escapeControls } from './launchText'
 
@@ -101,6 +102,101 @@ export function reportRefusedCreate(agentId: string, refusal: LaunchRefusedError
     })
   }
   return seen
+}
+
+// ADR-0550 decision 1: the daemon lists a created agent as running before it answers the create, so until then the trees show its row as a
+//   launch in flight. Before the answer nothing names the agent: a new one in the folder of the create is taken for it.
+interface PendingCreate {
+  folder: string
+  /** The agents known not to be its own: those listed before it, and those the answers of other creates named. */
+  others: Set<string>
+  /** Its agent, once one has appeared. */
+  agentId: string | null
+  /** The daemon it was sent to (`agentStore.daemon`): another one's lists say nothing about it. */
+  daemon: number
+}
+let pendingCreates: readonly PendingCreate[] = []
+let startingIds: ReadonlySet<string> = new Set()
+const startingListeners = new Set<() => void>()
+/** The watch on the agent lists — only while a create is pending. */
+let unwatchLists: (() => void) | null = null
+
+/** The daemon keeps a folder with "/". */
+const folderKey = (path: string) => path.replace(/\\/g, '/')
+
+function listedAgents(): { id: string; cwd: string }[] {
+  const { agents, profiles } = useAgentStore.getState()
+  return [...agents, ...profiles]
+}
+
+function setPendingCreates(next: readonly PendingCreate[]): void {
+  pendingCreates = next
+  if (next.length > 0) unwatchLists ??= useAgentStore.subscribe(matchCreates)
+  else {
+    unwatchLists?.()
+    unwatchLists = null
+  }
+  matchCreates()
+}
+
+function matchCreates(): void {
+  const { daemon } = useAgentStore.getState()
+  const listed = listedAgents()
+  for (const create of pendingCreates) {
+    if (create.daemon !== daemon) create.agentId = null
+    else if (create.agentId === null) {
+      const taken = (id: string) => create.others.has(id) || pendingCreates.some(other => other.agentId === id)
+      create.agentId = listed.find(({ id, cwd }) => !taken(id) && folderKey(cwd) === create.folder)?.id ?? null
+    }
+  }
+  const ids = new Set(pendingCreates.flatMap(create => create.agentId ?? []))
+  if (ids.size === startingIds.size && [...ids].every(id => startingIds.has(id))) return
+  startingIds = ids
+  for (const listener of [...startingListeners]) listener()
+}
+
+/**
+ * Announces a create in folder `cwd` until `start` settles, whose outcome it hands on unchanged. With several in one folder at once the new
+ * agents are taken in the order they appear; an answer then ends the agent it names, and one that names none (a lost answer) ends the
+ * agent taken.
+ */
+export async function announceCreate<T extends { agent: { id: string } }>(cwd: string, start: Promise<T>): Promise<T> {
+  const { agentsLoaded, profilesLoaded, daemon } = useAgentStore.getState()
+  // Without the lists an agent of before could not be told from a new one.
+  if (!agentsLoaded || !profilesLoaded) return start
+  const create: PendingCreate = { folder: folderKey(cwd), others: new Set(listedAgents().map(({ id }) => id)), agentId: null, daemon }
+  setPendingCreates([...pendingCreates, create])
+  let named: string | null = null
+  try {
+    const answer = await start
+    named = answer.agent.id
+    return answer
+  } catch (e) {
+    if (e instanceof LaunchRefusedError) named = e.createdAgentId
+    throw e
+  } finally {
+    const settled = named ?? create.agentId
+    const left = pendingCreates.filter(other => other !== create)
+    if (settled !== null) {
+      for (const other of left) {
+        other.others.add(settled)
+        if (other.agentId === settled) other.agentId = null
+      }
+    }
+    setPendingCreates(left)
+  }
+}
+
+/** The agents of creates not answered yet — `useSyncExternalStore` pair, a new set only on a change. */
+export function startingCreates(): ReadonlySet<string> {
+  return startingIds
+}
+
+export function subscribeStartingCreates(listener: () => void): () => void {
+  startingListeners.add(listener)
+  return () => {
+    startingListeners.delete(listener)
+  }
 }
 
 /** Shown block codes of a refusal in its log line — the rest are counted. */

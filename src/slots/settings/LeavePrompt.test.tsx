@@ -6,6 +6,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
+vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
+
 import type { RunResult } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
 import { MODAL_LIVE } from '../../components/ui/modalStack'

@@ -1004,8 +1004,8 @@ pub enum StructuredEvent {
         turn_id: Option<String>,
         message_id: Option<String>,
     },
-    /// Turn boundary + **how it ended** (mirror of agent `OutputEvent::TurnEnd`). A loaded history also ends with one (`Completed`), which
-    ///   means only that nothing is running now.
+    /// Turn boundary + **how it ended** (mirror of agent `OutputEvent::TurnEnd`). A loaded history and an agent's own work outside a
+    ///   prompt also end with one (`Completed`), which means only that nothing is running now.
     ///
     /// ★Being a separate type from `MessageDone` is the contract★ — that one is "one message closed", this one is "one turn closed with this
     ///   outcome". In backends with several completed items per turn, the two are not the same event.

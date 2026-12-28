@@ -39,7 +39,7 @@ import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
 import { INPUT_LOCKED_REFUSAL, LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { clearCreateFailures, createFailures } from '../lib/createFailures'
-import { onRefusedCreate } from '../lib/launchFeedback'
+import { onRefusedCreate, startingCreates } from '../lib/launchFeedback'
 import { fireAndForget, runFromKey } from './dispatch'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import type { KeyContext } from './registry'
@@ -308,6 +308,24 @@ describe('agent_list creation-family routing', () => {
     } finally {
       off()
     }
+  })
+
+  it.each([
+    ['answered', async () => ({ agent: { id: 'made' }, notices: [], noticeToken: null, noticesChanged: false })],
+    ['refused', async () => Promise.reject(new LaunchRefusedError('refused', null, 'made'))],
+  ])('the agent that appears in the folder counts as starting until the start is %s', async (_how, settle) => {
+    useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [], profilesLoaded: true })
+    pickMock.pickFolder.mockResolvedValueOnce('C:\\work\\engram')
+    let answer!: () => void
+    clientMock.spawnAgent.mockImplementationOnce(() => new Promise(resolve => (answer = () => resolve(settle()))))
+    const ended = Promise.resolve(run('agentlist.createJson', {})).catch(() => undefined)
+    await vi.waitFor(() => expect(clientMock.spawnAgent).toHaveBeenCalled())
+    useAgentStore.setState({ agents: [{ id: 'made', cwd: 'C:/work/engram' } as never] })
+    expect([...startingCreates()]).toEqual(['made'])
+    answer()
+    await ended
+    expect([...startingCreates()]).toEqual([])
+    useAgentStore.setState({ agents: [] })
   })
 
   // Failure-reporting rule a: no row carries these, so each goes on a band — whichever create command it was.

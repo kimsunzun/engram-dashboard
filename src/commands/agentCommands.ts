@@ -10,7 +10,7 @@ import { AREA, POPUP_SELECTOR } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { pickFolder } from '../api/localOs'
 import { clearCreateFailures, reportCreateFailure } from '../lib/createFailures'
-import { handOverLaunchAnswer, reportRefusedCreate } from '../lib/launchFeedback'
+import { announceCreate, handOverLaunchAnswer, reportRefusedCreate } from '../lib/launchFeedback'
 import { isNoAnswer } from '../lib/refusalCode'
 import { useAgentStore } from '../store/agentStore'
 import { refreshProfiles } from '../store/eventBus'
@@ -35,7 +35,7 @@ async function createAndStart(harness: string, outputFormat: AgentOutputFormat) 
     if (!cwd) return // cancelled — no-op
     clearCreateFailures()
     made = newAgentIn(cwd)
-    return await startNew(cwd, harness, outputFormat)
+    return await announceCreate(cwd, startNew(cwd, harness, outputFormat))
   } catch (e) {
     // ADR-0554: the phone was given another PC meanwhile — a failure of the old one says nothing about it.
     if (useAgentStore.getState().daemon === daemon) {
