@@ -73,8 +73,8 @@ mod tests {
 
     use uuid::Uuid;
 
+    use super::super::spawn::{ReservationHolder, SpawnReservation};
     use super::super::tests::{agent_profile, put_live_session, scripted_manager};
-    use super::super::{ReservationHolder, SpawnReservation};
     use super::*;
     use crate::profile::scripted_store::{Outcome, FAILURES};
     use crate::profile::{AttachedPreset, StoreError};
@@ -319,7 +319,7 @@ mod tests {
     }
 
     /// Cuts the production section between `start` and `end`, drops comment lines and removes all whitespace — the same shape as
-    /// the helper of that name in the `manager.rs` tests (reads this file).
+    /// the helper of that name in `manager/tests.rs` (reads this file).
     fn squashed_production_body(start: &str, end: &str) -> String {
         let src = include_str!("profile_edit.rs");
         let production = src.split("mod tests {").next().expect("production section");

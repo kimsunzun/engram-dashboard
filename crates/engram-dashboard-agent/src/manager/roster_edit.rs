@@ -24,7 +24,9 @@ use std::path::PathBuf;
 use engram_dashboard_base::path::normalize_spelling;
 use uuid::Uuid;
 
-use super::{check_roster_capacity, AgentManager, ReservationHolder, SpawnReservation};
+use super::creation::check_roster_capacity;
+use super::spawn::{ReservationHolder, SpawnReservation};
+use super::AgentManager;
 use crate::profile::{AgentProfile, StoreError, WorkspaceWrite};
 use crate::profile_edit::{ProfileEditError, ProfileEditPort, WorkspaceLock};
 use crate::types::{AgentId, PtyError};
