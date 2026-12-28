@@ -604,11 +604,17 @@ mod tests {
             true
         }
 
-        fn open(&self, _label: &str) -> Result<(), String> {
+        fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
             Ok(())
         }
 
-        fn open_at(&self, label: &str, _at: &WindowPlace, _activate: bool) -> Result<(), String> {
+        fn open_at(
+            &self,
+            label: &str,
+            _at: &WindowPlace,
+            _activate: bool,
+            _zoom_level: i8,
+        ) -> Result<(), String> {
             self.note(format!("open:{label}"));
             self.race(RaceAt::Open);
             if self.open_fails {

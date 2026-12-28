@@ -14,7 +14,7 @@ use crate::layout::MAIN_WINDOW_LABEL;
 use crate::output_channel::WindowChannelRegistry;
 use crate::state::landing::MonitorArea;
 
-/// The CSS px between the anchoring row and the window.
+/// The window px between the anchoring row and the window.
 const ANCHOR_GAP: f64 = 4.0;
 
 // ── The window ─────────────────────────────────────────────────────────────────────────────

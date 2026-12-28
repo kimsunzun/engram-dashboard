@@ -31,9 +31,9 @@ use engram_dashboard_lib::bus::{
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
     SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotCollapseArgs, SlotExpandArgs,
     SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs,
-    WindowCloseArgs, WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs,
-    WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs,
-    WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    WindowCloseArgs, WindowGetThemeArgs, WindowGetZoomArgs, WindowHideAllArgs, WindowListArgs,
+    WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowSetZoomArgs,
+    WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
@@ -60,6 +60,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
+use engram_dashboard_lib::layout::zoom::{self, ZoomStep};
 use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SettingsTabId,
@@ -140,6 +141,8 @@ struct Windows {
     /// Order of the three prewarmed-window calls: `"claim:<label>"` · `"committed:<label>"` · `"release:<label>"`.
     spare_calls: Mutex<Vec<String>>,
     placed: Mutex<Vec<(String, WindowPlace, bool)>>,
+    /// The zoom level each window was opened with.
+    zoomed: Mutex<Vec<(String, i8)>>,
     /// Runs once before the next `open_at` — a write slipping between the two locks of new-window docking.
     on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// No UI exists — the real port's `require_ui` refusal: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool.
@@ -159,6 +162,7 @@ impl Windows {
             spare: Mutex::new(None),
             spare_calls: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
+            zoomed: Mutex::new(Vec::new()),
             on_open: Mutex::new(None),
             no_ui: AtomicBool::new(false),
         }
@@ -179,7 +183,7 @@ impl WindowHost for Windows {
     }
 
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
-    fn open(&self, label: &str) -> Result<(), String> {
+    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String> {
         self.ui()?;
         if let Ok(mgr) = self.state.0.try_lock() {
             assert!(
@@ -188,10 +192,20 @@ impl WindowHost for Windows {
             );
         }
         self.opened.lock().unwrap().push(label.to_string());
+        self.zoomed
+            .lock()
+            .unwrap()
+            .push((label.to_string(), zoom_level));
         Ok(())
     }
 
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        label: &str,
+        at: &WindowPlace,
+        activate: bool,
+        zoom_level: i8,
+    ) -> Result<(), String> {
         self.ui()?;
         let meddle = self.on_open.lock().unwrap().take();
         if let Some(meddle) = meddle {
@@ -201,7 +215,7 @@ impl WindowHost for Windows {
             .lock()
             .unwrap()
             .push((label.to_string(), *at, activate));
-        self.open(label)
+        self.open(label, zoom_level)
     }
 
     fn close(&self, label: &str) {
@@ -319,6 +333,10 @@ impl WindowControl for Control {
             .unwrap()
             .clone()
             .unwrap_or(UnloadAll::Unloading)
+    }
+
+    fn apply_zoom(&self, label: &str) {
+        self.note(format!("apply_zoom:{label}"));
     }
 
     fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -966,12 +984,14 @@ fn the_table_holds_exactly_the_declared_commands() {
             "window.close",
             "window.create",
             "window.getTheme",
+            "window.getZoom",
             "window.hideAll",
             "window.list",
             "window.maximize",
             "window.minimize",
             "window.raise",
             "window.setTheme",
+            "window.setZoom",
             "window.showAll",
             "window.unloadAll",
             "window.unmaximize",
@@ -1075,8 +1095,12 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 42: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
     // 43: `folder_unwritable` in the `restore.status` summary.
     // 44: `slot.expand` · `slot.collapse` · `expanded` in the area row and the `tab.list` row (ADR-0574).
-    assert_eq!(CATALOG_VERSION, 44);
-    assert_eq!(COMMAND_SPECS.len(), 55);
+    // 45: `window.getZoom` · `window.setZoom` · `zoom_level` in the `window.list` row (ADR-0578).
+    assert_eq!(CATALOG_VERSION, 45);
+    assert_eq!(COMMAND_SPECS.len(), 57);
+    // ADR-0578
+    assert_eq!(WindowGetZoomArgs::SPEC.since, 45);
+    assert_eq!(WindowSetZoomArgs::SPEC.since, 45);
     // ADR-0574
     assert_eq!(SlotExpandArgs::SPEC.since, 44);
     assert_eq!(SlotCollapseArgs::SPEC.since, 44);
@@ -1857,6 +1881,14 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
         },
     );
 
+    world
+        .state
+        .0
+        .lock()
+        .unwrap()
+        .set_window_zoom(&second, -2)
+        .unwrap();
+
     let listed = call(&receiver, &queue, &world.mail, "window.list", json!({}))
         .await
         .outcome
@@ -1871,6 +1903,7 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
             "minimized": false,
             "maximized": visible,
             "focused": visible,
+            "zoom_level": if visible { -2 } else { 0 },
         })
     };
     let main = json!({ "window_id": "main", "window": MAIN_WINDOW_LABEL });
@@ -1921,6 +1954,8 @@ fn window_arg_calls(
             "window.setTheme",
             json!({ "window": window, "theme": "light" }),
         ),
+        ("window.getZoom", json!({ "window": window })),
+        ("window.setZoom", json!({ "window": window, "level": 1 })),
         (
             "slot.popout",
             json!({ "view_id": view, "slot_id": slot, "to_window": window }),
@@ -3077,6 +3112,128 @@ async fn a_refused_popout_gives_the_prewarmed_window_back() {
     assert!(world.windows.closed.lock().unwrap().is_empty());
 }
 
+// ── (B) Window zoom — window.getZoom · window.setZoom (ADR-0578) ──────────────
+
+fn zoom_level(world: &World, window: &str) -> i8 {
+    let mgr = world.state.0.lock().unwrap();
+    mgr.window_attrs(window).unwrap().zoom_level
+}
+
+#[tokio::test]
+async fn window_set_zoom_writes_the_level_hands_it_to_the_window_and_get_zoom_reads_it() {
+    let (world, queue, receiver) = queued();
+    let version = world.main_tabs().version;
+    for (given, level, percent) in [
+        (2, 2, 144),
+        (-3, -3, 58),
+        (0, 0, 100),
+        (99, 6, 299),
+        (-99, -3, 58),
+    ] {
+        world.mail.clear();
+        world.control.calls.lock().unwrap().clear();
+        let args = json!({ "window": MAIN_WINDOW_LABEL, "level": given });
+        let set = call(&receiver, &queue, &world.mail, "window.setZoom", args).await;
+        let want = json!({ "level": level, "percent": percent });
+        assert_eq!(set.outcome.expect("success reply"), want, "{given}");
+        assert_eq!(i64::from(zoom_level(&world, MAIN_WINDOW_LABEL)), level);
+        assert_eq!(
+            world.control.calls(),
+            [format!("apply_zoom:{MAIN_WINDOW_LABEL}")]
+        );
+
+        world.mail.clear();
+        let args = json!({ "window": MAIN_WINDOW_LABEL });
+        let get = call(&receiver, &queue, &world.mail, "window.getZoom", args).await;
+        assert_eq!(get.outcome.expect("success reply"), want);
+        assert_eq!(world.control.calls().len(), 1, "a read reaches no window");
+    }
+    assert_eq!(
+        world.main_tabs().version,
+        version,
+        "a zoom does not bump the layout version"
+    );
+}
+
+#[tokio::test]
+async fn window_set_zoom_refuses_a_level_that_is_no_integer_and_both_refuse_an_unknown_window() {
+    let (world, queue, receiver) = queued();
+    for (name, args, code) in [
+        (
+            "window.setZoom",
+            json!({ "window": MAIN_WINDOW_LABEL }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "window.setZoom",
+            json!({ "window": MAIN_WINDOW_LABEL, "level": 1.5 }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "window.setZoom",
+            json!({ "window": "slot-popup-9", "level": 1 }),
+            ErrorCode::Conflict,
+        ),
+        (
+            "window.getZoom",
+            json!({ "window": "slot-popup-9" }),
+            ErrorCode::Conflict,
+        ),
+    ] {
+        world.mail.clear();
+        let err = error_of(call(&receiver, &queue, &world.mail, name, args.clone()).await);
+        assert_eq!(err.code(), code, "{name} {args}");
+    }
+    assert_eq!(zoom_level(&world, MAIN_WINDOW_LABEL), 0);
+    assert!(world.control.calls().is_empty());
+}
+
+/// The keys: one level a press from where the window is, and nothing past either end.
+#[test]
+fn a_zoom_key_steps_the_calling_window_and_stops_at_the_ends() {
+    let (world, _ports) = World::build();
+    let press = |step| {
+        zoom::step_window_zoom(&world.state, &*world.control, MAIN_WINDOW_LABEL, step)
+            .unwrap()
+            .level
+    };
+    let up: Vec<i8> = (0..8).map(|_| press(ZoomStep::In)).collect();
+    assert_eq!(up, [1, 2, 3, 4, 5, 6, 6, 6]);
+    let down: Vec<i8> = (0..10).map(|_| press(ZoomStep::Out)).collect();
+    assert_eq!(down, [5, 4, 3, 2, 1, 0, -1, -2, -3, -3]);
+    assert_eq!(press(ZoomStep::Reset), 0);
+    assert_eq!(zoom_level(&world, MAIN_WINDOW_LABEL), 0);
+    assert!(
+        zoom::step_window_zoom(&world.state, &*world.control, "slot-popup-9", ZoomStep::In)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_tab_detached_by_command_opens_with_the_zoom_of_its_window() {
+    let (world, queue, receiver) = queued();
+    let args = json!({ "window": MAIN_WINDOW_LABEL });
+    let tab = call(&receiver, &queue, &world.mail, "tab.create", args).await;
+    let tab = tab.outcome.expect("tab")["view_id"].clone();
+    for (name, args) in [
+        (
+            "window.setZoom",
+            json!({ "window": MAIN_WINDOW_LABEL, "level": -1 }),
+        ),
+        ("tab.detach", json!({ "tab": tab })),
+    ] {
+        world.mail.clear();
+        call(&receiver, &queue, &world.mail, name, args)
+            .await
+            .outcome
+            .expect("success reply");
+    }
+    let opened = world.windows.zoomed.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, -1);
+    assert_eq!(zoom_level(&world, &opened[0].0), -1);
+}
+
 // ── (B) Window theme — window.getTheme · window.setTheme (TRD S21-storage §5-6) ──────────────
 //
 // Valid themes · settings · model are real (settings in a temporary folder); only the window side is a recording fake. Measured: the envelope reaches the handle the table holds, answer shape, null clearing, error codes, push after write. Valid-value computation is measured beside `theme` (`--test lib_unit`).
@@ -4223,6 +4380,7 @@ impl RestoreWindows for RestoreScreen {
         label: &str,
         _at: Option<(WindowBounds, Landing)>,
         _maximized: bool,
+        _zoom_level: i8,
     ) -> Result<(), String> {
         self.opened.lock().unwrap().push(label.to_string());
         Ok(())
@@ -4232,7 +4390,7 @@ impl RestoreWindows for RestoreScreen {
         Some(true)
     }
 
-    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool) {}
+    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom_level: i8) {}
 
     fn set_shown(&self, _label: &str, _shown: bool) {}
 

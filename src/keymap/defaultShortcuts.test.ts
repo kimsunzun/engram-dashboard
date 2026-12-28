@@ -15,7 +15,7 @@ import '../commands/contributions' // side-effect: every command and default row
 import { handleKeydown } from '../commands/keybindings'
 import { getCommand, register, type Command, type CommandArgs } from '../commands/registry'
 
-const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'slot.focusNext', 'slot.focusPrevious', 'slot.toggleExpand', 'settings.open']
+const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'slot.focusNext', 'slot.focusPrevious', 'slot.toggleExpand', 'window.zoomIn', 'window.zoomOut', 'window.zoomReset', 'settings.open']
 const ran = vi.fn<(id: string, args: CommandArgs | undefined) => void>()
 
 beforeAll(() => {
@@ -42,6 +42,20 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+/** What the keyboard sends for the keys that are no letter or digit. */
+const NAMED: Record<string, [key: string, code: string]> = {
+  ',': [',', 'Comma'],
+  '=': ['=', 'Equal'],
+  '-': ['-', 'Minus'],
+  f6: ['F6', 'F6'],
+  enter: ['Enter', 'Enter'],
+  tab: ['Tab', 'Tab'],
+  'keypad plus': ['+', 'NumpadAdd'],
+  'keypad minus': ['-', 'NumpadSubtract'],
+  'keypad 0': ['0', 'Numpad0'],
+  'keypad 0 without NumLock': ['Insert', 'Numpad0'],
+}
+
 /** Presses `key` (`ctrl+shift+w`) on the element `on`, or repeats it; `true` = the app took it. */
 function press(key: string, on: string, repeat = false): boolean {
   const parts = key.split('+')
@@ -51,9 +65,7 @@ function press(key: string, on: string, repeat = false): boolean {
     ? [shift ? base.toUpperCase() : base, `Key${base.toUpperCase()}`]
     : /^[0-9]$/.test(base)
       ? [base, `Digit${base}`]
-      : base === ','
-        ? [',', 'Comma']
-        : { f6: ['F6', 'F6'], enter: ['Enter', 'Enter'], tab: ['Tab', 'Tab'] }[base]!
+      : [shift && base === '=' ? '+' : NAMED[base][0], NAMED[base][1]]
   const e = new KeyboardEvent('keydown', { key: produced, code, ctrlKey: parts.includes('ctrl'), shiftKey: shift, repeat, bubbles: true, cancelable: true })
   let taken = false
   const target = document.getElementById(on)!
@@ -72,10 +84,17 @@ const EVERYWHERE: [key: string, command: string, args: CommandArgs][] = [
   ['f6', 'slot.focusNext', {}],
   ['shift+f6', 'slot.focusPrevious', {}],
   ['ctrl+shift+enter', 'slot.toggleExpand', {}],
+  ['ctrl+=', 'window.zoomIn', {}],
+  ['ctrl+shift+=', 'window.zoomIn', {}],
+  ['ctrl+keypad plus', 'window.zoomIn', {}],
+  ['ctrl+-', 'window.zoomOut', {}],
+  ['ctrl+keypad minus', 'window.zoomOut', {}],
+  ['ctrl+0', 'window.zoomReset', {}],
+  ['ctrl+keypad 0', 'window.zoomReset', {}],
 ]
 
 describe('default shortcuts', () => {
-  it.each(['tabbar', 'chat', 'terminal', 'graph'])('focus in the %s: the keys that switch tabs and slots and the settings key are the app\'s', on => {
+  it.each(['tabbar', 'chat', 'terminal', 'graph'])('focus in the %s: the keys that switch tabs and slots, the zoom keys and the settings key are the app\'s', on => {
     for (const [key, command, args] of EVERYWHERE) {
       ran.mockClear()
       expect(press(key, on), key).toBe(true)
@@ -106,6 +125,11 @@ describe('default shortcuts', () => {
     ['ctrl+shift+t', 'terminal', 'tab.create', 1],
     ['ctrl+shift+w', 'terminal', 'slot.closeOrTab', 1],
     ['ctrl+shift+enter', 'terminal', 'slot.toggleExpand', 1],
+    ['ctrl+=', 'terminal', 'window.zoomIn', 1],
+    ['ctrl+shift+=', 'chat', 'window.zoomIn', 1],
+    ['ctrl+keypad plus', 'terminal', 'window.zoomIn', 1],
+    ['ctrl+-', 'chat', 'window.zoomOut', 1],
+    ['ctrl+0', 'terminal', 'window.zoomReset', 1],
     ['ctrl+tab', 'terminal', 'tab.next', 3],
     ['ctrl+shift+tab', 'chat', 'tab.previous', 3],
     ['ctrl+2', 'terminal', 'tab.switchByIndex', 3],
@@ -114,6 +138,12 @@ describe('default shortcuts', () => {
   ])('held: %s in the %s runs %s %i time(s) for a press and two repeats, all taken', (key, on, command, times) => {
     expect([press(key, on), press(key, on, true), press(key, on, true)]).toEqual([true, true, true])
     expect(ran.mock.calls.map(([id]) => id)).toEqual(Array.from({ length: times }, () => command))
+  })
+
+  // ADR-0578: Ctrl+Shift+- is Ctrl+_ in a terminal (undo in a shell).
+  it.each(['ctrl+keypad 0 without NumLock', 'ctrl+shift+-', '=', '-', '0'])('%s is not a zoom key', key => {
+    expect(press(key, 'terminal')).toBe(false)
+    expect(ran).not.toHaveBeenCalled()
   })
 
   // ADR-0574

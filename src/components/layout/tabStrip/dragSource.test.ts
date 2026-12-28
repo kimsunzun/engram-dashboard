@@ -144,6 +144,7 @@ describe('dragSource — while dragging (source tab bar verdict)', () => {
     const root = createWindowDrop({
       app: () => 'com.engram.test',
       local: h.local,
+      zoom: () => 1,
       canvasRect: () => ({ left: 0, top: 28, width: 1200, height: 800 }),
       shownTab: () => h.shown(),
       view: () => null,

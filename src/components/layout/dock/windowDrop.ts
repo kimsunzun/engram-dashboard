@@ -39,6 +39,8 @@ export interface WindowDropPorts {
   /** Tauri identifier (lowercase) — `null` = not known yet (no drag is read as ours). */
   app(): string | null
   local: LocalDrag
+  /** Window px per page px of this window (`windowFrame.ts` `windowZoom`). */
+  zoom(): number
   /** Tab canvas area (viewport CSS px) — `null` = none. */
   canvasRect(): { left: number; top: number; width: number; height: number } | null
   /** The tab this window's canvas shows now (including the source window's R15 remaining tab — the value `WindowLayout` draws). */
@@ -192,6 +194,8 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
       return c
     }
     const size = s.canvas.size
+    const { original } = s.head
+    const zoom = ports.zoom()
     const bands =
       view === null || view.expanded || self || size === null
         ? null
@@ -200,7 +204,8 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
             layout: view.layout,
             ratio: { min: view.ratioMin, max: view.ratioMax },
             incoming: s.head.shape,
-            original: s.head.original,
+            // ADR-0578: carried in window px, compared with this page's canvas.
+            original: original === null ? null : { w: original.w / zoom, h: original.h / zoom },
             zone,
           })
     const next = { shown, view, self, zone, canvas: s.canvas, bands }

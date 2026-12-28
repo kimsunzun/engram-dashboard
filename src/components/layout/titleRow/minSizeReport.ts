@@ -1,4 +1,4 @@
-// TRD S26-window-chrome §7-7: minimum window size report (`report_window_min_width`) — sends the shell the value this window's title row counted (`metrics.ts` `minWindowSize`), only after the window number is received (`TitleRow`). In one synchronous command the shell applies it as the OS minimum size (normal-size windows only) and, on the first report after the window opened, widens the window once and then answers (`src-tauri/src/pc/chrome` — `report_min_size`). So the first-screen notice waits for this answer (`minWindowSizeSettled`) to finish the widening before the first screen shows.
+// TRD S26-window-chrome §7-7: minimum window size report (`report_window_min_width`) — sends the shell the value this window's title row counted (`metrics.ts` `minWindowSize`), only after the window number is received (`TitleRow`). In one synchronous command the shell applies it as the OS minimum size (normal-size windows only) and, on the first report after the window opened or when the width grew, widens the window and then answers (`src-tauri/src/pc/chrome` — `report_min_size`). So the first-screen notice waits for this answer (`minWindowSizeSettled`) to finish the widening before the first screen shows.
 // State is module scope: one report per webview (window); a reload re-executes the module and resets it (same as `uiMetricsReport.ts`).
 // ★One at a time · only the last value★ — a value taken while sending is sent after that response; if a newer value is taken meanwhile the old one is not sent.
 // ★An attempt whose response never arrives is released at the deadline (`MIN_SIZE_ATTEMPT_TIMEOUT_MS`)★, or all later reports block behind it. A released attempt may reach the shell later than the next attempt (see `util/latestValueReporter.ts`), so every send (retries included) carries a new sequence number `seq` and this page's `epoch`; the shell discards an older `epoch`, or within the same `epoch` a sequence not newer than the accepted one (`pc::chrome::book` `record_min`). Regardless of arrival order the shell keeps the largest sequence of the newest page = the last sent value.
@@ -36,6 +36,8 @@ interface MinSizeReportState {
   delivered: MinWindowSize | null
   /** Resolves when the reports in hand all finish (success · final failure · pushed out by a newer value). Does not reject. */
   chain: Promise<void>
+  /** Set while a size waits for the window's zoom: hands the chain the report it waits for. */
+  release: ((sending: Promise<void>) => void) | null
 }
 
 const fresh = (): MinSizeReportState => ({
@@ -45,6 +47,7 @@ const fresh = (): MinSizeReportState => ({
   gen: 0,
   delivered: null,
   chain: Promise.resolve(),
+  release: null,
 })
 
 // Initialization replaces the whole state object, so the response of a report taken before it is written only to the discarded object.
@@ -52,13 +55,31 @@ let report: MinSizeReportState = fresh()
 
 const same = (a: MinWindowSize, b: MinWindowSize): boolean => a.width === b.width && a.height === b.height
 
-/** Hands over the title row's current minimum window size — does nothing if it equals the last value taken. */
-export function reportMinWindowSize(size: MinWindowSize): void {
+/**
+ * Hands over the title row's current minimum window size, in page px, and the window's zoom — does nothing if the window px it makes equal the last value taken. A zoom step gives
+ * another value, so it is sent again, and the shell grows a window that is too small now.
+ * `zoom` = `null`: not known yet. Nothing is sent, and what waits for the reports (`minWindowSizeSettled`) waits for the size that comes with the zoom: the first report decides
+ * once how the opened window is widened, so one with a wrong zoom would count.
+ */
+// ADR-0578
+export function reportMinWindowSize(page: MinWindowSize, zoom: number | null): void {
   const st = report
+  if (zoom === null) {
+    if (st.release !== null) return
+    const first = new Promise<void>(resolve => (st.release = resolve))
+    st.chain = st.chain.then(() => first)
+    return
+  }
+  const size = { width: Math.ceil(page.width * zoom), height: Math.ceil(page.height * zoom) }
   if (st.latest !== null && same(st.latest, size)) return
   st.latest = size
   const gen = ++st.gen
-  st.chain = st.chain.then(() => send(st, size, gen))
+  if (st.release === null) {
+    st.chain = st.chain.then(() => send(st, size, gen))
+  } else {
+    st.release(send(st, size, gen))
+    st.release = null
+  }
 }
 
 async function send(st: MinSizeReportState, size: MinWindowSize, gen: number): Promise<void> {

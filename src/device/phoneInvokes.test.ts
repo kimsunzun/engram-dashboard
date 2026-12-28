@@ -54,6 +54,8 @@ const DIFFERS: Record<string, string[]> = {
   // No window is made ahead of its use.
   webview_painted: ['PC only: generation: Option<u32>'],
   window_role: ['PC only: adoptable: bool'],
+  // Refused: a phone's page has one size (ADR-0578).
+  zoom_window: ['PC only: step: ZoomStep'],
 }
 
 /** The entries of the handler list that starts at `marker`, without paths. */

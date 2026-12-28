@@ -13,6 +13,7 @@ use crate::commands::tab_drop::TauriDropShell;
 use crate::daemon_client::DaemonClient;
 use crate::launch_block::{asked_agent, LaunchBlocks, ShowBlockedAnswer, ShowBlockedRefusal};
 use crate::layout::labels::PopupCounter;
+use crate::layout::zoom::WindowZoom;
 use crate::layout::{apply, LayoutState, UiMetrics};
 use crate::output_router::OutputRouter;
 use crate::tab_drop::wire::{TabDrop, TabDropReply};
@@ -138,6 +139,13 @@ pub(crate) async fn tab_drop(
         &tab_drop::source_frame(None),
         None,
     ))
+}
+
+/// The PC's zoom keys, which a keyboard on a phone has too: the page there has one size.
+// ADR-0578
+#[tauri::command]
+pub(crate) fn zoom_window() -> Result<WindowZoom, String> {
+    Err("the window cannot be zoomed on a phone".to_owned())
 }
 
 /// The PC's Ctrl+Shift+Enter; the slot menu does not offer it on a phone.

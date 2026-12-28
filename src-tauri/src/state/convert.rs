@@ -98,6 +98,7 @@ fn window_entry(id: String, number: u32, kind: WindowKind, attrs: WindowAttrs) -
         theme,
         bounds,
         maximized,
+        zoom_level,
     } = attrs;
     WindowEntry {
         id,
@@ -111,6 +112,7 @@ fn window_entry(id: String, number: u32, kind: WindowKind, attrs: WindowAttrs) -
             h: bounds.h(),
         }),
         maximized,
+        zoom_level,
     }
 }
 
@@ -409,6 +411,7 @@ impl Restorer {
             theme,
             bounds,
             maximized,
+            zoom_level,
         } = entry;
         match kind {
             WindowKind::Main(strip) => {
@@ -419,7 +422,7 @@ impl Restorer {
                     return self.warn(RestoreWarning::DuplicateWindow { id });
                 }
                 let staged = self.stage(&id, strip);
-                let attrs = self.attrs(&id, theme, bounds, maximized);
+                let attrs = self.attrs(&id, theme, bounds, maximized, zoom_level);
                 self.main = Some(self.commit(attrs, number, staged));
             }
             WindowKind::Popout(strip) => {
@@ -445,7 +448,7 @@ impl Restorer {
                     return self.warn(RestoreWarning::LabelTaken { id, label });
                 }
                 self.popout_ids.insert(uuid);
-                let attrs = self.attrs(&id, theme, bounds, maximized);
+                let attrs = self.attrs(&id, theme, bounds, maximized, zoom_level);
                 let pending = self.commit(attrs, number, staged);
                 self.popouts.push((label, id, pending));
             }
@@ -466,6 +469,7 @@ impl Restorer {
         theme: Option<UiTheme>,
         bounds: Option<Bounds>,
         maximized: bool,
+        zoom_level: i8,
     ) -> WindowAttrs {
         let bounds = bounds.and_then(|Bounds { x, y, w, h }| {
             let usable = WindowBounds::new(x, y, w, h);
@@ -480,6 +484,7 @@ impl Restorer {
             theme,
             bounds,
             maximized,
+            zoom_level,
         }
     }
 
@@ -1784,6 +1789,7 @@ mod tests {
             theme: None,
             bounds: Some(dto_bounds()),
             maximized: false,
+            zoom_level: 0,
         }
     }
 
@@ -1950,6 +1956,7 @@ mod tests {
         let mut main = main_entry(vec![]);
         main.theme = Some(UiTheme::Light);
         main.maximized = true;
+        main.zoom_level = 3;
         let back = restore(vec![main]);
         assert_eq!(back.warnings, vec![RestoreWarning::MainWithoutTabs]);
         assert_eq!(
@@ -1958,6 +1965,7 @@ mod tests {
                 theme: Some(UiTheme::Light),
                 bounds: WindowBounds::new(0.0, 0.0, 800.0, 600.0),
                 maximized: true,
+                zoom_level: 3,
             })
         );
         let only = main_active(&back.layout);
@@ -2212,12 +2220,36 @@ mod tests {
                 theme: Some(UiTheme::Dark),
                 bounds: None,
                 maximized: true,
+                zoom_level: 0,
             })
         );
         assert_eq!(
             back.layout.window_attrs("slot-popup-2").unwrap().bounds,
             None
         );
+    }
+
+    // ADR-0578
+    #[test]
+    fn the_zoom_of_every_window_survives_a_save_and_a_restore() {
+        let mut mgr = ViewManager::new();
+        mgr.create_window("slot-popup-1").unwrap();
+        mgr.create_window("slot-popup-2").unwrap();
+        mgr.set_window_zoom(MAIN_WINDOW_LABEL, 6).unwrap();
+        mgr.set_window_zoom("slot-popup-2", -3).unwrap();
+        // Pop-outs are saved, and get their new labels, in the order of their random ids — so each level is read with its window's number.
+        let saved = to_persisted(&mgr);
+        let mut levels: Vec<_> = saved.iter().map(|w| (w.number, w.zoom_level)).collect();
+        levels.sort_unstable();
+        assert_eq!(levels, [(Some(1), 6), (Some(2), 0), (Some(3), -3)]);
+        let back = restore(saved).layout;
+        let mut levels: Vec<_> = back
+            .windows
+            .values()
+            .map(|w| (w.number, w.attrs.zoom_level))
+            .collect();
+        levels.sort_unstable();
+        assert_eq!(levels, [(1, 6), (2, 0), (3, -3)]);
     }
 
     #[test]

@@ -57,6 +57,7 @@ const FRAME = {
   insets: { t: 0, r: 0, b: 0, l: 0 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+  zoom: 1,
 }
 const origHash = window.location.hash
 /** What `list_tabs` does: answers, never answers (loading screen), or fails (boot failure screen). */

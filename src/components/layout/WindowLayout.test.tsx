@@ -291,6 +291,16 @@ describe('WindowLayout — boot pull retry/surfacing (ADR-0102)', () => {
 
 // ── First screen and first screen notice — a window the shell built hidden is shown on the notice (`theme/firstPaint.ts`) ──
 describe('WindowLayout — first screen · first-paint notice', () => {
+  // The report waits for the zoom they say (ADR-0578).
+  const FACTS = {
+    restored: null,
+    maximized: false,
+    insets: { t: 0, r: 0, b: 0, l: 0 },
+    focused: true,
+    caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+    zoom: 1,
+  }
+
   it('before tabs are received only the background (no text) · the notice goes once after the tab bar and the active tab\'s layout are drawn', async () => {
     let answerTabs: (payload: unknown) => void = () => {}
     let answerActiveView: (snap: ViewSnapshot) => void = () => {}
@@ -352,6 +362,7 @@ describe('WindowLayout — first screen · first-paint notice', () => {
         return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }
       }
       if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
+      if (cmd === 'window_frame') return FACTS
       if (cmd === 'report_window_min_width') {
         const { width, height } = args as { width: number; height: number }
         order.push(`report:${width}x${height}`)
@@ -380,6 +391,7 @@ describe('WindowLayout — first screen · first-paint notice', () => {
           return { label: 'main', window_id: 'wid-main', number: 1, tabs: [{ id: 'v1', name: 'Tab 1', named: true, expanded: false }], active: 'v1', version: 1 }
         }
         if (cmd === 'get_view') return slotSnap((args as { viewId: string }).viewId, 1)
+        if (cmd === 'window_frame') return FACTS
         if (cmd === 'report_window_min_width') {
           if (how === 'does not answer') return new Promise<void>(() => {})
           throw new Error('refused (test)')
@@ -1112,6 +1124,7 @@ describe('WindowLayout — title row', () => {
     insets: { t: 0, r: 0, b: 0, l: 0 },
     focused: true,
     caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+    zoom: 1,
   }
 
   function tabsWithNumber(label: string, number: number) {
@@ -1663,6 +1676,7 @@ describe('WindowLayout — tab drag wiring', () => {
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+          zoom: 1,
         }
       return undefined
     })
@@ -1952,6 +1966,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+          zoom: 1,
         }
       return undefined
     })

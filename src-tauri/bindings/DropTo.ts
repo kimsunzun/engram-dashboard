@@ -16,6 +16,7 @@ import type { SizeCss } from "./SizeCss";
  *   even if it was split in the meantime or went to another window, it attaches if `target` and the reference area exist, and if not, `TabNotFound` · `SlotNotFound` (if the reference
  *   area went to another tab, `SlotNotInTab`).
  * - `new_window`: a window holding only that tab. `size` = the new window's inner size (if not a finite positive number, the shell default size · `null` = a popout with only
- *   one tab — move that window as is at its size with no new window) · `grab` = the point in the new window's viewport where the cursor will land.
+ *   one tab — move that window as is at its size with no new window) · `grab` = the point in the new window's viewport where the cursor will land. Both are
+ *   window px, whatever the zoom of the window the tab comes from.
  */
 export type DropTo = { "type": "tab_bar", index: number, } | { "type": "seam", target: string, anchor: DropAnchor, side: DockSide, share: number, } | { "type": "new_window", by: NewWindowBy, size: SizeCss | null, grab: PointCss, };
