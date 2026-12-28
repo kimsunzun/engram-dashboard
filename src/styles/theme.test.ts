@@ -99,6 +99,14 @@ describe('a slot without its agent, in e-ink', () => {
   })
 })
 
+// ADR-0546 decision 8
+describe('the + of an empty slot', () => {
+  it('is faint in dark and light, at full strength in e-ink', () => {
+    const opacity = (theme: string) => new Map(declarationsFor(theme)).get('--empty-slot-icon-opacity')
+    expect(Object.fromEntries(THEMES.map(theme => [theme, opacity(theme)]))).toEqual({ dark: '0.5', light: '0.5', 'e-ink': '1' })
+  })
+})
+
 describe('surface, field and button tokens', () => {
   const TOKENS = [
     '--elevated-border',

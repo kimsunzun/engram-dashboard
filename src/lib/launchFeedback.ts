@@ -107,8 +107,8 @@ export function reportRefusedCreate(agentId: string, refusal: LaunchRefusedError
 // ADR-0550 decision 1: the daemon lists a created agent as running before it answers the create, so until then the trees show its row as a
 //   launch in flight. Before the answer nothing names the agent: a new one in the folder of the create is taken for it.
 interface PendingCreate {
-  folder: string
-  /** The agents known not to be its own: those listed before it, and those the answers of other creates named. */
+  find: FindNewAgent
+  /** The agents the answers of other creates named. */
   others: Set<string>
   /** Its agent, once one has appeared. */
   agentId: string | null
@@ -121,12 +121,27 @@ const startingListeners = new Set<() => void>()
 /** The watch on the agent lists — only while a create is pending. */
 let unwatchLists: (() => void) | null = null
 
-/** The daemon keeps a folder with "/". */
+/** The daemon keeps a folder with "/" (`normalize_spelling`). */
 const folderKey = (path: string) => path.replace(/\\/g, '/')
 
 function listedAgents(): { id: string; cwd: string }[] {
   const { agents, profiles } = useAgentStore.getState()
   return [...agents, ...profiles]
+}
+
+/** The agent in the folder that was in neither list before and that `taken` does not name; `null` = none yet. */
+type FindNewAgent = (taken?: (id: string) => boolean) => string | null
+
+/**
+ * How to find the agent a create in folder `cwd` makes while no answer names it. Call it before the create. `undefined` while the lists have
+ * not come: an agent of before could not be told from a new one.
+ */
+export function newAgentIn(cwd: string): FindNewAgent | undefined {
+  const { agentsLoaded, profilesLoaded } = useAgentStore.getState()
+  if (!agentsLoaded || !profilesLoaded) return undefined
+  const before = new Set(listedAgents().map(({ id }) => id))
+  const folder = folderKey(cwd)
+  return (taken = () => false) => listedAgents().find(({ id, cwd: at }) => !before.has(id) && !taken(id) && folderKey(at) === folder)?.id ?? null
 }
 
 function setPendingCreates(next: readonly PendingCreate[]): void {
@@ -141,12 +156,10 @@ function setPendingCreates(next: readonly PendingCreate[]): void {
 
 function matchCreates(): void {
   const { daemon } = useAgentStore.getState()
-  const listed = listedAgents()
   for (const create of pendingCreates) {
     if (create.daemon !== daemon) create.agentId = null
     else if (create.agentId === null) {
-      const taken = (id: string) => create.others.has(id) || pendingCreates.some(other => other.agentId === id)
-      create.agentId = listed.find(({ id, cwd }) => !taken(id) && folderKey(cwd) === create.folder)?.id ?? null
+      create.agentId = create.find(id => create.others.has(id) || pendingCreates.some(other => other.agentId === id))
     }
   }
   const ids = new Set(pendingCreates.flatMap(create => create.agentId ?? []))
@@ -161,10 +174,9 @@ function matchCreates(): void {
  * agent taken.
  */
 export async function announceCreate<T extends { agent: { id: string } }>(cwd: string, start: Promise<T>): Promise<T> {
-  const { agentsLoaded, profilesLoaded, daemon } = useAgentStore.getState()
-  // Without the lists an agent of before could not be told from a new one.
-  if (!agentsLoaded || !profilesLoaded) return start
-  const create: PendingCreate = { folder: folderKey(cwd), others: new Set(listedAgents().map(({ id }) => id)), agentId: null, daemon }
+  const find = newAgentIn(cwd)
+  if (find === undefined) return start
+  const create: PendingCreate = { find, others: new Set(), agentId: null, daemon: useAgentStore.getState().daemon }
   setPendingCreates([...pendingCreates, create])
   let named: string | null = null
   try {

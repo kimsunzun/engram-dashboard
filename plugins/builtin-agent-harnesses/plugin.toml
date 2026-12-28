@@ -41,8 +41,9 @@ adapter = "claude-agent-acp"
 cli_env = "CLAUDE_CODE_EXECUTABLE"
 env_remove = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_AGENT_ACP_PROTOCOL", "CLAUDE_AGENT_LOGS", "CLAUDE_MODEL_CONFIG"]
 config_options = { mode = "bypassPermissions" }
-# claude-agent-acp 0.115.0 sends a `usage_update` with a `cost` only at an SDK result — the end of a prompt's work or of claude's own
-#   outside a prompt (`dist/v1/acp-agent.js`; none for a result without a known usage).
+# ADR-0575: claude-agent-acp 0.115.0 sends a `usage_update` with a `cost` only at an SDK result with a known usage
+#   (`dist/v1/acp-agent.js`) — where a prompt's work or claude's own outside a prompt ends, and also at a placeholder result
+#   (`num_turns` 0) that comes before the follow-up.
 usage_cost = "ends-work"
 
 [[agent_harnesses]]

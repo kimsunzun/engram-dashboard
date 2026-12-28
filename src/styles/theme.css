@@ -136,6 +136,10 @@
 :root[data-theme='light'] { --row-selected-muted-fg: var(--text-muted); --row-selected-warning-fg: var(--status-blocked); --row-selected-running-fg: var(--status-running); --row-selected-focus-outline: 1px solid var(--row-selected-accent-fg); --row-inactive-outline: none; --row-hover-bg: color-mix(in srgb, var(--text) 6%, transparent); --row-hover-outline: none; --row-focus-outline: 1px solid var(--accent); --row-selected-font-weight: normal; --row-dimmed-opacity: 0.5; --row-dimmed-font-style: normal; --row-waiting-opacity: 0.6; --cue-edited-decoration: none; }
 :root[data-theme='e-ink']  { --row-selected-muted-fg: var(--on-selection); --row-selected-warning-fg: var(--on-selection); --row-selected-running-fg: var(--on-selection); --row-selected-focus-outline: 2px solid var(--row-selected-accent-fg); --row-inactive-outline: 1px solid var(--text); --row-hover-bg: var(--bg); --row-hover-outline: 1px solid currentColor; /* currentColor: also seen on a hovered button inside a black selected row */ --row-focus-outline: 2px solid var(--text); --row-selected-font-weight: 600; --row-dimmed-opacity: 1; --row-dimmed-font-style: italic; --row-waiting-opacity: 1; --cue-edited-decoration: underline; }
 
+/* The + of an empty slot: faint, but not faded in e-ink (ADR-0546 decision 8). */
+:root { --empty-slot-icon-opacity: 0.5; }
+:root[data-theme='e-ink'] { --empty-slot-icon-opacity: 1; }
+
 /* ADR-0051: chat render spacing and font tokens — the authority for the values is the shell setting `chat.style.*` (ADR-0265), and when a value arrives
    chatStyleStore overwrites these :root variables with setProperty. The values here stand only for the first paint before that
    (= kept in sync with the defaults in the shell schema table `src-tauri/src/settings/registry.rs` — there is no cross-check test, ADR-0265 「the cost of U2」).

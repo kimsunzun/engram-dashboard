@@ -385,7 +385,7 @@ describe('agent_list creation-family routing', () => {
     const at = (id: string, cwd: string) => ({ ...createdProfile, id, cwd }) as never
     const old = at('old', 'C:/work/engram')
     const lose = async (after: unknown[]) => {
-      useAgentStore.setState({ profiles: [old], profilesLoaded: true })
+      useAgentStore.setState({ agentsLoaded: true, profiles: [old], profilesLoaded: true })
       pickMock.pickFolder.mockResolvedValueOnce('C:\\work\\engram')
       clientMock.spawnAgent.mockRejectedValueOnce(new OutcomeUnknownError('no reply'))
       clientMock.listProfiles.mockResolvedValueOnce(after)
@@ -400,6 +400,16 @@ describe('agent_list creation-family routing', () => {
 
     await lose([old, at('new', 'C:/work/engram')])
     expect(createFailures()).toEqual([])
+
+    // Running there before the create, though its profile has not come yet: not the one the create made.
+    useAgentStore.setState({ agents: [at('running', 'C:/work/engram')] })
+    await lose([old])
+    useAgentStore.setState({ profiles: [old, at('running', 'C:/work/engram')] })
+    expect(createFailures()).toHaveLength(1)
+    // The running list can have the new one first.
+    useAgentStore.setState({ agents: [at('running', 'C:/work/engram'), at('new', 'C:/work/engram')] })
+    expect(createFailures()).toEqual([])
+    useAgentStore.setState({ agents: [] })
 
     // A refusal is news whatever appears.
     pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')

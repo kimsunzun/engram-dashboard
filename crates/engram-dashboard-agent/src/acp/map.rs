@@ -83,7 +83,9 @@ pub enum InputTokens {
 pub enum UsageCost {
     /// A figure, no more.
     Figure,
-    /// The adapter sends it once at the end of every piece of work, of its own as of a prompt's.
+    /// The adapter sends it only where a piece of work ends, of its own as of a prompt's. Not at every end, and it can also
+    ///   come ahead of a follow-up: work that goes on after it is ended by the next one.
+    // ADR-0575
     EndsWork,
 }
 
@@ -537,7 +539,7 @@ impl Mapper {
     /// The end of work the agent did on its own, with no prompt to answer (a scheduled prompt, a finished background task): what it
     ///   left open, then one turn end — without it the chat slot takes that output as a turn still running. `Completed` as for a
     ///   loaded history: nothing is running now. Nothing drawn since the last end gets none, and a history replay ends at its response.
-    // ADR-0565
+    // ADR-0565 · ADR-0575
     // T-355
     pub(crate) fn own_work_end(&mut self) -> Vec<OutputEvent> {
         if self.replaying {

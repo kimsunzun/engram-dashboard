@@ -3,6 +3,8 @@
 //! ★Role★: draws the same output stream as TerminalSlot as a plain `<pre>` instead of a canvas — WebglAddon rasterizes terminal output, so `document.body.innerText`/CDP eval cannot read it.
 //! ★The text is that of a real xterm, which is never opened★: it parses the bytes as TerminalSlot's does (`terminalOutput.ts`), and its buffer is read (`terminalBufferText.ts`). So this is what
 //!   a terminal of the console's size shows: a full-screen program's current screen only, and as much history as the scrollback holds.
+//! ★Known limit on a PC★: when another slot resizes the console while this view is open, the view is not told. Until its next replay it reads bytes of the new size at the old one, so lines can
+//!   break or overwrite each other in the wrong place (`terminalOutput.ts` `listIsCurrent`).
 //! ★Scope★: read-only observer. No input goes out (input goes via TerminalSlot/agentClient.writeStdin): nobody listens to this xterm's `onData`, so a program that asks its terminal something is
 //!   answered by TerminalSlot alone. No size goes out either (ADR-0555 · ADR-0564).
 //! ★backfill (ADR-0046)★: every mount/swap/remount gets the daemon ring in full via requestReplay through the per-view (slot) buffering→marker flush path.

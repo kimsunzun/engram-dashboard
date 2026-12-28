@@ -1191,6 +1191,12 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     expect(getComputedStyle(icon).pointerEvents).toBe('none')
   })
 
+  // The value per theme = `styles/theme.test.ts`.
+  it('the `+` icon is as faint as the theme says', () => {
+    render(<ViewLayoutRenderer node={slotNode('slot-faint', null)} focusedSlotId={null} />)
+    expect(emptyIcons()[0].style.opacity).toBe('var(--empty-slot-icon-opacity)')
+  })
+
   // ★Icon size = over 32px (ADR-0143 decision 3)★: Tailwind `size-N` = N×0.25rem = N×4px (default scale), so
   //   px is recovered from the class. jsdom does not apply Tailwind so it cannot be seen by computed value (measured in the GUI).
   it('the `+` icon is larger than 32px', () => {

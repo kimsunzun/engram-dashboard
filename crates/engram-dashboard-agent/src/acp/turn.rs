@@ -833,6 +833,7 @@ pub(super) fn on_update(
     } else {
         Route::Unobserved
     };
+    // ADR-0575
     let ends_own_work = inner.usage_cost == UsageCost::EndsWork
         && matches!(&update, SessionUpdate::UsageUpdate(usage) if usage.cost.is_some())
         && st.turn.in_flight.is_none()

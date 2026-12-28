@@ -353,7 +353,7 @@ const SlotBody = memo(function SlotBody({
         ) : (
           // ★Pure picture (ADR-0143)★: the target is the slot container. A handler, tabIndex or role on the icon would overlap the container's left-click so the menu opens twice, and revive a menu path that cannot be left by keyboard.
           //   pointer-events is cut so a click on the icon also reaches the slot — inline rather than a utility class because this cut is a behavior contract (a class rule cannot override it, and it is verified as a computed value even without Tailwind).
-          <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 0.5 }} />
+          <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 'var(--empty-slot-icon-opacity)' }} />
         )}
       </SlotErrorBoundary>
       {contextMenu && (

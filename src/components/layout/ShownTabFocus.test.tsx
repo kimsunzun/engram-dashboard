@@ -17,6 +17,8 @@ const shell = vi.hoisted(() => ({
   version: 1,
   listeners: new Map<string, Set<(e: { payload: unknown }) => void>>(),
   calls: [] as string[],
+  /** How an assignment goes: waits for it before the layout changes; a rejection = the shell refuses it. Absent = at once. */
+  assignment: undefined as Promise<void> | undefined,
 }))
 const tabs = () => shell.tabs as Tab[]
 /** The keys each terminal's program got. */
@@ -61,6 +63,10 @@ const without = (node: LayoutNode, slotId: string): LayoutNode => {
   if (node.b.type === 'slot' && node.b.id === slotId) return node.a
   return { ...node, a: without(node.a, slotId), b: without(node.b, slotId) }
 }
+const showing = (node: LayoutNode, slotId: string, agentId: string): LayoutNode => {
+  if (node.type === 'slot') return node.id === slotId ? { ...node, content: { type: 'agent', agent_id: agentId } } : node
+  return { ...node, a: showing(node.a, slotId, agentId), b: showing(node.b, slotId, agentId) }
+}
 const firstSlot = (node: LayoutNode): string => (node.type === 'slot' ? node.id : firstSlot(node.a))
 const slots = (node: LayoutNode): string[] => (node.type === 'slot' ? [node.id] : [...slots(node.a), ...slots(node.b)])
 
@@ -101,6 +107,15 @@ vi.mock('@tauri-apps/api/core', () => ({
         if (!slots(tab!.layout).includes(args!.slotId as string)) throw `slot not found: ${String(args!.slotId)}`
         tab!.layout = without(tab!.layout, args!.slotId as string)
         if (!slots(tab!.layout).includes(tab!.focused)) tab!.focused = firstSlot(tab!.layout)
+        emit('layout:updated', viewPayload(tab!))
+        return undefined
+      case 'assign_agent':
+        await shell.assignment
+        tab!.layout = showing(tab!.layout, args!.slotId as string, args!.agentId as string)
+        emit('layout:updated', viewPayload(tab!))
+        return undefined
+      case 'focus_slot':
+        tab!.focused = args!.slotId as string
         emit('layout:updated', viewPayload(tab!))
         return undefined
       default:
@@ -168,6 +183,8 @@ import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures
 import { registerOpenPopup } from '../../keymap/openPopups'
 import { askedLeave, register as registerPanel } from '../../slots/settings/leaveCheck'
 import { useAgentStore } from '../../store/agentStore'
+import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
+import { useSlotFocusRequest } from '../../store/slotFocusRequestStore'
 import { subscribeViewEvents, useViewStore } from '../../store/viewStore'
 import { giveUpClose } from '../preset/draftClose'
 import DraftQuestionHost from '../preset/DraftQuestionHost'
@@ -203,6 +220,7 @@ beforeEach(() => {
   shell.listeners.clear()
   shell.version = 1
   shell.calls = []
+  shell.assignment = undefined
   typed.clear()
   __resetKeyFailuresForTest()
   useViewStore.setState({ layouts: {}, windows: {}, renderModeOverride: {} })
@@ -212,6 +230,8 @@ beforeEach(() => {
 afterEach(() => {
   askedLeave()?.settle(false)
   cleanup()
+  useMonitoringPickerStore.setState({ target: null, opener: null })
+  useSlotFocusRequest.setState({ request: null })
   for (const end of off) end()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
@@ -1002,5 +1022,178 @@ describe('a close that happened already', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+// ADR-0531 decision 5
+describe('an agent chosen in the monitoring picker', () => {
+  /** Opens the picker for `slotId` and clicks `agentId` there. */
+  async function pick(slotId: string, agentId: string): Promise<void> {
+    // Else a second picker is held for its first second (ADR-0547).
+    resetModalCloseForTest()
+    act(() => useMonitoringPickerStore.getState().open('v1', slotId))
+    await mousePress(document.querySelector(`[data-monitoring-candidate="${agentId}"]`)!)
+    expect(screen.queryByTestId('agent-monitoring-picker')).toBeNull()
+  }
+  /** Keeps the next assignment on its way until `end` is called; with an error the shell refuses it. */
+  function holdAssignment(): (error?: string) => Promise<void> {
+    let resolve!: () => void
+    let reject!: (error: string) => void
+    shell.assignment = new Promise((ok, no) => ([resolve, reject] = [ok, no]))
+    return async error => {
+      if (error === undefined) resolve()
+      else reject(error)
+      await settled()
+    }
+  }
+  const asked = () => useSlotFocusRequest.getState().request
+
+  it.each([
+    ['a terminal, its input', 'agent-t2', 'term-e1'],
+    ['a chat, its root', 'agent-c1', 'chat-e1'],
+  ])('%s has the focus, and the ring is on that slot', async (_kind, agentId, target) => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    await pick('e1', agentId)
+    expect(focused()).toBe(target)
+    expect(tabs()[0].focused).toBe('e1')
+    expect(asked()).toBeNull()
+  })
+
+  it('in the place of another agent, also of the one the focus was in', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('c1')))], 'term-t1')
+    await pick('c1', 'agent-t2')
+    expect([focused(), tabs()[0].focused]).toEqual(['term-c1', 'c1'])
+    await pick('c1', 'agent-c2')
+    expect([focused(), tabs()[0].focused]).toEqual(['chat-c1', 'c1'])
+  })
+
+  it.each([
+    ['a click into another terminal', () => mousePress(at('term-t1'))],
+    ['the focus going into another terminal by itself', async () => act(() => at('term-t1').focus())],
+  ])('%s before the slot shows the agent: the filled slot gets neither focus nor ring', async (_how, go) => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    expect(asked()).not.toBeNull()
+    await go()
+    expect(focused()).toBe('term-t1')
+    // Even when that element loses the focus again.
+    act(() => at('term-t1').blur())
+    await end()
+    expect(document.getElementById('term-e1')).not.toBeNull()
+    expect([focused(), tabs()[0].focused]).toEqual(['BODY', 't1'])
+  })
+
+  it('a press on a slot that takes no focus counts as going elsewhere, one on the title row or in the slot itself does not', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(empty('e1'), empty('e2'))))], 'term-t1')
+    const frame = (id: string) => document.querySelector(`[data-slot-id="${id}"]`)!
+    let end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    await mousePress(frame('e2'))
+    await end()
+    expect([focused(), tabs()[0].focused]).toEqual(['BODY', 'e2'])
+    end = holdAssignment()
+    await pick('e2', 'agent-t3')
+    await mousePress(frame('e2'))
+    await mousePress(screen.getAllByTestId('tab')[0])
+    await end()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-e2', 'e2'])
+  })
+
+  it('a button of the title row reached by the keyboard meanwhile keeps the focus', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    act(() => screen.getByTestId('tab-add').focus())
+    await end()
+    expect(document.activeElement).toBe(screen.getByTestId('tab-add'))
+    expect([tabs()[0].focused, asked()]).toEqual(['t1', null])
+  })
+
+  it('a click into the chat box of that slot meanwhile: the focus stays in it, and the ring is there', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('c1')))], 'term-t1')
+    const end = holdAssignment()
+    await pick('c1', 'agent-c2')
+    act(() => at('chat-input-c1').focus())
+    await end()
+    expect([focused(), tabs()[0].focused]).toEqual(['chat-input-c1', 'c1'])
+  })
+
+  it('another tab shown meanwhile: the focus is that tab\'s, and back again the slot has no claim to it', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1'))), tab('v2', agent('t3'))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    await act(async () => void (await run('tab.switch', { view: 'v2' })))
+    await settled()
+    await end()
+    expect(focused()).toBe('term-t3')
+    await act(async () => void (await run('tab.switch', { view: 'v1' })))
+    await settled()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-t1', 't1'])
+  })
+
+  it('a newer choice wins, also when the older one is refused after it', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(empty('e1'), empty('e2'))))], 'term-t1')
+    const endFirst = holdAssignment()
+    await pick('e1', 'agent-t2')
+    const endSecond = holdAssignment()
+    await pick('e2', 'agent-t3')
+    await endFirst('refused (test)')
+    expect(asked()).toMatchObject({ slotId: 'e2', agentId: 'agent-t3' })
+    await endSecond()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-e2', 'e2'])
+  })
+
+  it('a refused assignment leaves nothing behind: an agent put there later by a command gets no focus', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    await end('refused (test)')
+    expect(asked()).toBeNull()
+    shell.assignment = undefined
+    expect(focused()).toBe('BODY')
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2'))
+    await settled()
+    expect(document.getElementById('term-e1')).not.toBeNull()
+    expect([focused(), tabs()[0].focused]).toEqual(['BODY', 't1'])
+  })
+
+  it('the slot closed meanwhile: what is left has the focus', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    // The assignment never answers.
+    holdAssignment()
+    await pick('e1', 'agent-t2')
+    await act(async () => void (await run('slot.close', { viewId: 'v1', slotId: 'e1' })))
+    await settled()
+    expect(asked()).toBeNull()
+    expect(focused()).toBe('term-t1')
+  })
+
+  it('a dialog that comes up meanwhile keeps the focus until it closes', async () => {
+    const dialog = (
+      <Modal testId="dialog" onBack="must-answer" labelledBy="dialog-title">
+        <h1 id="dialog-title">Dialog</h1>
+        <button id="in-dialog">OK</button>
+      </Modal>
+    )
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    const up = render(dialog)
+    act(() => at('in-dialog').focus())
+    await end()
+    expect(focused()).toBe('in-dialog')
+    up.unmount()
+    await settled()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-e1', 'e1'])
+  })
+
+  it('a finger: the terminal gets no focus, a chat root does; the ring comes along', async () => {
+    mainPointer('finger')
+    await open([tab('v1', beside(agent('t1'), beside(empty('e1'), empty('e2'))))])
+    await pick('e1', 'agent-t2')
+    expect([focused(), tabs()[0].focused]).toEqual(['BODY', 'e1'])
+    await pick('e2', 'agent-c1')
+    expect([focused(), tabs()[0].focused]).toEqual(['chat-e2', 'e2'])
   })
 })

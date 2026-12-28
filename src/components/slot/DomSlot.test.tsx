@@ -213,6 +213,21 @@ describe('DomSlot — terminal text', () => {
     expect(agentClient.replayView).not.toHaveBeenCalled()
   })
 
+  // ADR-0555: a phone's row is told of every change of the size.
+  it('on a phone it takes the listed size once the replay is drawn, and sends none', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      agentStoreState.agents = [listed(20, 5)]
+      await mount()
+      await replay([{ cols: 120, rows: 36, text: 'a' }])
+      expect(await feed('\x1b[3;110Hy')).toBe('a\n\n' + ' '.repeat(19) + 'y')
+      expect(agentClient.resizePty).not.toHaveBeenCalled()
+      expect(agentClient.replayView).not.toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
   it('without facts of the console (an older daemon) it has the listed size, and a new listed size asks for everything again', async () => {
     agentStoreState.agents = [listed(10, 5)]
     const { rerender } = await mount()

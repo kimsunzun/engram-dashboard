@@ -10,7 +10,7 @@ import { AREA, POPUP_SELECTOR } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { pickFolder } from '../api/localOs'
 import { clearCreateFailures, reportCreateFailure } from '../lib/createFailures'
-import { announceCreate, handOverLaunchAnswer, reportRefusedCreate } from '../lib/launchFeedback'
+import { announceCreate, handOverLaunchAnswer, newAgentIn, reportRefusedCreate } from '../lib/launchFeedback'
 import { isNoAnswer } from '../lib/refusalCode'
 import { useAgentStore } from '../store/agentStore'
 import { refreshProfiles } from '../store/eventBus'
@@ -34,7 +34,8 @@ async function createAndStart(harness: string, outputFormat: AgentOutputFormat) 
     const cwd = await pickFolder(t('dialog.pickAgentCwd'))
     if (!cwd) return // cancelled — no-op
     clearCreateFailures()
-    made = newAgentIn(cwd)
+    const find = newAgentIn(cwd)
+    made = find && (() => find() !== null)
     return await announceCreate(cwd, startNew(cwd, harness, outputFormat))
   } catch (e) {
     // ADR-0554: the phone was given another PC meanwhile — a failure of the old one says nothing about it.
@@ -44,19 +45,6 @@ async function createAndStart(harness: string, outputFormat: AgentOutputFormat) 
     }
     throw e
   }
-}
-
-/**
- * Tells whether an agent that is not there now has appeared in folder `cwd` — a lost answer names none. `undefined` while the list has not
- * been received: an agent of before could not be told from a new one.
- */
-function newAgentIn(cwd: string): (() => boolean) | undefined {
-  const { profiles, profilesLoaded } = useAgentStore.getState()
-  if (!profilesLoaded) return undefined
-  const before = new Set(profiles.map(profile => profile.id))
-  // The daemon keeps a folder with "/" (`normalize_spelling`).
-  const slashed = (path: string) => path.replace(/\\/g, '/')
-  return () => useAgentStore.getState().profiles.some(({ id, cwd: at }) => !before.has(id) && slashed(at) === slashed(cwd))
 }
 
 async function startNew(cwd: string, harness: string, outputFormat: AgentOutputFormat) {

@@ -300,7 +300,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   })
 
   // A gone agent gets no replay, so nothing else fits its terminal: on mount, on a swap, when it ends, and after a reconnect (ADR-0564). Its phase is a trigger too: before the first one the step does nothing.
-  // ★A reconnect has no step of its own★: a living agent's reconnect ends in a replay, and the step after it sends the size that was lost without a socket (ADR-0195). Connection state must not enter the subscription trigger above for it either.
+  // ★A reconnect has no step of its own★: a living agent's reconnect ends in a replay, and the step after it sends the size that was lost without a socket (ADR-0195). Connection state must not enter the subscription trigger (`terminalOutput.ts`) for it either.
   const detached = phase === 'detached'
   useEffect(() => {
     if (connected && gone) changeSize()

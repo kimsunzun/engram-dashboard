@@ -54,7 +54,8 @@ export interface TerminalOutput {
   listedRows: number
   /**
    * Whether that row is told of every change of the size. Only a phone's is (ADR-0555): there the terminal takes the listed size after a replay. On the PC the row keeps an old one, so the
-   * terminal stays at the size the replay ended with — the console's.
+   * terminal stays at the size the replay ended with. That is the console's until another slot resizes it: a terminal without a size of its own (the DOM view) then reads bytes of the new size
+   * at the old one, until its next replay.
    */
   listIsCurrent: boolean
   /** The phase the subscription announces, `null` when a new one starts. */

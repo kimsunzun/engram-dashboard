@@ -385,7 +385,7 @@ pub(crate) enum Moved {
 /// Why an answer found nothing to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoRequest {
-    /// No pending request has that id — answered already, expired, or never made.
+    /// No pending request has that id — answered already, expired, dropped by [`Approvals::sync_state`], or never made.
     Unknown,
     /// The peer link has not started, so nothing can be applied (the request stays).
     NotRunning,

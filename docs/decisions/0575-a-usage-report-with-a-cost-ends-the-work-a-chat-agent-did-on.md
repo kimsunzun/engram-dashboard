@@ -4,7 +4,7 @@
 - Related: Amends ADR-0565 (consequence, output an agent makes on its own leaves the row on) · ADR-0226 (decision 8, the waiting tail) · ADR-0475 (facts of a harness stand in its plugin's manifest) · ADR-0476 (decision 10, the end of a replay) · `docs/process/S94-small-tracking-bugs/README.md` · tracking T-355
 
 ## Context
-claude also works without a prompt: a scheduled prompt, a finished background task. Its output switched the "Wait … Ns" row on, and nothing ended it before the next prompt's end, since the bridge ends a turn only at a prompt's answer, a cancel and the end of a loaded history. ACP has no message for such an end. The adapter reports a `usage_update` with a `cost` at every result of the SDK, also for work of its own, and at no other place.
+claude also works without a prompt: a scheduled prompt, a finished background task. Its output switched the "Wait … Ns" row on, and nothing ended it before the next prompt's end, since the bridge ends a turn only at a prompt's answer, a cancel and the end of a loaded history. ACP has no message for such an end. The adapter reports a `usage_update` with a `cost` at a result of the SDK whose usage is known, also for work of its own, and at no other place.
 
 ## Decision
 1. A harness declares in its manifest what a cost means: `chat.usage_cost` = `"figure"` (default) or `"ends-work"`. Only claude declares the second.
