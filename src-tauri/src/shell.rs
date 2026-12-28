@@ -202,7 +202,7 @@ impl Shell {
 
         let themes = crate::commands::settings::theme_control(app.clone(), self.themes.clone());
 
-        // ── Output plane (ADR-0046 — stateless pass-through): OutputRouter + window Channel registry ──
+        // ── Output plane (ADR-0046, ADR-0560 — frames pass through, the connection driver joins those of a few milliseconds into one message): OutputRouter + window Channel registry ──
         // ★Two shared Arcs★: router and registry, the same instance on both sides.
         // ★No mirror buffer★: remount or a new window re-replays the daemon ring in full (view-driven, ADR-0046).
         let router = Arc::new(OutputRouter::new());

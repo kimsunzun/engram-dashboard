@@ -37,6 +37,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client, getDaemonCon
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
+import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { answerBack } from '../../../device/backLayers'
 import { usePeerStore } from '../../../store/peerStore'
@@ -212,12 +213,19 @@ describe('the PC', () => {
     control.start.mockImplementation(() => new Promise(resolve => (done = resolve)))
     await mount({ failed_tries: 3 })
     connection('down', { kind: 'not_connected', refused: false })
-    await click(el('phone-pc-ask'))
-    expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Retrying…', true])
-    await click(el('phone-pc-ask'))
-    expect(control.start).toHaveBeenCalledTimes(1)
-    await act(async () => done(undefined))
-    expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Try again', false])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await click(el('phone-pc-ask'))
+      expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Try again', true])
+      await click(el('phone-pc-ask'))
+      expect(control.start).toHaveBeenCalledTimes(1)
+      act(() => void vi.advanceTimersByTime(SHOW_AFTER_MS))
+      expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Retrying…', true])
+      await act(async () => done(undefined))
+      expect([el('phone-pc-ask').textContent, isOff(el('phone-pc-ask'))]).toEqual(['Try again', false])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each<[string, unknown, Partial<PhoneLinkState>]>([

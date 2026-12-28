@@ -27,7 +27,10 @@ pub fn lock(name: &str, wait: Duration) -> io::Result<UserMutexGuard> {
     use windows::Win32::Foundation::{HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 
-    let full = crate::fs::wide_nul(&format!(r"Local\{name}-{}", user_sid()?));
+    let full = crate::fs::wide_nul(&format!(
+        r"Local\{name}-{}",
+        crate::account::current_account_id()?
+    ));
     // SAFETY: `full` is NUL-terminated and outlives the call; the returned handle is owned by `OwnedHandle` right after.
     let raw = unsafe { CreateMutexW(None, false, PCWSTR(full.as_ptr())) }
         .map_err(crate::fs::win32_io_error)?;
@@ -70,52 +73,6 @@ impl Drop for UserMutexGuard {
     }
 }
 
-/// The current process user's SID as text (`S-1-5-21-…`).
-#[cfg(windows)]
-fn user_sid() -> io::Result<String> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    let mut raw = HANDLE::default();
-    // SAFETY: the pseudo handle of this process needs no closing; `raw` receives a token handle owned right after.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }
-        .map_err(crate::fs::win32_io_error)?;
-    // SAFETY: `raw` was just opened and nothing else closes it.
-    let token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
-    let token = HANDLE(token.as_raw_handle());
-    let mut len = 0u32;
-    // SAFETY: a size query — no buffer; the call writes the needed size into `len`. Its "buffer too small" error is expected.
-    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut len) };
-    // `u64` cells keep `TOKEN_USER` (pointers inside) aligned.
-    let mut cells = vec![0u64; (len as usize).div_ceil(8)];
-    // SAFETY: `cells` holds at least `len` bytes and outlives the call, which writes at most that.
-    unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            Some(cells.as_mut_ptr().cast()),
-            len,
-            &mut len,
-        )
-    }
-    .map_err(crate::fs::win32_io_error)?;
-    // SAFETY: the call filled `cells` with a `TOKEN_USER` followed by the SID it points to; `cells` is aligned for it.
-    let sid = unsafe { (*cells.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let mut text = PWSTR::null();
-    // SAFETY: `sid` points into `cells`, alive for the call; `text` receives a `LocalAlloc` string freed below.
-    unsafe { ConvertSidToStringSidW(sid, &mut text) }.map_err(crate::fs::win32_io_error)?;
-    // SAFETY: `text` is the NUL-terminated string the call returned; it is read once, then freed once.
-    let sid = unsafe { text.to_string() };
-    unsafe {
-        let _ = LocalFree(HLOCAL(text.0.cast()));
-    }
-    sid.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,13 +99,6 @@ mod tests {
             .join()
             .unwrap()
             .expect("free after release");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_user_sid_is_a_sid_string() {
-        let sid = user_sid().unwrap();
-        assert!(sid.starts_with("S-1-"), "{sid}");
     }
 
     #[cfg(not(windows))]

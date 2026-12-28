@@ -7,11 +7,14 @@ use std::time::Instant;
 
 use tokio::sync::mpsc as tmpsc;
 
+use engram_dashboard_transport::testing::ManualClock;
+
 use super::*;
 use crate::link::peer::directory::DirectoryBell;
 use crate::link::peer::mail::{
     MailEnd, MailInbox, Refusal, MAX_MAIL_ROWS, MAX_OVERDUE_RUNNING, MAX_OVERDUE_WAITING,
 };
+use crate::link::peer::testing::test_pc_on;
 use crate::link::peer::wire::{
     AgentState, DirAgent, DirSnapshot, Mail, MailFrom, MailRow, Outcome, VerdictRow,
 };
@@ -34,6 +37,15 @@ impl Gate {
         while *closed {
             closed = self.changed.wait(closed).unwrap();
         }
+    }
+}
+
+/// Opens the gate when the test ends, a failed assertion included — a host waiting at it would keep the test's runtime from stopping.
+struct OpenAtEnd<'a>(&'a Gate);
+
+impl Drop for OpenAtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -133,6 +145,10 @@ struct Hosted {
 }
 
 async fn hosted(dir: &TempDir, directory: Vec<DirAgent>) -> Hosted {
+    hosted_on(dir, directory, Arc::new(SystemClock)).await
+}
+
+async fn hosted_on(dir: &TempDir, directory: Vec<DirAgent>, clock: Arc<dyn Clock>) -> Hosted {
     let inbox = Arc::new(FakeInbox::default());
     *inbox.directory.lock().unwrap() = directory;
     let bell = DirectoryBell::new();
@@ -140,7 +156,7 @@ async fn hosted(dir: &TempDir, directory: Vec<DirAgent>) -> Hosted {
         mail: inbox.clone(),
         bell: bell.clone(),
     };
-    let (link, id, addr) = test_pc(dir, Some(host)).await;
+    let (link, id, addr) = test_pc_on(dir, Some(host), clock).await;
     Hosted {
         link,
         id,
@@ -159,11 +175,19 @@ async fn hosted_pair(
 ) -> (Hosted, Hosted) {
     let a = hosted(da, a_dir).await;
     let b = hosted(db, b_dir).await;
+    link_up(&a, &b).await;
+    (a, b)
+}
+
+/// Links A and B (B dials A).
+async fn link_up(a: &Hosted, b: &Hosted) {
     a.link.add(entry(b.id, "bee", None)).unwrap();
     b.link.add(entry(a.id, "ay", Some(a.addr))).unwrap();
     wait_online(&a.link, &b.id).await;
     wait_online(&b.link, &a.id).await;
-    (a, b)
+    // Online shows as soon as the actor noted the link; the routes follow at the head of its next loop.
+    settled(&a.link).await;
+    settled(&b.link).await;
 }
 
 fn agent(id: &str, name: &str, state: AgentState) -> DirAgent {
@@ -272,6 +296,37 @@ async fn a_mail_to_a_pc_without_a_live_link_is_not_sent() {
     a.link.stop().await;
 }
 
+/// Editing the address of a linked PC leaves its live link as it is. The mail's round trip is the checkpoint: a cut asked for by the
+///   edit would be taken by the link while the mail waits for its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_edit_keeps_the_live_link() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, b) = hosted_pair(&da, &db, Vec::new(), Vec::new()).await;
+    let link = raw(&b, &a.id);
+    assert_eq!(
+        lock(&b.link.core.book).chosen_dir(&a.id),
+        Some(Dir::Dialed),
+        "premise: B dialed this link"
+    );
+    let before = (link.generation(), dials(&b.link, &a.id));
+    b.link
+        .edit(
+            &a.id,
+            PeerEdit {
+                name: None,
+                address: Some(Some(SocketAddr::from(([127, 0, 0, 1], free_port())))),
+            },
+        )
+        .unwrap();
+    settled(&b.link).await;
+    let end = end_of(send(&b.link, a.id, mail("m-1", &["bob"], "hi"))).await;
+    assert!(matches!(end, MailEnd::Verdict(_)), "{end:?}");
+    assert_eq!(link.peer_state(), PeerState::Live);
+    assert_eq!((link.generation(), dials(&b.link, &a.id)), before);
+    a.link.stop().await;
+    b.link.stop().await;
+}
+
 /// ADR-0390: the sender checks the encoded size — its own oversized frame never closes the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_oversized_mail_is_not_sent_and_the_link_stays_up() {
@@ -332,6 +387,52 @@ async fn a_link_lost_after_the_mail_was_sent_leaves_it_unconfirmed() {
     assert_eq!(end_of(ends).await, MailEnd::Unconfirmed);
     b.inbox.gate.set(false);
     a.link.stop().await;
+}
+
+/// A mail whose verdict never comes ends at `MAIL_DEADLINE` and not before — the link's own request limit (`policy`), with the
+///   sending PC on a hand-moved clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mail_without_a_verdict_ends_unconfirmed_at_the_mail_deadline() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let clock = ManualClock::new();
+    let a = hosted_on(&da, Vec::new(), clock.handle()).await;
+    let b = hosted(&db, Vec::new()).await;
+    link_up(&a, &b).await;
+    b.inbox.gate.set(true);
+    let gate = OpenAtEnd(&b.inbox.gate);
+    let mut ends = send(&a.link, b.id, mail("m-1", &["bob"], "hi"));
+    wait_for("the mail reached B", || {
+        !b.inbox.mails.lock().unwrap().is_empty()
+    })
+    .await;
+    wait_for("the mail's deadline was armed", || {
+        clock.sleeper_due_in(MAIL_DEADLINE)
+    })
+    .await;
+    let last = Duration::from_millis(1);
+    clock.advance(MAIL_DEADLINE - last);
+    // The checkpoint: a mail B refuses before its host goes out and comes back on the same link and ends the same way, so A has by then
+    //   handled what was due before it was sent. That the link still waits for the first mail shows in its timer, armed anew after it.
+    let probe = send(
+        &a.link,
+        b.id,
+        mail("m-probe", &["bob"; MAX_MAIL_ROWS + 1], "hi"),
+    );
+    assert!(matches!(end_of(probe).await, MailEnd::Verdict(_)));
+    wait_for("the link waits on for the first mail", || {
+        clock.sleeper_due_in(last)
+    })
+    .await;
+    assert_eq!(
+        ends.try_recv(),
+        Err(tmpsc::error::TryRecvError::Empty),
+        "the mail ended before its deadline"
+    );
+    clock.advance(last);
+    assert_eq!(end_of(ends).await, MailEnd::Unconfirmed);
+    drop(gate);
+    a.link.stop().await;
+    b.link.stop().await;
 }
 
 /// ADR-0390 d4: a verdict is matched in the transport, past the per-frame trust check — one that came back just before the PC was

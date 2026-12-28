@@ -1,6 +1,6 @@
-//! Hook components: the placeholder rewrite of a hook definition and the path rule that guards it — a port of the
-//! agent crate's `backend/hooks.rs` (the host keeps its own copy for its launch check, which refuses an unsafe hook
-//! folder before any launch; this copy refuses it again where the guest writes the definition).
+//! Hook components: the placeholder rewrite of a hook definition and the path rule that guards it. The host keeps its own
+//! copy of the path rule (the agent crate's `backend/hooks.rs`) for its launch check, which refuses an unsafe hook folder
+//! before any launch; this copy refuses it again where the guest writes the definition.
 // ADR-0420
 
 use std::ops::Range;
@@ -169,6 +169,131 @@ mod tests {
             out["Stop"][0]["hooks"][0]["command"],
             "node \"D:/Lib/n/a.js\" D:/Lib/n/b $CLAUDE_PLUGIN_ROOTX"
         );
+    }
+
+    /// The folder used where the path rule is not under test — a plain absolute path on every OS.
+    const FOLDER: &str = "/lib/hooks/notify";
+
+    /// Both spellings are replaced in every string value, at any depth; keys, non-string values and every other text stay
+    /// as written.
+    #[test]
+    fn the_placeholder_is_replaced_in_every_string_value_at_any_depth() {
+        let written = json!({
+            "PreToolUse": [{
+                "matcher": "${CLAUDE_PLUGIN_ROOT}",
+                "hooks": [{
+                    "type": "command",
+                    "command": "node \"${CLAUDE_PLUGIN_ROOT}/guard.js\" $CLAUDE_PLUGIN_ROOT/x $CLAUDE_PLUGIN_ROOT",
+                    "timeout": 30,
+                    "async": false,
+                    "args": ["$CLAUDE_PLUGIN_ROOT/a", null],
+                }],
+            }],
+            "${CLAUDE_PLUGIN_ROOT}": [],
+        });
+        let out = rewrite(Os::Linux, "h", FOLDER, written.as_object().unwrap()).unwrap();
+        assert_eq!(
+            Value::Object(out),
+            json!({
+                "PreToolUse": [{
+                    "matcher": FOLDER,
+                    "hooks": [{
+                        "type": "command",
+                        "command": format!("node \"{FOLDER}/guard.js\" {FOLDER}/x {FOLDER}"),
+                        "timeout": 30,
+                        "async": false,
+                        "args": [format!("{FOLDER}/a"), null],
+                    }],
+                }],
+                "${CLAUDE_PLUGIN_ROOT}": [],
+            })
+        );
+    }
+
+    /// An unbraced placeholder followed by a name character is another variable; other variables, a lone `$` and a
+    /// definition without the placeholder come back unchanged.
+    #[test]
+    fn other_variables_and_longer_names_stay_as_written() {
+        for command in [
+            "$CLAUDE_PLUGIN_ROOTS/x",
+            "$CLAUDE_PLUGIN_ROOT_2/x",
+            "$CLAUDE_PLUGIN_DATA/x",
+            "${CLAUDE_PLUGIN_DATA}/x",
+            "$CLAUDE_PROJECT_DIR/x",
+            "${CLAUDE_PLUGIN_ROOT/x",
+            "echo $ $$ ${x}",
+        ] {
+            let written = definition(command);
+            assert_eq!(
+                rewrite(Os::Linux, "h", FOLDER, &written),
+                Ok(written.clone()),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            rewrite(Os::Linux, "h", FOLDER, &definition("$CLAUDE_PLUGIN_ROOT-x")),
+            Ok(definition(&format!("{FOLDER}-x")))
+        );
+    }
+
+    /// A `$` ending a component above the hook folder passes (a hidden share); `$$`, `$?`, `$1`, `$name`, `${x}`, `$(x)`,
+    /// a backtick, each of `“ ” „` and any `$` in the hook folder's own name (even last) are refused, naming the hook and
+    /// the folder.
+    #[test]
+    fn a_folder_path_the_shells_would_expand_is_refused_when_the_placeholder_is_used() {
+        let uses = definition("node \"${CLAUDE_PLUGIN_ROOT}/x.js\"");
+        for os in [Os::Windows, Os::Linux] {
+            for folder in [
+                "//srv/team$/x",
+                "//srv/team$/library/hooks/notify",
+                "/lib/$/x",
+                "/lib/a b/x",
+                "/lib/a\u{2018}b\u{FF02}/x",
+            ] {
+                assert!(rewrite(os, "h", folder, &uses).is_ok(), "{os:?} {folder}");
+            }
+            for folder in [
+                "/lib/notify$$",
+                "/lib/a$?/x",
+                "/lib/a$1/x",
+                "/lib/$name/x",
+                "/lib/${x}/y",
+                "/lib/$(x)/y",
+                "/lib/a`x`/y",
+                "/lib/end`",
+                "/lib/a\u{201C}b/x",
+                "/lib/a\u{201D};x;\u{201C}b/x",
+                "/lib/a\u{201E}b/x",
+                "/lib/hooks/notify$",
+                "/lib/hooks/notify$/",
+                "/lib/team$",
+            ] {
+                assert_eq!(
+                    rewrite(os, "team/hooks/notify", folder, &uses),
+                    Err(Refusal {
+                        code: HOOK_PATH_UNSAFE,
+                        args: json!({ "hook": "team/hooks/notify", "path": folder }),
+                    }),
+                    "{os:?} {folder}"
+                );
+            }
+        }
+    }
+
+    /// `"`, `\` and a control character are refused only on a host without Windows path rules (on Windows a `\` is a
+    /// separator and the others cannot be in a path).
+    #[test]
+    fn quote_backslash_and_control_characters_are_refused_off_windows_only() {
+        let uses = definition("$CLAUDE_PLUGIN_ROOT/x");
+        for folder in ["/lib/a\"b", r"/lib/a\b", "/lib/a\u{7}b"] {
+            for (os, refused) in [(Os::Windows, false), (Os::Macos, true), (Os::Linux, true)] {
+                assert_eq!(
+                    rewrite(os, "h", folder, &uses).is_err(),
+                    refused,
+                    "{os:?} {folder:?}"
+                );
+            }
+        }
     }
 
     #[test]

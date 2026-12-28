@@ -97,6 +97,54 @@ describe('confirmLeave', () => {
     expect(askedLeave()!.entries.map(entry => entry.slotId)).toEqual(['b', 'a'])
   })
 
+  // T-283: a key closes the slot before anything blurs the field whose edit is sent on blur.
+  describe('a text field with the focus', () => {
+    /** Slot `slotId`'s frame holding a focused field whose blur admits `run`. */
+    function focusedField(slotId: string, run: Promise<RunResult>) {
+      const frame = document.createElement('div')
+      frame.className = 'engram-slot-frame'
+      frame.dataset.slotId = slotId
+      const field = document.createElement('input')
+      frame.append(field)
+      document.body.append(frame)
+      const runs: Promise<RunResult>[] = []
+      field.addEventListener('blur', () => runs.push(run))
+      field.focus()
+      expect(document.activeElement).toBe(field)
+      return { field, runs }
+    }
+    afterEach(() => document.body.replaceChildren())
+    const run = new Promise<RunResult>(() => {})
+
+    it('inside a panel being left is blurred before the runs are read, and kept for the focus return', () => {
+      const { field, runs } = focusedField('s1', run)
+      unregisters.push(register('s1', { ...registration(), inFlight: () => [...runs] }))
+      void confirmLeave(['s1'])
+      expect(askedLeave()?.entries[0].runs).toEqual([run])
+      expect(askedLeave()?.field).toBe(field)
+    })
+
+    // The command may still leave the panel where it is (cancelled later, refused by the shell, shown elsewhere instead).
+    it('inside a clean panel has the focus again once the leave is let go on unasked', async () => {
+      const { field, runs } = focusedField('s1', run)
+      unregisters.push(register('s1', registration()))
+      await expect(confirmLeave(['s1'])).resolves.toBe(true)
+      expect(document.activeElement).toBe(field)
+      expect(runs).toHaveLength(1)
+    })
+
+    it.each([
+      ['another slot', ['s2']],
+      ['no slot with a registration', ['s1']],
+    ])('is left alone when the leave is of %s', async (_what, slots) => {
+      const { field, runs } = focusedField('s1', run)
+      if (slots[0] === 's2') unregisters.push(register('s1', registration()))
+      await expect(confirmLeave(slots)).resolves.toBe(true)
+      expect(document.activeElement).toBe(field)
+      expect(runs).toEqual([])
+    })
+  })
+
   it('only the listed slots count', async () => {
     unregisters.push(register('other', registration({ pending: true })))
     unregisters.push(register('s1', registration()))

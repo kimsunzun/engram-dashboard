@@ -7,7 +7,7 @@
 //   admission order) and makes the layout tab holding that panel active.
 // ★What it shows now is its question★ (`questionKey`, ADR-0547): the question comes in place of the wait, so its first second is held — a press
 //   meant for [Cancel] of the wait must not answer it unread.
-// ★On close the focus returns to the leave control★ that held it when the leave was asked, as `PcDialogHost` does.
+// ★On close the focus returns to the leave control★ — or the text field — that held it when the leave was asked, as `PcDialogHost` does.
 // ★A registration that goes or is replaced closes the prompt as Cancel★, so the action never runs on slot ids resolved before the change. While
 //   a failure shows it stays, with [Leave] off: its text may be the only place the outcome shows.
 
@@ -26,7 +26,7 @@ import { RunLine } from './pcLink/peerUi'
 
 /**
  * Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. When the prompt closes the focus goes
- * back to what held it when the leave was asked (the leave control), if that may take it (`mayTakeFocus`).
+ * back to what held it when the leave was asked (the leave control, or the text field the leave blurred), if that may take it (`mayTakeFocus`).
  */
 export default function LeavePrompt({ label }: { label: string }) {
   const leave = useSyncExternalStore(subscribeLeave, askedLeave)
@@ -34,7 +34,7 @@ export default function LeavePrompt({ label }: { label: string }) {
   const returnTo = useRef<Element | null>(null)
   if (shown.current !== leave) {
     // Read in render, before the prompt's modal layer makes the opener inert (and drops its focus).
-    if (shown.current === null && leave !== null) returnTo.current = document.activeElement
+    if (shown.current === null && leave !== null) returnTo.current = leave.field ?? document.activeElement
     shown.current = leave
   }
   const open = leave !== null

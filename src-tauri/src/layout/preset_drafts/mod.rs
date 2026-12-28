@@ -351,7 +351,8 @@ pub enum DaemonFailure {
         message: String,
         args: Option<Map<String, Value>>,
     },
-    /// No answer (not sent, timeout, link loss, an answer that could not be read) — a write may have happened.
+    /// No answer (not sent, timeout, link loss, an answer that could not be read, the daemon's own "no outcome" codes) — a write may
+    ///   have happened.
     NoAnswer(String),
     /// The connection the request was bound to is no longer the live one — nothing was sent.
     LinkChanged,

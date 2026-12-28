@@ -128,7 +128,10 @@ fn spawn_mode(
 ) -> Option<engram_dashboard_protocol::AgentOutputFormat> {
     given.map(|given| match given {
         SpawnOutputFormat::Terminal => engram_dashboard_protocol::AgentOutputFormat::Terminal,
-        SpawnOutputFormat::StreamJson => engram_dashboard_protocol::AgentOutputFormat::StreamJson,
+        // ADR-0194: the wire and the stored launch keep the one name.
+        SpawnOutputFormat::StreamJson | SpawnOutputFormat::Chat => {
+            engram_dashboard_protocol::AgentOutputFormat::StreamJson
+        }
     })
 }
 

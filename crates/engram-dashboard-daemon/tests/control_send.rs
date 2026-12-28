@@ -397,7 +397,7 @@ async fn control_send_corrective_errors() {
 // An envelope reaching a shell is run as a command, not read; the body is LLM free text, so `&`, `|` or `;` would parse as a separate command. So it is removed from the list wholesale instead of dropping the submit bytes.
 // Not a regression to ADR-0116 decision 1 (that rejected "cannot deliver because there is no turn signal"; a terminal claude still receives): this is the "what the input is interpreted as" axis. The seal of the capability ≠ membership axis is
 //   `roster_includes_a_terminal_agent_without_a_turn_signal_no_claude`.
-// Omitting the gate is not verified here (mutation-measured): all defenses are in the kernel (`messaging/src/service.rs`) — busy half = `a_live_agent_without_a_turn_signal_is_injected_with_no_gate`, queue backlog half = `inject_failure_parks_pending_without_a_turn_signal`.
+// Omitting the gate is not verified here (mutation-measured): all defenses are in the kernel (`messaging/src/service.rs` and `service/drain.rs`, tests in `service/tests.rs`) — busy half = `a_live_agent_without_a_turn_signal_is_injected_with_no_gate`, queue backlog half = `inject_failure_parks_pending_without_a_turn_signal`.
 #[tokio::test]
 async fn control_send_shell_recipient_is_not_a_mail_recipient() {
     let (manager, registry, base, data_dir, handle, messaging, _busy) =
@@ -877,7 +877,7 @@ async fn control_send_adds_a_separate_submit_write_only_for_terminal_recipients_
 }
 
 // ── ADR-0088 extension (review F1/F2): DeliveryObservation.in_reply_to — derived only from structured meta ───────────
-// reply_to need not point at an open request: strict matching is used only when closing the ledger contract (NoMatch is the normal path — `close_reply_contract` in service.rs) and the message is delivered as is, so the observation axis is checked independently with an arbitrary id.
+// reply_to need not point at an open request: strict matching is used only when closing the ledger contract (NoMatch is the normal path — `close_reply_contract` in service/send.rs) and the message is delivered as is, so the observation axis is checked independently with an arbitrary id.
 #[tokio::test]
 async fn control_send_reply_to_carries_structured_in_reply_to_no_claude() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand, SendContract};
@@ -3069,7 +3069,7 @@ fn written_text(written: &[u8]) -> String {
 }
 
 // ── S18 messaging v1 C4 acceptance scenario (spec §4·§6): group fan-out rides the real entrance (HTTP /control/send) ──
-// Where it differs from the unit tests: service.rs unit tests cover the fan-out logic; here the entrance wiring — an `@` address descends to the fan-out branch at the HTTP entrance, the per-member result comes out as the spec §6 `results[]` (one line per member) JSON, and a `to="@…"` envelope is written to the real recipient stdin.
+// Where it differs from the unit tests: service/tests.rs covers the fan-out logic; here the entrance wiring — an `@` address descends to the fan-out branch at the HTTP entrance, the per-member result comes out as the spec §6 `results[]` (one line per member) JSON, and a `to="@…"` envelope is written to the real recipient stdin.
 
 #[tokio::test]
 async fn c4_all_group_fans_out_to_live_agents_and_excludes_the_sender() {

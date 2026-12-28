@@ -22,6 +22,7 @@ const { connection } = vi.hoisted(() => {
     listeners,
     connectionError: null as string | null,
     connectionBand: null as Band | null,
+    onDaemonReplaced: () => () => {},
     onConnectionStateChange(cb: () => void) {
       listeners.add(cb)
       cb()

@@ -43,6 +43,8 @@ pub struct PtyTransport {
     /// Set (Release) by `shutdown()` once the master is destroyed; the pump loads it (Acquire) to know when it may stop draining — only
     ///   where [`CLOSE_NEEDS_DRAIN`] holds (rule = [`run_pump`]).
     master_closed: Arc<AtomicBool>,
+    /// `Some` until `start()` hands it to the pump, or `shutdown()` finds it still here — the pump never started — and drains it
+    ///   ([`drain_unread`]).
     reader: Mutex<Option<Box<dyn Read + Send>>>,
     /// ★Has this path ever **accepted** input — the latch of 「the child has not yet printed any user · model content」★.
     ///
@@ -72,7 +74,7 @@ impl PtyTransport {
         // ★The first step that can fail after launch = putting into the group; declare the guard before the group★ — a later failure drops
         //   locals in reverse order (group → guard). Reason = the `new_group_with` doc.
         let child_pid = guard.pid();
-        let group = new_group_with(child_pid)?;
+        let group = new_group_with(child_pid).inspect_err(|_| master.drain_before_close())?;
 
         // ★Secure the reader/writer first, before loading the master★.
         let (reader, writer) = master.take_ends()?;
@@ -210,6 +212,13 @@ impl Master {
         }
     }
 
+    /// For a way out before the ends were taken: the master is about to close with the child's output unread ([`drain_unread`]).
+    fn drain_before_close(&mut self) {
+        if let Ok((reader, _)) = self.take_ends() {
+            drain_unread(reader);
+        }
+    }
+
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         match self {
             Master::Portable(master) => master
@@ -318,11 +327,28 @@ fn build_pty_command(spec: &CommandSpec) -> CommandBuilder {
     cmd
 }
 
+/// Reads the output of a path no pump reads to its end on a thread of its own, so that closing its master returns
+///   ([`CLOSE_NEEDS_DRAIN`]) — call it before the close. ★Dropping the reader instead is not enough★: portable-pty's master keeps a
+///   read handle of its own until its console has closed, so the pipe stays open and full.
+fn drain_unread(mut reader: Box<dyn Read + Send>) {
+    if !CLOSE_NEEDS_DRAIN {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("engram-pty-drain".into())
+        .spawn(move || {
+            let _ = io::copy(&mut reader, &mut io::sink());
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("PTY drain thread did not start; closing the terminal may block: {e}");
+    }
+}
+
 /// Closes the input queue **whichever way the pump ends** and reaps the writer thread.
 ///
-/// ★A `Drop` on purpose★ — normal EOF or a pump-body panic (absorbed by `contain`) both pass here, as the codex path's `ReaderExit`; ★if
-///   missed, **a writer thread remains forever for every naturally exited agent**★ (`shutdown()` is not called from the
-///   reaper path, so nothing else wakes it, and it holds the queue and the PTY writer handle).
+/// ★A `Drop` on purpose★ — normal EOF and a pump-body panic (absorbed by `contain`) both pass here; ★if missed, **a writer thread
+///   remains forever for every naturally exited agent**★ (`shutdown()` is not called from the reaper path, so nothing else
+///   wakes it, and it holds the queue and the PTY writer handle).
 struct WriterStop(Arc<InputQueue>);
 
 impl Drop for WriterStop {
@@ -380,17 +406,22 @@ fn run_pump(
 
 impl AgentTransport for PtyTransport {
     fn start(&self, core: Arc<OutputCore>) {
-        let reader = match self.reader.lock().expect("reader poisoned").take() {
-            Some(r) => r,
-            None => return,
+        let taken = self.reader.lock().expect("reader poisoned").take();
+        let Some(reader) = taken else {
+            // A kill came before this start and took the reader, so no pump will end the agent — without this end the reaper never
+            //   takes the session off the roster. The kill is over by now: it holds the reader's lock to its last step.
+            if self.shutdown.load(Ordering::Acquire) {
+                core.finish(TerminalReason::Killed);
+            }
+            return;
         };
 
         // ── Input writer thread ──
         // ★Nobody joins it★ — `core` holds only one pump handle, and waiting inside `shutdown()` violates ADR-0001's 2-verb contract. It
         //   ends by itself when the queue closes (`WriterStop`'s `Drop` and `shutdown()`); a hanging `write_all` is released as an
         //   error by kill+master drop. ★So it **cannot delay the kill causality**★.
-        // ★Launched in `start()`, not `open()`★ — like the codex writer, separating 「what made the path」 from 「what started it」; input
-        //   before `start()` waits in the queue and flows out here (ADR-0190 discipline 1).
+        // ★Launched in `start()`, not `open()`★ — `open()` makes the path, `start()` starts it; input before `start()` waits in the queue
+        //   and flows out here (ADR-0190 discipline 1).
         if let Some(mut writer) = self.writer.lock().expect("writer poisoned").take() {
             let queue = self.input.clone();
             // ★The id must be passed in to attribute the writer's warnings★ — `core` cannot be held inside (only queue and writer move to
@@ -563,6 +594,13 @@ impl AgentTransport for PtyTransport {
         // 1. shutdown signal — so the pump transitions to Killed at termination.
         self.shutdown.store(true, Ordering::Release);
 
+        // 1a. A reader still here = `start()` has not run: no pump drains the close in 5, so a thread of this kill does. The lock is
+        //   held to the end — a `start()` that lands meanwhile waits and then ends the agent.
+        let mut unstarted = self.reader.lock().expect("reader poisoned");
+        if let Some(reader) = unstarted.take() {
+            drain_unread(reader);
+        }
+
         // 1b. Close the input queue — the writer sees it and ends. ★Only the queue's lock is taken, so it cannot hang★ (a blocking-write
         //   writer has released it — `InputQueue::close` doc). ★Cost: input not yet out is lost★ — the child dies on the next line anyway.
         self.input.close("the agent was terminated");
@@ -583,8 +621,8 @@ impl AgentTransport for PtyTransport {
         let _ = self.group.terminate(1);
 
         // 5. master.take() → drop → ClosePseudoConsole → reader EOF — the core of the kill causality. Where `CLOSE_NEEDS_DRAIN` holds, the
-        //   close returns only because a running pump keeps draining until 5b (`run_pump`; with no live pump it can still block — S34 TRD §3B
-        //    residual). If the watcher took the master first, this lock waits for its close (it drops under the lock).
+        //   close returns only because a running pump keeps draining until 5b (`run_pump`), or the thread of 1a does; after a contained
+        //   pump panic nobody does and it can still block (S34 TRD §3B residual). If the watcher took the master first, this lock waits for its close (it drops under the lock).
         let _ = self.master.lock().expect("master poisoned").take();
         // 5b. Only after the statement above has completed — publishing earlier lets the pump stop while
         //     `ClosePseudoConsole` still waits for its output to be read (T-79).
@@ -1426,15 +1464,15 @@ mod kill_mid_burst {
     use engram_dashboard_base::testing::wait_until;
     use std::time::Instant;
 
-    const MARKER: &str = "engram-spew-line";
+    pub(super) const MARKER: &str = "engram-spew-line";
 
-    struct BurstFile(std::path::PathBuf);
+    pub(super) struct BurstFile(pub(super) std::path::PathBuf);
 
     impl BurstFile {
         /// A PowerShell loop writing about 2.4 MB of marker lines per call, forever. One huge write is the T-79 fixture shape (a single
         ///   1.5 MB `stdout.write`): conhost still holds most of it at group terminate, so the close has output to wait on. Line-sized producers
         /// (`for /L` with `echo` or `type`) never blocked the close on the unfixed pump (0 of 5 each).
-        fn create() -> Self {
+        pub(super) fn create() -> Self {
             let path =
                 std::env::temp_dir().join(format!("engram-s34-burst-{}.ps1", uuid::Uuid::new_v4()));
             let script = format!(
@@ -1454,7 +1492,7 @@ mod kill_mid_burst {
         }
     }
 
-    fn grandchild_spew(burst: &BurstFile) -> CommandSpec {
+    pub(super) fn grandchild_spew(burst: &BurstFile) -> CommandSpec {
         let mut args: Vec<String> = [
             "/d",
             "/c",
@@ -1540,6 +1578,91 @@ mod kill_mid_burst {
             "the agent must end `Killed`: {:?}",
             statuses.statuses()
         );
+    }
+}
+
+/// A kill of a path whose pump never started — a launch withheld from publication, or a stop that lands between the publication and
+///   the start. Launches real child processes.
+#[cfg(all(test, windows))]
+mod kill_before_start {
+    use super::kill_mid_burst::{grandchild_spew, BurstFile, MARKER};
+    use super::tests::CapturingStatusSink;
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::types::{AgentStatus, StatusSink};
+    use std::time::Instant;
+
+    /// Opens `spec` and reads, through the path's own unstarted reader, until the burst shows: one write of about 2.4 MB, so the
+    ///   console then holds far more output than the pipe takes and nobody reads on.
+    fn open_with_unread_burst(spec: &CommandSpec) -> PtyTransport {
+        let (transport, _pid) = PtyTransport::open(spec, 80, 24).expect("open");
+        let mut reader = transport.reader.lock().unwrap().take().expect("unstarted");
+        let (seen_tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let mut buf = [0u8; 512];
+            while !String::from_utf8_lossy(&text).contains(MARKER) {
+                match reader.read(&mut buf) {
+                    Ok(n) if n > 0 => text.extend_from_slice(&buf[..n]),
+                    _ => return,
+                }
+            }
+            let _ = seen_tx.send(reader);
+        });
+        let reader = seen
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the burst never reached the terminal — the experiment does not stand");
+        *transport.reader.lock().unwrap() = Some(reader);
+        transport
+    }
+
+    /// The kill runs on its own thread, so a close that hangs fails on the limit instead of hanging the suite. A start that comes
+    ///   after it still ends the agent — the session is on the roster then, and only that end lets the reaper take it off.
+    fn a_kill_returns_and_a_later_start_ends_killed(spec: &CommandSpec) {
+        let transport = Arc::new(open_with_unread_burst(spec));
+        let (done_tx, done) = mpsc::channel();
+        {
+            let transport = transport.clone();
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                transport.shutdown();
+                let _ = done_tx.send(t0.elapsed());
+            });
+        }
+        done.recv_timeout(Duration::from_secs(15)).expect(
+            "the kill did not return within 15 s — `ClosePseudoConsole` is waiting on output nobody reads",
+        );
+
+        let statuses = CapturingStatusSink::new();
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            statuses.clone() as Arc<dyn StatusSink>,
+            TurnWiring::detached(),
+        ));
+        transport.start(core.clone());
+        core.join_pump(Duration::from_secs(5));
+        assert!(
+            matches!(core.status(), AgentStatus::Killed),
+            "{:?}",
+            core.status()
+        );
+    }
+
+    #[test]
+    fn a_kill_before_the_start_returns_with_the_output_unread() {
+        let burst = BurstFile::create();
+        a_kill_returns_and_a_later_start_ends_killed(&grandchild_spew(&burst));
+    }
+
+    #[test]
+    fn a_kill_before_the_start_of_a_console_line_returns_with_the_output_unread() {
+        let burst = BurstFile::create();
+        let (spec, _dir) = super::tests::shim_spec(
+            "@powershell.exe -NoProfile -ExecutionPolicy Bypass -File %1\r\n",
+            &[&burst.0.to_string_lossy()],
+        );
+        a_kill_returns_and_a_later_start_ends_killed(&spec);
     }
 }
 

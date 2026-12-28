@@ -19,7 +19,6 @@ pub(crate) mod client;
 mod handshake;
 // The daemon starts and stops the peer link (`run`), the `peer.*` commands drive its trust operations, and mail and the agent directory
 //   ride on it (`messaging_host`).
-#[allow(dead_code)]
 pub(crate) mod peer;
 pub(crate) mod server;
 mod wire;

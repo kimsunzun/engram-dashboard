@@ -280,7 +280,7 @@ export interface LaunchBlocked {
  * (`null` = none). `message` is the daemon's text as is.
  * `code` and `args` follow the bus `agent.spawn` refusal (failure-reporting rule e — an LLM that launched through a webview command
  * reads the same rows): `CONFLICT` with `{reasons}` when nothing was created (a blocked create or wake), `INTERNAL` with
- * `{agent_id, reasons?}` when the created agent is asleep (`spawn_create_refusal` in `crates/engram-dashboard-agent/src/commands.rs`).
+ * `{agent_id, reasons?}` when the created agent is asleep (`spawn_create_refusal` in `crates/engram-dashboard-agent/src/commands/spawn.rs`).
  * Approximate: the bus answers a created-asleep store failure through `store_error`, whose code this class does not see.
  */
 export class LaunchRefusedError extends Error {
@@ -377,8 +377,8 @@ export function readLaunchBlocked(raw: unknown): LaunchBlocked | null {
 
 /**
  * A command that was handed on for sending and then got no reply — ★the daemon may have applied it★. Raised when the connection drops while
- * the command waits (`ProtocolClient`), when its reply holds no outcome (`ProtocolClient`), when the shell reports it sent with no reply
- * (`TauriTransport.send`), and past a caller's deadline ([`CommandDeadlineError`]). `message` keeps the text those paths always gave.
+ * the command waits (`ProtocolClient`), when its reply holds no outcome (`ProtocolClient`), when the shell reports it sent with no reply —
+ * the link dropped or its wait ran out — (`shellOutcomeUnknown`, `tauriTransport.ts`), and past a caller's deadline ([`CommandDeadlineError`]). `message` keeps the text those paths always gave.
  */
 export class OutcomeUnknownError extends Error {
   private readonly bare: boolean

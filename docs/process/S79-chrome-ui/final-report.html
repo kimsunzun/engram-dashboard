@@ -9,29 +9,38 @@ table{border-collapse:collapse;width:100%;max-width:1200px;margin:10px 0}th,td{t
 details{margin:12px 0;background:#262626;border:1px solid #3a3a3a;border-radius:10px;padding:10px 16px}summary{cursor:pointer;font-weight:600}li{margin:4px 0;color:#cfcfcf}
 @media(max-width:860px){.r{grid-template-columns:1fr}.sw{margin-left:0}}
 </style></head><body>
-<nav class="top"><a href="#ask">정해 주실 것</a><a href="#act">달라진 동작</a><a href="#pic">화면 전후</a><a href="#fix">이번에 고친 것</a><a href="#qa">확인 결과</a><a href="#left">남은 문제</a><div class="sw"><span>‘후’ 그림 테마</span><button data-t="dark" aria-pressed="true">다크</button><button data-t="light" aria-pressed="false">라이트</button><button data-t="e-ink" aria-pressed="false">e-ink</button></div></nav>
+<nav class="top"><a href="#done">정하신 것</a><a href="#ask">정해 주실 것</a><a href="#act">달라진 동작</a><a href="#pic">화면 전후</a><a href="#fix">이번에 고친 것</a><a href="#qa">확인 결과</a><a href="#left">남은 문제</a><div class="sw"><span>‘후’ 그림 테마</span><button data-t="dark" aria-pressed="true">다크</button><button data-t="light" aria-pressed="false">라이트</button><button data-t="e-ink" aria-pressed="false">e-ink</button></div></nav>
 <main>
 <h1>Chrome식 화면 개편 전체 보고 (S79)</h1>
-<p>앱의 모든 화면을 Chrome의 모양 하나로 맞추고, 버튼·입력칸·팝업·메뉴를 공용 부품으로 바꿨습니다. 전체 리뷰의 지적 9건도 모두 고쳤습니다. <b>master에는 아직 머지하지 않았습니다.</b></p>
+<p>앱의 모든 화면을 Chrome의 모양 하나로 맞추고, 버튼·입력칸·팝업·메뉴를 공용 부품으로 바꿨습니다. 리뷰에서 나온 지적을 고쳤고, 말씀하신 결정과 버그 두 개도 반영했습니다. <b>master에는 아직 머지하지 않았습니다.</b></p>
 <div class="cards">
-<div class="card ok"><strong>수정 끝</strong><span>리뷰 지적 9건과 재리뷰에서 나온 5건을 고쳤고, 재리뷰를 통과했습니다.</span></div>
+<div class="card ok"><strong>수정과 리뷰 끝</strong><span>최신 master를 합친 결과와 새 수정까지 리뷰를 통과했습니다.</span></div>
 <div class="card ok"><strong>실제 앱 확인 통과</strong><span>격리한 데이터로 앱을 띄워 메뉴·설정·라이브러리·팝업을 조작했습니다. PC 연결은 켜지 않았습니다.</span></div>
-<div class="card bad"><strong>내 PC 테스트 5건 실패</strong><span>5,880개 중 5개가 5초 제한을 넘겼습니다. 3개는 바꾸기 전 코드에서도 똑같이 실패합니다. <a href="#qa">자세히</a></span></div>
-<div class="card ok"><strong>CI 전체 통과</strong><span>최신 master를 합친 코드입니다. 내 PC에서 실패한 5개도 통과했습니다.</span></div>
+<div class="card ok"><strong>실패한 테스트 없음</strong><span>화면 테스트 6,081개와 Rust 테스트가 통과했습니다. 토큰을 쓰는 5개만 건너뛰었습니다. <a href="#qa">자세히</a></span></div>
+<div class="card ok"><strong>CI 전체 통과</strong><span>2026-12-28에 최신 master를 합친 코드입니다.</span></div>
 </div>
+
+<h2 id="done">정하신 대로 바꾼 것</h2>
+<table><tr><th>정하신 것</th><th>지금 동작</th></tr>
+<tr><td>연결 스위치</td><td>“다른 PC와 연결”을 켜면 “같은 네트워크”도 항상 켜집니다. n0 릴레이, 직접 연결, 주소 조회는 켜 둔 그대로입니다. 켠 뒤에 “같은 네트워크”만 따로 끌 수 있습니다.</td></tr>
+<tr><td>에이전트 삭제</td><td>매번 확인 창이 뜹니다. 처음 선택된 버튼은 [취소]라서 Enter를 눌러도 지워지지 않습니다. 하위 에이전트는 지워지지 않고 한 단계 위로 올라간다고 알려 줍니다.</td></tr>
+<tr><td>고르기 창</td><td>에이전트가 많아도 휠과 방향키로 끝까지 볼 수 있습니다. 창 자체를 다시 만드는 일은 나중 일로 적어 뒀습니다(T-330).</td></tr>
+<tr><td>“저장 안 됨” 표시</td><td>프리셋을 되돌리면 바로 사라집니다. 실제 앱에서 13번 해 봐서 모두 맞았습니다.</td></tr></table>
+<div class="r" style="margin-top:14px"><figure><figcaption>삭제 확인 창</figcaption><a href="final-report/dark/agent-delete.webp" target="_blank" data-n="agent-delete"><img loading="lazy" src="final-report/dark/agent-delete.webp" alt="삭제 확인 창"></a></figure><figure><figcaption>고르기 창: 18개 중 아래쪽으로 스크롤한 상태</figcaption><a href="final-report/dark/picker-many.webp" target="_blank" data-n="picker-many"><img loading="lazy" src="final-report/dark/picker-many.webp" alt="고르기 창: 18개 중 아래쪽으로 스크롤한 상태"></a></figure></div>
 
 <h2 id="ask">정해 주실 것</h2>
 <p>지금은 아래 ‘지금’대로 만들어져 있고, 모두 나중에 바꿔도 고칠 양이 적습니다.</p>
-<div class="q"><h3>1. “다른 PC와 연결”을 켤 때 “같은 네트워크”도 항상 같이 켤까요?</h3><table><tr><th></th><th>동작</th><th>예</th></tr><tr><td>지금</td><td>켜진 연결 방법이 하나도 없을 때만 “같은 네트워크”를 같이 켭니다.</td><td>릴레이만 켜 둔 PC에서 스위치를 켜면 릴레이로만 연결됩니다.</td></tr><tr><td>전에 정한 규칙(R31)</td><td>항상 같이 켭니다.</td><td>릴레이만 켜 뒀어도 이 PC의 이름과 ID가 같은 네트워크에 알려집니다.</td></tr></table><p>직접 고른 방법에 다른 방법을 더하지 않으려고 좁혔습니다. Syncthing은 근처 기기 찾기를 처음부터 켜 둡니다.</p></div>
-<div class="q"><h3>2. 슬롯 우클릭 메뉴의 “종료”도 맨 아래로 내릴까요?</h3><p>에이전트 트리의 메뉴는 골라 주신 그림대로 “종료”가 구분선 아래 맨 끝에 있습니다. 슬롯 메뉴는 색만 빨갛게 바꾸고 자리는 그대로 뒀습니다.</p><div class="r"><figure><figcaption>에이전트 트리 메뉴: 빨간 항목이 맨 아래 (실제 앱)</figcaption><a href="final-report/live/a1-stopped-menu.webp" target="_blank"><img loading="lazy" src="final-report/live/a1-stopped-menu.webp" alt="에이전트 트리 메뉴: 빨간 항목이 맨 아래 (실제 앱)"></a></figure><figure><figcaption>슬롯 메뉴: 빨간색이지만 두 번째 자리 (실제 앱)</figcaption><a href="final-report/live/b1-slot-menu.webp" target="_blank"><img loading="lazy" src="final-report/live/b1-slot-menu.webp" alt="슬롯 메뉴: 빨간색이지만 두 번째 자리 (실제 앱)"></a></figure></div></div>
-<div class="q"><h3>3. 라이트와 e-ink 테마의 색이 괜찮은가요?</h3><p>위쪽 테마 단추를 누르면 이 문서의 ‘후’ 그림이 모두 그 테마로 바뀝니다. 라이트는 Chrome의 밝은 색을, e-ink는 그림자와 회색 없이 흑백만 씁니다. 터미널은 전과 같이 세 테마 모두 어둡습니다.</p><div class="r"><figure><figcaption>라이트</figcaption><a href="final-report/light/settings-pc-on.webp" target="_blank"><img loading="lazy" src="final-report/light/settings-pc-on.webp" alt="라이트"></a></figure><figure><figcaption>e-ink</figcaption><a href="final-report/e-ink/settings-pc-on.webp" target="_blank"><img loading="lazy" src="final-report/e-ink/settings-pc-on.webp" alt="e-ink"></a></figure></div></div>
-<div class="q"><h3>4. 사용량 팝업은 지금 표를 그대로 둘까요?</h3><p>왼쪽은 전에 고르신 표에 새 색과 테두리만 입힌 것이고, 오른쪽은 VS Code 방식입니다. 오른쪽은 비교용 그림이며 앱에는 없습니다.</p><div class="r"><figure><figcaption>지금: 한 줄씩 맞춘 표</figcaption><a href="final-report/dark/usage-popup.webp" target="_blank"><img loading="lazy" src="final-report/dark/usage-popup.webp" alt="지금: 한 줄씩 맞춘 표"></a></figure><figure><figcaption>다른 안: VS Code식 블록</figcaption><a href="final-report/earlier/usage-alternative.webp" target="_blank"><img loading="lazy" src="final-report/earlier/usage-alternative.webp" alt="다른 안: VS Code식 블록"></a></figure></div></div>
-<div class="q"><h3>5. 팝업 뒤 어둡기 50%가 괜찮은가요?</h3><p>전에는 30%였습니다. Chrome 설정은 약 60%, VS Code는 50%입니다.</p><div class="r"><figure><figcaption>전: 30%</figcaption><a href="final-report/before/dialog-remove-pc.webp" target="_blank"><img loading="lazy" src="final-report/before/dialog-remove-pc.webp" alt="전: 30%"></a></figure><figure><figcaption>지금: 50%</figcaption><a href="final-report/dark/dialog-remove-pc.webp" target="_blank" data-n="dialog-remove-pc"><img loading="lazy" src="final-report/dark/dialog-remove-pc.webp" alt="지금: 50%"></a></figure></div></div>
-<div class="q"><h3>6. “실행 막힘” 창은 편집기를 그대로 둘까요?</h3><p>골라 주신 그림에는 [닫기]와 [프리셋 열기]만 있는 작은 알림창이었습니다. 지금은 전에 정하신 대로 창 안에서 막힌 항목을 바로 고칩니다. 색과 부품만 새 모양입니다.</p><div class="r one sm"><figure><figcaption>지금 (실제 앱)</figcaption><a href="final-report/live/g2-block.webp" target="_blank"><img loading="lazy" src="final-report/live/g2-block.webp" alt="지금 (실제 앱)"></a></figure></div></div>
+<div class="q"><h3>1. 슬롯 우클릭 메뉴의 “종료”도 맨 아래로 내릴까요?</h3><p>에이전트 트리의 메뉴는 골라 주신 그림대로 “종료”가 구분선 아래 맨 끝에 있습니다. 슬롯 메뉴는 색만 빨갛게 바꾸고 자리는 그대로 뒀습니다.</p><div class="r"><figure><figcaption>에이전트 트리 메뉴: 빨간 항목이 맨 아래 (실제 앱)</figcaption><a href="final-report/live/a1-stopped-menu.webp" target="_blank"><img loading="lazy" src="final-report/live/a1-stopped-menu.webp" alt="에이전트 트리 메뉴: 빨간 항목이 맨 아래 (실제 앱)"></a></figure><figure><figcaption>슬롯 메뉴: 빨간색이지만 두 번째 자리 (실제 앱)</figcaption><a href="final-report/live/b1-slot-menu.webp" target="_blank"><img loading="lazy" src="final-report/live/b1-slot-menu.webp" alt="슬롯 메뉴: 빨간색이지만 두 번째 자리 (실제 앱)"></a></figure></div></div>
+<div class="q"><h3>2. 라이트와 e-ink 테마의 색이 괜찮은가요?</h3><p>위쪽 테마 단추를 누르면 이 문서의 ‘후’ 그림이 모두 그 테마로 바뀝니다. 라이트는 Chrome의 밝은 색을, e-ink는 그림자와 회색 없이 흑백만 씁니다. 터미널은 전과 같이 세 테마 모두 어둡습니다.</p><div class="r"><figure><figcaption>라이트</figcaption><a href="final-report/light/settings-pc-on.webp" target="_blank"><img loading="lazy" src="final-report/light/settings-pc-on.webp" alt="라이트"></a></figure><figure><figcaption>e-ink</figcaption><a href="final-report/e-ink/settings-pc-on.webp" target="_blank"><img loading="lazy" src="final-report/e-ink/settings-pc-on.webp" alt="e-ink"></a></figure></div></div>
+<div class="q"><h3>3. 사용량 팝업은 지금 표를 그대로 둘까요?</h3><p>왼쪽은 전에 고르신 표에 새 색과 테두리만 입힌 것이고, 오른쪽은 VS Code 방식입니다. 오른쪽은 비교용 그림이며 앱에는 없습니다.</p><div class="r"><figure><figcaption>지금: 한 줄씩 맞춘 표</figcaption><a href="final-report/dark/usage-popup.webp" target="_blank"><img loading="lazy" src="final-report/dark/usage-popup.webp" alt="지금: 한 줄씩 맞춘 표"></a></figure><figure><figcaption>다른 안: VS Code식 블록</figcaption><a href="final-report/earlier/usage-alternative.webp" target="_blank"><img loading="lazy" src="final-report/earlier/usage-alternative.webp" alt="다른 안: VS Code식 블록"></a></figure></div></div>
+<div class="q"><h3>4. 팝업 뒤 어둡기 50%가 괜찮은가요?</h3><p>전에는 30%였습니다. Chrome 설정은 약 60%, VS Code는 50%입니다.</p><div class="r"><figure><figcaption>전: 30%</figcaption><a href="final-report/before/dialog-remove-pc.webp" target="_blank"><img loading="lazy" src="final-report/before/dialog-remove-pc.webp" alt="전: 30%"></a></figure><figure><figcaption>지금: 50%</figcaption><a href="final-report/dark/dialog-remove-pc.webp" target="_blank" data-n="dialog-remove-pc"><img loading="lazy" src="final-report/dark/dialog-remove-pc.webp" alt="지금: 50%"></a></figure></div></div>
+<div class="q"><h3>5. “실행 막힘” 창은 편집기를 그대로 둘까요?</h3><p>골라 주신 그림에는 [닫기]와 [프리셋 열기]만 있는 작은 알림창이었습니다. 지금은 전에 정하신 대로 창 안에서 막힌 항목을 바로 고칩니다. 색과 부품만 새 모양입니다.</p><div class="r one sm"><figure><figcaption>지금 (실제 앱)</figcaption><a href="final-report/live/g2-block.webp" target="_blank"><img loading="lazy" src="final-report/live/g2-block.webp" alt="지금 (실제 앱)"></a></figure></div></div>
 
 <h2 id="act">달라진 동작</h2>
 <table><tr><th>어디</th><th>전</th><th>후</th></tr>
 <tr><td>설정</td><td>PC 연결 방법은 [저장]을 눌러야 적용</td><td>[저장]·[버리기]가 없습니다. 스위치는 누르면, 입력칸은 Enter나 칸을 벗어나면 적용됩니다. 거부된 값이 남아 있을 때만 “설정을 떠날까요?”를 묻습니다.</td></tr>
+<tr><td>연결 스위치</td><td>켜도 연결 방법은 따로 켜야 함</td><td>“같은 네트워크”가 항상 같이 켜집니다.</td></tr>
+<tr><td>에이전트 삭제</td><td>누르면 바로 삭제</td><td>매번 확인 창이 뜹니다.</td></tr>
 <tr><td>설정 › 일반</td><td>언어는 명령으로만 변경</td><td>언어를 고르는 새 탭이 생겼고, 바로 적용됩니다.</td></tr>
 <tr><td>버튼</td><td>창을 앞으로 가져온 첫 클릭이 무시되기도 함</td><td>첫 클릭부터 동작합니다. 저절로 뜬 질문과 다른 팝업에 이어 뜬 팝업만 1초 동안 눌리지 않습니다.</td></tr>
 <tr><td>에이전트 만들기</td><td>만든 뒤 따로 실행</td><td>만들면 바로 실행됩니다. 실행하지 못하면 그 줄이나 위쪽 알림 띠에 이유가 나옵니다.</td></tr>
@@ -40,7 +49,7 @@ details{margin:12px 0;background:#262626;border:1px solid #3a3a3a;border-radius:
 <tr><td>목록 줄</td><td>줄마다 [편집]·[제거]</td><td>⋮ 메뉴 하나로 모았습니다.</td></tr></table>
 
 <h2 id="pic">화면 전후</h2>
-<p><b>그림은 지어낸 데이터로 찍었습니다.</b> 앱의 실제 화면 코드를 브라우저에서 띄운 것입니다. 그림을 누르면 크게 열립니다. 최신 master를 합치기 전 상태에서 찍었습니다.</p>
+<p><b>그림은 지어낸 데이터로 찍었습니다.</b> 앱의 실제 화면 코드를 브라우저에서 띄운 것입니다. 그림을 누르면 크게 열립니다. 2026-12-28에 master를 합친 상태에서 새로 찍었습니다.</p>
 <section class="sc"><h3>작업 화면</h3><div class="r"><figure><figcaption>전</figcaption><a href="final-report/before/main-window.webp" target="_blank"><img loading="lazy" src="final-report/before/main-window.webp" alt="전"></a></figure><figure><figcaption>후</figcaption><a href="final-report/dark/main-window.webp" target="_blank" data-n="main-window"><img loading="lazy" src="final-report/dark/main-window.webp" alt="후"></a></figure></div></section>
 <section class="sc"><h3>채팅</h3><div class="r"><figure><figcaption>전</figcaption><a href="final-report/before/chat.webp" target="_blank"><img loading="lazy" src="final-report/before/chat.webp" alt="전"></a></figure><figure><figcaption>후</figcaption><a href="final-report/dark/chat.webp" target="_blank" data-n="chat"><img loading="lazy" src="final-report/dark/chat.webp" alt="후"></a></figure></div></section>
 <section class="sc"><h3>에이전트 우클릭 메뉴</h3><div class="r"><figure><figcaption>전</figcaption><a href="final-report/before/menu-context.webp" target="_blank"><img loading="lazy" src="final-report/before/menu-context.webp" alt="전"></a></figure><figure><figcaption>후</figcaption><a href="final-report/dark/menu-context.webp" target="_blank" data-n="menu-context"><img loading="lazy" src="final-report/dark/menu-context.webp" alt="후"></a></figure></div></section>
@@ -64,30 +73,31 @@ details{margin:12px 0;background:#262626;border:1px solid #3a3a3a;border-radius:
 </details>
 
 <h2 id="fix">이번에 고친 것</h2>
-<p>화면을 다 만든 뒤 전체 리뷰에서 나온 지적과, 고친 뒤 재리뷰에서 나온 지적입니다.</p>
+<p>화면을 다 만든 뒤 리뷰와 QA에서 나온 것들입니다.</p>
 <table><tr><th>문제</th><th>지금</th></tr>
 <tr><td>에이전트 메뉴의 “종료”·“삭제”가 다른 항목과 똑같아 보임</td><td>빨간색이고 구분선 아래 맨 끝에 있습니다. 슬롯 메뉴의 “종료”도 빨간색입니다.</td></tr>
 <tr><td>설정의 일반·에이전트 탭에서 값을 바꾸고 바로 나가면 전송 결과를 기다리지 않음</td><td>모든 탭이 기다립니다. 실패하면 나가기 전에 설정 줄과 같은 문구로 알려 줍니다.</td></tr>
 <tr><td>열린 메뉴의 버튼을 다시 누르면 닫혔다가 또 열림</td><td>한 번에 닫힙니다. 언어 목록, 필터, 라이브러리 ‘더 보기’, 태그, 프리셋의 +와 [다시 연결]에 적용했습니다.</td></tr>
 <tr><td>단축키 설정에 에이전트 형식을 잘못 적으면 아무 반응이 없음</td><td>알림 띠에 이유가 나옵니다.</td></tr>
 <tr><td>승인 창이 뜬 첫 1초 동안 ‘자세히’와 체크박스가 눌릴 것처럼 보임</td><td>다른 버튼과 같이 흐리게 보입니다.</td></tr>
+<tr><td>연결 방법을 켜다 실패하면 오류 문구가 바로 사라짐</td><td>그 방법이 켜지거나 값을 다시 고칠 때까지 남습니다.</td></tr>
+<tr><td>설정값이 이미 바뀌었는데 이전 오류가 남음</td><td>요청한 값이 되면 사라집니다.</td></tr>
 <tr><td>코드·문서 정리</td><td>겹치는 부품을 합치고 안 쓰는 색 이름을 지웠습니다. 공용 부품을 안 쓴 버튼을 찾는 테스트의 빈틈과 설계 기록의 틀린 문장도 고쳤습니다.</td></tr></table>
 
 <h2 id="qa">확인 결과</h2>
 <table><tr><th>확인</th><th>결과</th></tr>
-<tr><td>리뷰</td><td>통과. 한 계열 모델만 썼고 다른 계열의 교차 검증은 없었습니다.</td></tr>
-<tr><td>Rust 테스트·타입 검사</td><td>모두 통과</td></tr>
-<tr><td>화면 테스트 (내 PC)</td><td><b>5,880개 중 5개 실패</b>, 모두 5초 제한 초과</td></tr>
-<tr><td>CI 전체 실행 (최신 master를 합친 코드)</td><td><b>전부 통과</b> (실행 번호 52068540918). 내 PC에서 실패한 5개도 여기서는 통과했습니다. 첫 실행은 줄바꿈 방식(CRLF)을 가정하지 못한 테스트 하나 때문에 실패해 그 테스트를 고쳤습니다.</td></tr>
-<tr><td>실제 앱 창</td><td>통과. 트리·슬롯 메뉴, 만들면 실행, 설정, 라이브러리, 그래프, 사용량, 실행 막힘 창을 조작했습니다. 남아 있던 버그 하나를 찾았습니다(아래). 최신 master를 합치기 전 코드입니다.</td></tr>
-<tr><td>테마 3종 그림</td><td>각 39개 장면을 모두 찍었고, 글자나 선택 표시가 사라지는 곳은 없었습니다.</td></tr></table>
-<details open><summary>실패한 5개는 무엇인가</summary><p>빌드 도구를 시험하는 <code>buildOutputCargo.test.ts</code> 4개와 <code>harnessWordGate.test.ts</code> 1개입니다. 이 브랜치는 이 테스트 파일을 바꾸지 않았습니다. 바꾸기 전 코드로 똑같이 돌리면 9개가 실패했고, 그중 3개가 같은 테스트입니다. 나머지 2개는 그때 통과해서 <b>기존 문제라고 확정하지 못했습니다.</b> 따로 돌리면 모두 통과합니다. 다른 작업의 빌드와 겹칠 때마다 다른 테스트가 걸리는 기록이 있어(T-308) 부하 때문일 가능성이 높습니다.</p><p>QA 규칙은 확정하지 못한 실패가 있으면 멈추게 되어 있지만, 위 근거로 제가 계속 진행하게 했습니다.</p></details>
-<details><summary>확인하지 못한 것</summary><ul><li>사람 손의 마우스·키보드 조작, 윈도우의 폴더 선택 창</li><li>PC 두 대를 실제로 연결한 상태 (회사 PC라 켜지 않았습니다)</li><li>터치 화면과 진짜 e-ink 화면</li></ul><p>직접 해 보실 항목은 <code>docs/unverified-tests.md</code>에 있습니다.</p></details>
+<tr><td>리뷰</td><td>통과. master를 합친 결과와 새 수정을 따로 봤습니다. 한 계열 모델만 썼고 다른 계열의 교차 검증은 없었습니다.</td></tr>
+<tr><td>자동 테스트 (내 PC)</td><td>돌린 것은 모두 통과: 화면 6,081개, 데몬 1,484개, 셸 2,579개 등. <b>진짜 Claude에게 말을 거는 5개는 토큰을 써서 건너뛰었고</b>, 그래서 QA 판정은 “일부 미실행”입니다.</td></tr>
+<tr><td>CI 전체 실행</td><td><b>전부 통과</b> (실행 번호 52184872440, 커밋 1dbec0049).</td></tr>
+<tr><td>실제 앱 창</td><td>통과. 삭제 확인, 고르기 창 18개, 프리셋 되돌리기, 설정, 복원 창, 데몬 재연결, 실행 막힘 창 등을 조작했습니다. 화면이 잠긴 상태라 마우스와 키보드 입력은 프로그램으로 넣었습니다.</td></tr>
+<tr><td>테마 3종 그림</td><td>각 41개 장면을 찍었고, 글자나 선택 표시가 사라지는 곳은 없었습니다.</td></tr></table>
+<details><summary>전에 실패했던 테스트는 어떻게 됐나</summary><p>시간 초과로 실패했던 화면 테스트 5개는 이번에 모두 통과했습니다. 그사이 그중 한 파일은 다른 작업에서 제한 시간을 60초로 늘렸습니다.</p><p>느린 접속이 정상 접속을 막지 않는지 보는 데몬 테스트(<code>case09</code>)는 수정하던 중 두 번 실패했고, 그 뒤 두 번은 통과했습니다. 통과할 때도 60초가 넘게 걸립니다. 이번 변경이 닿는 코드는 아니지만 <b>왜 실패했는지는 아직 모릅니다</b>(T-83).</p></details>
+<details open><summary>확인하지 못한 것</summary><ul><li>“다른 PC와 연결”을 실제로 켠 상태 (회사 PC라 켜지 않았습니다). 새 연결 규칙은 자동 테스트로만 확인했습니다.</li><li>사람 손의 마우스·키보드 조작, 윈도우의 폴더 선택 창</li><li>터치 화면과 진짜 e-ink 화면</li></ul><p>직접 해 보실 항목은 <code>docs/unverified-tests.md</code>에 있습니다.</p></details>
 
 <h2 id="left">남은 문제</h2>
 <p>모두 추적 문서에 적었고 고치지 않았습니다.</p>
-<div class="q"><h3>되돌린 프리셋이 계속 “저장 안 됨”으로 보임 (T-329)</h3><p>프리셋을 고치고 설정 톱니를 누른 뒤 돌아와 바로 [되돌리기]를 누르면, 내용은 되돌아갔는데 “저장 안 됨 1”과 ● 표시가 남습니다. 라이브러리를 다시 읽으면 사라지고 <b>파일 내용은 잘못되지 않습니다.</b> 관련 코드는 이번에 바꾸지 않았으므로 전부터 있던 버그로 보입니다.</p><div class="r one sm"><figure><figcaption>되돌린 뒤에도 “1 unsaved”가 남은 화면 (실제 앱)</figcaption><a href="final-report/live/f3-stale-unsaved-after-revert.webp" target="_blank"><img loading="lazy" src="final-report/live/f3-stale-unsaved-after-revert.webp" alt="되돌린 뒤에도 “1 unsaved”가 남은 화면 (실제 앱)"></a></figure></div></div>
-<ul><li>막힌 프리셋을 고쳐도 에이전트를 다시 켤 때까지 트리에 막힘 표시가 남습니다. (T-320)</li><li>e-ink에서는 틀린 입력칸이 정상 칸과 거의 같아 보입니다. (T-320)</li><li>라이트에서는 참조 그래프의 흐린 항목과 작은 전체 지도의 테두리가 거의 안 보입니다. (T-320)</li><li>라이브러리가 깨진 프리셋을 <code>yaml-syntax</code>라는 내부 이름으로 알립니다. (T-320)</li></ul>
+<div class="q"><h3>트리에서 Shift+F10으로 연 메뉴가 다른 에이전트의 것일 수 있음 (T-344)</h3><p>에이전트 A를 클릭하고, B를 우클릭했다가 Esc로 닫은 뒤 Shift+F10을 누르면 B가 아니라 A의 메뉴가 열립니다. 이제 삭제할 때 이름을 물어보므로 모르고 지울 위험은 줄었습니다. 관련 코드는 이번에 바꾸지 않아 전부터 있던 문제로 보입니다.</p></div>
+<ul><li>에이전트를 삭제하고 나면 키보드 선택이 풀려 트리를 다시 클릭해야 합니다. (T-344)</li><li>좁은 슬롯에서 채팅의 넓은 표와 수식이 오른쪽에서 잘립니다. (T-339)</li><li>막힌 프리셋을 고쳐도 에이전트를 다시 켤 때까지 트리에 막힘 표시가 남습니다. (T-340)</li><li>e-ink에서는 틀린 입력칸이 정상 칸과 거의 같아 보입니다. (T-340)</li><li>라이트에서는 참조 그래프의 흐린 항목과 작은 전체 지도의 테두리가 거의 안 보입니다. (T-340)</li><li>라이브러리가 깨진 프리셋을 <code>yaml-syntax</code>라는 내부 이름으로 알립니다. (T-340)</li></ul>
 </main><script>
 document.querySelectorAll('.sw button').forEach(b=>b.onclick=()=>{const t=b.dataset.t;document.querySelectorAll('.sw button').forEach(x=>x.setAttribute('aria-pressed',x===b));document.querySelectorAll('a[data-n]').forEach(a=>{const s='final-report/'+t+'/'+a.dataset.n+'.webp';a.href=s;a.firstElementChild.src=s})})
 </script></body></html>

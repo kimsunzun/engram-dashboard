@@ -41,7 +41,7 @@ pub(crate) struct RecordingEvents {
 }
 
 impl RecordingEvents {
-    fn record(&self, line: String) {
+    pub(crate) fn record(&self, line: String) {
         self.seen
             .lock()
             .expect("recording events poisoned")

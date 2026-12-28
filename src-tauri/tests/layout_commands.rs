@@ -1069,9 +1069,10 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 39: `libraryView.reveal` declares CONFLICT `library-locked` (ADR-0524).
     // 40: `agent.spawnInto` gained `mode` and its `backend` became `harness` (ADR-0441 · ADR-0448); its answer gained
     //   `runtime` (ADR-0475).
-    // 41: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
-    // 42: `folder_unwritable` in the `restore.status` summary.
-    assert_eq!(CATALOG_VERSION, 42);
+    // 41: `agent.spawnInto`'s `mode` also takes `Chat` (T-290).
+    // 42: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
+    // 43: `folder_unwritable` in the `restore.status` summary.
+    assert_eq!(CATALOG_VERSION, 43);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -5171,7 +5172,7 @@ async fn spawn_into_answers_a_daemon_refusal_with_its_reasons_and_created_agent(
         "code": "not-found", "args": { "path": "C:/gone" }, "line": 3,
     }] });
     // The WS text of a block before the add: `LaunchBlocked`'s `Display`, no code prefix (daemon
-    //   `connection_core::activation_error` → `profile_error_text`).
+    //   `connection_core::activation::activation_error` → `profile_error_text`).
     let blocked_text = "launch blocked: not found C:/gone (not-found)";
     let asleep = uuid::Uuid::new_v4();
     let not_placed = format!(
@@ -5322,16 +5323,17 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
 }
 
 /// The shell settles the cwd spelling before it sends (the daemon's creation body settles it again — `new_profile`), so
-/// it is measured here at the shell's side by base `normalize_spelling`; the backend word and its mode go as typed — the
-/// daemon folds and checks the id (ADR-0441).
+/// it is measured here at the shell's side by base `normalize_spelling`; the backend word goes as typed — the daemon folds
+/// and checks the id (ADR-0441) — and the mode goes in its wire name, `harness.list`'s words included (T-290).
 #[tokio::test]
 async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
-    for (word, mode) in [
-        ("codex", None),
-        ("Codex", Some("Terminal")),
-        ("CODEX", Some("StreamJson")),
-        ("Claude", None),
-        ("CLAUDE", None),
+    for (word, mode, wire_mode) in [
+        ("codex", None, None),
+        ("Codex", Some("Terminal"), Some("Terminal")),
+        ("CODEX", Some("StreamJson"), Some("StreamJson")),
+        ("Claude", Some("terminal"), Some("Terminal")),
+        ("CLAUDE", Some("chat"), Some("StreamJson")),
+        ("claude", None, None),
     ] {
         let (mut world, ports) = World::build();
         let receiver = InboundReceiver::new(
@@ -5366,7 +5368,7 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
         );
         let want = SpawnChoice {
             harness: word.to_string(),
-            mode: mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
+            mode: wire_mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
         };
         assert_eq!(backend, Some(want), "{word}: not forwarded as typed");
         answer
@@ -5896,7 +5898,7 @@ fn with_view(bridge: Arc<ViewCommandBridge>) -> (World, Arc<InboundReceiver>) {
 
 /// A shell table name is carried once, from the table, and names the daemon answers are not filtered by the shell (ADR-0270 decision 2). Hypothetical: the webview reports every shell table name, its own part (`tab.next`) and a daemon-answered name (`agent.spawn`) (today it reports only names with `help`).
 /// - Shell table names are reserved and drop out of the webview part; the packet carries them once from the table (the roster folds the same name in one packet without error, so carrying twice would silently diverge which owner wins).
-/// - Daemon-answered names are carried — that wall is the daemon's registration refusal (the shell does not know that vocabulary): `registering_a_name_this_daemon_answers_is_refused_as_a_conflict` in the daemon's `connection_core.rs`.
+/// - Daemon-answered names are carried — that wall is the daemon's registration refusal (the shell does not know that vocabulary): `registering_a_name_this_daemon_answers_is_refused_as_a_conflict` in the daemon's `connection_core/tests.rs`.
 /// The expected shell-table side is computed from every shell declaration, so it grows with the vocabulary.
 #[tokio::test]
 async fn the_registration_packet_carries_shell_names_once_and_leaves_daemon_names_to_the_daemon() {

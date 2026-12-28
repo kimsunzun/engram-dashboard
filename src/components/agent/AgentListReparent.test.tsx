@@ -2,7 +2,10 @@
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MoveHandler } from 'react-arborist'
+import type { MoveHandler, NodeRendererProps } from 'react-arborist'
+import type { ReactElement } from 'react'
+
+import type { AgentTreeNode } from './mergeTreeNodes'
 
 // ── clientFactory stub ──────────────────────────────────────────────────────────
 const clientMock = vi.hoisted(() => ({
@@ -48,20 +51,31 @@ const captured = vi.hoisted(() => ({
   onMove: undefined as ((a: MoveArgs) => void | Promise<void>) | undefined,
   disableDrag: undefined as ((data: unknown) => boolean) | undefined,
   disableDrop: undefined as ((a: DropArgs) => boolean) | undefined,
+  /** Draw the root rows with the tree's own row renderer — off: the callbacks alone. */
+  drawRows: false,
 }))
 vi.mock('react-arborist', () => ({
   Tree: (props: {
     onMove?: (a: MoveArgs) => void | Promise<void>
     disableDrag?: (data: unknown) => boolean
     disableDrop?: (a: DropArgs) => boolean
+    data?: readonly AgentTreeNode[]
+    children?: (props: NodeRendererProps<AgentTreeNode>) => ReactElement
   }) => {
     captured.onMove = props.onMove
     captured.disableDrag = props.disableDrag
     captured.disableDrop = props.disableDrop
-    return null
+    const Row = props.children
+    if (!captured.drawRows || Row === undefined) return null
+    return (props.data ?? []).map(data => {
+      const node = { id: data.id, data, level: 0, isOpen: true } as unknown as NodeRendererProps<AgentTreeNode>['node']
+      return <Row key={data.id} node={node} style={{}} tree={{ hasFocus: false } as never} />
+    })
   },
 }))
 
+import { OutcomeUnknownError } from '../../api/agentClient'
+import { t } from '../../i18n'
 import AgentList from './AgentList'
 import { useAgentStore } from '../../store/agentStore'
 import { usePeerStore } from '../../store/peerStore'
@@ -117,6 +131,7 @@ beforeEach(() => {
   captured.onMove = undefined
   captured.disableDrag = undefined
   captured.disableDrop = undefined
+  captured.drawRows = false
   useAgentStore.setState({
     agents: [], agentsLoaded: true, profiles: [], profilesLoaded: true, selectedAgentId: null,
   })
@@ -138,6 +153,20 @@ describe('drag reparent wiring (onMove → reparentProfile, ADR-0072 §5)', () =
     })
     expect(clientMock.reparentProfile).toHaveBeenCalledWith('B', 'A')
     expect(refreshProfilesMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a move whose answer was lost says it may still finish and re-reads the profiles', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    clientMock.reparentProfile.mockRejectedValueOnce(new OutcomeUnknownError('connection lost'))
+    captured.drawRows = true
+    useAgentStore.setState({ profiles: [profile('A', 'C:/a', 1), profile('B', 'C:/b', 2)] })
+    render(<AgentList />)
+    await act(async () => {
+      captured.onMove!(moveArgs('B', 'A'))
+    })
+    expect(document.querySelector('[data-agent-row="B"] [data-agent-row-error]')?.textContent).toBe(t('agent.reparentMayFinish'))
+    expect(refreshProfilesMock).toHaveBeenCalledTimes(1)
+    error.mockRestore()
   })
 
   it('drop to root (parentId=null) → reparentProfile(childId, null) root promotion', async () => {

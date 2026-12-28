@@ -58,6 +58,11 @@ export interface LibraryQuery<T> {
   isFetching: boolean
 }
 
+/** What a pane shows of a failed read — the shell rejects a command it could not send with bare text, which reaches `error` as it is. */
+export function readErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 const ROOT = 'library'
 
 function view<T>(q: UseQueryResult<T, Error>): LibraryQuery<T> {

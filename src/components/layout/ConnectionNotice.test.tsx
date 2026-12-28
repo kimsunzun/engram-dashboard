@@ -36,6 +36,7 @@ import { NoPcAdded } from '../../slots/settings/phoneLink/NoPcAdded'
 import { PHONE_ID, phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import type { PhoneLinkState } from '../../../src-tauri/bindings/PhoneLinkState'
+import { SHOW_AFTER_MS } from '../ui/daemonWait'
 import { setLanguage } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { ko } from '../../i18n/ko'
@@ -154,17 +155,20 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     expect(buttonNames()).toEqual(['Reconnect', 'Dismiss notice'])
   })
 
-  it('runs DaemonControl.start and shows 「connecting…」 disabled while it runs', async () => {
+  it('runs DaemonControl.start; the button is off at once and says 「reconnecting…」 once the start has run a second', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const run = deferred<unknown>()
     control.start.mockImplementation(() => run.promise)
     render(<ConnectionNotice actions />)
     emit('down', VERSION)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     expect(control.start).toHaveBeenCalledTimes(1)
-    const busy = screen.getByRole('button', { name: 'Reconnecting…' })
-    expect(busy.getAttribute('aria-disabled')).toBe('true')
-    fireEvent.click(busy)
+    const pressed = screen.getByRole('button', { name: 'Reconnect' })
+    expect(pressed.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(pressed)
     expect(control.start).toHaveBeenCalledTimes(1)
+    act(() => void vi.advanceTimersByTime(SHOW_AFTER_MS))
+    expect(screen.getByRole('button', { name: 'Reconnecting…' }).getAttribute('aria-disabled')).toBe('true')
     // The band stays while the start runs — the shell holds it.
     expect(screen.getByRole('alert').getAttribute('data-band')).toBe('version')
     await act(async () => {
@@ -172,6 +176,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
       await run.promise
     })
     expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
+    vi.useRealTimers()
   })
 
   it('the button comes back after a rejected start', async () => {
@@ -181,14 +186,14 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     render(<ConnectionNotice actions />)
     emit('down', PLAIN)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
-    expect(screen.getByRole('button', { name: 'Reconnecting…' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBe('true')
     const boom = new Error('no daemon')
     await act(async () => {
       run.reject(boom)
       await run.promise.catch(() => undefined)
     })
     expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
-    expect(warn).toHaveBeenCalledWith('[ConnectionNotice] reconnect failed:', boom)
+    expect(warn).toHaveBeenCalledWith('[reconnect] refused:', JSON.stringify('no daemon'))
     warn.mockRestore()
   })
 })
@@ -383,7 +388,7 @@ describe('ConnectionNotice — on a phone', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     commands.removePc.mockRejectedValueOnce('disk full')
     await press('Cancel')
-    expect(warn).toHaveBeenCalledWith('[ConnectionNotice] cancel failed:', 'disk full')
+    expect(warn).toHaveBeenCalledWith('[cancel] refused:', JSON.stringify('disk full'))
     expect(screen.getByRole('status').textContent).toBe('A problem on this phone: disk full')
     await press('Cancel')
     expect(commands.removePc).toHaveBeenCalledTimes(2)

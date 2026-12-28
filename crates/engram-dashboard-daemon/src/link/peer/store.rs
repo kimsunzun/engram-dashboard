@@ -4,8 +4,8 @@
 //!   the link starts are the callers' — this object only refuses what its state forbids.
 //!
 //! Invariants:
-//! - A key is created only on first need ([`PeerStore::ensure_identity`], which [`PeerStore::add`], [`PeerStore::set_network`] and
-//!   [`PeerStore::patch_network`] call; the other list writes need a ready state and so a key already) or by an explicit human choice ([`PeerStore::regenerate`],
+//! - A key is created only on first need ([`PeerStore::ensure_identity`], which [`PeerStore::add`] and [`PeerStore::patch_network`]
+//!   call; the other list writes need a ready state and so a key already) or by an explicit human choice ([`PeerStore::regenerate`],
 //!   [`PeerStore::start_fresh`], [`PeerStore::adopt`]) — never on load, never over a key that exists without a backup, never while the
 //!   trusted list names PCs without a key, never while the list file cannot be read or was written by a newer Engram (that refusal wins
 //!   over the adopt-or-fresh question).
@@ -19,7 +19,7 @@
 //!   phones★ ([`PeerStore::change`]): both lists are checked together, so a key is never in both.
 //! - While a key is loaded the identity lock for that ID is held — an account lock shared by this account's sessions on this machine,
 //!   which no other account can create or hold. Another holder means another Engram copy with this identity on this machine, and the
-//!   feature stays off. A lock that fails for an OS reason is gone without, and said so ([`PeerStore::lock_note`]; network duplicate
+//!   feature stays off. A lock that fails for an OS reason is gone without; [`PeerStore::lock_note`] holds why, and nothing shows it yet (network duplicate
 //!   detection still applies).
 //! - Nothing here logs: the secret and the MAC key never leave as text.
 
@@ -146,7 +146,7 @@ pub(crate) enum NotRunning {
 impl fmt::Display for NotRunning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch and a connection method (peer.setNetwork --enabled true and a method), then retry",
+            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch (peer.setNetwork --enabled true turns Same network on with it) or, if it is on already, a connection method, then retry",
             Self::Down => "the peer link is not running right now — nothing was done. It may be starting or restarting (then retry in a few seconds), its endpoint may have failed, the peer state may keep it off, or it stopped",
             Self::Stopping => "the peer link has stopped (the daemon is shutting down) — nothing was changed",
         })
@@ -632,7 +632,8 @@ impl PeerStore {
         Ok(Removal { removed, saved })
     }
 
-    /// Replaces the network settings. Creates the key on first need. `before_save` as [`PeerStore::patch_network`]'s.
+    /// Tests: replaces the network settings. Creates the key on first need. `before_save` as [`PeerStore::patch_network`]'s.
+    #[cfg(test)]
     pub(crate) fn set_network(
         &mut self,
         network: NetworkSettings,

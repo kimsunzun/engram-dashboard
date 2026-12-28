@@ -3,7 +3,7 @@
 //!
 //! ★No vendor names · policy (cooldown · deadline) here★ — the policy is the built-in plugin's guest (its usage probe spec, since S52.3b)
 //! and the vendor keys stay in `backend/native.rs` until T-263 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too —
-//! upstream string tools ([`display_text`]·[`has_word`]) · abnormal-result grounds and upstream original text
+//! abnormal-result grounds and upstream original text
 //! ([`UsageDetail`]·[`UpstreamText`]). The active-query seam
 //!   ([`UsageProbe`]·[`ProbeSpawner`]) and its real implementations ([`OsProbeSpawner`]·[`ScratchDir`]) are here too.
 // ADR-0004
@@ -24,7 +24,6 @@ pub use probe::{
 };
 pub use process::{OsProbeSpawner, KILL_WAIT};
 pub use scratch::{sweep_stale_scratch, ScratchDir};
-pub use text::{display_text, has_word};
 
 /// An opaque word that points at a vendor — the receiving side does not interpret it, only uses it as an entry key.
 ///

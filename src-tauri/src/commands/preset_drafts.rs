@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use engram_dashboard_command::ErrorCode;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -50,25 +51,35 @@ impl DaemonDrafts {
             Err(PinnedFailure::LinkChanged) => return Err(DaemonFailure::LinkChanged),
             Err(PinnedFailure::Failed(failure)) => (0, Err(failure)),
         };
-        let value =
-            crate::commands::launch_block::daemon_answer(reply).map_err(
-                |refusal| match refusal {
-                    SourceRefusal::Refused {
-                        code,
-                        message,
-                        args,
-                    } => DaemonFailure::Refused {
-                        code,
-                        message,
-                        args,
-                    },
-                    // Not sent, no answer, or an answer that could not be read — for a save the outcome is unknown either way.
-                    SourceRefusal::Unreachable(why) | SourceRefusal::Unreadable(why) => {
-                        DaemonFailure::NoAnswer(why)
-                    }
-                },
-            )?;
+        let value = crate::commands::launch_block::daemon_answer(reply).map_err(failure_of)?;
         Ok((link, value))
+    }
+}
+
+fn failure_of(refusal: SourceRefusal) -> DaemonFailure {
+    match refusal {
+        // The daemon's own "no outcome" answers: a save may still have been applied (the same two codes as `isNoAnswer` in
+        //   `src/lib/refusalCode.ts`).
+        SourceRefusal::Refused { code, message, .. }
+            if [ErrorCode::Timeout, ErrorCode::OutcomeUnknown]
+                .iter()
+                .any(|unknown| unknown.as_str() == code) =>
+        {
+            DaemonFailure::NoAnswer(format!("{code}: {message}"))
+        }
+        SourceRefusal::Refused {
+            code,
+            message,
+            args,
+        } => DaemonFailure::Refused {
+            code,
+            message,
+            args,
+        },
+        // Not sent, no answer, or an answer that could not be read — for a save the outcome is unknown either way.
+        SourceRefusal::Unreachable(why) | SourceRefusal::Unreadable(why) => {
+            DaemonFailure::NoAnswer(why)
+        }
     }
 }
 
@@ -432,5 +443,40 @@ mod tests {
         let log = Log::default();
         held_quit(&log).resume(1, |_job| Err("the event loop is gone"), take(&log, true));
         assert_eq!(*sync::lock(&log), ["rearm"]);
+    }
+
+    fn refused(code: &str) -> SourceRefusal {
+        SourceRefusal::Refused {
+            code: code.to_owned(),
+            message: "why".to_owned(),
+            args: None,
+        }
+    }
+
+    /// The daemon's own "no outcome" answers leave a save's outcome unknown, as a lost connection does; any other code is a refusal.
+    #[test]
+    fn an_answer_that_leaves_the_outcome_unknown_is_no_refusal() {
+        for code in ["TIMEOUT", "OUTCOME_UNKNOWN"] {
+            assert_eq!(
+                failure_of(refused(code)),
+                DaemonFailure::NoAnswer(format!("{code}: why"))
+            );
+        }
+        for code in ["NOT_FOUND", "CONFLICT", "INTERNAL"] {
+            assert_eq!(
+                failure_of(refused(code)),
+                DaemonFailure::Refused {
+                    code: code.to_owned(),
+                    message: "why".to_owned(),
+                    args: None,
+                }
+            );
+        }
+        for lost in [
+            SourceRefusal::Unreachable("lost".to_owned()),
+            SourceRefusal::Unreadable("lost".to_owned()),
+        ] {
+            assert_eq!(failure_of(lost), DaemonFailure::NoAnswer("lost".to_owned()));
+        }
     }
 }

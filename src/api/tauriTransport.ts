@@ -5,7 +5,7 @@
 //  ① control broadcast (list/status/profile/library): Rust `app.emit(event)` → `listen` → control InboundMessage.
 //  ② command upstream: `invoke('forward_daemon_command', { cmd })` → Rust → daemon WS.
 //  ③-a reply downstream (answer to ②): forward_daemon_command return (reply AgentEvent) → control InboundMessage.
-//  ③-b output downstream: per-window Tauri Channel (`subscribe_output` invoke) → raw bytes → decodeOutputFrame → output InboundMessage.
+//  ③-b output downstream: per-window Tauri Channel (`subscribe_output` invoke) → raw message of one or more frames → splitOutputMessage → decodeOutputFrame → output InboundMessage.
 //
 // Same shape as WsTransport: reply/output are raised as the same InboundMessage shape, so ProtocolClient (unmodified) does not know whether the carrier is WS or Tauri.
 //
@@ -22,6 +22,7 @@ import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
 import { OutcomeUnknownError, type ConnectionState, type UsageSnapshotPull } from './agentClient'
+import { splitOutputMessage } from './outputBatch'
 import type { InboundMessage, Transport } from './transport'
 import type { RuntimeSnapshot } from './types'
 import { decodeOutputFrame, decodeReplayMarker } from './wsFrame'
@@ -33,6 +34,22 @@ import { decodeOutputFrame, decodeReplayMarker } from './wsFrame'
  */
 export const SHELL_SENT_OUTCOME_UNKNOWN =
   'daemon disconnected — command sent, no reply received (outcome unknown; do not blindly retry side-effecting commands)'
+
+/**
+ * The start of the shell's rejection of a command the daemon did not answer within the shell's wait while the link stayed up; the seconds
+ * follow. The same declared text contract, with `reply_timeout_text` in that file (pinned by the same test).
+ */
+const SHELL_REPLY_TIMEOUT_START = 'daemon reply timeout — the connection is alive but the daemon sent no reply (over '
+
+/**
+ * The text of a shell command that waited on the daemon, typed: an `OutcomeUnknownError` when it is one of the shell's two texts that
+ * leave the outcome unknown, else `null`. ★A direct invoke whose rejection carries that text goes through this too★ (`spawn_into`) —
+ * untyped, its lost answer reads as a failure. `bare` as in `OutcomeUnknownError`.
+ */
+export function shellOutcomeUnknown(text: unknown, opts: { bare?: boolean } = {}): OutcomeUnknownError | null {
+  if (typeof text !== 'string') return null
+  return text === SHELL_SENT_OUTCOME_UNKNOWN || text.startsWith(SHELL_REPLY_TIMEOUT_START) ? new OutcomeUnknownError(text, opts) : null
+}
 
 // Field names of the two usage payloads the shell gives the webview — no ts bindings (elements are protocol types), so matched by hand. Canonical =
 //   `src-tauri/src/commands/usage.rs` `UsageSnapshotReply` · `src-tauri/src/daemon_client/events.rs` `UsageLimitsUpdatedPayload`. A renamed field silently becomes `undefined` here.
@@ -116,8 +133,8 @@ export class TauriTransport implements Transport {
   private unlisten: Array<() => void> = []
 
   // Output Channel (③-b): the per-window Channel carrying all agent output of this window (agent_id tag embedded in the frame), registered once in the Rust registry
-  //   with `subscribe_output` on connected. Receives raw bytes, raises them via decodeOutputFrame. #13133: cleanup is `delete channel.onmessage`, not a null assignment.
-  private outputChannel: Channel<ArrayBuffer> | null = null
+  //   with `subscribe_output` on connected. Receives raw messages of frames (`outputBatch.ts`), raises each frame via decodeOutputFrame. #13133: cleanup is `delete channel.onmessage`, not a null assignment.
+  private outputChannel: Channel<ArrayBuffer | number[]> | null = null
 
   // ★Output Channel registration single-flight (FIX 6)★: overlapping registrations each make a Channel and drop the one before; if an older invoke reaches Rust *later* (the arrival order is
   //   uncontrollable), Rust keeps a Channel this transport has dropped, and only the no-op detach (`doRegisterOutputChannel`) lets its frames through. So registration is serialized: in progress the promise is shared,
@@ -365,7 +382,7 @@ export class TauriTransport implements Transport {
 
   // ── output Channel registration (③-b, HIGH-1) ───────────────────────────────────────────
   // Makes this window's per-window output Channel and registers it in the Rust registry with `subscribe_output`; the Rust connection task fans out all agent output of the window
-  // as raw bytes through it, decoded with decodeOutputFrame and raised as an output InboundMessage (same shape as the WsTransport binary arm).
+  // through it as raw messages of frames, each frame decoded with decodeOutputFrame and raised as an output InboundMessage (same shape as the WsTransport binary arm).
   //
   // ★Idempotent (Fix-C ①·④)★: may be called on every connected transition (first connection · Rust-internal reconnect · reload self-heal); re-registering overwrites the same window_label
   //   in Rust (agent.rs subscribe_output drops the old WindowEntry). The previous outputChannel onmessage is cleaned up first with delete (#13133 — not a null assignment),
@@ -404,41 +421,52 @@ export class TauriTransport implements Transport {
       delete (this.outputChannel as { onmessage?: unknown }).onmessage
       this.outputChannel = null
     }
-    const channel = new Channel<ArrayBuffer>()
-    channel.onmessage = (raw: ArrayBuffer) => {
-      // raw = Rust Response::new(frame bytes). Two kinds share the Channel (ADR-0046 — markers take the same path, so order after the replay tail is preserved):
-      //   - daemon output frame: [tag0/1][agentId:16][epoch:4][seq:8][payload]
-      //   - replay boundary marker: [tag255][agentId:16][epoch:4][gen:8][flags:1][replay_from:8]
-      // Check for the marker first; a marker (tag=255) is normalized into a replayBoundary (not exposed on the public surface).
-      const marker = decodeReplayMarker(raw)
-      if (marker) {
-        this.messageCb?.({
-          kind: 'replayBoundary',
-          agentId: marker.agentId,
-          epoch: marker.epoch,
-          gen: marker.gen,
-          truncated: marker.truncated,
-          failed: marker.failed,
-          continuesConversation: marker.continuesConversation,
-          replayFrom: marker.replayFrom,
-        })
-        return
+    const channel = new Channel<ArrayBuffer | number[]>()
+    channel.onmessage = (raw) => {
+      for (const frame of splitOutputMessage(raw)) {
+        // ★No throw leaves onmessage★: `@tauri-apps/api` 2.11.0 raises the Channel's message index only after onmessage returns, so a throw here ends the Channel for good.
+        try {
+          this.raiseOutputFrame(frame)
+        } catch (e) {
+          console.error('[TauriTransport] an output frame was not handled:', e)
+        }
       }
-      const f = decodeOutputFrame(raw)
-      if (!f) return
-      this.messageCb?.({
-        kind: 'output',
-        tag: f.tag, // frame kind (0 terminal / 1 structured) — same shape as the WsTransport binary arm.
-        agentId: f.agentId,
-        epoch: f.epoch,
-        seq: f.seq,
-        bytes: f.payload,
-      })
     }
     this.outputChannel = channel
     // window_label is injected automatically by Rust from the calling webview (agent.rs subscribe_output: tauri::Window).
     await invoke('subscribe_output', { channel })
     if (myGen === this.generation) this.outputChannelRegistered = true
+  }
+
+  // Two kinds share the Channel (ADR-0046 — markers take the same path, so order after the replay tail is preserved):
+  //   - daemon output frame: [tag0/1][agentId:16][epoch:4][seq:8][payload]
+  //   - replay boundary marker: [tag255][agentId:16][epoch:4][gen:8][flags:1][replay_from:8]
+  // Check for the marker first; a marker (tag=255) is normalized into a replayBoundary (not exposed on the public surface).
+  private raiseOutputFrame(raw: ArrayBuffer): void {
+    const marker = decodeReplayMarker(raw)
+    if (marker) {
+      this.messageCb?.({
+        kind: 'replayBoundary',
+        agentId: marker.agentId,
+        epoch: marker.epoch,
+        gen: marker.gen,
+        truncated: marker.truncated,
+        failed: marker.failed,
+        continuesConversation: marker.continuesConversation,
+        replayFrom: marker.replayFrom,
+      })
+      return
+    }
+    const f = decodeOutputFrame(raw)
+    if (!f) return
+    this.messageCb?.({
+      kind: 'output',
+      tag: f.tag, // frame kind (0 terminal / 1 structured) — same shape as the WsTransport binary arm.
+      agentId: f.agentId,
+      epoch: f.epoch,
+      seq: f.seq,
+      bytes: f.payload,
+    })
   }
 
   /**
@@ -533,7 +561,7 @@ export class TauriTransport implements Transport {
         }
       },
       (e: unknown) => {
-        throw e === SHELL_SENT_OUTCOME_UNKNOWN ? new OutcomeUnknownError(e, { bare: true }) : e
+        throw shellOutcomeUnknown(e, { bare: true }) ?? e
       },
     )
   }

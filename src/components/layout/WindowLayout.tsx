@@ -14,7 +14,7 @@ import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 
 import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
-import { fireAndForget } from '../../commands/dispatch'
+import { reportClickFailure, runAutomatic } from '../../commands/dispatch'
 import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
@@ -255,7 +255,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
     }
     closingRef.current = true
     // The human path labels this hide origin `user` (ADR-0456); `if_empty` never hides main (it closes this pop-out or keeps it), so the label has no effect here.
-    fireAndForget('window.close', { window: windowId, if_empty: true })
+    runAutomatic('window.close', { window: windowId, if_empty: true })
   }, [win, normal, label])
 
   // ★The frame is the same on every screen — title row → area (first = notice layer) → screen content★. With the OS frame removed, the loading · boot failure screens also need a title row (window buttons · draggable area) so the window can be moved and closed; the notice layer must sit at the same place on every screen so the memory of closing with ✕ remains (`notices` doc).
@@ -310,18 +310,20 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             titleRow={titleRowRef}
             tabs={tabs}
             active={active}
-            onSwitch={viewId => void switchTab(label, viewId).catch(e => console.error('[switchTab]', e))}
-            onCreate={() => void createTab(label).catch(e => console.error('[createTab]', e))}
+            onSwitch={viewId => void switchTab(label, viewId).catch(e => reportClickFailure('tab.switch', e))}
+            onCreate={() => void createTab(label).catch(e => reportClickFailure('tab.create', e))}
             // ADR-0512 · ADR-0338 decision 10: the tab ✕ asks twice when both apply — first the unsaved settings edits, through the same seam
             //   as the registry's leave commands, then the dirty preset drafts that tab shows. Cancel in either keeps the tab.
             onClose={viewId =>
               void confirmLeave(tabSlotIds(viewId))
                 .then(leave => (leave ? closeAsking(tabCanvas(viewId), () => closeTab(label, viewId)) : undefined))
-                .catch(e => console.error('[closeTab]', e))
+                .catch(async e => {
+                  // The second click of a double click can land before the first close is drawn: its tab is gone, as asked.
+                  if (await tabGone(label, viewId)) console.debug('[closeTab] already closed:', viewId)
+                  else reportClickFailure('tab.close', e)
+                })
             }
-            onRename={(viewId, name) =>
-              void renameTab(viewId, name).catch(e => console.error('[renameTab]', e))
-            }
+            onRename={renameTab}
             canvas={canvasOf}
             unsaved={unsavedTabs}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
@@ -349,6 +351,16 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       <LeavePrompt label={label} />
     </div>
   )
+}
+
+/** Whether the shell no longer lists tab `viewId` in window `label` — asked of the shell, as this window may not have received the change yet; no answer = `false`. */
+async function tabGone(label: string, viewId: string): Promise<boolean> {
+  try {
+    const { tabs } = await invoke<WindowTabsPayload>('list_tabs', { window: label })
+    return !tabs.some(tab => tab.id === viewId)
+  } catch {
+    return false
+  }
 }
 
 // The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's row height · maximize button follow the window state.

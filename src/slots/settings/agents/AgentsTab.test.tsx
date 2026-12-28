@@ -167,15 +167,45 @@ describe('AgentsTab', () => {
     expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([0, false])
   })
 
-  it('a refused reset shows the reason in its row and leaves the button usable', async () => {
-    push('detach-default')
-    render(<AgentsTab />)
-    ipc.invoke.mockImplementationOnce(async () => {
-      throw 'could not write the settings file: disk full'
-    })
-    fireEvent.click(button())
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
-    expect(off()).toBe(false)
+  // ADR-0519: logged under the name of this action.
+  it('a refused reset shows the reason in its row, is logged once and leaves the button usable; the line goes once none is hidden', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      push('detach-default')
+      render(<AgentsTab />)
+      ipc.invoke.mockImplementationOnce(async () => {
+        throw 'could not write the settings file: disk full'
+      })
+      fireEvent.click(button())
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
+      expect(off()).toBe(false)
+      expect(warn.mock.calls).toEqual([['[resetHidden] refused:', JSON.stringify('could not write the settings file: disk full')]])
+      push('detach-default,mount-remove')
+      expect(screen.queryByRole('alert')).not.toBeNull()
+      push('')
+      expect(screen.queryByRole('alert')).toBeNull()
+      push('detach-default')
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('none hidden any more by the time the refusal comes: no line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      push('detach-default')
+      render(<AgentsTab />)
+      let refuse = (_why: string) => {}
+      ipc.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
+      fireEvent.click(button())
+      push('')
+      await act(async () => refuse('disk full'))
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

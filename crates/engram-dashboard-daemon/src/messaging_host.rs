@@ -1657,7 +1657,7 @@ mod tests {
         #[test]
         fn a_live_namesake_does_not_hide_a_dormant_profile_with_the_same_name() {
             // By name a live namesake wins, so the dormancy axis never reaches the outcome; `@all` expands by id so a dormant namesake gets its own share
-            //   (`service.rs::a_live_agent_wins_over_a_dormant_namesake` · ADR-0309) — a regression removing by the name axis silently loses it.
+            //   (`service/tests.rs::a_live_agent_wins_over_a_dormant_namesake` · ADR-0309) — a regression removing by the name axis silently loses it.
             let manager = manager("live-namesake");
             let port = ManagerDeliveryPort::new(manager.clone());
             let info = manager

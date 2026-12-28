@@ -188,7 +188,7 @@ function runtimeEntry(row: RuntimeEntryRow): RuntimeEntry {
   }
 }
 
-/** The `runtime.status` answer as the `RuntimeChanged` snapshot it mirrors (`runtime_status_ok` in the agent crate's commands.rs). */
+/** The `runtime.status` answer as the `RuntimeChanged` snapshot it mirrors (`runtime_status_ok` in the agent crate's commands/runtime_status.rs). */
 function runtimeSnapshot(ok: RuntimeStatusOk): RuntimeSnapshot {
   return {
     revision: Number(ok.revision),
@@ -243,7 +243,7 @@ export class ProtocolClient implements AgentClient {
       } else if (s !== 'connected' && prev === 'connected') {
         // Every entry is refused at once (a late reply then finds nothing — a stale roster pull must not land after the drop), except a
         //   `peerCommand` still sending: its send says whether the command went out (the shell's not-sent / not-connected rejection =
-        //   failed, its sent-without-reply = outcome unknown — `TauriTransport.send`; completed with no reply matched = outcome unknown,
+        //   failed, its sent-without-reply or reply timeout = outcome unknown — `TauriTransport.send`; completed with no reply matched = outcome unknown,
         //   `sendCompleted`), bounded by its deadline. A refused entry was handed to the transport, so its outcome is unknown.
         const lost = new OutcomeUnknownError('connection lost')
         for (const [id, p] of this.pending) {

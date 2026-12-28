@@ -107,6 +107,10 @@ export const en = {
     rowKill: 'Stop', // Running row.
     rowRename: 'Rename', // Running/reserved row (ADR-0061).
     rowRestart: 'Restart (coming soon)', // Disabled — no backend command yet.
+    // The question before a delete; its button is `rowCancelReserved`.
+    deleteTitle: 'Delete “{name}”?',
+    deleteBody: 'This cannot be undone.',
+    deleteBodyWithChildren: 'This cannot be undone. The agents under it are not deleted; they move up one level.',
     doubleClickToActivate: 'Double-click to activate (spawn).', // Reserved-row title hint.
     // Row glyph (spinning) while waiting for the answer — hover text and accessible name. Reading the optimistic `Running`
     //   aloud would bring back by sound the lie removed from the screen, so this span replaces the status word.
@@ -137,6 +141,12 @@ export const en = {
     cancelReservedFailed: 'Delete failed: {err}', // Same word as rowCancelReserved.
     renameFailed: 'Rename failed: {err}', // ADR-0061.
     reparentFailed: 'Move failed: {err}', // ADR-0072 tree hierarchy — drag to reparent.
+    // The same actions when the answer was lost — the action may have been applied; the profile list is re-read (as `agentTree.duplicateMayFinish`).
+    activateMayFinish: 'Activation may still finish — check the tree.',
+    killMayFinish: 'Stop may still finish — check the tree.',
+    cancelReservedMayFinish: 'Delete may still finish — check the tree.',
+    renameMayFinish: 'Rename may still finish — check the tree.',
+    reparentMayFinish: 'Move may still finish — check the tree.',
     rename: 'Rename agent', // LLM control — RenameProfile.
     cancelQueuedInput: 'Remove queued input from the list', // ADR-0231 — the same command as the list ✕.
     interrupt: 'Interrupt response',
@@ -167,9 +177,9 @@ export const en = {
     loadFailed: 'Could not load the reference graph: {err}',
     refreshFailed: 'Refresh failed: {err}',
     minimap: 'Graph overview',
-    // React Flow's screen-reader descriptions (its `ariaLabelConfig`) — React Flow's own default wording, copied unchanged.
-    nodeDescription:
-      'Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.',
+    // React Flow's screen-reader descriptions (its `ariaLabelConfig`). The node's names the default keys on a focused node
+    //   (`commands/referenceGraphCommands.ts`); the edge's is React Flow's own default wording (no edge takes the focus here).
+    nodeDescription: 'Press enter to select a node. Press space or shift+enter to show only that node and what it is linked to.',
     edgeDescription: 'Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.',
     mountMissing: 'Mount missing',
     mountUnreadable: 'Mount unreadable',
@@ -346,7 +356,8 @@ export const en = {
     //   unreadable · a `state.json` saved by a newer version · the copy could not be made), so no file name is given.
     rejectWarningNotSaving:
       'This session is not being saved. Choosing "Start new session" keeps the saved session, and you will be asked again the next time the app starts.',
-    working: 'Working…',
+    accepting: 'Restoring…', // The pressed answer's button once it has waited a second (settings-ui-conventions rule 6).
+    rejecting: 'Starting…',
     // Error kinds are not told apart — the shell's error string is not a contract that carries the kind.
     answerFailed: 'Could not apply your choice. Try again in a moment.',
     stateFileUnreadable:
@@ -401,6 +412,7 @@ export const en = {
     setCommand: 'Set keyboard shortcut',
     resetCommand: 'Reset keyboard shortcuts',
     keyRunFailed: 'Shortcut {key} ({command}) failed: {error}',
+    keyRunMayFinish: 'Shortcut {key} ({command}) may still finish — check before trying again.', // Its answer was lost.
     dismissKeyRunFailed: 'Dismiss shortcut notice',
     rowsSkipped:
       'Some entries in keybindings.json were not applied ({count}). Ask an agent to check them with keybindings.list.',
@@ -522,7 +534,7 @@ export const en = {
     newKeyTitle: 'Make a new ID key?',
     newKeyBody: 'This PC’s ID changes. Every other PC must remove the old ID and add this PC again.',
     newKeyConfirm: 'Make a new key',
-    turnOnHint: 'Turn on “Connect with other PCs” and a connection method to connect.',
+    turnOnHint: 'Turn on “Connect with other PCs” to connect. If it is on, turn on a connection method.',
     tryAgain: 'Try again',
     // The add and edit dialogs.
     idHint: 'On the other PC, copy the ID from Settings › PC connection › This PC.',
@@ -608,7 +620,7 @@ export const en = {
     reaskedPending: 'Nothing was changed — the same change is already waiting as another request.',
     reaskedNotAsked: 'Nothing was changed — this request would now do something else, and it couldn’t be asked again.',
     questionChanged: 'The question changed before your answer arrived, so nothing was done. Read it again.',
-    refusalLinkOff: 'Turn on “Connect with other PCs” and a connection method, then try again.',
+    refusalLinkOff: 'Turn on “Connect with other PCs”, or a connection method if it is on, then try again.',
     refusalLinkDown: 'PC connection isn’t running right now.',
     refusalCheckValue: 'Check the value and try again.',
     refusalNotListed: 'It’s no longer in the list.',
@@ -956,10 +968,9 @@ export const en = {
     usedBy: 'Used by {n} agents',
     usedByOne: 'Used by 1 agent',
     unsaved: 'Unsaved changes',
-    undo: 'Undo (Ctrl+Z)',
-    redo: 'Redo (Ctrl+Shift+Z)',
+    undo: 'Undo', // The tooltips add the key that runs it (`withKey`, ADR-0535).
+    redo: 'Redo',
     save: 'Save',
-    saveTooltip: 'Save (Ctrl+S)',
     lock: 'Keep this preset in the editor', // ADR-0524: the padlock before the name — its icon (open / closed) is the only cue.
     lockFailed: 'The lock did not change: {why}',
     unlockFailed: 'This preset is gone, but its lock could not be released: {why}', // ADR-0524 d3: sent again on the next read.
@@ -973,6 +984,7 @@ export const en = {
     whyNotFound: 'the preset is no longer there (moved, renamed or deleted)',
     whyLibraryUnavailable: 'its library folder cannot be read',
     whyGenerationStale: 'the library folders changed since this preset was read',
+    whyRevMismatch: 'the file changed during the save — save again',
     whyOther: 'refused ({code})',
     loading: 'Loading…',
     add: 'Add to {section}',
@@ -1349,6 +1361,12 @@ export const en = {
     unreadable: 'The PC could not open this folder.',
     badPath: 'Type the full path of a folder, such as C:\\work.',
     failed: 'Could not read the folders: {why}',
+  },
+  // The band of a click whose command failed or whose answer was lost (`KeybindingNotices.tsx`); a key's are `keybindings.keyRunFailed` · `keyRunMayFinish`.
+  commandFailure: {
+    failed: '{command} failed: {error}',
+    mayFinish: '{command} may still finish — check before trying again.',
+    dismiss: 'Dismiss notice',
   },
 } as const
 

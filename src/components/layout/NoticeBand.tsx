@@ -12,8 +12,8 @@ import { Button, IconButton } from '../ui/Button'
 interface Props {
   severity: 'danger' | 'warning'
   role: 'alert' | 'status'
-  /** The band's own button; `busy` = its action runs, the button is off. */
-  action?: { label: string; busy: boolean; onClick: () => void }
+  /** The band's own button; `busy` = its action runs, the button is off — the waiting label is the caller's (`WaitLabel`). */
+  action?: { label: ReactNode; busy: boolean; onClick: () => void }
   /** Accessible name of ✕. */
   dismissLabel: string
   onDismiss: () => void
@@ -50,7 +50,7 @@ export default function NoticeBand({ severity, role, action, dismissLabel, onDis
         <div className="min-w-0 py-0.5">{children}</div>
       </div>
       {action !== undefined && (
-        <Button small className="shrink-0" busy={action.busy} onClick={action.onClick}>
+        <Button small className="shrink-0" disabled={action.busy} aria-busy={action.busy || undefined} onClick={action.onClick}>
           {action.label}
         </Button>
       )}

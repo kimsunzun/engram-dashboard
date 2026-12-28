@@ -93,6 +93,9 @@ export const ko = {
     rowKill: '종료', // running row.
     rowRename: '이름 변경', // running/reserved row (ADR-0061 enrichment).
     rowRestart: '재시작 (준비 중)', // Disabled because there is no backend command.
+    deleteTitle: '「{name}」 에이전트를 삭제할까요?',
+    deleteBody: '되돌릴 수 없습니다.',
+    deleteBodyWithChildren: '되돌릴 수 없습니다. 그 아래 에이전트는 삭제되지 않고 한 단계 위로 올라갑니다.',
     doubleClickToActivate: '더블클릭으로 활성화(spawn)', // reserved row title hint.
     // Row glyph hover text / spoken name while waiting for the answer: reading the optimistic `Running` would restore by sound the lie removed from the screen.
     glyphPending: '진행 중…',
@@ -120,6 +123,11 @@ export const ko = {
     cancelReservedFailed: '삭제 실패: {err}', // Same vocabulary as rowCancelReserved ('삭제'). // hangul-ok
     renameFailed: '이름 변경 실패: {err}', // ADR-0061 enrichment.
     reparentFailed: '이동 실패: {err}', // ADR-0072 tree hierarchy — drag reparenting.
+    activateMayFinish: '활성화가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    killMayFinish: '종료가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    cancelReservedMayFinish: '삭제가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    renameMayFinish: '이름 변경이 아직 끝날 수 있습니다 — 트리를 확인하세요.',
+    reparentMayFinish: '이동이 아직 끝날 수 있습니다 — 트리를 확인하세요.',
     rename: '에이전트 이름 변경', // §5 LLM control — RenameProfile.
     cancelQueuedInput: '대기 입력을 목록에서 빼기', // ADR-0231 — the same command as the list ✕.
     interrupt: '응답 중단',
@@ -149,8 +157,7 @@ export const ko = {
     loadFailed: '참조 그래프를 불러오지 못했습니다: {err}',
     refreshFailed: '새로고침 실패: {err}',
     minimap: '그래프 개요',
-    nodeDescription:
-      'Enter 키 또는 스페이스바를 눌러 노드를 선택합니다. 그런 다음 화살표 키로 노드를 이동할 수 있습니다. Delete 키를 눌러 노드를 제거하고 Esc 키를 눌러 취소합니다.',
+    nodeDescription: 'Enter 키를 눌러 노드를 선택합니다. 스페이스바 또는 Shift+Enter 키를 누르면 그 노드와 연결된 항목만 표시합니다.',
     edgeDescription:
       'Enter 키 또는 스페이스바를 눌러 연결선을 선택합니다. 그런 다음 Delete 키를 눌러 연결선을 제거하거나 Esc 키를 눌러 취소할 수 있습니다.',
     mountMissing: '마운트 없음',
@@ -307,7 +314,8 @@ export const ko = {
     // `durable:false` — this run saves nothing, so a refusal cannot delete the copy. Several causes (unreadable `state.json` · one saved by a newer version · copy not made), so no file name.
     rejectWarningNotSaving:
       '이번 실행은 화면 상태를 저장하지 않습니다. 「새로 시작」을 골라도 저장된 이전 화면은 그대로 남고, 다음 실행 때 다시 묻습니다.',
-    working: '처리 중…',
+    accepting: '복원하는 중…',
+    rejecting: '시작하는 중…',
     // Error kinds are not told apart — the shell's error string is not a contract that carries the kind.
     answerFailed: '답을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
     stateFileUnreadable:
@@ -355,6 +363,7 @@ export const ko = {
     setCommand: '단축키 지정',
     resetCommand: '단축키 초기화',
     keyRunFailed: '단축키 {key}({command}) 실행 실패: {error}',
+    keyRunMayFinish: '단축키 {key}({command}) 실행이 아직 끝날 수 있습니다 — 다시 시도하기 전에 확인하세요.',
     dismissKeyRunFailed: '단축키 알림 닫기',
     rowsSkipped: 'keybindings.json의 일부 항목이 적용되지 않았습니다({count}개). 에이전트에게 keybindings.list로 확인해 달라고 하세요.',
     fileNewer: 'keybindings.json이 이 앱의 더 새 버전으로 저장되어 단축키 변경이 적용되지 않았습니다. 파일은 그대로 둡니다.',
@@ -465,7 +474,7 @@ export const ko = {
     newKeyTitle: '새 ID 키를 만들까요?',
     newKeyBody: '이 PC의 ID가 바뀝니다. 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.',
     newKeyConfirm: '새 키 만들기',
-    turnOnHint: '연결하려면 「다른 PC와 연결」과 연결 방법을 켜세요.',
+    turnOnHint: '연결하려면 「다른 PC와 연결」을 켜세요. 이미 켜져 있으면 연결 방법을 하나 켜세요.',
     tryAgain: '다시 시도',
     idHint: '상대 PC의 설정 › PC 연결 › 이 PC에서 ID를 복사해 오세요.',
     nameHelp: '목록과 메일 주소(에이전트@{name})에 쓰는 이름입니다.',
@@ -541,7 +550,7 @@ export const ko = {
     reaskedPending: '바뀐 것은 없습니다 — 같은 변경이 이미 다른 요청으로 대기 중입니다.',
     reaskedNotAsked: '바뀐 것은 없습니다 — 이 요청이 이제 다른 일을 하게 되었지만 다시 묻지 못했습니다.',
     questionChanged: '답변이 도착하기 전에 질문이 바뀌어 아무것도 하지 않았습니다. 다시 읽어 보세요.',
-    refusalLinkOff: '「다른 PC와 연결」과 연결 방법을 켠 뒤 다시 시도하세요.',
+    refusalLinkOff: '「다른 PC와 연결」을 켜거나, 이미 켜져 있으면 연결 방법을 하나 켠 뒤 다시 시도하세요.',
     refusalLinkDown: '지금은 PC 연결이 실행되고 있지 않습니다.',
     refusalCheckValue: '값을 확인하고 다시 시도하세요.',
     refusalNotListed: '더 이상 목록에 없습니다.',
@@ -751,10 +760,10 @@ export const ko = {
     name: '이름',
     renameTitle: '{name} 이름 바꾸기',
     renameConfirm: '이름 바꾸기',
-    removeTitle: "'{name}'을(를) 라이브러리에서 제거할까요?",
+    removeTitle: '「{name}」를 라이브러리에서 제거할까요?',
     removeBody: '파일은 삭제되지 않습니다.',
     removeConfirm: '제거',
-    planTitle: "'{from}'의 이름을 '{to}'(으)로 바꿀까요?",
+    planTitle: '「{from}」의 이름을 「{to}」로 바꿀까요?',
     planChanged: '그 사이 라이브러리가 바뀌어 새로 만든 계획입니다.',
     planFiles: '아래 프리셋 파일을 새 이름으로 고쳐 씁니다. 파일 전체를 다시 쓰므로 주석과 따옴표 모양은 유지되지 않습니다:',
     planGit: '(git 작업 트리 안)',
@@ -878,10 +887,9 @@ export const ko = {
     usedBy: '에이전트 {n}개에서 참조 중',
     usedByOne: '에이전트 1개에서 참조 중',
     unsaved: '저장하지 않은 변경',
-    undo: '실행 취소 (Ctrl+Z)',
-    redo: '다시 실행 (Ctrl+Shift+Z)',
+    undo: '실행 취소',
+    redo: '다시 실행',
     save: '저장',
-    saveTooltip: '저장 (Ctrl+S)',
     lock: '이 프리셋 고정',
     lockFailed: '고정을 바꾸지 못했습니다: {why}',
     unlockFailed: '이 프리셋이 사라졌지만 고정을 풀지 못했습니다: {why}',
@@ -895,6 +903,7 @@ export const ko = {
     whyNotFound: '프리셋이 더 이상 없습니다(옮겨졌거나 이름이 바뀌었거나 삭제됨)',
     whyLibraryUnavailable: '라이브러리 폴더를 읽을 수 없습니다',
     whyGenerationStale: '이 프리셋을 읽은 뒤 라이브러리 폴더가 바뀌었습니다',
+    whyRevMismatch: '저장하는 동안 파일이 바뀌었습니다 — 다시 저장하세요',
     whyOther: '거부됨 ({code})',
     loading: '불러오는 중…',
     add: '{section}에 추가',
@@ -1257,6 +1266,11 @@ export const ko = {
     unreadable: 'PC에서 이 폴더를 열지 못했습니다.',
     badPath: '폴더의 전체 경로를 입력하세요. 예: C:\\work',
     failed: '폴더를 읽지 못했습니다: {why}',
+  },
+  commandFailure: {
+    failed: '{command} 실패: {error}',
+    mayFinish: '{command} 실행이 아직 끝날 수 있습니다 — 다시 시도하기 전에 확인하세요.',
+    dismiss: '알림 닫기',
   },
 } as const
 

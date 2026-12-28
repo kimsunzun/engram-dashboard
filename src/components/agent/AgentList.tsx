@@ -6,7 +6,7 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete) — the shared `ContextMenu`, also opened from the keyboard on the focused row
+//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first) — the shared `ContextMenu`, also opened from the keyboard on the focused row
 //!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
@@ -55,8 +55,10 @@ import { selectOpenTarget } from './selectOpenTarget'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { DIMMED } from '../ui/dimmed'
+import { returnFocus } from '../ui/returnFocus'
 import { t } from '../../i18n'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
@@ -73,6 +75,14 @@ type RowMenu = {
   kind: 'running' | 'reserved' | 'remote'
 }
 
+/** The line of an agent action whose answer was lost, by action. */
+type MayFinishKey =
+  | 'agent.activateMayFinish'
+  | 'agent.killMayFinish'
+  | 'agent.cancelReservedMayFinish'
+  | 'agent.renameMayFinish'
+  | 'agent.reparentMayFinish'
+
 /** A row's action failure, untranslated — the message is made where shown (`rowErrorText`) so it follows a language switch (ADR-0373). `err` is the raw error as text. */
 type RowError =
   | {
@@ -82,6 +92,7 @@ type RowError =
         | 'agentTree.duplicateMayFinish'
         // On a row of another PC's agent.
         | 'agentTree.copyMailAddressFailed'
+        | MayFinishKey
     }
   | {
       key:
@@ -571,6 +582,10 @@ export default function AgentList() {
   const rowHeight = useRowHeight(ROW_HEIGHT)
   /** The agent whose new parent is being chosen (`MoveUnderPicker`). */
   const [movingId, setMovingId] = useState<string | null>(null)
+  /** The agent whose delete question is open. */
+  const [deleting, setDeleting] = useState<string | null>(null)
+  /** What had the focus when that question opened. */
+  const deleteOpener = useRef<Element | null>(null)
   // Prefix of the ids a row's accessible description points at — unique per tree (two trees can show the same agent).
   const idPrefix = useId()
   // ★react-arborist (react-window) requires explicit width/height★: track the container's measured size with ResizeObserver; jsdom has no ResizeObserver, so the initial value is non-zero and rows draw from the first render (tests observe data-agent-row).
@@ -685,6 +700,20 @@ export default function AgentList() {
     if (rowMenu && ![...flatRows, ...remoteAgents].some(r => r.id === rowMenu.agentId)) setRowMenu(null)
   }, [rowMenu, flatRows, remoteAgents])
 
+  // The stopped agent the delete question is about, as the tree has it now: a rename made elsewhere shows in the question, and an agent
+  //   deleted or started elsewhere takes the question away for good — only a stopped one can be deleted here.
+  const deletingNode = deleting === null ? undefined : flatRows.find(r => r.id === deleting && r.kind === 'reserved')
+  useLayoutEffect(() => {
+    if (deleting !== null && deletingNode === undefined) setDeleting(null)
+  })
+  // Passive: the dialog has unmounted by then and the window takes the focus again.
+  useEffect(() => {
+    const opener = deleteOpener.current
+    if (deleting !== null || opener === null) return
+    deleteOpener.current = null
+    returnFocus(opener, null, () => treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null)
+  }, [deleting])
+
   const beginInFlight = (id: string): boolean => {
     if (busyRef.current.has(id)) return false
     busyRef.current.add(id)
@@ -717,6 +746,17 @@ export default function AgentList() {
       return next
     })
 
+  /**
+   * Whether `e` is a lost answer (past the shell's wait, the connection dropped): the action may have been applied, so the row says that
+   * instead of "failed" and the profile list is read again. `false` = a real failure, left to the caller.
+   */
+  const answerLost = (agentId: string, tag: string, e: unknown, key: MayFinishKey): boolean => {
+    if (!isNoAnswer(e)) return false
+    setError(agentId, { key })
+    refreshProfiles().catch(err => console.error(`[refreshProfiles] after ${tag} agent=${agentId}`, err))
+    return true
+  }
+
   // Activate a reserved node (spawnProfile) — same restore UX as AgentTree.
   // ★Make the row say what the answer says★: double-click → `pending` (spinner) until the answer arrives → on refusal `rejected` (forbidden marker) at once, on success drop the marker and return to the usual status glyph. Green only after activation actually succeeded.
   const activateReserved = (agentId: string) => {
@@ -739,6 +779,7 @@ export default function AgentList() {
       e => {
         endLaunch()
         console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
+        if (answerLost(agentId, 'spawnProfile', e, 'agent.activateMayFinish')) return
         launchRefused(agentId, e, true)
       },
     )
@@ -908,9 +949,16 @@ export default function AgentList() {
       .killAgent(agentId)
       .catch(e => {
         console.error('[kill]', e)
+        if (answerLost(agentId, 'kill', e, 'agent.killMayFinish')) return
         setError(agentId, { key: 'agent.killFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
+  }
+
+  /** "Delete" asks every time: a deleted agent cannot be brought back. */
+  const askDelete = (agentId: string) => {
+    deleteOpener.current = document.activeElement
+    setDeleting(agentId)
   }
 
   // Cancel reservation (delete) — remove the reserved profile from the daemon (agentClient.deleteProfile); no other UI can delete a stale reserved profile.
@@ -922,6 +970,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[deleteProfile]', e)
+        if (answerLost(agentId, 'deleteProfile', e, 'agent.cancelReservedMayFinish')) return
         setError(agentId, { key: 'agent.cancelReservedFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
@@ -941,6 +990,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[reparentProfile]', e)
+        if (answerLost(childId, 'reparentProfile', e, 'agent.reparentMayFinish')) return
         setError(childId, { key: 'agent.reparentFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(childId))
@@ -969,6 +1019,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[renameProfile]', e)
+        if (answerLost(node.id, 'renameProfile', e, 'agent.renameMayFinish')) return
         setError(node.id, { key: 'agent.renameFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(node.id))
@@ -1040,7 +1091,7 @@ export default function AgentList() {
           danger: true,
           separatorBefore: true,
           disabled: busy,
-          onSelect: () => cancelReserved(agentId),
+          onSelect: () => askDelete(agentId),
         },
       ]
     }
@@ -1240,6 +1291,19 @@ export default function AgentList() {
           targets={moveTargets(moving.id).map(root => ({ id: root.id, name: treeDisplayName(root), cwd: displayOsPath(root.cwd) }))}
           onPick={parent => reparent(moving.id, parent)}
           onClose={() => setMovingId(null)}
+        />
+      )}
+      {deletingNode !== undefined && (
+        <ConfirmDialog
+          testId="agent-delete"
+          title={t('agent.deleteTitle', { name: treeDisplayName(deletingNode) })}
+          body={t(deletingNode.children.length > 0 ? 'agent.deleteBodyWithChildren' : 'agent.deleteBody')}
+          confirmLabel={t('agent.rowCancelReserved')}
+          danger
+          onAnswer={answer => {
+            setDeleting(null)
+            if (answer === 'confirm') cancelReserved(deletingNode.id)
+          }}
         />
       )}
     </div>

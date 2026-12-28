@@ -238,8 +238,9 @@ const SlotBody = memo(function SlotBody({
   const isSettings = node.content.type === 'settings'
   const isLibrary = node.content.type === 'library'
   const isAgentPresets = node.content.type === 'agent_presets'
-  const hasContent =
-    agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isLibrary || isAgentPresets
+  /** These three show nothing but what the PC's daemon answers. */
+  const readsPc = isReferenceGraph || isLibrary || isAgentPresets
+  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isSettings || (readsPc && !noPc)
   return (
     <div
       ref={borderRef}
@@ -311,6 +312,8 @@ const SlotBody = memo(function SlotBody({
         ) : node.content.type === 'usage' ? (
           // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
           <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
+        ) : readsPc && noPc ? (
+          <NoPcAdded />
         ) : node.content.type === 'reference_graph' ? (
           <ReferenceGraphSlot key={daemon} slotId={node.id} />
         ) : node.content.type === 'settings' ? (

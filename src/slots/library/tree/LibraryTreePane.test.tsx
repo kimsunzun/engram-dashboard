@@ -125,6 +125,13 @@ afterEach(() => {
 })
 
 describe('LibraryTreePane — mounts and their states (PRD R8 · R43)', () => {
+  // The shell rejects a command it could not send with bare text, no `Error`.
+  it('a read that did not get out says why', async () => {
+    daemon.busCommand.mockRejectedValue('not connected')
+    render(pane(viewOf({}), []))
+    await waitFor(() => expect(document.body.textContent).toContain('The folders could not be read: not connected'))
+  })
+
   it('lists the user mounts, then the built-in last with its own row, whatever order the daemon answers', async () => {
     await shown(viewOf(), [builtin, mount('team'), mount('mine')], 'team')
     expect(rowIds()).toEqual(['team', 'mine', 'built-in'])
@@ -525,7 +532,7 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     const name = await screen.findByTestId('library-mount-rename-name-name')
     expect((name as HTMLInputElement).value).toBe('team')
     fireEvent.change(name, { target: { value: 'crew' } })
-    // The plan comes up over the name prompt just answered: its [Rename] is held, so the clock is the test's from here.
+    // The plan follows the name prompt just answered: its [Rename] is held, so the clock is the test's from here.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
     const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
     fireEvent.click(screen.getByTestId('library-mount-rename-name-confirm'))
@@ -535,6 +542,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     expect(planBody.textContent).toContain('(in a git working tree)')
     expect(planBody.textContent).toContain('Agents re-pointed: alice')
     expect(screen.getByText("Rename 'team' to 'crew'?")).toBeTruthy()
+    // ADR-0518 decision 2: one dialog at a time.
+    expect(screen.queryByTestId('library-mount-rename-name-overlay')).toBeNull()
     fireEvent.click(screen.getByTestId('library-mount-rename-confirm'))
     await advance(0)
     expect(busCalls('library.renameMount')).toEqual([{ mount: 'team', to: 'crew' }])
@@ -546,6 +555,46 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
       { mount: 'team', to: 'crew' },
       { mount: 'team', to: 'crew', yes: true, root_generation: 4, plan_digest: 'dg' },
     ])
+  })
+
+  it('a plan cancelled or refused brings the name prompt back with the typed name', async () => {
+    const plan = { mount: 'team', to: 'crew', files: [], unread: [], agents: [], whole_files: true, already_pointing: { presets: 0, agents: 0 } }
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.folders') return { folders: [], unavailable: [] }
+      if (name !== 'library.renameMount') return {}
+      if ((args as { yes?: boolean }).yes) throw new BusCommandError({ code: 'INTERNAL', message: 'disk full' })
+      throw new BusCommandError({
+        code: 'CONFLICT',
+        message: 'unconfirmed',
+        args: { code: 'mount-rename-unconfirmed', args: { plan, root_generation: 4, plan_digest: 'dg' } },
+      })
+    })
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.contextMenu(row('team'))
+    fireEvent.click(menuItem('rename')!)
+    fireEvent.change(await screen.findByTestId('library-mount-rename-name-name'), { target: { value: 'crew' } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    const press = async (id: string) => {
+      fireEvent.click(screen.getByTestId(id))
+      await advance(0)
+    }
+    await press('library-mount-rename-name-confirm')
+    expect(screen.queryByTestId('library-mount-rename-name-overlay')).toBeNull()
+    // Each dialog comes right after another one, so its first second is held (ADR-0547).
+    await advance(MODAL_GUARD_MS)
+    await press('library-mount-rename-cancel')
+    expect((screen.getByTestId('library-mount-rename-name-name') as HTMLInputElement).value).toBe('crew')
+    expect(document.activeElement).toBe(screen.getByTestId('library-mount-rename-name-name'))
+    expect(screen.queryByTestId('library-mount-rename-name-name-error')).toBeNull()
+    await advance(MODAL_GUARD_MS)
+    await press('library-mount-rename-name-confirm')
+    expect(busCalls('library.renameMount')).toHaveLength(2)
+    await advance(MODAL_GUARD_MS)
+    await press('library-mount-rename-confirm')
+    expect(busCalls('library.renameMount')).toHaveLength(3)
+    expect(screen.getByTestId('library-mount-rename-name-name-error').textContent).toContain('disk full')
+    expect((screen.getByTestId('library-mount-rename-name-name') as HTMLInputElement).value).toBe('crew')
   })
 
   it('renaming the mount being shown moves the view and its open folders to the new name', async () => {

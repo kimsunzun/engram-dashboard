@@ -21,6 +21,8 @@ import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
 import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
+import { SHOW_AFTER_MS } from '../ui/daemonWait'
+import { BUILT_IN_DEFAULT } from './agentTarget'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
 import { answerBack } from '../../device/backLayers'
@@ -216,6 +218,23 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     act(() => askedLeave()!.settle(false))
   })
 
+  // ADR-0519
+  it('a refusal is logged once, under the name of this setting', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      setAnswer = () => {
+        throw new BusCommandError({ code: 'INTERNAL', message: 'disk full' })
+      }
+      await mount()
+      fireEvent.click(button())
+      fireEvent.click(pinned('None'))
+      await advance()
+      expect(warn.mock.calls).toEqual([['[newAgentPreset] refused:', JSON.stringify('INTERNAL: disk full')]])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it.each([
     ['a refusal with a code of its own', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }), 'its library folder cannot be read'],
     ['a refusal without one', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), 'INTERNAL'],
@@ -249,6 +268,32 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(screen.getByRole('alert').textContent).toBe('Not changed: the preset is no longer there (moved, renamed or deleted)')
     expect(button().textContent).toContain('Default (built-in)')
+  })
+
+  it('while a write is out a second choice does not overlap it: it goes after the answer; a spinner shows after a second', async () => {
+    await mount()
+    let reply: (answer: unknown) => void = () => {}
+    setAnswer = () => new Promise(resolve => (reply = resolve))
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    const spinner = () => screen.getByTestId('settings-new-agent-preset').querySelector('.engram-loading-spinner')
+    await advance(SHOW_AFTER_MS - 1)
+    expect(document.activeElement).toBe(button())
+    expect(spinner()).toBeNull()
+    await advance(1)
+    expect(spinner()).not.toBeNull()
+    fireEvent.click(button())
+    fireEvent.click(pinned('Default (built-in)'))
+    await advance()
+    expect(calls('agent.setNewAgentPreset')).toEqual([{ preset: null }])
+    const first = reply
+    first({ preset: null, set: true })
+    await advance()
+    expect(calls('agent.setNewAgentPreset')).toHaveLength(2)
+    reply({ preset: BUILT_IN_DEFAULT, set: true })
+    await advance()
+    expect(button().textContent).toContain('Default (built-in)')
+    expect(spinner()).toBeNull()
   })
 
   it('a write that got no answer says the setting may have changed — not "Not changed" — and reads the value again; a failed read keeps it', async () => {

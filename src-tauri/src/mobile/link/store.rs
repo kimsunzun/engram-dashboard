@@ -127,7 +127,8 @@ impl std::fmt::Debug for Key {
 /// One change of what is kept.
 #[derive(Debug, Clone)]
 pub(super) enum Edit {
-    /// Use this PC from now on. With no connection method on, a PC that was not the stored one turns Same network on.
+    /// Use this PC from now on. A PC that was not the stored one turns Same network on, whatever methods are on.
+    // ADR-0548 decision 5
     Pc(KeptPc),
     NoPc,
     Methods(Methods),
@@ -145,7 +146,7 @@ impl Edit {
                     Some(old) => (old.connected_as, old.known_as),
                     None => (None, own),
                 };
-                if same.is_none() && !kept.methods.lan && !kept.methods.relay_on {
+                if same.is_none() {
                     kept.methods.lan = true;
                 }
                 kept.pc = Some(KeptPc {
@@ -615,7 +616,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_first_pc_turns_same_network_on_and_no_other_method_is_touched() {
+    fn another_pc_turns_same_network_on_whatever_is_on_and_a_renamed_one_does_not() {
         let (_dir, store) = store();
         assert_eq!(store.view().methods, Methods::default());
         store.set(Edit::Pc(pc(1)));
@@ -628,7 +629,13 @@ pub(super) mod tests {
         };
         store.set(Edit::Methods(relay_only.clone()));
         store.set(Edit::Pc(pc(2)));
-        assert_eq!(store.view().methods, relay_only);
+        assert_eq!(
+            store.view().methods,
+            Methods {
+                lan: true,
+                ..relay_only
+            }
+        );
 
         // Switched off by the person, and the PC only renamed.
         store.set(Edit::Methods(Methods::default()));

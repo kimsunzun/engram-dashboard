@@ -8,9 +8,10 @@ import type { BandView } from '../../api/connectionBand'
 import { runAsHuman } from '../../commands/registry'
 import { t } from '../../i18n'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import { tagged, useDaemonWait, type DaemonWait } from '../ui/daemonWait'
 
 export interface BandAction {
-  /** For the log. */
+  /** For the log (`tagged`). */
   name: 'reconnect' | 'add PC' | 'ask again' | 'cancel'
   label: string
   busyLabel: string
@@ -55,23 +56,21 @@ export function bandAction(view: BandView, phone: boolean): BandAction | null {
   return askNowAction(view)
 }
 
-/** The press of such a button at the place `where` (for the log). `about` = what is shown there now: a refusal is told only while that is still so. */
-export function useBandPress(where: string, about: string): { busy: boolean; refused: string | null; press: (action: BandAction) => Promise<void> } {
-  const [busy, setBusy] = useState(false)
+/**
+ * The press of such a button and its wait (settings-ui-conventions rule 6): the button is off at once, with the busy label after a second. `about` = what is
+ * shown there now: a refusal is told only while that is still so. A person may leave the settings while it runs — no value of the page is on its way.
+ */
+export function useBandPress(about: string): { wait: DaemonWait; refused: string | null; press: (action: BandAction) => Promise<void> } {
+  const wait = useDaemonWait({ holdsNoLeave: true })
   const [failed, setFailed] = useState<{ about: string; why: string } | null>(null)
   const press = async ({ name, run, tellsRefusal }: BandAction): Promise<void> => {
-    setBusy(true)
-    setFailed(null)
-    try {
-      await run()
-    } catch (err: unknown) {
-      // A failed start's cause comes back with the shell's status as `connectionError`, which shows only under a plain ①; under ②, the account
-      //   band, the volume band or ① `refused` it is not read and the band itself is the signal.
-      console.warn(`[${where}] ${name} failed:`, err)
-      if (tellsRefusal) setFailed({ about, why: err instanceof Error ? err.message : String(err) })
-    } finally {
-      setBusy(false)
-    }
+    const result = await wait.run(() => {
+      setFailed(null)
+      return tagged(name, run)
+    })
+    // A failed start's cause comes back with the shell's status as `connectionError`, which shows only under a plain ①; under ②, the account
+    //   band, the volume band or ① `refused` it is not read and the band itself is the signal.
+    if (tellsRefusal && 'failed' in result) setFailed({ about, why: result.failed.refusal.detail })
   }
-  return { busy, refused: failed?.about === about ? failed.why : null, press }
+  return { wait, refused: failed?.about === about ? failed.why : null, press }
 }

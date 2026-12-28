@@ -175,24 +175,10 @@ fn pid_running(pid: u32) -> bool {
     engram_dashboard_platform::process::pid_alive(pid)
 }
 
-/// Windows: `taskkill /T` also takes the daemon's tree; the held `Child` handle keeps its pid from being reused.
-#[cfg(windows)]
-fn kill_tree(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F", "/T"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-}
-
-/// Elsewhere nothing beyond the `Child` handle's kill: a pid number is not signalled (once reaped it can be recycled), and this test
-///   starts no agents under the daemon.
-#[cfg(not(windows))]
-fn kill_tree(_pid: u32) {}
-
 /// RAII cleanup from spawn onward — even on an assertion failure/panic, reclaim the daemon this test spawned: the `Child` handle's
-///   kill (it never signals a child already reaped), [`kill_tree`], then a wait so it does not stay a zombie until the test binary exits.
-/// ★Only the spawned child★ — the pid a `daemon.json` names is never signalled on its own: a wrong record could name another live
+///   kill (it never signals a child already reaped), then a wait so it does not stay a zombie until the test binary exits.
+/// ★Only the spawned child★ — no tree: this test starts no agents under the daemon, and a tree walked by parent pids also reaches
+///   unrelated processes. The pid a `daemon.json` names is never signalled on its own either: a wrong record could name another live
 ///   process. The stop tests assert the published pid is the spawned one.
 struct Guard {
     child: Child,
@@ -201,7 +187,6 @@ struct Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        kill_tree(self.child.id());
         let _ = self.child.wait();
     }
 }

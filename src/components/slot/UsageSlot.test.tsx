@@ -1331,7 +1331,7 @@ describe('display toggle row of the popup', () => {
     ])
   })
 
-  it('if the write is refused only a log remains and the check stays as the slot content', async () => {
+  it('if the write is refused the slot itself shows nothing (a log line only) and the check stays as the slot content', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     invokeMock.mockRejectedValueOnce(new Error('ipc dropped'))
     mount(true, false)
@@ -1375,7 +1375,7 @@ describe('display toggle row of the popup', () => {
     expect(document.activeElement).toBe(summary())
   })
 
-  it('if the coordinates are unknown (no viewId) the command refuses and only a log remains — the layout is not written', () => {
+  it('if the coordinates are unknown (no viewId) the command refuses with a log line — the layout is not written', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     render(<UsageSlot content={usage(true, false)} viewId={null} slotId="s1" />)
     fireEvent.click(within(openPopup()).getByRole('checkbox', { name: 'Codex' }))

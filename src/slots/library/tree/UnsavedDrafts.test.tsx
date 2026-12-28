@@ -163,6 +163,21 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     await waitFor(() => expect(screen.queryByTestId('drafts-unsaved')).toBeNull())
   })
 
+  it('a press while the [Discard All] question is open leaves the list open; once it is answered a press outside closes it again', async () => {
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    fireEvent.click(within(popover()).getByRole('button', { name: 'Discard All' }))
+    fireEvent.mouseDown(await screen.findByTestId('drafts-discard-all-overlay'))
+    fireEvent.mouseDown(screen.getByTestId('drafts-discard-all-cancel'))
+    fireEvent.click(screen.getByTestId('drafts-discard-all-cancel'))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(popover()).toBeTruthy()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull()
+  })
+
   it('carries ⚠ "Drafts could not be written to disk" while a draft is unwritten', async () => {
     dirty('team/a.yaml')
     render(<UnsavedDrafts daemonId="d" />)

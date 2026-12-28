@@ -1629,6 +1629,7 @@ mod preparing_over_the_store {
             vec![],
             true,
         );
+        let profile = manager.try_create_agent(profile).expect("registered");
         let id = profile.id;
         let row = manager
             .activate_profile(&profile, SpawnMode::Fresh)

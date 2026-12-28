@@ -96,7 +96,7 @@ fn render_message_xml(sender: &str, body: &str, fields: &EnvelopeFields) -> Stri
 /// ★`<notice>` render (ADR-0103 — daemon-only infrastructure notice)★: a **different tag** from `<message>` with **no** `from`; the tag
 ///   separation is load-bearing — the receiving LLM must not reply to a `<notice>`
 /// (spec §1·§2, ADR-0103) and with no from there is no "reply to whom". ★Only call site = `MessagingService`★ (C3 timeout notice,
-///   service.rs `deliver_notice`), so an agent cannot create one through any entrance.
+///   service/notices.rs `deliver_notice`), so an agent cannot create one through any entrance.
 /// ★Independent of the format switch (intentional)★: no `EnvelopeFormat`/`ENGRAM_WRAP_FORMAT` — colon has no notice counterpart (ADR-0103)
 ///   and the "not a reply target" signal is the tag, so it is always `<notice>`.
 /// ★Escaping★: daemon-made text, but it interpolates the request id and agent name, so the same discipline applies.
@@ -221,7 +221,7 @@ pub struct DeliveryObservation {
     /// ★Reply-contract observation (ADR-0088 extension — roundtrip-smoke `--seed-request`)★: which request this delivery replies to — None
     ///   for notify or a request send.
     ///   ★Value source = structured send metadata, never derived from text (F1 review fix, load-bearing — security)★: the observation call
-    ///   site (service.rs `observe_success`/`observe_failure`) receives
+    ///   site (service/drain.rs `observe_success`/`observe_failure`) receives
     ///   `SendMeta.reply_to` (verified by ingress `validate_contract`) as a parameter; it never rescans the envelope. The old substring
     ///   search for `in-reply-to="` was forged by body text (`escape_xml_text` does not
     ///   escape `"`; reproduced). A group broadcast reply_to is forbidden at the entrance (spec §4) so None, and the colon format bounces

@@ -72,8 +72,8 @@ declare_commands! {
     //   `popup` (ADR-0468). v4: `peer.ignore` (ADR-0506); the accept-new window (`peer.acceptNew`, `accept_new`, the `acceptNew` and
     //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`. v5: a request row's question in
     //   fields, `put_off` and `presentation` (ADR-0549), which `peer.approve` / `peer.deny` take back; `peer.deny` answers `put_off` for
-    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on when
-    //   no method is on (ADR-0548). v6: `phone.*` (ADR-0552, ADR-0553); `peer.list` carries `phone_access`, `phones` and `knocks[].kind`;
+    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on
+    //   (ADR-0548). v6: `phone.*` (ADR-0552, ADR-0553); `peer.list` carries `phone_access`, `phones` and `knocks[].kind`;
     //   a request row carries `takes_yes`.
     catalog_version: 6;
 
@@ -294,8 +294,8 @@ declare_commands! {
         message: String,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` turns
-    /// Same network on too when no method is on and `--lan` is not given. An agent's call only requests it.
+    /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` over a
+    /// switch that is off turns Same network on too unless `--lan` is given. An agent's call only requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {
@@ -474,8 +474,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Allows phones to connect, or not. Off closes every phone's connection at once and keeps the list; an agent may switch it off, only a
-    /// human on. On turns Same network on too when no connection method is on. A refused save of off is reported (`saved` false) and access
-    /// stays off for this run.
+    /// human on. On turns Same network on too, whatever connection methods are on. A refused save of off is reported (`saved` false)
+    /// and access stays off for this run.
     #[effect(Write)]
     #[since(6)]
     "phone.setAccess" => args PhoneSetAccessArgs {

@@ -50,7 +50,7 @@ base · platform · command · messaging · transport · protocol · agent-harne
 
 ## Main flows
 
-- **Agent output:** agent process → agent crate (transport → output core, which keeps the replay) → daemon → shell relay → the window's output Channel → `src/api/` → slot. The shell keeps no copy; a view that attaches asks for a replay.
+- **Agent output:** agent process → agent crate (transport → output core, which keeps the replay) → daemon → shell relay → the window's output Channel → `src/api/` → slot. The shell keeps no copy - it only holds the frames of a few milliseconds to send them as one message (`daemon_client/output_batch.rs`); a view that attaches asks for a replay.
 - **Two ways to run an agent:** terminal mode = the CLI in a PTY; chat mode = ACP over stdio to an adapter process. claude and codex are harnesses in a built-in wasm plugin; only the plain program launch is native.
 - **Starting and waking:** a chat launch whose adapter is not installed yet waits as "preparing" while the runtime store installs Node and the adapter. Waking an agent resumes its stored conversation and never falls back to a new one.
 - **Commands:** declared next to the code that runs them, delivered the same way at every hop — own table, then a registered owner, then an error. The user's calls come over the shell's connection; agents call through `engram.exe` on the daemon's local HTTP (`/control/*`); MCP carries mail only (ADR-0132).

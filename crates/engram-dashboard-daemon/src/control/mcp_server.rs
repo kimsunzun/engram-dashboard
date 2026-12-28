@@ -416,7 +416,7 @@ impl EngramMcpHandler {
         };
         // Blocking boundary (C4 review fix D · load-bearing): `inject` inside `handle_send` is a blocking write to the child's stdin, borne serially once per member of a group broadcast. Called directly from this async handler, one blocked
         //   pipe would hold a whole tokio worker (workers = cores) and head-of-line block other requests on it. So it goes to the blocking pool — a single send does the same write and gets the same treatment (no two disciplines),
-        //   as the flush lane (service.rs FlushTrigger).
+        //   as the flush lane (messaging service/types.rs FlushTrigger).
         //
         // The price = at-least-once delivery (round-3 fix 7, intended): a `spawn_blocking` closure cannot be aborted. If the caller cancels midway (HTTP drop · MCP client exit · timeout), this `.await` disappears but the blocking task runs to the end,
         //   so delivery and the ledger commit still happen and only the response is lost; a retry is a new send with a new `msg_id` (no idempotency key), delivering the same content again.

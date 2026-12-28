@@ -430,8 +430,8 @@ impl NetworkPatch {
         !from.phone_access && self.phone_access == Some(true)
     }
 
-    /// `base` with the named fields replaced — and Same network on when this turns one of the two switches on with no connection method on
-    ///   and does not name `lan`. ★The one place of that rule★: the page, the CLI, an agent's request and its question all read the result here.
+    /// `base` with the named fields replaced — and Same network on when this turns one of the two switches on and does not name `lan`,
+    ///   whatever methods are on. ★The one place of that rule★: the page, the CLI, an agent's request and its question all read the result here.
     // ADR-0548 decision 5
     pub(crate) fn applied_to(&self, base: &NetworkSettings) -> NetworkSettings {
         let mut network = base.clone();
@@ -465,8 +465,7 @@ impl NetworkPatch {
         if let Some(lan_name) = &self.lan_name {
             network.lan_name = lan_name.clone();
         }
-        let turns_on = self.turns_on(base) || self.turns_phones_on(base);
-        if turns_on && self.lan.is_none() && !network.any_method() {
+        if (self.turns_on(base) || self.turns_phones_on(base)) && self.lan.is_none() {
             network.lan = true;
         }
         network
@@ -1224,20 +1223,31 @@ mod tests {
             ..NetworkPatch::default()
         };
         assert!(check_as_asked(&enable, &asked, &asked, NameBasis::default()).is_ok());
-        // A kept value changing does not matter while its method is off — the LAN name too while Same network is off.
-        let renamed = NetworkSettings {
-            lan_name: Some("office".to_string()),
+        // A kept value changing does not matter while its method is off — the LAN name too when the request keeps Same network off.
+        let lookup_moved = NetworkSettings {
             address_lookup: Helper::Url("https://dns.example.net".to_string()),
             ..asked.clone()
         };
-        assert!(check_as_asked(&enable, &asked, &renamed, NameBasis::default()).is_ok());
+        assert!(check_as_asked(&enable, &asked, &lookup_moved, NameBasis::default()).is_ok());
+        let renamed = NetworkSettings {
+            lan_name: Some("office".to_string()),
+            ..asked.clone()
+        };
+        let without_lan = NetworkPatch {
+            lan: Some(false),
+            ..enable.clone()
+        };
+        assert!(check_as_asked(&without_lan, &asked, &renamed, NameBasis::default()).is_ok());
+        // Same network starts with the switch, so its going on meanwhile starts nothing new — and its name is part of what starts.
+        let lan_since = NetworkSettings {
+            lan: true,
+            ..asked.clone()
+        };
+        assert!(check_as_asked(&enable, &asked, &lan_since, NameBasis::default()).is_ok());
+        assert!(check_as_asked(&enable, &asked, &renamed, NameBasis::default()).is_err());
         for moved in [
             NetworkSettings {
                 lookup_on: true,
-                ..asked.clone()
-            },
-            NetworkSettings {
-                lan: true,
                 ..asked.clone()
             },
             NetworkSettings {
@@ -1293,17 +1303,12 @@ mod tests {
             ..direct.clone()
         };
         assert!(check_as_asked(&enable, &direct, &other_port, NameBasis::default()).is_err());
-        // With Same network on, the name it announces is part of what starts.
-        let lan = NetworkSettings {
-            lan: true,
-            ..asked.clone()
-        };
         let lan_renamed = NetworkSettings {
             lan_name: Some("office".to_string()),
-            ..lan.clone()
+            ..lan_since.clone()
         };
-        assert!(check_as_asked(&enable, &lan, &lan, NameBasis::default()).is_ok());
-        assert!(check_as_asked(&enable, &lan, &lan_renamed, NameBasis::default()).is_err());
+        assert!(check_as_asked(&enable, &lan_since, &lan_since, NameBasis::default()).is_ok());
+        assert!(check_as_asked(&enable, &lan_since, &lan_renamed, NameBasis::default()).is_err());
     }
 
     /// ADR-0394 d6: the name compared is the one announced — with no computer name it is `PC-` + the ID end, so a new key between the
@@ -1340,7 +1345,15 @@ mod tests {
             ..NetworkSettings::default()
         };
         assert!(
-            check_as_asked(&enable, &off, &off, rekeyed).is_ok(),
+            check_as_asked(&enable, &off, &off, rekeyed).is_err(),
+            "the switch turns Same network on, which announces it"
+        );
+        let without_lan = NetworkPatch {
+            lan: Some(false),
+            ..enable
+        };
+        assert!(
+            check_as_asked(&without_lan, &off, &off, rekeyed).is_ok(),
             "Same network off announces nothing"
         );
     }
@@ -1481,10 +1494,9 @@ mod tests {
         .is_enable_only());
     }
 
-    /// ADR-0548 d5: off → on with no method on and `lan` not named turns Same network on — after the named fields are in — and nothing
-    ///   else ever does.
+    /// ADR-0548 d5: off → on with `lan` not named turns Same network on, whatever methods are on or named — and nothing else ever does.
     #[test]
-    fn the_switch_going_on_turns_same_network_on_only_when_nothing_else_is() {
+    fn the_switch_going_on_always_turns_same_network_on_unless_the_change_names_it() {
         let off = NetworkSettings::default();
         let on = NetworkPatch {
             enabled: Some(true),
@@ -1503,11 +1515,17 @@ mod tests {
         assert!(!on.named().contains(&"lan"), "it stays a turn-on request");
 
         let lan_after = |patch: &NetworkPatch, base: &NetworkSettings| patch.applied_to(base).lan;
+        let without_lan = NetworkPatch {
+            lan: Some(false),
+            ..on.clone()
+        };
+        assert!(!lan_after(&without_lan, &off), "a named `lan` is obeyed");
+        let lan_was_on = NetworkSettings {
+            lan: true,
+            ..NetworkSettings::default()
+        };
+        assert!(!lan_after(&without_lan, &lan_was_on));
         for named in [
-            NetworkPatch {
-                lan: Some(false),
-                ..on.clone()
-            },
             NetworkPatch {
                 relay_on: Some(true),
                 ..on.clone()
@@ -1521,20 +1539,20 @@ mod tests {
                 ..on.clone()
             },
         ] {
-            assert!(!lan_after(&named, &off), "{named:?}");
+            assert!(lan_after(&named, &off), "{named:?}");
         }
         let relay_was_on = NetworkSettings {
             relay_on: true,
             ..NetworkSettings::default()
         };
-        assert!(!lan_after(&on, &relay_was_on), "a method the person chose");
-        let relay_goes_off = NetworkPatch {
-            relay_on: Some(false),
-            ..on.clone()
-        };
-        assert!(
-            lan_after(&relay_goes_off, &relay_was_on),
-            "decided after the named fields"
+        assert_eq!(
+            on.applied_to(&relay_was_on),
+            NetworkSettings {
+                enabled: true,
+                lan: true,
+                ..relay_was_on.clone()
+            },
+            "beside the methods that are on, which stay as they are"
         );
         let already_on = NetworkSettings {
             enabled: true,
@@ -1714,31 +1732,40 @@ mod tests {
         }
     }
 
-    /// ADR-0548 decision 5 for the phones' switch: Same network goes on with it when nothing else is on, and only then.
+    /// ADR-0548 decision 5 for the phones' switch: Same network goes on with it, whatever methods are on and whether PCs may link already.
     #[test]
-    fn switching_phones_on_turns_same_network_on_when_no_method_is_on() {
+    fn switching_phones_on_always_turns_same_network_on() {
         let on = NetworkPatch {
             phone_access: Some(true),
             ..NetworkPatch::default()
         };
-        assert!(on.applied_to(&NetworkSettings::default()).lan);
-        let pcs_on_without_a_method = NetworkSettings {
-            enabled: true,
-            ..NetworkSettings::default()
-        };
-        assert!(on.applied_to(&pcs_on_without_a_method).lan);
-        for kept in [
+        for before in [
+            NetworkSettings::default(),
             NetworkSettings {
+                enabled: true,
+                ..NetworkSettings::default()
+            },
+            NetworkSettings {
+                enabled: true,
                 relay_on: true,
                 ..NetworkSettings::default()
             },
-            NetworkSettings {
-                phone_access: true,
-                ..NetworkSettings::default()
-            },
         ] {
-            assert!(!on.applied_to(&kept).lan, "{kept:?}");
+            assert_eq!(
+                on.applied_to(&before),
+                NetworkSettings {
+                    phone_access: true,
+                    lan: true,
+                    ..before.clone()
+                },
+                "beside what was on"
+            );
         }
+        let already_on = NetworkSettings {
+            phone_access: true,
+            ..NetworkSettings::default()
+        };
+        assert!(!on.applied_to(&already_on).lan, "it did not go on now");
     }
 
     /// ADR-0552 decision 5: with phones on the endpoint runs already, and PCs are switched off without any check — on again checks.

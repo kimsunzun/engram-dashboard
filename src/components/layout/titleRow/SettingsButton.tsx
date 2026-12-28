@@ -8,10 +8,9 @@ import { Settings } from 'lucide-react'
 import type { KeybindingsClient } from '../../../api/keybindingsClient'
 import { fireAndForget } from '../../../commands/dispatch'
 import { t } from '../../../i18n'
-import { useKeyLabels, usePlaceChain } from '../../../keymap/labels'
+import { useKeyLabels, usePlaceChain, withKey } from '../../../keymap/labels'
 import { IconButton } from '../../ui/Button'
 import { SETTINGS_W } from './metrics'
-import { withKey } from './withKey'
 
 /** `keybindings` = the keybindings whose key the tooltip shows; a test plugs in a fake (ADR-0012), production uses the window's client. */
 export default function SettingsButton({ keybindings }: { keybindings?: KeybindingsClient }) {

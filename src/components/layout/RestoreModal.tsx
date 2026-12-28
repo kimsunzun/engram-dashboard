@@ -8,7 +8,7 @@
 import { useState } from 'react'
 
 import type { RestoreView } from '../../api/restoreClient'
-import { Button } from '../ui/Button'
+import { tagged, useDaemonWait, WaitButton, type WaitResult } from '../ui/daemonWait'
 import { Dialog } from '../ui/Dialog'
 import { t } from '../../i18n'
 import { perLanguage } from '../../i18n/intlLocale'
@@ -43,20 +43,18 @@ interface Props {
 }
 
 export default function RestoreModal({ status, onAnswer }: Props) {
-  /** The answer being sent. */
-  const [busy, setBusy] = useState<'accept' | 'reject' | null>(null)
+  // Both answers are one lock group (settings-ui-conventions rule 6).
+  const wait = useDaemonWait()
   const [failed, setFailed] = useState(false)
 
-  const answer = (accept: boolean): void => {
-    setBusy(accept ? 'accept' : 'reject')
-    setFailed(false)
-    onAnswer(accept)
-      .catch(e => {
-        console.warn('[restore] restore_answer failed:', e)
-        setFailed(true)
-      })
-      .finally(() => setBusy(null))
-  }
+  const answer = (accept: boolean) => ({
+    wait,
+    action: () => {
+      setFailed(false)
+      return tagged('restoreAnswer', () => onAnswer(accept))
+    },
+    onOutcome: (result: WaitResult<unknown>) => setFailed('failed' in result || 'noAnswer' in result),
+  })
 
   const { windows, tabs } = status
   const savedAt = status.saved_at_ms === null ? null : formatSavedAt(status.saved_at_ms)
@@ -73,13 +71,8 @@ export default function RestoreModal({ status, onAnswer }: Props) {
       onBack="must-answer"
       actions={
         <>
-          {busy !== null && <span className="mr-auto text-muted">{t('restore.working')}</span>}
-          <Button disabled={busy !== null} busy={busy === 'reject'} onClick={() => answer(false)}>
-            {t('restore.reject')}
-          </Button>
-          <Button kind="main" disabled={busy !== null} busy={busy === 'accept'} onClick={() => answer(true)}>
-            {t('restore.accept')}
-          </Button>
+          <WaitButton {...answer(false)} label={t('restore.reject')} busyLabel={t('restore.rejecting')} />
+          <WaitButton {...answer(true)} kind="main" label={t('restore.accept')} busyLabel={t('restore.accepting')} />
         </>
       }
     >

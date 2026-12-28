@@ -51,6 +51,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-27 | [terminal-output-batching](terminal-output-batching-2026-12-27.md) | Do other apps batch terminal output before the screen? | Most do, 3 - 16 ms, flushed before the exit event; first chunk at once is rarer but gaining. Our 1,024-byte cap is ours alone and follows from Tauri 2.11.3. |
 | 2026-09-30 | [pre-echo-reinput](pre-echo-reinput-2026-09-30.md) | How to handle repeat input before the state echo arrives? | Human writes are absolute intents; problems are duplicates, stale relative operations or gone targets; shared handling deferred. |
 | 2026-09-29 | [claude-interrupt-hook-hang](claude-interrupt-hook-hang-2026-09-29.md) | Why does interrupting Claude during a hook hang about 300 seconds? | On Windows taskkill leaves a Git Bash forked child holding the hook's output pipe, and the CLI waits for it without time limit. |
 | 2026-09-28 | [claude-interrupt-spike](claude-interrupt-spike-2026-09-28.md) | How does Claude stream-json interrupt behave? | All 14 interrupts returned a result within 1 second, but a synthetic "Request interrupted by user" line precedes it. |

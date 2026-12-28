@@ -233,7 +233,7 @@ fn set_access(
         let mut message = format!("phone access is on; {}", reach(&after));
         // The rule turned it on, not the call as such: with access on already it does not (`NetworkPatch::applied_to`).
         if !before.phones_may_link()
-            && !before.any_method()
+            && !before.lan
             && after.network.as_ref().is_some_and(|network| network.lan)
         {
             message.push_str("; Same network was turned on with it, so this PC's name and ID are visible on the same network");

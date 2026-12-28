@@ -15,6 +15,8 @@ mod frame_relay;
 pub mod inbound;
 // ADR-0310: the daemon link on the transport crate (TRD S21 trd-3 §6-2 U2).
 pub mod link;
+// ADR-0560: the output frames waiting for the page, a few milliseconds per window (pure — the time is passed in).
+mod output_batch;
 pub mod protocol_state;
 pub(crate) mod refusal;
 // ADR-0046 M1: the daemon's replay events applied to the single-flight state — no socket, no Tauri.

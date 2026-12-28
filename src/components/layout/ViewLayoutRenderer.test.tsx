@@ -1267,34 +1267,36 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   it('"close" → calls closeSlot(viewId, slotId)', async () => {
     openMenu('slot-C', null)
     fireEvent.click(screen.getByText('Close'))
-    // ADR-0512: `slot.close` / `slot.empty` / `slot.popout` go through the leave seam first (async).
+    // ADR-0512: `slot.close` / `slot.empty` / `slot.popout` / `slot.fill.*` go through the leave seam first (async).
     await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-C'))
   })
 
   // ── ★empty fill-ops (ADR-0063/0064/0065)★: inside the "new content" flyout → setSlotContent(view, slot, {type}) ──
-  it('"open agent tree" (flyout) → setSlotContent(viewId, slotId, {type:agent_list})', () => {
+  it('"open agent tree" (flyout) → setSlotContent(viewId, slotId, {type:agent_list})', async () => {
     openMenu('slot-T', null)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open agent tree'))
-    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-T', { type: 'agent_list' })
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-T', { type: 'agent_list' }))
   })
 
-  it('"open usage limits" (flyout) → setSlotContent(viewId, slotId, {type:usage, both companies on})', () => {
+  it('"open usage limits" (flyout) → setSlotContent(viewId, slotId, {type:usage, both companies on})', async () => {
     openMenu('slot-W', null)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open usage limits'))
-    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-W', {
-      type: 'usage',
-      show_claude: true,
-      show_codex: true,
-    })
+    await waitFor(() =>
+      expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-W', {
+        type: 'usage',
+        show_claude: true,
+        show_codex: true,
+      }),
+    )
   })
 
-  it('"reference graph" (flyout) → setSlotContent(viewId, slotId, {type:reference_graph})', () => {
+  it('"reference graph" (flyout) → setSlotContent(viewId, slotId, {type:reference_graph})', async () => {
     openMenu('slot-R', null)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open reference graph'))
-    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-R', { type: 'reference_graph' })
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-R', { type: 'reference_graph' }))
   })
 
   // ── Usage slot — the right-click menu has no usage items (user decision 2026-09-29 — ⟳ is a small indicator, display toggles are in the popup) ──
@@ -1321,11 +1323,11 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     expect(screen.queryByText('Clear')).toBeNull()
   })
 
-  it('with viewIdOverride, "open agent tree" (flyout) calls setSlotContent with the override view', () => {
+  it('with viewIdOverride, "open agent tree" (flyout) calls setSlotContent with the override view', async () => {
     openMenu('slot-to', null, POPUP_VIEW)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open agent tree'))
-    expect(setSlotContentSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-to', { type: 'agent_list' })
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-to', { type: 'agent_list' }))
   })
 
   // ADR-0067: the slot content-fill menu has no spawn path; direct command routing is covered by slotCommands.test.ts.
@@ -1374,13 +1376,13 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   })
 
   // TRD S21-storage §6-2: an unknown content slot can also have other content placed **explicitly** via the empty-slot menu (discarding the original is the shell's job).
-  it('right-click on an unknown content slot → empty-slot menu → the fill is placed on that slot', () => {
+  it('right-click on an unknown content slot → empty-slot menu → the fill is placed on that slot', async () => {
     render(<ViewLayoutRenderer node={slotNode('slot-F', null)} focusedSlotId={null} foreignSlots={['slot-F']} />)
     fireEvent.contextMenu(frameOf('slot-F'))
     expect(screen.getByText('Monitor agent')).toBeTruthy()
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open agent tree'))
-    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-F', { type: 'agent_list' })
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-F', { type: 'agent_list' }))
   })
 
   // ── ★"detach to popup" = common (ADR-0064)★: shown regardless of content kind including empty (ADR-0228) and moves (viewId, slotId). ──
@@ -1536,6 +1538,24 @@ describe('the slot menu by finger', () => {
       usePhoneLinkStore.setState({ link: null })
     }
   })
+
+  it.each<SlotContent>([{ type: 'library', number: 1 }, { type: 'reference_graph' }, { type: 'agent_presets', agent_id: 'gone' }])(
+    'a slot that only reads the PC says so when there is none: $type',
+    content => {
+      const node = contentSlotNode('s1', content)
+      usePhoneLinkStore.setState({ link: phoneState({ pc: null }) })
+      try {
+        const { rerender } = render(<ViewLayoutRenderer node={node} focusedSlotId={null} viewIdOverride="v1" />)
+        expect(borderOf('s1').contains(screen.getByTestId('no-pc-add'))).toBe(true)
+        act(() => usePhoneLinkStore.setState({ link: phoneState() }))
+        rerender(<ViewLayoutRenderer node={node} focusedSlotId={null} viewIdOverride="v1" />)
+        expect(screen.queryByTestId('no-pc-added')).toBeNull()
+      } finally {
+        cleanup()
+        usePhoneLinkStore.setState({ link: null })
+      }
+    },
+  )
 
   it('a long press on text to read or a field keeps the selection of the system; elsewhere, with a mouse, and by touch beside a mouse, the menu opens', () => {
     mainPointer('finger')

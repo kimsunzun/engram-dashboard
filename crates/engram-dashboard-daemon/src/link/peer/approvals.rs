@@ -622,15 +622,15 @@ impl Approvals {
             .insert(agent_id.to_string(), pc.to_string());
     }
 
-    /// Records an agent's request and asks the user — answered at once, never waiting for the human. The question is written from the
-    ///   peer state of this moment.
+    /// Tests: [`Approvals::request_seen`] with the peer state of this moment.
+    #[cfg(test)]
     pub(crate) fn request(&self, change: Change, agent: Requester) -> Result<Requested, Refusal> {
         self.request_seen(change, agent, self.ops().map(|ops| ops.snapshot()))
     }
 
-    /// [`Approvals::request`] with the peer state the caller checked the change against — the question and a network request's
-    ///   "from" (`network_then`) are written from exactly that state, never a later read. A network request whose state has no known
-    ///   settings is refused.
+    /// Records an agent's request and asks the user — answered at once, never waiting for the human. `snapshot` = the peer state the
+    ///   caller checked the change against: the question and a network request's "from" (`network_then`) are written from exactly that
+    ///   state, never a later read. A network request whose state has no known settings is refused.
     pub(crate) fn request_seen(
         &self,
         change: Change,

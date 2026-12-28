@@ -11,7 +11,6 @@ import {
   draggedLeft,
   dropIndex,
   dropMarkerX,
-  easeOut,
   grabOffset,
   idealBounds,
   insertionIndex,
@@ -279,13 +278,10 @@ describe('slideTargets · slideMs — stepping aside (C2)', () => {
     let worst = 0
     for (let i = 0; i <= 100; i += 1) {
       const s = i / 100
-      worst = Math.max(worst, Math.abs(bez(y1, y2, s) - easeOut(bez(x1, x2, s))))
+      worst = Math.max(worst, Math.abs(bez(y1, y2, s) - (1 - (1 - bez(x1, x2, s)) ** 2)))
     }
     // It is off only by as much as the control points were cut at the fourth decimal place.
     expect(worst).toBeLessThan(1e-3)
-    expect(easeOut(0)).toBe(0)
-    expect(easeOut(1)).toBe(1)
-    expect(easeOut(0.5)).toBe(0.75)
   })
 })
 

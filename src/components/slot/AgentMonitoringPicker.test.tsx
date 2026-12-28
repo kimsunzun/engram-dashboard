@@ -24,7 +24,10 @@ import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '..
 import { t } from '../../i18n'
 import { Modal, MODAL_GUARD_MS } from '../ui/Modal'
 import { MODAL_LIVE } from '../ui/modalStack'
+import { register as registerPanel } from '../../slots/settings/leaveCheck'
+import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 
 const running = (id: string, cwd: string) =>
   ({ id, name: '', cwd, status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo
@@ -40,6 +43,7 @@ const search = () => document.querySelector('[data-monitoring-picker-search="1"]
 const open = () => act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
 
 beforeEach(() => {
+  __resetKeyFailuresForTest()
   assignAgent.mockClear()
   useAgentStore.setState({ agents: [], profiles: [] })
   useMonitoringPickerStore.setState({ target: null, opener: null })
@@ -80,7 +84,7 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     expect(overlay()).toBeNull()
   })
 
-  it('arrows (Alt+Down included) and Enter pick a candidate as before', () => {
+  it('arrows (Alt+Down included) and Enter pick a candidate as before', async () => {
     useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
     render(<Host />)
     open()
@@ -95,8 +99,56 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     fireEvent.keyDown(search(), { key: 'ArrowDown', altKey: true })
     fireEvent.keyDown(search(), { key: 'ArrowUp' })
     fireEvent.keyDown(search(), { key: 'Enter' })
-    expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2')
     expect(useMonitoringPickerStore.getState().target).toBeNull()
+    // ADR-0512: the choice goes through the leave seam first (async).
+    await vi.waitFor(() => expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2'))
+  })
+
+  // T-330. That the list scrolls at all needs layout, which jsdom has not: measured in a browser.
+  it('the arrow keys and a new search bring the selected row into view; a still pointer the list moves under selects nothing, one that moves does', () => {
+    const shown: (string | undefined)[] = []
+    const native = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: HTMLElement, options) {
+      expect(options).toEqual({ block: 'nearest' })
+      shown.push(this.dataset.monitoringCandidate)
+    }
+    try {
+      useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
+      render(<Host />)
+      open()
+      const row = (id: string) => document.querySelector<HTMLElement>(`[data-monitoring-candidate="${id}"]`)!
+      const selected = () => document.querySelector<HTMLElement>('[data-monitoring-candidate].row-selected')?.dataset.monitoringCandidate
+      shown.length = 0
+      fireEvent.keyDown(search(), { key: 'ArrowDown' })
+      fireEvent.keyDown(search(), { key: 'ArrowDown' })
+      fireEvent.keyDown(search(), { key: 'ArrowUp' })
+      expect(shown).toEqual(['a2', 'a3', 'a2'])
+      // What a browser sends when the list scrolls under a pointer that does not move.
+      fireEvent.mouseEnter(row('a1'))
+      expect(selected()).toBe('a2')
+      fireEvent.mouseMove(row('a3'))
+      expect(selected()).toBe('a3')
+      expect(shown).toHaveLength(3)
+      fireEvent.change(search(), { target: { value: 'C:/t' } })
+      expect(selected()).toBe('a2')
+      expect(shown).toEqual(['a2', 'a3', 'a2', 'a2'])
+    } finally {
+      Element.prototype.scrollIntoView = native
+    }
+  })
+
+  it('a refused assignment shows a failure band; the popup is closed all the same', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    assignAgent.mockRejectedValueOnce(new Error('refused (test)'))
+    useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
+    render(<Host />)
+    open()
+    fireEvent.keyDown(search(), { key: 'Enter' })
+    expect(overlay()).toBeNull()
+    await vi.waitFor(() =>
+      expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'slot.assignRunningAgent', message: 'refused (test)' })]),
+    )
+    warn.mockRestore()
   })
 
   it('a modal stacked over it and closed again gives the focus back to the search field, and Esc still closes the picker', () => {
@@ -353,15 +405,54 @@ describe('AgentMonitoringPicker — focus return', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('after a selection focus is not moved — it stays on the body', () => {
+  it('after a selection focus is not moved — it stays on the body', async () => {
     useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
     const { opener } = slotFixture()
     render(<Host />)
     act(() => opener.focus())
     open()
     fireEvent.click(document.querySelector('[data-monitoring-candidate="a1"]')!)
+    await act(async () => {})
     expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     expect(document.activeElement).toBe(document.body)
+  })
+
+  // T-283 · ADR-0512: the question belongs at the choice, not where the picker opens.
+  it('a choice over a panel with unsaved changes asks first: Cancel assigns nothing and gives the focus back to the opener, Leave assigns', async () => {
+    useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
+    const unregister = registerPanel('s1', {
+      commit: () => {},
+      hasPendingEdits: () => true,
+      inFlight: () => [],
+    })
+    vi.useFakeTimers()
+    try {
+      const { opener } = slotFixture()
+      render(<Host />)
+      render(<LeavePrompt label="main" />)
+      act(() => opener.focus())
+      open()
+      expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
+      await act(async () => void fireEvent.keyDown(search(), { key: 'Enter' }))
+      expect(overlay()).toBeNull()
+      // The prompt follows the picker, so its first second is held (ADR-0547).
+      await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
+      await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-cancel')))
+      expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
+      expect(assignAgent).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(opener)
+
+      open()
+      // The picker follows the prompt now, so its first second is held too.
+      await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
+      await act(async () => void fireEvent.keyDown(search(), { key: 'Enter' }))
+      await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
+      await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-leave')))
+      expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
+    } finally {
+      unregister()
+      vi.useRealTimers()
+    }
   })
 })

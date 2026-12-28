@@ -78,10 +78,17 @@ impl OutputRouter {
     #[cfg(test)]
     #[allow(dead_code)]
     pub(crate) fn set_visible_agents_for_test(&self, agents: &[AgentKey]) {
-        let mut by_agent: HashMap<AgentKey, Arc<[WindowLabel]>> = HashMap::new();
-        for a in agents {
-            by_agent.insert(*a, Arc::from(vec!["main".to_string()]));
-        }
+        let shown: Vec<(AgentKey, &[&str])> = agents.iter().map(|a| (*a, &["main"][..])).collect();
+        self.show_for_test(&shown);
+    }
+
+    /// Replaces the routing: each agent with the windows that show it.
+    #[cfg(test)]
+    pub(crate) fn show_for_test(&self, shown: &[(AgentKey, &[&str])]) {
+        let by_agent = shown
+            .iter()
+            .map(|(agent, windows)| (*agent, windows.iter().map(|w| w.to_string()).collect()))
+            .collect();
         self.table.store(Arc::new(RoutingSnapshot { by_agent }));
     }
 

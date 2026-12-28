@@ -253,6 +253,17 @@ fn the_answers_say_what_keeps_the_phones_from_connecting() {
         first.contains("once this PC's endpoint is up") && !first.contains(now),
         "{first}"
     );
+    // Another method on changes nothing about that; with Same network on already there is nothing to tell.
+    for (lan, told) in [(false, true), (true, false)] {
+        rig.ops.with(|state| {
+            state.network.phone_access = false;
+            state.network.relay_on = true;
+            state.network.lan = lan;
+        });
+        let said = on();
+        assert_eq!(said.contains("Same network was turned on"), told, "{said}");
+    }
+    rig.ops.with(|state| state.network.relay_on = false);
     // On already, and every method was switched off since: it turns nothing on.
     rig.ops.with(|state| state.network.lan = false);
     for said in [on(), add(0x81)] {

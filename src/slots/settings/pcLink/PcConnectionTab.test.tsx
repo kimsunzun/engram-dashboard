@@ -273,7 +273,7 @@ function everythingMoves() {
   })
 }
 
-/** What the switch sends on a page that shows no method on: relay, direct and lookup named as off, `lan` left to the daemon's rule. */
+/** What the switch sends on a page that shows relay, direct and lookup off: them named so, `lan` left to the daemon's rule. */
 const ONLY_THE_SWITCH = { enabled: true, relay_on: false, direct: false, lookup_on: false, lan_name: 'default' }
 
 describe('the switch', () => {
@@ -284,7 +284,7 @@ describe('the switch', () => {
     await click(method('lan'))
     everythingMoves()
     await click(screen.getByTestId('pc-switch'))
-    expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ lan: true }, { ...ONLY_THE_SWITCH, lan: true }])
+    expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ lan: true }, ONLY_THE_SWITCH])
   })
 
   it('a fresh install shows the switch and all four methods off, and the turn-on hint', async () => {
@@ -333,11 +333,11 @@ describe('the switch', () => {
       return (i: number, r: { ok: true } | { error: unknown }) => act(async () => ('ok' in r ? waiting[i].resolve({}) : waiting[i].reject(r.error)))
     }
 
-    it('names every method as shown, with the value of each that is on — whatever another window changed meanwhile', async () => {
+    it('names relay, direct and lookup as shown, with the value of each that is on — whatever another window changed meanwhile — and leaves Same network out', async () => {
       await mount(relayOn({ direct: true, port: 47200, address_lookup: 'https://off.lookup' }))
       await press()
       expect(sent('peer.setNetwork')).toEqual([
-        ['peer.setNetwork', { enabled: true, lan: false, relay_on: true, relay: 'https://a.relay', direct: true, port: '47200', lookup_on: false }],
+        ['peer.setNetwork', { enabled: true, relay_on: true, relay: 'https://a.relay', direct: true, port: '47200', lookup_on: false, lan_name: 'default' }],
       ])
     })
 
@@ -348,7 +348,7 @@ describe('the switch', () => {
       await press()
       expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { relay: 'https://b.relay' }]])
       await answer(0, { ok: true })
-      expect(enabling()).toEqual([['peer.setNetwork', { enabled: true, lan: false, relay_on: true, relay: 'https://b.relay', direct: false, lookup_on: false }]])
+      expect(enabling()).toEqual([['peer.setNetwork', { enabled: true, relay_on: true, relay: 'https://b.relay', direct: false, lookup_on: false, lan_name: 'default' }]])
     })
 
     it('pressed off again while it waits: on is never sent', async () => {
@@ -397,11 +397,34 @@ describe('the switch', () => {
       await advance(HOLD_MS)
       expect(isOn(method('relay'))).toBe(true)
       await press()
-      expect(enabling()).toEqual([['peer.setNetwork', { enabled: true, lan: false, relay_on: true, relay: 'https://a.relay', direct: false, lookup_on: false }]])
+      expect(enabling()).toEqual([['peer.setNetwork', { enabled: true, relay_on: true, relay: 'https://a.relay', direct: false, lookup_on: false, lan_name: 'default' }]])
       await answer(1, { ok: true })
       push({ ...relayOn(), network: { ...relayOn().network, enabled: true } })
       expect(isOn(screen.getByTestId('pc-switch'))).toBe(true)
       expect(line()).toBeNull()
+    })
+
+    // ADR-0548 decision 5: Same network goes on with the switch whatever its own switch shows, so a failed press of it changes nothing.
+    //   Its own line stays only while the state is not what that press asked for.
+    it.each([
+      ['on', fresh, false],
+      ['off', () => ({ ...fresh(), network: { ...fresh().network!, lan: true } }), true],
+    ] as const)('Same network whose switching %s did not land does not hold it', async (_name, of, lineStays) => {
+      const lanLine = () => document.querySelector('[data-method="lan"] [role="alert"]')?.textContent ?? null
+      const printed = `${t('pcLink.refusedSetting')} ${t('pcLink.refusalTryAgain')} not saved`
+      await mount(of())
+      const answer = holdEach(of())
+      await click(method('lan'))
+      await press()
+      expect(enabling()).toEqual([])
+      await answer(0, { error: notSaved() })
+      expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
+      expect(line()).toBeNull()
+      expect(lanLine()).toBe(printed)
+      await answer(1, { ok: true })
+      push({ ...of(), network: { ...of().network!, enabled: true, lan: true } })
+      expect(isOn(method('lan'))).toBe(true)
+      expect(lanLine()).toBe(lineStays ? printed : null)
     })
 
     it('a method whose turning on got no answer: pressed again after the line, the switch goes on without it, though its value is still typed', async () => {
@@ -415,6 +438,34 @@ describe('the switch', () => {
       await advance(HOLD_MS)
       await press()
       expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
+    })
+
+    describe.each([
+      ['refused', notSaved, `${en.pcLink.refusedSetting} ${en.pcLink.refusalTryAgain} not saved`],
+      ['not answered', () => noAnswer('peer.setNetwork'), en.pcLink.noAnswerMethods],
+    ] as const)('a turning on that was %s', (_name, error, why) => {
+      it.each([
+        ['relay', 'pc-relay-value', () => t('pcLink.methodRelay'), { relay_on: true }],
+        ['direct', 'pc-port-value', () => t('pcLink.port', { n: '' }).trim(), { direct: true }],
+        ['lookup', 'pc-lookup-value', () => t('pcLink.methodLookup'), { lookup_on: true }],
+      ] as const)('%s: a state that comes with it still off keeps its line, and it holds the switch; one with it on ends both', async (id, field, label, on) => {
+        const s = fresh()
+        await mount(s)
+        const answer = holdEach(s)
+        await click(method(id))
+        await answer(0, { error: error() })
+        push(fresh())
+        expect(isOn(method(id))).toBe(false)
+        expect(screen.getByTestId(`${field}-error`).textContent).toBe(why)
+        await press()
+        expect(enabling()).toEqual([])
+        expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
+        expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: label() }))
+        push({ ...s, network: { ...s.network!, ...on } })
+        expect(isOn(method(id))).toBe(true)
+        expect(screen.queryByTestId(`${field}-error`)).toBeNull()
+        expect(line()).toBeNull()
+      })
     })
 
     it('an on or off that fails again after that holds it again', async () => {
@@ -539,7 +590,7 @@ describe('the switch', () => {
       expect(line()).toBe(t('pcLink.switchHeldBack', { field: t('pcLink.methodRelay') }))
     })
 
-    describe('the Name, whenever turning on announces it', () => {
+    describe('the Name, which turning on always announces', () => {
       const lanOn = (over: Partial<NonNullable<PeerState['network']>> = {}) => {
         const s = fresh()
         return { ...s, network: { ...s.network!, lan: true, ...over } }
@@ -548,8 +599,9 @@ describe('the switch', () => {
       const nameLine = (key: 'pcLink.switchNameHeldBack' | 'pcLink.switchNameNotConfirmed') => t(key, { field: t('pcLink.name') })
 
       it.each([
-        ['Same network on', lanOn, { ...ONLY_THE_SWITCH, lan: true, lan_name: 'study' }],
-        ['no method on — the daemon then turns Same network on', fresh, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
+        ['Same network on', lanOn, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
+        ['no method on', fresh, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
+        ['another method on and Same network off', relayOn, { ...ONLY_THE_SWITCH, relay_on: true, relay: 'https://a.relay', lan_name: 'study' }],
       ] as const)('%s: a Name still typed goes first, and the switch waits for it', async (_name, of, patch) => {
         await mount(of())
         type('pc-name', 'study')
@@ -563,7 +615,7 @@ describe('the switch', () => {
       it('the switch goes with the Name shown, whatever another window changed meanwhile', async () => {
         await mount(lanOn({ lan_name: 'desk-home' }))
         await press()
-        expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ ...ONLY_THE_SWITCH, lan: true, lan_name: 'desk-home' }])
+        expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ ...ONLY_THE_SWITCH, lan_name: 'desk-home' }])
       })
 
       it('one sent while the switch is on its way goes after it — before, that send would undo it', async () => {
@@ -636,22 +688,14 @@ describe('the switch', () => {
         expect(line()).toBe(nameLine('pcLink.switchNameNotConfirmed'))
       })
 
-      it('with another method on and Same network off nothing announces it: it holds nothing and the press does not send it', async () => {
-        await mount(relayOn())
-        type('pc-name', 'study')
-        await press()
-        expect(names()).toEqual([])
-        expect(enabling()).toHaveLength(1)
-      })
-
-      it('the line goes when Same network is switched off and another method is on', async () => {
+      it('the line stays when Same network is switched off: turning on would turn it on again', async () => {
         const s = lanOn({ relay_on: true })
         await mount(s)
         type('pc-name', 'my study')
         await press()
         expect(line()).toBe(nameLine('pcLink.switchNameHeldBack'))
         await click(method('lan'))
-        expect(line()).toBeNull()
+        expect(line()).toBe(nameLine('pcLink.switchNameHeldBack'))
       })
 
       describe('Same network turned on while the switch is on', () => {
@@ -761,9 +805,9 @@ describe('the switch', () => {
 
         it('pressed while the switch is on its way, which then fails: the link is off, so no Name holds it', async () => {
           await mount(relayOn())
-          type('pc-name', 'my study')
           const answer = holdEach(relayOn())
           await press()
+          type('pc-name', 'my study')
           await click(method('lan'))
           expect(patches()).toHaveLength(1)
           await answer(0, { error: notSaved() })
@@ -846,6 +890,31 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     fireEvent.blur(screen.getByTestId(testId))
     await settled()
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', patch]])
+  })
+
+  describe.each([
+    ['refused', () => new BusCommandError({ code: 'INTERNAL', message: 'not saved' })],
+    ['not answered', () => noAnswer('peer.setNetwork')],
+  ] as const)('a value sent alone and %s', (_name, error) => {
+    it.each([
+      ['pc-relay-value', 'https://b.relay', { relay: 'https://b.relay' }],
+      ['pc-port-value', '47200', { port: 47200 }],
+      ['pc-lookup-value', 'https://b.lookup', { address_lookup: 'https://b.lookup' }],
+      ['pc-name', 'study', { lan_name: 'study' }],
+    ] as const)('%s: its line ends with the state that holds it, not with another', async (testId, text, held) => {
+      const s = fresh()
+      await mount(s)
+      const reply = holdCommand(s, 'peer.setNetwork')
+      type(testId, text)
+      enterIn(testId)
+      await reply({ error: error() })
+      push(fresh())
+      expect(screen.getByTestId(`${testId}-error`)).toBeTruthy()
+      expect(value(testId)).toBe(text)
+      push({ ...s, network: { ...s.network!, ...held } })
+      expect(screen.queryByTestId(`${testId}-error`)).toBeNull()
+      expect(value(testId)).toBe(text)
+    })
   })
 
   it('a saved URL shows in its row; cleared and left it saves default', async () => {
@@ -2492,6 +2561,77 @@ describe('the leave prompt over this panel', () => {
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { relay: 'https://relay.example' }]])
     expect(answer()).toBe(true)
     expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
+  })
+
+  // T-283
+  it('a leave by a key with the Name still being typed sends it and waits; Cancel gives the focus back to the field', async () => {
+    await mount(fresh())
+    render(<LeavePrompt label="main" />)
+    const frame = screen.getByTestId('panel')
+    frame.className = 'engram-slot-frame'
+    frame.dataset.slotId = 's1'
+    const name = screen.getByTestId('pc-name')
+    act(() => name.focus())
+    type('pc-name', 'study')
+    holdCommand(fresh(), 'peer.setNetwork')
+    const answer = await leave()
+    expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { lan_name: 'study' }]])
+    expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
+    expect(answer()).toBeUndefined()
+    await click(screen.getByTestId('leave-prompt-cancel'))
+    expect(answer()).toBe(false)
+    expect(document.activeElement).toBe(name)
+  })
+
+  /** Mounts the panel in slot `s1`'s frame with the focus in the Name; `text` typed there. */
+  async function typingName(text: string) {
+    await mount(fresh())
+    render(<LeavePrompt label="main" />)
+    const frame = screen.getByTestId('panel')
+    frame.className = 'engram-slot-frame'
+    frame.dataset.slotId = 's1'
+    const name = screen.getByTestId('pc-name')
+    act(() => name.focus())
+    type('pc-name', text)
+    return name
+  }
+
+  it('a leave by a key with the saved name typed again in the Name goes on unasked with the focus still there; the next blur sends nothing', async () => {
+    const name = await typingName('x')
+    type('pc-name', '')
+    const answer = await leave()
+    expect(answer()).toBe(true)
+    expect(document.activeElement).toBe(name)
+    act(() => name.blur())
+    expect(sent('peer.setNetwork')).toEqual([])
+    expect(value('pc-name')).toBe('')
+  })
+
+  // ADR-0548 decision 4: the leave would drop it.
+  it('a leave by a key with a name the name rule refuses in the Name is asked and sends nothing; Cancel gives the focus back, the text still there', async () => {
+    const name = await typingName('office pc')
+    const answer = await leave()
+    expect(answer()).toBeUndefined()
+    expect(screen.queryByTestId('leave-prompt-waiting')).toBeNull()
+    await click(screen.getByTestId('leave-prompt-cancel'))
+    expect(answer()).toBe(false)
+    expect(document.activeElement).toBe(name)
+    act(() => name.blur())
+    expect(sent('peer.setNetwork')).toEqual([])
+    expect(value('pc-name')).toBe('office pc')
+  })
+
+  it('a typed Name is sent once: the leave goes on after its answer, and neither the focus it gives back nor the panel going sends it again', async () => {
+    const name = await typingName('study')
+    const reply = holdCommand(fresh(), 'peer.setNetwork')
+    const answer = await leave()
+    await reply({ ok: { outcome: 'applied' } })
+    expect(answer()).toBe(true)
+    expect(document.activeElement).toBe(name)
+    act(() => name.blur())
+    act(() => name.focus())
+    cleanup()
+    expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { lan_name: 'study' }]])
   })
 
   it.each([

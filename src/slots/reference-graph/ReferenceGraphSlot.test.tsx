@@ -693,17 +693,42 @@ describe('ReferenceGraphSlot — toolbar stylesheet', () => {
   })
 })
 
+// T-281: React Flow's window-wide key listeners (`useKeyPress`) act on keys typed in any input while a modifier is held.
+describe('ReferenceGraphSlot — keys typed elsewhere in the window', () => {
+  it.each([
+    ['Shift', 'ShiftLeft', { shiftKey: true }],
+    ['Control', 'ControlLeft', { ctrlKey: true }],
+  ])('%s held and Space typed twice in an input outside the graph is left to the input', async (key, code, held) => {
+    graphOnce(sampleReply())
+    render(
+      <>
+        <input data-testid="outside" />
+        <ReferenceGraphSlot slotId="slot-1" />
+      </>,
+    )
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+    const input = screen.getByTestId('outside')
+    const space = { key: ' ', code: 'Space', ...held }
+    expect(fireEvent.keyDown(input, { key, code, ...held }), 'the modifier').toBe(true)
+    for (const nth of ['first', 'second']) {
+      expect(fireEvent.keyDown(input, space), nth).toBe(true)
+      fireEvent.keyUp(input, space)
+    }
+  })
+})
+
 describe('ReferenceGraphSlot — React Flow screen-reader texts', () => {
   const desc = (kind: 'node' | 'edge') => document.querySelector(`[id^="react-flow__${kind}-desc-"]`)?.textContent
 
-  it("keep React Flow's English wording, then follow a switch to Korean", async () => {
+  it('the node text names the keys that act on a node here, the edge text is React Flow\'s own; both follow a switch to Korean', async () => {
     graphOnce(sampleReply())
     render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
-    // React Flow 13.0.3's defaults (@xyflow/system defaultAriaLabelConfig), so English output is unchanged.
+    // T-284: the default `referenceGraph` key rows — nothing here moves or deletes a node.
     expect(desc('node')).toBe(
-      'Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.',
+      'Press enter to select a node. Press space or shift+enter to show only that node and what it is linked to.',
     )
+    // React Flow 13.0.3's default (@xyflow/system defaultAriaLabelConfig).
     expect(desc('edge')).toBe('Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.')
     try {
       act(() => {

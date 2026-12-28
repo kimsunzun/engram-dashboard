@@ -134,11 +134,6 @@ export function slideMs(reducedMotion: boolean, snap: boolean): number {
   return reducedMotion || snap ? 0 : SLIDE_MS
 }
 
-/** Chrome `Tween::EASE_OUT` (tween.cc#72-73) — the curve `EASE_OUT_CSS` draws. `t` ∈ [0, 1]. */
-export function easeOut(t: number): number {
-  return 1 - (1 - t) ** 2
-}
-
 // TRD S21-slot-docking §4-3 · W13: drop position on another window's tab bar — 2 px vertical line (VS Code style); that bar's tabs do not move. The source window's own bar uses `insertionIndex` above.
 
 /** Heads counted — visible and not `dragged` (current order). Hidden heads stand beyond the visible end, so removing them clips at the visible end (R24). */

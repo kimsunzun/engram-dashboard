@@ -2317,7 +2317,7 @@ fn program_token(line: &str) -> &str {
 }
 
 /// A local HTTP endpoint that answers every request `404 Not Found` and closes — the model provider of the near-limit scene. codex
-///   retries a provider it cannot reach: a closed port made its `session/new` take about 10 s of the 12 s handshake budget.
+///   retries a provider it cannot reach: a closed port made its `session/new` take about 10 s of the handshake budget (agent `ACP_HANDSHAKE_BUDGET`).
 ///   Stopped on drop.
 struct NotFoundServer {
     url: String,

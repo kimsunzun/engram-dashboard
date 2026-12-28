@@ -83,6 +83,7 @@ use crate::conn_port::{ConnId, Frame, FrameError, FrameSink};
 use crate::phone::admission::Admission;
 use crate::phone::rights;
 use engram_dashboard_agent::commands::{resolve_in, AgentRosterRow};
+use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_base::sync;
 use engram_dashboard_base::time::{Clock, SystemClock};
 use engram_dashboard_command::{
@@ -94,7 +95,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::command_roster::CommandRoster;
 use crate::connection_core::{
-    envelope_to_wire, event_json, reply_from_wire, reply_to_wire, sanitize_for_log, sanitize_within,
+    envelope_to_wire, event_json, reply_from_wire, reply_to_wire, sanitize_for_log,
 };
 
 /// The wording when the connection that asked has already left — this reply has nowhere to go either (that connection vanished).
@@ -506,7 +507,7 @@ impl CommandDeliveries {
     /// ★Without the sweeper "unknown" becomes "an answer that never comes"★ (TRD §4-④). Even if this one line is missing every normal round trip still runs so **the symptom shows only as one unanswered request** — an easy place to miss in assembly.
     /// ★Calling [`CommandDeliveries::drain`] on the way out is what bounds the shutdown★: a delivery task waits on its
     /// reply seat, and the **sending half of that seat lives in this table**. Ending without draining leaves those tasks
-    /// with nothing to wake them until their seat's deadline (7 s for an ordinary name, up to 91 s for a launch — ADR-0360),
+    /// with nothing to wake them until their seat's deadline (7 s for an ordinary name, up to [`LAUNCH_RELAY_SEAT`] for a launch — ADR-0360),
     /// so the table and the tasks outlive the moment the daemon reported it had stopped. Draining frees them all
     /// **at once**.
     /// ★Do not discard the returned handle★ — the assembly must wait on it for "the sweeper stopped" to be observed.
@@ -1188,9 +1189,8 @@ pub trait LocalCommands: Send + Sync {
     /// next stage but **surfaces** it as `INTERNAL` (letting it flow would revive the mismatch in the doc above).
     /// ★This is blocking★ — [`deliver`] calls it on the blocking pool. Do not await async here.
     /// ★The entrance check (ADR-0157) must be **inside** this★: plugging in an implementation that calls the table without a check makes this path a second entrance running with no check — the failure where one typo field quietly runs as a different action.
-    /// ★The `Ok` payload is **put in the log**★ (completion after the deadline — [`log_late_local`]). So do not put secrets such as credentials · tokens in a success payload leaving through this port. ★Today's real ones (`agent.*`·`usage.*`) are not
-    /// only id · name · status★ — the payload of `agent.listQueuedInputs` carries text the user typed and the rows of `usage.*` carry the upstream raw text (`upstream`). The former does not sit in the log because that record carries a payload only for the **success of a held Write**
-    /// (a read leaves only the event — [`log_late_local`]), and the latter is a held Write (`usage.refresh`) so it is carried, but before that record carries it **it walks every key named `upstream` all the way down regardless of the command** ([`strip_upstream`]).
+    /// The `Ok` payload may hold full paths, text of library files and upstream text: [`log_late_local`] is the one place that logs a late
+    ///   one, and only its size and `agent_id`. Credentials and tokens still do not belong in it — it goes to the caller.
     /// `caller` = who calls ([`Caller`]): the input lease decision reads its connection (ADR-0231), the approval gate reads human vs agent
     ///   from it (ADR-0394).
     fn run(
@@ -1336,7 +1336,7 @@ type LocalJoin = Result<
 /// everything else is held. This shape errs **toward the safe side** even when verbs grow or a code's meaning changes.
 ///
 /// - **`Read` is released** — running it again does not change state, and holding it would let a common lookup block that number.
-/// - **The failures to release are three = `INVALID_ARGUMENT`·`NOT_FOUND`·`CONFLICT`.** A `Write` verb may answer these three only when nothing was applied (agent `store_command_error` · the head of agent `library_commands.rs`; for the roster verbs agent side
+/// - **The failures to release are three = `INVALID_ARGUMENT`·`NOT_FOUND`·`CONFLICT`.** A `Write` verb may answer these three only when nothing was applied (agent `store_command_error` · the head of agent `library_commands/refusals.rs`; for the roster verbs agent side
 ///   `a_rejection_from_the_mutating_verbs_leaves_the_roster_untouched` pins that fact). Releasing these three keeps a caller who fixed a typo and resent with the same number from getting `ALREADY_APPLIED` for a "command that never ran".
 ///   ★One exception — a decision refusal of waking (`target` of `agent.spawn`)★: waking saves its registration and its session-id clearing separately, each only when it changes the entry (a launch that waits for its adapter saves once unchanged, to prove the store), so the second can be refused after the first was saved (ADR-0291 §3-9 partial success) — a retry gives the same result so releasing is fine.
 ///   A launch refusal of create-and-launch leaves the created agent so it comes out as `INTERNAL`, not `CONFLICT` (agent `create_and_start`).
@@ -1469,16 +1469,11 @@ fn log_local_death(
     );
 }
 
-/// The width when putting a post-deadline success payload in the log.
-/// ★Using the default name width (64) as is **cuts off the reason this log exists**★: this line's value is `{"agent_id":"<uuid>",…}` and that one field alone is 49 characters — the moment a field is added before it or the id notation gets longer it quietly disappears
-/// (and that is exactly when this log is needed). So the width is taken **separately for this place**. ★Widening does not mean anything may be carried★ — that this path writes the success payload whole is stated in the port contract ([`LocalCommands::run`]) and keeping secrets out is that implementation's duty.
-const MAX_LATE_OUTCOME_CHARS: usize = 512;
-
 /// Records the outcome of a body that ended **after** the deadline — the reply already went out as `TIMEOUT`.
 /// ★Discard but **not silently**★: it tells the caller to "check whether it was applied" while this side holds that answer and throws it away, so without a server record nobody knows what really happened. With `agent.new` **one agent the caller does not know of stays registered**
-/// (there is no delete verb — ADR-0122). What that reconciliation needs is the `agent_id` in the payload so it is carried in the wording as is.
+/// (there is no delete verb — ADR-0122). What that reconciliation needs is the `agent_id` of the answer — or of the failure's args, for an agent created and not started, whose text is cut before the id ([`agent_id_of`]).
+/// ★Never log the answer itself, whole or cut★ — any command may answer with a full path, text from a file or upstream text (`preset.save`, `library.relocateMount`, `usage.refresh`), and one added later is not checked here.
 /// ★Why the level is `warn`★: the data is not broken but **the state the caller knows and the real state diverged**. Only death (`JoinError`) is split to `error` and uses the same line as the sibling branch ([`log_local_death`]).
-/// ★The payload carried is a copy with the `upstream` key stripped ([`strip_upstream`])★ — the upstream raw text goes only to the UI and LLM rows (TRD S21 usage-limit-slot §1-4 amendment 4).
 fn log_late_local(
     joined: LocalJoin,
     retained: bool,
@@ -1487,19 +1482,18 @@ fn log_late_local(
     entrance: &'static str,
 ) {
     match joined {
-        // ★The payload is carried only for **what was held**★: the reason to carry it is "a clue to recover what remained unknown to the caller" and an outcome not held (a read · a rejection) has nothing to recover. And a read's payload is the whole roster
-        //   so the agents' **absolute cwd paths** would sit whole in the log — not the value this line was meant to buy.
-        Ok((_, Some(Ok(mut payload)))) if retained => {
-            strip_upstream(&mut payload);
+        // Only an outcome that was held leaves something to recover — a read or a rejection does not.
+        Ok((_, Some(Ok(payload)))) if retained => {
             tracing::warn!(
                 entrance,
                 command = name,
                 %request_id,
-                outcome = %sanitize_within(&payload.to_string(), MAX_LATE_OUTCOME_CHARS),
+                agent_id = agent_id_of(payload.get("agent_id")).map(tracing::field::display),
+                answer_bytes = payload.to_string().len(),
                 "a daemon-own command that finished after the deadline **succeeded** — the caller received TIMEOUT so it does not know this result"
             )
         }
-        // A success with nothing to recover (a read) — the event is left but the content is not carried.
+        // A success with nothing to recover (a read) — only the event is left.
         Ok((_, Some(Ok(_)))) => tracing::debug!(
             entrance,
             command = name,
@@ -1511,6 +1505,7 @@ fn log_late_local(
             command = name,
             %request_id,
             code = %failed.code(),
+            agent_id = agent_id_of(failed.args().and_then(|args| args.get("agent_id"))).map(tracing::field::display),
             "a daemon-own command that finished after the deadline failed — the caller received TIMEOUT so it does not know this reason: {}",
             sanitize_for_log(failed.message())
         ),
@@ -1525,18 +1520,9 @@ fn log_late_local(
     }
 }
 
-/// Strips **every object key named `upstream` regardless of depth** from the payload before it goes in the log.
-/// ★It does not look at the command name★ — splitting by name (`usage.*`) is breached when another command carries the same field. It descends into objects inside arrays. ★The key name is the contract★ — if the name of the upstream raw field
-///   (agent `UsageVendorRow.upstream`) changes, this and the pin test must change together.
-fn strip_upstream(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            map.remove("upstream");
-            map.values_mut().for_each(strip_upstream);
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_upstream),
-        _ => {}
-    }
+/// An answer's or a refusal's `agent_id` field — only when it parses as one, so no other text reaches the log through it.
+fn agent_id_of(field: Option<&serde_json::Value>) -> Option<AgentId> {
+    field?.as_str()?.parse().ok()
 }
 
 /// Runs a whole round trip — delivers, and carries the reply to the origin connection.
@@ -3783,8 +3769,10 @@ pub(crate) mod tests {
         });
 
         assert!(
-            logged.iter().any(|line| line.contains("\"ok\":true")),
-            "the result produced after the deadline must remain on the server: {logged:?}"
+            logged
+                .iter()
+                .any(|line| line.contains("agent.new") && line.contains("succeeded")),
+            "the success that came after the deadline must be recorded: {logged:?}"
         );
     }
 
@@ -5664,7 +5652,7 @@ pub(crate) mod tests {
 
     /// ★Shutdown is bounded — it answers every remaining seat and those answers free the delivery tasks at once★
     /// Without the drain a delivery task waits on its reply seat whose **sending half lives in this table**, so nothing
-    /// wakes it until the seat's deadline (7 s ordinary, up to 91 s for a launch); meanwhile the table and the task
+    /// wakes it until the seat's deadline (7 s ordinary, up to [`LAUNCH_RELAY_SEAT`] for a launch); meanwhile the table and the task
     /// outlive the moment the daemon reported it had stopped.
     /// The sweeper is **waited on** to observe that fact — dropping the handle leaves this assertion nowhere to stand.
     #[tokio::test]
@@ -6475,10 +6463,10 @@ pub(crate) mod tests {
         );
     }
 
-    // ── stripping the raw text of the post-deadline result log (TRD S21 usage-limit-slot §1-4 bus amendment 4) ───────────────
+    // ── what the post-deadline result log carries ───────────────
     //
     // ★Calls the post-deadline branch directly★ — what is measured is "what that branch carries", and the delivery path that passes the deadline is already measured above.
-    //   ★All three hit that callsite only inside capture★ (`log_capture` "Observation conditions" ①).
+    //   ★Every test here hits that callsite only inside capture★ (`log_capture` "Observation conditions" ①).
 
     const UPSTREAM_TEXT: &str = "upstream said: quota blob 7f3a";
 
@@ -6519,75 +6507,174 @@ pub(crate) mod tests {
         ))
     }
 
-    /// ★The post-deadline success of a held Write (`usage.refresh`) carries the payload but with the upstream raw text removed★ — the other fields remain
-    /// (the reason that line exists = a clue to recover the result the caller does not know).
-    #[test]
-    fn a_late_usage_row_is_logged_without_its_upstream_text() {
-        let payload = usage_payload();
-        assert!(
-            payload.to_string().contains(UPSTREAM_TEXT),
-            "premise: the row carries the raw text"
-        );
-        let request_id = RequestId::new();
-
+    /// The one line a post-deadline success of a held Write leaves.
+    fn late_write_line(name: &str, payload: serde_json::Value) -> String {
         let ((), logged) = crate::log_capture::capture_loud(|| {
             log_late_local(
-                late_success("usage.refresh", payload),
+                late_success(name, payload),
                 true,
-                request_id,
-                "usage.refresh",
+                RequestId::new(),
+                name,
                 ENTRANCE_SOCKET,
             )
         });
-
         let [line] = logged.as_slice() else {
             panic!("must be one line: {logged:?}");
         };
-        assert!(
-            !line.contains(UPSTREAM_TEXT),
-            "the raw text sat in the log: {line}"
-        );
-        assert!(
-            !line.contains("\"upstream\""),
-            "stripped key and all: {line}"
-        );
-        for kept in [
-            "\"state\":\"Failed\"",
-            "\"detail_kind\":\"rpc_error\"",
-            "\"detail_code\":-32603",
-            "\"left_pct\":60",
-        ] {
-            assert!(line.contains(kept), "{kept} must remain: {line}");
+        line.clone()
+    }
+
+    /// Answers of real write commands that hold a full path, text from a library file or the upstream text, and one of a command that
+    /// does not exist: the line names the command and the answer's size, and of what the answer holds only an agent id.
+    #[test]
+    fn a_late_success_is_logged_without_what_its_answer_holds() {
+        use engram_dashboard_agent::commands::{
+            AgentSetWorkspaceOk, LibraryRelocateMountOk, MountStatusRow, PresetSaveOk,
+        };
+        const FULL_PATH: &str = "D:/private/customer-notes";
+        const FILE_TEXT: &str = "description typed into the preset file";
+        let answers = [
+            (
+                "agent.setWorkspace",
+                serde_json::to_value(AgentSetWorkspaceOk {
+                    agent_id: uuid::Uuid::new_v4().to_string(),
+                    name: "worker".to_owned(),
+                    cwd: FULL_PATH.to_owned(),
+                })
+                .expect("answer serialization"),
+                FULL_PATH,
+            ),
+            (
+                "library.relocateMount",
+                serde_json::to_value(LibraryRelocateMountOk {
+                    daemon_id: "d1".to_owned(),
+                    mounts: vec![MountStatusRow {
+                        name: "team".to_owned(),
+                        path: FULL_PATH.to_owned(),
+                        default: false,
+                        builtin: false,
+                        writable: true,
+                        state: "ok".to_owned(),
+                        state_why: None,
+                        deleted_defaults: None,
+                    }],
+                    config: "ok".to_owned(),
+                    config_why: None,
+                    suggested_new: "library".to_owned(),
+                    root_generation: 1,
+                })
+                .expect("answer serialization"),
+                FULL_PATH,
+            ),
+            (
+                "preset.save",
+                serde_json::to_value(PresetSaveOk {
+                    path: "team/reviewer.yaml".to_owned(),
+                    rev: "r1".to_owned(),
+                    description: Some(FILE_TEXT.to_owned()),
+                    presets: Vec::new(),
+                    instructions: Vec::new(),
+                    skills: Vec::new(),
+                    hooks: Vec::new(),
+                    settings: Vec::new(),
+                    folders: Vec::new(),
+                    conflicts: Vec::new(),
+                    problems: Vec::new(),
+                    notices: Vec::new(),
+                    agents: 0,
+                })
+                .expect("answer serialization"),
+                FILE_TEXT,
+            ),
+            ("usage.refresh", usage_payload(), UPSTREAM_TEXT),
+            (
+                "later.write",
+                json!({ "rows": [{ "body": FILE_TEXT }] }),
+                FILE_TEXT,
+            ),
+        ];
+
+        for (name, answer, held) in answers {
+            let text = answer.to_string();
+            assert!(text.contains(held), "premise: the {name} answer holds it");
+            let line = late_write_line(name, answer);
+            assert!(!line.contains(held), "{name} left it in the log: {line}");
+            assert!(line.contains(name), "{line}");
+            assert!(
+                line.contains(&format!("answer_bytes={}", text.len())),
+                "{line}"
+            );
         }
     }
 
-    /// ★Stripped regardless of command name and regardless of depth★ — splitting by name (only those starting with `usage.`) leaves a hole when another command carries the field, and looking only at the top leaks raw text inside arrays and nested objects.
+    /// A creation that lands after its deadline leaves an agent the caller does not know of; its id is what finds that agent again.
+    // ADR-0122
     #[test]
-    fn the_upstream_scrub_ignores_the_command_name_and_reaches_nested_keys() {
-        let payload = json!({
-            "agent_id": "a1",
-            "upstream": "TOP-LEVEL-ORIGINAL",
-            "rows": [{ "keep": 7, "detail": { "upstream": "NESTED-ORIGINAL" } }],
-        });
+    fn a_late_creation_is_logged_with_its_agent_id() {
+        use engram_dashboard_agent::commands::AgentNewOk;
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        let answer = serde_json::to_value(AgentNewOk {
+            agent_id: agent_id.clone(),
+            name: "worker".to_owned(),
+            state: "stopped".to_owned(),
+            skipped: Vec::new(),
+        })
+        .expect("answer serialization");
 
-        let ((), logged) = crate::log_capture::capture_loud(|| {
-            log_late_local(
-                late_success("agent.new", payload),
-                true,
-                RequestId::new(),
-                "agent.new",
-                ENTRANCE_SOCKET,
-            )
-        });
+        let line = late_write_line("agent.new", answer);
 
-        let [line] = logged.as_slice() else {
-            panic!("must be one line: {logged:?}");
+        assert!(line.contains(&format!("agent_id={agent_id}")), "{line}");
+    }
+
+    /// Only an id is taken out of the answer, whatever the field holds.
+    #[test]
+    fn a_late_success_whose_agent_id_is_no_id_is_logged_without_it() {
+        let line = late_write_line("agent.new", json!({ "agent_id": "D:/private/notes.md" }));
+
+        assert!(!line.contains("private"), "{line}");
+        assert!(!line.contains("agent_id="), "{line}");
+    }
+
+    /// A create that registered the agent and did not start it, reported past the deadline: its text is cut before the id when the name is
+    /// long, so the id comes from the error's args — and only an id does.
+    // ADR-0122
+    #[test]
+    fn a_late_created_but_not_started_failure_is_logged_with_its_agent_id() {
+        let late_failure = |agent_id: &str| {
+            let failed = CommandError::internal(format!(
+                "agent '{}' ({agent_id}) was created but did not start: the executable was not found",
+                "long-name-".repeat(8)
+            ))
+            .with_args(serde_json::Map::from_iter([(
+                "agent_id".to_owned(),
+                json!(agent_id),
+            )]));
+            let joined = Ok((
+                envelope("agent.spawn", &OwnerToken::new("whatever")),
+                Some(Err(failed)),
+            ));
+            let ((), logged) = crate::log_capture::capture_loud(|| {
+                log_late_local(
+                    joined,
+                    true,
+                    RequestId::new(),
+                    "agent.spawn",
+                    ENTRANCE_SOCKET,
+                )
+            });
+            let [line] = logged.as_slice() else {
+                panic!("must be one line: {logged:?}");
+            };
+            line.clone()
         };
-        assert!(!line.contains("TOP-LEVEL-ORIGINAL"), "{line}");
-        assert!(!line.contains("NESTED-ORIGINAL"), "{line}");
-        assert!(!line.contains("upstream"), "{line}");
-        assert!(line.contains("\"agent_id\":\"a1\""), "{line}");
-        assert!(line.contains("\"keep\":7"), "{line}");
+
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        let line = late_failure(&agent_id);
+        assert!(line.contains(&format!("agent_id={agent_id}")), "{line}");
+
+        let line = late_failure("D:/private/notes.md");
+        assert!(!line.contains("private"), "{line}");
+        assert!(!line.contains("agent_id="), "{line}");
     }
 
     /// The post-deadline success of a read (`usage.get`) does not hold a number so it is **one debug line with no payload** — the existing rule that splits not by name comparison but by `retained`.

@@ -28,7 +28,7 @@ import { t } from '../../../i18n'
 import { isMenuKey } from '../../../lib/contextMenuKey'
 import { EMPTY_TEXT } from '../emptyLook'
 import { kindIcon } from '../kindIcon'
-import { useLibraryFolders } from '../libraryQueries'
+import { readErrorText, useLibraryFolders } from '../libraryQueries'
 import { useLibraryCollapse } from '../libraryViewStore'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
@@ -307,8 +307,8 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       )}
       {headOpen && (
         <>
-          {status.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.statusFailed', { err: status.error.message })}</p>}
-          {folders.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.foldersFailed', { err: folders.error.message })}</p>}
+          {status.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.statusFailed', { err: readErrorText(status.error) })}</p>}
+          {folders.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.foldersFailed', { err: readErrorText(folders.error) })}</p>}
           {status.data !== undefined && !hasUserMount && (
             <div className="flex shrink-0 flex-col items-center gap-3 px-1 py-5">
               <p className={EMPTY_TEXT}>{t('libraryTree.noFolders')}</p>
@@ -339,6 +339,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           folder={prompt.kind === 'add' ? prompt.path : undefined}
           initialName={prompt.kind === 'add' ? '' : prompt.mount}
           confirmLabel={prompt.kind === 'add' ? t('libraryMount.addConfirm') : t('libraryMount.renameConfirm')}
+          away={dialog !== null}
           onSubmit={name => submitPrompt(prompt, name)}
           onClose={() => setPrompt(null)}
         />

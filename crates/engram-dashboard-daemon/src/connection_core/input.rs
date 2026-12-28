@@ -1,0 +1,198 @@
+use engram_dashboard_agent::types::{AgentId, CancelError, InputOrigin, PtyError};
+use engram_dashboard_command::CommandError;
+use engram_dashboard_protocol::{AgentEvent, RequestId};
+
+use super::fanout::broadcast_lease_changed;
+use super::multiview::LeasePass;
+use super::replies::{reply, send_error};
+use super::session::ConnectionSession;
+use super::wire::queued_listing_to_wire;
+use super::{ConnectionCore, Outbound, OutboundSink, INPUT_LOCKED_REFUSAL};
+
+/// List lookup failure → `Error` wording (`CODE: wording`); the manager's failure is the single "no live session".
+fn list_error_text(agent_id: AgentId, e: PtyError) -> String {
+    match e {
+        PtyError::NotFound(_) => CommandError::not_found(format!(
+            "agent {agent_id} is not running, so it holds no queued inputs — an asleep agent has nothing waiting"
+        )),
+        other => CommandError::internal(format!(
+            "listing the queued inputs of agent {agent_id} failed: {other}"
+        )),
+    }
+    .to_string()
+}
+
+/// Cancel failure → `Error` wording (`CODE: wording`) — codes match the bus `agent.cancelQueuedInput`.
+fn cancel_error_text(agent_id: AgentId, input_id: &str, e: CancelError) -> String {
+    match e {
+        // "Already settled" and "went dormant" are not told apart — the caller does the same thing (re-read the list).
+        CancelError::NotFound => CommandError::not_found(format!(
+            "agent {agent_id} has no waiting input '{input_id}' — it was already delivered, cancelled or dropped, or the agent is not running; list its queued inputs to see what is still waiting"
+        )),
+        // No resend instruction: the item is still waiting to be cancelled, so a re-request writes nothing and is `requested`.
+        CancelError::Write(e) => CommandError::internal(format!(
+            "the cancel request for '{input_id}' could not be written to agent {agent_id}: {e} — the item stays in the cancelling state and sending it again will not resend it; its fate now follows the agent's own lifecycle, so watch it in the queued-input list"
+        )),
+    }
+    .to_string()
+}
+
+impl ConnectionCore {
+    pub(super) fn handle_interrupt(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let result = match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Allow => self.manager.interrupt(agent_id).map_err(|e| e.to_string()),
+            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
+        };
+        reply(sink, request_id, result);
+    }
+
+    pub(super) fn handle_write_stdin(
+        &self,
+        agent_id: AgentId,
+        data: Vec<u8>,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        // ADR-0231: input typed by a viewer = human input (`User`) — mid-turn the only entrance that can reach the pending list.
+        let result = match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Allow => self
+                .manager
+                .write_stdin(agent_id, &data, InputOrigin::User)
+                .map_err(|e| e.to_string()),
+            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
+        };
+        reply(sink, request_id, result);
+    }
+
+    pub(super) fn handle_resize(
+        &self,
+        agent_id: AgentId,
+        cols: u16,
+        rows: u16,
+        viewport_id: Option<String>,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        let target = match viewport_id {
+            Some(v) => {
+                {
+                    let mut owned = session
+                        .owned_viewports
+                        .lock()
+                        .expect("owned_viewports poisoned");
+                    if !owned.iter().any(|(a, vid)| *a == agent_id && vid == &v) {
+                        owned.push((agent_id, v.clone()));
+                    }
+                }
+                self.multiview
+                    .set_viewport(agent_id, v, cols, rows)
+                    .unwrap_or((cols, rows))
+            }
+            // No viewport_id (v1 frontend) = bypass negotiation, resize directly to that size.
+            None => (cols, rows),
+        };
+        if let Err(e) = self.resize(agent_id, target.0, target.1) {
+            send_error(sink, None, format!("resize failed: {e}"));
+        }
+    }
+
+    pub(super) fn handle_acquire_input(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.multiview.acquire(agent_id, session.conn_id) {
+            Ok(true) => {
+                broadcast_lease_changed(self.fanout.as_ref(), agent_id, true);
+                reply(sink, request_id, Ok(()));
+            }
+            Ok(false) => reply(sink, request_id, Ok(())),
+            Err(()) => reply(
+                sink,
+                request_id,
+                Err("input held by another viewer".to_string()),
+            ),
+        }
+    }
+
+    pub(super) fn handle_release_input(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.multiview.release(agent_id, session.conn_id) {
+            Ok(true) => {
+                broadcast_lease_changed(self.fanout.as_ref(), agent_id, false);
+                reply(sink, request_id, Ok(()));
+            }
+            Ok(false) => reply(sink, request_id, Ok(())),
+            Err(()) => reply(
+                sink,
+                request_id,
+                Err("input lease held by another viewer".to_string()),
+            ),
+        }
+    }
+
+    // Both branches call the same manager verbs as the bus `agent.listQueuedInputs` · `agent.cancelQueuedInput`; a failure puts the
+    //   error code at the head of the `Error` wording (`CODE: wording`). A list lookup is a read, so it skips the input lease.
+    // ADR-0231
+    pub(super) fn handle_list_queued_inputs(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.manager.list_queued_inputs(agent_id) {
+            Ok(listing) => {
+                let _ = sink.enqueue(Outbound::event(queued_listing_to_wire(
+                    request_id, agent_id, listing,
+                )));
+            }
+            Err(e) => send_error(sink, Some(request_id), list_error_text(agent_id, e)),
+        }
+    }
+
+    // The lease check is the same as `WriteStdin`: a non-holder is refused with the same wording and never reaches the manager.
+    // ADR-0231
+    pub(super) fn handle_cancel_queued_input(
+        &self,
+        agent_id: AgentId,
+        input_id: String,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Denied => {
+                send_error(sink, Some(request_id), INPUT_LOCKED_REFUSAL.to_string())
+            }
+            LeasePass::Allow => match self.manager.cancel_queued_input(agent_id, &input_id) {
+                Ok(outcome) => {
+                    let _ = sink.enqueue(Outbound::event(AgentEvent::QueuedInputCancelReply {
+                        request_id,
+                        agent_id,
+                        input_id,
+                        outcome: outcome.as_str().to_string(),
+                    }));
+                }
+                Err(e) => send_error(
+                    sink,
+                    Some(request_id),
+                    cancel_error_text(agent_id, &input_id, e),
+                ),
+            },
+        }
+    }
+}

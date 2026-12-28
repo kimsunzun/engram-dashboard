@@ -44,8 +44,10 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
   const buttonRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
 
+  // The [Discard All] question is part of this list: a press on it or its backdrop is no press outside.
+  const asking = dialog !== null
   useEffect(() => {
-    if (open === null) return
+    if (open === null || asking) return
     // Capture phase, as `ContextMenu`: a press on the window-drag area never reaches the bubble phase.
     const onPress = (e: MouseEvent) => {
       const target = e.target as Node
@@ -53,7 +55,7 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
     }
     document.addEventListener('mousedown', onPress, true)
     return () => document.removeEventListener('mousedown', onPress, true)
-  }, [open])
+  }, [open, asking])
 
   if (daemonId === null || (rows.length === 0 && !unwritten)) return dialog
 

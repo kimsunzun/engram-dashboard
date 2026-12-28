@@ -2,6 +2,7 @@
 //!   127.0.0.1 (helpers off), [`PeerMail`] between them; only the agents are faked (a `DeliveryPort` over in-memory lists that records
 //!   what it injects).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Condvar;
 
 use engram_dashboard_messaging::envelope::{new_msg_id, Entrance};
@@ -16,6 +17,8 @@ use crate::link::peer::testing::{entry, test_pc, TempDir};
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Agents of one PC, faked: who is live, who is asleep, and what reached them. Injection can be held at a gate.
+///   ★A change of the agents rings `bell`★, as the daemon's profile store and status chain do: the peer link reads the agents at its
+///   start and at every ring, never on its own, so one added without a ring after that first read stays unknown to the other PCs.
 #[derive(Default)]
 struct Agents {
     roster: Mutex<Vec<LiveAgent>>,
@@ -24,6 +27,9 @@ struct Agents {
     gate: Mutex<bool>,
     gate_changed: Condvar,
     peer: OnceLock<Arc<OnceLock<PeerLink>>>,
+    bell: DirectoryBell,
+    /// How often this PC's directory was read for the other PCs.
+    directory_reads: AtomicUsize,
     /// Listed PCs besides the peer link's.
     extra_pcs: Mutex<Vec<RemotePc>>,
 }
@@ -53,6 +59,7 @@ impl Agents {
             epoch: 1,
             turn_signal: false,
         });
+        self.bell.ring();
         id
     }
 
@@ -62,6 +69,7 @@ impl Agents {
             id,
             name: name.to_string(),
         });
+        self.bell.ring();
         id
     }
 
@@ -140,7 +148,6 @@ struct Daemon {
     link: PeerLink,
     id: PcId,
     addr: std::net::SocketAddr,
-    bell: DirectoryBell,
     _dir: TempDir,
 }
 
@@ -151,9 +158,13 @@ async fn daemon(agents: Arc<Agents>) -> Daemon {
     let layers = agents.clone();
     let mail = Arc::new(PeerMail::new(
         slot.clone(),
-        Arc::new(move || AddressingSources {
-            pcs: Vec::new(),
-            ..layers.addressing_sources()
+        Arc::new(move || {
+            let sources = AddressingSources {
+                pcs: Vec::new(),
+                ..layers.addressing_sources()
+            };
+            layers.directory_reads.fetch_add(1, Ordering::SeqCst);
+            sources
         }),
         Arc::new(move || local.local_ids()),
         Arc::new(ControlRegistry::new()),
@@ -167,11 +178,10 @@ async fn daemon(agents: Arc<Agents>) -> Daemon {
     );
     mail.attach(&messaging);
     mail.refresh_known_ids();
-    let bell = DirectoryBell::new();
     let dir = TempDir::new();
     let host = Host {
         mail: mail.clone(),
-        bell: bell.clone(),
+        bell: agents.bell.clone(),
     };
     let (link, id, addr) = test_pc(&dir, Some(host)).await;
     let _ = slot.set(link.clone());
@@ -182,7 +192,6 @@ async fn daemon(agents: Arc<Agents>) -> Daemon {
         link,
         id,
         addr,
-        bell,
         _dir: dir,
     }
 }
@@ -195,6 +204,9 @@ async fn pair(x: &Daemon, name: &str, y: &Daemon, back: &str) {
         online(x, &y.id) == Online::Online && online(y, &x.id) == Online::Online
     })
     .await;
+    // Online shows as soon as the actor noted the link; the routes mail is sent on follow at the head of its next loop.
+    x.link.settled().await;
+    y.link.settled().await;
 }
 
 fn online(d: &Daemon, pc: &PcId) -> Online {
@@ -294,13 +306,26 @@ async fn a_bare_name_resolves_through_the_directory_copy() {
     let b = daemon(Arc::default()).await;
     let alice = a.agents.live("alice");
     let bob = b.agents.live("bob");
-    b.bell.ring();
     pair(&a, "bee", &b, "ay").await;
     wait_for("A's copy of B lists bob", || copy_lists(&a, &b.id, "bob")).await;
 
     let (_, rows) = send(&a, alice, "alice", &["bob"], plain(), ANSWER).await;
     assert_eq!(rows[0].status, SendStatus::Delivered, "{rows:?}");
     assert_eq!(b.agents.injected_to(bob).len(), 1);
+}
+
+/// T-335: the other tests add their agents while the first directory read is still due; on a slow machine that read comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_added_after_the_first_directory_read_is_in_the_other_pcs_copy() {
+    let a = daemon(Arc::default()).await;
+    let b = daemon(Arc::default()).await;
+    wait_for("B's first directory read", || {
+        b.agents.directory_reads.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    b.agents.live("bob");
+    pair(&a, "bee", &b, "ay").await;
+    wait_for("A's copy of B lists bob", || copy_lists(&a, &b.id, "bob")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

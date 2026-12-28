@@ -179,8 +179,6 @@ rmcp = { version = "2.2.0", features = ["server", "macros", "transport-streamabl
 # axum = MCP router host (rmcp targets axum 0.8). Local plain-text HTTP — no TLS needed.
 #   json = the Json extractor/response of the /control/send handler (ADR-0086 step 2 CLI entrance).
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-# tower = layer assembly that puts the bearer auth middleware on the MCP /mcp route (official auth pattern).
-tower = "0.5"
 # tower-http(limit) = RequestBodyLimitLayer — axum DefaultBodyLimit limits only extractors, but
 #   rmcp StreamableHttpService consumes the raw body directly (bypassing extractors), so that limit has no effect.
 #   This layer wraps the body itself and enforces the limit on all downstream consumers (round-2 F4). limit feature only.

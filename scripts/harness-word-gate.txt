@@ -1,24 +1,26 @@
 # ADR-0441 · ADR-0448: the harness-word gate's exception list (scripts/harness-word-gate.mjs).
 # One entry per line: <target> · <reason> · <until>. <target> = a path (a whole file or folder that exists for the reason),
-#   <path>:<from>-<to> (lines), or <path>@<symbol> (the item declaring it). Built from `node scripts/harness-word-gate.mjs --all`.
+#   <path>@<symbol> (the item declaring it), <path>@<symbol>><key> (one key inside it), or <path>@block <name> (the lines between the
+#   comments `harness-word-gate-begin <name>` and `harness-word-gate-end <name>` in the file). No line numbers. Built from
+#   `node scripts/harness-word-gate.mjs --all`.
 # An entry that covers no occurrence fails the gate — remove it with the code it excuses. When entries overlap, the most specific one
-#   (lines or a symbol, then a file, then a folder) owns the line.
+#   (a symbol, key or block, then a file, then a folder) owns the line.
 
 # ── display tables — permanent ───────────────────────────────────────────────────────────────────────
 src/harness-display/ · display-table · permanent
 src/components/slot/richBranding.css · display-table · permanent
-src/styles/theme.css:5-7 · display-table · permanent
+src/styles/theme.css@block vendor-colors · display-table · permanent
 # The default preset's one-line description names the settings it ships (`defaults/settings/default.yaml` holds a claude field).
-src/i18n/en.ts:1171 · display-table · permanent
-src/i18n/ko.ts:1093 · display-table · permanent
+src/i18n/en.ts@agentPresets>defaultDescription · display-table · permanent
+src/i18n/ko.ts@agentPresets>defaultDescription · display-table · permanent
 
 # ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
-src/commands/agentCommands.ts:268 · legacy-command-id · permanent
-src/commands/agentCommands.ts:277 · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createAgent>run · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createTerminal>run · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodex · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodexJson · legacy-command-id · permanent
-src/commands/agentCommands.ts:312 · legacy-command-id · permanent
-src/commands/agentCommands.ts:327-328 · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createJson>run · legacy-command-id · permanent
+src/commands/agentCommands.ts@block create-menu · legacy-command-id · permanent
 src/i18n/en.ts@createTerminal · legacy-command-id · permanent
 src/i18n/en.ts@createJson · legacy-command-id · permanent
 src/i18n/en.ts@createCodex · legacy-command-id · permanent
@@ -39,24 +41,84 @@ crates/engram-dashboard-agent/src/launch.rs@CODEX_RAW_HOOKS_TRUSTED · launch-no
 crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-notice · S52.5
 crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
 # The screen's wording of those notice codes (S25 library screens, merged from master 2026-12-22).
-src/lib/launchText.ts:149-191 · launch-notice · S52.5
-src/lib/launchText.ts:378-415 · launch-notice · S52.5
-src/components/preset/agentTarget.ts:51-56 · launch-notice · S52.5
-src/components/preset/agentTarget.ts:75 · launch-notice · S52.5
-src/i18n/en.ts:629-644 · launch-notice · S52.5
-src/i18n/en.ts:698-716 · launch-notice · S52.5
-src/i18n/ko.ts:561-576 · launch-notice · S52.5
-src/i18n/ko.ts:630-646 · launch-notice · S52.5
+src/lib/launchText.ts@block notice-cases · launch-notice · S52.5
+src/lib/launchText.ts@block refusal-cases · launch-notice · S52.5
+src/components/preset/agentTarget.ts@CODEX_TERMINAL_OMITTED · launch-notice · S52.5
+src/components/preset/agentTarget.ts@CODEX_TERMINAL_FOLDER_OMITTED · launch-notice · S52.5
+src/components/preset/agentTarget.ts@omissionNotices · launch-notice · S52.5
+src/components/preset/agentTarget.ts@block omission-branch · launch-notice · S52.5
+src/i18n/en.ts@launch>codexTerminalOmitted · launch-notice · S52.5
+src/i18n/en.ts@launch>codexTerminalOmittedNotApplied · launch-notice · S52.5
+src/i18n/en.ts@launch>codexTerminalFolderOmitted · launch-notice · S52.5
+src/i18n/en.ts@launch>codexTerminalFolderOmittedItems · launch-notice · S52.5
+src/i18n/en.ts@launch>codexSameNameSkills · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksLeftOffEvent · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksLeftOffType · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksLeftOffField · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksLeftOffMatcher · launch-notice · S52.5
+src/i18n/en.ts@launch>codexRawHooksTrusted · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksNotListed · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksUntrusted · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksDisabled · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksForeign · launch-notice · S52.5
+src/i18n/en.ts@launch>hooksUnchecked · launch-notice · S52.5
+src/i18n/en.ts@launch>codexPassthroughHooks · launch-notice · S52.5
+src/i18n/en.ts@launch>codexPassthroughHooksBare · launch-notice · S52.5
+src/i18n/en.ts@launch>codexHooksUnreadable · launch-notice · S52.5
+src/i18n/en.ts@launch>codexHookLineRefused · launch-notice · S52.5
+src/i18n/en.ts@launch>codexConfigNotAList · launch-notice · S52.5
+src/i18n/en.ts@launch>codexConfigLineInvalid · launch-notice · S52.5
+src/i18n/en.ts@launch>codexConfigUnsafeChar · launch-notice · S52.5
+src/i18n/en.ts@launch>codexPrimingUnsafeChar · launch-notice · S52.5
+src/i18n/en.ts@launch>codexPrimingUnsafeCharBare · launch-notice · S52.5
+src/i18n/en.ts@launch>codexSkillFileName · launch-notice · S52.5
+src/i18n/en.ts@launch>codexSkillNoFrontMatter · launch-notice · S52.5
+src/i18n/en.ts@launch>codexSkillFrontMatter · launch-notice · S52.5
+src/i18n/en.ts@launch>codexSkillNameTooLong · launch-notice · S52.5
+src/i18n/en.ts@launch>codexSkillDescriptionEmpty · launch-notice · S52.5
+src/i18n/en.ts@launch>codexWorkingFolderUnsafe · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexTerminalOmitted · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexTerminalOmittedNotApplied · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexTerminalFolderOmitted · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexTerminalFolderOmittedItems · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexSameNameSkills · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksLeftOffEvent · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksLeftOffType · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksLeftOffField · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksLeftOffMatcher · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexRawHooksTrusted · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksNotListed · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksUntrusted · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksDisabled · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksForeign · launch-notice · S52.5
+src/i18n/ko.ts@launch>hooksUnchecked · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexPassthroughHooks · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexPassthroughHooksBare · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexHooksUnreadable · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexHookLineRefused · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexConfigNotAList · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexConfigLineInvalid · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexConfigUnsafeChar · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexPrimingUnsafeChar · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexPrimingUnsafeCharBare · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexSkillFileName · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexSkillNoFrontMatter · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexSkillFrontMatter · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexSkillNameTooLong · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexSkillDescriptionEmpty · launch-notice · S52.5
+src/i18n/ko.ts@launch>codexWorkingFolderUnsafe · launch-notice · S52.5
 
 # ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
 crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263
 crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · T-263
 crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · T-263
 src-tauri/src/daemon_client/usage_interest.rs · usage-chain · T-263
-src-tauri/src/layout/types.rs:50-53 · usage-chain · T-263
-src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-263
-src-tauri/src/state/convert.rs:170-175 · usage-chain · T-263
-src-tauri/src/state/convert.rs:757-762 · usage-chain · T-263
+src-tauri/src/layout/types.rs@enum SlotContent>show_claude · usage-chain · T-263
+src-tauri/src/layout/types.rs@enum SlotContent>show_codex · usage-chain · T-263
+src-tauri/src/layout/tab_name.rs@slot_label>show_claude · usage-chain · T-263
+src-tauri/src/layout/tab_name.rs@slot_label>show_codex · usage-chain · T-263
+src-tauri/src/state/convert.rs@block persisted-usage · usage-chain · T-263
+src-tauri/src/state/convert.rs@block known-usage · usage-chain · T-263
 src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@set_usage_slot_at · usage-chain · T-263
@@ -73,21 +135,28 @@ src/components/slot/UsageSlot.tsx · usage-chain · T-263
 src/components/slot/VendorIcon.tsx · usage-chain · T-263
 src/store/usageStore.ts · usage-chain · T-263
 src/store/viewStore.ts@UsageShows · usage-chain · T-263
-src/store/viewStore.ts:259-260 · usage-chain · T-263
+src/store/viewStore.ts@setUsageSlot>showClaude · usage-chain · T-263
+src/store/viewStore.ts@setUsageSlot>showCodex · usage-chain · T-263
 src/i18n/en.ts@vendorClaude · usage-chain · T-263
 src/i18n/en.ts@vendorCodex · usage-chain · T-263
 src/i18n/ko.ts@vendorClaude · usage-chain · T-263
 src/i18n/ko.ts@vendorCodex · usage-chain · T-263
-src/styles/theme.css:53-55 · usage-chain · T-263
+src/styles/theme.css@block usage-vendor-colors · usage-chain · T-263
 
 # ── the built-in harness ids no third-party plugin may claim (the daemon's reserved list) — permanent ────
 crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · permanent
 
 # ── files that exist only as test modules (each loaded by a test-only `mod` declaration of its name) — permanent ───────────────
+crates/engram-dashboard-agent/src/commands/tests.rs · test-module · permanent
+crates/engram-dashboard-agent/src/library_commands/fake.rs · test-module · permanent
+crates/engram-dashboard-agent/src/library_commands/tests.rs · test-module · permanent
 crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
 crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent
+crates/engram-dashboard-asset-library/src/edit/tests.rs · test-module · permanent
+crates/engram-dashboard-asset-library/src/ops/tests.rs · test-module · permanent
 crates/engram-dashboard-asset-library/src/tests.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/connection_core/tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/log_capture.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/panic_hook_tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent

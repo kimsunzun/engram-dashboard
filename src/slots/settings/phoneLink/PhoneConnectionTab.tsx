@@ -15,7 +15,7 @@ import { runAsHuman } from '../../../commands/registry'
 import { askNowAction, useBandPress, type BandAction } from '../../../components/layout/bandAction'
 import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
-import { useDaemonWait } from '../../../components/ui/daemonWait'
+import { useDaemonWait, WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
@@ -59,7 +59,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
   const [asking, setAsking] = useState(false)
   const { pc } = link
   const view = usePcView(link)
-  const { busy, refused, press } = useBandPress('PhoneConnectionTab', JSON.stringify(view))
+  const { wait, refused, press } = useBandPress(JSON.stringify(view))
   const askNow = view === null ? null : askNowAction(view)
   useSaysNoPc(pc === null)
   const add = () => usePhoneLinkStore.getState().openDialog('add')
@@ -98,7 +98,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
           control={
             <>
               {askNow !== null && (
-                <AskNowButton action={askNow} busy={busy} press={press} onFocusLost={() => sectionOf(page, 'phone-pc-more')?.focus()} />
+                <AskNowButton action={askNow} wait={wait} press={press} onFocusLost={() => sectionOf(page, 'phone-pc-more')?.focus()} />
               )}
               <RowMenu
                 testId="phone-pc-more"
@@ -124,12 +124,12 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
 }
 
 /** `onFocusLost`: a press that worked takes the button away, and the focus must not drop to the page. */
-function AskNowButton({ action, busy, press, onFocusLost }: { action: BandAction; busy: boolean; press: (action: BandAction) => Promise<void>; onFocusLost: () => void }) {
+function AskNowButton({ action, wait, press, onFocusLost }: { action: BandAction; wait: DaemonWait; press: (action: BandAction) => Promise<void>; onFocusLost: () => void }) {
   const inRow = useLostFocus(onFocusLost)
   return (
     <span ref={inRow}>
-      <Button testId="phone-pc-ask" busy={busy} onClick={() => void press(action)}>
-        {busy ? action.busyLabel : action.label}
+      <Button testId="phone-pc-ask" disabled={wait.waiting} aria-busy={wait.waiting || undefined} onClick={() => void press(action)}>
+        <WaitLabel wait={wait} label={action.label} busyLabel={action.busyLabel} />
       </Button>
     </span>
   )
