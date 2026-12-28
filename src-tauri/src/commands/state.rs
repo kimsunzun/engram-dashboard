@@ -1,5 +1,5 @@
 //! The human path of the crash copy 「Restore?」 — two invoke wrappers that call the same restore
-//! coordinator as the bus `restore.status` · `restore.answer` (`layout::commands`) (TRD S21-storage §6-7 · ADR-0081 decision 3 「two thin wrappers, one service」). When the state changes,
+//! coordinator as the bus `restore.status` · `restore.answer` (`crate::bus`) (TRD S21-storage §6-7 · ADR-0081 decision 3 「two thin wrappers, one service」). When the state changes,
 //! the coordinator's service emits `restore:changed` to main.
 
 use std::sync::Arc;

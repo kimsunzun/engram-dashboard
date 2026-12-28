@@ -4,15 +4,15 @@ use super::args::{optional_text, text};
 use super::layout_rows::layout_of;
 use super::refusals::not_applied;
 use super::{
-    LayoutPorts, SettingRow, SettingSchemaRow, SettingsGetArgs, SettingsGetOk, SettingsOpenArgs,
-    SettingsOpenOk, SettingsResetArgs, SettingsResetOk, SettingsSchemaArgs, SettingsSchemaOk,
-    SettingsSetArgs, SettingsSetOk,
+    SettingRow, SettingSchemaRow, SettingsGetArgs, SettingsGetOk, SettingsOpenArgs, SettingsOpenOk,
+    SettingsResetArgs, SettingsResetOk, SettingsSchemaArgs, SettingsSchemaOk, SettingsSetArgs,
+    SettingsSetOk, ShellPorts,
 };
 use crate::layout::apply::{self, OpenSettingsError};
 use crate::settings::{reset_and_notify, set_and_notify, SettingsError, SettingsService};
 
 pub(super) fn verb_settings_get(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SettingsGetArgs,
 ) -> Result<SettingsGetOk, CommandError> {
     let key = optional_text("key", args.key.as_deref())?;
@@ -33,7 +33,7 @@ pub(super) fn verb_settings_get(
 
 /// Writes to disk (`sync_all`) and, for `theme.default`, pushes the effective theme of every window, so it is plugged in with [`offloaded_handler`] ([`verb_settings_reset`] too).
 pub(super) fn verb_settings_set(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SettingsSetArgs,
 ) -> Result<SettingsSetOk, CommandError> {
     let key = text("key", &args.key)?;
@@ -54,7 +54,7 @@ pub(super) fn verb_settings_set(
 }
 
 pub(super) fn verb_settings_reset(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SettingsResetArgs,
 ) -> Result<SettingsResetOk, CommandError> {
     let key = text("key", &args.key)?;
@@ -67,7 +67,7 @@ pub(super) fn verb_settings_reset(
 }
 
 pub(super) fn verb_settings_schema(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SettingsSchemaArgs,
 ) -> Result<SettingsSchemaOk, CommandError> {
     let key = optional_text("key", args.key.as_deref())?;
@@ -90,7 +90,7 @@ pub(super) fn verb_settings_schema(
 
 // ADR-0462: the same apply function as the ⚙ button (Tauri `open_settings`).
 pub(super) fn verb_settings_open(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SettingsOpenArgs,
 ) -> Result<SettingsOpenOk, CommandError> {
     // A blank tab goes to the shared parser too, whose refusal lists the tabs (as on the Tauri path).

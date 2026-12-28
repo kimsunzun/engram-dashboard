@@ -11,7 +11,7 @@ use super::layout_rows::layout_of;
 use super::pick::Choice;
 use super::refusals::{locate_error, not_applied};
 use super::{
-    AgentSpawnIntoArgs, AgentSpawnIntoOk, LaunchNoticeRow, LayoutPorts, SpawnIntoRuntimeRow,
+    AgentSpawnIntoArgs, AgentSpawnIntoOk, LaunchNoticeRow, ShellPorts, SpawnIntoRuntimeRow,
     SpawnOutputFormat,
 };
 use crate::layout::apply::{self, SpawnAtError, SpawnRefusal, TargetError};
@@ -23,7 +23,7 @@ use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
 ///
 /// The body must run inside the future, not inside `call` (the deadline stands on that form, as in `blocking_handler`). ★Unlike [`targeted_handler`] the apply is not moved to the blocking pool★: it is async and waits for the daemon spawn midway. (TRD S28 §5-2 · §8)
 pub(super) struct SpawnInto {
-    pub(super) ports: Arc<LayoutPorts>,
+    pub(super) ports: Arc<ShellPorts>,
 }
 
 impl CommandHandler for SpawnInto {
@@ -45,7 +45,7 @@ impl CommandHandler for SpawnInto {
 }
 
 async fn verb_spawn_into(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: AgentSpawnIntoArgs,
 ) -> Result<AgentSpawnIntoOk, CommandError> {
     // If omitted, the word version uses main and the id version uses view_id's window (the apply service picks before spawning).

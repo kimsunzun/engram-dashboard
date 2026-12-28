@@ -2,8 +2,6 @@
 
 pub mod apply;
 pub mod bands;
-// ADR-0155 decision 1: the `window`/`tab`/`slot` declarations live next to their body (the apply service).
-pub mod commands;
 pub mod dock;
 pub mod drag_size;
 // Find-and-focus: the per-slot recency record and the shared chooser (Reference Graph · Library · Agent Presets · `slot.focusLast`).

@@ -1,8 +1,16 @@
-//! The wall between the shared shell code and the two folders `pc` and `mobile` — read from the sources of `src/`, parsed, so comments and strings do not count.
+//! The walls between the shell's modules — read from the sources of `src/`, parsed, so comments and strings do not count.
+//!
+//! Between the shared code and the two folders `pc` and `mobile`:
 //! - `desktop` and `mobile` stand in a `cfg` (attribute, `cfg_attr`, `cfg!`, `cfg_select!`, also inside a macro's tokens) in `lib.rs` only: on the two `mod` lines and on and in `run`. Test code included.
 //! - Production code outside the two folders names no path into them; in `lib.rs` only the body of `run` does, so nothing is re-exported. Code compiled for tests only may name them: items under `cfg(test)`, the modules declared under it, and the files reached only through those.
-//! - Followed: grouped, relative, renamed and glob `use`, a `use` of another module's rename, `#[path]`, and the tokens inside macros. Not seen: `include!`, and a path a macro puts together from its arguments (the Android build catches those).
-// ADR-0551
+//!
+//! Between the top-level modules, in production code: `layout` imports only the modules in [`LAYOUT_IMPORTS`], and no modules import each other in a circle.
+//!
+//! For both walls:
+//! - Followed: grouped, relative, renamed and glob `use`, `#[path]`, and the tokens inside macros. A path through a re-export or a rename in another module counts for every module it passes: the one written and the one it ends in.
+//! - A name taken from the crate root itself — a glob (`use super::*` in a top-level module), a root item — hides which module it means, so it is a break of the second wall.
+//! - Not seen: `include!`, and a path a macro puts together from its arguments (the Android build catches those where a side is named); where a name comes from that another module re-exports by a glob (the path counts for the written module only); a method called on a type whose `impl` stands in another module.
+// ADR-0551 · ADR-0155
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -16,6 +24,20 @@ const SIDES: [(&str, &str); 2] = [("pc", "desktop"), ("mobile", "mobile")];
 /// The shell's library as another crate names it (`main.rs`, the tests).
 const LIB_NAME: &str = "engram_dashboard_lib";
 const LIB: &str = "lib.rs";
+
+/// The top-level modules `layout` may import, each with its reason. It holds the window, tab and slot model that the rest of the shell builds on, so a new entry must know nothing of the rest either.
+const LAYOUT_IMPORTS: [(&str, &str); 4] = [
+    (
+        "file_hooks",
+        "the preset drafts write files with the shell's lock retry",
+    ),
+    ("fnv1a", "the preset drafts name their files by a digest"),
+    (
+        "ui_text",
+        "automatic tab names use its words, in the model's language",
+    ),
+    ("ui_theme", "a window's own theme is part of the model"),
+];
 
 type Sources = BTreeMap<String, String>;
 type ModPath = Vec<String>;
@@ -379,12 +401,24 @@ impl<'ast> Visit<'ast> for RenameReader<'_> {
 
 impl Names {
     /// `path` as written in `module`, from the crate root; `None` = outside this crate, or a name this check does not know.
-    fn resolve(&self, module: &ModPath, path: &[String]) -> Option<ModPath> {
+    /// `through` gets the first name from the crate root of every place the path passes, re-exports on the way included.
+    fn resolve(
+        &self,
+        module: &ModPath,
+        path: &[String],
+        through: &mut BTreeSet<String>,
+    ) -> Option<ModPath> {
         // A rename can point at another one; a cycle ends here.
-        self.resolve_within(module, path, 16)
+        self.resolve_within(module, path, 16, through)
     }
 
-    fn resolve_within(&self, module: &ModPath, path: &[String], left: u8) -> Option<ModPath> {
+    fn resolve_within(
+        &self,
+        module: &ModPath,
+        path: &[String],
+        left: u8,
+        through: &mut BTreeSet<String>,
+    ) -> Option<ModPath> {
         let left = left.checked_sub(1)?;
         let (first, mut rest) = path.split_first()?;
         let mut at = match first.as_str() {
@@ -402,7 +436,7 @@ impl Names {
                 if let Some(target) = self.renames.get(&here) {
                     // `use pc::x as pc` style self-references read as the bare name below.
                     if target.first().map(String::as_str) != Some(name) {
-                        self.resolve_within(module, target, left)?
+                        self.resolve_within(module, target, left, through)?
                     } else {
                         return None;
                     }
@@ -418,24 +452,32 @@ impl Names {
                 }
             }
         };
+        through.extend(at.first().cloned());
         // Step into each module, so a rename made in one of them is followed too.
         for (i, name) in rest.iter().enumerate() {
             if let Some(target) = self.renames.get(&(at.clone(), name.clone())) {
-                if let Some(mut found) = self.resolve_within(&at, target, left) {
+                if let Some(mut found) = self.resolve_within(&at, target, left, through) {
                     found.extend(rest[i + 1..].iter().cloned());
                     let absolute: Vec<String> =
                         std::iter::once("crate".to_owned()).chain(found).collect();
-                    return self.resolve_within(&Vec::new(), &absolute, left);
+                    return self.resolve_within(&Vec::new(), &absolute, left, through);
                 }
             }
             at.push(name.clone());
+            through.extend(at.first().cloned());
         }
         Some(at)
     }
 
+    /// The top-level modules `path` leads through, plus a name it takes from the crate root itself (`*` for a glob).
+    fn passes(&self, module: &ModPath, path: &[String]) -> BTreeSet<String> {
+        let mut through = BTreeSet::new();
+        self.resolve(module, path, &mut through);
+        through
+    }
+
     fn leads_into_a_side(&self, module: &ModPath, path: &[String]) -> bool {
-        self.resolve(module, path)
-            .is_some_and(|at| at.first().is_some_and(|name| is_side(name)))
+        self.passes(module, path).iter().any(|name| is_side(name))
     }
 }
 
@@ -482,11 +524,24 @@ fn token_path(
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
                 for part in inner.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
                 {
-                    if let Some(TokenTree::Ident(id)) = part.first() {
-                        token_path(part, 0, &path, id.span().start().line, out);
+                    match part.first() {
+                        Some(TokenTree::Ident(id)) => {
+                            token_path(part, 0, &path, id.span().start().line, out);
+                        }
+                        Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
+                            let mut glob = path.clone();
+                            glob.push("*".to_owned());
+                            out.push((glob, p.span().start().line));
+                        }
+                        _ => {}
                     }
                 }
                 return i + 3;
+            }
+            Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
+                path.push("*".to_owned());
+                i += 3;
+                break;
             }
             _ => break,
         }
@@ -497,12 +552,20 @@ fn token_path(
 
 // ── The check ──────────────────────────────────────────────────────────────────────────────
 
+/// A path from one top-level module into another, or to a name of the crate root itself, in production code.
+struct Import {
+    from: String,
+    to: String,
+    place: String,
+}
+
 struct Check<'a> {
     names: &'a Names,
     module: &'a Module,
     /// Test code: only the `cfg` rule holds.
     test: bool,
     found: Vec<String>,
+    imports: Vec<Import>,
 }
 
 impl Check<'_> {
@@ -515,6 +578,24 @@ impl Check<'_> {
         let inside = self.module.path.first().is_some_and(|m| is_side(m));
         if !self.test && !inside && self.names.leads_into_a_side(&self.module.path, path) {
             self.say(line, format!("names `{}`", path.join("::")));
+        }
+        if !self.test {
+            self.import(path, line);
+        }
+    }
+
+    fn import(&mut self, path: &[String], line: usize) {
+        let Some(from) = self.module.path.first() else {
+            return;
+        };
+        for to in self.names.passes(&self.module.path, path) {
+            if *from != to {
+                self.imports.push(Import {
+                    from: from.clone(),
+                    to,
+                    place: format!("{}:{line}", self.module.file),
+                });
+            }
         }
     }
 
@@ -704,15 +785,15 @@ fn allowed_in_lib(item: &Item) -> bool {
     }
 }
 
-/// Every break of the two rules in `tree`.
-fn breaks(tree: &Tree) -> Vec<String> {
-    let mut found = tree.problems.clone();
-    for module in &tree.modules {
+/// Every module of `tree`, walked.
+fn checks(tree: &Tree) -> impl Iterator<Item = Check<'_>> {
+    tree.modules.iter().map(|module| {
         let mut check = Check {
             names: &tree.names,
             module,
             test: module.test_only,
             found: Vec::new(),
+            imports: Vec::new(),
         };
         for attr in &module.attrs {
             check.visit_attribute(attr);
@@ -723,10 +804,57 @@ fn breaks(tree: &Tree) -> Vec<String> {
                 check.visit_item(item);
             }
         }
-        found.append(&mut check.found);
-    }
+        check
+    })
+}
+
+/// Every break of the rules about the two sides in `tree`.
+fn breaks(tree: &Tree) -> Vec<String> {
+    let mut found = tree.problems.clone();
+    found.extend(checks(tree).flat_map(|check| check.found));
     found.sort();
     found.dedup();
+    found
+}
+
+/// Which top-level module imports which, with the first place of each pair.
+fn imports(tree: &Tree) -> BTreeMap<(String, String), String> {
+    let mut pairs = BTreeMap::new();
+    for import in checks(tree).flat_map(|check| check.imports) {
+        pairs
+            .entry((import.from, import.to))
+            .or_insert(import.place);
+    }
+    pairs
+}
+
+/// The imports left when every module that nobody imports, or that imports nobody, is taken away again and again: none without a circle.
+fn circles(mut pairs: BTreeMap<(String, String), String>) -> Vec<String> {
+    loop {
+        let before = pairs.len();
+        let from: BTreeSet<String> = pairs.keys().map(|(from, _)| from.clone()).collect();
+        let to: BTreeSet<String> = pairs.keys().map(|(_, to)| to.clone()).collect();
+        pairs.retain(|(a, b), _| to.contains(a) && from.contains(b));
+        if pairs.len() == before {
+            break;
+        }
+    }
+    pairs
+        .into_iter()
+        .map(|((from, to), place)| format!("{from} -> {to} ({place})"))
+        .collect()
+}
+
+/// Every break of the circle rule in `tree`: a circle, and a name taken from the crate root itself, which could close one unseen.
+fn circle_breaks(tree: &Tree) -> Vec<String> {
+    let (modules, root): (BTreeMap<_, _>, BTreeMap<_, _>) = imports(tree)
+        .into_iter()
+        .partition(|((_, to), _)| tree.names.children.contains(&(Vec::new(), to.clone())));
+    let mut found: Vec<String> = root
+        .into_iter()
+        .map(|((from, to), place)| format!("{from} names `{to}` of the crate root ({place})"))
+        .collect();
+    found.extend(circles(modules));
     found
 }
 
@@ -769,6 +897,138 @@ fn the_shell_names_its_sides_only_where_it_may() {
         assert!(as_production(file), "{file}");
     }
     assert!(!as_production("daemon_client/connection/tests.rs"));
+}
+
+// ADR-0155
+#[test]
+fn the_layout_imports_only_the_modules_below_it() {
+    let pairs = imports(&Tree::of(&shell_sources(), &[LIB, "main.rs"]));
+    let found: BTreeMap<&str, &String> = pairs
+        .iter()
+        .filter(|((from, _), _)| from == "layout")
+        .map(|((_, to), place)| (to.as_str(), place))
+        .collect();
+    let allowed: BTreeSet<&str> = LAYOUT_IMPORTS.iter().map(|(name, _)| *name).collect();
+
+    let more: Vec<_> = found
+        .iter()
+        .filter(|(to, _)| !allowed.contains(*to))
+        .collect();
+    assert!(more.is_empty(), "not in LAYOUT_IMPORTS: {more:?}");
+    let unused: Vec<_> = allowed
+        .iter()
+        .filter(|to| !found.contains_key(*to))
+        .collect();
+    assert!(unused.is_empty(), "take out of LAYOUT_IMPORTS: {unused:?}");
+}
+
+// ADR-0155
+#[test]
+fn no_top_level_modules_import_each_other_in_a_circle() {
+    let tree = Tree::of(&shell_sources(), &[LIB, "main.rs"]);
+    // The walk saw the shell: the command table stands on the layout.
+    assert!(imports(&tree).contains_key(&("bus".to_owned(), "layout".to_owned())));
+    assert_eq!(circle_breaks(&tree), Vec::<String>::new());
+}
+
+#[test]
+fn a_planted_import_is_seen_in_every_form_and_a_circle_is_found() {
+    let shell = |files: &[(&str, &str)]| {
+        let mut sources: Sources = [
+            (LIB, "mod a;\nmod b;\nmod c;\n"),
+            ("a.rs", ""),
+            ("b.rs", "pub struct B;"),
+            ("c.rs", "use crate::b::B;"),
+        ]
+        .map(|(file, text)| (file.to_owned(), text.to_owned()))
+        .into();
+        for (file, text) in files {
+            sources.insert((*file).to_owned(), (*text).to_owned());
+        }
+        Tree::of(&sources, &[LIB])
+    };
+    let pair = |from: &str, to: &str| (from.to_owned(), to.to_owned());
+
+    // No circle: `c` and `a` both stand on `b`.
+    let kept = shell(&[("a.rs", "use crate::{b::B, c};")]);
+    assert_eq!(
+        imports(&kept).keys().cloned().collect::<Vec<_>>(),
+        [pair("a", "b"), pair("a", "c"), pair("c", "b")]
+    );
+    assert_eq!(circle_breaks(&kept), Vec::<String>::new());
+
+    for text in [
+        "use crate::c;",
+        "use super::c::C;",
+        "use crate::{b, c::{C}};",
+        "use crate as root; fn f() { root::c::go() }",
+        "fn f() { crate::c::go() }",
+        "fn f() { println!(\"{}\", crate::c::go()) }",
+        "impl crate::c::Go for X {}",
+        "mod inner { use super::super::c::C; }",
+    ] {
+        // `b` → `c` → `b`; `a` only looks on.
+        let tree = shell(&[("a.rs", "use crate::b::B;"), ("b.rs", text)]);
+        assert_eq!(
+            circle_breaks(&tree),
+            ["b -> c (b.rs:1)", "c -> b (c.rs:1)"],
+            "{text}"
+        );
+    }
+    // A circle over three modules.
+    let three = shell(&[("a.rs", "use crate::c;"), ("b.rs", "use crate::a;")]);
+    assert_eq!(circle_breaks(&three).len(), 3);
+
+    // Through a re-export, the module written and the module it ends in both count.
+    let through = shell(&[
+        ("a.rs", "pub use crate::c::C; use crate::b::B;"),
+        ("b.rs", "use crate::a::C;"),
+        ("c.rs", "pub struct C;"),
+    ]);
+    assert_eq!(
+        imports(&through).keys().cloned().collect::<Vec<_>>(),
+        [
+            pair("a", "b"),
+            pair("a", "c"),
+            pair("b", "a"),
+            pair("b", "c")
+        ]
+    );
+    assert_eq!(
+        circle_breaks(&through),
+        ["a -> b (a.rs:1)", "b -> a (b.rs:1)"]
+    );
+
+    // A name taken from the crate root itself does not say its module.
+    for text in [
+        "use super::*;",
+        "use crate::*;",
+        "use crate::{b, *};",
+        "use crate as root; use root::*;",
+        "mod inner { use super::super::*; }",
+        "macro_rules! m { () => { use crate::*; } }",
+        "macro_rules! m { () => { use crate::{b, *}; } }",
+    ] {
+        assert_eq!(
+            circle_breaks(&shell(&[("b.rs", text)])),
+            ["b names `*` of the crate root (b.rs:1)"],
+            "{text}"
+        );
+    }
+    assert_eq!(
+        circle_breaks(&shell(&[
+            (LIB, "mod a;\nmod b;\nmod c;\npub use c::*;\n"),
+            ("b.rs", "use crate::C;"),
+        ])),
+        ["b names `C` of the crate root (b.rs:1)"]
+    );
+
+    // Test code may import upward.
+    let tests = shell(&[(
+        "b.rs",
+        "#[cfg(test)] use crate::c; #[cfg(test)] mod tests { use crate::c::C; }",
+    )]);
+    assert_eq!(circle_breaks(&tests), Vec::<String>::new());
 }
 
 /// A small shell that keeps the rules, with `changes` laid over it.
@@ -868,6 +1128,15 @@ fn a_planted_path_into_a_side_is_found() {
         found,
         ["other/deep.rs:2: names `crate::shared::root::pc::run`"]
     );
+    // A path into a side that only leads on to shared code by a re-export there.
+    let found = planted(&[
+        (
+            "pc/mod.rs",
+            "pub mod tray;\npub use crate::other::deep;\npub fn run() {}\n",
+        ),
+        ("shared.rs", "use crate::pc::deep;"),
+    ]);
+    assert_eq!(found, ["shared.rs:1: names `crate::pc::deep`"]);
 }
 
 #[test]

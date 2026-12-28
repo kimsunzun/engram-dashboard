@@ -10,13 +10,7 @@ use std::sync::{Arc, Mutex};
 use engram_dashboard_base::sync;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-use crate::ui_text::{self, Lang};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum RefusalSite {
-    Register,
-    Update,
-}
+use crate::ui_text::{self, Lang, RefusalSite};
 
 /// A port that shows one rejection box. Repeat suppression was already done by [`RefusalAlerts`] — an implementation shows it every time it is called. Called only without holding a lock (ADR-0006); an implementation does not block (it is called from the connection task · command path) and swallows failure — a box failing to appear is no reason to undo the connection (same contract as [`super::events::DaemonEvents`]).
 pub(crate) trait RefusalNotice: Send + Sync {

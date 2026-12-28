@@ -75,7 +75,7 @@ pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
 /// The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
 /// one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
 // The compiler does not see the tab lists in `prompts/engram-help.md` (`settings.open` · `layout.setSlotContent`) or the
-//   `settings.open` · `layout.setSlotContent` summaries in `layout/commands.rs` (a summary change bumps `catalog_version`).
+//   `settings.open` · `layout.setSlotContent` summaries in `bus/mod.rs` (a summary change bumps `catalog_version`).
 // ★The spelling is persisted★ as the `tab` text of `SlotContent::Settings` — renaming a variant strands saved slots on an id
 //   this version no longer opens.
 // ADR-0462
@@ -297,7 +297,7 @@ pub struct SlotGeneration {
 ///
 /// The spelling is the same as the `outcome` of the command bus `split.setRatio`.
 // ★Do not attach `#[serde(rename_all)]` here★ — the bus declaration macro cannot attach a rename, so the variant names become
-// the wire values as they are. Changing only here makes the two surfaces speak the same outcome in different spellings (the bus-side twin = `commands::RatioOutcome` ·
+// the wire values as they are. Changing only here makes the two surfaces speak the same outcome in different spellings (the bus-side twin = `crate::bus::RatioOutcome` ·
 // the test that checks the spellings against each other = `both_surfaces_spell_the_split_ratio_outcome_the_same_way` in `tests/layout_commands.rs`).
 // ADR-0227
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]

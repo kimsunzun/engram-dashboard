@@ -16,7 +16,7 @@ use crate::layout::{
     tree, LabelSource, LayoutNode, SlotContent, TabName, View, ViewManager, WindowAttrs,
     WindowBounds, MAIN_WINDOW_LABEL,
 };
-use crate::theme::UiTheme;
+use crate::ui_theme::UiTheme;
 
 /// The writer's change numbers — the layout `version` · window attribute `attrs_rev`; the writer only checks equality (§6-4). Read inside the layout lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -791,7 +791,7 @@ mod tests {
         Bounds, PersistedContent, PersistedNode, StateFile, TabEntry, TabStrip, WindowEntry,
         WindowKind, STATE_VERSION,
     };
-    use crate::theme::UiTheme;
+    use crate::ui_theme::UiTheme;
 
     #[derive(Default)]
     struct Labels(AtomicU64);

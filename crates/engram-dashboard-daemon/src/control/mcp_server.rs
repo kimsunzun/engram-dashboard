@@ -121,7 +121,7 @@ impl ControlRoute {
     /// Do not add a `_` arm: a catch-all would silently classify a new route as "not mail" (= everyone passes), with no runtime signal.
     /// The exhaustive match forces routes only — `/control/call` selects a command by the name in the body, so this axis cannot close it; [`mail_by_name`] does, invoked in the call route.
     /// Do not revert on the grounds "today the daemon table holds only `agent.*`, so it is unreachable" — false: the reachable set is the daemon table ∪ the registry (ADR-0160), whose names the dashboard sets
-    /// (`src-tauri/src/layout/commands.rs`); whoever names them will never read this comment, so it cannot be left to prose.
+    /// (`src-tauri/src/bus/mod.rs`); whoever names them will never read this comment, so it cannot be left to prose.
     // ADR-0133
     // ADR-0160
     const fn is_mail(self) -> bool {

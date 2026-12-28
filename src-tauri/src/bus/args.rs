@@ -2,7 +2,7 @@ use engram_dashboard_command::CommandError;
 use uuid::Uuid;
 
 use super::refusals::not_applied;
-use super::LayoutPorts;
+use super::ShellPorts;
 use crate::layout::dock;
 use crate::layout::spatial::SpatialToken;
 use crate::layout::tree;
@@ -67,7 +67,7 @@ pub(super) fn text<'a>(field: &str, given: &'a str) -> Result<&'a str, CommandEr
 
 /// Resolves the window argument to the label of a window in the current model: digits only = `INVALID_ARGUMENT`; a window not in the model (including a label of an earlier run) = `CONFLICT` (as an apply failure). The layout lock is held only while resolving; if the window closes after that, the apply service refuses with the same `CONFLICT`. (TRD S26-window-chrome §4-5)
 pub(super) fn window_label(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     field: &str,
     given: &str,
 ) -> Result<String, CommandError> {
@@ -81,7 +81,7 @@ pub(super) fn window_label(
 }
 
 pub(super) fn optional_window_label(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     field: &str,
     given: Option<&str>,
 ) -> Result<Option<String>, CommandError> {

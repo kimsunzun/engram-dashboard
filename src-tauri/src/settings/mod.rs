@@ -524,7 +524,7 @@ impl SettingsService {
     }
 
     /// Whether `key` takes an empty value — only an id-set, whose canonical "none" is `""`.
-    // ADR-0493: the bus `settings.set` (`layout/commands/settings_verbs.rs` `verb_settings_set`) lets an empty value past its unset-variable guard
+    // ADR-0493: the bus `settings.set` (`bus/settings_verbs.rs` `verb_settings_set`) lets an empty value past its unset-variable guard
     //   only for these keys.
     pub fn takes_empty_value(key: &str) -> bool {
         registry::find(key).is_some_and(|def| matches!(def.kind, registry::Kind::IdSet(_)))

@@ -21,7 +21,7 @@ export function matchDeclaredSpelling<T extends string>(
 /**
  * The words a render-mode argument takes and the mode each names (ADR-0044 · ADR-0078): the declared spellings, and `Chat`, the word
  * `harness.list` lists for `StreamJson` — the wire and the stored launch keep that one name (ADR-0194). The same words as the bus
- * declarations (`AgentModeWord` in the agent crate's `commands.rs`, `SpawnOutputFormat` in the shell's `layout/commands.rs`).
+ * declarations (`AgentModeWord` in the agent crate's `commands.rs`, `SpawnOutputFormat` in the shell's `bus/mod.rs`).
  */
 const AGENT_MODE_WORDS = { Terminal: 'Terminal', StreamJson: 'StreamJson', Chat: 'StreamJson' } as const satisfies Record<string, AgentOutputFormat>
 const MODE_WORDS = Object.keys(AGENT_MODE_WORDS) as readonly (keyof typeof AGENT_MODE_WORDS)[]

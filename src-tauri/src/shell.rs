@@ -277,27 +277,25 @@ impl Shell {
                 // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
                 match app.try_state::<crate::layout::LayoutState>() {
                     Some(state) => client.install_command_table(
-                        crate::layout::commands::make_table(
-                            crate::commands::layout::command_ports(
-                                app.clone(),
-                                state.inner().clone(),
-                                router.clone(),
-                                self.labels.clone(),
-                                client.clone(),
-                                self.settings.clone(),
-                                themes.clone(),
-                                self.restore_coordinator.clone(),
-                                launch_blocks,
-                                windows,
-                                window_control,
-                            ),
-                        ),
-                        crate::layout::commands::CATALOG_VERSION,
+                        crate::bus::make_table(crate::commands::layout::command_ports(
+                            app.clone(),
+                            state.inner().clone(),
+                            router.clone(),
+                            self.labels.clone(),
+                            client.clone(),
+                            self.settings.clone(),
+                            themes.clone(),
+                            self.restore_coordinator.clone(),
+                            launch_blocks,
+                            windows,
+                            window_control,
+                        )),
+                        crate::bus::CATALOG_VERSION,
                         view_commands,
                     ),
                     // Not reached while `manage` ran (ADR-0102); if it is, that registration is gone, so do not pass over it silently.
                     None => tracing::error!(
-                        "LayoutState not registered — could not plug in the layout command table (commands the daemon delivers will fail)"
+                        "LayoutState not registered — shell command table not installed"
                     ),
                 }
                 app.manage(client.clone());

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::layout::library_view::SavedPanels;
 use crate::layout::{SlotContent, SplitDir};
-use crate::theme::UiTheme;
+use crate::ui_theme::UiTheme;
 
 pub const STATE_VERSION: u32 = 1;
 

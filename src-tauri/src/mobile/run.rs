@@ -103,7 +103,7 @@ fn start(
     );
     if let Some(client) = &connected.client {
         // ADR-0372
-        client.set_ui_language(crate::ui_text::Lang::from_settings(&shell.settings).code());
+        client.set_ui_language(crate::ui_language::effective(&shell.settings).code());
         phone_link.attach(client.clone());
     }
     Ok(Started {

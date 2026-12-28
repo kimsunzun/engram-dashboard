@@ -31,22 +31,22 @@ use super::window_verbs::{
     verb_window_get_theme, verb_window_list, verb_window_set_theme,
 };
 use super::{
-    AgentPresetsSetCollapseArgs, LayoutPorts, LibraryViewBackArgs, LibraryViewBackOk,
-    LibraryViewForwardArgs, LibraryViewForwardOk, LibraryViewGetArgs, LibraryViewNavigateArgs,
-    LibraryViewSelectArgs, LibraryViewSetCollapseArgs, LibraryViewSetLayoutArgs,
-    LibraryViewSetLockArgs, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
-    SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotResolveSpatialArgs, SplitListArgs,
-    SplitSetRatioArgs, TabCreateArgs, TabListArgs, WindowCloseArgs, WindowCreateArgs,
-    WindowGetThemeArgs, WindowHideAllArgs, WindowHideAllOk, WindowListArgs, WindowMaximizeArgs,
-    WindowMaximizeOk, WindowMinimizeArgs, WindowMinimizeOk, WindowRaiseArgs, WindowRaiseOk,
-    WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs,
-    WindowUnmaximizeOk, COMMAND_SPECS,
+    AgentPresetsSetCollapseArgs, LibraryViewBackArgs, LibraryViewBackOk, LibraryViewForwardArgs,
+    LibraryViewForwardOk, LibraryViewGetArgs, LibraryViewNavigateArgs, LibraryViewSelectArgs,
+    LibraryViewSetCollapseArgs, LibraryViewSetLayoutArgs, LibraryViewSetLockArgs,
+    RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsResetArgs, SettingsSchemaArgs,
+    SettingsSetArgs, ShellPorts, SlotResolveSpatialArgs, SplitListArgs, SplitSetRatioArgs,
+    TabCreateArgs, TabListArgs, WindowCloseArgs, WindowCreateArgs, WindowGetThemeArgs,
+    WindowHideAllArgs, WindowHideAllOk, WindowListArgs, WindowMaximizeArgs, WindowMaximizeOk,
+    WindowMinimizeArgs, WindowMinimizeOk, WindowRaiseArgs, WindowRaiseOk, WindowSetThemeArgs,
+    WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs, WindowUnmaximizeOk,
+    COMMAND_SPECS,
 };
 use crate::layout::window_ctl::{Activation, HideOrigin, WindowAction};
 
 /// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`Shell::connect`).
 // ADR-0155
-pub fn make_table(ports: LayoutPorts) -> CommandTable {
+pub fn make_table(ports: ShellPorts) -> CommandTable {
     let ports = Arc::new(ports);
     let mut table = CommandTable::new(COMMAND_SPECS);
 

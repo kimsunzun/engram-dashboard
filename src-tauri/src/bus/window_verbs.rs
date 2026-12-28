@@ -3,7 +3,7 @@ use engram_dashboard_command::{CommandError, ErrorCode};
 use super::args::{text, window_arg_error, window_label};
 use super::refusals::not_applied;
 use super::{
-    LayoutPorts, WindowCloseArgs, WindowCloseOk, WindowCloseOutcome, WindowCreateOk,
+    ShellPorts, WindowCloseArgs, WindowCloseOk, WindowCloseOutcome, WindowCreateOk,
     WindowGetThemeArgs, WindowGetThemeOk, WindowListOk, WindowRow, WindowSetThemeArgs,
     WindowSetThemeOk, WindowShowAllOk, WindowUnloadAllOk,
 };
@@ -12,9 +12,10 @@ use crate::layout::window_ctl::{
     self, Applied, CloseOutcome, HideOrigin, ShowAll, UnloadAll, WindowAction, WindowCtlError,
     QUITTING,
 };
-use crate::theme::{ThemeError, UiTheme, WindowTheme};
+use crate::theme::{ThemeError, WindowTheme};
+use crate::ui_theme::UiTheme;
 
-pub(super) fn verb_window_create(ports: &LayoutPorts) -> Result<WindowCreateOk, CommandError> {
+pub(super) fn verb_window_create(ports: &ShellPorts) -> Result<WindowCreateOk, CommandError> {
     let created = apply::create_window(
         &ports.state,
         ports.subs.as_ref(),
@@ -32,7 +33,7 @@ pub(super) fn verb_window_create(ports: &LayoutPorts) -> Result<WindowCreateOk, 
 
 // Checks `if_empty` before handing the window argument to the resolver — the window on that path is usually already gone from the model (order = `window_ctl::close`).
 pub(super) fn verb_window_close(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: WindowCloseArgs,
 ) -> Result<WindowCloseOk, CommandError> {
     let window = text("window", &args.window)?;
@@ -55,7 +56,7 @@ pub(super) fn verb_window_close(
     })
 }
 
-pub(super) fn verb_window_list(ports: &LayoutPorts) -> Result<WindowListOk, CommandError> {
+pub(super) fn verb_window_list(ports: &ShellPorts) -> Result<WindowListOk, CommandError> {
     let rows = window_ctl::list(&ports.state, ports.control.as_ref()).map_err(not_applied)?;
     Ok(WindowListOk {
         windows: rows.iter().map(|row| row.window.clone()).collect(),
@@ -76,7 +77,7 @@ pub(super) fn verb_window_list(ports: &LayoutPorts) -> Result<WindowListOk, Comm
 }
 
 pub(super) fn verb_window_act(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     window: &str,
     action: WindowAction,
 ) -> Result<Applied, CommandError> {
@@ -92,7 +93,7 @@ fn window_ctl_error(error: WindowCtlError) -> CommandError {
 }
 
 pub(super) fn verb_window_get_theme(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: WindowGetThemeArgs,
 ) -> Result<WindowGetThemeOk, CommandError> {
     let window = window_label(ports, "window", &args.window)?;
@@ -102,7 +103,7 @@ pub(super) fn verb_window_get_theme(
 }
 
 pub(super) fn verb_window_set_theme(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: WindowSetThemeArgs,
 ) -> Result<WindowSetThemeOk, CommandError> {
     let window = window_label(ports, "window", &args.window)?;
