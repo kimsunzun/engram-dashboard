@@ -3,8 +3,8 @@
 //   a search of presets (`SearchList`, the default preset left out — it is pinned above; every other preset, a built-in one too,
 //   comes only as a search result, at most 100 drawn — ADR-0490). A
 //   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). Closing
-//   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too. It also closes when
-//   its tab stops being shown, and then moves no focus.
+//   it by a choice or Esc puts the focus back on the button; a press outside on nothing focusable does too. It also closes when the focus
+//   goes elsewhere (`useNonModalPopup`) and when its tab stops being shown, and then moves no focus.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
 //   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import type { AgentNewAgentPresetOk } from '../../api/busTypes'
 import { BusCommandError } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
+import { isKeymapInstalled } from '../../commands/keybindings'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
@@ -27,6 +28,7 @@ import { useSettingSend } from '../../slots/settings/useSettingSend'
 import { tagged, type Refusal } from '../ui/daemonWait'
 import { SelectButton } from '../ui/Field'
 import type { Rect } from '../ui/floatingPlacement'
+import { useNonModalPopup } from '../ui/nonModalPopup'
 import { PopupSurface } from '../ui/PopupSurface'
 import { SettingsRow } from '../ui/SettingsParts'
 import { SoftDisabledButton } from '../ui/SoftDisabledButton'
@@ -218,6 +220,11 @@ function Popup({
     document.addEventListener('mousedown', onPress, true)
     return () => document.removeEventListener('mousedown', onPress, true)
   }, [onClose, buttonRef])
+  useNonModalPopup({ popup: ref, owner: buttonRef, open: true, onEscape: () => onClose('inside'), onFocusLeft: () => onClose('outside') })
+  // ADR-0539 decision 4: where the keymap runs, Esc is its `popup` row.
+  const onOwnEscape = () => {
+    if (!isKeymapInstalled()) onClose('inside')
+  }
   const pinned = (preset: string | null) => (
     <SoftDisabledButton
       aria-pressed={preset === null ? current === null : isDefault(current)}
@@ -245,7 +252,7 @@ function Popup({
       onKeyDown={e => {
         if (e.key !== 'Escape') return
         e.stopPropagation()
-        onClose('inside')
+        onOwnEscape()
       }}
     >
       <div role="group" aria-label={t('settings.newAgentPreset')}>
@@ -259,7 +266,7 @@ function Popup({
         hide={row => isDefault(row.path)}
         cap={PICKER_RESULT_CAP}
         onPick={row => onChoose(row.path)}
-        onEscape={() => onClose('inside')}
+        onEscape={onOwnEscape}
       />
     </PopupSurface>
   )

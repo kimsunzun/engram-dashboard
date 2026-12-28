@@ -2,7 +2,8 @@
 //   draft is unsaved (`draft_list`, kept by `drafts:changed`), with the ⚠ "Drafts could not be written to disk" while a draft's last
 //   write failed (failure-reporting rule c). Its popover lists them by path — a press shows that preset in a library slot — with
 //   [Save All] (no confirm: the shell saves each in path order, a failed one keeps its draft and its row says why, rule a) and
-//   [Discard All] (asks, without "Do not ask me again", then the shell reverts every draft dirty at that moment).
+//   [Discard All] (asks, without "Do not ask me again", then the shell reverts every draft dirty at that moment). It closes on Esc, on a
+//   press outside and when the focus goes elsewhere (`useNonModalPopup`), but stays under its question.
 // A row opens with one shell step, `libraryView.reveal {path, preset: true}` (ADR-0524): the shell picks a library slot whose editor
 //   is not locked first (none open = it opens one), reveals the row there selected as a preset so its editor shows it, and unlocks the
 //   picked editor only when every other open one is locked — under one lock, so a refused reveal keeps the lock.
@@ -14,11 +15,13 @@ import { ChevronDown, TriangleAlert } from 'lucide-react'
 
 import { runLibraryScreenCommand } from '../../../api/libraryScreenCommand'
 import { draftFailureText, presetDrafts } from '../../../api/presetDrafts'
+import { isKeymapInstalled } from '../../../commands/keybindings'
 import { useUnsavedDrafts, watchDrafts } from '../../../components/preset/draftSummary'
 import { draftRefusalText, saveOutcomeText } from '../../../components/preset/presetWords'
 import { Button } from '../../../components/ui/Button'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import type { Rect } from '../../../components/ui/floatingPlacement'
+import { useNonModalPopup } from '../../../components/ui/nonModalPopup'
 import { PopupSurface } from '../../../components/ui/PopupSurface'
 import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
 import { t } from '../../../i18n'
@@ -44,7 +47,11 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
   const buttonRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
 
-  // The [Discard All] question is part of this list: a press on it or its backdrop is no press outside.
+  const nothingListed = daemonId === null || (rows.length === 0 && !unwritten)
+  // ADR-0530 decision 1: a list that went with its last draft does not come back by itself — it would not open from its button.
+  if (nothingListed && open !== null) setOpen(null)
+
+  // The [Discard All] question is part of this list: a press on it or its backdrop is no press outside, nor is the focus in it.
   const asking = dialog !== null
   useEffect(() => {
     if (open === null || asking) return
@@ -57,12 +64,14 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
     return () => document.removeEventListener('mousedown', onPress, true)
   }, [open, asking])
 
-  if (daemonId === null || (rows.length === 0 && !unwritten)) return dialog
-
   const closeList = () => {
     setOpen(null)
     buttonRef.current?.focus()
   }
+  useNonModalPopup({ popup: popRef, owner: buttonRef, open: open !== null && !asking, onEscape: closeList, onFocusLeft: () => setOpen(null) })
+
+  if (nothingListed) return dialog
+
   const toggle = () => {
     if (open !== null) {
       setOpen(null)
@@ -162,7 +171,8 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
           onKeyDown={e => {
             if (e.key !== 'Escape') return
             e.stopPropagation()
-            closeList()
+            // ADR-0539 decision 4: where the keymap runs, Esc is its `popup` row.
+            if (!isKeymapInstalled()) closeList()
           }}
         >
           {unwritten ? (

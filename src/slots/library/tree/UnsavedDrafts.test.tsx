@@ -7,9 +7,14 @@ vi.mock('../../../api/libraryScreenCommand', () => ({
 }))
 
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../../api/testing/fakeDraftShell'
+import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
+import { installKeybindings } from '../../../commands/keybindings'
 import { entryArgs, type DraftLists } from '../../../components/preset/presetDraft'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { TabShownContext } from '../../../components/ui/tabShown'
+// ADR-0530: registers `popup.close` and its `popup` / `global` Esc rows.
+import '../../../keymap/coreBindings'
+import { topmostOpenPopup } from '../../../keymap/openPopups'
 import UnsavedDrafts from './UnsavedDrafts'
 import { answerBack } from '../../../device/backLayers'
 
@@ -176,6 +181,92 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     expect(popover()).toBeTruthy()
     fireEvent.mouseDown(document.body)
     expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull()
+  })
+
+  describe('as an open popup (ADR-0530 decision 1)', () => {
+    let dispose: (() => void) | null = null
+    beforeEach(() => {
+      dispose = installKeybindings(fakeKeybindingsClient().client)
+    })
+    afterEach(() => {
+      dispose?.()
+      dispose = null
+    })
+    const list = () => screen.queryByRole('dialog', { name: 'Unsaved presets' })
+    const esc = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    /** The list opened from its button, beside another control. */
+    async function openList() {
+      dirty('team/a.yaml')
+      render(
+        <>
+          <UnsavedDrafts daemonId="d" />
+          <button data-testid="elsewhere" />
+        </>,
+      )
+      await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+      act(() => button().focus())
+      fireEvent.click(button())
+      expect(popover().contains(document.activeElement)).toBe(true)
+    }
+    const dropFocus = () => {
+      act(() => (document.activeElement as HTMLElement).blur())
+      expect(document.activeElement).toBe(document.body)
+    }
+
+    it('closes when the focus goes elsewhere, and leaves it there; on its own button it stays open', async () => {
+      await openList()
+      act(() => button().focus())
+      expect(list()).not.toBeNull()
+      act(() => screen.getByTestId('elsewhere').focus())
+      expect(list()).toBeNull()
+      expect(document.activeElement).toBe(screen.getByTestId('elsewhere'))
+      expect(topmostOpenPopup()).toBeUndefined()
+    })
+
+    it('Esc closes it with the focus on the body, and the focus goes back to its button', async () => {
+      await openList()
+      dropFocus()
+      esc()
+      expect(list()).toBeNull()
+      expect(document.activeElement).toBe(button())
+    })
+
+    it('Esc unbound leaves it open', async () => {
+      dispose?.()
+      dispose = installKeybindings(
+        fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'escape', command: null, area: 'popup' }] }).client,
+      )
+      await openList()
+      esc()
+      expect(list()).not.toBeNull()
+    })
+
+    it('stays open while its [Discard All] question has the focus; Esc answers the question first, then closes the list', async () => {
+      await openList()
+      fireEvent.click(within(popover()).getByRole('button', { name: 'Discard All' }))
+      const question = await screen.findByRole('alertdialog')
+      expect(question.contains(document.activeElement)).toBe(true)
+      expect(list()).not.toBeNull()
+      esc()
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(list()).not.toBeNull()
+      expect(shell.callsOf('draft_discard_all')).toEqual([])
+      dropFocus()
+      esc()
+      expect(list()).toBeNull()
+    })
+
+    it('a list that went with its last draft does not come back by itself with the next one', async () => {
+      await openList()
+      shell.emit('drafts:changed', { daemon_id: 'd', path: 'team/a.yaml', dirty: false, saving: false })
+      await waitFor(() => expect(screen.queryByTestId('drafts-unsaved')).toBeNull())
+      expect(topmostOpenPopup()).toBeUndefined()
+      shell.emit('drafts:changed', { daemon_id: 'd', path: 'team/b.yaml', dirty: true, saving: false })
+      await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+      expect(list()).toBeNull()
+      expect(topmostOpenPopup()).toBeUndefined()
+    })
   })
 
   it('carries ⚠ "Drafts could not be written to disk" while a draft is unwritten', async () => {
