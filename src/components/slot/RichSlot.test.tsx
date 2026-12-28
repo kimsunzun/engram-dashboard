@@ -1056,6 +1056,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     act(() => captured.onState!('live', { continuesConversation }))
   }
   const USAGE = JSON.stringify({ type: 'Usage', input_tokens: 10, output_tokens: 2 })
+  const COMPLETED = JSON.stringify({ type: 'TurnEnd', outcome: { kind: 'Completed' } })
 
   it('marker true + 0 items → loading and a faint veil instead of the first screen, the input box active at the bottom placement', async () => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
@@ -1145,6 +1146,197 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     expect(loadingPanel()).not.toBeNull()
     expect(emptyState()).toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  // The end of a loaded history (`Mapper::finish_replay`) comes whenever the replay handed out an event, also one that draws no row.
+  it.each([
+    ['an empty text', JSON.stringify({ type: 'TextDelta', text: '' })],
+    ['an empty thinking block', JSON.stringify({ type: 'Structured', kind: 'thinking', json: JSON.stringify({ type: 'thinking', thinking: '' }) })],
+    ['the output of a call not in the history', JSON.stringify({ type: 'ToolOutput', id: 'gone', text: 'out' })],
+  ])('a loaded history of only %s keeps the loading after its turn end', async (_name, frame) => {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireLive(true)
+    act(() => captured.onChunk!(tag1(0, frame)))
+    act(() => captured.onChunk!(tag1(1, COMPLETED)))
+    expect(loadingPanel()).not.toBeNull()
+    expect(emptyState()).toBeNull()
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  // The frames of an ACP load (`acp/map.rs`): history bubbles without uuid, one turn end after the whole history, then live turns whose bubble has a uuid.
+  it('a loaded history leaves no waiting indicator — a live turn after it turns it on, its end off, and a view attached mid-turn shows it', async () => {
+    const user = (text: string, uuid?: string): string =>
+      JSON.stringify({ type: 'Structured', kind: 'user', json: JSON.stringify({ type: 'text', text, uuid }) })
+    const delta = (text: string): string => JSON.stringify({ type: 'TextDelta', text })
+    const loaded = [user('Say hi'), delta('Hi!'), user('Run it'), user('[Request interrupted by user]'), COMPLETED]
+    const live = [user('next', 'q-1'), delta('working')]
+    const feed = (frames: string[], from: number): void =>
+      frames.forEach((frame, i) => act(() => captured.onChunk!(tag1(from + i, frame))))
+
+    const first = render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireLive(true)
+    feed(loaded, 0)
+    expect(screen.getByText('Hi!')).toBeTruthy()
+    expect(loadingPanel()).toBeNull()
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+
+    feed(live, loaded.length)
+    expect(screen.getByText(t('chat.wait'))).toBeTruthy()
+
+    // Re-attached mid-turn: the whole ring comes again, before 'live'.
+    first.unmount()
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    feed([...loaded, ...live], 0)
+    fireLive(true)
+    expect(screen.getByText(t('chat.wait'))).toBeTruthy()
+
+    feed([COMPLETED], loaded.length + live.length)
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  // While a loaded history comes in there is no turn: the span from its first row to its end (`Mapper::finish_replay`) takes seconds.
+  describe('no waiting indicator while a history loads — it shows for a live turn', () => {
+    const user = (text: string, uuid?: string): string =>
+      JSON.stringify({ type: 'Structured', kind: 'user', json: JSON.stringify({ type: 'text', text, uuid }) })
+    const delta = (text: string): string => JSON.stringify({ type: 'TextDelta', text })
+    const tool = JSON.stringify({ type: 'ToolCall', name: 'Bash', args_json: '{}', id: 'c1', category: 'Command' })
+    const HISTORY = [user('Say hi'), delta('Hi!'), user('Run it'), tool, delta('Done.')]
+    const waiting = (): boolean => screen.queryByText(t('chat.wait')) !== null
+    const root = (): Element => document.querySelector('[data-rich-live="1"]')!
+    const feed = (frames: string[], from: number): void => frames.forEach((frame, i) => captured.onChunk!(tag1(from + i, frame)))
+    /** A replay as the client delivers it: the frames and 'live' in one tick. */
+    const replay = (frames: string[], from = 0, continuesConversation = true): void =>
+      act(() => {
+        feed(frames, from)
+        captured.onState!('live', { continuesConversation })
+      })
+    /** Esc in the input box — did it ask for an interrupt? */
+    const escInterrupts = (): boolean => {
+      const before = keyInterrupts().length
+      fireEvent.keyDown(textarea(), { key: 'Escape' })
+      return keyInterrupts().length > before
+    }
+
+    beforeEach(() => {
+      agentStoreState.agents = [
+        { id: AGENT, cwd: 'C:/x', status: { type: 'Running' }, capabilities: { control: { interrupt: true } } },
+      ]
+      agentStoreState.agentsLoaded = true
+    })
+
+    async function mount(): Promise<void> {
+      render(<RichSlot viewId="v1" agentId={AGENT} />)
+      await flush()
+    }
+
+    it("a history that arrives after 'live' — off at every row and after its end, on for the live turn after it", async () => {
+      await mount()
+      replay([])
+      HISTORY.forEach((frame, i) => {
+        act(() => feed([frame], i))
+        expect(loadingPanel()).toBeNull()
+        expect(waiting()).toBe(false)
+      })
+      expect(escInterrupts()).toBe(false)
+      act(() => feed([COMPLETED], HISTORY.length))
+      expect(waiting()).toBe(false)
+
+      act(() => feed([user('next', 'q-1')], HISTORY.length + 1))
+      expect(waiting()).toBe(true)
+      expect(escInterrupts()).toBe(true)
+    })
+
+    it('a view attached in the middle of the load — off', async () => {
+      await mount()
+      replay(HISTORY)
+      expect(screen.getByText('Done.')).toBeTruthy()
+      expect(waiting()).toBe(false)
+    })
+
+    it('a new incarnation in the same view — the turn end and the live bubble of the old one do not count', async () => {
+      await mount()
+      replay([user('old', 'q-0'), delta('old answer'), COMPLETED])
+      act(() => captured.onReset!())
+      replay([])
+      act(() => feed(HISTORY, 0))
+      expect(screen.getByText('Done.')).toBeTruthy()
+      expect(waiting()).toBe(false)
+    })
+
+    it('an empty history — the first prompt shows it for the whole turn, and Esc interrupts', async () => {
+      await mount()
+      replay([])
+      fireEvent.change(textarea(), { target: { value: 'hello' } })
+      fireEvent.keyDown(textarea(), { key: 'Enter' })
+      await flush()
+      act(() => captured.onChunk!(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' })))
+      act(() => captured.onChunk!(queuedFrame(1, { kind: 'Delivered', id: 'X' })))
+      expect(waiting()).toBe(true)
+      act(() => feed([delta('answer')], 2))
+      expect(waiting()).toBe(true)
+      expect(escInterrupts()).toBe(true)
+      act(() => feed([COMPLETED], 3))
+      expect(waiting()).toBe(false)
+    })
+
+    it.each<[string, string[], number]>([
+      ["the history's end still in the ring", [...HISTORY, COMPLETED, user('next', 'q-1'), delta('working')], 0],
+      ["the ring's head lost, and the live bubble with it", [delta('working'), tool], 4100],
+      ['an empty history', [user('next', 'q-1'), delta('working')], 0],
+    ])('a reload in the middle of the first live turn (%s) — on, and Esc interrupts', async (_name, frames, from) => {
+      await mount()
+      replay(frames, from)
+      expect(waiting()).toBe(true)
+      expect(escInterrupts()).toBe(true)
+    })
+
+    it('frames lost in the middle (attached again to the same incarnation) — on: the live bubble may be among them', async () => {
+      await mount()
+      replay(HISTORY)
+      expect(waiting()).toBe(false)
+      fireState('buffering')
+      replay([delta('working')], 4100)
+      expect(waiting()).toBe(true)
+    })
+
+    it('text typed while the history loads — on from Enter until its queued row stands, then again when it is handed over', async () => {
+      await mount()
+      replay([])
+      act(() => feed(HISTORY.slice(0, 2), 0))
+      fireEvent.change(textarea(), { target: { value: 'hello' } })
+      fireEvent.keyDown(textarea(), { key: 'Enter' })
+      await flush()
+      expect(waiting()).toBe(true)
+      act(() => captured.onChunk!(queuedFrame(2, { kind: 'Queued', id: 'X', text: 'hello' })))
+      expect(listedIds()).toEqual(['X'])
+      expect(waiting()).toBe(false)
+      act(() => feed([...HISTORY.slice(2), COMPLETED], 3))
+      expect(waiting()).toBe(false)
+
+      act(() => captured.onChunk!(queuedFrame(7, { kind: 'Delivered', id: 'X' })))
+      expect(listedIds()).toEqual([])
+      expect(waiting()).toBe(true)
+      expect(escInterrupts()).toBe(true)
+    })
+
+    it('output after the end of the history — on even without a live bubble', async () => {
+      await mount()
+      replay([...HISTORY, COMPLETED])
+      act(() => feed([delta('on its own')], HISTORY.length + 1))
+      expect(waiting()).toBe(true)
+    })
+
+    it('an agent that was not resumed — output alone shows it, as before', async () => {
+      await mount()
+      replay([], 0, false)
+      act(() => feed([delta('working')], 0))
+      expect(waiting()).toBe(true)
+      expect(escInterrupts()).toBe(true)
+      expect(root().getAttribute('data-rich-interruptible')).toBe('1')
+    })
   })
 
   // Opposite direction: dropping all 'boundary' rows would leave even history in which only a user bubble was restored stuck in the wait.
