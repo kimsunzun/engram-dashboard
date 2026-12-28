@@ -1,4 +1,4 @@
-// The code colours of `chat.css` (ADR-0546): the light palette on light and e-ink, every colour readable (4.5:1) on the code block's surface, plain and
+// What of a table and a formula scrolls (T-339), and the code colours of `chat.css` (ADR-0546): the light palette on light and e-ink, every colour readable (4.5:1) on the code block's surface, plain and
 // with the codex tint, and each selector of highlight.js's two GitHub themes coloured as there but for the values `CHANGED` names.
 
 import { describe, expect, it } from 'vitest'
@@ -156,5 +156,28 @@ describe('code colours', () => {
     block.innerHTML = '<div class="chat-markdown"><pre><code class="hljs"></code></pre></div>'
     expect(given(rulesOf(chat), block.querySelector('code')!, 'background')).toBeUndefined()
     expect(chat).not.toContain('@import')
+  })
+})
+
+// T-339. jsdom lays nothing out: which rule each part gets is checked here, that the row then cuts nothing off only in the app.
+describe('what is wider than the message row', () => {
+  const rules = rulesOf(chat)
+  const part = (html: string, selector: string): Element => {
+    const root = document.createElement('div')
+    root.className = 'chat-markdown'
+    root.innerHTML = html
+    return root.querySelector(selector)!
+  }
+
+  it('a table box and a display formula scroll sideways', () => {
+    expect(given(rules, part('<div class="chat-table"></div>', 'div'), 'overflow-x')).toBe('auto')
+    expect(given(rules, part('<span class="katex-display"></span>', 'span'), 'overflow-x')).toBe('auto')
+  })
+
+  it.each(['th', 'td'])('a %s breaks between words only, its inline code too', tag => {
+    const table = `<table><tbody><tr><${tag}><code>a</code></${tag}></tr></tbody></table>`
+    expect(given(rules, part(table, tag), 'overflow-wrap')).toBe('normal')
+    expect(given(rules, part(table, tag), 'word-break')).toBe('keep-all')
+    expect(given(rules, part(table, 'code'), 'word-break')).toBe('inherit')
   })
 })

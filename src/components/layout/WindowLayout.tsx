@@ -318,9 +318,10 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
               void confirmLeave(tabSlotIds(viewId))
                 .then(leave => (leave ? closeAsking(tabCanvas(viewId), () => closeTab(label, viewId)) : undefined))
                 .catch(async e => {
+                  const at = await whereTabIs(label, viewId)
                   // The second click of a double click can land before the first close is drawn: its tab is gone, as asked.
-                  if (await tabGone(label, viewId)) console.debug('[closeTab] already closed:', viewId)
-                  else reportClickFailure('tab.close', e)
+                  if (at === 'closed') console.debug('[closeTab] already closed:', viewId)
+                  else reportClickFailure('tab.close', at === 'elsewhere' ? new Error(t('tab.movedAway')) : e)
                 })
             }
             onRename={renameTab}
@@ -353,13 +354,23 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   )
 }
 
-/** Whether the shell no longer lists tab `viewId` in window `label` — asked of the shell, as this window may not have received the change yet; no answer = `false`. */
-async function tabGone(label: string, viewId: string): Promise<boolean> {
+/**
+ * Where tab `viewId` is after window `label` could not close it — asked of the shell, as this window may not have received the change yet.
+ * `'elsewhere'` = another window has it (an agent moved it meanwhile); `null` = the shell did not say.
+ */
+async function whereTabIs(label: string, viewId: string): Promise<'here' | 'elsewhere' | 'closed' | null> {
+  try {
+    await invoke<ViewSnapshot>('get_view', { viewId })
+  } catch (e) {
+    // The shell's `LayoutError::ViewNotFound`; any other refusal says nothing about the tab.
+    return String(e).startsWith('view not found') ? 'closed' : null
+  }
   try {
     const { tabs } = await invoke<WindowTabsPayload>('list_tabs', { window: label })
-    return !tabs.some(tab => tab.id === viewId)
+    return tabs.some(tab => tab.id === viewId) ? 'here' : 'elsewhere'
   } catch {
-    return false
+    // This window is gone and the tab is not: it was a pop-out's last tab, moved out.
+    return 'elsewhere'
   }
 }
 

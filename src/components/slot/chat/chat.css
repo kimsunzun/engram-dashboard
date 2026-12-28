@@ -146,21 +146,37 @@
 }
 
 /* Table — content-sized like the extension. Stretching to full-width makes a table with few cells huge and awkward.
-   A wide table stops at the container width (max-width). */
+   A wide table wraps its cells down to their longest words; past that its box scrolls sideways, as GitHub's does. */
+.chat-markdown .chat-table {
+  margin: 0.6em 0;
+  overflow-x: auto;
+}
 .chat-markdown table {
   border-collapse: collapse;
   width: auto;
   max-width: 100%;
-  margin: 0.6em 0;
 }
+/* The message row breaks a line anywhere (`wrap-anywhere`), which would let a column shrink to one letter. `keep-all` = Korean breaks at
+   spaces too. */
 .chat-markdown th,
 .chat-markdown td {
   padding: 6px 10px;
   border: 1px solid var(--border);
   text-align: left;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.chat-markdown :is(th, td) code:not(pre > code) {
+  word-break: inherit;
 }
 .chat-markdown th {
   font-weight: 600;
+}
+
+/* Display formula — KaTeX never wraps one. */
+.chat-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 /* Link */

@@ -218,11 +218,13 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     expect(rowPaths()).toEqual(['alpha', 'team'])
   })
 
-  it('a broken row shows its reason code in place of the description', async () => {
-    listAnswer = async () => answer([row('m/x.yaml', null, { state: { code: 'yaml-syntax', args: {} } })])
+  // T-340 (9)
+  it('a broken row shows its reason in words, as the blocked launch does, in place of the description', async () => {
+    listAnswer = async () => answer([row('m/x.yaml', null, { state: { code: 'yaml-syntax', args: { message: 'bad indent' } } })])
     renderPane()
     await waitFor(() => expect(rowOf('m/x.yaml')).toBeTruthy())
-    expect(rowOf('m/x.yaml').textContent).toContain('Cannot be read: yaml-syntax')
+    expect(rowOf('m/x.yaml').textContent).toContain('Cannot be read: YAML syntax error (bad indent)')
+    expect(rowOf('m/x.yaml').textContent).not.toContain('yaml-syntax')
     expect(rowOf('m/x.yaml').textContent).toContain('Unknown')
   })
 
@@ -230,10 +232,10 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     listAnswer = async () => answer([row('m/x.yaml', null, { state: { code: 'yaml-syntax', args: {} } })])
     renderPane()
     await waitFor(() => expect(rowOf('m/x.yaml')).toBeTruthy())
-    const cue = screen.getByTitle('Cannot be read: yaml-syntax')
+    const cue = screen.getByTitle('Cannot be read: YAML syntax error')
     for (const c of ['flex-1', 'min-w-3', 'overflow-hidden']) expect(cue.classList.contains(c)).toBe(true)
     expect(cue.classList.contains('shrink-0')).toBe(false)
-    expect(screen.getByText('Cannot be read: yaml-syntax').classList.contains('truncate')).toBe(true)
+    expect(screen.getByText('Cannot be read: YAML syntax error').classList.contains('truncate')).toBe(true)
   })
 
   it('an empty folder shows its one line; with a filter on, the filter line', async () => {

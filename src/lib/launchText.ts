@@ -1,4 +1,4 @@
-// ADR-0372 · ADR-0491: the words of a launch notice and of a launch-block reason, made from the daemon's code + args through
+// ADR-0372 · ADR-0491: the words of a launch notice and of a launch-block reason (a broken library item's reason is the same one), made from the daemon's code + args through
 //   `t()` (English source, ko translation) — never from the daemon's English `text`, except for a notice code this build does
 //   not know (a newer daemon) or a known one whose args do not read: there that text is the only wording there is. A block
 //   code this build does not know shows `launch.blockUnknown` with the code. Values from the daemon are control-escaped
@@ -298,7 +298,8 @@ function withDetail(reason: string, detail: string | null): string {
   return detail === null ? reason : t('launch.withDetail', { reason, detail })
 }
 
-function reasonOf(row: ProblemRow): string {
+/** Why a library item or a launch material has a problem, in the UI language — the reason alone, without what it is about. */
+export function problemReason(row: Pick<ProblemRow, 'code' | 'args'>): string {
   const args = record(row.args) ?? {}
   const message = text(args, 'message')
   const why = text(args, 'why')
@@ -424,7 +425,7 @@ function reasonOf(row: ProblemRow): string {
 
 /** A launch-block reason's two parts in the UI language: what it is about (and the presets it came through), and why. */
 export function blockReasonParts(row: ProblemRow): { subject: string; reason: string } {
-  return { subject: subjectOf(row), reason: reasonOf(row) }
+  return { subject: subjectOf(row), reason: problemReason(row) }
 }
 
 /** One reason of a launch block as a line in the UI language: what it is about, then why. */

@@ -15,6 +15,7 @@ import { TextField } from '../../../components/ui/Field'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
 import { t } from '../../../i18n'
+import { problemReason } from '../../../lib/launchText'
 import { EMPTY_TEXT } from '../emptyLook'
 import { kindIcon } from '../kindIcon'
 import type { LibrarySortColumn } from '../libraryActions'
@@ -200,6 +201,7 @@ function Row(props: ListTableProps & { item: ListItem; top: number; height: numb
   const { item, top, height, columns, query, selection, focused, editing } = props
   const Icon = kindIcon(item.kind)
   const mount = mountStateCue(item.mountState, item.mountWhy)
+  const problem = item.problem && t('libraryList.problem', { reason: problemReason(item.problem) })
   const location = parentFolder(item.path)
   const rowRef = useRef<HTMLDivElement>(null)
   return (
@@ -252,17 +254,17 @@ function Row(props: ListTableProps & { item: ListItem; top: number; height: numb
             <span className="min-w-0 truncate">{mount.label}</span>
           </span>
         )}
-        {item.problem && (
+        {problem && (
           <span
             className="flex min-w-3 flex-1 items-center gap-1 overflow-hidden"
             style={{ color: 'var(--cue-blocking)' }}
-            title={t('libraryList.problem', { code: item.problem.code })}
+            title={problem}
           >
             <TriangleAlert size={12} aria-hidden="true" className="shrink-0" />
-            <span className="min-w-0 truncate">{t('libraryList.problem', { code: item.problem.code })}</span>
+            <span className="min-w-0 truncate">{problem}</span>
           </span>
         )}
-        {item.kind !== 'Folder' && !item.problem && (
+        {item.kind !== 'Folder' && !problem && (
           // Zero basis: the description takes only the room the name leaves, so it gives way before the name is cut.
           <span className={`min-w-0 flex-1 truncate ${item.description ? 'text-muted' : 'library-list-dimmed text-muted'}`}>
             {item.description ? <Highlighted text={item.description} query={query} /> : t('libraryList.noDescription')}

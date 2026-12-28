@@ -89,6 +89,8 @@ import { useViewStore } from '../../store/viewStore'
 import { register as registerPanel } from '../../slots/settings/leaveCheck'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import type { ViewSnapshot } from '../../api/layoutTypes'
+import { t } from '../../i18n'
+import managerSource from '../../../src-tauri/src/layout/manager.rs?raw'
 
 function slotSnap(viewId: string, version: number): ViewSnapshot {
   return {
@@ -1358,6 +1360,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
           gone = true
           return undefined
         }
+        if (cmd === 'get_view' && gone && (args as { viewId: string }).viewId === 'v1') throw 'view not found: v1'
         const answer = await base(cmd, args)
         if (cmd !== 'list_tabs' || !gone) return answer
         return { ...(answer as object), tabs: [{ id: 'v2', name: 'Tab 2', named: true }], active: 'v2', version: 2 }
@@ -1374,6 +1377,69 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  /** Presses the × of tab v1 in window `label` and returns once everything that follows the shell's answer has run. */
+  async function closeV1(label: string): Promise<void> {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      render(<WindowLayout label={label} />)
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
+      fireEvent.click(screen.getAllByTestId('tab-close')[0])
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: label, view: 'v1' }))
+      await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  /**
+   * The default mocks until tab v1 is closed; from then on `close_tab` throws `refusal`, `list_tabs` gives `tabs` (`null` = the shell has no
+   * such window) and `get_view` of v1 throws `view`, or answers when that is `null`.
+   */
+  function refuseClose(refusal: string, tabs: string[] | null, view: string | null): void {
+    const base = invokeMock.getMockImplementation()!
+    let closing = false
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'close_tab') {
+        closing = true
+        throw refusal
+      }
+      if (closing && cmd === 'list_tabs') {
+        if (tabs === null) throw 'window not found: slot-popup-1'
+        return { ...((await base(cmd, args)) as object), tabs: tabs.map(id => ({ id, name: id, named: true })), active: tabs[0], version: 2 }
+      }
+      if (closing && cmd === 'get_view' && view !== null) throw view
+      return base(cmd, args)
+    })
+  }
+
+  // T-316
+  it.each([
+    ['this window still has other tabs', 'main', 'view not found: v1', ['v2']],
+    ["it was a pop-out's last tab, so that window is gone", 'slot-popup-1', 'window not found: slot-popup-1', null],
+  ])('a tab × refused because the tab moved to another window says so in plain words: %s', async (_when, label, refusal, tabs) => {
+    refuseClose(refusal, tabs, null)
+    await closeV1(label)
+    expect(keyFailures()).toEqual([expect.objectContaining({ key: null, commandId: 'tab.close', message: t('tab.movedAway') })])
+  })
+
+  // T-316: the second click of a double click, when the first one closed the tab and the pop-out with it.
+  it("a tab × refused because the pop-out's last tab is closed already shows no failure band", async () => {
+    refuseClose('window not found: slot-popup-1', null, 'view not found: v1')
+    await closeV1('slot-popup-1')
+    expect(keyFailures()).toEqual([])
+  })
+
+  it('a refused tab × shows its own reason when the shell does not say where the tab is', async () => {
+    refuseClose('refused (test)', ['v1', 'v2'], 'poisoned lock (test)')
+    await closeV1('main')
+    expect(keyFailures()).toEqual([expect.objectContaining({ commandId: 'tab.close', message: 'refused (test)' })])
+  })
+
+  it("the shell words a tab that is nowhere as this window reads it", () => {
+    expect(managerSource).toMatch(/#\[error\("view not found: \{0\}"\)\]\s*ViewNotFound/)
   })
 
   // T-282: this window passes the rename's outcome on to the tab bar, which shows it (Enter's refusal: `TabBar.test.tsx`).
