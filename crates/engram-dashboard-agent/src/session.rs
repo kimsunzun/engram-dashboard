@@ -497,7 +497,7 @@ impl AgentSession {
         self.transport.in_handshake()
     }
 
-    /// Whether the link holds an accepted input it has yet to send or has just sent ([`AgentTransport::holds_work`]).
+    /// Whether the link holds an accepted input it has yet to send or that has no response yet ([`AgentTransport::holds_work`]).
     // ADR-0576
     pub(crate) fn holds_work(&self) -> bool {
         self.transport.holds_work()

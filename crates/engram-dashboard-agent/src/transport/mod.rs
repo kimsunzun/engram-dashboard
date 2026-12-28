@@ -82,7 +82,7 @@ pub trait AgentTransport: Send + Sync {
         false
     }
 
-    /// Whether the link holds an input it has accepted — a person's or mail — that it will send or has just sent: a stop would lose it. Not one
+    /// Whether the link holds an input it has accepted — a person's or mail — that it will send or that has no response yet: a stop would lose it. Not one
     ///   behind a queue an error halted. ★The link answers from its own state★: the waiting list has no mail and gets an input a moment after
     ///   the link took it, and the turn table keeps an error after the next prompt lifted the halt. Path state at the query moment, asked
     ///   with no lock held. Default = `false` (a path that queues nothing of its own to send later).
