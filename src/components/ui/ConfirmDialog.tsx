@@ -157,6 +157,7 @@ export function ConfirmDialog({
       onEscape={() => {
         if (!busy) answer('cancel')
       }}
+      onBack={busy ? 'must-answer' : () => answer('cancel')}
       onKeyDown={e => {
         if (e.key !== 'Enter') return
         // Prevented: the focused button's own Enter click would answer a second time.

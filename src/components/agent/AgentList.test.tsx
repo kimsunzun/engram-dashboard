@@ -71,13 +71,20 @@ const selectViewMock = vi.hoisted(() =>
     foreignSlots: [],
   })),
 )
+// The actions only a tap uses (`showAgentHere`, whose cases are in its own test).
+const tabActions = vi.hoisted(() => ({
+  createTab: vi.fn(async (_window: string): Promise<string> => 'new-view'),
+  focusSlot: vi.fn(async () => undefined),
+  switchTab: vi.fn(async () => undefined),
+}))
 const currentViewIdMock = vi.hoisted(() => vi.fn(() => 'main-view' as string | null))
 vi.mock('../../store/viewStore', () => ({
   useViewStore: Object.assign(
     (sel: (s: unknown) => unknown) => sel({ assignAgent: assignAgentMock }),
-    { getState: () => ({ assignAgent: assignAgentMock, layouts: {} }) },
+    { getState: () => ({ assignAgent: assignAgentMock, layouts: {}, windows: {}, ...tabActions }) },
   ),
   currentViewId: () => currentViewIdMock(),
+  readWindowLabelFromHash: () => 'main',
   selectView: () => selectViewMock(),
 }))
 
@@ -91,6 +98,8 @@ import AgentList, { LAUNCH_CUE_DELAY_MS, statusGlyphColor, statusGlyphIcon } fro
 import { rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useAgentStore } from '../../store/agentStore'
 import { usePeerStore, type ListedPc } from '../../store/peerStore'
+import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import { phoneState, thePc } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import type { PeerState } from '../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerAgentsPc } from '../../../crates/engram-dashboard-protocol/bindings/PeerAgentsPc'
 import { reportRefusedCreate } from '../../lib/launchFeedback'
@@ -109,6 +118,8 @@ import type { LayoutNode } from '../../api/layoutTypes'
 import { blockReasonText, launchNoticeText } from '../../lib/launchText'
 import { CommandFailure, run, runAsHuman } from '../../commands/registry'
 import { failureLine } from './failureKinds'
+import { longPress, mainPointer, tap, tapAgain } from '../../device/testing/finger'
+import { resetModalCloseForTest } from '../ui/modalStack'
 
 const caps = (): Capabilities => ({
   input: { raw: true, message: false, attachment: false },
@@ -140,6 +151,8 @@ function profile(
 }
 
 beforeEach(() => {
+  // One test's dialog is not one the next test's follows (ADR-0547).
+  resetModalCloseForTest()
   clientMock.spawnProfile.mockClear()
   clientMock.killAgent.mockClear()
   clientMock.deleteProfile.mockClear()
@@ -153,6 +166,7 @@ beforeEach(() => {
   showInReferenceGraphMock.mockReset()
   showInReferenceGraphMock.mockImplementation(async () => undefined)
   assignAgentMock.mockClear()
+  for (const action of Object.values(tabActions)) action.mockClear()
   // Reset to the default selectView/currentViewId (isolates what the safety-net suite swapped per test).
   selectViewMock.mockReset()
   selectViewMock.mockReturnValue({
@@ -526,6 +540,246 @@ describe('AgentList tree render', () => {
       expect(look()).toEqual(['row-selected'])
     }
     usePeerStore.setState({ listedPcs: [], agentsByPc: new Map() })
+  })
+
+  describe('a tap on a reserved row', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+    const setup = (pointer: 'finger' | 'mouse') => {
+      mainPointer(pointer)
+      useAgentStore.setState({ profiles: [profile('p1', 'C:/a'), { ...profile('p2', 'C:/b'), parent_id: 'p1' }, profile('p3', 'C:/c')] })
+      render(<AgentList />)
+    }
+
+    it('selects and starts it; on its arrow, tapped once or twice, it does neither', () => {
+      setup('finger')
+      const arrow = () => rowOf('p1').querySelector('[data-agent-toggle]')!
+      tap(arrow(), 1000)
+      expect(rowOf('p2')).toBeNull()
+      tapAgain(arrow(), 1000)
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+      expect(useAgentStore.getState().selectedAgentId).toBeNull()
+      tap(rowOf('p1'), 2000)
+      expect(useAgentStore.getState().selectedAgentId).toBe('p1')
+      expect(clientMock.spawnProfile).toHaveBeenCalledWith('p1', false)
+    })
+
+    const answered = () => act(async () => {})
+    it('opens it once it runs, as "Open" of the menu does', async () => {
+      setup('finger')
+      let started!: () => void
+      clientMock.spawnProfile.mockImplementationOnce(() => new Promise(resolve => (started = () => resolve({ agent: { id: 'p3' }, notices: [] }))))
+      tap(rowOf('p3'), 1000)
+      await answered()
+      expect(assignAgentMock).not.toHaveBeenCalled()
+      started()
+      await answered()
+      expect(assignAgentMock.mock.calls).toEqual([['main-view', 'slot-1', 'p3']])
+    })
+
+    it.each<[string, () => void]>([
+      ['another row', () => useAgentStore.getState().setSelectedAgent('p1')],
+      ['another tab', () => currentViewIdMock.mockReturnValue('other-view')],
+      ['another slot', () => selectViewMock.mockReturnValue({ layout: { type: 'slot', id: 'slot-2', content: { type: 'empty' } }, focusedSlotId: 'slot-2', foreignSlots: [] })],
+    ])('opens nothing when the person went to %s while it started', async (_where, go) => {
+      setup('finger')
+      tap(rowOf('p3'), 1000)
+      act(go)
+      await answered()
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('opens nothing when the start is refused', async () => {
+      setup('finger')
+      clientMock.spawnProfile.mockRejectedValueOnce(new Error('refused'))
+      tap(rowOf('p3'), 1000)
+      await answered()
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('a double click, with a mouse, starts it and opens nothing', async () => {
+      setup('mouse')
+      fireEvent.doubleClick(rowOf('p3'))
+      await answered()
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('that closes the menu of another row only selects; the next one starts it', () => {
+      setup('finger')
+      longPress(rowOf('p1'))
+      expect(screen.queryByRole('menu')).not.toBeNull()
+      tap(rowOf('p3'), 1000)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+      expect(useAgentStore.getState().selectedAgentId).toBe('p3')
+      tap(rowOf('p3'), 2000)
+      expect(clientMock.spawnProfile).toHaveBeenCalledWith('p3', false)
+    })
+
+    it('that ends the rename of another row keeps the name and does not start it', () => {
+      setup('finger')
+      longPress(rowOf('p1'))
+      fireEvent.click(document.querySelector('[data-agent-row-menu-item="rename"]')!)
+      const field = document.querySelector<HTMLInputElement>('[data-agent-rename-input]')!
+      fireEvent.change(field, { target: { value: 'renamed' } })
+      tap(rowOf('p3'), 1000)
+      expect(document.querySelector('[data-agent-rename-input]')).toBeNull()
+      expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'renamed')
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+    })
+
+    it('where the main pointer is a mouse only selects it, and a double tap starts it, as without this layer', () => {
+      setup('mouse')
+      tap(rowOf('p3'), 1000)
+      expect(useAgentStore.getState().selectedAgentId).toBe('p3')
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+      tapAgain(rowOf('p3'), 1000)
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('a tap on a running row', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+    const setup = (pointer: 'finger' | 'mouse') => {
+      mainPointer(pointer)
+      useAgentStore.setState({ agents: [agent('a1', 'C:/a'), agent('a2', 'C:/b')] })
+      render(<AgentList />)
+    }
+
+    it('selects and opens it, once for a double tap', async () => {
+      setup('finger')
+      tap(rowOf('a1'), 1000)
+      tapAgain(rowOf('a1'), 1000)
+      await act(async () => {})
+      expect(useAgentStore.getState().selectedAgentId).toBe('a1')
+      expect(assignAgentMock.mock.calls).toEqual([['main-view', 'slot-1', 'a1']])
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+    })
+
+    const treeOnly = () =>
+      selectViewMock.mockReturnValue({ layout: { type: 'slot', id: 'tree', content: { type: 'agent_list' } }, focusedSlotId: null, foreignSlots: [] })
+
+    it('goes on to a new tab where "Open" of the menu ends at "no empty slot", and says why when that fails', async () => {
+      setup('finger')
+      treeOnly()
+      tabActions.createTab.mockRejectedValueOnce('no more tabs')
+      tap(rowOf('a1'), 1000)
+      await act(async () => {})
+      expect(tabActions.createTab.mock.calls).toEqual([['main']])
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.textContent).toBe('no more tabs')
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.getAttribute('title')).toBe(t('agent.openFailed', { err: 'no more tabs' }))
+
+      longPress(rowOf('a1'))
+      fireEvent.click(document.querySelector('[data-agent-row-menu-item="open"]')!)
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.textContent).toBe(t('agent.openFailedNoEmptySlot'))
+      expect(tabActions.createTab).toHaveBeenCalledTimes(1)
+    })
+
+    it('says so when this window does not know its tab yet', async () => {
+      setup('finger')
+      selectViewMock.mockReturnValue(null)
+      tap(rowOf('a1'), 1000)
+      await act(async () => {})
+      expect(rowOf('a1').querySelector('[data-agent-row-error]')?.textContent).toBe(t('agent.openFailedNoSlot'))
+    })
+
+    it('that closes the menu of another row only selects', () => {
+      setup('finger')
+      longPress(rowOf('a1'))
+      tap(rowOf('a2'), 1000)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(useAgentStore.getState().selectedAgentId).toBe('a2')
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('with a mouse a click selects and a double click does nothing more', () => {
+      setup('mouse')
+      tap(rowOf('a1'), 1000)
+      fireEvent.doubleClick(rowOf('a1'))
+      expect(useAgentStore.getState().selectedAgentId).toBe('a1')
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('"Move under…", where a finger does not drag', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const setup = () => {
+      useAgentStore.setState({
+        profiles: [profile('p1', 'C:/lead'), { ...profile('p2', 'C:/child'), parent_id: 'p1' }, profile('p3', 'C:/other')],
+        agents: [agent('adhoc', 'C:/adhoc')],
+      })
+      render(<AgentList />)
+    }
+    const moveItem = (id: string) => {
+      longPress(document.querySelector(`[data-agent-row="${id}"]`)!)
+      return document.querySelector<HTMLElement>('[data-agent-row-menu-item="moveUnder"]')
+    }
+    const targets = () => [...document.querySelectorAll<HTMLElement>('[data-move-target]')]
+
+    it('is not in the menu with a mouse', () => {
+      mainPointer('mouse')
+      setup()
+      fireEvent.contextMenu(document.querySelector('[data-agent-row="p3"]')!)
+      expect(document.querySelector('[data-agent-row-menu-item="rename"]')).not.toBeNull()
+      expect(document.querySelector('[data-agent-row-menu-item="moveUnder"]')).toBeNull()
+    })
+
+    it('is not offered to an agent with agents under it, or without a profile: it could not be dropped anywhere', () => {
+      mainPointer('finger')
+      setup()
+      expect(moveItem('p1')).toBeNull()
+      expect(moveItem('adhoc')).toBeNull()
+    })
+
+    it('lists the top level and the agents it can go under, marks the present place, and moves on one press', () => {
+      mainPointer('finger')
+      setup()
+      fireEvent.click(moveItem('p2')!)
+      expect(targets().map(el => el.dataset.moveTarget)).toEqual(['', 'p1', 'p3'])
+      expect(targets().map(el => el.getAttribute('aria-current'))).toEqual([null, 'true', null])
+      fireEvent.click(targets()[2], { detail: 0 })
+      expect(clientMock.reparentProfile).toHaveBeenLastCalledWith('p2', 'p3')
+      expect(targets()).toEqual([])
+    })
+
+    it('the top level takes it out', () => {
+      mainPointer('finger')
+      setup()
+      fireEvent.click(moveItem('p2')!)
+      fireEvent.click(targets()[0], { detail: 0 })
+      expect(clientMock.reparentProfile).toHaveBeenLastCalledWith('p2', null)
+    })
+
+    it('is gone for good when the agent goes: a row that comes back does not bring it back', () => {
+      mainPointer('finger')
+      setup()
+      const { profiles } = useAgentStore.getState()
+      fireEvent.click(moveItem('p3')!)
+      expect(targets()).not.toEqual([])
+      act(() => useAgentStore.setState({ profiles: profiles.filter(p => p.id !== 'p3') }))
+      expect(targets()).toEqual([])
+      act(() => useAgentStore.setState({ profiles }))
+      expect(document.querySelector('[data-agent-row="p3"]')).not.toBeNull()
+      expect(targets()).toEqual([])
+    })
+
+    it('the place it has already changes nothing', () => {
+      mainPointer('finger')
+      setup()
+      fireEvent.click(moveItem('p2')!)
+      fireEvent.click(targets()[1], { detail: 0 })
+      expect(targets()).toEqual([])
+      expect(clientMock.reparentProfile).not.toHaveBeenCalled()
+    })
   })
 
   it('reserved row double-click → spawnProfile (restore UX kept)', () => {
@@ -1838,6 +2092,26 @@ describe('roster marks (agent.rosterSummary — main default Q7)', () => {
     expect(glyphOf('p1').dataset.agentGlyphShape).toBe('warning')
     warn.mockRestore()
   })
+
+  // ADR-0554
+  it("another daemon's rows never carry the marks of the first one, also when its own summary cannot be read", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    clientMock.busCommand.mockImplementation(async () => ({ agents: [row('p1', { severity: 'warning', skipped: [skipped] })] }))
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
+    render(<AgentList />)
+    await flush()
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('warning')
+    clientMock.busCommand.mockImplementation(async () => {
+      throw new Error('link down')
+    })
+    act(() => {
+      useAgentStore.getState().daemonReplaced()
+      useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [profile('p1', 'C:/a')], profilesLoaded: true })
+    })
+    await flush()
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+    warn.mockRestore()
+  })
 })
 
 describe('block window on a refused launch (12a hand-over · ADR-0497)', () => {
@@ -2499,6 +2773,17 @@ describe("the other PCs' agents", () => {
     expect(read()).toEqual([['1', 'This PC'], ['2', 'mine'], ['1', 'home']])
     act(() => list())
     expect(read()).toEqual([['1', 'mine']])
+  })
+
+  it('on a phone the first group has the name of the PC it uses', () => {
+    usePhoneLinkStore.setState({ link: phoneState({ pc: thePc({ name: 'desk' }) }) })
+    list(pc('home'))
+    render(<AgentList />)
+    expect(inRow('desk').dataset.pcRow).toBe('pc:this')
+    expect(inRow('desk').title).toBe('desk')
+    expect(screen.queryByText('This PC')).toBeNull()
+    act(() => usePhoneLinkStore.setState({ link: null }))
+    expect(screen.queryByText('This PC')).not.toBeNull()
   })
 
   it('the agents keep the indent they have without groups', () => {

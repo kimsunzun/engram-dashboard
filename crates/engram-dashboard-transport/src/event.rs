@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::frame::CloseCode;
+use crate::link::LinkRefusal;
 use crate::machine::{ConnectFailure, DisconnectCause, GaveUpReason, Generation};
 use crate::wire::Wire;
 
@@ -148,8 +149,8 @@ pub enum TransportEvent<W: Wire> {
         cause: ConnectFailure,
         retry_in: Option<Duration>,
     },
-    /// ★Terminal rejection ([`crate::RejectKind::Terminal`])★ — [`TransportEvent::GaveUp`] follows (ADR-0178 version rejection · the dialer's [`crate::DialFailure::Refused`]); a retried rejection
-    /// is the `cause` of [`TransportEvent::ConnectFailed`]. ★The popup text is a fixed local string chosen by `code`, not `reason`★ (TRD 3 §3-0 ⑤): `reason` may be peer-given, goes only to
+    /// ★Terminal rejection ([`crate::RejectKind::Terminal`])★ — [`TransportEvent::GaveUp`] follows (ADR-0178 version rejection · the dialer's [`crate::DialFailure::Refused`]); a [`crate::RejectKind::Retryable`]
+    /// one is the `cause` of [`TransportEvent::ConnectFailed`], retried or not ([`crate::Policy::retry_refused`]). ★The popup text is a fixed local string chosen by `code`, not `reason`★ (TRD 3 §3-0 ⑤): `reason` may be peer-given, goes only to
     /// details · the log, and is masked ([`crate::mask_reason`] · [`crate::ConnectFailure::Rejected`]).
     Rejected {
         peer: PeerId,
@@ -254,6 +255,26 @@ impl<W: Wire> TransportEvent<W> {
             | Self::Dropped { peer, .. }
             | Self::DecodeFailed { peer, .. }
             | Self::AmbiguousRole { peer } => peer,
+        }
+    }
+
+    /// Why this attempt was not taken — the typed reading of [`TransportEvent::Rejected`] and of a failed attempt ([`TransportEvent::ConnectFailed`]).
+    /// `None` = no refusal, or one outside [`LinkRefusal`] (its code is in the event); also every end of a link that was live
+    /// ([`TransportEvent::Disconnected`] carries no code). ★Not always the other side's word★: a refusal of the local dialer
+    /// ([`crate::DialFailure::Refused`]) reads the same.
+    // ADR-0554
+    pub fn refusal(&self) -> Option<LinkRefusal> {
+        match self {
+            Self::Rejected { code, reason, .. }
+            | Self::ConnectFailed {
+                cause: ConnectFailure::Rejected { code, reason, .. },
+                ..
+            } => LinkRefusal::read(*code, reason),
+            Self::ConnectFailed {
+                cause: ConnectFailure::Unreachable(err),
+                ..
+            } => err.going_away.then_some(LinkRefusal::GoingAway),
+            _ => None,
         }
     }
 

@@ -95,7 +95,7 @@ impl Wire for ShellWire {
     }
 }
 
-pub(super) fn json_class(err: &serde_json::Error) -> &'static str {
+pub(crate) fn json_class(err: &serde_json::Error) -> &'static str {
     match err.classify() {
         serde_json::error::Category::Syntax => "json syntax",
         serde_json::error::Category::Data => "json data",

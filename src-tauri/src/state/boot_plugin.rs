@@ -1,7 +1,7 @@
-//! Run lifetime of screen state — the boot stage plugin (TRD S21-storage §6-5 ⓪–⑥) · starting the recorder (⑦) · attaching the answer to disk (§6-7 ⑤) · normal shutdown (§6-6). The field the four share is [`StateSession`]; the recorder's snapshot source is [`LiveSource`].
-//! - Register the plugin ([`init`]) right after the single-instance plugin: plugin setup runs inside `build()` in registration order and the single-instance plugin ends the second instance there (§6-5 facts ① · ③); only after that may the disk be changed, and the settings window (main) is created later, so the model a window first pulls is the decided one.
-//! - setup does not return `Err` — with `Err` the build stops and the app does not come up (N7 · D8); failures are logged and it continues.
-//! - The restore service state is decided in one place, ⑥ (I5): no window exists yet, so every window's first `restore_status` pull sees the decided value. Decided in the user setup, one would have to keep by hand that it precedes the window-creating step (⑧ — `state::placement::restore_windows`).
+//! Run lifetime of screen state — the boot stage (TRD S21-storage §6-5 ⓪–⑥) · starting the recorder (⑦) · attaching the answer to disk (§6-7 ⑤) · normal shutdown (§6-6). The field the four share is [`StateSession`]; the recorder's snapshot source is [`LiveSource`].
+//! - The PC runs the stage ([`Boot::start`]) in the setup of a plugin (`pc::run`) registered right after the single-instance plugin: plugin setup runs inside `build()` in registration order and the single-instance plugin ends the second instance there (§6-5 facts ① · ③); only after that may the disk be changed, and the settings window (main) is created later, so the model a window first pulls is the decided one.
+//! - The stage does not return `Err` — a plugin setup that did would stop the build and the app would not come up (N7 · D8); failures are logged and it continues.
+//! - The restore service state is decided in one place, ⑥ (I5): no window exists yet, so every window's first `restore_status` pull sees the decided value. Decided in the user setup, one would have to keep by hand that it precedes the window-creating step (⑧ — `pc::windows::placement::restore_windows`).
 //! - The shell run lock is released explicitly by [`StateSession::shutdown`]: when the event loop ends it calls `process::exit` at once (tao `platform_impl/windows/event_loop.rs` `run`), dropping neither managed state nor this field — relying on that would release the lock only when the OS withdraws the handle and a waiting new instance would block that much longer (`Drop` in `lock.rs`).
 
 use std::path::Path;
@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use engram_dashboard_base::file::Claim;
 use engram_dashboard_base::time::SystemClock;
 use engram_dashboard_base::{logging, sync};
-use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::{AppHandle, Emitter, Wry};
+use tauri::{AppHandle, Emitter};
 
 use super::boot::{
-    self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, CRASH_COPY_FILE, STATE_FILE,
+    self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, UncleanEnd, CRASH_COPY_FILE,
+    STATE_FILE,
 };
 use super::convert::{to_persisted, RestoreWarning, StateRevision};
 use super::lock::{self, StateLock};
@@ -25,14 +25,12 @@ use super::restore::{
 };
 use super::saver::{self, CloseFlag, RequestOutcome, SaveOutcome, SaverClock, SaverHandle};
 use super::schema::Screen;
-use crate::discovery::DataLayout;
+use crate::data_layout::DataLayout;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
 use crate::ui_text::Lang;
 
-const PLUGIN_NAME: &str = "engram-state-boot";
-
-/// What the boot stage fills — the same instances managed in the builder, so they exist before the first invoke (ADR-0102).
+/// What the boot stage fills — the same instances `Shell::manage` registers, so they exist before the first invoke (ADR-0102).
 pub struct Boot {
     pub layout: LayoutState,
     /// Must be the same issuer as runtime popouts so labels do not overlap (§6-3).
@@ -41,20 +39,14 @@ pub struct Boot {
     pub restore: Arc<RestoreService>,
     /// The loaded settings — the boot model takes the effective `ui.language` before anything reads a name from it.
     pub settings: Arc<SettingsService>,
+    /// Why the data folder cannot be written, when the runner checked it and it cannot: the stage reads what is there and writes nothing beside the log.
+    pub unwritable: Option<String>,
+    /// The runner's rule for a state without a clean-exit mark — called once, with the log up and before the state is read.
+    // ADR-0557
+    pub unclean_end: Box<dyn Fn() -> UncleanEnd>,
 }
 
-pub fn init(boot: Boot) -> TauriPlugin<Wry> {
-    PluginBuilder::new(PLUGIN_NAME)
-        .setup(move |app, _api| {
-            boot.restore
-                .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
-            boot.run();
-            Ok(())
-        })
-        .build()
-}
-
-/// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and re-renders the tray. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
+/// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and tells the shell surface. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
 struct TauriRestoreNotifier {
     app: AppHandle,
 }
@@ -73,13 +65,19 @@ impl RestoreNotifier for TauriRestoreNotifier {
             );
         }
         // ADR-0460 decision 5: the tray greys out Close windows while the crash-copy question is open.
-        crate::tray::post_render(&self.app);
+        crate::shell_surface::of(&self.app).status_changed();
     }
 }
 
 impl Boot {
-    fn run(self) {
-        let paths = DataLayout::resolve();
+    /// `paths` = the data folder of this run.
+    pub(crate) fn start(self, app: &AppHandle, paths: DataLayout) {
+        self.restore
+            .set_notifier(Arc::new(TauriRestoreNotifier { app: app.clone() }));
+        self.run(paths);
+    }
+
+    fn run(self, paths: DataLayout) {
         // ⓪ Writes to a different file from the daemon (`app-*.log`) — two processes sharing one file mix lines. The folder is the same data folder as the daemon, so a startup failure's two logs gather in one place.
         let log_file = logging::init_logging_with_file(&paths.logs_dir(), logging::LogKind::App);
         // If the primary folder is unusable the log path can fall under `%TEMP%`, so apart from the return value nothing tells where it writes (same reason as "decide the data folder" in the daemon's `run()`).
@@ -88,14 +86,27 @@ impl Boot {
             log_file = ?log_file,
             "app log file decided"
         );
+        if let Some(reason) = &self.unwritable {
+            tracing::error!(
+                module = "state",
+                data_dir = %paths.root().display(),
+                %reason,
+                "data folder not writable; screen state, settings and keybindings are not saved"
+            );
+        }
         self.run_steps(&paths.shell_run_dir(), &paths.shell_state_dir());
     }
 
     fn run_steps(&self, run_dir: &Path, state_dir: &Path) {
-        self.session.hold_lock(lock::acquire(run_dir));
-
         let files = FsBootFiles::in_dir(state_dir);
-        let mut plan = boot::prepare(&files);
+        let mut plan = match &self.unwritable {
+            None => {
+                self.session.hold_lock(lock::acquire(run_dir));
+                boot::prepare(&files, (self.unclean_end)())
+            }
+            // No lock: its file is a write, too, and this run has no last write another start would have to wait for.
+            Some(reason) => boot::prepare_unwritable(&files, reason, (self.unclean_end)()),
+        };
 
         let mut model = match &plan.model {
             BootModel::Default => ViewManager::new(),
@@ -176,6 +187,7 @@ fn state_file_status(plan: &BootPlan) -> StateFileStatus {
         Some(Guard::StateUnreadable(_)) => return StateFileStatus::Unreadable,
         // ADR-0291 R2
         Some(Guard::StateNewer { .. }) => return StateFileStatus::Newer,
+        Some(Guard::FolderUnwritable(_)) => return StateFileStatus::FolderUnwritable,
         Some(Guard::CrashCopyNotWritten(_)) | None => {}
     }
     match plan.state_aside {
@@ -371,6 +383,24 @@ impl StateSession {
         }
     }
 
+    /// Writes the screen's unsaved changes at once and goes on as before — no mark, the recorder keeps running. For an app that the system may end from here on without a word. Waits for the write until the deadline ([`saver::REPLY_DEADLINE`]); call it holding no lock. With no recorder (guard · not started · ended) there is nothing to write.
+    // ADR-0557
+    pub fn save_now(&self) {
+        let saver = self.cell().saver.clone();
+        let Some(saver) = saver else {
+            return;
+        };
+        match saver.save_now(saver::REPLY_DEADLINE) {
+            // A failed write is logged by the recorder, which makes it again.
+            RequestOutcome::Done(_) => {}
+            outcome @ (RequestOutcome::TimedOut | RequestOutcome::SaverGone) => tracing::warn!(
+                module = "state",
+                ?outcome,
+                "save_now got no answer; screen state may not be on disk"
+            ),
+        }
+    }
+
     /// `RunEvent::Exit` — waits for the normal shutdown write (`Final`) until the deadline ([`saver::REPLY_DEADLINE`]) and then releases the shell run lock (§6-6); with no recorder (guard · could not start) it only releases the lock (N7). A second call does nothing. Called on the main thread, waiting holding no lock: the recorder takes the layout lock to snapshot (`saver::SnapshotSource`).
     pub fn shutdown(&self) {
         let (saver, lock) = {
@@ -443,11 +473,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::commands::popout::{popup_label, PopupCounter};
+    use crate::layout::labels::{popup_label, PopupCounter};
     use crate::layout::{LayoutEvents, TabName, ViewSnapshot, WindowBounds, WindowTabsPayload};
     use crate::state::codec;
+    use crate::state::landing::{Landing, MonitorArea};
     use crate::state::lock::LOCK_FILE;
-    use crate::state::placement::{Landing, MonitorArea};
     use crate::state::restore::{
         AnswerEnd, RestoreCoordinator, RestorePorts, RestoreStatusView, RestoreWindows,
         SubscriptionSource,
@@ -505,6 +535,8 @@ mod tests {
             settings: Arc::new(SettingsService::load_from_dir(
                 &temp_dir("settings").join("absent"),
             )),
+            unwritable: None,
+            unclean_end: Box::new(|| UncleanEnd::Ask),
         };
         (boot, session)
     }
@@ -1139,6 +1171,124 @@ mod tests {
         assert!(lock_is_free(&run_dir));
     }
 
+    // The file here is one a writable folder would restore and save over.
+    #[test]
+    fn an_unwritable_folder_has_its_own_status_and_starts_no_saver() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, saved_tab) = previous_run(true, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+
+        let layout = LayoutState::new();
+        let (mut boot, session) = boot(&layout);
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+
+        let status = boot.restore.status();
+        assert_eq!(status.state_file, StateFileStatus::FolderUnwritable);
+        assert_eq!(status.state_file.as_wire(), "folder_unwritable");
+        assert!(!status.saves);
+        assert!(session.cell().saver_start.is_none());
+        assert!(
+            layout.0.lock().unwrap().views.contains_key(&saved_tab),
+            "what could be read is still shown"
+        );
+        session.shutdown();
+    }
+
+    #[test]
+    fn an_unwritable_folder_gets_no_file_and_still_asks_about_an_unclean_exit() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, _) = previous_run(false, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+        let names = |dir: &Path| -> Vec<_> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+
+        let (mut boot, session) = boot(&LayoutState::new());
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+
+        let status = boot.restore.status();
+        assert_eq!(status.state_file, StateFileStatus::FolderUnwritable);
+        assert_eq!(status.crash_copy, CrashCopyStatus::Awaiting);
+        session.shutdown();
+        assert!(names(&run_dir).is_empty(), "no lock file");
+        assert_eq!(names(&state_dir), [STATE_FILE], "no crash copy");
+        assert_eq!(
+            std::fs::read_to_string(state_dir.join(STATE_FILE)).unwrap(),
+            raw,
+            "no run marker"
+        );
+    }
+
+    // ADR-0557
+    #[test]
+    fn save_now_puts_the_screen_on_disk_without_a_mark_and_the_session_goes_on() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let layout = LayoutState::new();
+        let (boot, session) = boot(&layout);
+        boot.run_steps(&run_dir, &state_dir);
+        session.start_saver();
+        let rename = |name: &str| {
+            let view = main_view(&layout);
+            layout
+                .0
+                .lock()
+                .unwrap()
+                .rename_tab(view, name.into())
+                .unwrap();
+            to_persisted(&layout.0.lock().unwrap())
+        };
+
+        let first = rename("Before the pause");
+        session.save_now();
+        let written = read_state(&state_dir);
+        assert_eq!(written.windows, first);
+        assert!(!written.clean_exit);
+        assert!(!lock_is_free(&run_dir), "the session is still open");
+
+        let second = rename("After the pause");
+        session.save_now();
+        assert_eq!(read_state(&state_dir).windows, second);
+        let third = rename("At the end");
+        session.shutdown();
+        let written = read_state(&state_dir);
+        assert_eq!(written.windows, third);
+        assert!(written.clean_exit);
+
+        session.save_now();
+        assert!(read_state(&state_dir).clean_exit, "nothing after the end");
+    }
+
+    #[test]
+    fn save_now_writes_nothing_in_a_run_that_does_not_save() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let layout = LayoutState::new();
+        let (mut boot, session) = boot(&layout);
+        boot.unwritable = Some("read-only".into());
+        boot.run_steps(&run_dir, &state_dir);
+        session.start_saver();
+        let view = main_view(&layout);
+        layout
+            .0
+            .lock()
+            .unwrap()
+            .rename_tab(view, "Lost".into())
+            .unwrap();
+
+        session.save_now();
+
+        assert!(!state_dir.join(STATE_FILE).exists());
+        session.shutdown();
+    }
+
     #[test]
     fn resolving_without_a_saver_is_not_durable() {
         let session = StateSession::default();
@@ -1380,18 +1530,14 @@ mod tests {
         fn window_tabs_updated(&self, _tabs: &WindowTabsPayload) {}
     }
 
-    #[test]
-    fn an_accepted_crash_copy_is_restored_and_sticks_to_disk() {
-        let run_dir = temp_dir("run");
-        let state_dir = temp_dir("state");
-        let (raw, saved_tab) = previous_run(false, None);
-        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
-
-        let layout = LayoutState::new();
-        let (boot, session) = boot(&layout);
+    fn coordinator(
+        boot: &Boot,
+        session: &Arc<StateSession>,
+        state_dir: &Path,
+    ) -> RestoreCoordinator {
         let coordinator = RestoreCoordinator::new(
             boot.restore.clone(),
-            layout.clone(),
+            boot.layout.clone(),
             session.clone(),
             boot.labels.clone(),
         );
@@ -1405,11 +1551,24 @@ mod tests {
                     Arc::new(crate::settings::SettingsService::load_from_dir(
                         &state_dir.join("no-settings"),
                     )),
-                    layout.clone(),
+                    boot.layout.clone(),
                 )),
                 Arc::new(NoThemeWindows),
             ),
         });
+        coordinator
+    }
+
+    #[test]
+    fn an_accepted_crash_copy_is_restored_and_sticks_to_disk() {
+        let run_dir = temp_dir("run");
+        let state_dir = temp_dir("state");
+        let (raw, saved_tab) = previous_run(false, None);
+        std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+
+        let layout = LayoutState::new();
+        let (boot, session) = boot(&layout);
+        let coordinator = coordinator(&boot, &session, &state_dir);
         boot.run_steps(&run_dir, &state_dir);
         session.start_saver();
 
@@ -1440,5 +1599,194 @@ mod tests {
         );
         session.shutdown();
         assert!(lock_is_free(&run_dir));
+    }
+
+    // ── a phone's starts — the boot decision with the count of starts (ADR-0557), each run ended by a kill ──
+
+    use crate::mobile_in_tests::starts::{PageShows, Starts, SETTLE_AFTER};
+
+    struct TellsStarts(Arc<Starts>);
+
+    impl RestoreNotifier for TellsStarts {
+        fn changed(&self, _status: CrashCopyStatus) {
+            self.0.question_changed();
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Shows(PageShows),
+        Suspend,
+        Resume,
+        Wait(Duration),
+        Answer(bool),
+    }
+
+    /// One start: whether it asks, whether it shows the tab of the first run right away, and what happens until the kill.
+    type Start = (bool, bool, &'static [Step]);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_asks_only_after_three_starts_in_a_row_that_did_not_settle() {
+        use PageShows::{ErrorPage, Tabs, TabsNotLoaded};
+        use Step::*;
+        const SECOND: Duration = Duration::from_secs(1);
+        const SETTLED: &[Step] = &[Shows(Tabs), Wait(SETTLE_AFTER)];
+        const ASKS: Start = (true, false, &[]);
+        const RESTORES: Start = (false, true, &[]);
+        const KILLED: Start = (false, true, &[Shows(Tabs), Wait(SECOND)]);
+        const LEFT_EARLY: Start = (false, true, &[Suspend]);
+        const NOT_LOADED: Start = (
+            false,
+            true,
+            &[Shows(TabsNotLoaded), Wait(SETTLE_AFTER), Suspend],
+        );
+        const BROKE: Start = (
+            false,
+            true,
+            &[
+                Shows(Tabs),
+                Wait(SECOND),
+                Shows(ErrorPage),
+                Wait(SETTLE_AFTER),
+                Suspend,
+            ],
+        );
+        const EMPTY: Start = (false, false, &[]);
+        let table: &[(&str, &[Start])] = &[
+            (
+                "settled every time",
+                &[(false, true, SETTLED), (false, true, SETTLED), RESTORES],
+            ),
+            (
+                "killed twice, then a good start",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    (false, true, SETTLED),
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    ASKS,
+                ],
+            ),
+            (
+                "killed one second after the tabs",
+                &[KILLED, KILLED, KILLED, ASKS],
+            ),
+            (
+                "suspended one second after the tabs",
+                &[
+                    (false, true, &[Shows(Tabs), Wait(SECOND), Suspend]),
+                    (false, true, &[Shows(Tabs), Wait(SECOND), Suspend, Resume]),
+                    (false, true, &[Shows(Tabs), Suspend]),
+                    RESTORES,
+                ],
+            ),
+            (
+                "suspended before the tabs",
+                &[LEFT_EARLY, LEFT_EARLY, LEFT_EARLY, ASKS],
+            ),
+            (
+                "tabs not loaded",
+                &[NOT_LOADED, NOT_LOADED, NOT_LOADED, ASKS],
+            ),
+            ("error page after the tabs", &[BROKE, BROKE, BROKE, ASKS]),
+            (
+                "answered Yes",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    (
+                        true,
+                        false,
+                        &[Shows(Tabs), Answer(true), Wait(SETTLE_AFTER)],
+                    ),
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    ASKS,
+                ],
+            ),
+            (
+                "answered No",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    (
+                        true,
+                        false,
+                        &[Shows(Tabs), Answer(false), Wait(SETTLE_AFTER)],
+                    ),
+                    EMPTY,
+                    EMPTY,
+                    EMPTY,
+                    ASKS,
+                ],
+            ),
+            (
+                "never answered: the copy keeps asking and the start does not settle",
+                &[
+                    RESTORES,
+                    RESTORES,
+                    RESTORES,
+                    (true, false, &[Shows(Tabs), Wait(SETTLE_AFTER), Suspend]),
+                    (true, false, &[Shows(Tabs), Wait(SETTLE_AFTER), Suspend]),
+                    (true, false, &[Shows(Tabs), Answer(true), Suspend]),
+                    RESTORES,
+                ],
+            ),
+        ];
+        for (name, starts) in table {
+            let (run_dir, state_dir) = (temp_dir("run"), temp_dir("state"));
+            let (raw, first_tab) = previous_run(false, None);
+            std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+            for (i, (asks, shows_first_tab, steps)) in starts.iter().enumerate() {
+                let layout = LayoutState::new();
+                let (mut boot, session) = boot(&layout);
+                let coordinator = Arc::new(coordinator(&boot, &session, &state_dir));
+                let question = coordinator.clone();
+                let starts = Arc::new(Starts::new(&state_dir, move || question.question_open()));
+                boot.restore
+                    .set_notifier(Arc::new(TellsStarts(starts.clone())));
+                let counting = starts.clone();
+                boot.unclean_end = Box::new(move || counting.begin(true));
+                boot.run_steps(&run_dir, &state_dir);
+                session.start_saver();
+                let settling = tokio::spawn({
+                    let starts = starts.clone();
+                    async move { starts.settle_in_time().await }
+                });
+
+                let at = format!("{name}, start {}", i + 1);
+                assert_eq!(coordinator.question_open(), *asks, "{at}: asks");
+                assert_eq!(
+                    layout.0.lock().unwrap().views.contains_key(&first_tab),
+                    *shows_first_tab,
+                    "{at}: the saved screen"
+                );
+                for step in *steps {
+                    match *step {
+                        Shows(shows) => starts.page_shows(shows),
+                        Suspend => {
+                            session.save_now();
+                            starts.set_suspended(true);
+                        }
+                        Resume => starts.set_suspended(false),
+                        // One tick more, so that what is due at the end has run.
+                        Wait(time) => tokio::time::sleep(time + Duration::from_millis(1)).await,
+                        Answer(accept) => {
+                            assert!(coordinator.answer(accept).expect("answer").durable, "{at}");
+                        }
+                    }
+                }
+
+                // The kill: nothing is written, the lock goes with the process. The notifier is a cycle that would keep the session.
+                boot.restore.set_notifier(Arc::new(Notices::default()));
+                settling.abort();
+                let _ = settling.await;
+            }
+        }
     }
 }

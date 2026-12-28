@@ -11,7 +11,7 @@ use engram_dashboard_protocol::{AgentEvent, AgentSpawnCommand as WireSpawnComman
 use super::fanout::{broadcast_agent_list, broadcast_profile_list};
 use super::log_text::sanitize_for_log;
 use super::replies::{profile_error_text, reply, unknown_harness_text};
-use super::session::ConnectionSession;
+use super::session::{may_start, ConnectionSession};
 use super::wire::{core_profiles_to_wire, output_format_from_wire, profile_to_wire};
 use super::{ConnectionCore, Outbound, OutboundSink};
 
@@ -100,17 +100,21 @@ impl ConnectionCore {
         // ADR-0520 decision 6: off the async worker — the default-preset check reads under the library lock, which a
         //   write may hold; awaited, so the reply still follows the create.
         let mgr = self.manager.clone();
-        let created = tokio::task::spawn_blocking(move || loop {
-            let setting = mgr.new_agent_preset();
-            let mut attached = profile.clone();
-            setting.apply_to(&mut attached, mgr.default_preset_present());
-            match mgr.try_create_agent_if(attached, |now| *now == setting) {
-                Ok(Some(stored)) => break Ok(stored),
-                Ok(None) => tracing::debug!(
-                    conn_id,
-                    "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
-                ),
-                Err(e) => break Err(e),
+        let origin = session.origin.clone();
+        let created = tokio::task::spawn_blocking(move || {
+            may_start(&origin)?;
+            loop {
+                let setting = mgr.new_agent_preset();
+                let mut attached = profile.clone();
+                setting.apply_to(&mut attached, mgr.default_preset_present());
+                match mgr.try_create_agent_if(attached, |now| *now == setting) {
+                    Ok(Some(stored)) => break Ok(stored),
+                    Ok(None) => tracing::debug!(
+                        conn_id,
+                        "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
+                    ),
+                    Err(e) => break Err(e),
+                }
             }
         })
         .await;
@@ -158,6 +162,12 @@ impl ConnectionCore {
             .manager
             .agent_snapshot(profile_id)
             .map(|p| p.canonical_name_when_live());
+        // Again: the read above waits for the profile lock, which is held over a save to disk.
+        // ADR-0552
+        if let Err(cut) = may_start(&session.origin) {
+            reply(sink, request_id, Err(cut.to_string()));
+            return;
+        }
         // ★If the store does not accept it nothing was deleted★: answer an error with no `Ack` · broadcast · cleanup hook, or a live profile's
         // parked mail · contracts would be cleaned.
         // ADR-0291 R17 (D3)

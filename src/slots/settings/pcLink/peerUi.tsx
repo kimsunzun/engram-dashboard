@@ -24,6 +24,7 @@
 
 import { useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react'
 
+import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStateChange } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateChange'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { BusCommandError } from '../../../api/agentClient'
@@ -55,6 +56,11 @@ export const ANSWERED_MS = 3000
 
 /** States in which the daemon refuses a new key — the button is not offered then. */
 export const NO_REGENERATE = new Set(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])
+
+/** Other PCs can link now: the endpoint runs, and not for phones alone (ADR-0552). */
+export function pcsMayLink(state: PeerState): boolean {
+  return state.endpoint === 'up' && state.network?.enabled !== false
+}
 
 /** The full ID in space-separated groups of four, for reading — the daemon's own grouping (`PeerId::grouped`). */
 export function groupId(id: string): string {
@@ -143,7 +149,12 @@ export type Notice =
   | { kind: 'line'; key: LineKey }
 
 /** The lines a notice carries by key — each without placeholders. */
-export type LineKey = Extract<StringKey, `pcLink.noAnswer${string}`> | 'pcLink.noLongerWaiting' | 'pcLink.ignoreGone' | 'pcLink.copyFailed'
+export type LineKey =
+  | Extract<StringKey, `pcLink.noAnswer${string}` | `phones.noAnswer${string}`>
+  | 'pcLink.noLongerWaiting'
+  | 'pcLink.ignoreGone'
+  | 'pcLink.copyFailed'
+  | 'phones.gone'
 
 export function NoticeLine({ notice }: { notice: Notice | undefined }) {
   if (!notice) return null
@@ -168,7 +179,7 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
       body = t(notice.key)
       break
   }
-  const failed = notice.kind === 'failed' || (notice.kind === 'line' && (notice.key.startsWith('pcLink.noAnswer') || notice.key === 'pcLink.copyFailed'))
+  const failed = notice.kind === 'failed' || (notice.kind === 'line' && (notice.key.includes('.noAnswer') || notice.key === 'pcLink.copyFailed'))
   return (
     <div role="status" style={{ color: failed ? 'var(--status-danger)' : 'var(--text-muted)' }}>
       {body}
@@ -194,6 +205,13 @@ export type PeerOp =
   | 'answer'
   | 'ignore'
   | 'newKey'
+  | 'phoneAccess'
+  | 'phoneAdd'
+  | 'phoneRename'
+  | 'phoneRemove'
+  | 'phoneIgnore'
+  /** On a phone: the name or address of the PC it uses. */
+  | 'phonePcEdit'
 
 const OP_HEAD = {
   add: 'pcLink.refusedAdd',
@@ -209,10 +227,16 @@ const OP_HEAD = {
   answer: 'pcLink.refusedAnswer',
   ignore: 'pcLink.refusedIgnore',
   newKey: 'pcLink.refusedNewKey',
+  phoneAccess: 'pcLink.refusedSetting',
+  phoneAdd: 'phones.refusedAdd',
+  phoneRename: 'phones.refusedRename',
+  phoneRemove: 'phones.refusedRemove',
+  phoneIgnore: 'phones.refusedIgnore',
+  phonePcEdit: 'phone.refusedEdit',
 } as const satisfies Record<PeerOp, PlainKey>
 
 /** The operations that send a value the person typed — an `INVALID_ARGUMENT` refusal of one asks to check it. */
-const INPUT_OPS: ReadonlySet<string> = new Set<PeerOp>(['add', 'rename', 'setAddress', 'setAddressAfterRename', 'lanName', 'methods'])
+const INPUT_OPS: ReadonlySet<string> = new Set<PeerOp>(['add', 'rename', 'setAddress', 'setAddressAfterRename', 'lanName', 'methods', 'phoneAdd', 'phoneRename'])
 
 /**
  * The daemon's refusal reasons (`args.reason`) this build words — the vocabulary on `refused()` in the daemon's peer commands; a new
@@ -933,7 +957,10 @@ export function RequestButtons({
           {starting ? t('pcLink.startingFresh') : t('peers.startFresh')}
         </ConfirmButton>
         <SendButton {...send('no', 'peers.deny')} {...no} testId="peers-not-this-run" label={t('peers.notThisRun')} busyLabel={t('pcLink.saving')} />
-        <SendButton {...send('yes', 'peers.approve')} testId="peers-adopt" label={t('peers.adopt')} busyLabel={t('pcLink.adopting')} />
+        {/* The daemon would refuse it now; the question's notes say why. */}
+        {request.takes_yes !== false && (
+          <SendButton {...send('yes', 'peers.approve')} testId="peers-adopt" label={t('peers.adopt')} busyLabel={t('pcLink.adopting')} />
+        )}
       </>
     )
   }

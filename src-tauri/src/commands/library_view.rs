@@ -9,9 +9,9 @@ use engram_dashboard_command::CommandError;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
-use crate::commands::popout::is_popup_label;
 use crate::daemon_client::DaemonClient;
 use crate::launch_block::is_block_label;
+use crate::layout::labels::is_popup_label;
 
 use crate::layout::library_view::{
     self, AgentPresetsCollapse, AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection,

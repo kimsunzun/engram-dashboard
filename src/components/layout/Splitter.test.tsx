@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SplitRect } from '../../api/layoutTypes'
 import Splitter, { type SplitterProps } from './Splitter'
+import { mainPointer } from '../../device/testing/finger'
 
 const ROOT = { left: 100, top: 50, width: 1000, height: 500 }
 const ROOT_RECT = {
@@ -131,6 +132,17 @@ const up = (clientX: number, clientY = 300, pointerId = 1) =>
   act(() => {
     fireEvent.pointerUp(document.body, { clientX, clientY, pointerId })
   })
+
+it('a finger gets 24 px to press, a mouse 8', () => {
+  const width = () => (document.querySelector('[data-split-id="sp-lr"]') as HTMLElement).style.width
+  mainPointer('mouse')
+  setup()
+  expect(width()).toBe('8px')
+  cleanup()
+  mainPointer('finger')
+  setup()
+  expect(width()).toBe('24px')
+})
 
 describe('Splitter — markers', () => {
   it('carries data-split-id · data-dir · a direction cursor · no user-select', () => {

@@ -13,18 +13,18 @@
 //!
 //! The peer link to this user's daemons on other PCs (`link::peer`, ADR-0389) starts on its own task after `daemon.json` is published —
 //! loading this account's identity and trusted list (disk, DPAPI, the identity lock) never holds up the accept loop — and stops at the
-//! start of shutdown, before the agents, within its own deadline. It runs its endpoint only while "Connect with other PCs" and a connection method are on (ADR-0463); a failure to start it leaves the daemon running
-//! without it. Mail between agents on different PCs and the agent directory ride on it: the messaging kernel is assembled with the
+//! start of shutdown, before the agents, within its own deadline. It runs its endpoint only while PCs or phones may link and a connection method is on (ADR-0463, ADR-0552); a failure to start it leaves the daemon running
+//! without it. The endpoint also takes the links of this user's phones, which are served by the same connection server as the shell's (`link::client`). Mail between agents on different PCs and the agent directory ride on it: the messaging kernel is assembled with the
 //! remote side (`messaging_host::messaging_with_peers` — addresses resolve across the listed PCs, read from `peer_slot` at send time)
 //! and the same adapter is the link's mail host; the profile store and the status chain ring the directory bell the link's publisher
 //! listens to (ADR-0390, ADR-0391).
 //!
 //! Trust changes need a human (ADR-0394): the daemon's own `peer.*` table joins the command table behind its one entrance
-//! (`control::commands::call_daemon_command`), which takes a typed caller — a live shell connection is a human, an agent token an agent —
-//! and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
+//! (`control::commands::call_daemon_command`), which takes a typed caller — the PC app's connection is a human, an agent token an agent, a phone a
+//! third kind with a rights table of its own (`phone::rights`, ADR-0553) — and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
 //! of the shared "ask the user" seam (`ask_user`), whose thread the approvals own; questions the peer state raises (accept a changed
 //! trusted list, adopt an identity) go the same way. The app's side of that seam is `peer_state`: the shell says per connection whether its
-//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection is
+//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection of the PC's app is
 //! subscribed, its windows on screen or not (ADR-0468).
 
 mod account_gate;
@@ -40,6 +40,7 @@ pub mod data_dir;
 pub mod experiment;
 mod file_hooks;
 pub mod harnesses;
+mod host_folders;
 pub mod identity;
 pub mod instance;
 mod link;
@@ -51,6 +52,7 @@ mod output_backlog;
 #[cfg(test)]
 mod panic_hook_tests;
 pub mod peer_state;
+mod phone;
 pub mod portfile;
 pub mod runtime_wiring;
 pub mod status_fanout;
@@ -190,7 +192,7 @@ fn init_logging_and_panic_hook(layout: &DataLayout) -> Option<PathBuf> {
     log_file
 }
 
-// ── AgentManager wiring (mirror of src-tauri lib.rs setup) ───────────────────────────────
+// ── AgentManager wiring ───────────────────────────────
 
 /// The daemon wiring the assembly carries as one lump — ties `AgentManager` with the very connection registry its status sink fans out to.
 ///
@@ -218,6 +220,11 @@ struct DaemonWiring {
     /// The peer-state subscriptions — the connection layer records them, `run()` plugs the approvals in as their source and as the
     ///   app route of the "ask the user" seam (ADR-0394).
     peer_state: Arc<peer_state::PeerStateHub>,
+    /// Every phone link's admission: cut when a stop begins (the PC app's `StopDaemon`, or the server's own end); whoever changes the list of phones admits and cuts through the same book.
+    // ADR-0552
+    phones: phone::admission::AdmissionBook,
+    /// Where the peer link hands over the phones' links it accepts; bound to the connection server as soon as that exists.
+    phone_door: link::client::DoorSlot,
     /// The library service plugged in as `manager`'s launch-kit source — the same one answers the library commands
     /// ([`DaemonWiring::library_commands`]) — with `manager` plugged into it as its profile-edit port. `None` = the
     /// Noop kits (the test server). Production also reads it for the first-start step and the boot scan
@@ -576,6 +583,8 @@ fn build_daemon_wiring_with_store(
         registry,
         usage,
         peer_state: peer_state::PeerStateHub::new(),
+        phones: phone::admission::AdmissionBook::new(),
+        phone_door: link::client::DoorSlot::default(),
         library,
     }
 }
@@ -656,6 +665,8 @@ async fn run_accept_loop(
         registry,
         usage,
         peer_state,
+        phones,
+        phone_door,
         library: _,
     } = wiring;
     let fanout: Arc<dyn FrameFanout> = Arc::new(registry.clone());
@@ -672,6 +683,7 @@ async fn run_accept_loop(
             usage,
             peer_state,
             shutdown_tx,
+            phones.clone(),
         ));
     let server = link::server::Server::new(
         listening.clock(),
@@ -681,7 +693,10 @@ async fn run_accept_loop(
         PROTOCOL_VERSION,
         keepalive,
         gate,
+        phones,
     );
+    // From here on a phone's link is served; until now the accept gate closed it with "going away".
+    phone_door.bind(server.clone());
 
     let stop = async move {
         loop {
@@ -1000,7 +1015,7 @@ pub async fn run() -> Result<(), i32> {
     //   `MultiViewState::new()` is wrong — an empty table would make bus · CLI cancels silently ignore the viewer's input lease.
     // The peer link (8.7) starts after this table, so the `peer.*` table reads it from `peer_slot` at call time; until it lands those
     //   commands answer that it is not running. Approvals own the "ask the user" seam (its dialog thread, and its app picker on this
-    //   runtime); its app route is the connection layer's peer-state hub (any connection subscribed — ADR-0468), which then gets the
+    //   runtime); its app route is the connection layer's peer-state hub (any connection of the PC's app subscribed — ADR-0468), which then gets the
     //   approvals as its state source.
     // ADR-0394
     let peer_slot: Arc<std::sync::OnceLock<link::peer::runtime::PeerLink>> =
@@ -1097,7 +1112,7 @@ pub async fn run() -> Result<(), i32> {
     let expected_token = Arc::new(token);
 
     // 8) Write daemon.json — no token (it is in the token file of 4.1); the owner account is a hint only (ADR-0395).
-    //   ★Everything before this publish counts against the shell's start wait★ (src-tauri `daemon_client/start.rs` `START_TIMEOUT`) — put
+    //   ★Everything before this publish counts against the shell's start wait★ (src-tauri `pc/daemon/start.rs` `START_TIMEOUT`) — put
     //   slow work after the publish or leave it unawaited.
     let start_time = engram_dashboard_platform::process::current_process_start_time().unwrap_or(0);
     let info = crate::portfile::DaemonInfo {
@@ -1143,8 +1158,8 @@ pub async fn run() -> Result<(), i32> {
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
     // 8.7) The peer link (daemon ↔ daemon): this account's identity and trusted list, loaded on the blocking pool; the endpoint comes up only
-    //   while "Connect with other PCs" and a connection method are on and the identity allows it. Started on its own task so a slow load (disk, DPAPI) never holds up the accept loop;
-    //   the started link lands in `peer_slot`. Its failure does not stop the daemon — this PC then has no links to other PCs. The same task
+    //   while PCs or phones may link, a connection method is on and the identity allows it. A phone's link it accepts goes to the server of 11. Started on its own task so a slow load (disk, DPAPI) never holds up the accept loop;
+    //   the started link lands in `peer_slot`. Its failure does not stop the daemon — this PC then has no links to other PCs and no phone can connect. The same task
     //   then keeps the approvals in step with the peer state (the questions it raises, request expiry) until shutdown aborts it.
     // ADR-0389
     let peer_start = {
@@ -1156,11 +1171,16 @@ pub async fn run() -> Result<(), i32> {
             mail: peer_mail,
             bell: directory_bell,
         };
+        let phones = link::client::Phones {
+            admissions: wiring.phones.clone(),
+            door: wiring.phone_door.clone(),
+        };
         tokio::spawn(async move {
             match link::peer::runtime::PeerLink::start(
                 state_dir,
                 link::peer::runtime::LinkSettings::daemon(),
                 Some(host),
+                phones,
             )
             .await
             {
@@ -1176,7 +1196,7 @@ pub async fn run() -> Result<(), i32> {
                     );
                 }
                 Err(e) => tracing::error!(
-                    "the peer link could not start — this PC runs without links to other PCs: {e}"
+                    "the peer link could not start — this PC runs without links to other PCs, and no phone can connect: {e}"
                 ),
             }
         })

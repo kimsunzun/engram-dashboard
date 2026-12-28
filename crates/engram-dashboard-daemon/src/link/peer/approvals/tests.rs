@@ -12,7 +12,7 @@ use crate::ask_user::fakes::{
 use crate::ask_user::Question;
 use crate::ask_user::{NoAppRoute, DIALOG_RATE};
 use crate::link::peer::testing::{pc, source, FakeOps};
-use crate::link::peer::trusted::{Helper, Permission};
+use crate::link::peer::trusted::{Helper, ListRefusal, Permission};
 
 struct Rig {
     approvals: Arc<Approvals>,
@@ -740,6 +740,7 @@ fn every_agent_request_reads_as_one_wants_to_sentence_with_two_choices_in_both_l
         (
             text::Asked::RegenerateKey {
                 instead_of_adopting: false,
+                phones: false,
             },
             "Agent \u{201C}lead\u{201D} wants to make a new ID key",
             "「lead」 에이전트가 새 ID 키를 만들려고 합니다",
@@ -747,6 +748,7 @@ fn every_agent_request_reads_as_one_wants_to_sentence_with_two_choices_in_both_l
         (
             text::Asked::RegenerateKey {
                 instead_of_adopting: true,
+                phones: false,
             },
             "Agent \u{201C}lead\u{201D} wants to make a new ID key instead of adopting the saved identity",
             "「lead」 에이전트가 저장된 신원을 넘겨받는 대신 새 ID 키를 만들려고 합니다",
@@ -803,12 +805,85 @@ fn a_rename_without_a_known_name_names_the_pc_by_its_id() {
     }
 }
 
+/// ADR-0552 decision 5: with phones on, turning PCs on starts no endpoint, but the question still says that PCs link and by which methods; a
+///   method an agent turns on is said to restart the phones' connections too, and a new key to need every phone again.
+#[test]
+fn the_questions_stay_true_with_phones_on() {
+    let phones_on = NetworkSettings {
+        phone_access: true,
+        lan: true,
+        ..NetworkSettings::default()
+    };
+    let ask =
+        |asked: &text::Asked<'_>| text::change_question(asked, "a1", Some("lead"), None, "r1");
+    let enable = ask(&text::Asked::Enable {
+        from: &phones_on,
+        lan_name: Some("den"),
+    });
+    let body = enable.en.finished().body;
+    assert!(body.contains("this PC links with the PCs"), "{body}");
+    assert!(
+        body.contains("Same network: on — announced as \"den\""),
+        "{body}"
+    );
+    assert!(
+        !body.contains("can then see"),
+        "the name is announced already: {body}"
+    );
+    // ADR-0548 d5: Same network goes on with the switch, and the phones' connections are made anew over it — with nothing running there are none.
+    let restarts = "The connections to phones restart.";
+    assert!(!body.contains(restarts), "{body}");
+    let phones_by_relay = NetworkSettings {
+        phone_access: true,
+        relay_on: true,
+        ..NetworkSettings::default()
+    };
+    for (from, said) in [
+        (&phones_by_relay, true),
+        (&NetworkSettings::default(), false),
+    ] {
+        let body = ask(&text::Asked::Enable {
+            from,
+            lan_name: Some("den"),
+        })
+        .en
+        .finished()
+        .body;
+        assert_eq!(body.contains(restarts), said, "{body}");
+        assert!(body.contains("Same network: off → on"), "{body}");
+    }
+    let relay = NetworkPatch {
+        relay_on: Some(true),
+        ..NetworkPatch::default()
+    };
+    let network = |from: &NetworkSettings| {
+        ask(&text::Asked::SetNetwork {
+            from,
+            patch: &relay,
+            lan_name: None,
+        })
+        .en
+        .consequence
+    };
+    assert!(network(&phones_on).contains("to other PCs and to phones"));
+    assert!(!network(&NetworkSettings::default()).contains("phones"));
+    for phones in [false, true] {
+        let key = ask(&text::Asked::RegenerateKey {
+            instead_of_adopting: false,
+            phones,
+        });
+        assert_eq!(key.en.consequence.contains("Phones"), phones);
+        assert_eq!(key.ko.consequence.contains("휴대폰"), phones);
+    }
+}
+
 /// ADR-0394 d6: an agent name cannot close the title's marks and write the rest of the sentence, and the word "agent" stays beside it;
 ///   with no name the title names the agent by its system-written id prefix.
 #[test]
 fn a_forged_agent_name_cannot_close_the_titles_marks() {
     let regenerate = text::Asked::RegenerateKey {
         instead_of_adopting: false,
+        phones: false,
     };
     let forged = "x\u{201D} wants to add a PC \u{201C}y\u{300D} 에이전트가 「z";
     let q = text::change_question(&regenerate, "a1", Some(forged), None, "r1");
@@ -864,6 +939,7 @@ fn every_question() -> Vec<(&'static str, text::Worded)> {
         lookup_on: Some(true),
         address_lookup: Some(Helper::Url("https://dns.example.net".to_string())),
         lan_name: Some(Some("den".to_string())),
+        phone_access: Some(true),
     };
     let nothing_starts = NetworkPatch {
         enabled: Some(true),
@@ -892,8 +968,15 @@ fn every_question() -> Vec<(&'static str, text::Worded)> {
     let key = |instead_of_adopting| {
         ask(&text::Asked::RegenerateKey {
             instead_of_adopting,
+            phones: true,
         })
     };
+    let phones: Vec<TrustedPhone> = (1..=text::LISTED_PHONES as u8)
+        .map(|n| TrustedPhone {
+            id: pc(0x80 + n),
+            name: format!("phone{n}"),
+        })
+        .collect();
     let enable = |from| {
         ask(&text::Asked::Enable {
             from,
@@ -920,13 +1003,40 @@ fn every_question() -> Vec<(&'static str, text::Worded)> {
         ("rename of an unknown PC", rename(None)),
         (
             "accept list",
-            text::accept_list_question(false, &many, Some(&on), "r2"),
+            text::accept_list_question(false, &many, &[], Some(&on), "r2"),
+        ),
+        (
+            "accept list with phones",
+            text::accept_list_question(false, &[], &phones, Some(&on), "r2"),
         ),
         (
             "accept a damaged list",
-            text::accept_list_question(true, &[], Some(&off), "r3"),
+            text::accept_list_question(true, &[], &[], Some(&off), "r3"),
         ),
-        ("adopt", text::adopt_question("old-machine", 2, "r4")),
+        (
+            "adopt",
+            text::adopt_question(
+                "old-machine",
+                2,
+                &SavedPhones::Listed {
+                    phones,
+                    access: true,
+                },
+                "r4",
+            ),
+        ),
+        (
+            "adopt with a damaged list",
+            text::adopt_question("old-machine", 0, &SavedPhones::Damaged, "r5"),
+        ),
+        (
+            "adopt with an unreadable list",
+            text::adopt_question("old-machine", 0, &unreadable(), "r6"),
+        ),
+        (
+            "adopt with a newer list",
+            text::adopt_question("old-machine", 0, &newer(), "r7"),
+        ),
     ]
 }
 
@@ -1012,7 +1122,7 @@ fn a_trusted_list_too_long_for_the_dialog_is_accepted_only_in_the_app() {
     };
     let named = text::LISTED_PCS + text::SHORT_PCS;
     for count in [text::LISTED_PCS, named, named + 1, named + 200] {
-        let worded = text::accept_list_question(false, &peers(count), None, "r1");
+        let worded = text::accept_list_question(false, &peers(count), &[], None, "r1");
         let question = worded.question();
         for (wording, shown, compare, missing) in [
             (
@@ -1047,13 +1157,339 @@ fn a_trusted_list_too_long_for_the_dialog_is_accepted_only_in_the_app() {
     }
 }
 
+fn phones(count: u8) -> Vec<TrustedPhone> {
+    (1..=count)
+        .map(|n| TrustedPhone {
+            id: pc(0x80 + n),
+            name: format!("phone{n}"),
+        })
+        .collect()
+}
+
+/// ADR-0552 decision 3: both questions about a list show every phone with what it can do and its whole ID, and the access switch — in the app
+///   always, in the dialog as long as it has room; without room the dialog takes no yes.
+#[test]
+fn both_list_questions_show_every_phone_or_take_no_yes() {
+    let access_on = NetworkSettings {
+        phone_access: true,
+        direct: true,
+        ..NetworkSettings::default()
+    };
+    for count in [1, text::LISTED_PHONES as u8, text::LISTED_PHONES as u8 + 2] {
+        let phones = phones(count);
+        let accept = text::accept_list_question(false, &[], &phones, Some(&access_on), "r1");
+        let adopt = text::adopt_question(
+            "old-machine",
+            0,
+            &SavedPhones::Listed {
+                phones: phones.clone(),
+                access: true,
+            },
+            "r2",
+        );
+        for worded in [accept, adopt] {
+            for (wording, can_do, access, follows) in [
+                (
+                    &worded.en,
+                    "can do everything this app does",
+                    "Allow phones to connect: on",
+                    "Every phone shown can then connect to this PC",
+                ),
+                (
+                    &worded.ko,
+                    "이 앱의 모든 기능을 쓸 수 있음",
+                    "휴대폰 연결 허용: 켜짐",
+                    "표시된 모든 휴대폰이 이 PC에 연결해",
+                ),
+            ] {
+                let fields: Vec<&str> = wording.changes.iter().map(|c| c.to.as_str()).collect();
+                let dialog = wording.finished();
+                for phone in &phones {
+                    let named = format!("\"{}\" — {can_do}", phone.name);
+                    assert!(fields.contains(&named.as_str()), "{fields:?}");
+                    assert!(fields.contains(&phone.id.grouped().as_str()));
+                }
+                assert!(dialog.body.contains(access), "{}", dialog.body);
+                assert!(wording.consequence.contains(follows));
+                let shown = phones
+                    .iter()
+                    .filter(|p| dialog.body.contains(&p.id.grouped()))
+                    .count();
+                assert_eq!(shown, phones.len().min(text::LISTED_PHONES));
+                assert_eq!(
+                    dialog.approve.is_some(),
+                    shown == phones.len(),
+                    "{count} phones: a yes only to phones it shows"
+                );
+                assert!(wording.takes_yes(), "in the app always");
+                assert!(
+                    !dialog.body.contains("the answer can be given only there"),
+                    "its other answers work in the dialog"
+                );
+            }
+        }
+    }
+}
+
+/// Phones and PCs share the dialog's room, and the PCs' own shortening stays as it was.
+#[test]
+fn listed_phones_take_the_room_of_pcs_shown_in_full() {
+    let pcs: Vec<TrustedPeer> = (1..=6)
+        .map(|n| TrustedPeer {
+            id: pc(n),
+            name: format!("pc{n}"),
+            address: None,
+            permission: Permission::Mail,
+        })
+        .collect();
+    let q = text::accept_list_question(false, &pcs, &phones(2), None, "r1");
+    let body = q.en.finished().body;
+    let full = pcs
+        .iter()
+        .filter(|p| body.contains(&p.id.grouped()))
+        .count();
+    assert_eq!(full, text::LISTED_PCS - 2, "{body}");
+    assert!(body.contains("The 3 PCs on the line above"), "{body}");
+    assert!(q.en.finished().approve.is_some(), "every name is shown");
+}
+
+fn unreadable() -> SavedPhones {
+    SavedPhones::Unreadable(ListRefusal::ReadFailed("in use".to_string()))
+}
+
+fn newer() -> SavedPhones {
+    SavedPhones::Unreadable(ListRefusal::Newer { found: 3 })
+}
+
+fn one_phone(byte: u8, name: &str) -> TrustedPhone {
+    TrustedPhone {
+        id: pc(byte),
+        name: name.to_string(),
+    }
+}
+
+/// The question that waits, approved — what came of it.
+fn approve_the_one(rig: &Rig) -> Answered {
+    let row = rig.approvals.pending().remove(0);
+    rig.approvals
+        .answer(&row.id, Decision::Approve, Some(row.presentation))
+        .expect("it waits")
+}
+
+/// ADR-0552 decision 3, from the state to the question and back: what is asked shows the phones and the switch the state has; when they change it is
+///   replaced; and a yes to a question written from an older state applies nothing — the follower may write one from a snapshot it took before
+///   the list was read again.
+#[test]
+fn both_list_questions_show_the_phones_of_the_state_and_a_yes_takes_no_others() {
+    type Set = fn(&mut crate::link::peer::testing::FakeState, Vec<TrustedPhone>, bool);
+    let accept: Set = |state, phones, access| {
+        state.status = PeerStatus::ListChangedOutside;
+        state.phones = phones;
+        state.network.phone_access = access;
+    };
+    let adopt: Set = |state, phones, access| {
+        adopt_or_fresh(state);
+        state
+            .saved_phones
+            .insert("m".to_string(), SavedPhones::Listed { phones, access });
+    };
+    for (set, applied) in [(accept, "acceptList"), (adopt, "adopt m")] {
+        let rig = rig();
+        let shown = |rig: &Rig| {
+            let row = rig.approvals.pending().remove(0);
+            (row.id, row.presentation, row.text.body)
+        };
+        let sync = || rig.approvals.sync_state(&rig.ops.snapshot());
+        let (first, second) = (one_phone(0x81, "pixel"), one_phone(0x82, "stranger"));
+
+        rig.ops.with(|state| set(state, vec![first.clone()], false));
+        let before = rig.ops.snapshot();
+        sync();
+        let dialog = next_dialog(&rig.shown);
+        assert!(dialog.body.contains(&first.id.grouped()), "{}", dialog.body);
+        assert!(dialog.body.contains("Allow phones to connect: off"));
+        let asked = shown(&rig);
+        sync();
+        assert_eq!(shown(&rig), asked, "the same state keeps the question");
+
+        rig.ops
+            .with(|state| set(state, vec![first.clone(), second.clone()], true));
+        assert!(
+            matches!(
+                approve_the_one(&rig),
+                Answered::Failed(PeerError::NotAsShown(_))
+            ),
+            "the state moved under the question"
+        );
+        // The follower, a snapshot behind.
+        rig.approvals.sync_state(&before);
+        let late = shown(&rig);
+        assert!(!late.2.contains(&second.id.grouped()));
+        assert!(matches!(
+            approve_the_one(&rig),
+            Answered::Failed(PeerError::NotAsShown(_))
+        ));
+        rig.approvals.sync_state(&before);
+        let stale = shown(&rig);
+        sync();
+        let replaced = shown(&rig);
+        assert_eq!(rig.approvals.pending().len(), 1, "replaced, not added");
+        assert_ne!(stale.0, replaced.0);
+        assert!(replaced.2.contains(&second.id.grouped()), "{}", replaced.2);
+        assert!(replaced.2.contains("Allow phones to connect: on"));
+        assert_eq!(
+            rig.approvals
+                .answer(&stale.0, Decision::Approve, Some(stale.1)),
+            Err(NoRequest::Unknown)
+        );
+        assert_eq!(rig.ops.calls(), Vec::<String>::new(), "nothing let in yet");
+        assert_eq!(approve_the_one(&rig), Answered::Applied(Applied::Done));
+        assert_eq!(rig.ops.calls(), [applied]);
+    }
+}
+
+/// "Later" was said to the list it showed: another list is asked about at once.
+#[test]
+fn a_question_put_off_is_replaced_when_its_list_changes() {
+    let rig = rig();
+    rig.ops
+        .with(|state| state.status = PeerStatus::ListChangedOutside);
+    rig.approvals.sync_state(&rig.ops.snapshot());
+    let row = rig.approvals.pending().remove(0);
+    rig.approvals.answer(&row.id, Decision::Deny, None).unwrap();
+    assert!(rig.approvals.pending()[0].put_off);
+    rig.ops
+        .with(|state| state.phones.push(one_phone(0x81, "pixel")));
+    rig.approvals.sync_state(&rig.ops.snapshot());
+    let pending = rig.approvals.pending();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].id != row.id && !pending[0].put_off);
+}
+
+/// What the store would refuse is not offered: the question says why, and only its other answers are there — in the dialog and in the app's row.
+#[test]
+fn an_identity_whose_list_cannot_be_read_is_not_offered() {
+    for (saved, en, ko) in [
+        (
+            unreadable(),
+            "cannot be read right now",
+            "지금 읽을 수 없어",
+        ),
+        (newer(), "Update Engram", "업데이트하세요"),
+    ] {
+        let rig = rig();
+        rig.ops.with(|state| {
+            adopt_or_fresh(state);
+            state.saved_phones.insert("m".to_string(), saved.clone());
+        });
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        let row = rig.approvals.pending().remove(0);
+        assert!(!row.wording.takes_yes());
+        let worded = text::adopt_question("m", 0, &saved, "r1");
+        for (text, why) in [(worded.en.finished(), en), (worded.ko.finished(), ko)] {
+            assert_eq!(text.approve, None);
+            assert!(text.third.is_some());
+            assert!(text.body.contains(why), "{}", text.body);
+        }
+        let offered = text::adopt_question("m", 0, &SavedPhones::Damaged, "r1");
+        for (refused, offered) in [(&worded.en, &offered.en), (&worded.ko, &offered.ko)] {
+            assert_ne!(
+                refused.consequence, offered.consequence,
+                "it does not say what adopting does"
+            );
+        }
+        // The next look finds it readable.
+        rig.ops.with(|state| {
+            state.saved_phones.insert(
+                "m".to_string(),
+                SavedPhones::Listed {
+                    phones: Vec::new(),
+                    access: false,
+                },
+            );
+        });
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        assert!(rig.approvals.pending()[0].wording.takes_yes());
+    }
+}
+
+/// A saved identity that cannot be adopted hides none that can: the question goes to the first that can, also away from one asked about before, and
+///   stays there.
+#[test]
+fn the_adopt_question_prefers_an_identity_that_can_be_adopted() {
+    let rig = rig();
+    let set = |machine: &str, saved: SavedPhones| {
+        rig.ops.with(|state| {
+            state.saved_phones.insert(machine.to_string(), saved);
+        });
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        let pending = rig.approvals.pending();
+        assert_eq!(pending.len(), 1, "one question");
+        let wording = &pending[0].wording;
+        (wording.changes[0].to.clone(), wording.takes_yes())
+    };
+    let readable = || SavedPhones::Listed {
+        phones: Vec::new(),
+        access: false,
+    };
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m-c".to_string(), "m-b".to_string(), "m-a".to_string()],
+        };
+        for machine in ["m-a", "m-b", "m-c"] {
+            state.saved_phones.insert(machine.to_string(), newer());
+        }
+    });
+
+    assert_eq!(
+        set("m-b", unreadable()),
+        ("\"m-a\"".to_string(), false),
+        "none can be adopted: the first"
+    );
+    assert_eq!(set("m-c", readable()), ("\"m-c\"".to_string(), true));
+    assert_eq!(
+        set("m-b", SavedPhones::Damaged),
+        ("\"m-c\"".to_string(), true),
+        "the question asked stays"
+    );
+    assert_eq!(set("m-c", newer()), ("\"m-b\"".to_string(), true));
+
+    assert_eq!(approve_the_one(&rig), Answered::Applied(Applied::Done));
+    assert_eq!(rig.ops.calls(), ["adopt m-b"]);
+}
+
+/// With access off the phones shown stay listed and shut out; a list that cannot be read is said to be unknown.
+#[test]
+fn the_list_questions_do_not_promise_what_a_yes_does_not_do() {
+    let off = text::accept_list_question(
+        false,
+        &[],
+        &phones(1),
+        Some(&NetworkSettings::default()),
+        "r1",
+    );
+    assert!(off.en.consequence.contains("none can connect while"));
+    assert!(off
+        .en
+        .finished()
+        .body
+        .contains("Allow phones to connect: off"));
+    let unknown = text::adopt_question("old-machine", 0, &SavedPhones::Damaged, "r2");
+    assert!(unknown.en.notes()[0].contains("the phones on it are not known"));
+    let none = text::accept_list_question(false, &[], &[], None, "r3");
+    assert!(
+        !none.en.finished().body.contains("hone"),
+        "no phones, no word"
+    );
+}
+
 /// ADR-0549 d3 · d5 · d7: only the adopt question has a third answer.
 #[test]
 fn only_the_adopt_question_has_a_third_answer() {
     for (what, worded) in every_question() {
         let question = worded.question();
         for text in [&question.en, &question.ko] {
-            assert_eq!(text.third.is_some(), what == "adopt", "{what}");
+            assert_eq!(text.third.is_some(), what.starts_with("adopt"), "{what}");
         }
     }
 }
@@ -1121,7 +1557,7 @@ fn the_add_question_marks_a_pc_ignored_this_run() {
     let rig = rig();
     rig.ops.with(|state| {
         crate::link::peer::testing::knock(state, pc(0x33));
-        state.knocks.ignore(&pc(0x33), false).unwrap();
+        state.knocks.ignore(Visitor::Pc, &pc(0x33), false).unwrap();
         assert!(state.knocks.list().is_empty(), "its row went");
     });
     rig.approvals
@@ -1642,6 +2078,7 @@ fn every_question_has_a_korean_text() {
     let q = text::change_question(
         &text::Asked::RegenerateKey {
             instead_of_adopting: false,
+            phones: false,
         },
         "a1",
         Some("lead"),
@@ -1661,9 +2098,9 @@ fn every_question_has_a_korean_text() {
     ] {
         assert!(!ko.is_empty() && ko != en, "{en:?} / {ko:?}");
     }
-    let accept = text::accept_list_question(false, &[], None, "r2").question();
+    let accept = text::accept_list_question(false, &[], &[], None, "r2").question();
     assert_ne!(accept.en.heading, accept.ko.heading);
-    let adopt = text::adopt_question("m", 0, "r3").question();
+    let adopt = text::adopt_question("m", 0, &SavedPhones::Damaged, "r3").question();
     assert!(adopt.en.third.is_some() && adopt.ko.third.is_some());
     assert_ne!(adopt.en.third, adopt.ko.third);
     assert!(
@@ -2291,7 +2728,7 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         relay: Helper::Url("https://relay.example.net".to_string()),
         ..NetworkSettings::default()
     };
-    let q = text::accept_list_question(false, &[], Some(&off), "r1").question();
+    let q = text::accept_list_question(false, &[], &[], Some(&off), "r1").question();
     let direct = format!(
         "External direct connection: off (kept: port {})",
         fixed_port()
@@ -2328,7 +2765,7 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         enabled: true,
         ..off.clone()
     };
-    let q = text::accept_list_question(false, &[], Some(&switch_only), "r1").question();
+    let q = text::accept_list_question(false, &[], &[], Some(&switch_only), "r1").question();
     assert!(
         !q.en.body.contains("turns on connections to other PCs"),
         "{}",
@@ -2340,7 +2777,7 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         lookup_on: true,
         ..off
     };
-    let q = text::accept_list_question(false, &[], Some(&on), "r1").question();
+    let q = text::accept_list_question(false, &[], &[], Some(&on), "r1").question();
     assert!(
         q.en.body.contains("Connect with other PCs: on"),
         "{}",
@@ -2358,7 +2795,7 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         "{}",
         q.en.body
     );
-    let damaged = text::accept_list_question(true, &[], Some(&on), "r1").question();
+    let damaged = text::accept_list_question(true, &[], &[], Some(&on), "r1").question();
     assert!(
         !damaged
             .en
@@ -2379,7 +2816,7 @@ fn the_accept_question_names_what_still_has_to_be_turned_on() {
         ..NetworkSettings::default()
     };
     for network in [&off, &switch_only] {
-        let q = text::accept_list_question(false, &[], Some(network), "r1");
+        let q = text::accept_list_question(false, &[], &[], Some(network), "r1");
         assert_eq!(
             q.en.consequence,
             "Accepting keeps this list as it is now. Connections to other PCs stay off until you turn on “Connect with other PCs” or, if it is on, a connection method.",
@@ -2389,7 +2826,7 @@ fn the_accept_question_names_what_still_has_to_be_turned_on() {
             "받아들이면 지금 목록이 그대로 유지됩니다. 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 「다른 PC와 연결」을 켜세요. 이미 켜져 있으면 연결 방법을 하나 켜세요.",
         );
     }
-    let damaged = text::accept_list_question(true, &[], Some(&switch_only), "r1");
+    let damaged = text::accept_list_question(true, &[], &[], Some(&switch_only), "r1");
     assert_eq!(
         damaged.en.consequence,
         "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until you turn on “Connect with other PCs”.",

@@ -602,7 +602,7 @@ mod tests {
         );
     }
 
-    /// The shell loads the config in the builder and opens writing only in setup (`lib.rs`); in between, the background and first theme chosen at window creation ([`EffectiveThemes::effective_for`]) must already answer with the on-disk `theme.default`, or boot windows would paint a color that is not the global theme.
+    /// The shell loads the config in the builder and opens writing only in setup (`Shell::connect`); in between, the background and first theme chosen at window creation ([`EffectiveThemes::effective_for`]) must already answer with the on-disk `theme.default`, or boot windows would paint a color that is not the global theme.
     #[test]
     fn a_persisted_theme_default_is_answered_right_after_load_before_writes_open() {
         let config = Config::new("persisted");

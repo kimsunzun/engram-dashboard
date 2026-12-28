@@ -155,10 +155,21 @@ impl fmt::Debug for StateRead {
     }
 }
 
+/// What a boot does with a usable `state.json` that has no clean-exit mark — decided by the runner. An unanswered crash copy asks under both.
+// ADR-0557
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UncleanEnd {
+    /// The default screen, the file copied as the crash copy, and the question.
+    Ask,
+    /// The same as with the mark — for an app whose system ends it without a word, so that the missing mark says nothing.
+    Restore,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BootInputs {
     pub state: StateRead,
     pub crash_copy: StateRead,
+    pub unclean_end: UncleanEnd,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,6 +222,8 @@ pub enum Guard {
     },
     /// ⅱ The copy that had to be made could not be — write failure · copy read IO failure · a newer version's copy that must not be overwritten (N6). One reason line.
     CrashCopyNotWritten(String),
+    /// The runner found that the data folder cannot be written ([`prepare_unwritable`]); why.
+    FolderUnwritable(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,9 +308,13 @@ impl CopyColumn {
     }
 }
 
-/// §6-5 table — copy column × `state.json` column.
+/// §6-5 table — copy column × `state.json` column; under [`UncleanEnd::Restore`] a `clean_exit:false` row is decided as its `clean_exit:true` neighbour.
 pub fn decide_boot(inputs: BootInputs) -> BootPlan {
-    let BootInputs { state, crash_copy } = inputs;
+    let BootInputs {
+        state,
+        crash_copy,
+        unclean_end,
+    } = inputs;
     let mut plan = BootPlan {
         model: BootModel::Default,
         actions: Vec::new(),
@@ -341,7 +358,9 @@ pub fn decide_boot(inputs: BootInputs) -> BootPlan {
     };
 
     match state {
-        StateRead::Usable { file, .. } if file.clean_exit => plan.model = BootModel::Restore(file),
+        StateRead::Usable { file, .. } if file.clean_exit || unclean_end == UncleanEnd::Restore => {
+            plan.model = BootModel::Restore(file)
+        }
         StateRead::Usable { file, text, .. } => {
             plan.crash_copy = Some(AwaitingCopy {
                 hash: codec::crash_copy_hash(&text),
@@ -387,21 +406,9 @@ pub fn decide_boot(inputs: BootInputs) -> BootPlan {
 }
 
 /// Boot stage ②–④ — sweeps leftover temporary files, reads and decides `state.json` and the crash copy, and performs the decided actions; failures are logged and it continues. Call it after the shell run lock ([`super::lock::acquire`]) and before the recorder: only after the lock does it read the previous instance's last write, and only before the recorder may it delete temporary files of its own pid.
-pub fn prepare(files: &impl BootFiles) -> BootPlan {
+pub fn prepare(files: &impl BootFiles, unclean_end: UncleanEnd) -> BootPlan {
     sweep(files);
-    let state = StateRead::from_read(files.read_state());
-    report_state_read(&state);
-    let crash_copy = StateRead::from_read(files.read_crash_copy());
-    report_crash_copy_read(&crash_copy);
-    let mut plan = decide_boot(BootInputs { state, crash_copy });
-    tracing::info!(
-        module = "state",
-        restore = matches!(plan.model, BootModel::Restore(_)),
-        ask = plan.crash_copy.is_some(),
-        actions = ?plan.actions,
-        carry_resolved = ?plan.carry_resolved,
-        "boot decision"
-    );
+    let mut plan = read_and_decide(files, unclean_end);
     run_actions(files, &mut plan);
     if let Some(guard) = &plan.guard {
         tracing::warn!(
@@ -410,6 +417,40 @@ pub fn prepare(files: &impl BootFiles) -> BootPlan {
             "this run does not save the screen state — the next boot decides again"
         );
     }
+    plan
+}
+
+/// [`prepare`] for a data folder that cannot be written: decides from what can be read, does none of the actions and carries the guard, so nothing after it writes either. The caller logs `reason`.
+pub fn prepare_unwritable(
+    files: &impl BootFiles,
+    reason: &str,
+    unclean_end: UncleanEnd,
+) -> BootPlan {
+    let mut plan = read_and_decide(files, unclean_end);
+    plan.actions.clear();
+    plan.guard = Some(Guard::FolderUnwritable(reason.to_owned()));
+    plan
+}
+
+fn read_and_decide(files: &impl BootFiles, unclean_end: UncleanEnd) -> BootPlan {
+    let state = StateRead::from_read(files.read_state());
+    report_state_read(&state, unclean_end);
+    let crash_copy = StateRead::from_read(files.read_crash_copy());
+    report_crash_copy_read(&crash_copy);
+    let plan = decide_boot(BootInputs {
+        state,
+        crash_copy,
+        unclean_end,
+    });
+    tracing::info!(
+        module = "state",
+        ?unclean_end,
+        restore = matches!(plan.model, BootModel::Restore(_)),
+        ask = plan.crash_copy.is_some(),
+        actions = ?plan.actions,
+        carry_resolved = ?plan.carry_resolved,
+        "boot decision"
+    );
     plan
 }
 
@@ -440,7 +481,7 @@ fn sweep(files: &impl BootFiles) {
     }
 }
 
-fn report_state_read(state: &StateRead) {
+fn report_state_read(state: &StateRead, unclean_end: UncleanEnd) {
     match state {
         StateRead::Missing => {}
         StateRead::IoFailed(reason) => tracing::warn!(
@@ -462,7 +503,7 @@ fn report_state_read(state: &StateRead) {
             warnings
                 .iter()
                 .for_each(|warning| report_decode_warning(STATE_FILE, warning));
-            if !file.clean_exit {
+            if !file.clean_exit && unclean_end == UncleanEnd::Ask {
                 tracing::warn!(
                     module = "state",
                     "the previous run did not record a normal exit — starting with the default screen"
@@ -912,7 +953,13 @@ mod tests {
         decide_boot(BootInputs {
             state,
             crash_copy: StateRead::Missing,
+            unclean_end: UncleanEnd::Ask,
         })
+    }
+
+    // The steps below are the same under both rules; the table covers what differs.
+    fn prepare(files: &impl BootFiles) -> BootPlan {
+        super::prepare(files, UncleanEnd::Ask)
     }
 
     fn quiet(model: BootModel) -> BootPlan {
@@ -936,6 +983,7 @@ mod tests {
         StateUnreadable,
         StateNewer,
         CrashCopyNotWritten,
+        FolderUnwritable,
     }
 
     fn guard_kind(guard: &Option<Guard>) -> Option<GuardKind> {
@@ -943,6 +991,7 @@ mod tests {
             Guard::StateUnreadable(_) => GuardKind::StateUnreadable,
             Guard::StateNewer { .. } => GuardKind::StateNewer,
             Guard::CrashCopyNotWritten(_) => GuardKind::CrashCopyNotWritten,
+            Guard::FolderUnwritable(_) => GuardKind::FolderUnwritable,
         })
     }
 
@@ -1168,6 +1217,52 @@ mod tests {
             36,
             "row count — when adding or removing rows, fix this number too"
         );
+        check(rows, UncleanEnd::Ask);
+    }
+
+    // ADR-0557
+    #[test]
+    fn under_restore_only_the_unclean_rows_without_an_unanswered_copy_differ_and_none_of_them_asks()
+    {
+        use BootAction::*;
+        let answered = || answered_state_file(false, &crash_hash());
+        let carrying = || answered_state_file(false, "h");
+        let differs = |row: Row| -> Result<Row, Row> {
+            let plain = Row::new(row.name, row.state.clone(), row.crash_copy.clone());
+            Ok(match row.name {
+                "copy over the version × clean_exit:false (guard ⅱ)"
+                | "no copy × clean_exit:false (D5)"
+                | "copy IO failure × clean_exit:false (guard ⅱ)" => {
+                    plain.restores(state_file(false))
+                }
+                "answered copy × clean_exit:false (the new copy replaces it)" => {
+                    plain.restores(answered()).does(vec![RemoveAnsweredCrashCopy {
+                        hash: crash_hash(),
+                    }])
+                }
+                "unusable copy × clean_exit:false (new copy after copying aside)" => plain
+                    .restores(state_file(false))
+                    .does(vec![CopyAsideCrashCopy, RemoveUnusableCrashCopy]),
+                "copy IO failure × clean_exit:false carrying an answered hash (guard ⅱ — ⑤ is skipped, so the hash stays on disk)" => {
+                    plain.restores(carrying()).carries("h")
+                }
+                _ => return Err(row),
+            })
+        };
+        let (changed, same): (Vec<_>, Vec<_>) =
+            rows().into_iter().map(differs).partition(Result::is_ok);
+        assert_eq!((changed.len(), same.len()), (6, 30));
+        check(
+            changed
+                .into_iter()
+                .chain(same)
+                .map(|row| row.unwrap_or_else(|row| row))
+                .collect(),
+            UncleanEnd::Restore,
+        );
+    }
+
+    fn check(rows: Vec<Row>, unclean_end: UncleanEnd) {
         for row in rows {
             let claim = match row.state {
                 StateRead::Usable { .. } => file::Claim::Adopted,
@@ -1176,6 +1271,7 @@ mod tests {
             let plan = decide_boot(BootInputs {
                 state: row.state,
                 crash_copy: row.crash_copy,
+                unclean_end,
             });
             assert_eq!(
                 plan.claim, claim,
@@ -1474,6 +1570,30 @@ mod tests {
 
         assert_eq!(plan, quiet(BootModel::Restore(state_file(true))));
         assert_eq!(files.calls(), ["sweep", "read", "read_crash"]);
+    }
+
+    #[test]
+    fn an_unwritable_folder_is_read_and_nothing_else() {
+        // Each of these has an action or a marker write in a folder that can be written.
+        for (state, crash) in [
+            (text_of(&state_file(true)), None),
+            (text_of(&state_file(false)), None),
+            ("{".to_string(), Some("{".to_string())),
+        ] {
+            let files = FakeFiles::reading_both(Ok(state), crash.map(Ok).into_iter().collect());
+
+            let mut plan = prepare_unwritable(&files, "read-only", UncleanEnd::Ask);
+
+            assert_eq!(
+                plan.guard,
+                Some(Guard::FolderUnwritable("read-only".into()))
+            );
+            assert_eq!(
+                write_run_marker(&files, &mut plan, vec![a_window()], 7),
+                MarkerOutcome::Guarded
+            );
+            assert_eq!(files.calls(), ["read", "read_crash"]);
+        }
     }
 
     #[test]

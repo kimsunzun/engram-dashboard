@@ -665,6 +665,10 @@ fn test_core_on_stores(
     let locals = locals(&manager_for_locals, &multiview);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let control_registry = Arc::new(ControlRegistry::new());
+    let size_notice = PhoneSizeNotice::new(
+        Arc::new(engram_dashboard_transport::SystemClock),
+        Box::new(|| None),
+    );
     let core = ConnectionCore::new(
         manager,
         multiview,
@@ -676,6 +680,7 @@ fn test_core_on_stores(
         locals,
         crate::usage_service::fakes::idle_service(),
         PeerStateHub::new(),
+        size_notice,
         shutdown_tx,
         Arc::default(),
     );
@@ -1517,8 +1522,74 @@ async fn write_stdin_denied_when_lease_held_by_other() {
     }
 }
 
+/// The handlers that take a lock before the manager look at the mark behind it. They are called here past `dispatch`, whose look at its top is then
+/// the one a cut came after; without the cut each runs.
+// ADR-0552
+#[tokio::test]
+async fn a_phone_cut_behind_the_first_look_reaches_no_manager() {
+    use crate::phone::admission::{AdmissionBook, PhoneCut};
+
+    for cut in [false, true] {
+        let (core, _rx) = test_core();
+        let live = queued_seam::insert(&core.manager, 1, Vec::new(), &[]);
+        let stored = core
+            .manager
+            .try_create_agent(engram_dashboard_agent::profile::AgentProfile::new(
+                "stored".into(),
+                shell_that_exits_at_once(),
+                std::env::temp_dir(),
+                vec![],
+                false,
+            ))
+            .expect("registration")
+            .id;
+        let book = AdmissionBook::new();
+        let id = crate::link::peer::id::PeerId::from_bytes([7; 32]);
+        let session = ConnectionSession::of(1, ConnOrigin::Phone(book.admit(id)));
+        if cut {
+            assert_eq!(book.cut(&id, PhoneCut::NotAdded), 1);
+        }
+
+        type Call<'a> = Box<dyn Fn(&dyn OutboundSink) + 'a>;
+        let calls: [(&str, Call); 4] = [
+            (
+                "Interrupt",
+                Box::new(|sink| core.handle_interrupt(live, rid(), &session, sink)),
+            ),
+            (
+                "WriteStdin",
+                Box::new(|sink| {
+                    core.handle_write_stdin(live, b"x".to_vec(), rid(), &session, sink)
+                }),
+            ),
+            (
+                "CancelQueuedInput",
+                Box::new(|sink| {
+                    core.handle_cancel_queued_input(live, "1".into(), rid(), &session, sink)
+                }),
+            ),
+            (
+                "DeleteProfile",
+                Box::new(|sink| core.handle_delete_profile(stored, rid(), &session, sink)),
+            ),
+        ];
+        for (name, call) in calls {
+            let (tx, _rx2) = crate::test_doubles::frame_channel(16);
+            let mock = MockOutboundSink::new(tx);
+            call(&mock);
+            let answer = format!("{:?}", mock.events());
+            assert_eq!(
+                answer.contains("access was taken away before the request started"),
+                cut,
+                "{name}, cut: {cut}: {answer}"
+            );
+        }
+        assert_eq!(core.manager.agent_snapshot(stored).is_some(), cut);
+    }
+}
+
 // ── the two WS commands for the pending input list (ADR-0231) ───────────────────────────────────────
-mod queued_seam {
+pub(crate) mod queued_seam {
     use std::sync::atomic::AtomicU8;
     use std::sync::Arc;
 
@@ -1595,7 +1666,7 @@ mod queued_seam {
 
     /// Plugs in a live session whose roster is filled with `events`. The mid-turn input policy is `None` (no public seam carries a policy
     /// on an injected session), so cancelling is always NOT_FOUND like every backend today.
-    pub(super) fn insert(
+    pub(crate) fn insert(
         manager: &Arc<AgentManager>,
         epoch: u32,
         events: Vec<QueuedInputEvent>,
@@ -1614,7 +1685,7 @@ mod queued_seam {
     }
 
     /// A live session whose transport runs `on_shutdown` when it is shut down (killed).
-    pub(super) fn insert_with_shutdown(
+    pub(crate) fn insert_with_shutdown(
         manager: &Arc<AgentManager>,
         on_shutdown: impl Fn() + Send + Sync + 'static,
     ) -> AgentId {
@@ -1647,12 +1718,31 @@ mod queued_seam {
         )
     }
 
+    /// A live session and the core its output is emitted through.
+    pub(crate) fn insert_writing(manager: &Arc<AgentManager>) -> (AgentId, Arc<OutputCore>) {
+        let transport = SeamTransport {
+            unconfirmed: Vec::new(),
+            on_shutdown: None,
+            on_resize: None,
+        };
+        insert_with_core(manager, 0, Vec::new(), transport)
+    }
+
     fn insert_seam(
         manager: &Arc<AgentManager>,
         epoch: u32,
         events: Vec<QueuedInputEvent>,
         transport: SeamTransport,
     ) -> AgentId {
+        insert_with_core(manager, epoch, events, transport).0
+    }
+
+    fn insert_with_core(
+        manager: &Arc<AgentManager>,
+        epoch: u32,
+        events: Vec<QueuedInputEvent>,
+        transport: SeamTransport,
+    ) -> (AgentId, Arc<OutputCore>) {
         let id = AgentId::new_v4();
         let core = Arc::new(OutputCore::new(
             id,
@@ -1684,11 +1774,11 @@ mod queued_seam {
             },
             InputEncoder::TransportFramed,
             true,
-            core,
+            core.clone(),
             Box::new(transport),
         ));
         manager.insert_test_session(session);
-        id
+        (id, core)
     }
 }
 
@@ -2817,6 +2907,7 @@ async fn list_commands_merges_the_daemons_own_names_and_wins_on_a_clash() {
                     "agent.setWorkspace",
                     "agent.spawn",
                     "harness.list",
+                    "host.folders",
                     "library.addMount",
                     "library.copy",
                     "library.delete",

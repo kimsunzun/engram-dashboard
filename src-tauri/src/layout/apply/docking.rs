@@ -81,7 +81,7 @@ pub struct DockOutcome {
 /// - `NewWindow` (new window): open the window first outside the lock, then redo the same decision and attach.
 /// - `NewWindow` (reuse): move the source window outside the lock (no model change); it neither re-decides nor reverts.
 ///
-/// ★Do not call `NewWindow` from the main thread or inside a synchronous command★: the new window build deadlocks (same reason `commands::popout::move_slot_to_window` is async). `Seam` · `TabBar` open no window and can be called from any thread (an emptied source window is only closed). (TRD S21-slot-docking §3-2 ④; TRD S21-slot-docking §3-2 ④ · §3-3)
+/// ★Do not call `NewWindow` from the main thread or inside a synchronous command★: the new window build deadlocks (same reason `commands::layout::move_slot_to_window` is async). `Seam` · `TabBar` open no window and can be called from any thread (an emptied source window is only closed). (TRD S21-slot-docking §3-2 ④; TRD S21-slot-docking §3-2 ④ · §3-3)
 pub fn dock_tab(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -378,7 +378,7 @@ fn open_new_window<E: From<DockError> + Display>(
     place: &WindowPlace,
     recheck: impl FnOnce(&ViewManager, ViewId, Option<&str>) -> Result<(), E>,
 ) -> Result<DockOutcome, E> {
-    let (label, claim) = new_window_label(host, labels);
+    let (label, claim) = new_window_label(host, labels).map_err(DockError::WindowOpen)?;
     if let Err(e) = host.open_at(&label, place, ask.focus == FocusPolicy::Reveal) {
         tracing::warn!(label = %label, "could not open the docking new window — model unchanged: {e}");
         return Err(DockError::WindowOpen(e).into());

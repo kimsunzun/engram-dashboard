@@ -18,9 +18,11 @@
 // ADR-0493
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
 
 import { isKeymapInstalled } from '../../commands/keybindings'
+import { useBackLayer } from '../../device/backLayers'
+import { tick } from '../../device/haptics'
 import { useLanguage } from '../../i18n/react'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { registerOpenPopup } from '../../keymap/openPopups'
@@ -36,6 +38,8 @@ export interface ContextMenuItem {
   /** Unique among its siblings; carried in the row's marker attribute for tests and automation. */
   id: string
   label: string
+  /** Drawn before the label. */
+  icon?: ReactNode
   /** Draws a separator above the row. */
   separatorBefore?: boolean
   /** Defined = a check row (`menuitemcheckbox`) drawn on or off. */
@@ -59,6 +63,8 @@ export type ContextMenuPlace = { x: number; y: number; rect?: never } | { rect: 
 
 export type ContextMenuProps = ContextMenuPlace & {
   items: ContextMenuItem[]
+  /** A line above the rows that says what they choose; it names the menu too. */
+  heading?: string
   /** Called at most once per opening. */
   onClose: () => void
   /**
@@ -205,6 +211,7 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
     // A menu in the window's top layer is outside its slot — its opener is not.
     frame.current = (menu.closest(SLOT_FRAME_SELECTOR) ?? opener.current?.closest(SLOT_FRAME_SELECTOR)) ?? null
     menu.focus()
+    tick()
     // Only a menu the focus landed in meets the registration conditions (ADR-0530 decision 1).
     if (menu.contains(document.activeElement)) unregister.current = registerOpenPopup(menu, dismiss)
   }, [ref, dismiss])
@@ -270,7 +277,7 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
 }
 
 export default function ContextMenu(props: ContextMenuProps) {
-  const { items, onClose, markerPrefix = 'context-menu', portal = true } = props
+  const { items, heading, onClose, markerPrefix = 'context-menu', portal = true } = props
   const anchor: FloatingAnchor = props.rect ? { kind: 'side', rect: props.rect, side: 'bottom' } : { kind: 'point', x: props.x, y: props.y }
   const own = useRef<HTMLDivElement>(null)
   const ref = props.menuRef ?? own
@@ -309,7 +316,9 @@ export default function ContextMenu(props: ContextMenuProps) {
       portal={portal}
       onPlaced={onPlaced}
       onTabHidden={dismiss}
+      onBack={dismiss}
       role="menu"
+      aria-label={heading}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onContextMenu={e => {
@@ -324,6 +333,11 @@ export default function ContextMenu(props: ContextMenuProps) {
       className={MENU_CLASS}
       style={{ ...MENU_STYLE, zIndex: 1000, fontSize: '13px' }}
     >
+      {heading !== undefined && (
+        <div aria-hidden="true" className="ui-menu-heading">
+          {heading}
+        </div>
+      )}
       {items.map(item => (
         <div key={item.id} role="none">
           {item.separatorBefore && <div role="separator" className="ui-menu-separator" />}
@@ -356,6 +370,7 @@ function LeafRow({ item, prefix, act }: { item: ContextMenuItem; prefix: string;
           {item.checked ? '✓' : ''}
         </span>
       )}
+      {item.icon}
       {item.label}
       {item.keyLabel !== undefined && (
         <span {...{ [`data-${prefix}-key`]: '' }} data-menu-hint="" style={{ marginLeft: 'auto' }}>
@@ -453,6 +468,7 @@ function MenuRow({
     if (!open || flyout === null) return
     return provideWidgetHandler(flyout, 'popup.close', () => closeByKey.current())
   }, [open])
+  useBackLayer(open ? closeSubmenu : null)
 
   useEffect(() => {
     if (!open || !focusChild || !flyoutPos || !flyoutRef.current) return

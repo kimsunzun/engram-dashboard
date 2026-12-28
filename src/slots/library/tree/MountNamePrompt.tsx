@@ -58,6 +58,7 @@ export function MountNamePrompt({ testId, title, folder, initialName, confirmLab
       title={title}
       initialFocus={field}
       onEscape={busy ? undefined : onClose}
+      onBack={busy ? 'must-answer' : onClose}
       actions={
         <>
           <Button testId={`${testId}-cancel`} disabled={busy} onClick={onClose}>

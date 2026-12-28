@@ -1,7 +1,7 @@
 // S38 TRD §4: regression net for the Hangul check (`scripts/check-hangul.mjs`) — code and config stay English, and the only
 //   Hangul that passes is the allowlist (the Korean UI tables, recorded fixtures, `hangul-ok` markers, Korean file-name
 //   paths). Each case is planted in a temp dir and the script runs over that dir, so the rule paths (`src/i18n/ko.ts` ·
-//   `src-tauri/src/ui_text.rs`) are the real ones.
+//   `src-tauri/src/ui_text.rs` · `src-tauri/src/pc/ui_text.rs`) are the real ones.
 // ★Every planted Hangul character is built from `\u` escapes★ — this file must itself pass the check it tests, and a
 //   literal would also hide which string is meant to be a hit.
 // Placement exception = the same as `devConfigOverlay.test.ts` (the target is in `scripts/`, and vitest only collects `src/**`).
@@ -71,6 +71,7 @@ beforeAll(() => {
       `        (Lang::Ko, MenuAction::Stop) => "x", // ${KO2}`,
     ].join('\n'),
   )
+  plant('src-tauri/src/pc/ui_text.rs', [`  (Lang::Ko, true) => "${KO}",`, `  (Lang::En, true) => "${KO}",`].join('\n'))
   // ADR-0432: a frontend test file is ordinary code — values, titles, comments and `console.` lines are all hits.
   plant(
     'src/a/b.test.ts',
@@ -147,6 +148,10 @@ describe('check-hangul', () => {
 
   it('allows only string literals on Lang::Ko lines in ui_text.rs', () => {
     expect(hitsOf('src-tauri/src/ui_text.rs')).toEqual([2, 3])
+  })
+
+  it('holds the PC text table pc/ui_text.rs to the same rule', () => {
+    expect(hitsOf('src-tauri/src/pc/ui_text.rs')).toEqual([2])
   })
 
   it('flags Hangul anywhere in a frontend test file — values, titles, comments and console lines', () => {

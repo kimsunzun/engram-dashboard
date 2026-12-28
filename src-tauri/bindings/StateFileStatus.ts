@@ -3,7 +3,7 @@
 /**
  * The `state_file` field of `restore.status` (TRD §6-5) — how this run's boot read `state.json`. Decided by boot step 6,
  * unchanged throughout that run, and always a value regardless of the crash copy. The wire spelling is `"ok"` · `"unreadable"` ·
- * `"newer"` · `"corrupt_copied_aside"` · `"corrupt_not_copied"`.
+ * `"newer"` · `"corrupt_copied_aside"` · `"corrupt_not_copied"` · `"folder_unwritable"`.
  *
  * - `Ok` = read, or the file did not exist. It is also this value when the copy could not be made and this run does not save (guard ii) — this field
  *   carries only the `state.json` read. Whether this run saves is stated by [`RestoreStatusView::saves`], not by this field.
@@ -16,5 +16,6 @@
  * - `CorruptNotCopied` = an unusable file (corrupt · over the limit · not UTF-8) that could not be copied aside, and it started with the default screen —
  *   the original is overwritten with no backup (D8). An existing `state.json.corrupt` was copied aside by an earlier start and is not
  *   a backup of this original.
+ * - `FolderUnwritable` = the start found that the data folder cannot be written, whatever the file read: this run saves no screen state, settings or keybindings. Only a phone checks it.
  */
-export type StateFileStatus = "ok" | "unreadable" | "newer" | "corrupt_copied_aside" | "corrupt_not_copied";
+export type StateFileStatus = "ok" | "unreadable" | "newer" | "corrupt_copied_aside" | "corrupt_not_copied" | "folder_unwritable";

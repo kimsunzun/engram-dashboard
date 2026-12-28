@@ -1,17 +1,17 @@
-//! The shell's share of tab drop (Tauri 0): the ledger [`DropBook`] and processing [`handle`] of the drop command `tab_drop`, the window fact `window:frame` computation [`frame_insets`] and emit-only-on-change [`push_frame`]. Tauri wrapper · port adapters = `commands::tab_drop`; decisions are in the pure module [`plan`], wire types in [`wire`].
+//! The shell's share of tab drop (Tauri 0): the ledger [`DropBook`] and processing [`handle`] of the drop command `tab_drop`. The `DropShell` adapter = `commands::tab_drop`; the invoke = `pc::commands::tab_drop` on a PC and `mobile::invokes` on a phone; decisions are in the pure module [`plan`], wire types in [`wire`].
 //! Drag commands come only after the drag has ended (ADR-0296 · ADR-0297) — at most two per drag; window facts flow independent of dragging. Do not add a path sending the drag's decisions · geometry · state to the shell while dragging — that boundary synchronization is the root of the defect ADR-0296 removed.
 //! - The drop does not compare against the state it saw: the model finds again, by id, what the drop pointed at in the current state, applies it matched to the current state if it exists and rejects if not (rules = [`plan::plan`]).
 // hangul-ok-begin
 //! - The model is written only through one `layout::apply::dock_tab`, the same as human · LLM commands (ADR-0081 · CLAUDE.md 「LLM-우선 제어」); this command is not on the bus command table — the LLM command for the same action, T-65 `tab.dock`, stands on the same function.
 // hangul-ok-end
-//! - Lock discipline: the ledger · window-fact table locks are leaves; while holding one, take no layout lock, emit or call a window. The result notification ([`DropShell::done`]) · focus are called after all locks are released.
+//! - Lock discipline: the ledger lock is a leaf; while holding it, take no layout lock, emit or call a window. The result notification ([`DropShell::done`]) · focus are called after all locks are released.
 // ADR-0296 · ADR-0297
 // TRD S21-slot-docking §3
 
 pub mod plan;
 pub mod wire;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -19,17 +19,11 @@ use engram_dashboard_base::sync;
 use uuid::Uuid;
 
 use self::plan::{InputNow, Plan, SourceFrame, TopAt};
-use self::wire::{
-    CaptionChrome, DropOutcome, DropTo, EndEffect, NewWindowBy, TabDrop, TabDropDone, TabDropReply,
-    WindowFrame,
-};
+use self::wire::{DropOutcome, DropTo, EndEffect, NewWindowBy, TabDrop, TabDropDone, TabDropReply};
 use crate::layout::apply::{self, DockDest, DockOutcome};
-use crate::layout::bands::SizeCss;
-use crate::layout::geometry::Insets;
 use crate::layout::manager::DockError;
-use crate::layout::{
-    LabelSource, LayoutEvents, LayoutState, SubscriptionSync, WindowAttrs, WindowHost,
-};
+use crate::layout::{LabelSource, LayoutEvents, LayoutState, SubscriptionSync, WindowHost};
+use crate::window_facts::{frame_insets, FrameGeom, NO_INSETS};
 
 /// Number of drags the ledger remembers — on overflow the oldest finished records are forgotten first. Records in progress (new window in progress · its rejection notification in progress) may hold a parked `drop` and are never forgotten. The two commands of one drag arrive back to back, so a forgotten drag is assumed not to come again.
 const BOOK_CAP: usize = 64;
@@ -463,42 +457,6 @@ fn kind_of(e: &DockError) -> String {
         .to_owned()
 }
 
-// ── Window fact `window:frame` (TRD S21-slot-docking §3-8) ──────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FrameGeom {
-    pub outer_pos: (i32, i32),
-    pub outer_size: (u32, u32),
-    pub inner_pos: (i32, i32),
-    pub inner_size: (u32, u32),
-    pub scale: f64,
-}
-
-/// Window frame = outer rectangle − inner rectangle (per side · CSS px, divided by that window's scale factor). `window:frame`'s `insets` and the new-window placement's `inset_dip` ([`source_frame`]) use this. `None` if the scale factor is not a finite positive number.
-// TRD S21-slot-docking §3-5 · §3-8
-pub fn frame_insets(g: &FrameGeom) -> Option<Insets> {
-    if !(g.scale.is_finite() && g.scale > 0.0) {
-        return None;
-    }
-    let (ox, oy) = (f64::from(g.outer_pos.0), f64::from(g.outer_pos.1));
-    let (ow, oh) = (f64::from(g.outer_size.0), f64::from(g.outer_size.1));
-    let (ix, iy) = (f64::from(g.inner_pos.0), f64::from(g.inner_pos.1));
-    let (iw, ih) = (f64::from(g.inner_size.0), f64::from(g.inner_size.1));
-    Some(Insets {
-        t: (iy - oy) / g.scale,
-        r: (ox + ow - (ix + iw)) / g.scale,
-        b: (oy + oh - (iy + ih)) / g.scale,
-        l: (ix - ox) / g.scale,
-    })
-}
-
-const NO_INSETS: Insets = Insets {
-    t: 0.0,
-    r: 0.0,
-    b: 0.0,
-    l: 0.0,
-};
-
 pub fn source_frame(geom: Option<&FrameGeom>) -> SourceFrame {
     match geom.and_then(|g| frame_insets(g).map(|insets| (insets, g.scale))) {
         Some((insets, scale)) => SourceFrame { insets, scale },
@@ -507,79 +465,6 @@ pub fn source_frame(geom: Option<&FrameGeom>) -> SourceFrame {
             scale: 1.0,
         },
     }
-}
-
-pub fn window_frame(seen: &FrameSeen, insets: Insets) -> WindowFrame {
-    WindowFrame {
-        restored: seen.attrs.bounds.map(|b| SizeCss { w: b.w(), h: b.h() }),
-        maximized: seen.attrs.maximized,
-        insets,
-        focused: seen.focused,
-        caption: seen.caption,
-    }
-}
-
-/// One window as read now — `minimized` · `geom` are getters (read holding no lock), `attrs` is that window's model value, `focused` is that window's focus event value or the OS foreground-window decision, `caption` is an OS constant (TRD S26-window-chrome §6-5).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FrameSeen {
-    pub minimized: bool,
-    pub attrs: WindowAttrs,
-    pub geom: Option<FrameGeom>,
-    pub focused: bool,
-    pub caption: CaptionChrome,
-}
-
-/// The last `window:frame` emitted per window — emitted only when the value changes. Leaf lock. A closed window's entry is deleted by [`FrameBook::forget`].
-#[derive(Debug, Default)]
-pub struct FrameBook {
-    last: Mutex<HashMap<String, WindowFrame>>,
-}
-
-impl FrameBook {
-    fn last(&self, label: &str) -> Option<WindowFrame> {
-        sync::lock(&self.last).get(label).copied()
-    }
-
-    /// Forget that window's last value after it vanishes — a restored popout reopens with its saved label, and a left entry would suppress the first value when it equals the old window's.
-    pub fn forget(&self, label: &str) {
-        sync::lock(&self.last).remove(label);
-    }
-}
-
-/// Called after the placement-recording path (`Moved` · `Resized` · the window port's `record_placement`) wrote to the model, and by that window's focus event (`Focused`): only when that window's value (the front window included) differs from the last emitted, it calls `emit` once after releasing the table lock. While minimized or when the geometry could not be read it neither emits nor records (a getter while minimized gives an off-screen value). The burst of `Moved` while dragging a title bar has the same value and is not emitted.
-// TRD S21-slot-docking §3-8 · TRD S26-window-chrome §6-5
-pub fn push_frame(book: &FrameBook, label: &str, seen: FrameSeen, emit: impl FnOnce(&WindowFrame)) {
-    if seen.minimized {
-        return;
-    }
-    let Some(insets) = seen.geom.as_ref().and_then(frame_insets) else {
-        return;
-    };
-    let frame = window_frame(&seen, insets);
-    let changed = {
-        let mut last = sync::lock(&book.last);
-        let changed = last.get(label) != Some(&frame);
-        if changed {
-            last.insert(label.to_owned(), frame);
-        }
-        changed
-    }; // ← table lock dropped
-    if changed {
-        emit(&frame);
-    }
-}
-
-/// The answer of `window_frame`, pulled at mount — restored size · maximize are model values, the frame is computed with the current getters. While minimized or when geometry could not be read it carries the last frame emitted for that window (0 if none). Not recorded in the table.
-pub fn pull_frame(book: &FrameBook, label: &str, seen: FrameSeen) -> WindowFrame {
-    let fresh = if seen.minimized {
-        None
-    } else {
-        seen.geom.as_ref().and_then(frame_insets)
-    };
-    let insets = fresh
-        .or_else(|| book.last(label).map(|f| f.insets))
-        .unwrap_or(NO_INSETS);
-    window_frame(&seen, insets)
 }
 
 #[cfg(test)]
@@ -591,15 +476,15 @@ mod tests {
     use super::plan::{InputNow, PhysPoint, Plan, SourceFrame, TopAt};
     use super::wire::{DropAnchor, DropOutcome, DropTo, EndEffect, NewWindowBy, TabDrop};
     use super::*;
-    use crate::commands::popout::PopupCounter;
     use crate::daemon_client::link::test_log::with_subscriber;
     use crate::layout::apply::{
         DockDest, DockRequest, MoveFailed, SpareClaim, WindowPlace, WindowTabsPayload,
     };
     use crate::layout::bands::PointCss;
     use crate::layout::dock::DockSide;
+    use crate::layout::labels::PopupCounter;
     use crate::layout::manager::{DockMove, DockTo, FocusPolicy};
-    use crate::layout::{ViewManager, ViewSnapshot, WindowBounds, MAIN_WINDOW_LABEL};
+    use crate::layout::{ViewManager, ViewSnapshot, MAIN_WINDOW_LABEL};
 
     const MAIN: &str = MAIN_WINDOW_LABEL;
 
@@ -715,6 +600,10 @@ mod tests {
     }
 
     impl WindowHost for Rig {
+        fn can_open(&self) -> bool {
+            true
+        }
+
         fn open(&self, _label: &str) -> Result<(), String> {
             Ok(())
         }
@@ -1680,252 +1569,5 @@ mod tests {
         let lone = rig.mgr().create_window("slot-popup-5").unwrap();
         let (_, reply) = new_window_drop_via(&rig, lone, "slot-popup-5");
         assert_eq!(reply, applied(&rig, "slot-popup-5", true), "reuse");
-    }
-
-    // ── ⑥ `window:frame` ───────────────────────────────────────────────────────
-
-    // Outer (100, 50) 816 × 639 · inner (108, 81) 800 × 600 — frame = top 31 · the rest 8.
-    const GEOM: FrameGeom = FrameGeom {
-        outer_pos: (100, 50),
-        outer_size: (816, 639),
-        inner_pos: (108, 81),
-        inner_size: (800, 600),
-        scale: 1.0,
-    };
-
-    fn attrs(maximized: bool) -> WindowAttrs {
-        WindowAttrs {
-            theme: None,
-            bounds: WindowBounds::new(100.0, 50.0, 800.0, 600.0),
-            maximized,
-        }
-    }
-
-    const CAPTION: CaptionChrome = CaptionChrome {
-        buttons: true,
-        leading_inset: 0.0,
-        snap_overlay: false,
-    };
-
-    fn seen(maximized: bool, geom: Option<FrameGeom>) -> FrameSeen {
-        FrameSeen {
-            minimized: false,
-            attrs: attrs(maximized),
-            geom,
-            focused: false,
-            caption: CAPTION,
-        }
-    }
-
-    #[test]
-    fn frame_insets_are_outer_minus_inner_divided_by_the_scale() {
-        assert_eq!(
-            frame_insets(&GEOM),
-            Some(Insets {
-                t: 31.0,
-                r: 8.0,
-                b: 8.0,
-                l: 8.0
-            })
-        );
-        let scaled = FrameGeom {
-            outer_pos: (0, 0),
-            outer_size: (1020, 799),
-            inner_pos: (10, 39),
-            inner_size: (1000, 750),
-            scale: 1.25,
-        };
-        assert_eq!(
-            frame_insets(&scaled),
-            Some(Insets {
-                t: 31.2,
-                r: 8.0,
-                b: 8.0,
-                l: 8.0
-            })
-        );
-        for bad in [0.0, -1.0, f64::NAN] {
-            assert_eq!(frame_insets(&FrameGeom { scale: bad, ..GEOM }), None);
-        }
-    }
-
-    #[test]
-    fn the_frame_goes_out_only_when_it_changes() {
-        let book = FrameBook::default();
-        let mut sent = Vec::new();
-        let mut push = |s: FrameSeen| push_frame(&book, MAIN, s, |f| sent.push(*f));
-        push(seen(false, Some(GEOM)));
-        // The burst of `Moved` while moving by the title bar — size · frame · maximize are the same.
-        for x in 0..5 {
-            push(seen(
-                false,
-                Some(FrameGeom {
-                    outer_pos: (100 + x, 50),
-                    inner_pos: (108 + x, 81),
-                    ..GEOM
-                }),
-            ));
-        }
-        push(seen(true, Some(GEOM)));
-        push(seen(true, Some(GEOM)));
-        let thicker = FrameGeom {
-            inner_pos: (110, 81),
-            outer_size: (820, 639),
-            ..GEOM
-        };
-        push(seen(true, Some(thicker)));
-        assert_eq!(
-            sent,
-            [
-                window_frame(&seen(false, None), frame_insets(&GEOM).unwrap()),
-                window_frame(&seen(true, None), frame_insets(&GEOM).unwrap()),
-                window_frame(&seen(true, None), frame_insets(&thicker).unwrap()),
-            ]
-        );
-        assert_eq!(sent[0].restored, Some(SizeCss { w: 800.0, h: 600.0 }));
-    }
-
-    // If the front window changes it is emitted even if the other fields are the same — a burst of focus events with the same value is not emitted (TRD S26-window-chrome §6-5).
-    #[test]
-    fn a_focus_change_alone_sends_the_frame_once() {
-        let book = FrameBook::default();
-        let mut sent = Vec::new();
-        let focused = |on: bool| FrameSeen {
-            focused: on,
-            ..seen(false, Some(GEOM))
-        };
-        for on in [false, true, true, false, false] {
-            push_frame(&book, MAIN, focused(on), |f| sent.push(f.focused));
-        }
-        assert_eq!(sent, [false, true, false]);
-        assert_eq!(
-            pull_frame(&book, MAIN, focused(true)).caption,
-            CAPTION,
-            "a pull carries the chrome shape too"
-        );
-    }
-
-    #[test]
-    fn a_forgotten_window_sends_its_first_frame_again_and_others_are_kept() {
-        let book = FrameBook::default();
-        let mut sent = Vec::new();
-        for label in ["slot-popup-1", MAIN] {
-            push_frame(&book, label, seen(false, Some(GEOM)), |_| sent.push(label));
-        }
-        book.forget("slot-popup-1");
-        // A restored popout is reopened with the same label — it is emitted even if the first value equals the old window's value.
-        for label in ["slot-popup-1", MAIN] {
-            push_frame(&book, label, seen(false, Some(GEOM)), |_| sent.push(label));
-        }
-        assert_eq!(sent, ["slot-popup-1", MAIN, "slot-popup-1"]);
-        assert_eq!(
-            pull_frame(&book, "slot-popup-1", seen(false, None)).insets,
-            frame_insets(&GEOM).unwrap()
-        );
-        book.forget("slot-popup-1");
-        assert_eq!(
-            pull_frame(&book, "slot-popup-1", seen(false, None)).insets,
-            NO_INSETS,
-            "a pull of a forgotten window has frame 0"
-        );
-    }
-
-    #[test]
-    fn no_frame_goes_out_while_minimized_or_unreadable() {
-        let book = FrameBook::default();
-        let mut sent = 0;
-        let minimized = FrameSeen {
-            minimized: true,
-            ..seen(false, Some(GEOM))
-        };
-        push_frame(&book, MAIN, minimized, |_| sent += 1);
-        push_frame(&book, MAIN, seen(false, None), |_| sent += 1);
-        assert_eq!(sent, 0);
-        // It was not recorded either — the first value after it is released is emitted.
-        push_frame(&book, MAIN, seen(false, Some(GEOM)), |_| sent += 1);
-        assert_eq!(sent, 1);
-        // A value that could not be read during minimize does not change the table, so after release the same value is not emitted again.
-        push_frame(&book, MAIN, minimized, |_| sent += 1);
-        push_frame(&book, MAIN, seen(false, Some(GEOM)), |_| sent += 1);
-        assert_eq!(sent, 1);
-    }
-
-    #[test]
-    fn the_frame_is_emitted_outside_the_table_lock_and_per_window() {
-        let book = FrameBook::default();
-        let mut sent = Vec::new();
-        for label in [MAIN, "slot-popup-1"] {
-            push_frame(&book, label, seen(false, Some(GEOM)), |_| {
-                assert!(
-                    book.last.try_lock().is_ok(),
-                    "emitted after the table lock is released"
-                );
-                sent.push(label);
-            });
-        }
-        assert_eq!(
-            sent,
-            [MAIN, "slot-popup-1"],
-            "counted separately per window"
-        );
-    }
-
-    #[test]
-    fn the_pull_answers_the_model_values_with_fresh_insets_and_does_not_touch_the_table() {
-        let book = FrameBook::default();
-        assert_eq!(
-            pull_frame(&book, MAIN, seen(true, Some(GEOM))),
-            WindowFrame {
-                restored: Some(SizeCss { w: 800.0, h: 600.0 }),
-                maximized: true,
-                insets: frame_insets(&GEOM).unwrap(),
-                focused: false,
-                caption: CAPTION,
-            }
-        );
-        let unknown = FrameSeen {
-            attrs: WindowAttrs::default(),
-            ..seen(false, Some(GEOM))
-        };
-        assert_eq!(pull_frame(&book, MAIN, unknown).restored, None);
-        // While minimized · unreadable = the last frame emitted (0 if none).
-        let minimized = FrameSeen {
-            minimized: true,
-            ..seen(false, Some(GEOM))
-        };
-        assert_eq!(pull_frame(&book, MAIN, minimized).insets, NO_INSETS);
-        let mut sent = 0;
-        push_frame(&book, MAIN, seen(false, Some(GEOM)), |_| sent += 1);
-        assert_eq!(
-            pull_frame(&book, MAIN, minimized).insets,
-            frame_insets(&GEOM).unwrap()
-        );
-        assert_eq!(
-            pull_frame(&book, MAIN, seen(false, None)).insets,
-            frame_insets(&GEOM).unwrap()
-        );
-        // A pull does not change the table — even after pulling a different value, a push of the same value is not emitted.
-        let _ = pull_frame(&book, MAIN, seen(true, Some(GEOM)));
-        push_frame(&book, MAIN, seen(false, Some(GEOM)), |_| sent += 1);
-        assert_eq!(sent, 1);
-    }
-
-    #[test]
-    fn the_new_window_inset_and_the_pushed_frame_insets_come_from_one_function() {
-        let book = FrameBook::default();
-        let mut pushed = None;
-        push_frame(&book, MAIN, seen(false, Some(GEOM)), |f| {
-            pushed = Some(f.insets)
-        });
-        let source = source_frame(Some(&GEOM));
-        assert_eq!(Some(source.insets), pushed);
-        assert_eq!(source.scale, GEOM.scale);
-        assert_eq!(
-            source_frame(None),
-            SourceFrame {
-                insets: NO_INSETS,
-                scale: 1.0
-            }
-        );
     }
 }

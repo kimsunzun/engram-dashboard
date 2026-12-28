@@ -150,7 +150,7 @@ $launch = 'cmd.exe /c ""' + $bat + '" > "' + $LogFile + '" 2>&1"'
 #   Alternatives reviewed and discarded (keeping minimized — user decision 2026-09-25): SW_HIDE was dropped because it has no taskbar button, and
 #   launching hidden and then calling `ShowWindow(7)` from another process was not chosen because it needs a compiled helper.
 #   ★Do not put CREATE_NO_WINDOW (0x08000000) in `CreateFlags`★ — WMI rejects it with ReturnValue 21
-#   (measured source of truth = the `spawn_outside_job` comment in `crates/engram-dashboard-platform/src/spawn.rs` · `real_wmi_spawn_flag_matrix` in the shell's `src-tauri/src/discovery/tests.rs`).
+#   (measured source of truth = the `spawn_outside_job` comment in `crates/engram-dashboard-platform/src/spawn.rs` · `real_wmi_spawn_flag_matrix` in the shell's `src-tauri/src/pc/discovery/tests.rs`).
 $startup = ([WMIClass]"\\.\root\cimv2:Win32_ProcessStartup").CreateInstance()
 $startup.ShowWindow = 7
 # ★Do not remove CREATE_BREAKAWAY_FROM_JOB (0x01000000)★ — Microsoft docs (`Win32_Process.Create` Remarks):

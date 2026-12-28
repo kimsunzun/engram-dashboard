@@ -1,13 +1,11 @@
 //! DaemonClient — the shell's single authority over the daemon WS connection (S14 module ①, ADR-0036): one connection however many windows (the frontend reaches the daemon through the shell, not a WS per window — `src/api/wsTransport.ts`); owns its setup, handshake and life.
 //! Protocol semantics are `protocol_state.rs`; output routing is `output_router` / `output_channel`.
 //! - The connection runs on the driver in `connection.rs` over the transport crate (`link/`); its module doc holds the concurrency model (one actor owns the routing; callers' round trips run on their own tasks).
-//! - `connect` and `ensure` only attach; the one start (`start` — token, serialization, launch admission) is the only path that spawns the daemon — ADR-0442.
+//! - It owns the link only: `connect` and `ensure` attach, and nothing on it starts or ends a daemon. That is `pc::daemon::local::LocalDaemon` (ADR-0551), whose one start (`start` — token, serialization, launch admission) is the only path that spawns the daemon — ADR-0442.
 //! - States: connected / down / reconnecting — no connecting state.
 
 // ADR-0310: the driver on the transport crate (TRD S21 trd-3 §6-2 U3) — every client runs on it.
-mod connection;
-// The daemon on / off calls the tray and the app's quit share (ADR-0012 seam).
-pub mod control;
+pub(crate) mod connection;
 // ADR-0012: the seam for the connection's emits to the frontend (real AppHandle / recording fake / no-op); the reasons and contract live in that file's header.
 // `pub(crate)` on purpose: its consumers are the connection drivers inside this crate; opening it would leak the `AppHandle` carrier onto the lib surface.
 pub(crate) mod events;
@@ -17,8 +15,6 @@ mod frame_relay;
 pub mod inbound;
 // ADR-0310: the daemon link on the transport crate (TRD S21 trd-3 §6-2 U2).
 pub mod link;
-// ADR-0444: the daemon operation in flight (starting · stopping) and the last stop flight's end, for the tray.
-pub mod op;
 // ADR-0560: the output frames waiting for the page, a few milliseconds per window (pure — the time is passed in).
 mod output_batch;
 pub mod protocol_state;
@@ -27,30 +23,25 @@ pub(crate) mod refusal;
 pub mod replay_events;
 // ADR-0046 M1: single-flight replay numbering/fence state machine + replay boundary marker encoding (pure — zero socket/Tauri dependencies).
 pub mod replay_flight;
-// ADR-0343: the one stop path (single flight · identity-checked kill) — TRD S21 trd-3-2-u5 §3-3.
-pub mod shutdown;
 // ADR-0468: the last peer state relayed to the webviews — what a page reads when it starts listening.
 pub(crate) mod peer_cache;
 // ADR-0468: what the daemon is told about the app — whether its UI is built (pure).
 pub mod peer_watch;
-// ADR-0442 · ADR-0445: the one start (token · serialization · launch admission · spawned identities).
-pub mod start;
 // Usage interest (layout → daemon subscription set) + subscription reconciliation · cache state machine (pure — TRD S21 usage-limit-slot §1-7).
 pub mod usage_interest;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use engram_dashboard_base::sync;
 use engram_dashboard_command::{CommandError, CommandFuture, ErrorCode};
 use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, AgentInfo};
-use engram_dashboard_transport::ws::WsDialer;
-use engram_dashboard_transport::SystemClock;
+use engram_dashboard_transport::{Clock, Dialer, Policy};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-pub use connection::{HandshakeError, PinnedFailure, StartAttempt};
+use connection::AttachedSink;
+pub use connection::{HandshakeError, LinkChange, PinnedFailure, StartAttempt};
 pub use connection::{
     LAUNCH_CALLER_WAIT, LAUNCH_CLASS_ENVELOPES, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS,
 };
@@ -59,14 +50,9 @@ use events::{DaemonEvents, TauriEmitter};
 #[cfg(test)]
 use events::NoDaemonEvents;
 use inbound::InboundSlot;
-use link::endpoint::LocalEndpointSource;
-use link::DaemonKey;
-use op::DaemonOps;
 use peer_cache::PeerStateCache;
 use peer_watch::PeerWatch;
 use refusal::{RefusalAlerts, TauriRefusalBox};
-use shutdown::{StopPorts, Stopper};
-use start::{LaunchAdmission, StartPorts, Starter};
 // The assembly that discards the box is also harness-only (`refusal::NoRefusalNotice` doc).
 #[cfg(test)]
 use refusal::{NoRefusalNotice, RefusalNotice};
@@ -128,9 +114,41 @@ pub enum Band {
     /// The daemon's listener runs under another OS account, so this app sent nothing (ADR-0395); `unverified` = its account could not be
     /// read at all (the app and Engram not run the same way — elevated vs not).
     Account { unverified: bool },
+    /// This device has no PC to connect to yet, so nothing was dialed and nothing is retried.
+    NoPcAdded,
+    /// The PC does not have this device on its list. `removed` = it let the device in before, so it took it off, and nothing asks again by itself; otherwise the
+    /// PC has not added it yet, and the app keeps asking while it is in front.
+    // ADR-0554
+    NotAdded { removed: bool },
+    /// The PC has this device on its list, but lets no phone connect now. The app keeps asking while it is in front.
+    AccessOff,
+    /// The PC speaks another protocol version. `older` = the side to update; `null` = the PC's answer did not say which.
+    OtherVersion { older: Option<OlderSide> },
     /// The last daemon start was refused before a spawn: the data folder's drive does not store file ACLs (FAT / exFAT), or
     /// `unreadable` = whether it does could not be read (ADR-0399).
     Volume { unreadable: bool },
+}
+
+/// The side with the older protocol version ([`Band::OtherVersion`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum OlderSide {
+    /// This app.
+    App,
+    Pc,
+}
+
+/// Why the data folder's drive refused Engram before a spawn (ADR-0399) — the typed cause the shell band shows, translated where shown
+///   (ADR-0372 · ADR-0373).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VolumeRefusal {
+    /// The drive does not store file ACLs (FAT, exFAT).
+    Unprotected,
+    /// Whether the drive stores file ACLs could not be read.
+    Unreadable,
 }
 
 /// The shared handle to one shell's usage interest ([`UsageInterest`]) — held by the connection driver, the side that changes the interest (layout recompute · hide · shrink timer) and the webview pull (TRD S21 usage-limit-slot §1-7).
@@ -145,7 +163,7 @@ impl SharedUsageInterest {
     }
 }
 
-/// Port receiving agent names — the name part of the daemon's `AgentListUpdated` (the daemon's session list — live agents plus ended sessions not yet reaped) and the rows of the `agent.list` answers the driver asks for (every agent the daemon knows, live or not) — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`lib.rs`) calling `layout::apply::agent_names_updated` · `agent_roster_answered`; harness = discard (`NoAgentNames`) · recording type.
+/// Port receiving agent names — the name part of the daemon's `AgentListUpdated` (the daemon's session list — live agents plus ended sessions not yet reaped) and the rows of the `agent.list` answers the driver asks for (every agent the daemon knows, live or not) — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`shell.rs`) calling `layout::apply::agent_names_updated` · `agent_roster_answered`; harness = discard (`NoAgentNames`) · recording type.
 /// - Separate from `events::DaemonEvents` (its doc forbids widening): that port only notifies the frontend while this one edits shell state (the ledger inside the layout lock).
 /// - The driver calls it holding no lock: the real one takes the layout lock, inside which the usage interest lock is taken ([`SharedUsageInterest`]) — calling it under that lock is the reverse order.
 /// - Never blocks beyond the layout lock's short critical section and swallows failures: a failed ledger edit is no reason to roll the connection back, and the next list refills it.
@@ -170,8 +188,17 @@ impl AgentNamesSink for NoAgentNames {
     fn roster(&self, _ask: u64, _names: &[(String, String)]) {}
 }
 
+/// Drops the attached daemons — harness-only: a client without a start side has nobody to tell.
 #[cfg(test)]
-struct NoDaemonAnywhere;
+pub(crate) struct NoAttachedSink;
+
+#[cfg(test)]
+impl AttachedSink for NoAttachedSink {
+    fn attached(&self, _daemon: engram_dashboard_platform::process::ProcessIdentity) {}
+}
+
+#[cfg(test)]
+pub(crate) struct NoDaemonAnywhere;
 
 #[cfg(test)]
 impl link::endpoint::EndpointSource for NoDaemonAnywhere {
@@ -189,11 +216,11 @@ impl link::endpoint::EndpointSource for NoDaemonAnywhere {
     }
 }
 
-/// Thread name of the client's own runtime — blocking waits on that runtime must not run on its threads (`shutdown::DaemonClient::stop_daemon_blocking`).
+/// Thread name of the client's own runtime — blocking waits on that runtime must not run on its threads (`pc::daemon::local::LocalDaemon::stop_daemon_blocking`).
 pub(crate) const CLIENT_THREAD_NAME: &str = "engram-daemon-client";
 
 // TRD S21 trd-3 §5 15 (C10): one ws message or frame on the daemon link is at most 16 MiB (the shell's side; the daemon's accept side takes the same value in stage 3-3). The largest legitimate message is not measured.
-const DAEMON_MESSAGE_MAX_BYTES: usize = 16 << 20;
+pub(crate) const DAEMON_MESSAGE_MAX_BYTES: usize = 16 << 20;
 
 /// The text a caller gets when no connection takes commands right now (ADR-0195) — "never connected", "lost and reconnecting" and "explicitly closed" all fall into this one, since the caller's next step is the same.
 /// It does not say "connect first": while reconnecting, a caller following that would re-add the link and cut the recovery in progress. This text reaches LLM callers through the control surface (§5), so a wrong next step here is one they would take; ADR-0195 leaves the retry timing to the caller.
@@ -210,10 +237,10 @@ pub(crate) const REPLAY_UNSENT: &str =
 pub(crate) const NO_REQUEST_ID: &str =
     "send_command: a command without a request_id cannot expect a reply";
 
-// The single handle to the daemon connection, shared by invoke handlers, the tray and state subscribers (`Arc<DaemonClient>`). The link driver (`connection`) owns the connection (its actor the routing, the transport peer the socket); this struct holds the driver's caller side (`link`) and the status watch (`status_rx`) — never the stream.
+// The single handle to the daemon connection, shared by invoke handlers, `pc::daemon::local::LocalDaemon` and state subscribers (`Arc<DaemonClient>`). The link driver (`connection`) owns the connection (its actor the routing, the transport peer the socket); this struct holds the driver's caller side (`link`) and the status watch (`status_rx`) — never the stream.
 pub struct DaemonClient {
-    rt: Handle,
-    // Owns a dedicated runtime (production — T6a): `setup` may run outside a tokio context where `Handle::current()` panics, so `new_real_with_owned_runtime` builds a dedicated multi-thread runtime (spike §2) and keeps it alive here — dropping it invalidates the Handle and kills the connection task. Tied to the `DaemonClient` lifetime (`Arc<DaemonClient>` = app lifetime). `None` = external handle injected (tests = current runtime).
+    pub(crate) rt: Handle,
+    // The dedicated runtime of production ([`client_runtime`] says why), kept alive here — dropping it invalidates the Handle and kills the connection task. Tied to the `DaemonClient` lifetime (`Arc<DaemonClient>` = app lifetime). `None` = external handle injected (tests = current runtime).
     _owned_rt: Option<Arc<tokio::runtime::Runtime>>,
     /// Filter for the command-registration refusal box (ADR-0281). Production = `refusal::TauriRefusalBox`, harness = `refusal::NoRefusalNotice` or a recording fake ([`Self::new_on_link`]). One per client, shared with the driver — never one per connection: repeat suppression lives as long as the shell process (`RefusalAlerts`), so per-connection filters would re-show the box on every reconnect with the same refusal.
     refusals: Arc<RefusalAlerts>,
@@ -233,90 +260,67 @@ pub struct DaemonClient {
     /// The last relayed peer state and agent rows — the driver writes them, a page's read takes a copy ([`peer_cache`]).
     peer_cache: Arc<PeerStateCache>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
-    link: connection::LinkClient,
-    stopper: Arc<Stopper>,
-    /// The one start (ADR-0442): serialization, start tokens, launch admission.
-    starter: Starter,
+    pub(crate) link: connection::LinkClient,
+}
+
+/// What a client's link is made with besides its ports: how it dials, where it finds its daemon and who hears of the daemon each
+/// connection reached.
+// ADR-0551: they come from outside — the client starts and ends no daemon and does not know who does.
+pub(crate) struct LinkParts {
+    pub dialer: Arc<dyn Dialer>,
+    pub source: Arc<dyn link::endpoint::EndpointSource>,
+    pub attached: Arc<dyn AttachedSink>,
+    pub rules: LinkRules,
+}
+
+/// What a runner decides about the link itself.
+pub(crate) struct LinkRules {
+    /// What follows when the daemon refuses.
+    // ADR-0554
+    pub refusals: Arc<dyn link::after_refusal::RefusalRule>,
+    pub policy: Policy,
+}
+
+impl LinkRules {
+    /// For the daemon of this machine: a refusal ends the attempts, everything else is retried without limit.
+    // ADR-0346
+    pub(crate) fn local() -> Self {
+        Self {
+            refusals: Arc::new(link::after_refusal::StopAtOnce),
+            policy: connection::link_policy(),
+        }
+    }
+}
+
+/// The client's own runtime, handed to its production constructor. `setup` may run outside a tokio context where `Handle::current()` panics, so it is a dedicated multi-thread runtime (spike §2). `Err` = it could not be built; the caller reports it and goes on without daemon commands.
+pub fn client_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name(CLIENT_THREAD_NAME)
+        .build()
 }
 
 impl DaemonClient {
-    /// A client on the link driver over a test network (TRD S21 trd-3 §6-2 U3): `inner` dials the address `source` resolves (a memory network), `clock` drives the transport. The assembly is production's ([`Self::on_link`]) with its own empty `router` and `registry`; the ports go in here — the driver starts with this call and keeps what it got.
+    /// A client on the link driver over a test network (TRD S21 trd-3 §6-2 U3): `link` = a dialer onto a memory network, the source of the address it dials and who hears of an attach; `clock` drives the transport. The assembly is production's ([`Self::on_link`]) with its own empty `router` and `registry`; the ports go in here — the driver starts with this call and keeps what it got.
     #[cfg(test)]
     pub(crate) fn new_on_link(
         rt: Handle,
-        inner: Arc<dyn engram_dashboard_transport::Dialer>,
-        source: Arc<dyn link::endpoint::EndpointSource>,
-        clock: Arc<dyn engram_dashboard_transport::Clock>,
+        clock: Arc<dyn Clock>,
+        link: LinkParts,
         events: Arc<dyn DaemonEvents>,
         names: Arc<dyn AgentNamesSink>,
         refusal_notice: Arc<dyn RefusalNotice>,
-    ) -> Self {
-        let stop = shutdown::inert_ports(inner.clone());
-        Self::new_on_link_with_ports(
-            rt,
-            inner,
-            source,
-            clock,
-            events,
-            names,
-            refusal_notice,
-            stop,
-            start::inert_ports(),
-        )
-    }
-
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_on_link_with_stop(
-        rt: Handle,
-        inner: Arc<dyn engram_dashboard_transport::Dialer>,
-        source: Arc<dyn link::endpoint::EndpointSource>,
-        clock: Arc<dyn engram_dashboard_transport::Clock>,
-        events: Arc<dyn DaemonEvents>,
-        names: Arc<dyn AgentNamesSink>,
-        refusal_notice: Arc<dyn RefusalNotice>,
-        stop: StopPorts,
-    ) -> Self {
-        Self::new_on_link_with_ports(
-            rt,
-            inner,
-            source,
-            clock,
-            events,
-            names,
-            refusal_notice,
-            stop,
-            start::inert_ports(),
-        )
-    }
-
-    /// [`Self::new_on_link`] with the stop path's and the start's ports given.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_on_link_with_ports(
-        rt: Handle,
-        inner: Arc<dyn engram_dashboard_transport::Dialer>,
-        source: Arc<dyn link::endpoint::EndpointSource>,
-        clock: Arc<dyn engram_dashboard_transport::Clock>,
-        events: Arc<dyn DaemonEvents>,
-        names: Arc<dyn AgentNamesSink>,
-        refusal_notice: Arc<dyn RefusalNotice>,
-        stop: StopPorts,
-        start: StartPorts,
     ) -> Self {
         Self::on_link(
             rt,
             None,
-            inner,
-            source,
             clock,
+            link,
             events,
             names,
             Arc::new(RefusalAlerts::new(refusal_notice)),
             Arc::new(OutputRouter::new()),
             WindowChannelRegistry::default(),
-            stop,
-            start,
         )
     }
 
@@ -325,9 +329,13 @@ impl DaemonClient {
     pub(crate) fn unconnected(rt: Handle) -> Self {
         Self::new_on_link(
             rt,
-            engram_dashboard_transport::testing::MemoryNetwork::new().dialer(),
-            Arc::new(NoDaemonAnywhere),
             engram_dashboard_transport::testing::ManualClock::new().handle(),
+            LinkParts {
+                dialer: engram_dashboard_transport::testing::MemoryNetwork::new().dialer(),
+                source: Arc::new(NoDaemonAnywhere),
+                attached: Arc::new(NoAttachedSink),
+                rules: LinkRules::local(),
+            },
             Arc::new(NoDaemonEvents),
             Arc::new(NoAgentNames),
             Arc::new(NoRefusalNotice),
@@ -339,51 +347,51 @@ impl DaemonClient {
     fn on_link(
         rt: Handle,
         owned_rt: Option<Arc<tokio::runtime::Runtime>>,
-        inner: Arc<dyn engram_dashboard_transport::Dialer>,
-        source: Arc<dyn link::endpoint::EndpointSource>,
-        clock: Arc<dyn engram_dashboard_transport::Clock>,
+        clock: Arc<dyn Clock>,
+        link: LinkParts,
         events: Arc<dyn DaemonEvents>,
         names: Arc<dyn AgentNamesSink>,
         refusals: Arc<RefusalAlerts>,
         router: Arc<OutputRouter>,
         registry: WindowChannelRegistry,
-        stop: StopPorts,
-        start: StartPorts,
     ) -> Self {
+        let LinkParts {
+            dialer,
+            source,
+            attached,
+            rules,
+        } = link;
         Self::around_link(
             rt,
             owned_rt,
-            clock.clone(),
+            attached,
+            rules,
             events,
             names,
             refusals,
             router,
             registry,
-            stop,
-            start,
-            |rt, ports| connection::LinkClient::start(rt, inner, source, clock, ports),
+            |rt, ports| connection::LinkClient::start(rt, dialer, source, clock, ports),
         )
     }
 
-    /// The client around the link `start` makes from this client's ports — [`Self::on_link`] starts the driver; a test may build one it never starts. `clock` = the clock `start` gives the link (the launch admission's hung-launch warning runs on it).
+    /// The client around the link `start` makes from this client's ports — [`Self::on_link`] starts the driver; a test may build one it never starts.
     #[allow(clippy::too_many_arguments)]
     fn around_link(
         rt: Handle,
         owned_rt: Option<Arc<tokio::runtime::Runtime>>,
-        clock: Arc<dyn engram_dashboard_transport::Clock>,
+        attached: Arc<dyn AttachedSink>,
+        rules: LinkRules,
         events: Arc<dyn DaemonEvents>,
         names: Arc<dyn AgentNamesSink>,
         refusals: Arc<RefusalAlerts>,
         router: Arc<OutputRouter>,
         registry: WindowChannelRegistry,
-        stop: StopPorts,
-        start_ports: StartPorts,
         start: impl FnOnce(&Handle, connection::Ports) -> connection::LinkClient,
     ) -> Self {
         let inbound = Arc::new(InboundSlot::new());
         let usage = SharedUsageInterest::default();
         let peer_cache = Arc::new(PeerStateCache::default());
-        let admission = Arc::new(LaunchAdmission::new(rt.clone(), clock));
         let link = start(
             &rt,
             connection::Ports {
@@ -395,12 +403,10 @@ impl DaemonClient {
                 refusals: refusals.clone(),
                 usage: usage.clone(),
                 peer_cache: peer_cache.clone(),
-                attached: admission.clone(),
+                attached,
+                rules,
             },
         );
-        let ops = Arc::new(DaemonOps::new());
-        let stopper = Stopper::new(rt.clone(), stop, link.control(), link.clock(), ops.clone());
-        let starter = Starter::new(start_ports, ops, admission);
         Self {
             rt,
             _owned_rt: owned_rt,
@@ -415,69 +421,31 @@ impl DaemonClient {
             peer: Arc::new(Mutex::new(PeerWatch::new())),
             peer_cache,
             link,
-            stopper,
-            starter,
         }
     }
 
-    /// The production constructor — `lib.rs` `setup` calls it. The client owns a multi-thread runtime built here because `setup` may run outside a tokio context (`Handle::current()` panics — spike §2); the runtime lives as long as the client (`_owned_rt`). Runs on the link driver: ws dialer, the local daemon's endpoint record (`daemon.json` in the default data folder), system clock. `Err` = the runtime could not be built; the caller reports it and goes on without daemon commands.
-    /// `router` and `registry` are the shared instances `setup` also hands the layout commands and `subscribe_output`.
-    pub fn new_real_with_owned_runtime(
+    /// The production constructor, over the parts of `link` and on `clock`. The client owns `rt` ([`client_runtime`]), which lives as long as the client (`_owned_rt`).
+    /// `router` and `registry` are the shared instances `Shell::connect` also hands the layout commands and `subscribe_output`.
+    pub(crate) fn new_real_with_owned_runtime(
+        rt: tokio::runtime::Runtime,
+        clock: Arc<dyn Clock>,
+        link: LinkParts,
         router: Arc<OutputRouter>,
         registry: WindowChannelRegistry,
         app: tauri::AppHandle,
         names: Arc<dyn AgentNamesSink>,
-    ) -> std::io::Result<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_name(CLIENT_THREAD_NAME)
-            .build()?;
+    ) -> Self {
         let handle = rt.handle().clone();
-        let client = Self::on_local_daemon(
+        Self::on_link(
             handle,
             Some(Arc::new(rt)),
-            crate::discovery::default_data_dir(),
+            clock,
+            link,
             Arc::new(TauriEmitter(app.clone())),
             names,
             Arc::new(RefusalAlerts::new(Arc::new(TauriRefusalBox(app)))),
             router,
             registry,
-        );
-        // ADR-0442: held until the launch start answers (or `attach_at_launch` with the setting off) — before any window exists, so no window's attach precedes it.
-        client.link.hold_bands_for_boot_start();
-        Ok(client)
-    }
-
-    /// [`Self::on_link`] on the local daemon of `data_dir`: ws dialer, that folder's endpoint record (`daemon.json`), system clock — production's transport, driven in tests on a temporary folder. The stop path reads the same folder (`StopPorts::local`).
-    #[allow(clippy::too_many_arguments)]
-    fn on_local_daemon(
-        rt: Handle,
-        owned_rt: Option<Arc<tokio::runtime::Runtime>>,
-        data_dir: PathBuf,
-        events: Arc<dyn DaemonEvents>,
-        names: Arc<dyn AgentNamesSink>,
-        refusals: Arc<RefusalAlerts>,
-        router: Arc<OutputRouter>,
-        registry: WindowChannelRegistry,
-    ) -> Self {
-        let stop = StopPorts::local(&data_dir);
-        let start = StartPorts::local(&data_dir);
-        Self::on_link(
-            rt,
-            owned_rt,
-            Arc::new(WsDialer::new(DAEMON_MESSAGE_MAX_BYTES)),
-            Arc::new(LocalEndpointSource::new(
-                DaemonKey::new(connection::DAEMON),
-                data_dir,
-            )),
-            Arc::new(SystemClock),
-            events,
-            names,
-            refusals,
-            router,
-            registry,
-            stop,
-            start,
         )
     }
 
@@ -545,9 +513,43 @@ impl DaemonClient {
         self.link.ensure().await
     }
 
+    pub fn ensure_in_background(self: &Arc<Self>) {
+        let client = self.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = client.ensure().await {
+                tracing::info!(error = %e, "attaching to the daemon did not succeed — the link retries in the background");
+            }
+        });
+    }
+
     /// Explicit close (wsTransport `close()`) — no reconnect. Returns at once; every window learns `down` through routing. Contract: `LinkClient::close`.
     pub fn close(&self) {
         self.link.close();
+    }
+
+    /// The app left the front. Contract of these three: `LinkClient`. A runner whose app is always there (a PC's) calls none of them.
+    // ADR-0554
+    pub fn app_hidden(&self) {
+        self.link.app_hidden();
+    }
+
+    /// The app is in front again after `away`, by the wall clock.
+    pub fn app_in_front(&self, away: std::time::Duration) {
+        self.link.app_in_front(away);
+    }
+
+    pub fn network_changed(&self) {
+        self.link.network_changed();
+    }
+
+    /// Ends the link, runs `change` and connects anew, in one step no other connect can enter; for [`LinkChange::AnotherDaemon`] what the shell and the pages keep of this daemon goes
+    /// ([`events::DaemonEvents::daemon_replaced`]). Requests that wait for an answer fail as after any lost link. Contract: `LinkClient::replace_link`.
+    pub fn replace_link(
+        &self,
+        what: LinkChange,
+        change: Box<dyn FnOnce() + Send>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        self.link.replace_link(what, change)
     }
 
     // ── T6a: invoke command request/reply plane (spawn/kill/interrupt/write/resize/…) ─────────
@@ -668,9 +670,9 @@ impl DaemonClient {
 
     /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under
     ///   the peer-watch lock, so two wants reach the driver in the order they were decided.
-    pub(crate) fn peer_ui_phase_changed(&self, phase: crate::ui_host::UiPhase) {
+    pub(crate) fn peer_ui_phase_changed(&self, ui_built: bool) {
         let mut watch = sync::lock(&self.peer);
-        if let Some(want) = watch.phase_changed(phase) {
+        if let Some(want) = watch.phase_changed(ui_built) {
             self.link.set_peer_want(want);
         }
     }
@@ -721,7 +723,7 @@ impl Drop for DaemonClient {
     fn drop(&mut self) {
         // The link driver ends with its `LinkClient` (dropped with the fields below).
         // Shut the dedicated runtime down here without blocking: the fields drop next, and a tokio `Runtime`'s default drop blocks until the workers stop and panics inside an async context — a panic inside `Drop` during unwinding aborts the process with no diagnostics. `shutdown_background` detaches the workers and returns at once in any context.
-        // Do not rest on "unreachable today": every test constructor has `_owned_rt: None` and the production client is never dropped (an `Arc` cycle: `lib.rs` bakes the client's own `Arc` into the command table installed by `install_command_table`) — that harmlessness is an accident, not structure (one more runtime-owning constructor, or breaking the cycle, ends it), so it is blocked by structure.
+        // Do not rest on "unreachable today": every test constructor has `_owned_rt: None` and the production client is never dropped (an `Arc` cycle: `shell.rs` bakes the client's own `Arc` into the command table installed by `install_command_table`) — that harmlessness is an accident, not structure (one more runtime-owning constructor, or breaking the cycle, ends it), so it is blocked by structure.
         // Shut down only when this is the last reference — a remaining `Arc` means another owner still uses that runtime.
         if let Some(rt) = self._owned_rt.take() {
             if let Ok(rt) = Arc::try_unwrap(rt) {

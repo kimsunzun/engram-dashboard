@@ -78,3 +78,12 @@ export function pcNameError(name: string): 'pcLink.nameTooLong' | 'pcLink.nameCh
   }
   return null
 }
+
+/**
+ * The line for a phone name the daemon would refuse, else `null`: a PC name's rule, but plain spaces may stand between the words — mirrors
+ * `check_phone_name` in trusted.rs (`pcName.test.ts` reads it). An empty name is `null`, as above.
+ */
+export function phoneNameError(name: string): 'pcLink.nameTooLong' | 'phones.nameCharacters' | null {
+  if (new TextEncoder().encode(name).length > MAX_NAME_BYTES) return 'pcLink.nameTooLong'
+  return pcNameError(name.replace(/ /g, '')) === null ? null : 'phones.nameCharacters'
+}

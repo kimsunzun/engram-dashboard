@@ -10,6 +10,16 @@ const SMALL: Marks = Marks {
     low_frames: 2,
 };
 
+/// The line that makes the default shell write `file` out once.
+pub(crate) fn show_file(file: &std::path::Path) -> String {
+    let path = file.display();
+    if cfg!(windows) {
+        format!("type \"{path}\"\r\n")
+    } else {
+        format!("cat '{path}'\n")
+    }
+}
+
 type Heard = Arc<Mutex<Vec<(u64, bool)>>>;
 
 fn heard_backlog(marks: Marks) -> (Arc<OutputBacklog>, Heard) {

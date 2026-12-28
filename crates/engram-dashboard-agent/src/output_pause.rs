@@ -1,9 +1,10 @@
 //! The gate a terminal's reader thread stands at before each read — a viewer that has fallen behind holds it, so the pipe fills
 //!   and the program waits in its own write instead of the app link filling up.
 //!
-//! One gate per incarnation, made by its `OutputCore`. Three parties:
+//! One gate per incarnation, made by its `OutputCore`:
 //! - A viewer's sink reports through the [`BacklogReporter`] it got when it was subscribed; it decides itself what "behind" means.
 //! - The terminal's pump (`transport/pty.rs` `run_pump`) is the only waiter. Chat links have the gate and never wait at it.
+//! - A viewer that gives way holds it only while no other kind is subscribed — a slow phone never slows the PC's own view down.
 //! - The core removes a subscription that ended, and the terminal opens the gate for good at a stop and, where its close needs a
 //!   reader, at the child's own end. A subscription that is gone holds nothing, so an agent nobody receives never waits.
 //!
@@ -11,6 +12,7 @@
 //!   the subscribers lock, inside a `Drop`. The whole condition the waiter looks at lives under it; looking at the subscribers list
 //!   from here would invert that order.
 // ADR-0562
+// ADR-0563
 // ADR-0006
 
 #[cfg(test)]
@@ -45,25 +47,33 @@ struct GateState {
 struct Subscription {
     id: u64,
     sink: SinkId,
+    /// Holds only while every other subscription gives way too (`OutputSink::gives_way`).
+    gives_way: bool,
     last_step: Option<u64>,
     behind: bool,
 }
 
 impl GateState {
     fn holds(&self) -> bool {
-        !self.open_for_good && self.subscriptions.iter().any(|s| s.behind)
+        let all_give_way = self.subscriptions.iter().all(|s| s.gives_way);
+        !self.open_for_good
+            && self
+                .subscriptions
+                .iter()
+                .any(|s| s.behind && (all_give_way || !s.gives_way))
     }
 }
 
 impl PauseGate {
     /// Adds a subscription, free until its reporter says otherwise.
-    pub(crate) fn register(self: &Arc<Self>, sink: SinkId) -> BacklogReporter {
+    pub(crate) fn register(self: &Arc<Self>, sink: SinkId, gives_way: bool) -> BacklogReporter {
         let subscription = self.change(|state| {
             let id = state.next_id;
             state.next_id += 1;
             state.subscriptions.push(Subscription {
                 id,
                 sink,
+                gives_way,
                 last_step: None,
                 behind: false,
             });
@@ -219,14 +229,14 @@ mod tests {
     fn without_a_subscription_that_is_behind_nobody_waits() {
         let gate = gate();
         pass(&gate).recv_timeout(GUARD).expect("no subscription");
-        let _silent = gate.register(SinkId::new_v4());
+        let _silent = gate.register(SinkId::new_v4(), false);
         pass(&gate).recv_timeout(GUARD).expect("nothing reported");
     }
 
     #[test]
     fn a_subscription_that_is_behind_holds_the_waiter_until_it_is_free() {
         let gate = gate();
-        let viewer = gate.register(SinkId::new_v4());
+        let viewer = gate.register(SinkId::new_v4(), false);
         viewer.report(1, true);
         let waiter = Waiter::start(&gate);
         waiter.is_held();
@@ -237,8 +247,8 @@ mod tests {
     #[test]
     fn any_one_of_several_subscriptions_holds_the_waiter() {
         let gate = gate();
-        let slow = gate.register(SinkId::new_v4());
-        let slower = gate.register(SinkId::new_v4());
+        let slow = gate.register(SinkId::new_v4(), false);
+        let slower = gate.register(SinkId::new_v4(), false);
         slow.report(1, true);
         slower.report(1, true);
         let waiter = Waiter::start(&gate);
@@ -249,12 +259,32 @@ mod tests {
         waiter.gets_through();
     }
 
+    /// A viewer that gives way holds a terminal it is alone with (or shares with its like), and lets go the moment another kind is there.
+    #[test]
+    fn a_subscription_that_gives_way_holds_the_waiter_only_among_its_like() {
+        let gate = gate();
+        let phone = gate.register(SinkId::new_v4(), true);
+        let _other_phone = gate.register(SinkId::new_v4(), true);
+        phone.report(1, true);
+        let waiter = Waiter::start(&gate);
+        waiter.is_held();
+        let app_sink = SinkId::new_v4();
+        let app = gate.register(app_sink, false);
+        waiter.gets_through();
+        app.report(1, true);
+        assert!(gate.holds(), "the other kind holds as ever");
+        app.report(2, false);
+        assert!(!gate.holds());
+        gate.remove(&[app_sink]);
+        assert!(gate.holds(), "alone again and still behind");
+    }
+
     /// The lock is held from the check to the sleep, so a report made in between is not lost: it waits for the lock and then wakes
     ///   the sleeper.
     #[test]
     fn a_report_cannot_fall_between_the_check_and_the_sleep() {
         let gate = gate();
-        let viewer = gate.register(SinkId::new_v4());
+        let viewer = gate.register(SinkId::new_v4(), false);
         viewer.report(1, true);
         let (locked_tx, locked) = channel();
         let seen = Arc::downgrade(&gate);
@@ -277,7 +307,7 @@ mod tests {
     #[test]
     fn an_older_step_that_arrives_late_is_ignored_either_way() {
         let gate = gate();
-        let viewer = gate.register(SinkId::new_v4());
+        let viewer = gate.register(SinkId::new_v4(), false);
         viewer.report(2, false);
         viewer.report(1, true);
         assert!(!gate.holds(), "a late \"behind\" stuck");
@@ -292,7 +322,7 @@ mod tests {
     fn removing_the_subscription_that_is_behind_lets_the_waiter_through_and_mutes_its_reporter() {
         let gate = gate();
         let sink = SinkId::new_v4();
-        let viewer = gate.register(sink);
+        let viewer = gate.register(sink, false);
         viewer.report(1, true);
         let waiter = Waiter::start(&gate);
         waiter.is_held();
@@ -307,15 +337,15 @@ mod tests {
     fn a_subscription_made_while_paused_is_not_touched_by_the_one_before_it() {
         let gate = gate();
         let sink = SinkId::new_v4();
-        let old = gate.register(sink);
+        let old = gate.register(sink, false);
         old.report(1, true);
         let waiter = Waiter::start(&gate);
         waiter.is_held();
-        let other = gate.register(SinkId::new_v4());
+        let other = gate.register(SinkId::new_v4(), false);
         waiter.is_held();
         gate.remove(&[sink]);
         waiter.gets_through();
-        let new = gate.register(sink);
+        let new = gate.register(sink, false);
         old.report(9, true);
         assert!(!gate.holds(), "the old reporter spoke for the new one");
         new.report(1, true);
@@ -330,14 +360,14 @@ mod tests {
     #[test]
     fn a_gate_opened_for_good_lets_the_waiter_through_and_stays_open() {
         let gate = gate();
-        let viewer = gate.register(SinkId::new_v4());
+        let viewer = gate.register(SinkId::new_v4(), false);
         viewer.report(1, true);
         let waiter = Waiter::start(&gate);
         waiter.is_held();
         gate.open_for_good();
         waiter.gets_through();
         viewer.report(2, true);
-        gate.register(SinkId::new_v4()).report(1, true);
+        gate.register(SinkId::new_v4(), false).report(1, true);
         pass(&gate)
             .recv_timeout(GUARD)
             .expect("the gate closed again");
@@ -346,7 +376,7 @@ mod tests {
     #[test]
     fn a_poisoned_gate_still_takes_reports() {
         let gate = gate();
-        let viewer = gate.register(SinkId::new_v4());
+        let viewer = gate.register(SinkId::new_v4(), false);
         viewer.report(1, true);
         let poisoned = gate.clone();
         let _ = std::thread::spawn(move || {

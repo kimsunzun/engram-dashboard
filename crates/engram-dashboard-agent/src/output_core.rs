@@ -903,7 +903,7 @@ impl OutputCore {
         subscribers: &mut Vec<Arc<dyn OutputSink>>,
         sink: &Arc<dyn OutputSink>,
     ) {
-        sink.attach_backlog(self.pause_gate.register(sink.sink_id()));
+        sink.attach_backlog(self.pause_gate.register(sink.sink_id(), sink.gives_way()));
         subscribers.push(sink.clone());
     }
 

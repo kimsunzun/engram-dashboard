@@ -101,6 +101,8 @@ mod tests {
             endpoint_error: None,
             pcs: vec![],
             knocks: vec![],
+            phone_access: false,
+            phones: Vec::new(),
             nearby: vec![],
             requests: vec![],
             actions: vec![],

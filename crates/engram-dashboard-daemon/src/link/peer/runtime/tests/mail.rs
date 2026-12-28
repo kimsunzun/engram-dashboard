@@ -308,7 +308,7 @@ async fn an_address_edit_keeps_the_live_link() {
         Some(Dir::Dialed),
         "premise: B dialed this link"
     );
-    let before = (link.generation(), dials(&b.link, a.id));
+    let before = (link.generation(), dials(&b.link, &a.id));
     b.link
         .edit(
             &a.id,
@@ -322,7 +322,7 @@ async fn an_address_edit_keeps_the_live_link() {
     let end = end_of(send(&b.link, a.id, mail("m-1", &["bob"], "hi"))).await;
     assert!(matches!(end, MailEnd::Verdict(_)), "{end:?}");
     assert_eq!(link.peer_state(), PeerState::Live);
-    assert_eq!((link.generation(), dials(&b.link, a.id)), before);
+    assert_eq!((link.generation(), dials(&b.link, &a.id)), before);
     a.link.stop().await;
     b.link.stop().await;
 }

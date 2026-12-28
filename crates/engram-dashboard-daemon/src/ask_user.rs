@@ -3,7 +3,7 @@
 //!   language, and applies the answer; this module only routes, paces and shows.
 //!
 //! Route (ADR-0468, amending ADR-0410): the app while it takes questions ([`AppRoute`] — production = the connection layer's
-//!   `peer_state::PeerStateHub`, which says yes while any connection is subscribed) → else the OS's native approval dialog (platform
+//!   `peer_state::PeerStateHub`, which says yes while any connection of the PC's app is subscribed) → else the OS's native approval dialog (platform
 //!   `approval`, behind [`Dialogs`]) → else the question waits until the app answers it or the asker withdraws it (expiry). On the app
 //!   route every open question is the app's to list, and one at a time is the app's to show as its popup ([`AskUser::app_showing`]).
 //!   The app does not answer through this module: it answers through the asker's commands, and the asker then [`AskUser::withdraw`]s the

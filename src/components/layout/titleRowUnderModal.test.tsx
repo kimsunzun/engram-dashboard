@@ -106,7 +106,7 @@ async function openWindow(which: 'main' | 'popout', screenId: string): Promise<v
 
 const openModal = () =>
   render(
-    <Modal testId="dialog" labelledBy="dialog-title">
+    <Modal onBack="must-answer" testId="dialog" labelledBy="dialog-title">
       <h2 id="dialog-title">Question</h2>
       <input data-testid="dialog-field" />
     </Modal>,

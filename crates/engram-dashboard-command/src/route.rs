@@ -90,7 +90,7 @@ where
 
 /// In my table? → in the registry? → error.
 ///
-/// ★No different rule per hop★ — a new owner (a mobile client, etc.) attaching adds one registration, not new delivery code. A process
+/// ★No different rule per hop★ — a new owner attaching adds one registration, not new delivery code. A process
 ///   with no registry passes an empty [`crate::Roster`].
 /// ★The registry receives **a single lookup** only ([`OwnerLookupSource`])★ — holding it by reference would make the assembly code hold
 ///   the shared registry's lock for the entire `link.send` round trip, halting registration,

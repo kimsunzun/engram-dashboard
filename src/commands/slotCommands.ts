@@ -132,7 +132,7 @@ register({
 registerSlotMenu('*', [
   { commandId: 'slot.split.topBottom', group: 'slot-ops', order: 10 },
   { commandId: 'slot.split.leftRight', group: 'slot-ops', order: 20 },
-  { commandId: 'slot.popout', group: 'slot-ops', order: 30 },
+  { commandId: 'slot.popout', group: 'slot-ops', order: 30, pcOnly: true },
   { commandId: 'slot.empty', group: 'slot-ops', order: 40, hideOn: ['empty'] },
   { commandId: 'slot.close', group: 'slot-ops', order: 99 },
 ])

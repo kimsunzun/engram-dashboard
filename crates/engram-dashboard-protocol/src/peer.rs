@@ -33,8 +33,16 @@ pub struct PeerState {
     pub endpoint_error: Option<String>,
     pub pcs: Vec<PeerStatePc>,
     pub knocks: Vec<PeerStateKnock>,
+    /// The switch "Allow phones to connect" (ADR-0552). Absent from a daemon built before it (read as off).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub phone_access: bool,
+    /// The phones that may connect while that switch is on. Absent from a daemon built before them.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<PeerStatePhone>>", optional)]
+    pub phones: Vec<PeerStatePhone>,
     /// Engram PCs on the same network (this PC and the listed PCs left out), most recently heard first — at most 32; empty unless the
-    /// peer link runs with Same network on.
+    /// peer link runs with Same network on and PCs may link ([`PeerStateNetwork::enabled`]).
     #[serde(default)]
     pub nearby: Vec<PeerStateNearby>,
     pub requests: Vec<PeerStateRequest>,
@@ -47,7 +55,7 @@ pub struct PeerState {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct PeerStateNetwork {
-    /// Connect with other PCs — nothing runs while off.
+    /// Connect with other PCs — no PC links while off. Phones have a switch of their own ([`PeerState::phone_access`]).
     #[serde(default)]
     pub enabled: bool,
     /// Same network.
@@ -141,18 +149,42 @@ pub struct PeerAgentsPc {
     pub omitted: u32,
 }
 
-/// A PC refused at the accept gate this run (not on the trusted list).
+/// One listed phone. It can do everything the PC app does except what stays with the person at the PC (ADR-0553).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerStatePhone {
+    /// The phone's ID — its public key, as a PC's.
+    pub id: String,
+    /// Chosen by the person at the PC — render as text only.
+    pub name: String,
+    pub connected: bool,
+    /// The last time it connected (milliseconds since the Unix epoch, kept across restarts); absent = never.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub last_connected_ms: Option<i64>,
+}
+
+/// A PC or a phone refused at the accept gate this run (not on its list).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct PeerStateKnock {
+    /// What asked: pc | phone. Absent from a daemon built before phones (read as pc).
+    #[serde(default = "knock_of_a_pc")]
+    #[ts(as = "Option<String>", optional)]
+    pub kind: String,
     pub id: String,
-    /// The name that ID announces on the same network, when it does — unauthenticated, render as text only beside the ID.
+    /// The name that PC announces on the same network, when it does — unauthenticated, render as text only beside the ID. Never for a phone: its
+    /// name is what the person at the PC gives it.
     #[serde(default)]
     pub name: Option<String>,
     #[ts(type = "number")]
     pub count: u64,
     #[ts(type = "number")]
     pub last_at_ms: i64,
+}
+
+fn knock_of_a_pc() -> String {
+    "pc".to_string()
 }
 
 /// An Engram PC on the same network, as its mDNS announcement says — ★unauthenticated★: any host on the LAN can announce any ID and
@@ -258,6 +290,15 @@ pub struct PeerStateRequest {
     #[serde(default)]
     #[ts(optional, type = "number | null")]
     pub presentation: Option<u64>,
+    /// A yes can be given now. False = the daemon would refuse it, and `notes` say why; the other answers stand. Absent from a daemon built
+    /// before it (read as true).
+    #[serde(default = "takes_yes")]
+    #[ts(as = "Option<bool>", optional)]
+    pub takes_yes: bool,
+}
+
+fn takes_yes() -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -301,11 +342,28 @@ pub(crate) mod tests {
                 route: Some("direct".into()),
                 address_in_use: Some("192.168.0.3:47120".into()),
             }],
-            knocks: vec![PeerStateKnock {
-                id: "ghi".into(),
-                name: Some("laptop".into()),
-                count: 2,
-                last_at_ms: 1_700_000_000_000,
+            knocks: vec![
+                PeerStateKnock {
+                    kind: "phone".into(),
+                    id: "pqr".into(),
+                    name: None,
+                    count: 1,
+                    last_at_ms: 1_700_000_000_000,
+                },
+                PeerStateKnock {
+                    kind: "pc".into(),
+                    id: "ghi".into(),
+                    name: Some("laptop".into()),
+                    count: 2,
+                    last_at_ms: 1_700_000_000_000,
+                },
+            ],
+            phone_access: true,
+            phones: vec![PeerStatePhone {
+                id: "mno".into(),
+                name: "pixel".into(),
+                connected: true,
+                last_connected_ms: Some(1_700_000_000_000),
             }],
             nearby: vec![PeerStateNearby {
                 id: "jkl".into(),
@@ -353,6 +411,7 @@ pub(crate) mod tests {
                 compare_id: Some("abcd efgh".into()),
                 put_off: false,
                 presentation: Some(3),
+                takes_yes: true,
             }],
             actions: vec![],
         }
@@ -395,7 +454,26 @@ pub(crate) mod tests {
                     "route": "direct",
                     "address_in_use": "192.168.0.3:47120"
                 }],
-                "knocks": [{ "id": "ghi", "name": "laptop", "count": 2, "last_at_ms": 1_700_000_000_000_i64 }],
+                "knocks": [{
+                    "kind": "phone",
+                    "id": "pqr",
+                    "name": null,
+                    "count": 1,
+                    "last_at_ms": 1_700_000_000_000_i64
+                }, {
+                    "kind": "pc",
+                    "id": "ghi",
+                    "name": "laptop",
+                    "count": 2,
+                    "last_at_ms": 1_700_000_000_000_i64
+                }],
+                "phone_access": true,
+                "phones": [{
+                    "id": "mno",
+                    "name": "pixel",
+                    "connected": true,
+                    "last_connected_ms": 1_700_000_000_000_i64
+                }],
                 "nearby": [{
                     "id": "jkl",
                     "name": null,
@@ -425,7 +503,8 @@ pub(crate) mod tests {
                     "details": [{ "label": "Request", "value": "0123456789ab" }],
                     "compare_id": "abcd efgh",
                     "put_off": false,
-                    "presentation": 3
+                    "presentation": 3,
+                    "takes_yes": true
                 }],
                 "actions": []
             })
@@ -455,6 +534,20 @@ pub(crate) mod tests {
         let back: PeerState = serde_json::from_value(json).unwrap();
         assert!(!back.requests[0].popup);
     }
+
+    /// ADR-0552: a daemon built before phones sends neither the switch, the list nor the kind of a knock — access off, no phone, a PC.
+    #[test]
+    fn a_state_from_before_phones_still_reads() {
+        let mut json = serde_json::to_value(sample()).unwrap();
+        for field in ["phone_access", "phones"] {
+            json.as_object_mut().unwrap().remove(field).expect(field);
+        }
+        json["knocks"][0].as_object_mut().unwrap().remove("kind");
+        let back: PeerState = serde_json::from_value(json).unwrap();
+        assert!(!back.phone_access && back.phones.is_empty());
+        assert_eq!(back.knocks[0].kind, "pc");
+    }
+
     /// ADR-0549: a daemon built before the question fields, the put-off mark and the route still reads — no field, not put off, no route.
     #[test]
     fn a_state_from_before_the_question_fields_still_reads() {
@@ -469,6 +562,7 @@ pub(crate) mod tests {
             "compare_id",
             "put_off",
             "presentation",
+            "takes_yes",
         ] {
             request.remove(field).expect(field);
         }
@@ -482,6 +576,10 @@ pub(crate) mod tests {
         assert!(request.changes.is_empty() && request.notes.is_empty());
         assert!(request.details.is_empty() && !request.put_off);
         assert_eq!(request.presentation, None);
+        assert!(
+            request.takes_yes,
+            "an older daemon refuses no yes in advance"
+        );
         assert_eq!((&request.consequence, &request.compare_id), (&None, &None));
         assert_eq!(
             (&back.pcs[0].route, &back.pcs[0].address_in_use),

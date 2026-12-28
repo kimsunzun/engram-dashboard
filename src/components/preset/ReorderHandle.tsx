@@ -15,19 +15,23 @@ import { DndProvider, useDrag, useDrop } from 'react-dnd'
 import { HTML5Backend } from 'react-dnd-html5-backend'
 import { GripVertical } from 'lucide-react'
 
+import { useCoarsePointer } from '../../device/pointer'
 import { t } from '../../i18n'
+import type { ContextMenuItem } from '../ui/ContextMenu'
 import type { DraftEdit, DraftLists, DraftSection } from './presetDraft'
 import {
   HANDLE_INDEX_ATTR,
   HANDLE_SECTION_ATTR,
+  REORDER_SECTIONS,
   ROW_DRAG_TYPE,
+  drawnAt,
   useSectionReorder,
   type MoveSink,
   type RowDragItem,
   type SectionReorder,
 } from './useSectionReorder'
 
-const ReorderContext = createContext<SectionReorder['move'] | null>(null)
+const ReorderContext = createContext<Omit<SectionReorder, 'onKeyDown'> | null>(null)
 
 /** Bubbling drag events the window-level backend acts on; `dragstart` is stopped always, these only while this scope's drag runs. */
 const DRAG_EVENTS = ['dragenter', 'dragover', 'drop'] as const
@@ -85,35 +89,41 @@ export function ReorderScope({
     <div ref={setRoot} style={{ display: 'contents' }} onKeyDown={reorder.onKeyDown}>
       {manager ? (
         <DndProvider manager={manager}>
-          <ReorderContext.Provider value={reorder.move}>{children}</ReorderContext.Provider>
+          <ReorderContext.Provider value={reorder}>{children}</ReorderContext.Provider>
         </DndProvider>
       ) : null}
     </div>
   )
 }
 
+/** What a finger moves a row with, since it does not drag: Move up and Move down for the row's menu. None with a mouse or on a row with no place of its own (`index` null). */
+export function useRowMoves(section: DraftSection, index: number | null, rowKey: string): ContextMenuItem[] {
+  const reorder = useContext(ReorderContext)
+  const coarse = useCoarsePointer()
+  if (reorder === null || index === null || !coarse || !REORDER_SECTIONS.has(section)) return []
+  const item = (id: string, label: string, by: -1 | 1): ContextMenuItem => ({
+    id,
+    label,
+    disabled: !reorder.canStep(section, index, by),
+    onSelect: () => reorder.stepRow({ section, index, rowKey }, by),
+  })
+  return [item('move-up', t('touch.rowUp'), -1), item('move-down', t('touch.rowDown'), 1)]
+}
+
 type DropEdge = 'top' | 'bottom' | null
 
 /**
  * Where the dragged row is drawn now, among the rows beside `handle`'s row: a queued move's answer may re-draw the list mid-drag, so
- * its place at the start can now be another row's (ADR-0503 d9 — an agent target's moves). The place nearest the start when its key
- * is drawn twice (a preset attached twice); the start place when it is not drawn.
+ * its place at the start can now be another row's (ADR-0503 d9 — an agent target's moves). The start place when it is not drawn.
  */
 function drawnIndex(handle: Element | null, item: RowDragItem): number {
-  let best: number | null = null
-  for (const el of handle?.closest('[data-row-key]')?.parentElement?.querySelectorAll(`[${HANDLE_INDEX_ATTR}]`) ?? []) {
-    if (el.getAttribute(HANDLE_SECTION_ATTR) !== item.section) continue
-    if (el.closest('[data-row-key]')?.getAttribute('data-row-key') !== item.rowKey) continue
-    const at = Number(el.getAttribute(HANDLE_INDEX_ATTR))
-    if (best === null || Math.abs(at - item.index) < Math.abs(best - item.index)) best = at
-  }
-  return best ?? item.index
+  return drawnAt(handle?.closest('[data-row-key]')?.parentElement, item) ?? item.index
 }
 
 /** The ⋮⋮ of an orderable row of the editor's own lists — the row it sits in is the drag preview and the drop target. */
 export function ReorderHandle({ section, index }: { section: DraftSection; index: number }) {
-  const move = useContext(ReorderContext)
-  if (move === null) throw new Error('[ReorderHandle] rendered outside a ReorderScope')
+  const move = useContext(ReorderContext)?.move
+  if (move === undefined) throw new Error('[ReorderHandle] rendered outside a ReorderScope')
   const ref = useRef<HTMLSpanElement>(null)
   const [, drag, preview] = useDrag<RowDragItem, unknown, unknown>(
     () => ({
@@ -166,7 +176,7 @@ export function ReorderHandle({ section, index }: { section: DraftSection; index
       data-drop-edge={edge ?? undefined}
       title={t('presetEditorD.reorderHandle')}
       // ADR-0546: nothing is faded in e-ink.
-      className="shrink-0 cursor-grab text-muted opacity-60 group-hover:opacity-100 [[data-theme=e-ink]_&]:opacity-100"
+      className="shrink-0 cursor-grab text-muted opacity-60 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [[data-theme=e-ink]_&]:opacity-100"
     >
       <GripVertical size={12} aria-hidden="true" />
     </span>

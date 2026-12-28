@@ -14,6 +14,7 @@ import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'reac
 import type { CSSProperties, HTMLAttributes, Ref } from 'react'
 import { createPortal } from 'react-dom'
 
+import { useBackLayer } from '../../device/backLayers'
 import { FLOATING_MARGIN, placeFloating, viewportRect } from './floatingPlacement'
 import type { FloatingAnchor, FloatingPlace, Rect } from './floatingPlacement'
 import { useTabShown } from './tabShown'
@@ -44,6 +45,8 @@ export interface FloatingLayerProps extends HTMLAttributes<HTMLDivElement> {
    * opener is in the hidden tab. Absent = the box is only not drawn until the tab is shown again (the detail card, a tooltip).
    */
   onTabHidden?: () => void
+  /** A phone's Back closes the box; `not-a-layer` = Back passes it by (a tooltip, the detail card). */
+  onBack: (() => void) | 'not-a-layer'
   ref?: Ref<HTMLDivElement>
 }
 
@@ -55,6 +58,7 @@ export default function FloatingLayer({
   portal = true,
   onPlaced,
   onTabHidden,
+  onBack,
   ref,
   style,
   children,
@@ -96,6 +100,7 @@ export default function FloatingLayer({
 
   // A layout effect, so a closing popup is gone before the other tab is painted.
   const tabShown = useTabShown()
+  useBackLayer(tooltip || !tabShown ? null : onBack)
   const tabHidden = useRef(onTabHidden)
   tabHidden.current = onTabHidden
   useLayoutEffect(() => {

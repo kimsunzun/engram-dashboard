@@ -44,7 +44,7 @@ use super::{
 };
 use crate::layout::window_ctl::{Activation, HideOrigin, WindowAction};
 
-/// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`lib.rs`).
+/// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`Shell::connect`).
 // ADR-0155
 pub fn make_table(ports: LayoutPorts) -> CommandTable {
     let ports = Arc::new(ports);

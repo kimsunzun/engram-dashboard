@@ -239,6 +239,7 @@ function Popup({
       data-engram-overlay="1"
       style={POPUP}
       onTabHidden={() => onClose('tabHidden')}
+      onBack={() => onClose('inside')}
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
       onKeyDown={e => {

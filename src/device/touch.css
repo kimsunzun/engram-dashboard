@@ -1,0 +1,80 @@
+/* What a finger needs of the shared parts and rows. ★By the main pointer, never by the device★ (ui-conventions C32): a tablet with a mouse as its main pointer keeps the PC's sizes.
+   Row heights of the virtual lists are script's (`pointer.ts` `useRowHeight`), the splitter's area too (`Splitter.tsx`).
+   `:root` in front: this file can load before the parts' own sheets, which are as specific. */
+
+@layer theme, base, components, utilities;
+
+@layer components {
+  @media (pointer: coarse) {
+    :root .ui-menu-row,
+    :root .ui-settings-row,
+    :root [data-row-key],
+    :root [data-monitoring-candidate] {
+      box-sizing: border-box;
+      min-height: 48px;
+    }
+    :root .ui-menu-heading {
+      padding-block: 10px;
+    }
+    :root .ui-settings-tab {
+      min-height: 48px;
+      justify-content: center;
+    }
+    :root .ui-icon-button {
+      width: 48px;
+      height: 48px;
+    }
+    /* In tight heads and rows, beside others of its kind: high enough, no wider than a column of them. */
+    :root .ui-icon-button[data-small] {
+      width: 32px;
+    }
+    /* A one-line notice stays one line high; the button reaches past it. */
+    :root [data-notice-band] > .ui-icon-button {
+      margin-block: -12px;
+    }
+    /* The title row and a search field keep their height. */
+    :root [data-testid='title-row'] .ui-icon-button,
+    :root .ui-search .ui-icon-button {
+      width: 28px;
+      height: 28px;
+    }
+    /* The tree's expand arrow: 10 px drawn, the row's height and 28 pressed. */
+    :root [data-agent-toggle] {
+      position: relative;
+    }
+    :root [data-agent-toggle]::after {
+      content: '';
+      position: absolute;
+      inset: -18px -9px;
+    }
+    /* 22 px drawn, 28 pressed. */
+    :root [data-testid='tab-close'] {
+      position: relative;
+    }
+    :root [data-testid='tab-close']::after {
+      content: '';
+      position: absolute;
+      inset: -3px;
+    }
+    /* The library's own splitter bars: 4 px drawn, 24 pressed. */
+    :root [data-library-boundary] {
+      position: relative;
+      z-index: 1;
+    }
+    :root [data-library-boundary]::before {
+      content: '';
+      position: absolute;
+      inset: 0 -10px;
+    }
+    /* A long press opens a menu here; the system selects the text under the finger all the same (measured, WebView 124). What is there to be read
+       or typed in keeps the selection instead (`presses.ts` `longPressSelects`). */
+    :root :is(.engram-slot-frame, [data-testid='tab']) {
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    :root .engram-slot-frame :is([data-touch-selects], input, textarea) {
+      -webkit-user-select: text;
+      user-select: text;
+    }
+  }
+}

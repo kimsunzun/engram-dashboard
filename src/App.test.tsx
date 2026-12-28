@@ -9,9 +9,12 @@ const wiring = vi.hoisted(() => ({
   installViewCommandBridge: vi.fn(() => () => {}),
   installNativeScrollActivity: vi.fn(() => () => {}),
   attachDaemonAtBoot: vi.fn(async () => {}),
+  waitForTransportInit: vi.fn(async () => {}),
   initEventBus: vi.fn(async () => {}),
   getAgents: vi.fn(async () => []),
   listProfiles: vi.fn(async () => []),
+  installPhoneLink: vi.fn(() => () => {}),
+  installNetworkCheck: vi.fn(() => () => {}),
 }))
 
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: wiring.installUiSettings }))
@@ -22,8 +25,11 @@ vi.mock('./components/ui/nativeScrollActivity', () => ({
 }))
 vi.mock('./api/clientFactory', () => ({
   attachDaemonAtBoot: wiring.attachDaemonAtBoot,
+  waitForTransportInit: wiring.waitForTransportInit,
   agentClient: { getAgents: wiring.getAgents, listProfiles: wiring.listProfiles },
 }))
+vi.mock('./store/phoneLinkStore', () => ({ installPhoneLink: wiring.installPhoneLink }))
+vi.mock('./store/networkCheck', () => ({ installNetworkCheck: wiring.installNetworkCheck }))
 vi.mock('./store/eventBus', () => ({ initEventBus: wiring.initEventBus }))
 vi.mock('./commands/contributions', () => ({}))
 // The layout stand-in renders a table string and has no language subscription of its own — only `App` re-renders it.
@@ -53,7 +59,38 @@ describe('App — boot wiring', () => {
     render(<App />)
     expect(screen.getByTestId('app-layout')).toBeTruthy()
     await waitFor(() => expect(wiring.getAgents).toHaveBeenCalled())
-    for (const [name, fn] of Object.entries(wiring)) expect(fn, name).toHaveBeenCalled()
+    // `installPhoneLink`, `installNetworkCheck` and the wait of its own are a phone's.
+    const { waitForTransportInit, installPhoneLink, installNetworkCheck, ...everywhere } = wiring
+    for (const [name, fn] of Object.entries(everywhere)) expect(fn, name).toHaveBeenCalled()
+    expect(installPhoneLink).not.toHaveBeenCalled()
+    expect(installNetworkCheck).not.toHaveBeenCalled()
+    expect(waitForTransportInit).not.toHaveBeenCalled()
+  })
+
+  // Its first try of a PC that is off ends after 20 s, and its tabs come from the bus.
+  it('a phone shows its tabs without waiting for its PC, and reads its own side of the link', async () => {
+    document.documentElement.dataset.device = 'phone'
+    window.location.hash = '#/'
+    wiring.attachDaemonAtBoot.mockReturnValueOnce(new Promise(() => {}))
+    try {
+      render(<App />)
+      await waitFor(() => expect(wiring.initEventBus).toHaveBeenCalled())
+      expect(wiring.installPhoneLink).toHaveBeenCalled()
+      expect(wiring.installNetworkCheck).toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
+  it('a PC window waits for the attach before it reads anything', async () => {
+    window.location.hash = '#/'
+    let attached = () => {}
+    wiring.attachDaemonAtBoot.mockReturnValueOnce(new Promise<void>(resolve => (attached = resolve)))
+    render(<App />)
+    await act(async () => {})
+    expect(wiring.initEventBus).not.toHaveBeenCalled()
+    attached()
+    await waitFor(() => expect(wiring.initEventBus).toHaveBeenCalled())
   })
 })
 

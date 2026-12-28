@@ -7,7 +7,7 @@
 //!   `agent.spawnInto`) never passes through it, so it never writes or raises anything here — its refusal stays an error
 //!   reply (failure-reporting rule b, ADR-0446).
 //! - **Who clears them**: the same carrier, when a later screen launch of that agent starts or is refused for another reason;
-//!   and the `lib.rs` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
+//!   and the `shell` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
 //!   dropped, not kept ([`LaunchBlockedReasons::observe`]).
 //! - **Nothing opens by itself**: a refused launch only records; a window opens only on an explicit show request.
 //! - **At most one window per agent**: the show requests of one agent run one at a time ([`LaunchBlocks::show`]), so a
@@ -28,7 +28,6 @@ use engram_dashboard_protocol::{AgentCommand, AgentEvent};
 use serde_json::Value;
 
 use crate::daemon_client::protocol_state::CommandFailure;
-use crate::state::placement::MonitorArea;
 
 /// The label prefix of every block window — the `Destroyed` arm and the close invoke recognise a block window by it, and
 /// `capabilities/launch-blocked.json` grants these windows their IPC by the same glob (change them together).
@@ -42,9 +41,6 @@ pub const EVT_BLOCK_VIEW: &str = "launch-blocked:updated";
 
 /// The logical size of a block window — room for the agent's preset editor (problem list, working folder, presets).
 pub const BLOCK_WINDOW_SIZE: (f64, f64) = (420.0, 520.0);
-
-/// The CSS px between the anchoring row and the window.
-const ANCHOR_GAP: f64 = 4.0;
 
 pub fn is_block_label(label: &str) -> bool {
     label.starts_with(BLOCK_LABEL_PREFIX)
@@ -175,7 +171,7 @@ impl LaunchBlockedReasons {
     }
 
     /// Drops the reasons of every agent in `started` — the agents the daemon's live list shows running, whoever started them
-    /// (the `lib.rs` agent-list port calls it): a start by an LLM or the CLI also ends what the last screen launch met.
+    /// (the `shell` agent-list port calls it): a start by an LLM or the CLI also ends what the last screen launch met.
     pub fn forget_started<'a>(&self, started: impl IntoIterator<Item = &'a str>) {
         let mut state = sync::lock(&self.state);
         state.clears += 1;
@@ -273,7 +269,7 @@ pub struct OpenBlockWindow {
     pub focus: bool,
 }
 
-/// The OS-window side. Real one = `commands::launch_block::TauriBlockWindows`.
+/// The OS-window side. Real one = `pc::windows::block_window::TauriBlockWindows`.
 pub trait BlockWindowHost: Send + Sync {
     /// ADR-0447: `Err` = no UI (its text is the refusal).
     fn require_ui(&self) -> Result<(), String>;
@@ -401,6 +397,27 @@ impl From<ShowRefusal> for ShowBlockedRefusal {
     }
 }
 
+impl ShowBlockedRefusal {
+    pub fn invalid(message: String) -> Self {
+        Self {
+            code: "INVALID_ARGUMENT".to_owned(),
+            message,
+            args: None,
+        }
+    }
+}
+
+/// The agent a webview asks about, spelled as the daemon spells ids.
+pub fn asked_agent(agent_id: &str) -> Result<String, ShowBlockedRefusal> {
+    uuid::Uuid::parse_str(agent_id.trim())
+        .map(|agent| agent.to_string())
+        .map_err(|_| {
+            ShowBlockedRefusal::invalid(format!(
+                "agent_id must be an agent id (a UUID), got {agent_id:?}"
+            ))
+        })
+}
+
 impl From<Shown> for ShowBlockedAnswer {
     fn from(shown: Shown) -> Self {
         Self {
@@ -466,7 +483,7 @@ impl LaunchBlocks {
     /// side by side.
     ///
     /// Never call it on the main thread or block the main thread on it: the reuse awaits a closure posted to the main thread
-    /// (`commands::launch_block::TauriBlockWindows::raise`), which would then never run.
+    /// (`pc::windows::block_window::TauriBlockWindows::raise`), which would then never run.
     // ADR-0497
     pub async fn show(
         &self,
@@ -480,16 +497,7 @@ impl LaunchBlocks {
         let _turn = turn.lock().await;
         let open = sync::lock(&self.ledger).entries.contains_key(agent);
         let held = if open { None } else { self.reasons.held(agent) };
-        let reasons = match held {
-            Some(held) => held,
-            None => {
-                self.source
-                    .launch_blocks(agent)
-                    .await
-                    .map_err(ShowRefusal::Source)?
-                    .reasons
-            }
-        };
+        let reasons = self.or_dry_run(agent, held).await?;
         if reasons.is_empty() {
             if let Some((label, view)) = self.replace_view(agent, None, &reasons) {
                 self.host.refresh(&label, &view);
@@ -533,6 +541,46 @@ impl LaunchBlocks {
             self.forget_window(&label);
         }
         self.open(agent, attached.name, reasons, anchor, focus)
+    }
+
+    /// The decision of [`Self::show`] for an app with one window, whose page shows the reasons in a dialog of its own: [`BlockedShown::Opened`]
+    /// = there is something to show and the caller shows it. No window is asked for and the ledger stays as it is.
+    // ADR-0551
+    pub async fn show_in_page(&self, agent: &str) -> Result<Shown, ShowRefusal> {
+        let reasons = self.or_dry_run(agent, self.reasons.held(agent)).await?;
+        let shown = if reasons.is_empty() {
+            BlockedShown::NotBlocked
+        } else {
+            let attached = self
+                .source
+                .attachments(agent)
+                .await
+                .map_err(ShowRefusal::Source)?;
+            // PRD R61 · SD20, as in `show`.
+            if attached.presets.is_empty() {
+                BlockedShown::NoWindow
+            } else {
+                BlockedShown::Opened
+            }
+        };
+        Ok(Shown { shown, reasons })
+    }
+
+    /// `held`, or what a start would be refused with now.
+    async fn or_dry_run(
+        &self,
+        agent: &str,
+        held: Option<Vec<Value>>,
+    ) -> Result<Vec<Value>, ShowRefusal> {
+        match held {
+            Some(held) => Ok(held),
+            None => Ok(self
+                .source
+                .launch_blocks(agent)
+                .await
+                .map_err(ShowRefusal::Source)?
+                .reasons),
+        }
     }
 
     /// Gives `agent`'s open window `reasons` (and `agent_name` when given) under a new revision — its label and new view, or
@@ -618,125 +666,6 @@ impl LaunchBlocks {
             .entries
             .retain(|_, entry| entry.label != label);
     }
-}
-
-// ── Placement ──────────────────────────────────────────────────────────────────────────────
-
-/// A window's client area in physical px and its scale factor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ClientFrame {
-    pub x: i32,
-    pub y: i32,
-    pub w: u32,
-    pub h: u32,
-    pub scale: f64,
-}
-
-fn usable(m: &MonitorArea) -> bool {
-    m.scale.is_finite() && m.scale > 0.0 && m.w > 0 && m.h > 0
-}
-
-fn holds(m: &MonitorArea, (x, y): (f64, f64)) -> bool {
-    x >= f64::from(m.x)
-        && x < f64::from(m.x) + f64::from(m.w)
-        && y >= f64::from(m.y)
-        && y < f64::from(m.y) + f64::from(m.h)
-}
-
-/// The usable monitor holding `point`, else the one nearest to it.
-fn nearest(monitors: &[MonitorArea], point: (f64, f64)) -> Option<MonitorArea> {
-    let distance = |m: &MonitorArea| {
-        let dx = (f64::from(m.x) - point.0)
-            .max(point.0 - (f64::from(m.x) + f64::from(m.w)))
-            .max(0.0);
-        let dy = (f64::from(m.y) - point.1)
-            .max(point.1 - (f64::from(m.y) + f64::from(m.h)))
-            .max(0.0);
-        dx * dx + dy * dy
-    };
-    let usable = monitors.iter().filter(|m| usable(m));
-    usable
-        .clone()
-        .find(|m| holds(m, point))
-        .or_else(|| usable.min_by(|a, b| distance(a).total_cmp(&distance(b))))
-        .copied()
-}
-
-/// The physical top-left of a block window of logical `size`, always inside a monitor (`None` = no usable monitor known — the
-/// builder's own place stands).
-/// - With a usable `frame` and an `anchor`: on the monitor of the row's own rectangle (nearest if none holds it), right of the
-///   row, or left of it when that monitor has no room on the right; top aligned with the row.
-/// - With a usable `frame` and no anchor: centred on the frame.
-/// - With no usable frame — none given, a minimized window (its client area reads about (-32000, -32000) and 0×0) or one no
-///   monitor holds: centred on `primary` (else the first usable monitor), and the anchor is dropped with its frame.
-/// The anchor unfolds with the frame's scale; the window is sized with its monitor's scale, so a row on a monitor with another
-/// DPI than the frame's is still met. Last, the window is clamped into its monitor — a huge but finite anchor lands at an edge.
-pub fn place_block_window(
-    anchor: Option<BlockAnchor>,
-    frame: Option<ClientFrame>,
-    monitors: &[MonitorArea],
-    primary: Option<MonitorArea>,
-    size: (f64, f64),
-) -> Option<(i32, i32)> {
-    let frame = frame.filter(|f| {
-        let centre = (
-            f64::from(f.x) + f64::from(f.w) / 2.0,
-            f64::from(f.y) + f64::from(f.h) / 2.0,
-        );
-        f.w > 0
-            && f.h > 0
-            && f.scale.is_finite()
-            && f.scale > 0.0
-            && monitors.iter().any(|m| usable(m) && holds(m, centre))
-    });
-    let (monitor, at) = match frame {
-        Some(f) => {
-            let s = f.scale;
-            match anchor {
-                Some(a) => {
-                    let left = f64::from(f.x) + a.x * s;
-                    let right = f64::from(f.x) + (a.x + a.w) * s;
-                    let top = f64::from(f.y) + a.y * s;
-                    let m = nearest(monitors, ((left + right) / 2.0, top + a.h * s / 2.0))?;
-                    let pw = size.0 * m.scale;
-                    let gap = ANCHOR_GAP * s;
-                    let x = if right + gap + pw <= f64::from(m.x) + f64::from(m.w) {
-                        right + gap
-                    } else {
-                        left - gap - pw
-                    };
-                    (m, (x, top))
-                }
-                None => {
-                    let centre = (
-                        f64::from(f.x) + f64::from(f.w) / 2.0,
-                        f64::from(f.y) + f64::from(f.h) / 2.0,
-                    );
-                    let m = nearest(monitors, centre)?;
-                    let at = (
-                        centre.0 - size.0 * m.scale / 2.0,
-                        centre.1 - size.1 * m.scale / 2.0,
-                    );
-                    (m, at)
-                }
-            }
-        }
-        None => {
-            let m = primary
-                .filter(usable)
-                .or_else(|| monitors.iter().find(|m| usable(m)).copied())?;
-            let at = (
-                f64::from(m.x) + (f64::from(m.w) - size.0 * m.scale) / 2.0,
-                f64::from(m.y) + (f64::from(m.h) - size.1 * m.scale) / 2.0,
-            );
-            (m, at)
-        }
-    };
-    let (pw, ph) = (size.0 * monitor.scale, size.1 * monitor.scale);
-    let (left, top) = (f64::from(monitor.x), f64::from(monitor.y));
-    let x = at.0.min(left + f64::from(monitor.w) - pw).max(left);
-    let y = at.1.min(top + f64::from(monitor.h) - ph).max(top);
-    Some((x.round() as i32, y.round() as i32))
 }
 
 #[cfg(test)]
@@ -1092,6 +1021,33 @@ mod tests {
         assert!(w.opened().is_empty());
     }
 
+    // ADR-0551: a phone's page shows them itself.
+    #[test]
+    fn asked_for_the_page_the_reasons_are_answered_and_no_window_is_touched() {
+        let w = world();
+        w.host.no_ui.store(true, Ordering::SeqCst);
+        w.attach("a");
+        w.hold("a", vec![row("yaml-syntax")]);
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("other")]);
+
+        // Twice: nothing is remembered as open, so the kept reasons are shown again.
+        for _ in 0..2 {
+            let shown = run(w.blocks.show_in_page("a")).unwrap();
+            assert_eq!(shown.shown, BlockedShown::Opened);
+            assert_eq!(shown.reasons, vec![row("yaml-syntax")]);
+        }
+        assert!(w.opened().is_empty());
+
+        w.attach("not-blocked");
+        let shown = run(w.blocks.show_in_page("not-blocked")).unwrap();
+        assert_eq!(shown.shown, BlockedShown::NotBlocked);
+
+        w.hold("no-preset", vec![row("working-folder-missing")]);
+        let shown = run(w.blocks.show_in_page("no-preset")).unwrap();
+        assert_eq!(shown.shown, BlockedShown::NoWindow);
+        assert_eq!(shown.reasons, vec![row("working-folder-missing")]);
+    }
+
     // PRD R61 · SD20: an agent with no library preset (only the Default slot, or nothing) never gets the window.
     #[test]
     fn a_blocked_agent_with_no_library_preset_gets_its_reasons_but_no_window() {
@@ -1348,187 +1304,6 @@ mod tests {
         ] {
             assert_eq!(ShowBlockedRefusal::from(refusal).code, "INTERNAL");
         }
-    }
-
-    // ── Placement ──
-
-    fn monitor(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorArea {
-        MonitorArea { x, y, w, h, scale }
-    }
-
-    const FRAME: ClientFrame = ClientFrame {
-        x: 100,
-        y: 50,
-        w: 1200,
-        h: 800,
-        scale: 1.0,
-    };
-    const SIZE: (f64, f64) = BLOCK_WINDOW_SIZE;
-
-    fn screen() -> MonitorArea {
-        monitor(0, 0, 1920, 1080, 1.0)
-    }
-
-    fn row_at(x: f64, y: f64, w: f64) -> BlockAnchor {
-        BlockAnchor { x, y, w, h: 24.0 }
-    }
-
-    #[test]
-    fn an_anchored_window_sits_right_of_the_row_top_aligned() {
-        let at = place_block_window(
-            Some(row_at(0.0, 200.0, 250.0)),
-            Some(FRAME),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((100 + 250 + 4, 50 + 200)));
-    }
-
-    #[test]
-    fn an_anchored_window_with_no_room_on_the_right_goes_left_of_the_row() {
-        let frame = ClientFrame {
-            x: 1000,
-            w: 800,
-            ..FRAME
-        };
-        let at = place_block_window(
-            Some(row_at(500.0, 0.0, 200.0)),
-            Some(frame),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((1000 + 500 - 4 - 420, 50)));
-    }
-
-    // A row ending at the monitor's right edge: the monitor is the row's own, so the window flips left and stays on screen.
-    #[test]
-    fn a_row_ending_at_the_monitors_right_edge_flips_the_window_left_on_that_monitor() {
-        let frame = ClientFrame {
-            x: 0,
-            y: 0,
-            w: 1920,
-            h: 1040,
-            scale: 1.0,
-        };
-        let at = place_block_window(
-            Some(row_at(1700.0, 300.0, 218.0)),
-            Some(frame),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((1700 - 4 - 420, 300)));
-    }
-
-    #[test]
-    fn without_an_anchor_the_window_is_centred_on_the_frame() {
-        let at = place_block_window(None, Some(FRAME), &[screen()], None, SIZE);
-        assert_eq!(at, Some((100 + 600 - 210, 50 + 400 - 260)));
-    }
-
-    // DPI: the anchor is unfolded with the frame's scale, the window is sized with the scale of the monitor it lands on.
-    #[test]
-    fn the_anchor_uses_the_frames_scale_and_the_size_the_landing_monitors() {
-        let frame = ClientFrame {
-            scale: 1.5,
-            ..FRAME
-        };
-        let monitors = [
-            monitor(0, 0, 1920, 1080, 1.5),
-            monitor(1920, 0, 1920, 1080, 1.0),
-        ];
-        let at = place_block_window(
-            Some(row_at(0.0, 100.0, 200.0)),
-            Some(frame),
-            &monitors,
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((100 + 306, 50 + 150)));
-
-        let frame = ClientFrame {
-            scale: 2.0,
-            ..FRAME
-        };
-        let (_, y) = place_block_window(
-            Some(row_at(0.0, 950.0, 200.0)),
-            Some(frame),
-            &[monitor(0, 0, 3840, 2160, 2.0)],
-            None,
-            SIZE,
-        )
-        .unwrap();
-        assert_eq!(y, 2160 - 1040);
-    }
-
-    // A minimized main reads about (-32000, -32000) and 0×0: treated as no frame — centred on the primary monitor, on screen.
-    #[test]
-    fn a_minimized_or_unheld_frame_centres_the_window_on_the_primary_monitor() {
-        let primary = monitor(1920, 0, 2560, 1440, 1.0);
-        let monitors = [screen(), primary];
-        let centred = Some((1920 + (2560 - 420) / 2, (1440 - 520) / 2));
-        let minimized = ClientFrame {
-            x: -32000,
-            y: -32000,
-            w: 0,
-            h: 0,
-            scale: 1.0,
-        };
-        let anchor = Some(row_at(10.0, 10.0, 100.0));
-        assert_eq!(
-            place_block_window(anchor, Some(minimized), &monitors, Some(primary), SIZE),
-            centred
-        );
-        let unheld = ClientFrame {
-            x: -32000,
-            y: -32000,
-            ..FRAME
-        };
-        assert_eq!(
-            place_block_window(None, Some(unheld), &monitors, Some(primary), SIZE),
-            centred
-        );
-        assert_eq!(
-            place_block_window(None, None, &monitors, Some(primary), SIZE),
-            centred
-        );
-        // No primary known: the first usable monitor.
-        assert_eq!(
-            place_block_window(None, None, &monitors, None, SIZE),
-            Some(((1920 - 420) / 2, (1080 - 520) / 2))
-        );
-        assert_eq!(place_block_window(None, None, &[], None, SIZE), None);
-    }
-
-    #[test]
-    fn a_huge_but_finite_anchor_is_clamped_into_the_nearest_monitor() {
-        let at = place_block_window(
-            Some(row_at(1.0e7, 1.0e7, 10.0)),
-            Some(FRAME),
-            &[screen()],
-            None,
-            SIZE,
-        );
-        assert_eq!(at, Some((1920 - 420, 1080 - 520)));
-        let frame = ClientFrame {
-            x: 0,
-            y: 10,
-            w: 100,
-            h: 100,
-            scale: 1.0,
-        };
-        assert_eq!(
-            place_block_window(
-                None,
-                Some(frame),
-                &[monitor(0, 0, 1000, 1000, 1.0)],
-                None,
-                SIZE
-            ),
-            Some((0, 0))
-        );
     }
 
     #[test]

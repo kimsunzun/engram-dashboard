@@ -100,6 +100,10 @@ function parseBand(raw: unknown): Band | null {
   if (band.kind === 'version') return { kind: 'version', can_stop: band.can_stop === true }
   if (band.kind === 'account') return { kind: 'account', unverified: band.unverified === true }
   if (band.kind === 'volume') return { kind: 'volume', unreadable: band.unreadable === true }
+  if (band.kind === 'no_pc_added') return { kind: 'no_pc_added' }
+  if (band.kind === 'not_added') return { kind: 'not_added', removed: band.removed === true }
+  if (band.kind === 'access_off') return { kind: 'access_off' }
+  if (band.kind === 'other_version') return { kind: 'other_version', older: band.older === 'app' || band.older === 'pc' ? band.older : null }
   console.warn(`[TauriTransport] unknown connection band '${String(band.kind)}' — treated as not connected`)
   return { kind: 'not_connected', refused: false }
 }
@@ -114,7 +118,9 @@ function sameBand(a: Band | null, b: Band | null): boolean {
   if (a.kind === 'version' && b.kind === 'version') return a.can_stop === b.can_stop
   if (a.kind === 'account' && b.kind === 'account') return a.unverified === b.unverified
   if (a.kind === 'volume' && b.kind === 'volume') return a.unreadable === b.unreadable
-  return false
+  if (a.kind === 'not_added' && b.kind === 'not_added') return a.removed === b.removed
+  if (a.kind === 'other_version' && b.kind === 'other_version') return a.older === b.older
+  return a.kind === b.kind && (a.kind === 'no_pc_added' || a.kind === 'access_off')
 }
 
 export class TauriTransport implements Transport {
@@ -291,6 +297,12 @@ export class TauriTransport implements Transport {
           })
         }),
       )
+      // ADR-0563: the payload is the agent id alone.
+      registered.push(
+        await listen<string>('output-lost', (e) => {
+          this.messageCb?.({ kind: 'control', event: { OutputLost: { agent_id: e.payload } } })
+        }),
+      )
       // ADR-0426: bare — the payload carries nothing.
       registered.push(
         await listen<unknown>('library-changed', () => {
@@ -339,6 +351,12 @@ export class TauriTransport implements Transport {
             kind: 'control',
             event: { PeerAgentsUpdated: { agents: e.payload } },
           })
+        }),
+      )
+      // ADR-0554: bare — a phone was given another PC. The shell sends it after the old link's `down` and before anything of the new daemon.
+      registered.push(
+        await listen<unknown>('daemon-replaced', () => {
+          this.messageCb?.({ kind: 'control', event: { DaemonReplaced: {} } })
         }),
       )
       // ★Connection state sync (single source of truth)★: the Rust connection task emits this on a transition (connected/reconnecting/down); the frontend changes state only through it.

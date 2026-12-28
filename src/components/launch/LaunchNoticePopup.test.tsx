@@ -20,6 +20,8 @@ import { useAgentStore } from '../../store/agentStore'
 import { BottomRightColumn } from '../ui/BottomRightColumn'
 import { useModalLayer } from '../ui/modalStack'
 import { LAUNCH_NOTICE_HIDE_MS } from './LaunchNoticePopup'
+import { answerBack } from '../../device/backLayers'
+import { topmostOpenPopup } from '../../keymap/openPopups'
 
 const ROW = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: a skipped' }
 const ROW2 = { code: 'some-future-code', args: {}, line: null, text: 'Notice: from a newer daemon' }
@@ -566,6 +568,19 @@ describe('LaunchNoticePopup — closing and the focus', () => {
     act(() => closeOf('a1').focus())
     fireEvent.keyDown(popupOf('a1')!, { key: 'Escape' })
     expect(popups()).toHaveLength(0)
+    expect(document.activeElement).toBe(behind)
+  })
+
+  it('Back closes the newest one; neither it nor Esc elsewhere is a popup the PC\'s Esc key closes', () => {
+    const behind = mount()
+    behind.focus()
+    show('a1')
+    show('a2')
+    // ADR-0530: a notice listed there would take Esc from a terminal.
+    expect(topmostOpenPopup()).toBeUndefined()
+    act(() => void answerBack())
+    expect(popupOf('a2')).toBeNull()
+    expect(popupOf('a1')).not.toBeNull()
     expect(document.activeElement).toBe(behind)
   })
 

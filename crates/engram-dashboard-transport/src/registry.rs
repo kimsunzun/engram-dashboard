@@ -236,6 +236,7 @@ impl<W: Wire> Registry<W> {
             info: _,
             upgraded_at,
             permit,
+            pass: _,
         } = accepted;
         debug_assert!(
             upgraded_at <= self.inner.clock.now(),

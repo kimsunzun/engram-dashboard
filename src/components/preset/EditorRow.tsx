@@ -213,6 +213,7 @@ function DimReason({ rect, text }: { rect: Rect; text: string }) {
   return (
     <PopupSurface
       tooltip
+      onBack="not-a-layer"
       role="tooltip"
       data-dim-reason=""
       anchor={{ kind: 'side', side: 'bottom', rect }}

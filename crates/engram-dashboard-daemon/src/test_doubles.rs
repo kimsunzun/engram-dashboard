@@ -44,6 +44,10 @@ impl FrameRx {
     pub(crate) fn try_recv(&mut self) -> Result<Frame, mpsc::error::TryRecvError> {
         self.0.try_recv().map(|queued| queued.frame)
     }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
 }
 
 pub(crate) fn frame_channel(capacity: usize) -> (FrameTx, FrameRx) {

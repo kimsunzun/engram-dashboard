@@ -4,6 +4,7 @@
 // ADR-0420
 
 import type { LibraryKind, LibraryListOk, LibraryNewFileArgs, ReasonRow } from '../../../api/busTypes'
+import { isPhone } from '../../../device/phone'
 import type { LibraryItemKind } from '../kindIcon'
 import type { LibrarySortColumn } from '../libraryActions'
 
@@ -193,7 +194,8 @@ export function sortItems(
 export function doubleClickAction(item: ListItem): 'enter' | 'open' | null {
   if (item.folderish) return 'enter'
   if (item.kind === 'Preset' || item.problem?.code === 'path-through-link') return null
-  return 'open'
+  // A phone has no local copy of a PC's file to open.
+  return isPhone() ? null : 'open'
 }
 
 /** The parts of `text` matching `query` (case-insensitive, every occurrence), for highlighting a search hit. */

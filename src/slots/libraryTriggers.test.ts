@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionState } from '../api/agentClient'
+import { useAgentStore } from '../store/agentStore'
 import { libraryTriggers, type TriggerClient } from './libraryTriggers'
 import { startGraphSource } from './reference-graph/graphSource'
 
@@ -31,8 +32,8 @@ function fakeClient(state: ConnectionState = 'connected') {
       return () => subs.connection.delete(cb)
     },
   }
-  const emit = (set: Set<Cb>) => {
-    for (const cb of set) (cb as () => void)()
+  const emit = (set: Set<Cb>, list: unknown[] = []) => {
+    for (const cb of set) (cb as (list: unknown[]) => void)(list)
   }
   const setState = (s: ConnectionState) => {
     current = s
@@ -88,6 +89,38 @@ describe('libraryTriggers — every trigger re-fetches', () => {
     s.emit(s.subs.agents)
     await flush()
     expect(s.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  // ADR-0555: a phone gets such a list after every resize of a terminal on the PC.
+  it('an agent list that differs in terminal sizes only re-fetches nothing, one that differs in anything else does', async () => {
+    const agent = { id: 'a', name: 'one', cwd: 'C:/w', status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }
+    const s = await setup()
+    s.emit(s.subs.agents, [agent])
+    await flush()
+    expect(s.fetch).toHaveBeenCalledTimes(2)
+    s.emit(s.subs.agents, [{ ...agent, cols: 120, rows: 40 }])
+    await flush()
+    expect(s.fetch).toHaveBeenCalledTimes(2)
+    s.emit(s.subs.agents, [{ ...agent, cols: 100, name: 'two' }])
+    await flush()
+    expect(s.fetch).toHaveBeenCalledTimes(3)
+    // The same list once more is no news of sizes: it re-fetches as before.
+    s.emit(s.subs.agents, [{ ...agent, cols: 100, name: 'two' }])
+    await flush()
+    expect(s.fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('a viewer opened later compares with the list the window has', async () => {
+    const agent = { id: 'a', name: 'one', cwd: 'C:/w', status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }
+    useAgentStore.setState({ agents: [agent] as never, agentsLoaded: true })
+    try {
+      const s = await setup()
+      s.emit(s.subs.agents, [{ ...agent, cols: 120 }])
+      await flush()
+      expect(s.fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      useAgentStore.setState({ agents: [], agentsLoaded: false })
+    }
   })
 
   it('profile-list-updated', async () => {

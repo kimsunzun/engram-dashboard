@@ -34,12 +34,15 @@ impl FakeSource {
 }
 
 impl PeerStateSource for FakeSource {
-    fn state(&self) -> PeerState {
+    fn state(&self, reader: Reader) -> PeerState {
         let n = self.builds.fetch_add(1, Ordering::SeqCst);
         PeerState {
             state: "ready".into(),
             reason: None,
-            id: Some(format!("build-{n}")),
+            id: Some(match reader {
+                Reader::App => format!("build-{n}"),
+                Reader::Phone => format!("phone-build-{n}"),
+            }),
             addresses: vec![],
             network: None,
             name: None,
@@ -47,6 +50,8 @@ impl PeerStateSource for FakeSource {
             endpoint_error: None,
             pcs: vec![],
             knocks: vec![],
+            phone_access: false,
+            phones: vec![],
             nearby: vec![],
             requests: vec![],
             actions: vec![],
@@ -75,8 +80,69 @@ impl PeerStateSource for FakeSource {
 
 fn conn(hub: &PeerStateHub, id: ConnId) -> FrameRx {
     let (tx, rx) = frame_channel(16);
-    hub.attach(id, Arc::new(FakeFrameSink::new(tx)));
+    hub.attach(id, &ConnOrigin::App, Arc::new(FakeFrameSink::new(tx)));
     rx
+}
+
+fn phone(hub: &PeerStateHub, id: ConnId) -> FrameRx {
+    let (tx, rx) = frame_channel(16);
+    let admission =
+        crate::phone::admission::AdmissionBook::new().admit(crate::link::peer::testing::pc(0x77));
+    hub.attach(
+        id,
+        &ConnOrigin::Phone(admission),
+        Arc::new(FakeFrameSink::new(tx)),
+    );
+    rx
+}
+
+/// ADR-0553 decision 4: a phone gets the state written for a phone and the agents' rows, and with only phones subscribed the questions stay
+///   with the OS dialog.
+#[tokio::test]
+async fn a_phone_gets_its_own_state_and_never_takes_the_questions() {
+    let hub = PeerStateHub::new();
+    let source = FakeSource::new();
+    hub.bind(source.clone());
+    let mut phone = phone(&hub, 1);
+    hub.replace(1, true, true);
+    assert!(!hub.takes_questions(), "only a phone is connected");
+    assert_eq!(source.routes(), 0);
+    hub.send_once().await;
+    match events(&mut phone).as_slice() {
+        [AgentEvent::PeerStateUpdated { state }, AgentEvent::PeerAgentsUpdated { .. }] => {
+            assert!(state.id.as_deref().unwrap().starts_with("phone-build-"));
+        }
+        other => panic!("the state for a phone, then the rows: {other:?}"),
+    }
+
+    let mut app = conn(&hub, 2);
+    hub.replace(2, true, false);
+    assert!(hub.takes_questions());
+    hub.send_once().await;
+    assert!(states(&mut app)[0]
+        .id
+        .as_deref()
+        .unwrap()
+        .starts_with("build-"));
+    assert!(states(&mut phone)[0]
+        .id
+        .as_deref()
+        .unwrap()
+        .starts_with("phone-build-"));
+    hub.detach(2);
+    assert!(!hub.takes_questions(), "the app left, the phone stays");
+    assert_eq!(source.routes(), 2);
+}
+
+fn events(rx: &mut FrameRx) -> Vec<AgentEvent> {
+    let mut out = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        let Frame::Text(text) = frame else {
+            panic!("only text frames are sent");
+        };
+        out.push(serde_json::from_str(&text).expect("an event"));
+    }
+    out
 }
 
 fn states(rx: &mut FrameRx) -> Vec<PeerState> {
@@ -164,7 +230,7 @@ async fn subscribing_and_each_change_send_the_current_state() {
     task.abort();
 }
 
-/// ADR-0468: the questions go to the app while any connection is subscribed (its UI built) — on screen or not.
+/// ADR-0468: the questions go to the app while any connection of the PC's app is subscribed (its UI built) — on screen or not.
 #[test]
 fn the_app_route_holds_while_any_connection_is_subscribed() {
     let hub = PeerStateHub::new();

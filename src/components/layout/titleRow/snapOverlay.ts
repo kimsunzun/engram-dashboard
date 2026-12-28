@@ -11,7 +11,7 @@ import { useEffect, useState, type RefObject } from 'react'
 export const CMD_REPORT_MAX_BUTTON_RECT = 'report_max_button_rect'
 export const EVT_SNAP_HOVER = 'window:snap-hover'
 
-/** Client physical px rectangle — the same shape as shell `commands::snap_overlay::MaxButtonRect`. */
+/** Client physical px rectangle — the same shape as shell `pc::commands::snap_overlay::MaxButtonRect`. */
 export interface PhysRect {
   x: number
   y: number

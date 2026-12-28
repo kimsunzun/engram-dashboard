@@ -125,6 +125,13 @@ afterEach(() => {
 })
 
 describe('LibraryTreePane — mounts and their states (PRD R8 · R43)', () => {
+  // The shell rejects a command it could not send with bare text, no `Error`.
+  it('a read that did not get out says why', async () => {
+    daemon.busCommand.mockRejectedValue('not connected')
+    render(pane(viewOf({}), []))
+    await waitFor(() => expect(document.body.textContent).toContain('The folders could not be read: not connected'))
+  })
+
   it('lists the user mounts, then the built-in last with its own row, whatever order the daemon answers', async () => {
     await shown(viewOf(), [builtin, mount('team'), mount('mine')], 'team')
     expect(rowIds()).toEqual(['team', 'mine', 'built-in'])

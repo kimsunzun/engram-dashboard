@@ -327,7 +327,7 @@ pub struct SplitRatioApplied {
 ///
 /// - `frame_insets`: the four inner border widths of the area frame (CSS px). They are **measured values** — fractions can occur depending on scale.
 ///   Each value must be finite and `0 ≤ v ≤ 64`.
-/// - `min_pane_px`: the minimum area size (CSS px). It is not a measurement but a **policy constant** of the screen, and its only source of truth is
+/// - `min_pane_px`: the minimum area size (CSS px). It is not a measurement but a **policy value** of the screen (larger where the main pointer is a finger), and its only source of truth is
 ///   the screen — the shell only receives and uses it and keeps no constant of its own. Must be `1 ≤ v ≤ 1000`.
 ///
 /// If out of range the shell refuses (`Err`) and keeps that window's previous value. A report neither raises version nor notifies

@@ -3917,7 +3917,8 @@ impl AgentManager {
         )
     }
 
-    pub fn resize(&self, agent_id: AgentId, cols: u16, rows: u16) -> Result<(), PtyError> {
+    /// `true` = the size is another one now ([`AgentSession::resize`]).
+    pub fn resize(&self, agent_id: AgentId, cols: u16, rows: u16) -> Result<bool, PtyError> {
         self.get_session(agent_id)?.resize(cols, rows)
     }
 

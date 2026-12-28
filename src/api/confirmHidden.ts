@@ -12,7 +12,7 @@ import { settingsClient, type SetOutcome, type SettingsClient } from './settings
 export const CONFIRM_HIDDEN_KEY = 'confirm.hidden'
 
 /** The ids the shell accepts in the set — the same list as the key's `Kind::IdSet` in `registry.rs` (pinned by `confirmHidden.test.ts`).
- *  `app.quit` is the shell's own tray Quit confirmation (`src-tauri/src/tray/quit.rs`). */
+ *  `app.quit` is the shell's own tray Quit confirmation (`src-tauri/src/pc/tray/quit.rs`). */
 export const CONFIRM_IDS = ['app.quit', 'detach-default', 'mount-remove'] as const
 export type ConfirmId = (typeof CONFIRM_IDS)[number]
 

@@ -3,6 +3,7 @@
 // ★DOM-free★: pure Map/functions so it is unit-tested headless; DOM/Tauri dependence lives in the command handlers.
 
 import type { SlotContent } from '../api/layoutTypes'
+import { isPhone } from '../device/phone'
 import { getCommand } from './registry'
 
 export type SlotMenuTarget = SlotContent['type'] | '*'
@@ -46,6 +47,8 @@ export interface SlotMenuItem {
   enabled?: (ctx: SlotMenuCtx) => boolean
   /** It removes or ends something: red text (ui-rules R34). Closing or clearing a slot is not one — its agent keeps running. Not for containers. */
   danger?: boolean
+  /** ADR-0551: it needs what only a PC's shell has, such as a second window — left out on a phone, at the top level only. */
+  pcOnly?: boolean
 }
 
 /** buildSlotMenu output: items the renderer uses as is. A container (children present) is not run; its children unfold as a hover flyout. */
@@ -221,7 +224,8 @@ function resolveContainer(item: SlotMenuItem, contentType: SlotContent['type'], 
 export function buildSlotMenu(contentType: SlotContent['type']): ResolvedSlotMenuItem[] {
   const merged: SlotMenuItem[] = [...(contributions.get('*') ?? []), ...(contributions.get(contentType) ?? [])]
 
-  const visible = merged.filter(item => !(item.hideOn?.includes(contentType) ?? false))
+  const phone = isPhone()
+  const visible = merged.filter(item => !(item.hideOn?.includes(contentType) ?? false) && !(phone && item.pcOnly))
 
   const sorted = visible.slice().sort(compareItems)
 

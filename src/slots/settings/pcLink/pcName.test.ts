@@ -4,7 +4,7 @@
 //   `MAX_NAME_BYTES` and the ranges must equal this side's, and this side's classes must refuse exactly what Rust's do.
 import { describe, expect, it } from 'vitest'
 
-import { INVISIBLE, MAX_NAME_BYTES, pcNameError } from './pcName'
+import { INVISIBLE, MAX_NAME_BYTES, pcNameError, phoneNameError } from './pcName'
 
 // Only this file uses Node standard modules — a file-scope ambient declaration (the `src/store/chatStyleStore.test.ts` way).
 declare function require(id: string): {
@@ -52,6 +52,22 @@ const CHECK_NAME = [
   ');',
   '}',
   'Ok(())',
+  '}',
+]
+const CHECK_PHONE_NAME = [
+  'fn check_phone_name(name: &str) -> Result<(), String> {',
+  'if name.is_empty() {',
+  'return Err("a phone name is required".to_string());',
+  '}',
+  "if name.starts_with(' ') || name.ends_with(' ') {",
+  'return Err("a phone name does not start or end with a space".to_string());',
+  '}',
+  'if name.len() > MAX_NAME_BYTES {',
+  'return Err(format!("a phone name is at most {MAX_NAME_BYTES} bytes"));',
+  '}',
+  "check_name(&name.replace(' ', \"\")).map_err(|_| {",
+  '"a phone name has no \'@\', no white space but plain spaces, and no control or invisible formatting characters".to_string()',
+  '})',
   '}',
 ]
 const IS_INVISIBLE = [
@@ -167,12 +183,29 @@ describe('pcNameError', () => {
   })
 })
 
+describe('phoneNameError', () => {
+  it('takes plain spaces between the words, and refuses the rest of what a PC name may not have', () => {
+    expect(phoneNameError('Galaxy S24')).toBeNull()
+    expect(phoneNameError('')).toBeNull()
+    // A no-break space and a zero-width space.
+    expect(phoneNameError(`a${String.fromCodePoint(0xa0)}b`)).toBe('phones.nameCharacters')
+    expect(phoneNameError(`home${String.fromCodePoint(0x200b)}`)).toBe('phones.nameCharacters')
+    expect(phoneNameError('me@home')).toBe('phones.nameCharacters')
+  })
+
+  it('counts the spaces in the limit, as the daemon does', () => {
+    expect(phoneNameError(`a${' '.repeat(MAX_NAME_BYTES - 2)}b`)).toBeNull()
+    expect(phoneNameError(`a${' '.repeat(MAX_NAME_BYTES - 1)}b`)).toBe('pcLink.nameTooLong')
+  })
+})
+
 describe('the promise to trusted.rs', () => {
   const source = readFileSync(join(process.cwd(), TRUSTED_RS), 'utf8')
 
   it('check_name and is_invisible are the reviewed copies', () => {
     expect(rustFn(source, 'check_name')).toEqual(CHECK_NAME)
     expect(rustFn(source, 'is_invisible')).toEqual(IS_INVISIBLE)
+    expect(rustFn(source, 'check_phone_name')).toEqual(CHECK_PHONE_NAME)
   })
 
   it('MAX_NAME_BYTES is the daemon constant', () => {

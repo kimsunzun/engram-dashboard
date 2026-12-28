@@ -8,8 +8,9 @@
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { AgentClient, ConnectionState } from '../api/agentClient'
 import { agentClient, getDaemonControl } from '../api/clientFactory'
-import { bandText, bandView } from '../api/connectionBand'
+import { bandText, shownBand } from '../api/connectionBand'
 import { t } from '../i18n'
+import { usePhoneLinkStore } from '../store/phoneLinkStore'
 import { MAIN_WINDOW_LABEL, readWindowLabelFromHash } from '../store/viewStore'
 import { register } from './registry'
 
@@ -28,7 +29,7 @@ export interface ConnectionCommandDeps {
 
 function statusReply(client: AgentClient): ConnectionStatusReply {
   const band = client.connectionBand
-  const view = bandView(band, client.connectionError)
+  const view = shownBand(client.connectionState, band, client.connectionError, usePhoneLinkStore.getState())
   return { state: client.connectionState, band, text: view === null ? null : bandText(view) }
 }
 

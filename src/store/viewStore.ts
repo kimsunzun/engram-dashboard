@@ -105,8 +105,8 @@ interface ViewState {
   /** Changes the active tab of window `window` (that window only). */
   switchTab: (window: string, viewId: string) => Promise<void>
   /**
-   * Switches to `viewId` only when the active tab of window `window` is `expect` — `true` if switched, `false` if the active tab differs. Errors as `switchTab`. Only for restoring the original selection of a tab drag
-   * (TRD S21-slot-docking §4-6 — does not overwrite a tab the user or LLM picked before the restore arrives). ★Not put on the LLM surface★ — the LLM uses `tab.switch` (TRD §3-6).
+   * Switches to `viewId` only when the active tab of window `window` is `expect` — `true` if switched, `false` if the active tab differs. Errors as `switchTab`. Only for restoring the original selection after a tab drag
+   * or a new tab that could not be filled (TRD S21-slot-docking §4-6 — does not overwrite a tab the user or LLM picked before the restore arrives). ★Not put on the LLM surface★ — the LLM uses `tab.switch` (TRD §3-6).
    */
   switchTabIf: (window: string, viewId: string, expect: string) => Promise<boolean>
   /**

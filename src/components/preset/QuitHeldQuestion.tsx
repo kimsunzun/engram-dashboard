@@ -196,6 +196,7 @@ export default function QuitHeldQuestion() {
         appearedByItself
         title={t('presetDrafts.stillSavingTitle', { name })}
         onEscape={cancel}
+        onBack={cancel}
         actions={
           <Button testId="quit-held-saving-cancel" onClick={cancel}>
             {t('confirm.cancel')}

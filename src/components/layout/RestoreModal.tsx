@@ -68,6 +68,7 @@ export default function RestoreModal({ status, onAnswer }: Props) {
       title={t('restore.title')}
       maxWidth={440}
       appearedByItself
+      onBack="must-answer"
       actions={
         <>
           <WaitButton {...answer(false)} label={t('restore.reject')} busyLabel={t('restore.rejecting')} />

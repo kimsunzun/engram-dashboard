@@ -150,6 +150,7 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         AgentEvent::Hello { .. }
         | AgentEvent::SubscribeAck { .. }
         | AgentEvent::SubscribeFailed { .. }
+        | AgentEvent::OutputLost { .. }
         | AgentEvent::Output { .. }
         | AgentEvent::ReplayComplete { .. }
         | AgentEvent::StatusChanged { .. }

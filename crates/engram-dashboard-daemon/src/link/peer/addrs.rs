@@ -1,14 +1,14 @@
 //! The last direct addresses each listed PC was reached at, and when this PC last linked with it — `peer-addrs.<account>.<machine>.json`
 //!   in the daemon state folder, beside the trusted list. Dialing tries these addresses beside the relay map (ADR-0464 decision 3), and
-//!   the time is a PC row's "last connected".
+//!   the time is a PC row's "last connected". A listed phone has an entry too, with the time only (ADR-0552): it always dials.
 //!
 //! ★Not trust data★: the file is not signed and nothing here decides who a PC is — a planted address can only fail a dial, because QUIC
 //!   checks the other PC's key (ADR-0464 decision 4). Its own file rules are base `file`'s (version key, cap, a newer version or a failed
 //!   read = left alone, corrupt = set aside on the first write, the overwrite decision made again right before every write); an entry that
 //!   does not read is dropped, never the whole file. Bounded: at most [`MAX_ADDRS`] addresses per PC, newest first, and only listed PCs
-//!   (the runtime drops a removed PC's entry). Rewritten only when what it holds changes.
+//!   and phones (the runtime drops a removed one's entry). Rewritten only when what it holds changes.
 
-// ADR-0464, ADR-0291
+// ADR-0464, ADR-0291, ADR-0552
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -119,7 +119,7 @@ impl AddrBook {
         self.pcs.entry(id).or_default().last_connected_ms = Some(at_ms);
     }
 
-    /// Keeps only the PCs `listed` says yes to. Returns whether any went.
+    /// Keeps only the PCs and phones `listed` says yes to. Returns whether any went.
     pub(crate) fn retain(&mut self, listed: impl Fn(&PeerId) -> bool) -> bool {
         let before = self.pcs.len();
         self.pcs.retain(|id, _| listed(id));

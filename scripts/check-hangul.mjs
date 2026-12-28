@@ -11,7 +11,7 @@
 //   Korean tooling), `**/fixtures/*.jsonl` (recorded transcripts), and binary files (a binary extension or a NUL byte).
 // Allowed Hangul:
 //   - `src/i18n/ko.ts` — anywhere except comments (the Korean UI table).
-//   - `src-tauri/src/ui_text.rs` — inside string literals on lines that contain `Lang::Ko` (the Korean arms).
+//   - `src-tauri/src/ui_text.rs` · `src-tauri/src/pc/ui_text.rs` — inside string literals on lines that contain `Lang::Ko` (the Korean arms).
 //   - a line carrying `hangul-ok`, and the lines between a `hangul-ok-begin` and a `hangul-ok-end` comment line (a
 //     comment that starts with the marker — `// hangul-ok-begin …`, `# hangul-ok-end`; prose that only mentions a
 //     marker opens nothing). An unterminated `hangul-ok-begin` is itself a hit, so a stray marker cannot open the rest
@@ -375,7 +375,7 @@ export function checkText(rel, text, names = []) {
   if (!HANGUL.test(masked)) return []
 
   const isKo = rel === 'src/i18n/ko.ts'
-  const isUiText = rel === 'src-tauri/src/ui_text.rs'
+  const isUiText = rel === 'src-tauri/src/ui_text.rs' || rel === 'src-tauri/src/pc/ui_text.rs'
   let kind = null
   if (isKo) {
     kind = lexJs(masked)

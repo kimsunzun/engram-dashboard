@@ -17,6 +17,7 @@ import type { SplitRatioApplied, SplitRatioOutcome, SplitRect, ViewSnapshot } fr
 import { useViewStore } from '../../store/viewStore'
 import { COMMIT_PULL_DELAY_MS, MIN_PANE_PX, ratioRange, remapRects } from './splitPreview'
 import { useSplitDrag } from './useSplitDrag'
+import { mainPointer } from '../../device/testing/finger'
 import { __resetCanvasReportForTest, getCanvasReport, submitCanvasSize } from './windowCanvasReport'
 
 const VIEW = 'v1'
@@ -186,6 +187,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -618,6 +620,14 @@ describe('useSplitDrag — allowed range', () => {
     // L of sp-c = 100 × 0.5 = 50
     expect(props(r, 'sp-c').range).toBeNull()
     expect(props(r, 'sp-a').range).toEqual(rangeFor(100, 1))
+  })
+
+  it('under a finger each side keeps the ⋮ strip and the minimum under it, as the shell is told', async () => {
+    mainPointer('finger')
+    const r = mount()
+    await reportCanvas(1000, 500)
+    expect(props(r, 'sp-b').range).toEqual(ratioRange({ ratioMin: 0.1, ratioMax: 0.9, minPanePx: 48 + MIN_PANE_PX, axisPx: 500, boxExtent: 1 }))
+    expect(props(r, 'sp-b').range!.lo * 500).toBeCloseTo(48 + MIN_PANE_PX)
   })
 
   it('it is locked if there is neither report nor root, if the root has 0 size, or if the split id is not in the snapshot', async () => {

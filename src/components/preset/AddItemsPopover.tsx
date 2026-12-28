@@ -35,6 +35,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk, PresetCheckArgs, PresetCheckOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
+import { useRowHeight } from '../../device/pointer'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
@@ -247,6 +248,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
       data-engram-overlay="1"
       style={POPOVER_STYLE}
       onTabHidden={() => onClose('tabHidden')}
+      onBack={() => onClose('escape')}
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
     >
@@ -296,6 +298,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
 function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) | null; focusField: () => void; onEscape: () => void }) {
   const label = t('presetEditorC.builtInGroup')
   const added = onPick === null
+  const rowHeight = useRowHeight(SEARCH_ROW_HEIGHT)
   return (
     <div role="group" aria-label={label} className="flex min-w-0 flex-col pb-1">
       <p className="px-2 pb-0.5 text-muted">{label}</p>
@@ -305,7 +308,7 @@ function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) |
         title={added ? t('presetEditorC.alreadyAdded') : BUILT_IN_DEFAULT}
         className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-left hover:bg-[var(--row-hover-bg)]"
         style={{
-          height: SEARCH_ROW_HEIGHT,
+          height: rowHeight,
           ...(added ? DIMMED : {}),
         }}
         // A press keeps the focus in the search field, as a result row's does.

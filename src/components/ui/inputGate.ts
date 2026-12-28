@@ -52,6 +52,8 @@ function refuse(e: SyntheticEvent): void {
 export interface InputGate {
   /** The second runs, or waits to run — for the look (`PressHoldContext`). */
   held: boolean
+  /** Whether it refuses a press at this moment, whatever the last render shows. */
+  holding: () => boolean
   /** Counts the questions: moves when `questionKey` does. */
   question: number
   /** The dialog is on the modal stack; `sinceOther` = how long ago (ms) another modal of this window was open, 0 = one is. */
@@ -164,6 +166,7 @@ export function useInputGate({
 
   return {
     held,
+    holding,
     question: nth,
     registered: sinceOther => {
       // Once: Strict Mode registers the same dialog again.

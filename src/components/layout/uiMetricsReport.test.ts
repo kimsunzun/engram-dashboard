@@ -8,7 +8,8 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args),
 }))
 
-import { MIN_PANE_PX } from './splitPreview'
+import { mainPointer } from '../../device/testing/finger'
+import { MIN_PANE_PX, minPanePx } from './splitPreview'
 import { __resetUiMetricsReportForTest, measureUiMetrics, reportUiMetrics } from './uiMetricsReport'
 
 const reportCalls = () => invokeMock.mock.calls.filter(c => c[0] === 'report_ui_metrics')
@@ -43,6 +44,7 @@ afterEach(() => {
   errorSpy.mockRestore()
   warnSpy.mockRestore()
   document.body.innerHTML = ''
+  vi.unstubAllGlobals()
 })
 
 describe('measureUiMetrics', () => {
@@ -74,6 +76,29 @@ describe('reportUiMetrics', () => {
     await reportUiMetrics(borderEl())
     await reportUiMetrics(borderEl('2px', '2px', '2px', '2px'))
     expect(reportCalls()).toHaveLength(1)
+  })
+
+  it('with a finger as the main pointer the minimum is the ⋮ strip more, and a pointer that changes is told again', async () => {
+    const told = () => reportCalls().map(c => (c[1] as { metrics: { min_pane_px: number } }).metrics.min_pane_px)
+    await reportUiMetrics(borderEl())
+    mainPointer('finger')
+    await reportUiMetrics(borderEl())
+    await reportUiMetrics(borderEl())
+    expect(told()).toEqual([MIN_PANE_PX, 48 + MIN_PANE_PX])
+    expect(minPanePx(true)).toBe(48 + MIN_PANE_PX)
+  })
+
+  it('a pointer that changes while a report is on its way is told after it', async () => {
+    let resolve!: () => void
+    invokeMock.mockImplementationOnce(() => new Promise<undefined>(res => (resolve = () => res(undefined))))
+    const first = reportUiMetrics(borderEl())
+    mainPointer('finger')
+    const second = reportUiMetrics(borderEl())
+    await Promise.resolve()
+    expect(reportCalls()).toHaveLength(1)
+    resolve()
+    await Promise.all([first, second])
+    expect(reportCalls().map(c => (c[1] as { metrics: { min_pane_px: number } }).metrics.min_pane_px)).toEqual([MIN_PANE_PX, 48 + MIN_PANE_PX])
   })
 
   it('a call arriving while sending waits for the same work (only one report goes out)', async () => {

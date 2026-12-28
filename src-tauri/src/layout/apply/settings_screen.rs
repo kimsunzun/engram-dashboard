@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::notices::{notify, tabs_payload};
 use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost, WindowTabsPayload};
 use super::windows::{new_window_label, settle_new_window, withdraw_new_window, NewWindow};
-use crate::layout::manager::{ViewId, ViewManager, WindowLabel};
+use crate::layout::manager::{ViewId, ViewManager, WindowLabel, MAIN_WINDOW_LABEL};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target;
 use crate::layout::tree;
@@ -50,10 +50,10 @@ pub enum OpenSettingsError {
 /// - ★One settings slot★: the first one found (window number order, so main first → tab order → tree preorder) is reused — its tab
 ///   set (`None` keeps the one it shows), its layout tab made the visible one, its window brought forward (`WindowAction::Raise`,
 ///   which never takes the foreground from another app). Only when there is none does a new pop-out open with one tab holding one
-///   settings slot (`None` = [`SettingsTabId::DEFAULT`]).
+///   settings slot (`None` = [`SettingsTabId::DEFAULT`]); a host that opens no window gets that tab in main instead.
 /// - If another call made a settings slot while this one was building its window, the insert lock finds it: that slot is shown
 ///   and this call's new window goes back (`withdraw_new_window`) — two calls of this function never open two settings slots.
-// ADR-0462 · ADR-0447
+// ADR-0462 · ADR-0447 · ADR-0558
 pub fn open_settings(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -68,14 +68,21 @@ pub fn open_settings(
         .transpose()
         .map_err(OpenSettingsError::UnknownTab)?;
     host.require_ui().map_err(OpenSettingsError::NotApplied)?;
-    let reused = {
+    let can_open = host.can_open();
+    let in_a_window = {
         let mut mgr = settings_lock(state)?;
         match settings_slot(&mgr) {
             Some(place) => Some(show_settings(&mut mgr, subs, place, tab)?),
-            None => None,
+            None if can_open => None,
+            None => {
+                let view = mgr
+                    .create_tab(MAIN_WINDOW_LABEL, None)
+                    .map_err(settings_not_applied)?;
+                Some(fill_settings(&mut mgr, subs, MAIN_WINDOW_LABEL, view, tab)?)
+            }
         }
     };
-    if let Some(shown) = reused {
+    if let Some(shown) = in_a_window {
         notify(events, shown.layout, shown.tabs);
         return bring_settings_forward(control, shown.opened);
     }
@@ -158,6 +165,38 @@ fn show_settings(
     })
 }
 
+// Under the lock: puts the settings slot into `view`, the new and empty tab of window `label`.
+fn fill_settings(
+    mgr: &mut ViewManager,
+    subs: &dyn SubscriptionSync,
+    label: &str,
+    view: ViewId,
+    tab: Option<SettingsTabId>,
+) -> Result<ShownSettings, OpenSettingsError> {
+    let not_applied = settings_not_applied;
+    let slot = tree::first_slot_id(&mgr.snapshot(view).map_err(not_applied)?.layout);
+    let content = SlotContent::Settings {
+        tab: tab.unwrap_or(SettingsTabId::DEFAULT).id().to_string(),
+    };
+    mgr.set_slot_content(view, slot, content)
+        .map_err(not_applied)?;
+    subs.resync(mgr);
+    let window = NewWindow::in_model(mgr, label)
+        .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;
+    Ok(ShownSettings {
+        opened: SettingsOpened {
+            window,
+            view,
+            slot,
+            reused: false,
+            pending: false,
+            rows: rows::rows_of_views(mgr, &[view]),
+        },
+        layout: mgr.snapshot(view).ok(),
+        tabs: tabs_payload(mgr, label),
+    })
+}
+
 fn bring_settings_forward(
     control: &dyn WindowControl,
     opened: SettingsOpened,
@@ -185,38 +224,14 @@ fn open_settings_popout(
     control: &dyn WindowControl,
     tab: Option<SettingsTabId>,
 ) -> Result<SettingsOpened, OpenSettingsError> {
-    let (label, claim) = new_window_label(host, labels);
+    let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
     host.open(&label).map_err(OpenSettingsError::NotApplied)?;
     let inserted = settings_lock(state).and_then(|mut mgr| {
         if let Some(place) = settings_slot(&mgr) {
             return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, false));
         }
-        let not_applied = settings_not_applied;
-        let view = mgr.create_window(&label).map_err(not_applied)?;
-        let slot = tree::first_slot_id(&mgr.snapshot(view).map_err(not_applied)?.layout);
-        let content = SlotContent::Settings {
-            tab: tab.unwrap_or(SettingsTabId::DEFAULT).id().to_string(),
-        };
-        mgr.set_slot_content(view, slot, content)
-            .map_err(not_applied)?;
-        subs.resync(&mgr);
-        let window = NewWindow::in_model(&mgr, &label)
-            .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;
-        Ok((
-            ShownSettings {
-                opened: SettingsOpened {
-                    window,
-                    view,
-                    slot,
-                    reused: false,
-                    pending: false,
-                    rows: rows::rows_of_views(&mgr, &[view]),
-                },
-                layout: mgr.snapshot(view).ok(),
-                tabs: tabs_payload(&mgr, &label),
-            },
-            true,
-        ))
+        let view = mgr.create_window(&label).map_err(settings_not_applied)?;
+        fill_settings(&mut mgr, subs, &label, view, tab).map(|shown| (shown, true))
     });
     match inserted {
         Err(e) => {

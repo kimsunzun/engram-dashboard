@@ -22,6 +22,7 @@ const { connection } = vi.hoisted(() => {
     listeners,
     connectionError: null as string | null,
     connectionBand: null as Band | null,
+    onDaemonReplaced: () => () => {},
     onConnectionStateChange(cb: () => void) {
       listeners.add(cb)
       cb()
@@ -43,6 +44,7 @@ import { createRestoreClient, type RestoreStatusView } from '../../api/restoreCl
 import { fakeRestoreIpc, flush, view } from '../../api/testing/fakeRestoreIpc'
 import { t } from '../../i18n'
 import { MAIN_WINDOW_LABEL } from '../../store/viewStore'
+import { presetDrafts } from '../../api/presetDrafts'
 
 // The restore state is a launch that does not ask (`none` · `ok`) — the modal wiring belongs to RestoreModal.test.
 const idleRestore = () => createRestoreClient(fakeRestoreIpc(view('none')).ipc)
@@ -68,6 +70,23 @@ afterEach(() => {
 })
 
 describe('AppLayout — slotted shell (ADR-0063)', () => {
+  it('asks a PC\'s shell whether a quit is held, and a phone\'s, which knows no quit, not', () => {
+    const quitHeld = vi.spyOn(presetDrafts, 'quitHeld').mockResolvedValue(null)
+    const listen = vi.spyOn(presetDrafts, 'listen').mockResolvedValue(() => {})
+    try {
+      document.documentElement.dataset.device = 'phone'
+      render(<AppLayout restore={idleRestore()} />).unmount()
+      expect(listen).not.toHaveBeenCalled()
+      delete document.documentElement.dataset.device
+      render(<AppLayout restore={idleRestore()} />)
+      expect(listen).toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+      quitHeld.mockRestore()
+      listen.mockRestore()
+    }
+  })
+
   it('mounts the main window WindowLayout with label="main"', () => {
     render(<AppLayout restore={idleRestore()} />)
     const wl = screen.getByTestId('window-layout')

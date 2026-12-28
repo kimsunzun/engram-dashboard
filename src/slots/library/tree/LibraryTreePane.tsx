@@ -23,11 +23,12 @@ import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import { useOpenerPress } from '../../../components/ui/openerPress'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SectionHead } from '../../../components/ui/SectionHead'
+import { useRowHeight } from '../../../device/pointer'
 import { t } from '../../../i18n'
 import { isMenuKey } from '../../../lib/contextMenuKey'
 import { EMPTY_TEXT } from '../emptyLook'
 import { kindIcon } from '../kindIcon'
-import { useLibraryFolders } from '../libraryQueries'
+import { readErrorText, useLibraryFolders } from '../libraryQueries'
 import { useLibraryCollapse } from '../libraryViewStore'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
@@ -306,8 +307,8 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       )}
       {headOpen && (
         <>
-          {status.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.statusFailed', { err: status.error.message })}</p>}
-          {folders.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.foldersFailed', { err: folders.error.message })}</p>}
+          {status.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.statusFailed', { err: readErrorText(status.error) })}</p>}
+          {folders.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.foldersFailed', { err: readErrorText(folders.error) })}</p>}
           {status.data !== undefined && !hasUserMount && (
             <div className="flex shrink-0 flex-col items-center gap-3 px-1 py-5">
               <p className={EMPTY_TEXT}>{t('libraryTree.noFolders')}</p>
@@ -372,6 +373,7 @@ function MountTree({
   /** Writes the whole open set; rejects when the shell refused it. */
   onExpanded: (next: readonly string[]) => Promise<void>
 }) {
+  const rowHeight = useRowHeight(ROW_HEIGHT)
   const treeRef = useRef<TreeApi<TreeRow> | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   // react-window needs a pixel size; jsdom has no ResizeObserver, so the start size draws rows from the first render.
@@ -484,7 +486,7 @@ function MountTree({
         childrenAccessor="children"
         width={size.width}
         height={size.height}
-        rowHeight={ROW_HEIGHT}
+        rowHeight={rowHeight}
         indent={INDENT}
         openByDefault={false}
         initialOpenState={Object.fromEntries(expanded.map(id => [id, true]))}
@@ -557,7 +559,7 @@ function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
       {handlers && (
         <span
           // In a narrow pane only on the row under the pointer, or with its menu open (Chrome's side panel lists), so the names keep their room.
-          className="ml-auto flex @max-[200px]:[[data-library-tree-row]:not(:hover)_&:not(:has([aria-expanded=true]))]:hidden"
+          className="ml-auto flex [@media(hover:hover)]:@max-[200px]:[[data-library-tree-row]:not(:hover)_&:not(:has([aria-expanded=true]))]:hidden"
         >
           <RowMenu
             small

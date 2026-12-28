@@ -174,7 +174,7 @@ pub(crate) async fn forward_to_daemon(
     let agent_cmd = crate::daemon_client::protocol_state::reseal_webview_command_slots(agent_cmd)
         .map_err(|e| format!("failed to parse the AgentCommand command field: {e}"))?;
 
-    // ADR-0451: a page (LLM · cdp) never stops the daemon — the shell's own stop is the tray and Quit, on its own one-shot dial (`daemon_client::link::stop`), never this path.
+    // ADR-0451: a page (LLM · cdp) never stops the daemon — the shell's own stop is the tray and Quit, on its own one-shot dial (`pc::daemon::link_stop`), never this path.
     if matches!(
         agent_cmd,
         engram_dashboard_protocol::AgentCommand::StopDaemon { .. }

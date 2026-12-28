@@ -1,25 +1,28 @@
-//! The daemon connection driver on the transport crate. Every `DaemonClient` runs on it: production (`DaemonClient::new_real_with_owned_runtime`) on the ws dialer and the system clock; tests (`DaemonClient::new_on_link`) on a memory network and a manual clock.
+//! The daemon connection driver on the transport crate. Every `DaemonClient` runs on it: production (`shell::Shell::connect`) on the ws dialer and the system clock; tests (`DaemonClient::new_on_link`) on a memory network and a manual clock.
 //!
 //! One actor task per client owns the routing: the registry's dialer registrations, [`RouteState`] and the inbox pumps meet on it, and it is the only place that applies what [`route`] returns (connection state · frontend broadcasts · replay events · daemon command requests · usage snapshots · output frames). Callers' round trips run on the callers' tasks through a registry clone, never on the actor.
 //!
 //! - ★The actor never awaits anything that waits on an inbox★ (transport invariant 1, transitively — see `link::pump`): no `Peer::request`, no `Peer::close_after_flush` future, no `Registry::close_all`. Its awaits are its two channels and its timers on the injected clock; it writes with `notify_in`, and the requests it makes (the registration, the `agent.list` ask) it only queues — the reply is awaited on another task.
 //! - ★Every add is one actor step★: `register` (a fresh dial address) + `adopt` + `Registry::add` + `spawn_pump`, with `adopt`'s output applied; a re-add of the key takes the same step. Every `Ended` gives its dial registration back, current or replaced handle.
 //! - ★Routing is the only source of connection state★: `close` removes the peer and shows nothing itself; the `Closed` that follows shows `Down`.
-//! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★No refusal is retried★: terminal ones stop in the transport (the dialer's version check · `ShellHandshake`), and a refusal the transport would retry (a refusal close code other than 4001 — `RejectKind::of`; 0 · 1000 · 1001 · 4000 are not refusals) stops here: the actor removes the peer when it routes that `ConnectFailed`. Best effort: the transport has already scheduled its next attempt, so an actor delayed past the first backoff lets one more dial out before the stop lands. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
-//! - ★Every decision that a close must order runs on the actor★: "already connected" and "was this connect overtaken by a close" are answered there, in channel order after any earlier `Close`. A close bumps the close epoch at once; a connect / ensure carries the epoch it began under, and an add older than the last close builds nothing (a close during a start's daemon search wins over that start's attach — the start reads the epoch before its search, `daemon_client::start`).
+//! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★The link asks again after a refusal only by the runner's rule★ (`link::after_refusal`; module part "Refusals and the front" below) — on a PC none is retried: terminal ones stop in the transport (the dialer's version check and its "no PC added" · `ShellHandshake`), and a refusal code the transport would retry (every one but 4001 and 4007 – 4009; 0 · 1000 · 1001 · 4000 are not refusals) parks the peer there as well (`Policy::retry_refused` off), so no second dial depends on this actor; the actor removes that peer when it routes the `ConnectFailed`. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
+//! - ★Refusals and the front★: a terminal refusal parks the peer; when the rule says so the actor wakes it (`Peer::reconnect_now`) — after a wait, while the app is in front, and at once when the app comes back or the network changed ([`LinkClient::app_in_front`] · [`LinkClient::network_changed`]). Without a refusal those two go to the transport as "redial unless live", which looks at the state where it lives: a link that came up meanwhile stays. A refusal still on its way to the routing when they came is asked again as soon as it is routed (`Driver::woken`). A return after more than [`LINK_IDLE_LIMIT`] cuts the link that was up before it without waiting, because its other end may be long gone. ★An ordinary attach ([`LinkClient::ensure`]) joins what the handle is doing★ where the rule asks again: it gets a refusal's answer without a new dial, so pages that attach often neither knock nor move the rule's clock; [`LinkClient::connect`] is a person's retry and dials. A runner that never tells about the front is always in front, and one whose rule never asks again (a PC's) arms no timer.
+//! - ★Another daemon under the same key is one actor step★ ([`LinkClient::replace_link`]): the link ends, its handle leaves routing so nothing the old daemon still sends is shown, what was kept of it goes and the frontend is told, then the caller's change makes the endpoint source name the next daemon, and that one is dialed. No add can fall in between. Answers of the old daemon that are applied later than they are read (`agent.list`) come back through the actor for this.
+//! - ★Every decision that a close must order runs on the actor★: "already connected" and "was this connect overtaken by a close" are answered there, in channel order after any earlier `Close`. A close bumps the close epoch at once; a connect / ensure carries the epoch it began under, and an add older than the last close builds nothing (a close during a start's daemon search wins over that start's attach — the start reads the epoch before its search, `pc::daemon::start`).
 //! - `connect` / `ensure` resolve on their handle's first answer: `Connected` (once shown: status watch and frontend event first — the frontend relies on that order), or its first failure; no live daemon (no or an unusable record) answers `NoLiveDaemon`. A connect that a re-add overtakes gets the new handle's answer; a close before the answer ends it with `ClosedBeforeHello`.
-//! - ★The boot hold★: the production client holds every band of a never-connected handle from its construction until the app's launch start answers (its last attempt failed, or the attach after it answered; with `daemon.startOnLaunch` off it ends in setup — `daemon_client::start`), or any handle connects, or [`BOOT_START_CAP`] passes from construction. A window opened later is never held. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`). The volume band (a start refused for the data folder's drive, ADR-0399) is not held: it is a start's own answer (`link::route`).
+//! - ★The boot hold★: production (`LocalDaemon::on_link`; a client alone has none) holds every band of a never-connected handle from its construction until the app's launch start answers (its last attempt failed, or the attach after it answered; with `daemon.startOnLaunch` off it ends in setup — `pc::daemon::start`), or any handle connects, or [`BOOT_START_CAP`] passes from construction. A window opened later is never held. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`). The volume band (a start refused for the data folder's drive, ADR-0399) is not held: it is a start's own answer (`link::route`).
 //! - ★Subscribe · Unsubscribe · RequestReplay go through this one actor, in order, onto one peer queue★. A replay request checks the window routing when the actor takes it, so an `Unsubscribe` queued before it is written first and the check sees the routing that `Unsubscribe` came from; the `Subscribe` of a merged request is checked again when the one before it resolves.
 //! - ★Replay flights belong to the routed connection★ (`LinkUp` … `LinkDown`): every write goes out with `notify_in` on that connection only, and `LinkDown` clears the flights. A replay `Subscribe` that cannot be written, or an output frame too short to read, drops that connection (`Peer::drop_link_in`, back to the backoff); the actor clears its flights at once and handles none of its later output frames or driver events (its broadcasts and lifecycle events still pass).
 //! - ★A connection is opened by the actor before any caller writes on it★: on `LinkUp` the actor queues the usage subscribe, the command registration (`RegisterCommands`, every connect), the `agent.list` ask, the user's `SetUiLanguage` and, while the app's UI is built, `PeerSubscribe`, then publishes the generation as opened, with the close epoch of its handle. Callers bind their writes to the connection live when they were called and write only once it is published, never on "the peer is live" alone: a round trip that comes while that connection is live but not yet opened waits for the publish (bounded by the request timeout) and fails if the connection ends meanwhile — it never moves on to a later connection (ADR-0195); a fire-and-forget waits in the gate's pending list, which the actor writes out when that connection opens (older ones dropped). So a command sent while a connection opens goes out after that connection's on-open writes, and a publish older than a close the caller saw counts as closed, so `close()` followed by a write fails at once.
 //! - ★The gate★ (`Gate` — one leaf lock shared by the callers and the actor) holds the opened connection and the pending fire-and-forgets. A caller writes a fire-and-forget on an opened connection while holding it; the actor writes the pending ones and sets the opened connection while holding it; a round trip writes only after it saw the opened connection there. So ★one caller's fire-and-forget then round trip keep their order★; ★there is no order across callers★, nor between fire-and-forgets and Subscribe · Unsubscribe · RequestReplay (those go through the actor; fire-and-forgets go to the peer directly).
 //! - ★The registration's reply is never awaited on the actor★: its request is queued in the `LinkUp` step and the reply is read on a spawned task, which logs it and shows a daemon refusal in the refusal box. The `agent.list` ask (every connect and after every profile list) goes the same way; its answer goes to the names port.
 //! - ★A daemon command request is applied off the actor★ (`InboundReceiver::accept`) and its outcome goes back only on the connection it came on (`send_command_outcome` with the request's generation).
-//! - ★What waits for the page goes out before anything else the page can see★: output frames and replay markers reach the windows through one batch that can hold them a few milliseconds (`output_batch`), and the page relies on their order against events — a view drops output once it heard that its agent or the connection is gone. So `flush_output` stands at the head of every path to the page or to a caller that is not a frame: each command and the end of the driver (`run`), each routed item but an output frame (`apply`), a first answer (`answer_first_with`), a dropped connection (`drop_connection`). A new path of that kind begins with it too. Three completions run on tasks of their own and have no order against output, before the batch or with it: the refusal box of the registration, the `agent.list` names and the outcome of a daemon command request; none makes a view stop listening.
+//! - ★What waits for the page goes out before anything else the page can see★: output frames and replay markers reach the windows through one batch that can hold them a few milliseconds (`output_batch`), and the page relies on their order against events — a view drops output once it heard that its agent or the connection is gone. So `flush_output` stands at the head of every path to the page or to a caller that is not a frame: each command and the end of the driver (`run`), each routed item but an output frame (`apply`), a first answer (`answer_first_with`), a dropped connection (`drop_connection`). A new path of that kind begins with it too. Two completions run on tasks of their own and have no order against output, before the batch or with it: the refusal box of the registration and the outcome of a daemon command request; neither makes a view stop listening.
 //! - ★Usage subscribes are read and queued under the usage lock★ (the actor's open · nudge · snapshot resend and a caller's ⟳ pre-subscribe alike), so the order the interest is read in is the order the subscribes reach the peer queue and the last one on the wire is the latest interest. The usage socket epoch is the routed generation; it does not rewind across re-adds (`Registry::add`).
 // ADR-0046
 // ADR-0560
 // ADR-0310
+// ADR-0554
 // ADR-0346 (TRD S21 trd-3 §6-2 U3; TRD S21 trd-3-2-u5; TRD §6-2 U3; TRD §3-7; TRD S21 usage-limit-slot §1-7)
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -47,7 +50,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::events::DaemonEvents;
 use super::frame_relay::{relay_binary_frame, FrameRelay, UnknownTagLog};
 use super::inbound::{registration_command, InboundSlot};
-use super::link::dialer::{no_live_daemon_cause, LocalDaemonDialer};
+use super::link::after_refusal::NextTry;
+use super::link::dialer::{no_live_daemon_cause, LocalDaemonDialer, NO_PC_ADDED};
 use super::link::endpoint::{Endpoint, EndpointSource};
 use super::link::errors::{
     request_error_text, require_live, send_error_text, SEND_FAILED_PREFIX, UNSENT_ON_DISCONNECT,
@@ -69,10 +73,9 @@ use super::replay_events::{
 };
 use super::replay_flight::{encode_marker_frame, ReplayFlightSet};
 use super::{
-    AgentNamesSink, ConnectionStatus, SharedUsageInterest, CHANNEL_GONE, NOT_CONNECTED,
-    NO_REQUEST_ID, REPLAY_UNSENT,
+    AgentNamesSink, ConnectionStatus, LinkRules, SharedUsageInterest, VolumeRefusal, CHANNEL_GONE,
+    NOT_CONNECTED, NO_REQUEST_ID, REPLAY_UNSENT,
 };
-use crate::discovery::VolumeRefusal;
 use crate::output_channel::{send_to_windows, WindowChannelRegistry};
 use crate::output_router::{OutputRouter, WindowLabel};
 
@@ -87,6 +90,8 @@ pub enum HandshakeError {
     AuthRejected(String),
     /// A close came before `Hello`.
     ClosedBeforeHello,
+    /// No PC is added on this device, so there was nothing to dial.
+    NoPcAdded,
     /// The driver ended or a close overtook the call before its first answer.
     TaskGone,
 }
@@ -102,6 +107,7 @@ impl std::fmt::Display for HandshakeError {
             HandshakeError::ClosedBeforeHello => {
                 write!(f, "daemon websocket closed before handshake")
             }
+            HandshakeError::NoPcAdded => f.write_str(NO_PC_ADDED),
             HandshakeError::TaskGone => write!(f, "the connection task ended before the handshake"),
         }
     }
@@ -109,7 +115,7 @@ impl std::fmt::Display for HandshakeError {
 
 impl std::error::Error for HandshakeError {}
 
-pub(super) const DAEMON: &str = "local";
+pub(crate) const DAEMON: &str = "local";
 
 /// Room in the pumps → actor channel. A full channel is backpressure, not loss (`link::pump`).
 const ROUTABLE_QUEUE: usize = 256;
@@ -117,11 +123,16 @@ const ROUTABLE_QUEUE: usize = 256;
 /// The boot hold's bound from the client's construction: "the launch start never answered". (TRD S21 trd-3-2-u5)
 const BOOT_START_CAP: Duration = Duration::from_secs(60);
 
+/// A link this long without its app in front is taken for dead on the return: the link adapter of a phone ends a silent one after the same time, but its clock
+/// stands still while the phone sleeps.
+// ADR-0554
+pub(crate) const LINK_IDLE_LIMIT: Duration = Duration::from_secs(30);
+
 /// Fire-and-forget commands pending in the gate for a connection not opened yet; past it the caller drops the command (logged).
 const QUEUED_FIRES_MAX: usize = 512;
 
 /// One ensure attempt's place in the client's start-attempt order (ADR-0399: the latest-started attempt's answer wins) — taken when the
-///   attempt begins ([`LinkClient::begin_start_attempt`], called by `DaemonClient::search` and `LinkClient::close`).
+///   attempt begins ([`LinkClient::begin_start_attempt`], called by `LocalDaemon::search` and `LinkClient::close`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartAttempt(u64);
 
@@ -253,6 +264,8 @@ pub(crate) struct Ports {
     pub peer_cache: Arc<PeerStateCache>,
     /// Gets the daemon each connection of the current handle reached ([`AttachedSink`]).
     pub attached: Arc<dyn AttachedSink>,
+    /// What the runner decides about the link.
+    pub rules: LinkRules,
 }
 
 /// Gets the daemon each connection of the current handle reached, as its dial resolved it (`LocalDaemonDialer::connected`), in the
@@ -291,7 +304,7 @@ pub(crate) struct LinkClient {
     clock: Arc<dyn Clock>,
 }
 
-/// Re-adds the link from outside the client (the stop path, `shutdown::Stopper`). It does not keep the actor alive; after the client is gone it does nothing.
+/// Re-adds the link from outside the client (the stop path, `pc::daemon::shutdown::Stopper`). It does not keep the actor alive; after the client is gone it does nothing.
 pub(crate) struct LinkControl {
     key: DaemonKey,
     cmd_tx: mpsc::WeakUnboundedSender<DriverCmd>,
@@ -312,6 +325,7 @@ impl LinkControl {
         let _ = cmd_tx.send(DriverCmd::Add {
             closes,
             found: None,
+            joins: false,
             first,
         });
     }
@@ -356,6 +370,15 @@ impl UsageNudger {
     }
 }
 
+/// Why the link is replaced ([`LinkClient::replace_link`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkChange {
+    /// The key stands for another daemon: what was kept of the old one goes.
+    AnotherDaemon,
+    /// The same daemon is asked as if for the first time.
+    AskAnew,
+}
+
 enum DriverCmd {
     /// The user's `ui.language` — kept and written on the open connection and every later one.
     UiLanguage(String),
@@ -369,6 +392,8 @@ enum DriverCmd {
         closes: u64,
         /// The endpoint the one start's search found (`attach_found`) — the new registration's last-known endpoint.
         found: Option<Endpoint>,
+        /// Joins the current handle instead of starting a new one, where the runner's rule asks refusals again (module doc).
+        joins: bool,
         first: oneshot::Sender<Result<(), HandshakeError>>,
     },
     /// The explicit close (`daemon_close`): no band for the rest of the handle. `start` = the close's place in the start-attempt order —
@@ -407,12 +432,37 @@ enum DriverCmd {
     },
     /// A stop's re-add follows — a start that began before it reports a stale cause (`RouteState::stop_re_added`).
     StopReAdded,
+    /// The app left the front.
+    Hidden,
+    /// The app is in front again. `stale` = the connection to cut, because it was up before a long absence.
+    InFront {
+        stale: Option<Generation>,
+    },
+    NetworkChanged,
+    /// [`LinkClient::replace_link`]; `closes` = the close epoch it made.
+    Replace {
+        closes: u64,
+        what: LinkChange,
+        change: Box<dyn FnOnce() + Send>,
+        done: oneshot::Sender<()>,
+    },
+    /// The answer to the `agent.list` ask `ask`, sent while `Driver::daemons` was `daemons`.
+    Roster {
+        ask: u64,
+        generation: Generation,
+        daemons: u64,
+        answer: Result<ShellIn, RequestError>,
+    },
     #[cfg(test)]
     CurrentHandle {
         reply: oneshot::Sender<Option<HandleToken>>,
     },
     #[cfg(test)]
     BootStartHeld {
+        reply: oneshot::Sender<bool>,
+    },
+    #[cfg(test)]
+    ToldInFront {
         reply: oneshot::Sender<bool>,
     },
 }
@@ -444,13 +494,8 @@ impl LinkClient {
         mpsc::Receiver<Routable>,
     ) {
         let key = DaemonKey::new(DAEMON);
-        let dialer = Arc::new(LocalDaemonDialer::new(inner));
-        let registry = Registry::new(
-            Arc::new(ShellWire),
-            dialer.clone(),
-            clock.clone(),
-            link_policy(),
-        );
+        let asks_again = ports.rules.refusals.asks_again();
+        let dialer = Arc::new(LocalDaemonDialer::new(inner).waiting_for_codes(asks_again));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (status_tx, status_rx) = watch::channel(ConnectionStatus::DOWN);
         let (routable_tx, routable_rx) = mpsc::channel(ROUTABLE_QUEUE);
@@ -467,7 +512,14 @@ impl LinkClient {
             usage,
             peer_cache,
             attached,
+            rules:
+                LinkRules {
+                    refusals: rule,
+                    mut policy,
+                },
         } = ports;
+        policy.retry_refused = asks_again;
+        let registry = Registry::new(Arc::new(ShellWire), dialer.clone(), clock.clone(), policy);
         let client = Self {
             key: key.clone(),
             registry: registry.clone(),
@@ -478,7 +530,7 @@ impl LinkClient {
             closes: closes.clone(),
             start_attempts: Arc::new(AtomicU64::new(0)),
             source: source.clone(),
-            cmd_tx,
+            cmd_tx: cmd_tx.clone(),
             status_rx,
             gate: gate.clone(),
             opened_rx,
@@ -490,8 +542,16 @@ impl LinkClient {
             source,
             registry,
             dialer,
-            route: RouteState::new(clock.clone()),
+            route: RouteState::new(clock.clone()).with_refusal_rule(rule),
             boot_deadline: None,
+            asks_again,
+            in_front: true,
+            next_try: None,
+            try_at: None,
+            refused: None,
+            woken: None,
+            daemons: 0,
+            cmd_tx: cmd_tx.downgrade(),
             clock,
             routable_tx,
             registrations: HashMap::new(),
@@ -556,6 +616,16 @@ impl LinkClient {
         answer.await.expect("the actor answers")
     }
 
+    /// Whether the app is in front as the actor was last told.
+    #[cfg(test)]
+    pub(crate) async fn told_in_front(&self) -> bool {
+        let (reply, answer) = oneshot::channel();
+        self.cmd_tx
+            .send(DriverCmd::ToldInFront { reply })
+            .expect("the actor runs");
+        answer.await.expect("the actor answers")
+    }
+
     /// The client's one clock — the stop path's flights run on it.
     pub(crate) fn clock(&self) -> Arc<dyn Clock> {
         self.clock.clone()
@@ -576,7 +646,7 @@ impl LinkClient {
             return Ok(());
         }
         tracing::info!(peer = %self.key.peer_id(), "connecting to a running daemon");
-        self.add(closes, None).await
+        self.add(closes, None, false).await
     }
 
     /// The one start's attach to the daemon its search found (ADR-0442): [`Self::connect`] under the close epoch the start read before its search, with `found` as the new registration's last-known endpoint — a record held busy right after the search (a daemon it just spawned) still dials that daemon.
@@ -590,7 +660,7 @@ impl LinkClient {
         }
         tracing::info!(peer = %self.key.peer_id(), pid = found.pid, "attaching to the daemon the start found");
         let endpoint = self.source.endpoint_for(self.key.clone(), found);
-        self.add(closes, Some(endpoint)).await
+        self.add(closes, Some(endpoint), false).await
     }
 
     /// An ensure attempt begins: its place in the start-attempt order. Take it before the search, so an attempt that started later — or a
@@ -609,11 +679,11 @@ impl LinkClient {
             .send(DriverCmd::StartRefusal { attempt, refusal });
     }
 
-    /// Attach-only connect (ADR-0021 — never starts a daemon).
+    /// Attach-only connect (ADR-0021 — never starts a daemon). Where the runner's rule asks refusals again it joins the current handle (module doc).
     pub(crate) async fn ensure(&self) -> Result<(), HandshakeError> {
         let closes = self.closes.load(Ordering::SeqCst);
         tracing::info!(peer = %self.key.peer_id(), "attaching to a running daemon");
-        self.add(closes, None).await
+        self.add(closes, None, true).await
     }
 
     /// The actor's answer — ordered after every `close` called before.
@@ -630,11 +700,13 @@ impl LinkClient {
         &self,
         closes: u64,
         found: Option<Endpoint>,
+        joins: bool,
     ) -> impl std::future::Future<Output = Result<(), HandshakeError>> {
         let (first, answer) = oneshot::channel();
         let sent = self.cmd_tx.send(DriverCmd::Add {
             closes,
             found,
+            joins,
             first,
         });
         async move {
@@ -653,6 +725,53 @@ impl LinkClient {
         self.closes.fetch_add(1, Ordering::SeqCst);
         let start = self.begin_start_attempt();
         let _ = self.cmd_tx.send(DriverCmd::Close { start });
+    }
+
+    /// The app left the front: a refused link is not asked again until it is back.
+    pub(crate) fn app_hidden(&self) {
+        let _ = self.cmd_tx.send(DriverCmd::Hidden);
+    }
+
+    /// The app is in front again after `away` (module doc). ★Call it before anything may dial again★: the link up now is the one that may be long dead.
+    pub(crate) fn app_in_front(&self, away: Duration) {
+        let up = self
+            .registry
+            .get(self.key.peer_id())
+            .filter(|peer| peer.peer_state().is_live())
+            .map(|peer| peer.generation());
+        let stale = up.filter(|_| away > LINK_IDLE_LIMIT);
+        let _ = self.cmd_tx.send(DriverCmd::InFront { stale });
+    }
+
+    /// The device's network changed: what waits dials now, a live link is left to the link adapter. Nothing while the app is not in front — its return dials.
+    pub(crate) fn network_changed(&self) {
+        let _ = self.cmd_tx.send(DriverCmd::NetworkChanged);
+    }
+
+    /// Ends the link, runs `change` and dials what the endpoint source names then, all in one step of the actor (module doc). Every connect that began before is over. `change` runs on the
+    ///   actor, so it must not block, nor wait for anything this client does. The receiver answers after the step.
+    ///
+    /// ★The epoch is bumped before the queueing★, as in [`Self::close`].
+    pub(crate) fn replace_link(
+        &self,
+        what: LinkChange,
+        change: Box<dyn FnOnce() + Send>,
+    ) -> oneshot::Receiver<()> {
+        tracing::info!(peer = %self.key.peer_id(), ?what, "replacing the daemon link");
+        let closes = self.closes.fetch_add(1, Ordering::SeqCst) + 1;
+        let (done, answer) = oneshot::channel();
+        let sent = self.cmd_tx.send(DriverCmd::Replace {
+            closes,
+            what,
+            change,
+            done,
+        });
+        // The actor is gone: there is no link to replace.
+        if let Err(mpsc::error::SendError(DriverCmd::Replace { change, done, .. })) = sent {
+            change();
+            let _ = done.send(());
+        }
+        answer
     }
 
     /// One command round trip on the caller's task, on the opened connection ([`Self::opened_generation`]); failure texts are `link::errors`', plus one for a connection that did not open in time.
@@ -963,6 +1082,22 @@ struct Driver {
     current: Option<HandleToken>,
     /// When the boot hold ends by itself — `None` while no hold is on.
     boot_deadline: Option<std::time::Instant>,
+    /// The runner's rule asks some refusals again (`RefusalRule::asks_again`).
+    asks_again: bool,
+    /// Whether the app is in front, as last told.
+    in_front: bool,
+    /// The current handle was refused and may ask again — what the rule said. Cleared by the next ask, a connection, a close and an add.
+    next_try: Option<NextTry>,
+    /// When it asks again by itself.
+    try_at: Option<std::time::Instant>,
+    /// What a connect gets while the current handle stands refused. Cleared with [`Self::next_try`].
+    refused: Option<HandshakeError>,
+    /// The dials the current handle had begun when a return or a network change came with no refusal routed. A refusal of that very dial was given before the return, so the return is
+    /// still to be used.
+    woken: Option<u64>,
+    /// Goes up with each [`LinkChange::AnotherDaemon`].
+    daemons: u64,
+    cmd_tx: mpsc::WeakUnboundedSender<DriverCmd>,
     /// The current handle and the callers waiting for its first answer, including callers of a handle it replaced.
     first: Option<(
         HandleToken,
@@ -1012,6 +1147,8 @@ impl Driver {
         let mut sweep: Option<BoxFuture<'static, ()>> = None;
         // Armed for the boot hold's deadline, re-armed when it moves.
         let mut boot_timer: DeadlineTimer = None;
+        // The same for the next try after a refusal.
+        let mut try_timer: DeadlineTimer = None;
         // Armed for the end of the earliest output wait — without output there is none.
         let mut output_timer: DeadlineTimer = None;
         loop {
@@ -1021,6 +1158,7 @@ impl Driver {
                 sweep = Some(self.clock.sleep(REPLAY_DEADLINE_TICK));
             }
             rearm(&mut boot_timer, self.boot_deadline, self.clock.as_ref());
+            rearm(&mut try_timer, self.try_at, self.clock.as_ref());
             rearm(
                 &mut output_timer,
                 self.output.next_due(),
@@ -1037,8 +1175,9 @@ impl Driver {
                         Some(DriverCmd::Add {
                             closes,
                             found,
+                            joins,
                             first,
-                        }) => self.add(closes, found, first),
+                        }) => self.add(closes, found, joins, first),
                         Some(DriverCmd::Close { start }) => self.close_explicitly(start),
                         Some(DriverCmd::StartRefusal { attempt, refusal }) => {
                             let out = self.route.set_start_refusal(&self.key, attempt.0, refusal);
@@ -1062,6 +1201,27 @@ impl Driver {
                             self.apply(out);
                         }
                         Some(DriverCmd::StopReAdded) => self.route.stop_re_added(),
+                        Some(DriverCmd::Hidden) => {
+                            self.in_front = false;
+                            self.try_at = None;
+                            self.woken = None;
+                        }
+                        Some(DriverCmd::InFront { stale }) => {
+                            self.in_front = true;
+                            self.look_again(stale, "the app is in front again");
+                        }
+                        Some(DriverCmd::NetworkChanged) => {
+                            if self.in_front {
+                                self.look_again(None, "the network changed");
+                            }
+                        }
+                        Some(DriverCmd::Replace { closes, what, change, done }) => {
+                            self.replace(closes, what, change);
+                            let _ = done.send(());
+                        }
+                        Some(DriverCmd::Roster { ask, generation, daemons, answer }) => {
+                            self.roster(ask, generation, daemons, answer);
+                        }
                         #[cfg(test)]
                         Some(DriverCmd::CurrentHandle { reply }) => {
                             let _ = reply.send(self.current);
@@ -1069,6 +1229,10 @@ impl Driver {
                         #[cfg(test)]
                         Some(DriverCmd::BootStartHeld { reply }) => {
                             let _ = reply.send(self.route.boot_start_held());
+                        }
+                        #[cfg(test)]
+                        Some(DriverCmd::ToldInFront { reply }) => {
+                            let _ = reply.send(self.in_front);
                         }
                         None => break,
                     }
@@ -1092,6 +1256,15 @@ impl Driver {
                 } => {
                     boot_timer = None;
                     self.end_boot_start_hold("its bound passed");
+                }
+                () = async {
+                    match try_timer.as_mut() {
+                        Some((_, timer)) => timer.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    try_timer = None;
+                    self.ask_now("its wait after a refusal is over");
                 }
                 () = async {
                     match output_timer.as_mut() {
@@ -1139,6 +1312,84 @@ impl Driver {
         self.apply(out);
     }
 
+    /// The rule's answer to a refusal of the current handle.
+    fn ask_again(&mut self, next: NextTry) {
+        // Closed meanwhile.
+        if self.current.is_none() {
+            return;
+        }
+        self.next_try = Some(next);
+        self.try_at = match next {
+            NextTry::After(wait) if self.in_front => Some(self.clock.now() + wait),
+            _ => None,
+        };
+        let refused_dial = self.dials();
+        if self.woken.take().is_some_and(|dials| dials == refused_dial) {
+            self.ask_now("the refusal was older than the return");
+        }
+    }
+
+    fn no_next_try(&mut self) {
+        self.next_try = None;
+        self.try_at = None;
+        self.refused = None;
+    }
+
+    /// How many dials the current handle has begun.
+    fn dials(&self) -> u64 {
+        self.current
+            .and_then(|token| self.registrations.get(&token))
+            .map_or(0, |address| self.dialer.dials(address))
+    }
+
+    /// Asks a daemon again that refused, when its answer allows another try.
+    fn ask_now(&mut self, why: &'static str) {
+        if self.next_try.is_none() {
+            return;
+        }
+        self.no_next_try();
+        if let Some(peer) = self.registry.get(self.key.peer_id()) {
+            tracing::info!(peer = %self.key.peer_id(), why, "asking the daemon again now");
+            peer.reconnect_now();
+        }
+    }
+
+    /// The way to the daemon may be open again: a refusal that may be asked again is, and without one the transport redials unless the link is live. A final refusal stays.
+    fn look_again(&mut self, stale: Option<Generation>, why: &'static str) {
+        if self.current.is_none() {
+            return;
+        }
+        if self.next_try.is_some() {
+            self.ask_now(why);
+            return;
+        }
+        let Some(peer) = self.registry.get(self.key.peer_id()) else {
+            return;
+        };
+        tracing::debug!(peer = %self.key.peer_id(), why, ?stale, "redialing the daemon unless its link is up");
+        self.woken = Some(self.dials());
+        peer.reconnect_unless_live(stale);
+    }
+
+    /// [`LinkClient::replace_link`]. The layout is not told: tabs do not belong to a daemon.
+    fn replace(&mut self, closes: u64, what: LinkChange, change: Box<dyn FnOnce() + Send>) {
+        self.close();
+        match what {
+            LinkChange::AnotherDaemon => {
+                self.daemons += 1;
+                let out = self.route.forget(&self.key);
+                self.apply(out);
+                self.subs.clear();
+                self.events.daemon_replaced();
+            }
+            LinkChange::AskAnew => self.route.ask_anew(&self.key),
+        }
+        change();
+        // Nobody waits for the first answer; it shows as the status.
+        let (first, _answer) = oneshot::channel();
+        self.add(closes, None, false, first);
+    }
+
     /// A queued explicit close. ★Routing hears it before the peer goes★ — what the removal routes later shows no band.
     fn close_explicitly(&mut self, start: StartAttempt) {
         let out = self.route.close(&self.key, start.0);
@@ -1149,6 +1400,8 @@ impl Driver {
     /// The link does not reconnect; a late item of the handle no longer counts as the current one's (no refusal stops it, no notice follows the close). Callers still waiting for the first answer get `ClosedBeforeHello` now; a later handle's answer is not theirs.
     fn close(&mut self) {
         self.current = None;
+        self.no_next_try();
+        self.woken = None;
         self.registry.remove(self.key.peer_id());
         {
             let mut gate = lock_gate(&self.gate);
@@ -1167,6 +1420,7 @@ impl Driver {
         &mut self,
         closes: u64,
         found: Option<Endpoint>,
+        joins: bool,
         first: oneshot::Sender<Result<(), HandshakeError>>,
     ) {
         if closes != self.closes.load(Ordering::SeqCst) {
@@ -1181,6 +1435,16 @@ impl Driver {
             let _ = first.send(Ok(()));
             return;
         }
+        if joins && self.asks_again {
+            // A handle whose supervisor ended has no registration any more, and nothing to join.
+            let running = self
+                .current
+                .filter(|token| self.registrations.contains_key(token));
+            if let Some(token) = running {
+                self.join(token, first);
+                return;
+            }
+        }
         // Before the peer exists — a caller that sees it live must not read the previous handle's epoch.
         lock_gate(&self.gate).handle_closes = closes;
         let token = HandleToken::mint();
@@ -1193,6 +1457,8 @@ impl Driver {
         spawn_pump(inbox, self.key.clone(), token, self.routable_tx.clone());
         self.registrations.insert(token, address);
         self.current = Some(token);
+        self.no_next_try();
+        self.woken = None;
         // Callers of the replaced handle had no answer yet (no close came — it would have answered them): this handle
         // carries on their connect.
         let mut waiting = self
@@ -1203,6 +1469,22 @@ impl Driver {
         waiting.push(first);
         self.first = Some((token, waiting));
         self.apply(ended);
+    }
+
+    /// An ordinary attach while handle `token` runs: the refusal it stands at, or its next answer. A backoff ends for it, as somebody wants the link now.
+    // ADR-0554
+    fn join(&mut self, token: HandleToken, first: oneshot::Sender<Result<(), HandshakeError>>) {
+        if let Some(refused) = &self.refused {
+            let _ = first.send(Err(refused.clone()));
+            return;
+        }
+        match &mut self.first {
+            Some((_, waiting)) => waiting.push(first),
+            None => self.first = Some((token, vec![first])),
+        }
+        if let Some(peer) = self.registry.get(self.key.peer_id()) {
+            peer.reconnect_if_waiting();
+        }
     }
 
     fn on_routable(&mut self, routable: Routable) {
@@ -1257,7 +1539,7 @@ impl Driver {
         }
     }
 
-    /// What one inbox item becomes. A refusal the transport would retry stops the peer here, its notice ahead of what routing returns (the order of a terminal refusal: `Notice`, then `Down`).
+    /// What one inbox item becomes. A refusal the transport would retry stops the peer here unless the runner's rule asks again (then the transport's own backoff goes on), its notice ahead of what routing returns (the order of a terminal refusal: `Notice`, then `Down`).
     fn route_item(
         &mut self,
         key: &DaemonKey,
@@ -1266,7 +1548,11 @@ impl Driver {
     ) -> Vec<Routed> {
         self.answer_first(token, &item);
         let mut out = Vec::new();
-        if let Some(code) = self.retryable_refusal(token, &item) {
+        let stops = |event: &TransportEvent<ShellWire>| self.route.stops_at(event.refusal());
+        let refused = self
+            .retryable_refusal(token, &item)
+            .filter(|_| matches!(&item, Incoming::Event(event) if stops(event)));
+        if let Some(code) = refused {
             self.stop_refused(code);
             out.push(Routed::Notice(LinkNotice::Refused { code }));
         }
@@ -1274,7 +1560,7 @@ impl Driver {
         out
     }
 
-    /// The close code of a refusal the transport would retry, on the current handle (ADR-0346 — none is retried here).
+    /// The close code of a refusal the transport would retry, on the current handle.
     fn retryable_refusal(
         &self,
         token: HandleToken,
@@ -1324,6 +1610,9 @@ impl Driver {
             } => Err(HandshakeError::AuthRejected(
                 refusal_message(*code, false).to_owned(),
             )),
+            TransportEvent::Rejected { .. } if self.route.no_pc_added(&self.key, token) => {
+                Err(HandshakeError::NoPcAdded)
+            }
             TransportEvent::Rejected { code, .. } => {
                 let version = self.route.version_refusal(&self.key, token).is_some();
                 // ADR-0395: the shell's own refusal of the listener's OS account names that cause.
@@ -1338,6 +1627,11 @@ impl Driver {
             }
             _ => return,
         };
+        if let (TransportEvent::Rejected { .. }, Err(why)) = (event, &answer) {
+            if self.current == Some(token) {
+                self.refused = Some(why.clone());
+            }
+        }
         self.answer_first_with(token, answer);
     }
 
@@ -1695,6 +1989,8 @@ impl Driver {
     /// Opens connection `generation` (module doc): queues the usage subscribe, the command registration, the `agent.list` ask, the user's `SetUiLanguage` and, while the app's UI is built, `PeerSubscribe`, then, under the gate, writes this connection's pending fire-and-forgets (older ones dropped, newer kept) and sets it as opened. With no peer (the user closed; the connection's tail is still routed) nothing is written or opened, but the usage state still pairs this open with the `LinkDown` to come.
     fn on_link_up(&mut self, generation: Generation) {
         self.open = Some(generation);
+        self.no_next_try();
+        self.woken = None;
         let peer = self.registry.get(self.key.peer_id());
         // The interest first, then the registration.
         {
@@ -1822,15 +2118,37 @@ impl Driver {
                 return;
             }
         };
-        let names = self.names.clone();
         let peer = peer.clone();
         match start_now(async move { peer.request_in(generation, cmd, None).await }) {
-            Ok(answer) => apply_agent_list(answer, ask, names.as_ref(), generation),
+            Ok(answer) => apply_agent_list(answer, ask, self.names.as_ref(), generation),
             Err(reply) => {
+                let (driver, daemons) = (self.cmd_tx.clone(), self.daemons);
                 tokio::spawn(async move {
-                    apply_agent_list(reply.await, ask, names.as_ref(), generation);
+                    let answer = reply.await;
+                    // Back through the actor, so an answer of a daemon that was left in the meantime is not applied.
+                    if let Some(driver) = driver.upgrade() {
+                        let _ = driver.send(DriverCmd::Roster {
+                            ask,
+                            generation,
+                            daemons,
+                            answer,
+                        });
+                    }
                 });
             }
+        }
+    }
+
+    /// The answer to an `agent.list` ask sent while [`Self::daemons`] was `daemons`.
+    fn roster(
+        &self,
+        ask: u64,
+        generation: Generation,
+        daemons: u64,
+        answer: Result<ShellIn, RequestError>,
+    ) {
+        if daemons == self.daemons {
+            apply_agent_list(answer, ask, self.names.as_ref(), generation);
         }
     }
 
@@ -1909,6 +2227,7 @@ impl Driver {
                 Routed::Notice(notice) => {
                     tracing::debug!(peer = %self.key.peer_id(), ?notice, "daemon link notice")
                 }
+                Routed::NextTry(next) => self.ask_again(next),
                 Routed::LinkUp { generation } => self.on_link_up(generation),
                 // The per-connection reset: flights cleared without markers (the frontend re-requests on its
                 //   `connected` edge), unknown tags warned again on the next connection, the usage state forgets the

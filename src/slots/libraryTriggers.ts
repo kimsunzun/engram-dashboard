@@ -4,6 +4,8 @@
 // The reconnect trigger is explicit even though the daemon's greeting also sends the agent list today; the viewer does not rely on that.
 
 import type { AgentClient } from '../api/agentClient'
+import type { AgentInfo } from '../api/types'
+import { useAgentStore } from '../store/agentStore'
 
 /** Subscribes `fire` to one re-fetch cause; returns the release function. */
 export type Trigger = (fire: () => void) => () => void
@@ -13,11 +15,31 @@ export type TriggerClient = Pick<
   'connectionState' | 'onConnectionStateChange' | 'onLibraryChanged' | 'onAgentListUpdated' | 'onProfileListUpdated'
 >
 
+/** An agent list without the terminals' sizes. */
+function withoutSizes(agents: readonly AgentInfo[]): string {
+  return JSON.stringify(agents.map(({ cols: _cols, rows: _rows, ...rest }) => rest))
+}
+
+const sizesOf = (agents: readonly AgentInfo[]): string => JSON.stringify(agents.map(({ cols, rows }) => [cols, rows]))
+
+/** The agent list changed, but for a list that only brings other terminal sizes: a phone gets one after every resize on the PC (ADR-0555). */
+function agentListTrigger(client: TriggerClient): Trigger {
+  return fire => {
+    const { agents, agentsLoaded } = useAgentStore.getState()
+    let last: readonly AgentInfo[] | null = agentsLoaded ? agents : null
+    return client.onAgentListUpdated(next => {
+      const sizesOnly = last !== null && sizesOf(last) !== sizesOf(next) && withoutSizes(last) === withoutSizes(next)
+      last = next
+      if (!sizesOnly) fire()
+    })
+  }
+}
+
 /** The causes one window hears once, whatever it shows: the library, agent list or profile list changed; the link came back. */
 export function changeTriggers(client: TriggerClient): Trigger[] {
   return [
     fire => client.onLibraryChanged(fire),
-    fire => client.onAgentListUpdated(() => fire()),
+    agentListTrigger(client),
     fire => client.onProfileListUpdated(() => fire()),
     fire => {
       let prev = client.connectionState

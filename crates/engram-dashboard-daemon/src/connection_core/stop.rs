@@ -5,6 +5,7 @@ use engram_dashboard_protocol::RequestId;
 
 use super::replies::{reply, send_error};
 use super::{ConnectionCore, DispatchFlow, OutboundSink};
+use crate::phone::admission::AdmissionBook;
 
 /// The daemon's one `StopDaemon` latch: `AgentConnections` owns it and hands a clone to every core it builds. Set by the first
 /// `StopDaemon` that passes the force policy; every `StopDaemon` after that, on any connection, only joins.
@@ -12,8 +13,34 @@ use super::{ConnectionCore, DispatchFlow, OutboundSink};
 #[derive(Default)]
 pub struct StopLatch {
     stopping: AtomicBool,
+    phones: AdmissionBook,
     #[cfg(test)]
     pub(crate) shutdowns_spawned: std::sync::atomic::AtomicUsize,
+}
+
+impl StopLatch {
+    pub(crate) fn new(phones: AdmissionBook) -> Self {
+        Self {
+            phones,
+            ..Self::default()
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Sets the latch; `true` = this call did, so its caller shuts the daemon down. ★Phones are cut in this step★: ending the agents takes
+    /// seconds, and the network layer hears of the stop only after it — a phone could start another agent meanwhile. The PC app's connections
+    /// are not touched.
+    // ADR-0552
+    fn set(&self) -> bool {
+        let first = !self.stopping.swap(true, Ordering::SeqCst);
+        if first {
+            self.phones.close();
+        }
+        first
+    }
 }
 
 impl ConnectionCore {
@@ -26,7 +53,7 @@ impl ConnectionCore {
     ) -> DispatchFlow {
         // ADR-0350 decision 4: while a stop runs, any `StopDaemon` (any connection, any `force`) only joins — checked before the
         //   force policy, so a joiner is not refused for the agents the running stop is ending.
-        if self.stop.stopping.load(Ordering::SeqCst) {
+        if self.stop.is_set() {
             reply(sink, request_id, Ok(()));
             return DispatchFlow::Close;
         }
@@ -56,7 +83,7 @@ impl ConnectionCore {
         // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
         // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
         // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
-        if !self.stop.stopping.swap(true, Ordering::SeqCst) {
+        if self.stop.set() {
             #[cfg(test)]
             self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
             let mgr = self.manager.clone();

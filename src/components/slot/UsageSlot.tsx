@@ -16,6 +16,7 @@ import type { SlotContent } from '../../api/layoutTypes'
 import type { AgentBackendKind } from '../../api/types'
 import { fireAndForget } from '../../commands/dispatch'
 import type { KeyContext } from '../../commands/registry'
+import { useBackLayer } from '../../device/backLayers'
 import { t } from '../../i18n'
 import { registerOpenPopup } from '../../keymap/openPopups'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
@@ -32,6 +33,7 @@ import { Checkbox } from '../ui/Field'
 import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN } from '../ui/floatingPlacement'
 import { PopupFrame } from '../ui/PopupSurface'
 import { ScrollArea } from '../ui/scroll-area'
+import { useTabShown } from '../ui/tabShown'
 import VendorIcon from './VendorIcon'
 import {
   STALE_AFTER_SECS,
@@ -936,6 +938,8 @@ function UsagePopup({
       document.removeEventListener('focusin', onFocusIn)
     }
   }, [onClose, ownerRef])
+  const tabShown = useTabShown()
+  useBackLayer(tabShown ? () => onClose(true) : null)
 
   const troubled = views.filter(v => v.line !== null)
   return (
