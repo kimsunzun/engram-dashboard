@@ -9,7 +9,7 @@
 //! For both walls:
 //! - Followed: grouped, relative, renamed and glob `use`, `#[path]`, and the tokens inside macros. A path through a re-export or a rename in another module counts for every module it passes: the one written and the one it ends in.
 //! - A name taken from the crate root itself — a glob (`use super::*` in a top-level module), a root item — hides which module it means, so it is a break of the second wall.
-//! - Not seen: `include!`, and a path a macro puts together from its arguments (the Android build catches those where a side is named); where a name comes from that another module re-exports by a glob (the path counts for the written module only); a method called on a type whose `impl` stands in another module.
+//! - Not seen: `include!`, and a path a macro puts together from its arguments (the Android build catches those where a side is named); where a name comes from that another module re-exports by a glob (the path counts for the written module only), or that a glob brings in from a module re-exporting it by name (`use crate::a::*; C::go()` counts for `a` only); a module path inside an attribute's string (`#[serde(with = "crate::c")]`); a method called on a type whose `impl` stands in another module.
 // ADR-0551 · ADR-0155
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,12 +26,11 @@ const LIB_NAME: &str = "engram_dashboard_lib";
 const LIB: &str = "lib.rs";
 
 /// The top-level modules `layout` may import, each with its reason. It holds the window, tab and slot model that the rest of the shell builds on, so a new entry must know nothing of the rest either.
-const LAYOUT_IMPORTS: [(&str, &str); 4] = [
+const LAYOUT_IMPORTS: [(&str, &str); 3] = [
     (
-        "file_hooks",
-        "the preset drafts write files with the shell's lock retry",
+        "library_path",
+        "the library screens' state holds library paths",
     ),
-    ("fnv1a", "the preset drafts name their files by a digest"),
     (
         "ui_text",
         "automatic tab names use its words, in the model's language",

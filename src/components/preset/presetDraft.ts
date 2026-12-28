@@ -182,7 +182,7 @@ function mappedPath(rows: readonly MapRow[], path: string): string | null {
 }
 
 /**
- * The lists after a structural reply, by exactly the shell's rule (`src-tauri/src/layout/preset_drafts/rewrite.rs` `rewrite_lists`,
+ * The lists after a structural reply, by exactly the shell's rule (`src-tauri/src/preset_drafts/rewrite.rs` `rewrite_lists`,
  * which follows the daemon's `moved_lists`): per list, an item equal to or under a `removed` path goes (judged on the path it had);
  * every other item's path follows `rows` in order (`exact` maps only the path itself, else what lies under it too, by whole names);
  * a list that changed keeps only the first place of each path. `folders` (plain strings on the wire) is never touched. Paths

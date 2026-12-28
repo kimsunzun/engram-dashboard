@@ -254,7 +254,7 @@ impl Shell {
                 app.manage(launch_blocks.clone());
                 // ADR-0525: the preset edit drafts — one store for every window's invokes, the app's quit and the `Destroyed` arm;
                 //   it saves over this client and keeps its files in the shell state folder.
-                let drafts = Arc::new(crate::layout::preset_drafts::PresetDrafts::new(
+                let drafts = Arc::new(crate::preset_drafts::PresetDrafts::new(
                     Arc::new(crate::commands::preset_drafts::DaemonDrafts {
                         client: client.clone(),
                     }),
@@ -262,7 +262,7 @@ impl Shell {
                         app: app.clone(),
                         held_quit,
                     }),
-                    Arc::new(crate::layout::preset_drafts::DirDisk::new(
+                    Arc::new(crate::preset_drafts::DirDisk::new(
                         self.paths.shell_state_dir().join("drafts"),
                     )),
                     Arc::new(std::time::Instant::now),

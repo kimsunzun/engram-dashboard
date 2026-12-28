@@ -7,7 +7,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     })
 }
 
-/// [`fnv1a_64`] as 16 lowercase hex digits — the identity of a crash copy (`state::codec::crash_copy_hash`) and the draft file names (`layout::preset_drafts`), so a change renames those files.
+/// [`fnv1a_64`] as 16 lowercase hex digits — the identity of a crash copy (`state::codec::crash_copy_hash`) and the draft file names (`preset_drafts`), so a change renames those files.
 pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a_64(bytes))
 }

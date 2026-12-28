@@ -1,11 +1,11 @@
-//! The quit held for unwritten preset drafts (`crate::layout::preset_drafts`) — tray Quit's step before the daemon is stopped, the question in main, and the invokes that read and cancel the hold.
+//! The quit held for unwritten preset drafts (`crate::preset_drafts`) — tray Quit's step before the daemon is stopped, the question in main, and the invokes that read and cancel the hold.
 // ADR-0525 · ADR-0338 decisions 2 · 10
 
 use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::layout::preset_drafts::{PresetDrafts, QuitHeld, QuitStep};
+use crate::preset_drafts::{PresetDrafts, QuitHeld, QuitStep};
 
 /// Tray Quit's step before the daemon is stopped: the final draft writes, on the main thread without waiting. `true` = held —
 /// either main comes forward and asks about the drafts that could not be written (or are still saving), or saves in flight are

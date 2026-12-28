@@ -365,7 +365,7 @@ pub(crate) fn run() {
                         window.app_handle(),
                         &label,
                     );
-                    // A gone window's preset draft views go with it (`crate::layout::preset_drafts`) — main's too, after Close windows.
+                    // A gone window's preset draft views go with it (`crate::preset_drafts`) — main's too, after Close windows.
                     crate::commands::preset_drafts::on_window_destroyed(
                         window.app_handle(),
                         &label,

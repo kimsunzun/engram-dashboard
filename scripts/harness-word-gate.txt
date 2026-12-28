@@ -164,7 +164,7 @@ crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/link/server/tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/usage_service/fakes.rs · test-module · permanent
 src-tauri/src/daemon_client/connection/tests.rs · test-module · permanent
-src-tauri/src/layout/preset_drafts/tests.rs · test-module · permanent
+src-tauri/src/preset_drafts/tests.rs · test-module · permanent
 src-tauri/src/daemon_client/link/test_log.rs · test-module · permanent
 src-tauri/src/pc/daemon/link_stop/tests.rs · test-module · permanent
 src-tauri/src/daemon_client/test_support.rs · test-module · permanent
