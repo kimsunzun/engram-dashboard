@@ -9,18 +9,18 @@ Items from `../../refactoring/shell-survey-2026-12-28/` that change nothing on t
 | 3 | The bus command table leaves `layout/` (now `src-tauri/src/bus/`); a test holds what `layout/` may import and that no modules import each other in a circle | modules A1 | `v0.5.0/refactor/shell-bus-module` | merged 2026-12-28 (729361af5) |
 | 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | `v0.5.0/refactor/preset-drafts-split` | merged 2026-12-28 (0bd80e99e) |
 | 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | `v0.5.0/refactor/pc-phone-tidy`, merged into the branch of item 7 | with item 7 |
-| 6 | Agent `manager.rs`: creation and activation in files of their own | `refactor-survey-2026-12-27.md` L1 (T-334) | - | - |
+| 6 | Agent `manager.rs` split by subject (`manager/`) | `refactor-survey-2026-12-27.md` L1 (T-334) | `v0.5.0/refactor/agent-manager-split` | merged 2026-12-28 (dfc9e6f2b) |
 
 Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, colours, mechanisms shared by page, shell and daemon):
 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
-| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | built and reviewed (ADR-0566); full CI and the look in the app follow |
+| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | built and reviewed (ADR-0566), CI passed; the look in the app is left (popups: Esc after a press on text, focus leaving, [Discard All] then Cancel, a dialog over a popup, the usage popup in a low window; windows: drag a tab out, pop a slot out, show main) |
 | 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | after item 1 |
-| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | - | - |
+| 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | under way |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
-| 11 | One versioned save; a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | under way |
-| 12 | One palette block per theme, same colours | colour F1, F3 | - | - |
+| 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
+| 12 | One palette block per theme, same colours; a colour written elsewhere fails a test | colour F1, F3 | `v0.5.0/refactor/theme-palette` | merged 2026-12-28 (917780440) |
 
 ## Decided by the user
 
