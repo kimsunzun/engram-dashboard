@@ -8,8 +8,9 @@ import { closeAsking, slotFrame } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { useViewStore, readWindowLabelFromHash } from '../store/viewStore'
 import type { SplitDir } from '../api/layoutTypes'
+import { closedIfNotFound, isAlreadyClosed } from './closeRefusal'
 import { leavesSlot } from './leavesSlot'
-import { register } from './registry'
+import { register, type CommandArgs, type RunContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
 /** The execution context argument of the common slot-op commands (a single bag, ADR-0055). */
@@ -22,7 +23,7 @@ interface SlotCtx {
 const SLOT_COORDS = ['viewId', 'slotId'] as const
 
 /** Both must be strings — the backend authority coordinate system. */
-function requireCoords(args: SlotCtx | undefined, cmd: string): { viewId: string; slotId: string } {
+export function requireCoords(args: SlotCtx | undefined, cmd: string): { viewId: string; slotId: string } {
   const viewId = args?.viewId
   const slotId = args?.slotId
   if (typeof viewId !== 'string' || viewId.length === 0) throw new Error(`[${cmd}] viewId required`)
@@ -95,19 +96,32 @@ register({
   },
 })
 
+/**
+ * The run of `slot.close`, which `slot.closeOrTab` also closes a slot with (`slotCloseCommands.ts`). ADR-0338 decision 10: a person's close
+ * of a slot showing a dirty preset draft asks first; the bus and the LLM close without asking.
+ */
+export function runSlotClose(args?: CommandArgs, context?: RunContext): unknown {
+  const { viewId, slotId } = requireCoords(args, 'slot.close')
+  // ADR-0035: viewStore.closeSlot → invoke(close_slot) (sibling promotion).
+  const close = () =>
+    useViewStore
+      .getState()
+      .closeSlot(viewId, slotId)
+      .catch((e: unknown) => {
+        throw closedIfNotFound(e, 'slot', 'view')
+      })
+  return context?.human ? closeAsking(slotFrame(slotId), close) : close()
+}
+
 register({
   id: 'slot.close',
   title: () => t('slot.close'),
   category: 'slot',
   requires: SLOT_COORDS,
   leaves: leavesSlot,
-  // ADR-0035: viewStore.closeSlot → invoke(close_slot) (sibling promotion).
-  // ADR-0338 decision 10: a person's close of a slot showing a dirty preset draft asks first; the bus and the LLM close without asking.
-  run: (args, context) => {
-    const { viewId, slotId } = requireCoords(args, 'slot.close')
-    const close = () => useViewStore.getState().closeSlot(viewId, slotId)
-    return context?.human ? closeAsking(slotFrame(slotId), close) : close()
-  },
+  oncePerPress: true,
+  quietKeyFailures: isAlreadyClosed,
+  run: runSlotClose,
 })
 
 register({

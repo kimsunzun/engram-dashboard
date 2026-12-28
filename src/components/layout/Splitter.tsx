@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
 
 import type { SplitDir, SplitRect } from '../../api/layoutTypes'
 import { useCoarsePointer } from '../../device/pointer'
+import { fingerPress } from '../../device/presses'
 import { lockBody, unlockBody } from '../ui/dragBodyLock'
 import { ratioFromPointer } from './splitPreview'
 
@@ -182,7 +184,7 @@ function createDrag(latest: { current: SplitterProps }, setDragging: (v: boolean
     const dir = split.dir
     const size = dir === 'left_right' ? rect.width : rect.height
     if (!(size > 0)) return
-    // Do not preventDefault — it removes the compat mousedown, so open menus and popups that close on document mousedown (SlotContextMenu·AgentList) would not close on a divider press. Text selection is blocked by the divider's `user-select: none`, the body lock during the drag and pointermove's preventDefault.
+    // Do not preventDefault here — it removes the compat mousedown, so an open menu or popup, which closes on the document's mousedown (`usePopup.ts`), would stay open on a divider press. The mousedown itself is prevented (`keepFocus`). Text selection is blocked by the divider's `user-select: none`, the body lock during the drag and pointermove's preventDefault.
     const start = axisOf(dir, e)
     const el = e.currentTarget
     press = {
@@ -219,6 +221,12 @@ function createDrag(latest: { current: SplitterProps }, setDragging: (v: boolean
   }
 
   return { onPointerDown, revalidate, dispose: abort }
+}
+
+// A divider takes no focus: the browser would put it on the body, and Ctrl+W meant for the terminal that wears the focus ring would close the tab. A finger's tap still
+//   ends the typing in a field.
+function keepFocus(e: ReactMouseEvent<HTMLElement>): void {
+  if (!fingerPress()) e.preventDefault()
 }
 
 export default function Splitter(props: SplitterProps) {
@@ -282,6 +290,7 @@ export default function Splitter(props: SplitterProps) {
       data-dir={split.dir}
       style={style}
       onPointerDown={drag.onPointerDown}
+      onMouseDown={keepFocus}
       onDoubleClick={() => {
         if (latest.current.range !== null) latest.current.onReset()
       }}

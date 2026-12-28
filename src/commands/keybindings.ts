@@ -1,7 +1,8 @@
 // ADR-0505: one keymap per webview — the window's capture-phase keydown listener and the resolver entry it shares with the terminal
 //   pre-key hook. Both entry points run the same order: the Modal pause first, then the IME and key-shape checks (`keymap/keyEvent.ts`),
 //   then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`). A consumed key has its default
-//   prevented and its propagation stopped and runs exactly one command; any other key reaches the element untouched.
+//   prevented and its propagation stopped and runs exactly one command (a repeat of one that runs once per press: none); any other key
+//   reaches the element untouched.
 // Rows = default rows (code) + the user rows of the shell's keybindings file (`api/keybindingsClient.ts`).
 
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../api/keybindingsClient'
@@ -42,12 +43,20 @@ const focusedSlot: FocusedSlot = () => {
 let client: KeybindingsClient = keybindingsClient
 
 /**
+ * `code` of the key being held whose press ran a `oncePerPress` command. Its repeats are the app's wherever the focus went meanwhile: a held
+ * Ctrl+W that closed a tab must not go on as the shell's Ctrl+W in the terminal of the next one.
+ */
+let spent: string | null = null
+
+/**
  * The resolver entry of both entry points — the window listener below and the terminal pre-key hook. Returns `true` when the key was
- * consumed (a command ran; default prevented, propagation stopped); `false` = the key goes on to its element.
+ * consumed (a command ran, or the key is the repeat of one that runs once per press; default prevented, propagation stopped); `false` = the key goes on to its element.
  */
 export function handleKeydown(e: KeyboardEvent): boolean {
   noteKeydown(composition, e)
+  if (!e.repeat) spent = null
   if (pauses.size > 0) return false
+  if (spent !== null && e.code === spent) return consume(e)
   const verdict = classifyKeydown(e, composition)
   if (verdict.kind !== 'key') return false
   const target = e.target instanceof Element ? e.target : null
@@ -57,9 +66,18 @@ export function handleKeydown(e: KeyboardEvent): boolean {
     focusedSlot,
   )
   if (decision.kind !== 'run') return false
+  if (decision.command.oncePerPress) {
+    if (e.repeat) return consume(e)
+    spent = e.code
+  }
+  consume(e)
+  runFromKey(decision.command.id, decision.ctx.args, decision.ctx)
+  return true
+}
+
+function consume(e: KeyboardEvent): true {
   e.preventDefault()
   e.stopPropagation()
-  runFromKey(decision.command.id, decision.ctx.args, decision.ctx)
   return true
 }
 

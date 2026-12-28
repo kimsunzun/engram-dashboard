@@ -13,6 +13,8 @@ export const ko = {
     close: '탭 닫기: {name}', // Interpolation seed (ADR-0069).
     closeCmd: '탭 닫기', // Palette/menu label without interpolation — a key separate from the close seed.
     next: '다음 탭(순환)',
+    previous: '이전 탭(순환)',
+    switchByIndex: '번호로 탭 전환',
     rename: '탭 이름 변경',
     movedAway: '탭이 지금 다른 창에 있음',
   },
@@ -25,6 +27,7 @@ export const ko = {
     popout: '팝업으로 분리',
     empty: '비우기',
     close: '닫기',
+    closeOrTab: '슬롯 닫기',
     resolveSpatial: '공간 타깃 해소',
     fillAgentList: '에이전트 트리 열기',
     fillUsage: '사용량 한도 열기',

@@ -178,6 +178,59 @@ describe('installKeybindings (installed listener wiring/lifecycle)', () => {
   })
 })
 
+describe('a held key (oncePerPress)', () => {
+  const W: KeyboardEventInit = { key: 'w', code: 'KeyW', ctrlKey: true }
+  const bind = (id: string, oncePerPress?: true) => {
+    const spy = vi.fn()
+    register({ id, title: () => id, oncePerPress, run: spy })
+    return spy
+  }
+
+  it('a command that runs once per press takes the repeats of its key and runs nothing; a new press runs it again', () => {
+    const spy = bind('once', true)
+    registerDefaultKeybindings([{ key: 'ctrl+w', area: 'global', command: 'once' }])
+    install()
+    expect(fire(document.body, W).defaultPrevented).toBe(true)
+    expect(fire(document.body, { ...W, repeat: true }).defaultPrevented).toBe(true)
+    expect(fire(document.body, { ...W, repeat: true }).defaultPrevented).toBe(true)
+    expect(spy).toHaveBeenCalledTimes(1)
+    fire(document.body, W)
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it("the same for a person's own key, and for a hold that began elsewhere", () => {
+    const spy = bind('once', true)
+    const f = fakeKeybindingsClient()
+    install(f.client)
+    f.set({ rev: 1, file: 'ok', bindings: [{ key: 'f7', command: 'once' }] })
+    expect(fire(document.body, { key: 'F7', code: 'F7', repeat: true }).defaultPrevented).toBe(true)
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('the repeats stay taken where the focus went meanwhile, though the key is unbound there; another key held there is not', () => {
+    bind('once', true)
+    registerDefaultKeybindings([
+      { key: 'ctrl+w', area: 'global', command: 'once' },
+      { key: 'ctrl+w', area: 'textInput', command: null },
+    ])
+    install()
+    const input = document.body.appendChild(document.createElement('input'))
+    fire(document.body, W)
+    expect(fire(input, { ...W, repeat: true }).defaultPrevented).toBe(true)
+    expect(fire(input, { key: 'x', code: 'KeyX', repeat: true }).defaultPrevented).toBe(false)
+    expect(fire(input, W).defaultPrevented).toBe(false)
+    expect(fire(input, { ...W, repeat: true }).defaultPrevented).toBe(false)
+  })
+
+  it('every other command runs on each repeat', () => {
+    const spy = bind('tab.next')
+    install()
+    fire(document.body)
+    fire(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true, repeat: true })
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('installKeybindings — when gate', () => {
   it('a command bound with when:()=>false does not fire by key (FIX-5)', () => {
     const spy = vi.fn()

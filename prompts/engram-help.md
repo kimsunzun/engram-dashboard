@@ -272,12 +272,18 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The four below are run by the dashboard window itself (slot.empty's argument names are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The seven below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
+  {tool} slot.closeOrTab --viewId <id> --slotId <id>
+      Closes the area as slot.close does, but when it is the tab's only area closes the tab (slot.close leaves an empty area there). Its agent keeps running. Reply = target (slot · tab — which one was closed)
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
+  {tool} tab.previous [--window <window>]
+      Makes the previous tab the active tab (the last one from the first). Does nothing if there is only one tab
+  {tool} tab.switchByIndex (--index <number> | --last true) [--window <window>]
+      Makes the tab at that place in the tab bar the active tab: index counts from 1, last = the last tab. Reply = switched (false = no tab at that index, nothing changed)
   {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
       Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → CONFLICT, args reason no-empty-slot, nothing opened — place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
   {tool} agentTree.select --agent <agent>

@@ -1,8 +1,10 @@
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { presetDrafts } from '../../api/presetDrafts'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
+import '../../commands/slotCloseCommands'
 import '../../commands/slotCommands'
 import '../../commands/tabCommands'
 import { run, runAsHuman } from '../../commands/registry'
@@ -591,6 +593,53 @@ describe('the close gestures', () => {
       expect(askedLeave()).toBeNull()
     } finally {
       done()
+    }
+  })
+
+  it.each([
+    ['one of two slots', 'the slot', ['s1', 's2']],
+    ['the only slot', 'the tab', ['s1']],
+  ])("a person's slot.closeOrTab on %s asks about the draft first, [Cancel] keeps it, going on closes %s; the LLM's asks nothing", async (_where, what, slots) => {
+    render(<DraftQuestionHost />)
+    const closeSlot = vi.fn(async () => {})
+    const closeTab = vi.fn(async () => {})
+    useViewStore.setState({ closeSlot, closeTab } as never)
+    const leaf = (id: string) => ({ type: 'slot', id, content: { type: 'empty' } })
+    mockIPC(cmd => {
+      if (cmd === 'get_view') return { layout: slots.length === 1 ? leaf(slots[0]) : { type: 'split', a: leaf(slots[0]), b: leaf(slots[1]) } }
+      if (cmd === 'list_tabs') return { label: 'main', tabs: [{ id: 'v1' }], active: 'v1' }
+      throw new Error(`unexpected invoke ${cmd}`)
+    })
+    try {
+      const [closed, kept] = what === 'the tab' ? [closeTab, closeSlot] : [closeSlot, closeTab]
+      const sent = what === 'the tab' ? ['main', 'v1'] : ['v1', 's1']
+      const a = await view(P)
+      await edit(a.binding)
+      wrap(wrap(a.element, { 'data-slot-id': 's1' }), { 'data-testid': 'tab-canvas', 'data-view-id': 'v1' })
+      const press = () => runAsHuman('slot.closeOrTab', { viewId: 'v1', slotId: 's1' }) as Promise<unknown>
+
+      const first = press()
+      await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
+      fireEvent.click(screen.getByTestId('draft-close-cancel'))
+      await first
+      expect(closed).not.toHaveBeenCalled()
+
+      await run('slot.closeOrTab', { viewId: 'v1', slotId: 's1' })
+      expect(closed).toHaveBeenCalledTimes(1)
+      expect(dialog()).toBeNull()
+
+      const second = press()
+      await waitFor(() => expect(dialog()).not.toBeNull())
+      expect(closed).toHaveBeenCalledTimes(1)
+      await advance(MODAL_GUARD_MS)
+      fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      await second
+      expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
+      expect(closed).toHaveBeenCalledTimes(2)
+      expect(closed).toHaveBeenLastCalledWith(...sent)
+      expect(kept).not.toHaveBeenCalled()
+    } finally {
+      clearMocks()
     }
   })
 
