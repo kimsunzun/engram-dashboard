@@ -19,6 +19,7 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 - Phone or tablet by size: 「니말대로 해상도 기준? 으로 나누는건 맞는데」.
 - Everything that can be built now is built, provisionally where a choice is open; the rework comes afterwards in one go and is mostly UI (2026-12-28): 「일단 할수있는건 임시로하고, 나중에 한꺼번에 리팩토링 하는 방향으로 하자. 어차피 리펙토링은 UI 위주일테니 기본기능은 다 얹으면 될것같음.」 Where a screen has several forms (`.claude/explain/2026-12-27-phone-link-and-touch-mocks.html`), the one closest to the PC app is built.
 - Notifications (agreed 2026-12-28, built after the basic functions, talked over then): what to tell and when is shared code, because Windows needs it too; showing it is a part per device, on a phone under `src-tauri/src/mobile/<feature>/` with `android.rs` and `ios.rs`. 「알림이란게 난 푸쉬 알림말한거긴한데 윈도우에서도 그런 행위 자체는 있어야되니 어쨋든 공용으로 한다는거지.」 Push to a closed iOS app needs a server and meets ADR-0392: open.
+- Checking (2026-12-28): inner functions properly, screens roughly, because they are tested again after the rework; the user tries a real phone; main decides open points by itself and lists them: 「결정하지 않고 이렇게 하는 이유는 바빠서 컨트롤할 시간없어서 대충 너가 먼저 만들라고 하는거.」
 - Data use on a mobile network is dealt with later: 「이건 리펙토링 가능한 부분이면 이후에 수정하면 될듯」.
 
 ## Proposed, not decided
@@ -34,15 +35,15 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 - The first screen of the phone (`ui-proposals.md` 2 and 3) and how it treats several PCs (3a).
 - Data use on a mobile network (stage 4). Today (master 642cc870, read in code): hidden tabs keep receiving (ADR-0056), a view that attaches again asks for the whole replay (ring of 2 MB / 4096 events), although `Subscribe` already takes `after_seq`; nothing on the shell link is compressed as far as a search of the crates shows. The user decided on 2026-09-25 that dropping the subscription of a hidden view is designed with the mobile client (T-151).
 - Korean input in the terminal and chat speed in the phone WebView: not measured.
-- The two-PC check of S37 (iroh) was run at home 2026-12-26/27: PC to PC works, also over a phone hotspot; the checks left are in `docs/unverified-tests.md` on the S69 branch. It covers daemon to daemon only; a phone client's own connection (T-183) does not exist yet.
+- The two-PC check of S37 (iroh) was run at home 2026-12-26/27: PC to PC works, also over a phone hotspot; the checks left are in `docs/unverified-tests.md` on the S69 branch. It covers daemon to daemon only; a phone client's own connection (T-183) was built after that check (stage 3).
 
 ## Documents
 
 | Design | Status |
 |---|---|
 | `trd-structure.md` - stage 1: PC-only shell code moves to `pc/` | Implemented |
-| `trd-port.md` - stage 2: the PC screens on Android | reviewed; Q1 and Q2 in (starts, one window, restore); Q3 (touch layer) after S79 is in master |
-| `trd-phone-link.md` - stage 3: the phone's link to the PC | reviewed; daemon side L1, L2a, L3 in; L4 (the phone's shell) committed, review found fixes; L5 (page) after S79 (branch `v0.5.0/feat/mobile-client-daemon`) |
+| `trd-port.md` - stage 2: the PC screens on Android | built (Q1, Q2, Q3), reviewed; QA of the whole runs last |
+| `trd-phone-link.md` - stage 3: the phone's link to the PC | built (L1, L2a, L3, L4, L5a, L5b), reviewed; QA of the whole runs last |
 
 - `android-spike.md` — what stopped the shell on Android and what works (2026-12-27).
 - `../../research/mobile-port-and-link-conventions-2026-12-27.md` — how other products do what stages 2 and 3 need.
