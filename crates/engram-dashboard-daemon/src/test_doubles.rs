@@ -16,24 +16,67 @@ use tokio::sync::mpsc;
 
 use crate::conn_port::{Frame, FrameError, FrameFanout, FrameSink};
 
+/// One place in the fake link's queue: the frame, and what its sender counts it by until it is taken out.
+pub(crate) struct Queued {
+    frame: Frame,
+    _permit: Option<Box<dyn Send>>,
+}
+
+impl From<Frame> for Queued {
+    fn from(frame: Frame) -> Self {
+        Self {
+            frame,
+            _permit: None,
+        }
+    }
+}
+
+pub(crate) type FrameTx = mpsc::Sender<Queued>;
+
+/// The reading end of the fake link's queue — a frame taken out here is a written one, so its permit goes.
+pub(crate) struct FrameRx(mpsc::Receiver<Queued>);
+
+impl FrameRx {
+    pub(crate) async fn recv(&mut self) -> Option<Frame> {
+        self.0.recv().await.map(|queued| queued.frame)
+    }
+
+    pub(crate) fn try_recv(&mut self) -> Result<Frame, mpsc::error::TryRecvError> {
+        self.0.try_recv().map(|queued| queued.frame)
+    }
+}
+
+pub(crate) fn frame_channel(capacity: usize) -> (FrameTx, FrameRx) {
+    let (tx, rx) = mpsc::channel(capacity);
+    (tx, FrameRx(rx))
+}
+
 /// The channel capacity is itself the saturation condition, so a small cap can drive the upper layer's drop handling path.
 pub(crate) struct FakeFrameSink {
-    tx: mpsc::Sender<Frame>,
+    tx: FrameTx,
 }
 
 impl FakeFrameSink {
-    pub(crate) fn new(tx: mpsc::Sender<Frame>) -> Self {
+    pub(crate) fn new(tx: FrameTx) -> Self {
         Self { tx }
     }
 }
 
 impl FrameSink for FakeFrameSink {
     fn try_send(&self, frame: Frame) -> Result<(), FrameError> {
-        self.tx.try_send(frame).map_err(|_| FrameError)
+        self.tx.try_send(frame.into()).map_err(|_| FrameError)
+    }
+
+    fn try_send_counted(&self, bytes: Vec<u8>, permit: Box<dyn Send>) -> Result<(), FrameError> {
+        let queued = Queued {
+            frame: Frame::Binary(bytes),
+            _permit: Some(permit),
+        };
+        self.tx.try_send(queued).map_err(|_| FrameError)
     }
 
     fn send(&self, frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
-        Box::pin(async move { self.tx.send(frame).await.map_err(|_| FrameError) })
+        Box::pin(async move { self.tx.send(frame.into()).await.map_err(|_| FrameError) })
     }
 }
 

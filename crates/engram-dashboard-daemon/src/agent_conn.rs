@@ -5,14 +5,17 @@
 //!
 //! Single-writer merge (FIFO): the control plane (`FrameOutboundSink`), output plane (`FrameOutputSink`) and usage plane
 //! (`ConnUsageOutlet`) all go out through the same `FrameSink`, so a SubscribeAck enqueued before the replay binary stays before it.
-//! No blocking: the three outlets can be called from pump/manager sync threads, so only the non-blocking `FrameSink::try_send` is used;
-//! raising the close signal on a saturated queue is up to the `FrameSink` implementation (network layer).
+//! No blocking: the three outlets can be called from pump/manager sync threads, so only the non-blocking `FrameSink::try_send` ·
+//! `try_send_counted` are used; raising the close signal on a saturated queue is up to the `FrameSink` implementation (network layer).
+//! A terminal agent that outruns the link is slowed down elsewhere: its frames are counted until they are written (`output_backlog`),
+//! and the agent's own reader thread waits (ADR-0562).
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_agent::manager::AgentManager;
+use engram_dashboard_agent::output_pause::BacklogReporter;
 use engram_dashboard_agent::types::{
     AgentId, OutputEvent, OutputFrame, OutputPayload, OutputSink, SinkError, SinkId,
 };
@@ -29,8 +32,8 @@ use tokio::sync::watch;
 use crate::command_delivery::{CommandDeliveries, LocalCommands};
 use crate::command_roster::CommandRoster;
 use crate::conn_port::{
-    ConnFlow, ConnId, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameFanout, FrameSink,
-    Saturated,
+    ConnFlow, ConnId, ConnectionHandler, ConnectionHandlerFactory, Frame, FrameError, FrameFanout,
+    FrameSink, Saturated,
 };
 use crate::connection_core::{
     agent_list_event, broadcast_lease_changed, command_request_id, dispatch_order, event_json,
@@ -38,6 +41,7 @@ use crate::connection_core::{
     DispatchFlow, DispatchOrder, InboundLane, MultiViewState, Outbound,
     OutboundSink as CoreOutboundSink, SinkError as CoreSinkError, StopLatch, SATURATED_REFUSAL,
 };
+use crate::output_backlog::{Marks, OutputBacklog, MARKS};
 use crate::usage_service::book::wire_vendor;
 use crate::usage_service::watch::{UsageEncoder, UsageFrame, UsageOutlet};
 use crate::usage_service::UsageService;
@@ -46,25 +50,40 @@ use crate::usage_service::UsageService;
 
 /// The `OutputSink` for one agent subscription of one connection; the pump thread calls `send`.
 /// Returns `SinkError` when the queue is full/closed (the core removes it as a dead sink).
+///
+/// Terminal bytes, live and replayed, are counted until they are written; a subscription that is behind pauses its agent.
+/// ★Structured events are not counted★ — nothing waits for a chat agent's viewer, so their count would hold nobody.
+// ADR-0562
 pub struct FrameOutputSink {
     frames: Arc<dyn FrameSink>,
     /// Whether a try_send failure (frame drop) happened during the replay phase. handle_subscribe checks it just before ReplayComplete and
     /// corrects SubscribeAck.truncated after the fact; it matters only for replay-phase accuracy (live, the core removes a dead sink).
     replay_dropped: Arc<AtomicBool>,
+    backlog: Arc<OutputBacklog>,
     sink_id: SinkId,
 }
 
 impl FrameOutputSink {
     pub(crate) fn new(frames: Arc<dyn FrameSink>) -> Self {
+        Self::with_marks(frames, MARKS)
+    }
+
+    pub(crate) fn with_marks(frames: Arc<dyn FrameSink>, marks: Marks) -> Self {
         Self {
             frames,
             replay_dropped: Arc::new(AtomicBool::new(false)),
+            backlog: OutputBacklog::new(marks),
             sink_id: uuid::Uuid::new_v4(),
         }
     }
 
     pub(crate) fn replay_dropped_flag(&self) -> Arc<AtomicBool> {
         self.replay_dropped.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backlog(&self) -> &Arc<OutputBacklog> {
+        &self.backlog
     }
 
     /// Fills in for an event of this seq that could not be carried — a tag1 `Error` placeholder with the same agent, incarnation marker and seq
@@ -85,7 +104,11 @@ impl FrameOutputSink {
     }
 
     fn enqueue(&self, buf: Vec<u8>) -> Result<(), SinkError> {
-        match self.frames.try_send(Frame::Binary(buf)) {
+        self.queued(self.frames.try_send(Frame::Binary(buf)))
+    }
+
+    fn queued(&self, sent: Result<(), FrameError>) -> Result<(), SinkError> {
+        match sent {
             Ok(()) => Ok(()),
             Err(_) => {
                 self.replay_dropped.store(true, Ordering::Release);
@@ -131,7 +154,9 @@ impl OutputSink for FrameOutputSink {
         //   encoding (the core knows no wire, ADR-0003).
         let buf = match frame.payload {
             OutputPayload::Bytes(b) => {
-                encode_terminal_frame(frame.agent_id, frame.epoch, frame.seq, b)
+                let buf = encode_terminal_frame(frame.agent_id, frame.epoch, frame.seq, b);
+                let permit = self.backlog.count(b.len());
+                return self.queued(self.frames.try_send_counted(buf, Box::new(permit)));
             }
             // tag1 encoding: the codec is opaque to the payload schema — the serialization format (JSON) and event types are the daemon's (ADR-0045
             //   self-describing). Header layout is the same as tag0, tag=1.
@@ -147,6 +172,11 @@ impl OutputSink for FrameOutputSink {
 
     fn sink_id(&self) -> SinkId {
         self.sink_id
+    }
+
+    fn attach_backlog(&self, reporter: BacklogReporter) {
+        self.backlog
+            .report_to(move |step, behind| reporter.report(step, behind));
     }
 }
 
@@ -467,7 +497,8 @@ impl ConnectionHandler for AgentConnection {
         //   `.await` between, so cancellation cannot intervene, but (1) a read_task on another worker still in that window while this cleanup snapshots
         //   (the abort-overlap race in the `ConnectionHandler::on_disconnect` doc), or (2) a panic in that window (a test build without the hook; in
         //   production the hook ends the daemon — ADR-0292) leaves it only in the core.
-        // Two outcomes: (a) a zombie sink stays until the next emit (the core's dead-sink removal recovers it); (b) it holds a copy of the connection's
+        // Two outcomes: (a) a zombie sink stays until the next emit (the core's dead-sink removal recovers it). That emit does come: a terminal
+        //   agent this sink had paused is freed when the dead link's queue is thrown away, permits and all (ADR-0562); (b) it holds a copy of the connection's
         //   frame outlet — the transport handle outlives the connection, not the link: the network layer closes the peer and aborts the losing tasks
         //   (`link/server.rs`), which is why those aborts must not be removed.
         let leftovers: Vec<(AgentId, SinkId)> = {
@@ -479,8 +510,7 @@ impl ConnectionHandler for AgentConnection {
         }
 
         // ── multi-viewer cleanup ──────────────────────────────────────────────────────
-        // (a) viewport renegotiation — resize to the smallest of the remaining viewers (as tmux growing back after a detach).
-        //     Lock order: remove_conn_viewports returns only the negotiated value computed inside the multiview lock; manager.resize runs with the lock released (never call the core while holding the lock).
+        // (a) viewport renegotiation. Off this worker, so the resizes can still be running when this returns (ADR-0562).
         let owned: Vec<(AgentId, String)> = {
             let g = self
                 .session
@@ -490,12 +520,7 @@ impl ConnectionHandler for AgentConnection {
             g.clone()
         };
         if !owned.is_empty() {
-            for (agent_id, negotiated) in self.core.multiview().remove_conn_viewports(&owned) {
-                if let Some((cols, rows)) = negotiated {
-                    let _ = manager.resize(agent_id, cols, rows);
-                }
-                // None = no viewers left → leave as is (keep the last size).
-            }
+            self.core.drop_viewports(&owned);
         }
         // (b) automatic input lease release.
         for agent_id in self.core.multiview().release_all_for_conn(conn_id) {
@@ -600,19 +625,18 @@ impl ConnectionHandlerFactory for AgentConnections {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_doubles::FakeFrameSink;
-    use tokio::sync::mpsc;
+    use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx, FrameTx};
 
     /// The network layer's real outlet (`link::server::ConnFrameSink`) needs a live transport peer that only that module can build (ADR-0129), so
     /// these tests use a double depending only on the port contract (`conn_port`).
-    fn frame_sink(tx: mpsc::Sender<Frame>) -> Arc<dyn FrameSink> {
+    fn frame_sink(tx: FrameTx) -> Arc<dyn FrameSink> {
         Arc::new(FakeFrameSink::new(tx))
     }
 
     // ── 1. does FrameOutputSink put a binary frame into conn_tx ─────────────────
     #[tokio::test]
     async fn frame_output_sink_encodes_and_sends_binary() {
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let sink = FrameOutputSink::new(frame_sink(tx));
         let agent_id = uuid::Uuid::new_v4();
         let data = b"abc";
@@ -647,7 +671,7 @@ mod tests {
             FRAME_TAG_STRUCTURED_EVENT,
         };
 
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let sink = FrameOutputSink::new(frame_sink(tx));
         let agent_id = uuid::Uuid::new_v4();
         let ev = CoreOutputEvent::ToolCall {
@@ -697,7 +721,7 @@ mod tests {
     async fn frame_output_sink_full_returns_error_and_marks_replay_dropped() {
         // The out-of-band close signal on queue saturation is not this test's concern: it is the contract of the frame outlet implementation, kept next
         //   to `impl FrameSink for ConnFrameSink` (the test double does not raise it).
-        let (tx, mut rx) = mpsc::channel::<Frame>(1);
+        let (tx, mut rx) = frame_channel(1);
         let sink = FrameOutputSink::new(frame_sink(tx));
         let replay_dropped = sink.replay_dropped_flag();
         let agent_id = uuid::Uuid::new_v4();
@@ -728,7 +752,7 @@ mod tests {
             FRAME_TAG_STRUCTURED_EVENT, FRAME_TAG_TERMINAL_BYTES, PLACEHOLDER_ERROR_MESSAGE,
         };
 
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let sink = FrameOutputSink::new(frame_sink(tx));
         let agent_id = uuid::Uuid::new_v4();
         let bytes = |seq: u64| OutputFrame {
@@ -777,6 +801,113 @@ mod tests {
             decode_frame(&got[2]).expect("decode").tag,
             FRAME_TAG_TERMINAL_BYTES
         );
+    }
+
+    // ── 2a. what the output sink counts (ADR-0562) ────────────────────────────────────
+
+    /// A link's queue that keeps each frame's permit, and what the sink's backlog showed while the frame was being offered.
+    #[derive(Default)]
+    struct HoldingSink {
+        held: Mutex<Vec<Box<dyn Send>>>,
+        at_offer: Mutex<Vec<(usize, usize)>>,
+        backlog: Mutex<Option<Arc<OutputBacklog>>>,
+        refuses: AtomicBool,
+    }
+
+    impl FrameSink for HoldingSink {
+        fn try_send(&self, _frame: Frame) -> Result<(), FrameError> {
+            Ok(())
+        }
+
+        fn try_send_counted(
+            &self,
+            _bytes: Vec<u8>,
+            permit: Box<dyn Send>,
+        ) -> Result<(), FrameError> {
+            let counted = self.backlog.lock().unwrap().as_ref().unwrap().counted();
+            self.at_offer.lock().unwrap().push(counted);
+            if self.refuses.load(Ordering::Acquire) {
+                return Err(FrameError);
+            }
+            self.held.lock().unwrap().push(permit);
+            Ok(())
+        }
+
+        fn send(&self, _frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn holding_sink() -> (Arc<HoldingSink>, FrameOutputSink) {
+        let frames = Arc::new(HoldingSink::default());
+        let sink = FrameOutputSink::new(frames.clone());
+        *frames.backlog.lock().unwrap() = Some(sink.backlog.clone());
+        (frames, sink)
+    }
+
+    fn terminal_frame(data: &[u8]) -> OutputFrame<'_> {
+        OutputFrame {
+            agent_id: uuid::Uuid::nil(),
+            epoch: 1,
+            seq: 0,
+            payload: OutputPayload::Bytes(data),
+        }
+    }
+
+    #[test]
+    fn terminal_frames_are_counted_by_payload_before_the_offer_until_the_queue_lets_go() {
+        let (frames, sink) = holding_sink();
+        sink.send(terminal_frame(b"abc")).unwrap();
+        sink.send(terminal_frame(b"de")).unwrap();
+        assert_eq!(*frames.at_offer.lock().unwrap(), [(3, 1), (5, 2)]);
+        assert_eq!(sink.backlog.counted(), (5, 2));
+        frames.held.lock().unwrap().remove(0);
+        assert_eq!(sink.backlog.counted(), (2, 1));
+
+        frames.refuses.store(true, Ordering::Release);
+        assert!(sink.send(terminal_frame(b"refused")).is_err());
+        assert!(sink.replay_dropped_flag().load(Ordering::Acquire));
+        assert_eq!(sink.backlog.counted(), (2, 1), "a refused frame is off");
+    }
+
+    /// The fake link keeps a permit as the real one does: a test that subscribes through it sees a viewer that is behind.
+    #[test]
+    fn the_fake_link_counts_a_frame_until_it_is_taken_out() {
+        let (tx, mut rx) = frame_channel(1);
+        let sink = FrameOutputSink::new(frame_sink(tx));
+        sink.send(terminal_frame(b"abc")).unwrap();
+        assert!(sink.send(terminal_frame(b"no room")).is_err());
+        assert_eq!(sink.backlog.counted(), (3, 1));
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(sink.backlog.counted(), (0, 0));
+    }
+
+    #[test]
+    fn structured_events_and_placeholders_are_not_counted() {
+        let (frames, sink) = holding_sink();
+        let event = OutputEvent::Error("x".into());
+        sink.send(OutputFrame {
+            payload: OutputPayload::Event(&event),
+            ..terminal_frame(b"")
+        })
+        .unwrap();
+        sink.send_placeholder(uuid::Uuid::nil(), 1, 1).unwrap();
+        assert!(frames.at_offer.lock().unwrap().is_empty());
+        assert_eq!(sink.backlog.counted(), (0, 0));
+    }
+
+    /// The permits sit in the link's queue and the sink holds the link: a permit holding the sink would be a cycle.
+    #[test]
+    fn a_queued_permit_keeps_neither_the_sink_nor_the_link_alive() {
+        let (frames, sink) = holding_sink();
+        sink.send(terminal_frame(b"abc")).unwrap();
+        let sink = Arc::new(sink);
+        let (weak_sink, weak_frames) = (Arc::downgrade(&sink), Arc::downgrade(&frames));
+        let permits = std::mem::take(&mut *frames.held.lock().unwrap());
+        drop((sink, frames));
+        assert!(weak_sink.upgrade().is_none());
+        assert!(weak_frames.upgrade().is_none());
+        drop(permits);
     }
 
     // ── 2b. second-handshake detection (ADR-0129 0-4) ────────────────────────────────
@@ -829,7 +960,7 @@ mod tests {
     // ── 3. control plane: do the 3 Outbound kinds encode as 3 frame kinds ───────────────
     #[tokio::test]
     async fn frame_outbound_sink_maps_outbound_to_frames() {
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let sink = FrameOutboundSink::new(frame_sink(tx));
         sink.enqueue(Outbound::event(AgentEvent::Error {
             request_id: None,
@@ -939,13 +1070,13 @@ mod tests {
     }
 
     /// One connection's command outlet — the production sink over a test frame queue.
-    fn outlet() -> (FrameOutboundSink, mpsc::Receiver<Frame>) {
-        let (tx, rx) = mpsc::channel::<Frame>(16);
+    fn outlet() -> (FrameOutboundSink, FrameRx) {
+        let (tx, rx) = frame_channel(16);
         (FrameOutboundSink::new(frame_sink(tx)), rx)
     }
 
     /// The events already queued on `rx`, without waiting.
-    fn queued_events(rx: &mut mpsc::Receiver<Frame>) -> Vec<AgentEvent> {
+    fn queued_events(rx: &mut FrameRx) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             match frame {
@@ -1145,7 +1276,7 @@ mod tests {
             hub.clone(),
         );
         let conn = factory.handler_for(1);
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
         for _ in 0..2 {
@@ -1187,7 +1318,7 @@ mod tests {
             hub.clone(),
         );
         let conn = factory.handler_for(1);
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
         for _ in 0..2 {
@@ -1219,7 +1350,7 @@ mod tests {
     }
 
     /// Cap the wait so a frame that never reaches this connection is a failure, not a hang.
-    async fn next_event(rx: &mut mpsc::Receiver<Frame>) -> AgentEvent {
+    async fn next_event(rx: &mut FrameRx) -> AgentEvent {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("exceeded the cap waiting for a frame — it does not arrive on this connection")
@@ -1245,7 +1376,7 @@ mod tests {
 
         let factory = test_factory();
         let conn = factory.handler_for(1);
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
         for _ in 0..2 {
@@ -1290,7 +1421,7 @@ mod tests {
 
         let factory = test_factory();
         let conn = factory.handler_for(1);
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
         for _ in 0..2 {
@@ -1317,7 +1448,7 @@ mod tests {
 
         let factory = test_factory();
         let conn = factory.handler_for(1);
-        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
         for _ in 0..2 {
@@ -1391,8 +1522,8 @@ mod tests {
         let factory = test_factory();
         let conn = factory.handler_for(1);
         // Capacity 1 — once one frame is put in beforehand, every later `try_send` fails.
-        let (tx, _rx) = mpsc::channel::<Frame>(1);
-        tx.try_send(Frame::Text("preempt".into()))
+        let (tx, _rx) = frame_channel(1);
+        tx.try_send(Frame::Text("preempt".into()).into())
             .expect("fill one entry");
         let frames = frame_sink(tx);
 
@@ -1416,8 +1547,8 @@ mod tests {
         let factory = test_factory();
         let owner = factory.handler_for(1);
         let onlooker = factory.handler_for(2);
-        let (owner_tx, mut owner_rx) = mpsc::channel::<Frame>(8);
-        let (onlooker_tx, mut onlooker_rx) = mpsc::channel::<Frame>(8);
+        let (owner_tx, mut owner_rx) = frame_channel(8);
+        let (onlooker_tx, mut onlooker_rx) = frame_channel(8);
         let owner_frames = frame_sink(owner_tx);
         let onlooker_frames = frame_sink(onlooker_tx);
         // Exactly the production order — registration is accepted only after `on_connect` put the connection on the list.
@@ -1516,8 +1647,8 @@ mod tests {
         );
         let owner = factory.handler_for(1);
         let caller = factory.handler_for(2);
-        let (owner_tx, mut owner_rx) = mpsc::channel::<Frame>(8);
-        let (caller_tx, mut caller_rx) = mpsc::channel::<Frame>(8);
+        let (owner_tx, mut owner_rx) = frame_channel(8);
+        let (caller_tx, mut caller_rx) = frame_channel(8);
         let owner_frames = frame_sink(owner_tx);
         let caller_frames = frame_sink(caller_tx);
         owner.on_connect(1, &owner_frames).await;
@@ -1596,7 +1727,7 @@ mod tests {
         );
         let conn = factory.build(1);
         let session = conn.session.clone();
-        let (tx, _rx) = mpsc::channel::<Frame>(1);
+        let (tx, _rx) = frame_channel(1);
         commands.attach(1, &frame_sink(tx));
 
         let held = session.subs.lock().expect("subs poisoned");
@@ -1711,13 +1842,13 @@ mod tests {
             id: ConnId,
             handler: Arc<dyn ConnectionHandler>,
             frames: Arc<dyn FrameSink>,
-            rx: mpsc::Receiver<Frame>,
+            rx: FrameRx,
         }
 
         impl Conn {
             async fn open(rig: &Rig, id: ConnId) -> Self {
                 let handler = rig.factory.handler_for(id);
-                let (tx, rx) = mpsc::channel::<Frame>(64);
+                let (tx, rx) = frame_channel(64);
                 let frames = frame_sink(tx);
                 handler.on_connect(id, &frames).await;
                 Self {
@@ -1792,7 +1923,7 @@ mod tests {
         /// A line built by the real encoder goes through the real outlet into that connection's frame outlet once. A reaped outlet is silent and has released its frame-outlet copy.
         #[tokio::test]
         async fn the_encoded_line_reaches_the_frame_sink_once_through_the_outlet() {
-            let (tx, mut rx) = mpsc::channel::<Frame>(8);
+            let (tx, mut rx) = frame_channel(8);
             let frames = frame_sink(tx);
             let outlet: Arc<dyn UsageOutlet> = Arc::new(ConnUsageOutlet::new(frames.clone()));
             let snapshot = UsageLimitSnapshot {

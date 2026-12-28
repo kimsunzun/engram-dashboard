@@ -12,7 +12,7 @@
 //! ★No logging, and no lock in the calls a caller makes holding its own★ — [`PinnedMember::terminate_raw`], [`PinnedMember::classify`]
 //!   and [`GroupRef::is_gone`] are called by the caller holding a lock, and the OS calls in that lock are bundled into a single
 //! terminate (ADR-0262 decision 8). The one lock here is the Windows owner's kill state, a leaf taken only inside
-//!   [`GroupOwner::terminate`] and [`GroupOwner::confirm_gone`] (ADR-0454). Do not let this crate's `tracing` allowance (ADR-0266
+//!   [`GroupOwner::terminate`], [`GroupOwner::confirm_gone`] and [`LeaderExitSweep::end_rest`] (ADR-0454). Do not let this crate's `tracing` allowance (ADR-0266
 //!   decision 9) spread into this module.
 // ADR-0262, ADR-0266, ADR-0275
 
@@ -52,9 +52,9 @@ pub const GROUP_GONE: io::ErrorKind = io::ErrorKind::NotConnected;
 pub const OWNER_KILL_ENDS_MEMBERS: bool = cfg!(windows);
 
 /// The strong owner of a group — while alive the group exists. Dropping it on Windows closes the Job handle and the OS ends the remaining
-///   members (`KILL_ON_JOB_CLOSE`) — if a [`GroupRef`] is mid-call the handle closes when that call ends.
+///   members (`KILL_ON_JOB_CLOSE`) — if a [`GroupRef`] or a [`LeaderExitSweep`] is mid-call the handle closes when that call ends.
 /// ★Not `Clone`★ — the type enforces only "one strong owner per group"; who that owner is (launch path, tree handle) is kept by the
-///   arrangement (ADR-0275 decision 11). Outward it hands out only [`Self::downgrade`]'s weak handle.
+///   arrangement (ADR-0275 decision 11). Outward it hands out only weak handles ([`Self::downgrade`], [`Self::after_leader_exit`]).
 /// Unix = the process group the first adopted child leads; it records that group's id and the leader's start time, nothing more
 ///   (fail-closed). [`Self::terminate`] and a drop that comes before any `terminate` send `SIGKILL` to that group, but only while it
 ///   provably is still ours (the [`Self::terminate`] doc). Descendants that leave the group themselves (`setsid`, `setpgid`, job-control
@@ -64,10 +64,11 @@ pub const OWNER_KILL_ENDS_MEMBERS: bool = cfg!(windows);
 pub struct GroupOwner {
     #[cfg(windows)]
     job: Arc<windows::JobObjectHandle>,
-    /// What [`Self::terminate`] listed and pinned before each ending — [`Self::confirm_gone`] proves exit by these pins.
+    /// What [`Self::terminate`] and the sweeps ([`LeaderExitSweep::end_rest`]) listed and pinned before each ending —
+    ///   [`Self::confirm_gone`] proves exit by these pins.
     // ADR-0454
     #[cfg(windows)]
-    kills: Mutex<crate::spawn::KillState<PinnedMember>>,
+    kills: Arc<Mutex<crate::spawn::KillState<PinnedMember>>>,
     #[cfg(unix)]
     leader: OnceLock<Leader>,
     /// Set once the group has been ended — by `terminate`, the drop or a successful [`LeaderExitSweep::end_rest`]; shared with the
@@ -92,7 +93,7 @@ impl GroupOwner {
         {
             Ok(Self {
                 job: Arc::new(windows::JobObjectHandle::new()?),
-                kills: Mutex::new(crate::spawn::KillState::new()),
+                kills: Arc::new(Mutex::new(crate::spawn::KillState::new())),
             })
         }
         #[cfg(unix)]
@@ -172,11 +173,16 @@ impl GroupOwner {
         }
     }
 
-    /// What ends the rest of the group once its leader has exited and been reaped — handed to whoever watches that exit (the
-    ///   pseudo-terminal path's watcher). Take it after [`Self::adopt`]; it holds only what adoption recorded, not the group.
+    /// What ends the rest of the group once its leader has exited (unix: and been reaped) — handed to whoever watches that exit (the
+    ///   pseudo-terminal path's watcher). Take it after [`Self::adopt`]; it does not hold the group (unix: only what adoption
+    ///   recorded, Windows: weak handles).
     // ADR-0434
     pub fn after_leader_exit(&self) -> LeaderExitSweep {
         LeaderExitSweep {
+            #[cfg(windows)]
+            job: Arc::downgrade(&self.job),
+            #[cfg(windows)]
+            kills: Arc::downgrade(&self.kills),
             #[cfg(unix)]
             leader: self.leader.get().copied(),
             #[cfg(unix)]
@@ -186,7 +192,7 @@ impl GroupOwner {
 
     /// Whether the group is confirmed gone after a [`Self::terminate`] that returned `Ok` — what a caller waits for before it
     ///   starts a successor on the same work. Windows: every member [`Self::terminate`] pinned has exited and the Job's count is 0
-    ///   (the Job holds every descendant, so `root_reaped` and `cli` are not read; before any terminate the count alone decides);
+    ///   (the Job holds every descendant, so `root_reaped` and `cli` are not read; before any ending the count alone decides);
     ///   after a terminate that could not list or pin every member, `false` until a listing here pins every member again
     ///   (`crate::spawn::confirm_exit`). Unix: the group was ended, the
     ///   caller reaped the leader (`root_reaped`) and the pinned CLI, when one is given, has exited; a descendant that left the group
@@ -261,14 +267,20 @@ pub(crate) struct ProcessCounts {
     pub total: u32,
 }
 
-/// Ends the members left in a group after its leader exited and was reaped ([`GroupOwner::after_leader_exit`]).
+/// Ends the members left in a group after its leader exited ([`GroupOwner::after_leader_exit`]) — unix: and was reaped; Windows: once
+///   its exit code was read, it may still be being torn down.
 /// Unix: the same guarded `killpg` as [`GroupOwner::terminate`] on the group recorded at adoption — a member that ignores the
 ///   terminal hang-up (or never gets it) and keeps the pseudo-terminal open would otherwise keep its reader from EOF, so the path never
-///   finalizes and the owner that would end it is never dropped. Windows: nothing — closing the pseudo console ends its attached
-///   clients and wakes the reader, and the Job ends the rest when its owner drops.
+///   finalizes and the owner that would end it is never dropped. Windows: [`GroupOwner::terminate`]'s ending — a member that keeps
+///   writing to the pseudo console can keep its close from returning, so the path never finalizes there either. The Job would end
+///   the same members when its owner drops; a process that never joined the Job is reached by neither.
 // ADR-0434
 #[derive(Debug, Clone)]
 pub struct LeaderExitSweep {
+    #[cfg(windows)]
+    job: Weak<windows::JobObjectHandle>,
+    #[cfg(windows)]
+    kills: Weak<Mutex<crate::spawn::KillState<PinnedMember>>>,
     #[cfg(unix)]
     leader: Option<Leader>,
     #[cfg(unix)]
@@ -278,13 +290,21 @@ pub struct LeaderExitSweep {
 impl LeaderExitSweep {
     /// Unix: `Ok` when nothing was recorded, the group is gone or was signalled, or its owner already ended it (terminated or
     ///   dropped — then nothing is sent); `Err` as [`GroupOwner::terminate`], and the owner stays armed. A successful call disarms
-    ///   the owner's later `terminate` and drop; one that races the owner's own end may signal alongside it. Windows: `Ok`, no
-    ///   system call.
+    ///   the owner's later `terminate` and drop; one that races the owner's own end may signal alongside it.
+    /// Windows: ends every member with exit code 1, the leader too if it is still being torn down — ★read and keep its exit code
+    ///   first★. `Ok` when the owner is gone (the Job ended its members then); it holds the Job only for this call. ★It pins the
+    ///   members into the owner's kill state like `terminate`★: ended members leave the list and the count before they exit, so
+    ///   after an unpinned ending the owner's next `terminate` would find nobody to pin and [`GroupOwner::confirm_gone`] would
+    ///   call the group gone too early.
     // ADR-0430
+    // ADR-0454
     pub fn end_rest(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
-            Ok(())
+            let (Some(job), Some(kills)) = (self.job.upgrade(), self.kills.upgrade()) else {
+                return Ok(());
+            };
+            GroupOwner { job, kills }.terminate(1)
         }
         #[cfg(unix)]
         {
@@ -1172,6 +1192,53 @@ mod tests {
             ping.try_wait().expect("status").is_some(),
             "confirmed gone while the member had not exited"
         );
+    }
+
+    /// ADR-0454: a sweep leaves its pins with the owner, so neither a check nor a stop that comes after it reads the group as gone
+    ///   before the member has exited — the later `terminate` alone finds an empty list and pins nobody.
+    #[cfg(windows)]
+    #[test]
+    fn a_sweep_pins_for_its_owner_whose_confirmation_waits_for_the_exit() {
+        for stop_after in [false, true] {
+            let (owner, _group) = new_group();
+            let mut ping = spawn_lone_ping();
+            owner.adopt(ping.id()).expect("join the group");
+            owner.after_leader_exit().end_rest().expect("sweep");
+            assert_eq!(
+                owner.lock_kills().pinned(),
+                1,
+                "the member was not pinned before the ending"
+            );
+            if stop_after {
+                owner.terminate(EXIT_CODE).expect("end the swept group");
+            }
+            wait_until("the group confirmed gone", || {
+                owner
+                    .confirm_gone(false, None)
+                    .expect("every member was pinned")
+                    .then_some(())
+            });
+            assert!(
+                ping.try_wait().expect("status").is_some(),
+                "confirmed gone while the member had not exited (stop after the sweep: {stop_after})"
+            );
+        }
+    }
+
+    /// A sweep that outlives its owner does not keep the Job: the members end with the owner, and the sweep has nothing to do.
+    #[cfg(windows)]
+    #[test]
+    fn a_sweep_does_not_hold_the_group_and_is_ok_once_the_owner_is_gone() {
+        let (owner, group) = new_group();
+        let mut ping = spawn_lone_ping();
+        owner.adopt(ping.id()).expect("join the group");
+        let sweep = owner.after_leader_exit();
+        drop(owner);
+        assert!(group.is_gone(), "the sweep holds the Job");
+        wait_until("the member to end with its Job", || {
+            ping.try_wait().expect("status")
+        });
+        sweep.end_rest().expect("nothing left to end");
     }
 
     /// ③ A live process of another group is not pinned (regression net for the incident in survey §4).

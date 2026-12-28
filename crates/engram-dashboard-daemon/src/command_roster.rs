@@ -328,11 +328,10 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::conn_port::{Frame, FrameError};
-    use crate::test_doubles::FakeFrameSink;
+    use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx};
     use engram_dashboard_command::OwnerLookup;
     use futures_util::future::BoxFuture;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use tokio::sync::mpsc;
 
     fn decl(name: &str) -> CommandDecl {
         CommandDecl {
@@ -344,8 +343,8 @@ mod tests {
     }
 
     /// One outlet to go in the table and where it reaches. Handles are not compared by `Arc` pointer because the table guards "sending through that handle goes to that connection", not "the same object came out".
-    fn sink_with_inbox() -> (Arc<dyn FrameSink>, mpsc::Receiver<Frame>) {
-        let (tx, rx) = mpsc::channel::<Frame>(4);
+    fn sink_with_inbox() -> (Arc<dyn FrameSink>, FrameRx) {
+        let (tx, rx) = frame_channel(4);
         (Arc::new(FakeFrameSink::new(tx)), rx)
     }
 
@@ -363,6 +362,15 @@ mod tests {
     impl FrameSink for LockProbeSink {
         fn try_send(&self, _frame: Frame) -> Result<(), FrameError> {
             Ok(())
+        }
+
+        fn try_send_counted(
+            &self,
+            bytes: Vec<u8>,
+            _permit: Box<dyn Send>,
+        ) -> Result<(), FrameError> {
+            // No queue here — the frame is gone when this returns, and its permit with it.
+            self.try_send(Frame::Binary(bytes))
         }
 
         fn send(&self, _frame: Frame) -> BoxFuture<'_, Result<(), FrameError>> {
@@ -383,7 +391,7 @@ mod tests {
             .expect("the fake outlet is empty");
     }
 
-    fn delivered(rx: &mut mpsc::Receiver<Frame>) -> Option<String> {
+    fn delivered(rx: &mut FrameRx) -> Option<String> {
         match rx.try_recv() {
             Ok(Frame::Text(text)) => Some(text),
             Ok(other) => panic!("must be Text: {other:?}"),

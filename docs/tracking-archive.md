@@ -2,6 +2,8 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-80** A spewing agent shown in a slot made the daemon close the app's link, again and again — resolved 2026-12-28 by S87 (`993fb6f38`, `5268e1636`): the agent is paused, the link stays; release builds side by side, 60 s of endless output: 4 and 16 link drops before, 0 in four runs after · ADR-0562, the S87 folder, the backpressure research report, the S21 stage 3-2 TRD and step-log point to this number
+- **T-83** Flaky: `ws_e2e case09_slow_consumer_closed_others_unaffected` — closed 2026-12-28 by S87: the test expected the close that ADR-0562 removes and was replaced by four tests; the cause of the old flake was never found · step-log and handoff history point to this number
 - **T-20** An agent deleted during wake-up revives — resolved 2026-12-27 by S78 (`10863105e`): a wake never registers an agent that is not on the roster, and a delete during the launch withholds it · step-log and handoff history point to this number
 - **T-332** The DOM-drawn terminal held back a short last block and dropped blanks — resolved 2026-12-28 by S88 · `docs/process/S88-found-by-qa/README.md` points to this number
 - **T-333** Flaky agent test `the_old_adapter_ending_as_a_restart_begins…` — resolved 2026-12-28 by S88: the test asked before the console host of the ended adapter was gone · the S88 README points to this number

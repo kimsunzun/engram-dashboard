@@ -17,6 +17,7 @@ use engram_dashboard_platform::pty::{
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 use crate::output_core::OutputCore;
+use crate::output_pause::PauseGate;
 use crate::transport::input_queue::{self, InputQueue};
 use crate::transport::spawn::{new_group_with, ChildGuard, Reap};
 use crate::transport::AgentTransport;
@@ -24,6 +25,9 @@ use crate::types::{
     CommandSpec, ControlCaps, InputCaps, InputEvent, OutputCaps, OutputEvent, PtyError,
     TerminalReason, TransportCaps,
 };
+
+#[cfg(test)]
+type CloseHook = Box<dyn Fn() + Send>;
 
 /// `child` is shared by the pump (try_wait) and shutdown (kill+wait) as Arc<Mutex>; the shutdown flag is an Arc too — shutdown sets
 ///   (Release), the pump's termination part reads (Acquire).
@@ -43,6 +47,10 @@ pub struct PtyTransport {
     /// Set (Release) by `shutdown()` once the master is destroyed; the pump loads it (Acquire) to know when it may stop draining — only
     ///   where [`CLOSE_NEEDS_DRAIN`] holds (rule = [`run_pump`]).
     master_closed: Arc<AtomicBool>,
+    /// The gate the pump waits at while a viewer is behind — `None` until `start()` stores it, before the pump exists. A `shutdown()`
+    ///   that finds `None` has nothing to open: the pump sees `shutdown` before its first wait.
+    // ADR-0562
+    pause_gate: Mutex<Option<Arc<PauseGate>>>,
     /// `Some` until `start()` hands it to the pump, or `shutdown()` finds it still here — the pump never started — and drains it
     ///   ([`drain_unread`]).
     reader: Mutex<Option<Box<dyn Read + Send>>>,
@@ -56,6 +64,9 @@ pub struct PtyTransport {
     ///   `tests/transport_smoke.rs`) never reach the PTY, so the premise stays.
     /// ★Write `Release`★, read with `Acquire`, so 「input was accepted」 orders against the observer instead of leaning on an accidental barrier.
     input_seen: Arc<AtomicBool>,
+    /// Runs under the master lock, right before the watcher closes the terminal of a child that ended by itself.
+    #[cfg(test)]
+    on_natural_close: Arc<Mutex<Option<CloseHook>>>,
     /// The owner of the process group this path launched. ★Keep it the last field★ — fields drop in declaration order, which fixes the
     ///   moment the group closes (the OS ends the remaining members) when the path is dropped. Moving it earlier is
     /// unmeasured and no test guards this arrangement.
@@ -86,8 +97,11 @@ impl PtyTransport {
             child: Arc::new(Mutex::new(guard.into_inner())),
             shutdown: Arc::new(AtomicBool::new(false)),
             master_closed: Arc::new(AtomicBool::new(false)),
+            pause_gate: Mutex::new(None),
             reader: Mutex::new(Some(reader)),
             input_seen: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            on_natural_close: Arc::default(),
             group,
         };
 
@@ -127,7 +141,8 @@ fn spawn_argv(cmd: CommandBuilder, cols: u16, rows: u16) -> Result<(Master, PtyC
         .map_err(|e| PtyError::SpawnFailed(format!("spawn: {e}")))?;
     // The slave is unneeded after spawn — dropping it prevents an FD leak (and is needed for a normal ConPTY EOF).
     drop(pair.slave);
-    Ok((Master::Portable(pair.master), PtyChild::Portable(child)))
+    let child = PtyChild::Portable { child, ended: None };
+    Ok((Master::Portable(pair.master), child))
 }
 
 /// The child gets the environment the argv form would give it — `cmd`'s whole block: this process's environment, on
@@ -238,28 +253,40 @@ impl Master {
 
 /// The child a path started into its pseudo-terminal; exit statuses are the exit codes.
 pub(crate) enum PtyChild {
-    Portable(Box<dyn Child + Send + Sync>),
+    /// `ended` = the first exit code read, and the one every later look answers. ★Windows answers the code while the process is
+    ///   still being torn down★, and what the watcher does on it can end the process anew with another code, which the pump would
+    ///   report as the agent's: the group sweep with 1, the close's console event with `0xC000013A` (measured before the sweep
+    ///   existed: about 1 in 20 under load). The console form waits for the process itself and cannot see the code early.
+    Portable {
+        child: Box<dyn Child + Send + Sync>,
+        ended: Option<u32>,
+    },
     Console(ConsoleChild),
 }
 
 impl PtyChild {
     fn try_wait(&mut self) -> io::Result<Option<u32>> {
         match self {
-            PtyChild::Portable(child) => Ok(child.try_wait()?.map(|status| status.exit_code())),
+            PtyChild::Portable { child, ended } => {
+                if ended.is_none() {
+                    *ended = child.try_wait()?.map(|status| status.exit_code());
+                }
+                Ok(*ended)
+            }
             PtyChild::Console(child) => child.try_wait(),
         }
     }
 
     fn wait(&mut self) -> io::Result<u32> {
         match self {
-            PtyChild::Portable(child) => child.wait().map(|status| status.exit_code()),
+            PtyChild::Portable { child, .. } => child.wait().map(|status| status.exit_code()),
             PtyChild::Console(child) => child.wait(),
         }
     }
 
     fn kill(&mut self) -> io::Result<()> {
         match self {
-            PtyChild::Portable(child) => child.kill(),
+            PtyChild::Portable { child, .. } => child.kill(),
             PtyChild::Console(child) => child.kill(),
         }
     }
@@ -270,7 +297,7 @@ impl PtyChild {
 impl Reap for PtyChild {
     fn pid(&self) -> Option<u32> {
         match self {
-            PtyChild::Portable(child) => Reap::pid(child),
+            PtyChild::Portable { child, .. } => Reap::pid(child),
             PtyChild::Console(child) => Some(child.pid()),
         }
     }
@@ -279,7 +306,7 @@ impl Reap for PtyChild {
     ///   child had already ended, and `Err` when `TerminateProcess` refused a child that has not finished ending.
     fn kill_direct(&mut self) -> io::Result<()> {
         match self {
-            PtyChild::Portable(child) => child.kill_direct(),
+            PtyChild::Portable { child, .. } => child.kill_direct(),
             PtyChild::Console(child) => child.kill(),
         }
     }
@@ -367,22 +394,30 @@ fn resolve_pump_reason(result: Result<TerminalReason, Caught>) -> TerminalReason
 
 /// The pump body: reads until the stream ends or the stop rule fires, then names the reason.
 ///
+/// - `wait_until_free` runs before each read until `shutdown` is set. ★It is the only place a slow viewer holds this thread★: the
+///   program is slowed by nobody reading its terminal, never by `emit` waiting (ADR-0562). Whoever sets `shutdown` also releases a
+///   wait already begun ([`PtyTransport::shutdown`]).
 /// - Bytes read before `shutdown` is set go to `emit`; after it, discarded. EOF or a read error ends the loop.
 /// - Once `shutdown` is set: `close_needs_drain` false → the first read that returns ends the loop; true → keep reading and discarding
 ///   until the first read that returns after `master_closed` is set — `ClosePseudoConsole` waits until
 ///   its output has been read, so an earlier stop can block the close (and the kill) forever (T-79).
 /// - The reason is `Killed` when `shutdown` is set at the end, otherwise `Exited` with `exit_code()` (called either way).
 // ADR-0001
+// ADR-0562
 fn run_pump(
     mut reader: impl Read,
     shutdown: &AtomicBool,
     master_closed: &AtomicBool,
     close_needs_drain: bool,
+    mut wait_until_free: impl FnMut(),
     mut emit: impl FnMut(&[u8]),
     exit_code: impl FnOnce() -> Option<i32>,
 ) -> TerminalReason {
     let mut buf = [0u8; 4096];
     loop {
+        if !shutdown.load(Ordering::Acquire) {
+            wait_until_free();
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
@@ -449,6 +484,8 @@ impl AgentTransport for PtyTransport {
         let child = self.child.clone();
         let shutdown = self.shutdown.clone();
         let master_closed = self.master_closed.clone();
+        let pause_gate = core.pause_gate().clone();
+        *sync::lock(&self.pause_gate) = Some(pause_gate.clone());
         let writer_stop = WriterStop(self.input.clone());
 
         // ── Natural-exit detection watcher (console only — kept inside PtyTransport) ──
@@ -458,16 +495,21 @@ impl AgentTransport for PtyTransport {
         //
         // ★The shutdown flag is not touched★ — set, the pump reports Killed; a natural exit must be exactly Exited{code} for status · logs
         //   (ADR-0083: reaper disposition is KeepAsIs only for shutdown, KeepDisableAutoRestore otherwise; the exit code is still
-        //   needed for diagnostics). The watcher only drops the master; the pump produces the reason from try_wait's exit code.
+        //   needed for diagnostics). The watcher frees the pump, ends the group's rest and drops the master; the pump produces the reason
+        //   from try_wait's exit code.
         //
         // ★Deadlock/double-wait safety★: one try_wait never blocks (portable-pty's WinChild clones its process handle and releases its
         //   inner Mutex at once; the console child's is a zero-timeout wait), so the watcher holds our child Mutex **only briefly** and
-        //   sleeps — no deadlock against shutdown's child.lock()+kill+wait. Windows has no zombie reaping and holding the handle preserves
-        //   the exit code, so repeated retrieval by watcher and pump is harmless.
+        //   sleeps — no deadlock against shutdown's child.lock()+kill+wait. Windows has no zombie reaping, and watcher and pump
+        //   may both ask because [`PtyChild`] answers every look with the first code it read.
         let watcher_child = self.child.clone();
         let watcher_master = self.master.clone();
         let watcher_shutdown = self.shutdown.clone();
+        let watcher_gate = pause_gate.clone();
+        let watcher_agent = core.id();
         let leftovers = self.group.after_leader_exit();
+        #[cfg(test)]
+        let on_natural_close = self.on_natural_close.clone();
         let watcher = std::thread::Builder::new()
             .name("engram-pty-watcher".into())
             .spawn(move || loop {
@@ -479,14 +521,40 @@ impl AgentTransport for PtyTransport {
                     matches!(child.try_wait(), Ok(Some(_)))
                 };
                 if exited {
-                    // ADR-0001: the master drops while its lock is held (the taken value is a temporary that drops before the guard).
-                    //   `shutdown()` takes this lock before publishing `master_closed`, so the pump keeps draining until this close
-                    //   returns — binding the taken master and
-                    //   dropping it after the guard would break that.
-                    let _ = watcher_master.lock().expect("master poisoned").take();
+                    // ADR-0562: before the master lock — the close below waits for a reader, and a pump paused by a slow viewer would
+                    //   leave it holding that lock for as long as the pause lasts, with `resize` and a kill waiting behind it. What the
+                    //   console still holds is read out past the marks. Elsewhere the close waits for nobody and the pause stays: a
+                    //   descendant outside the group may go on writing.
+                    //
+                    // ADR-0434: there the rest of the group ends before the close too — a descendant that keeps writing can keep the
+                    //   close from returning although the pump reads (measured, paused before or not). The members would end with the
+                    //   Job moments later anyway. ★Only after `try_wait` above has read and kept the exit code★: a leader still being
+                    //   torn down is a member too. It reaches Job members only: a descendant started before the child was adopted is outside
+                    //   (the `transport/spawn.rs` header, T-53) and can still keep the close from returning.
+                    if CLOSE_NEEDS_DRAIN {
+                        watcher_gate.open_for_good();
+                        if let Err(e) = leftovers.end_rest() {
+                            tracing::warn!(agent = %watcher_agent, "PTY group sweep failed; closing the terminal may block: {e}");
+                        }
+                    }
+                    // ADR-0001: the master drops while its lock is held. `shutdown()` takes this lock before publishing `master_closed`,
+                    //   so the pump keeps draining until this close returns — dropping the master after the guard would break that.
+                    {
+                        let mut master = watcher_master.lock().expect("master poisoned");
+                        #[cfg(test)]
+                        if let Some(hook) = on_natural_close.lock().unwrap().as_ref() {
+                            hook();
+                        }
+                        drop(master.take());
+                    }
                     // ADR-0430: unix — a same-group descendant that ignores the hang-up keeps the slave open, so the pump would never
-                    //   see EOF and the group owner would never drop; end what is left of the group (a no-op on Windows).
-                    let _ = leftovers.end_rest();
+                    //   see EOF and the group owner would never drop; end what is left of the group. The hang-up came
+                    //   from the leader's exit, not from the close above: the pump's reader still holds the master open.
+                    if !CLOSE_NEEDS_DRAIN {
+                        if let Err(e) = leftovers.end_rest() {
+                            tracing::warn!(agent = %watcher_agent, "PTY group sweep failed; the session may not end: {e}");
+                        }
+                    }
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -502,10 +570,9 @@ impl AgentTransport for PtyTransport {
             // A pump-thread panic (emit/read/try_wait) would silence that agent's output permanently with no detection or state transition
             //   (a §5 violation). Catch the body with contain; on panic make it a Failed transition via core.finish(Error), visible to user/LLM.
             //
-            // UnwindSafe: the closure's captures (reader, child, shutdown, master_closed, pump_core) are unused after a panic except
-            //   `pump_core`, whose finish runs outside the mark, and the thread ends right after — no logical invariant breaks;
-            //   `AssertUnwindSafe`
-            //   says so (the `dyn Read` reader is not `UnwindSafe`).
+            // UnwindSafe: the closure's captures (reader, child, shutdown, master_closed, pause_gate, pump_core) are unused after a panic
+            //   except `pump_core`, whose finish runs outside the mark, and the thread ends right after — no logical invariant breaks;
+            //   `AssertUnwindSafe` says so (the `dyn Read` reader is not `UnwindSafe`).
             // ★The capture list is **specific to this agent** — the premise of the poison scope argument below★: **resources shared by
             //   several agents** (a global registry) must not go through this closure, or this thread's panic becomes another agent's re-panic.
             //   ★Fix the list **together** when captures change★.
@@ -522,6 +589,7 @@ impl AgentTransport for PtyTransport {
                     &shutdown,
                     &master_closed,
                     CLOSE_NEEDS_DRAIN,
+                    || pause_gate.wait_until_free(),
                     |bytes| pump_core.emit(OutputEvent::TerminalBytes(bytes.to_vec())),
                     // On the kill path `shutdown`'s kill + wait may already have reaped the child, so this can be `None` — harmless
                     //   (reason `Killed`, code unused).
@@ -565,6 +633,10 @@ impl AgentTransport for PtyTransport {
         self.input.wait_drained(timeout)
     }
 
+    /// ★On Windows it can wait while the pump is paused★: the console reads no resize while its output is stuck, and after 683 of them
+    ///   the next one blocked until the viewer caught up or a stop came (measured). So never call it on an async worker. Accepted —
+    ///   the terminal view sends a size only once it has stood for 50 ms, so that many inside one pause take over 34 s.
+    // ADR-0562
     fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
         if let Some(master) = self.master.lock().expect("master poisoned").as_ref() {
             master
@@ -591,8 +663,14 @@ impl AgentTransport for PtyTransport {
     /// Resource closing stages 1~5 are in **absolute order**.
     // ADR-0001
     fn shutdown(&self) {
-        // 1. shutdown signal — so the pump transitions to Killed at termination.
+        // 1. shutdown signal — so the pump transitions to Killed at termination — then the pause gate, ★before anything below that can
+        //   wait★: a paused pump reads nothing, and the kill's waits and the close in 5 need it to go on reading (ADR-0562). Only two
+        //   locks held for a moment are taken here.
         self.shutdown.store(true, Ordering::Release);
+        let gate = sync::lock(&self.pause_gate).clone();
+        if let Some(gate) = gate {
+            gate.open_for_good();
+        }
 
         // 1a. A reader still here = `start()` has not run: no pump drains the close in 5, so a thread of this kill does. The lock is
         //   held to the end — a `start()` that lands meanwhile waits and then ends the agent.
@@ -621,8 +699,8 @@ impl AgentTransport for PtyTransport {
         let _ = self.group.terminate(1);
 
         // 5. master.take() → drop → ClosePseudoConsole → reader EOF — the core of the kill causality. Where `CLOSE_NEEDS_DRAIN` holds, the
-        //   close returns only because a running pump keeps draining until 5b (`run_pump`), or the thread of 1a does; after a contained
-        //   pump panic nobody does and it can still block (S34 TRD §3B residual). If the watcher took the master first, this lock waits for its close (it drops under the lock).
+        //   close returns only because a running pump (a paused one was released in 1) keeps draining until 5b (`run_pump`), or the
+        //   thread of 1a does; after a contained pump panic nobody does and it can still block (S34 TRD §3B residual). If the watcher took the master first, this lock waits for its close (it drops under the lock).
         let _ = self.master.lock().expect("master poisoned").take();
         // 5b. Only after the statement above has completed — publishing earlier lets the pump stop while
         //     `ClosePseudoConsole` still waits for its output to be read (T-79).
@@ -658,6 +736,7 @@ impl AgentTransport for PtyTransport {
 mod tests {
     use super::*;
     use crate::types::{AgentId, AgentInfo, AgentStatus, StatusSink};
+    use std::cell::Cell;
     use std::sync::Mutex;
 
     pub(super) struct CapturingStatusSink {
@@ -1028,6 +1107,47 @@ mod tests {
         assert_eq!(sink_b.statuses().len(), 1, "B has 1 status change (normal)");
     }
 
+    // ── PtyChild ──
+
+    /// A child whose exit code changes after it was first read, as Windows lets it.
+    #[cfg(windows)]
+    #[test]
+    fn the_first_exit_code_read_is_the_one_kept() {
+        use portable_pty::{ChildKiller, ExitStatus};
+
+        #[derive(Debug)]
+        struct ChangesItsCode(Vec<Option<u32>>);
+        impl ChildKiller for ChangesItsCode {
+            fn kill(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                unreachable!("not asked for here")
+            }
+        }
+        impl Child for ChangesItsCode {
+            fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+                Ok(self.0.remove(0).map(ExitStatus::with_exit_code))
+            }
+            fn wait(&mut self) -> io::Result<ExitStatus> {
+                unreachable!("not asked for here")
+            }
+            fn process_id(&self) -> Option<u32> {
+                None
+            }
+            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+                None
+            }
+        }
+
+        let mut child = PtyChild::Portable {
+            child: Box::new(ChangesItsCode(vec![None, Some(7), Some(0xC000_013A)])),
+            ended: None,
+        };
+        let seen: Vec<Option<u32>> = (0..3).map(|_| child.try_wait().unwrap()).collect();
+        assert_eq!(seen, [None, Some(7), Some(7)]);
+    }
+
     // ── run_pump: the stop rules, driven by a scripted reader ──
 
     /// One scripted `read` result. The `*Then*` steps raise a flag first, as a kill landing while that
@@ -1044,18 +1164,18 @@ mod tests {
     /// fails right there instead of hanging.
     struct ScriptedReader<'a> {
         steps: std::collections::VecDeque<Step>,
-        reads: usize,
+        reads: &'a Cell<usize>,
         shutdown: &'a AtomicBool,
         master_closed: &'a AtomicBool,
     }
 
     impl Read for ScriptedReader<'_> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.reads += 1;
+            self.reads.set(self.reads.get() + 1);
             let step = self.steps.pop_front().unwrap_or_else(|| {
                 panic!(
                     "read #{} is past the end of the script — the pump kept reading",
-                    self.reads
+                    self.reads.get()
                 )
             });
             let bytes = match step {
@@ -1080,30 +1200,36 @@ mod tests {
         reason: TerminalReason,
         emitted: Vec<Vec<u8>>,
         reads: usize,
+        /// How many reads had been made at each wait.
+        waits: Vec<usize>,
     }
 
     fn pump_script(close_needs_drain: bool, steps: Vec<Step>) -> PumpRun {
         let shutdown = AtomicBool::new(false);
         let master_closed = AtomicBool::new(false);
+        let reads = Cell::new(0);
         let mut reader = ScriptedReader {
             steps: steps.into(),
-            reads: 0,
+            reads: &reads,
             shutdown: &shutdown,
             master_closed: &master_closed,
         };
         let mut emitted = Vec::new();
+        let mut waits = Vec::new();
         let reason = run_pump(
             &mut reader,
             &shutdown,
             &master_closed,
             close_needs_drain,
+            || waits.push(reads.get()),
             |bytes| emitted.push(bytes.to_vec()),
             || Some(3),
         );
         PumpRun {
             reason,
             emitted,
-            reads: reader.reads,
+            reads: reads.get(),
+            waits,
         }
     }
 
@@ -1170,6 +1296,34 @@ mod tests {
         assert_eq!(run.reads, 2);
         assert_eq!(run.emitted, vec![b"a".to_vec()]);
         assert!(matches!(run.reason, TerminalReason::Killed));
+    }
+
+    // ADR-0562
+    #[test]
+    fn the_pump_waits_before_every_read_and_never_again_after_shutdown() {
+        let run = pump_script(
+            true,
+            vec![
+                Step::Bytes(b"a"),
+                Step::Bytes(b"b"),
+                Step::ShutdownThenBytes(b"c"),
+                Step::Bytes(b"d"),
+                Step::MasterClosedThenBytes(b"e"),
+            ],
+        );
+        assert_eq!(run.reads, 5);
+        assert_eq!(run.waits, [0, 1, 2]);
+
+        let run = pump_script(
+            false,
+            vec![
+                Step::Bytes(b"a"),
+                Step::Bytes(b"b"),
+                Step::ShutdownThenBytes(b"c"),
+            ],
+        );
+        assert_eq!(run.reads, 3);
+        assert_eq!(run.waits, [0, 1, 2]);
     }
 
     #[test]
@@ -1581,6 +1735,650 @@ mod kill_mid_burst {
     }
 }
 
+/// A viewer that falls behind pauses the program itself, and every way out of the pause works — ★launches real child processes★.
+///
+/// The child is this test binary again in one of the roles of [`child_role`], started without a shell in between, so what it writes,
+///   when it exits and with which code are the test's own. A role that has to end while the terminal is full does so without
+///   touching the console.
+// ADR-0562
+#[cfg(test)]
+pub(crate) mod paused_by_a_viewer {
+    use super::tests::CapturingStatusSink;
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::output_pause::BacklogReporter;
+    use crate::types::{
+        AgentStatus, OutputFrame, OutputPayload, OutputSink, SinkError, SinkId, StatusSink,
+    };
+    use engram_dashboard_base::testing::wait_until;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::mpsc::Receiver;
+
+    /// Hang guard, never a pass criterion — every wait below ends by a signal or a polled condition. Far above what a loaded PC needs:
+    ///   most of a paused kill is the drain of what the console holds (0.4-0.7 s for one write of 2.4 MB, measured).
+    pub(crate) const GUARD: Duration = Duration::from_secs(60);
+
+    const ROLE: &str = "ENGRAM_PTY_PAUSE_TEST_ROLE";
+    const FOLDER: &str = "ENGRAM_PTY_PAUSE_TEST_FOLDER";
+    const CHILD_ROLE: &str = "transport::pty::paused_by_a_viewer::child_role";
+    const EXIT_CODE: i32 = 7;
+    const COLS: u16 = 120;
+    const ROWS: u16 = 30;
+    const LAST_WORDS: &str = "engram-last-words";
+
+    // ── The child ──
+
+    /// A no-op unless [`ROLE`] is set. Each role leaves `<role>.pid` in the folder before anything else.
+    #[test]
+    #[ignore = "test child process role - launched by the tests of this module"]
+    fn child_role() {
+        let (Ok(role), Some(folder)) = (std::env::var(ROLE), std::env::var_os(FOLDER)) else {
+            return;
+        };
+        let folder = PathBuf::from(folder);
+        let staged = folder.join(format!("{role}.tmp"));
+        std::fs::write(&staged, std::process::id().to_string()).expect("write the pid");
+        std::fs::rename(&staged, folder.join(format!("{role}.pid"))).expect("publish the pid");
+        match role.as_str() {
+            "spew" => spew(&folder),
+            "spew_until_go" => {
+                let to = folder.clone();
+                std::thread::spawn(move || spew(&to));
+                wait_for_go(&folder);
+            }
+            "last_words" => {
+                println!("engram-first-words");
+                wait_for_go(&folder);
+                println!("{LAST_WORDS}");
+            }
+            "leader_of_spew" => {
+                Command::new(std::env::current_exe().expect("test binary path"))
+                    .args(role_args())
+                    .env(ROLE, "spew")
+                    .spawn()
+                    .expect("launch the descendant");
+                wait_for_go(&folder);
+            }
+            other => panic!("no such role: {other}"),
+        }
+        std::process::exit(EXIT_CODE);
+    }
+
+    /// Numbered lines without end; `ticks` grows by one byte after each write that came back.
+    fn spew(folder: &Path) {
+        let mut ticks = std::fs::File::create(folder.join("ticks")).expect("the ticks file");
+        let mut out = io::stdout().lock();
+        let mut next = 0u32;
+        loop {
+            let mut lines = String::new();
+            for n in next..next + 100 {
+                lines.push_str(&format!("line {n:08};\r\n"));
+            }
+            next += 100;
+            if out
+                .write_all(lines.as_bytes())
+                .and_then(|()| out.flush())
+                .is_err()
+            {
+                return;
+            }
+            ticks.write_all(b".").expect("tick");
+        }
+    }
+
+    fn wait_for_go(folder: &Path) {
+        let go = folder.join("go");
+        assert!(wait_until(3 * GUARD, || go.exists()));
+    }
+
+    fn role_args() -> Vec<String> {
+        [
+            "--ignored",
+            "--exact",
+            CHILD_ROLE,
+            "--test-threads=1",
+            "--nocapture",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    /// One child's folder, removed when dropped.
+    pub(crate) struct Stage(PathBuf);
+
+    impl Drop for Stage {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Stage {
+        pub(crate) fn new() -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("engram-pause-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&folder).expect("test folder");
+            Self(folder)
+        }
+
+        /// The child in `role` — the program, its arguments and its environment.
+        pub(crate) fn child(&self, role: &str) -> CommandSpec {
+            CommandSpec {
+                program: std::env::current_exe()
+                    .expect("test binary path")
+                    .to_string_lossy()
+                    .into_owned(),
+                args: role_args(),
+                env: vec![
+                    (ROLE.into(), role.into()),
+                    (FOLDER.into(), self.0.to_string_lossy().into_owned()),
+                ],
+                cwd: self.0.clone(),
+                console_line: None,
+                env_remove: Vec::new(),
+            }
+        }
+
+        fn go(&self) {
+            std::fs::write(self.0.join("go"), "").expect("the go file");
+        }
+
+        fn ticks(&self) -> u64 {
+            std::fs::metadata(self.0.join("ticks")).map_or(0, |m| m.len())
+        }
+
+        /// The ticks once they have not moved for half a second. ★A child that is still being read never gets here★, so this is what
+        ///   shows that it stands still.
+        fn ticks_at_a_standstill(&self) -> u64 {
+            let (mut last, mut same) = (self.ticks(), 0);
+            let still = wait_until(GUARD, || {
+                let now = self.ticks();
+                same = if now == last { same + 1 } else { 0 };
+                last = now;
+                same >= 25
+            });
+            assert!(still, "the child went on writing: {last} ticks");
+            last
+        }
+    }
+
+    // ── The viewer ──
+
+    /// Takes everything and says it is behind once it has `behind_at` bytes, until [`Self::catch_up`].
+    pub(crate) struct Viewer {
+        id: SinkId,
+        behind_at: usize,
+        paused: Mutex<Option<mpsc::Sender<()>>>,
+        reporter: Mutex<Option<BacklogReporter>>,
+        taken: Mutex<Taken>,
+    }
+
+    #[derive(Default)]
+    struct Taken {
+        bytes: Vec<u8>,
+        seqs: Vec<u64>,
+        was_behind: bool,
+    }
+
+    impl Viewer {
+        /// The receiver gets a message each time the pump goes to sleep at the gate.
+        pub(crate) fn new(behind_at: usize) -> (Arc<Self>, Receiver<()>) {
+            let (paused_tx, paused) = mpsc::channel();
+            let viewer = Arc::new(Self {
+                id: SinkId::new_v4(),
+                behind_at,
+                paused: Mutex::new(Some(paused_tx)),
+                reporter: Mutex::new(None),
+                taken: Mutex::default(),
+            });
+            (viewer, paused)
+        }
+
+        fn report(&self, step: u64, behind: bool) {
+            let reporter = self.reporter.lock().unwrap().clone();
+            reporter.expect("subscribed").report(step, behind);
+        }
+
+        fn catch_up(&self) {
+            self.report(2, false);
+        }
+    }
+
+    impl OutputSink for Viewer {
+        fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError> {
+            let OutputPayload::Bytes(bytes) = frame.payload else {
+                panic!("a terminal sends bytes")
+            };
+            let falls_behind = {
+                let mut taken = self.taken.lock().unwrap();
+                taken.bytes.extend_from_slice(bytes);
+                taken.seqs.push(frame.seq);
+                let falls = !taken.was_behind && taken.bytes.len() >= self.behind_at;
+                taken.was_behind |= falls;
+                falls
+            };
+            if falls_behind {
+                self.report(1, true);
+            }
+            Ok(())
+        }
+        fn sink_id(&self) -> SinkId {
+            self.id
+        }
+        fn attach_backlog(&self, reporter: BacklogReporter) {
+            let paused = self.paused.lock().unwrap().take();
+            let paused = paused.expect("one subscription per viewer");
+            reporter.gate().on_sleep(Box::new(move || {
+                let _ = paused.send(());
+            }));
+            *self.reporter.lock().unwrap() = Some(reporter);
+        }
+    }
+
+    // ── The agent ──
+
+    struct Agent {
+        transport: Arc<PtyTransport>,
+        core: Arc<OutputCore>,
+        viewer: Arc<Viewer>,
+        pid: u32,
+    }
+
+    impl Agent {
+        /// Starts `spec` and returns once its pump sleeps at the gate.
+        fn paused(spec: &CommandSpec, behind_at: usize) -> Self {
+            let (viewer, paused) = Viewer::new(behind_at);
+            let agent = Self::start(spec, viewer);
+            paused
+                .recv_timeout(GUARD)
+                .expect("the pump never stopped for the viewer that is behind");
+            agent
+        }
+
+        fn start(spec: &CommandSpec, viewer: Arc<Viewer>) -> Self {
+            let (transport, pid) = PtyTransport::open(spec, COLS, ROWS).expect("open");
+            let core = Arc::new(OutputCore::new(
+                uuid::Uuid::new_v4(),
+                0,
+                CapturingStatusSink::new() as Arc<dyn StatusSink>,
+                TurnWiring::detached(),
+            ));
+            core.subscribe(viewer.clone());
+            transport.start(core.clone());
+            Self {
+                transport: Arc::new(transport),
+                core,
+                viewer,
+                pid: pid.expect("the child's pid"),
+            }
+        }
+
+        /// The two verbs of `AgentSession::kill` on a thread of their own, so a hang fails on the caller's guard.
+        fn kill(&self) -> Receiver<()> {
+            let (done_tx, done) = mpsc::channel();
+            let (transport, core) = (self.transport.clone(), self.core.clone());
+            std::thread::spawn(move || {
+                transport.shutdown();
+                core.join_pump(GUARD);
+                let _ = done_tx.send(());
+            });
+            done
+        }
+
+        /// The kill has returned and the pump has ended it.
+        fn ends_killed(&self, killed: Receiver<()>) {
+            killed.recv_timeout(GUARD).expect("the kill hangs");
+            assert!(
+                matches!(self.core.status(), AgentStatus::Killed),
+                "{:?}",
+                self.core.status()
+            );
+        }
+
+        /// ★The stop itself lets the paused pump go, before anything that can wait★: the kill is held at its first lock, with the child
+        ///   alive and the viewer still behind, so nothing that comes later could have opened the gate.
+        fn is_killed_while_paused(&self) {
+            let held = self.transport.reader.lock().unwrap();
+            assert!(self.core.pause_gate().holds(), "premise: paused");
+            let killed = self.kill();
+            assert!(
+                wait_until(GUARD, || !self.core.pause_gate().holds()),
+                "the stop waits for something before it lets the pump go"
+            );
+            drop(held);
+            self.ends_killed(killed);
+        }
+
+        fn ends_with_its_own_code(&self) {
+            assert!(
+                wait_until(GUARD, || !self.core.status().is_live()),
+                "the agent did not end after its child did"
+            );
+            assert!(
+                matches!(
+                    self.core.status(),
+                    AgentStatus::Exited {
+                        code: Some(EXIT_CODE)
+                    }
+                ),
+                "{:?} after {:?}",
+                self.core.status(),
+                String::from_utf8_lossy(&self.core.terminal_tail(256))
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) mod on_windows {
+        use super::super::kill_mid_burst::{grandchild_spew, BurstFile};
+        use super::super::tests::shim_spec;
+        use super::*;
+        use engram_dashboard_platform::process::{process_creation_time, subtree, ProcessIdentity};
+        use engram_dashboard_platform::testing::HeldProcess;
+
+        impl Stage {
+            /// The running child in `role`, held so that its end can be asked about later.
+            pub(crate) fn pin(&self, role: &str) -> HeldProcess {
+                let pid = std::fs::read_to_string(self.0.join(format!("{role}.pid")))
+                    .expect("the child published its pid")
+                    .parse()
+                    .expect("a pid");
+                HeldProcess::pin(ProcessIdentity {
+                    pid,
+                    start_time: process_creation_time(pid).expect("the child is alive"),
+                })
+                .unless_gone()
+                .expect("the child is alive")
+            }
+        }
+
+        impl Viewer {
+            fn taken(&self) -> usize {
+                self.taken.lock().unwrap().bytes.len()
+            }
+
+            /// ★No byte lost, order kept★: the frames are numbered without a gap, and so are the lines the child wrote. Answers how many
+            ///   whole lines there are.
+            fn assert_nothing_is_missing(&self) -> usize {
+                let lines = self.lines();
+                for (at, line) in lines.iter().enumerate() {
+                    assert_eq!(*line, at, "line {at} of {}", lines.len());
+                }
+                lines.len()
+            }
+
+            /// The same for a terminal that was resized: each resize makes the console paint its screen again, so lines already seen come
+            ///   once more - but none is ever skipped.
+            fn assert_no_line_is_skipped(&self) {
+                let mut next = 0;
+                for line in self.lines() {
+                    assert!(line <= next, "line {line} came where {next} is due");
+                    next = next.max(line + 1);
+                }
+            }
+
+            /// The numbers of the whole lines taken, in order; no frame is missing.
+            fn lines(&self) -> Vec<usize> {
+                let taken = self.taken.lock().unwrap();
+                let expected: Vec<u64> = (0..taken.seqs.len() as u64).collect();
+                assert_eq!(taken.seqs, expected, "a frame is missing or out of order");
+                String::from_utf8_lossy(&taken.bytes)
+                    .split("line ")
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once(';'))
+                    .map(|(number, _)| number.parse().expect("a line number"))
+                    .collect()
+            }
+        }
+
+        impl Agent {
+            /// Holds the watcher's close of the terminal, which has the master lock then: the first end says when it is there, the
+            ///   second lets it on.
+            fn hold_the_close(&self) -> (Receiver<()>, mpsc::Sender<()>) {
+                let (closing_tx, closing) = mpsc::channel();
+                let (let_on_tx, let_on) = mpsc::channel();
+                *self.transport.on_natural_close.lock().unwrap() = Some(Box::new(move || {
+                    let _ = closing_tx.send(());
+                    // Longer than any wait of the test meanwhile, which a close that lets itself on would otherwise satisfy.
+                    let _ = let_on.recv_timeout(3 * GUARD);
+                }));
+                (closing, let_on_tx)
+            }
+
+            /// Lets the child end, with one resize of the terminal still open before that and one asked for while the watcher closes
+            ///   it: the second has to wait for the close, so it answers only if the close returns.
+            fn ends_while_a_resize_waits_for_the_close(&self, stage: &Stage) {
+                assert!(
+                    self.transport.master.lock().unwrap().is_some(),
+                    "premise: the terminal is open"
+                );
+                self.transport
+                    .resize(COLS, ROWS)
+                    .expect("resize the open terminal");
+                let (closing, let_on) = self.hold_the_close();
+                stage.go();
+                closing
+                    .recv_timeout(GUARD)
+                    .expect("the watcher never closed the terminal");
+                let (asking_tx, asking) = mpsc::channel();
+                let (resized_tx, resized) = mpsc::channel();
+                let transport = self.transport.clone();
+                std::thread::spawn(move || {
+                    let _ = asking_tx.send(());
+                    let _ = resized_tx.send(transport.resize(COLS, ROWS).is_ok());
+                });
+                asking
+                    .recv_timeout(GUARD)
+                    .expect("the resize was asked for");
+                assert!(
+                    resized.try_recv().is_err(),
+                    "premise: the terminal is still being closed"
+                );
+                let_on.send(()).expect("the close is held");
+                assert_eq!(resized.recv_timeout(GUARD), Ok(true), "the resize hangs");
+                self.ends_with_its_own_code();
+            }
+        }
+
+        pub(crate) fn assert_all_end(held: &[HeldProcess]) {
+            let alive = || -> Vec<u32> {
+                let alive = held.iter().filter(|p| !p.exited());
+                alive.map(HeldProcess::pid).collect()
+            };
+            assert!(
+                wait_until(GUARD, || alive().is_empty()),
+                "still running: {:?}",
+                alive()
+            );
+        }
+
+        #[test]
+        fn the_program_stands_still_while_its_viewer_is_behind_and_goes_on_without_loss() {
+            let stage = Stage::new();
+            let agent = Agent::paused(&stage.child("spew"), 64 * 1024);
+
+            let taken = agent.viewer.taken();
+            let ticks = stage.ticks_at_a_standstill();
+            assert_eq!(agent.viewer.taken(), taken, "the pump read on while paused");
+
+            agent.viewer.catch_up();
+            assert!(
+                wait_until(GUARD, || stage.ticks() > ticks + 100
+                    && agent.viewer.taken() > taken + 512 * 1024),
+                "the program did not go on: {} ticks (was {ticks}), {} bytes (was {taken})",
+                stage.ticks(),
+                agent.viewer.taken()
+            );
+            agent.ends_killed(agent.kill());
+            assert!(agent.viewer.assert_nothing_is_missing() > 10_000);
+        }
+
+        #[test]
+        fn a_kill_while_paused_returns_and_leaves_no_process() {
+            let burst = BurstFile::create();
+            a_kill_while_paused_leaves_no_process(&grandchild_spew(&burst));
+        }
+
+        /// The same for the console-line form.
+        #[test]
+        fn a_kill_while_paused_of_a_console_line_returns_and_leaves_no_process() {
+            let burst = BurstFile::create();
+            let (spec, _dir) = shim_spec(
+                "@powershell.exe -NoProfile -ExecutionPolicy Bypass -File %1\r\n",
+                &[&burst.0.to_string_lossy()],
+            );
+            a_kill_while_paused_leaves_no_process(&spec);
+        }
+
+        fn a_kill_while_paused_leaves_no_process(spec: &CommandSpec) {
+            let agent = Agent::paused(spec, 64 * 1024);
+            let start = process_creation_time(agent.pid).expect("the child is alive");
+            let held: Vec<HeldProcess> = subtree(agent.pid, start)
+                .into_iter()
+                .filter_map(|p| HeldProcess::pin(p).unless_gone())
+                .collect();
+            assert!(held.len() >= 2, "the child and its descendant: {held:?}");
+            agent.is_killed_while_paused();
+            assert_all_end(&held);
+        }
+
+        /// The viewer never catches up: the last output and the exit code arrive past it.
+        #[test]
+        fn a_child_that_ends_while_paused_keeps_its_last_output_and_exit_code() {
+            let stage = Stage::new();
+            let agent = Agent::paused(&stage.child("last_words"), 1);
+            stage.go();
+            agent.ends_with_its_own_code();
+            let bytes = agent.viewer.taken.lock().unwrap().bytes.clone();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains(LAST_WORDS), "{text:?}");
+            agent.transport.shutdown();
+        }
+
+        /// The terminal is full when the child ends, so its close waits for a reader. `resize` takes the lock the watcher closes the
+        ///   terminal under, so it hangs if the pump is still paused then.
+        #[test]
+        fn a_child_that_ends_while_paused_with_a_full_terminal_blocks_neither_resize_nor_its_end() {
+            let stage = Stage::new();
+            let agent = Agent::paused(&stage.child("spew_until_go"), 64 * 1024);
+            stage.ticks_at_a_standstill();
+
+            agent.ends_while_a_resize_waits_for_the_close(&stage);
+            agent.viewer.assert_no_line_is_skipped();
+            agent.transport.shutdown();
+        }
+
+        // ADR-0434
+        #[test]
+        fn a_child_that_ends_while_paused_with_a_descendant_writing_ends_with_its_code() {
+            ends_with_a_descendant_writing(true);
+        }
+
+        /// The same without any pause: the close has to return on its own account.
+        // ADR-0434
+        #[test]
+        fn a_child_that_ends_with_a_descendant_writing_and_no_viewer_behind_ends_with_its_code() {
+            ends_with_a_descendant_writing(false);
+        }
+
+        /// Both child forms: portable-pty can answer the exit code before the child is gone, the console's cannot.
+        fn ends_with_a_descendant_writing(behind: bool) {
+            for as_line in [false, true] {
+                let stage = Stage::new();
+                let mut spec = stage.child("leader_of_spew");
+                if as_line {
+                    spec.console_line = Some(std::mem::take(&mut spec.args).join(" "));
+                }
+                let agent = if behind {
+                    let agent = Agent::paused(&spec, 64 * 1024);
+                    stage.ticks_at_a_standstill();
+                    agent
+                } else {
+                    let agent = Agent::start(&spec, Viewer::new(usize::MAX).0);
+                    assert!(
+                        wait_until(GUARD, || agent.viewer.taken() > 64 * 1024),
+                        "the descendant never wrote"
+                    );
+                    agent
+                };
+                let descendant = stage.pin("spew");
+
+                agent.ends_while_a_resize_waits_for_the_close(&stage);
+                // ★Before the shutdown below★, which would end the group itself.
+                assert_all_end(&[descendant]);
+                agent.viewer.assert_no_line_is_skipped();
+                agent.transport.shutdown();
+            }
+        }
+
+        /// The watcher's close is held while it has the master lock, so a kill that has begun cannot get past that lock before it is let
+        ///   on. The rest of the group is gone before that close — here nothing else could have ended it.
+        #[test]
+        fn a_kill_that_overlaps_the_watchers_close_after_a_pause_returns() {
+            let stage = Stage::new();
+            let agent = Agent::paused(&stage.child("leader_of_spew"), 64 * 1024);
+            let descendant = stage.pin("spew");
+            stage.ticks_at_a_standstill();
+            let (closing, let_on) = agent.hold_the_close();
+
+            stage.go();
+            closing
+                .recv_timeout(GUARD)
+                .expect("the watcher never closed the terminal");
+            assert!(
+                !agent.core.pause_gate().holds(),
+                "the watcher closes the terminal while the pump is still paused"
+            );
+            assert_all_end(&[descendant]);
+            let killed = agent.kill();
+            assert!(
+                wait_until(GUARD, || agent.transport.shutdown.load(Ordering::Acquire)),
+                "premise: the kill has begun"
+            );
+            let_on.send(()).expect("the close is held");
+            agent.ends_killed(killed);
+            agent.viewer.assert_nothing_is_missing();
+        }
+    }
+
+    /// Closing the terminal waits for nobody here, so the child's own end leaves the pause standing. Run by the cross-platform probe
+    ///   only.
+    #[cfg(unix)]
+    mod on_unix {
+        use super::*;
+        use engram_dashboard_platform::process::pid_alive;
+
+        #[test]
+        fn a_kill_while_paused_returns_and_ends_the_program() {
+            let stage = Stage::new();
+            let agent = Agent::paused(&stage.child("spew"), 1);
+            stage.ticks_at_a_standstill();
+            agent.is_killed_while_paused();
+            assert!(!pid_alive(agent.pid), "the kill reaps the child");
+        }
+
+        #[test]
+        fn a_child_that_ends_while_paused_is_finished_only_once_its_viewer_is_free() {
+            let stage = Stage::new();
+            let agent = Agent::paused(&stage.child("last_words"), 1);
+            stage.go();
+            assert!(
+                wait_until(GUARD, || agent.transport.master.lock().unwrap().is_none()),
+                "the watcher never closed the terminal"
+            );
+            assert!(agent.core.pause_gate().holds(), "the end opened the gate");
+            assert!(agent.core.status().is_live());
+
+            agent.viewer.catch_up();
+            agent.ends_with_its_own_code();
+            let bytes = agent.viewer.taken.lock().unwrap().bytes.clone();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains(LAST_WORDS), "{text:?}");
+            agent.transport.shutdown();
+        }
+    }
+}
+
 /// A kill of a path whose pump never started — a launch withheld from publication, or a stop that lands between the publication and
 ///   the start. Launches real child processes.
 #[cfg(all(test, windows))]
@@ -1733,7 +2531,7 @@ mod console_line {
 
 /// A PTY agent that exits on its own while a same-group descendant ignores the hang-up and keeps the terminal open — the session
 ///   must still finish and the descendant must end (ADR-0430). Unix only: the fixture is `sh`, and the case is the unix process
-///   group (on Windows closing the pseudo console ends its clients).
+///   group (on Windows the group ends before the close — `paused_by_a_viewer`).
 #[cfg(all(test, unix))]
 mod natural_exit_with_a_lingering_descendant {
     use super::*;

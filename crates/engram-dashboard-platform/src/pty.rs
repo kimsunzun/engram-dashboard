@@ -23,7 +23,8 @@ mod windows;
 /// (Microsoft: keep draining the output pipe while closing). Measured on Windows 26200 with portable-pty
 /// 0.8.1: blocked > 20 s when the reader had stopped mid-burst, 12–17 ms while it kept reading (S34).
 /// So a caller that closes the pseudo-terminal while output may still be flowing keeps reading until the
-/// close has returned. `false` elsewhere — closing a pty master does not wait on its reader (not measured
+/// close has returned. Reading is not enough while a client keeps writing without end: the close then sometimes did not return
+/// within 8–20 s (measured, S87) — end the writers first ([`crate::group::LeaderExitSweep`]). `false` elsewhere — closing a pty master does not wait on its reader (not measured
 /// here; development and CI run Windows only). [`PseudoConsole`]'s drop is such a close.
 pub const CLOSE_NEEDS_DRAIN: bool = cfg!(windows);
 

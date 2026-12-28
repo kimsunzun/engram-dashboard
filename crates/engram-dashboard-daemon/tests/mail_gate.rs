@@ -121,6 +121,15 @@ impl engram_dashboard_daemon::conn_port::FrameSink for AnsweringSink {
         Ok(())
     }
 
+    fn try_send_counted(
+        &self,
+        bytes: Vec<u8>,
+        _permit: Box<dyn Send>,
+    ) -> Result<(), engram_dashboard_daemon::conn_port::FrameError> {
+        // No queue here — the frame is gone when this returns, and its permit with it.
+        self.try_send(engram_dashboard_daemon::conn_port::Frame::Binary(bytes))
+    }
+
     fn send(
         &self,
         frame: engram_dashboard_daemon::conn_port::Frame,

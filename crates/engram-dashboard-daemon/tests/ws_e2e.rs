@@ -8,8 +8,9 @@
 
 use std::time::Duration;
 
+use engram_dashboard_agent::output_core::OutputCore;
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile, SpawnMode};
-use engram_dashboard_agent::types::InputOrigin;
+use engram_dashboard_agent::types::{InputOrigin, OutputEvent};
 use engram_dashboard_daemon::{
     start_test_server, start_test_server_with_harnesses, start_test_server_with_keepalive,
     KeepaliveConfig, TestServerHandle,
@@ -21,13 +22,16 @@ use engram_dashboard_protocol::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
 #[path = "../../engram-dashboard-agent/tests/support/fake_acp.rs"]
 mod fake_acp;
+#[allow(dead_code)]
+#[path = "support/obs_seam.rs"]
+mod obs_seam;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -53,6 +57,25 @@ impl Client {
     async fn connect_and_auth(port: u16, token: &str) -> Self {
         let url = format!("ws://127.0.0.1:{port}");
         let (ws, _resp) = tokio::time::timeout(NET_TIMEOUT, connect_async(url))
+            .await
+            .expect("connect timeout")
+            .expect("connect failed");
+        let mut client = Self { ws };
+        client.send_auth(token).await;
+        client
+    }
+
+    /// As [`Self::connect_and_auth`], for a viewer that will not read: its socket takes little. At the default size the OS takes several
+    ///   MB for a loopback reader that does not read, which a shell on a busy machine needs a minute to write.
+    async fn connect_with_a_small_socket(port: u16, token: &str) -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(16 * 1024).unwrap();
+        let connecting = async {
+            let stream = socket.connect(([127, 0, 0, 1], port).into()).await.unwrap();
+            let url = format!("ws://127.0.0.1:{port}");
+            tokio_tungstenite::client_async(url, MaybeTlsStream::Plain(stream)).await
+        };
+        let (ws, _resp) = tokio::time::timeout(NET_TIMEOUT, connecting)
             .await
             .expect("connect timeout")
             .expect("connect failed");
@@ -488,7 +511,7 @@ impl Client {
     }
 }
 
-/// Exposes Client methods as module free functions (readability of the slow consumer case).
+/// Exposes Client methods as module free functions (readability of the stuck viewer case).
 async fn expect_closed_within(c: &mut Client, deadline: Duration) -> bool {
     c.expect_closed_within(deadline).await
 }
@@ -1118,15 +1141,171 @@ async fn case08_epoch_mismatch_reset() {
     server.shutdown().await;
 }
 
-// ── case 9: slow consumer → only that connection closes, other connections unaffected ──────────────────────
+// ── case 9: a viewer that is slow or never reads (ADR-0562) ──────────────────────────────────────────────
 //
-// Mechanism: after ReplayComplete the slow consumer never reads its socket. With bulk output on the same agent, its server-side outbound queue (`CONN_TX_CAP` = 4608 in `link::server`) and the OS socket buffers fill, and the frame outlet's `try_send` meets a full queue and closes that connection only (`link::server::ConnFrameSink`).
-// The good consumer keeps draining in a background task and must survive (other connections unaffected).
-// ★Only the queue-overflow close can close the slow consumer within this case★ — the client cannot read the cause of a close (the
-//   overflow close tears down with `GOING_AWAY`, and a stalled socket may get no close frame at all). So the keepalive the test server takes is set far past the case's 40 s window: the transport's write deadline
-//   (`ping_interval` − 1 ms) and the idle cut cannot fire, and a close inside the window can only be the overflow's.
+// A terminal agent that outruns a viewer is paused: its frames stay queued on that viewer's link, the agent's reader thread waits, and no
+//   link is closed for it. The agents here write without end, so what stops them is the pause alone.
+
+/// The first command of an endless writer in the agent shell's own syntax.
+fn endless_output() -> &'static [u8] {
+    #[cfg(windows)]
+    let line = b"for /L %i in (1,0,2) do @echo SPEW_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\r\n";
+    #[cfg(not(windows))]
+    let line = b"while :; do echo SPEW_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX; done\n";
+    line
+}
+
+fn spew(server: &TestServerHandle, id: Uuid) {
+    server
+        .manager
+        .write_stdin(id, endless_output(), InputOrigin::User)
+        .unwrap();
+}
+
+/// The seq of the agent's newest output, whether or not any viewer got it.
+fn newest_seq(server: &TestServerHandle, id: Uuid) -> Option<u64> {
+    let snapshot = server.manager.get_snapshot(id).expect("the agent runs");
+    snapshot.last().map(|chunk| chunk.seq)
+}
+
+/// Waits until the agent has put out nothing new for half a second and returns its newest seq. ★A pause is only inferred from that silence★:
+///   a shell held up for as long looks the same, so a test may take the seq as "at least this far" and not as "no further". An agent that
+///   writes on without a pause runs into the limit below.
+async fn wait_standstill(server: &TestServerHandle, id: Uuid) -> u64 {
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(60);
+    let (mut newest, mut same) = (newest_seq(server, id), 0);
+    while same < 10 {
+        assert!(
+            std::time::Instant::now() < hang_guard,
+            "the agent was not paused within 60 s: newest seq {newest:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let now = newest_seq(server, id);
+        same = if now == newest && now.is_some() {
+            same + 1
+        } else {
+            0
+        };
+        newest = now;
+    }
+    newest.expect("checked above")
+}
+
+async fn subscribe(c: &mut Client, id: Uuid) {
+    c.send(&WireCommand::Subscribe {
+        agent_id: id,
+        epoch: None,
+        after_seq: None,
+    })
+    .await;
+}
+
+async fn connect_and_subscribe(server: &TestServerHandle, ids: &[Uuid]) -> Client {
+    let c = Client::connect_and_auth(server.port, &server.token).await;
+    subscribed(c, ids).await
+}
+
+/// A viewer that will stop reading ([`Client::connect_with_a_small_socket`]).
+async fn connect_slow_and_subscribe(server: &TestServerHandle, ids: &[Uuid]) -> Client {
+    let c = Client::connect_with_a_small_socket(server.port, &server.token).await;
+    subscribed(c, ids).await
+}
+
+async fn subscribed(mut c: Client, ids: &[Uuid]) -> Client {
+    drain_handshake(&mut c).await;
+    for &id in ids {
+        subscribe(&mut c, id).await;
+        wait_replay_complete(&mut c, id).await;
+    }
+    c
+}
+
+/// The seqs a viewer got per agent; each frame must be the one after the last.
+#[derive(Default, Clone)]
+struct Seen(std::collections::HashMap<Uuid, u64>);
+
+impl Seen {
+    fn take(&mut self, id: Uuid, seq: u64) {
+        if let Some(last) = self.0.insert(id, seq) {
+            assert_eq!(seq, last + 1, "a frame of {id} is missing or out of order");
+        }
+    }
+
+    fn has(&self, id: Uuid, seq: u64) -> bool {
+        self.0.get(&id).is_some_and(|&last| last >= seq)
+    }
+}
+
+/// Reads until `until` says so; every frame on the way is checked for gaps.
+async fn read_until(
+    c: &mut Client,
+    seen: &mut Seen,
+    mut until: impl FnMut(&Incoming, &Seen) -> bool,
+) {
+    loop {
+        let item = c.next().await.expect("the server closed this viewer");
+        if let Incoming::Frame(id, _, seq, _) = &item {
+            seen.take(*id, *seq);
+        }
+        if until(&item, seen) {
+            return;
+        }
+    }
+}
+
+/// What a viewer that reads all the time has seen so far, and the leases it saw released.
+#[derive(Default, Clone)]
+struct Watched {
+    seen: Seen,
+    released: std::collections::HashSet<Uuid>,
+}
+
+/// Reads `c` on a task of its own, as fast as it can, until the receiver is gone.
+fn keep_reading(mut c: Client) -> tokio::sync::watch::Receiver<Watched> {
+    let (tx, rx) = tokio::sync::watch::channel(Watched::default());
+    tokio::spawn(async move {
+        let mut watched = Watched::default();
+        while !tx.is_closed() {
+            // The server closed it: the channel closes with this task, which is what a waiting test sees.
+            let Some(item) = c.next().await else {
+                return;
+            };
+            match item {
+                Incoming::Frame(id, _, seq, _) => watched.seen.take(id, seq),
+                Incoming::Event(AgentEvent::InputLeaseChanged {
+                    agent_id,
+                    held: false,
+                }) => {
+                    watched.released.insert(agent_id);
+                }
+                Incoming::Event(_) => continue,
+            }
+            tx.send_replace(watched.clone());
+        }
+    });
+    rx
+}
+
+async fn wait_watched(
+    rx: &mut tokio::sync::watch::Receiver<Watched>,
+    what: &str,
+    until: impl FnMut(&Watched) -> bool,
+) {
+    let waited = tokio::time::timeout(Duration::from_secs(60), rx.wait_for(until)).await;
+    match waited {
+        Ok(Ok(_)) => {}
+        Ok(Err(_)) => panic!("the good viewer was closed before: {what}"),
+        Err(_) => panic!("not within 60 s: {what}"),
+    }
+}
+
+/// Two viewers of one agent. While one does not read, the agent stands still for both and nothing else does; both links live, and when
+///   the slow one reads on, the agent goes on and neither has missed a frame.
+///
+/// ★Only a full queue could close the slow viewer here★ — the keepalive is set far past the case, so the transport's write deadline
+///   (`ping_interval` − 1 ms) and the idle cut cannot fire.
 #[tokio::test]
-async fn case09_slow_consumer_closed_others_unaffected() {
+async fn case09_slow_viewer_pauses_its_agent_and_is_not_closed() {
     let server = start_test_server_with_keepalive(KeepaliveConfig {
         ping_interval: Duration::from_secs(600),
         idle_timeout: Duration::from_secs(1500),
@@ -1134,126 +1313,187 @@ async fn case09_slow_consumer_closed_others_unaffected() {
     .await
     .unwrap();
     let id = spawn_shell_agent(&server);
+    let (other, _, other_core) = obs_seam::insert_observed_seam_recipient(&server.manager, false);
+    let good = connect_and_subscribe(&server, &[id, other]).await;
+    let mut good = keep_reading(good);
+    let mut slow = connect_slow_and_subscribe(&server, &[id]).await;
+    let mut slow_seen = Seen::default();
 
-    let mut good = Client::connect_and_auth(server.port, &server.token).await;
-    drain_handshake(&mut good).await;
-    good.send(&WireCommand::Subscribe {
-        agent_id: id,
-        epoch: None,
-        after_seq: None,
+    spew(&server, id);
+    let paused_at = wait_standstill(&server, id).await;
+    wait_watched(&mut good, "all output up to the pause", |w| {
+        w.seen.has(id, paused_at)
     })
     .await;
-    wait_replay_complete(&mut good, id).await;
-
-    let mut slow = Client::connect_and_auth(server.port, &server.token).await;
-    drain_handshake(&mut slow).await;
-    slow.send(&WireCommand::Subscribe {
-        agent_id: id,
-        epoch: None,
-        after_seq: None,
+    other_core.emit(OutputEvent::TerminalBytes(b"meanwhile".to_vec()));
+    wait_watched(&mut good, "another agent's output during the pause", |w| {
+        w.seen.has(other, 0)
     })
     .await;
-    wait_replay_complete(&mut slow, id).await;
 
-    // ★The flood goes out in blocks, and the next block is typed only after the good consumer has read this block's end marker★ — so
-    //   at most one block (≤ `BLOCK_LINES` frames even at one line per frame, under the 4608 slots) is ever queued for it, and its survival
-    //   does not depend on how fast it reads against the shell (an unpaced `sh` loop outran a reading consumer on a 4-core Linux runner,
-    //   and the server closed it as slow too). The slow consumer reads nothing, so every block piles up on it.
-    // m1 (hardening): the output volume is raised to avoid a false positive (no blocking where socket buffers are large). One line ~140 B
-    //   (padded) × 200000 ≈ 28 MB; the 4608-slot queue plus any realistic OS socket send buffer (tens of KB to a few MB) cannot absorb it, so
-    //   while slow does not read, `try_send` surely meets a full queue. (Limit: OS buffers above 28 MB could make this flaky; not with
-    //   realistic defaults.)
-    const BLOCK_LINES: u32 = 2000;
-    const BLOCKS: u32 = 100;
-    let (confirmed_tx, mut confirmed) = tokio::sync::watch::channel(0u32);
-    let drain_task = tokio::spawn(async move {
-        // The marker is matched across frame boundaries through the tail of the previous frame.
-        let mut tail = String::new();
-        let mut next = 1u32;
-        while next <= BLOCKS {
-            let Some(item) = good.next().await else {
-                return None;
-            };
-            if let Incoming::Frame(aid, _, _, payload) = item {
-                if aid != id {
-                    continue;
-                }
-                let window = format!("{tail}{}", String::from_utf8_lossy(&payload));
-                while next <= BLOCKS && window.contains(&block_done(next)) {
-                    let _ = confirmed_tx.send(next);
-                    next += 1;
-                }
-                tail = window
-                    .chars()
-                    .rev()
-                    .take(64)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-            }
-        }
-        Some(good)
-    });
+    let goes_on = paused_at + 100;
+    read_until(&mut slow, &mut slow_seen, |_, seen| seen.has(id, goes_on)).await;
+    wait_watched(&mut good, "output after the pause", |w| {
+        w.seen.has(id, goes_on)
+    })
+    .await;
 
-    for block in 1..=BLOCKS {
-        server
-            .manager
-            .write_stdin(id, &flood_block(block, BLOCK_LINES), InputOrigin::User)
-            .unwrap();
-        // A closed good consumer ends the drain task, which drops the sender — one failure this case guards. The 30 s limit
-        //   catches the other: a fan-out that waits on the slow consumer's full queue stalls the good consumer (T-83).
-        match tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
-            .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => panic!(
-                "the normal consumer must not be closed — its stream ended before block {block} was confirmed"
-            ),
-            Err(_) => panic!("the normal consumer did not confirm block {block} within 30 s"),
-        }
-    }
-    let mut good = drain_task
-        .await
-        .expect("the good consumer's task")
-        .expect("the normal consumer must not be closed");
+    server.shutdown().await;
+}
 
-    // slow is a connection the server closed, so after draining the backlog it reaches Close/None — a generous deadline.
-    assert!(
-        expect_closed_within(&mut slow, Duration::from_secs(40)).await,
-        "the slow consumer's connection must be closed by the server"
-    );
-
-    // The good consumer is still served after the slow one was cut.
+/// A viewer that never reads is cut once one write has not finished within the write deadline, and with it goes what it held: an agent
+///   another viewer watches goes on there, and one that only it watched runs on with nobody.
+///
+/// The cut is seen by the lease the viewer held, which its cleanup releases — reading its socket would un-stall it.
+#[tokio::test]
+async fn case09_viewer_that_never_reads_is_cut_and_its_agents_go_on() {
+    let server = start_test_server_with_keepalive(KeepaliveConfig {
+        ping_interval: Duration::from_secs(2),
+        // Out of reach, so silence cannot be what cuts it.
+        idle_timeout: Duration::from_secs(600),
+    })
+    .await
+    .unwrap();
+    let shared = spawn_shell_agent(&server);
+    let alone = spawn_shell_agent(&server);
+    let good = connect_and_subscribe(&server, &[shared]).await;
+    let mut good = keep_reading(good);
+    let mut stuck = connect_slow_and_subscribe(&server, &[shared, alone]).await;
     let req = RequestId::new();
-    good.send(&WireCommand::ListAgents { request_id: req })
+    stuck
+        .send(&WireCommand::AcquireInput {
+            agent_id: alone,
+            request_id: req,
+        })
         .await;
-    let agents = good.await_agent_list(req).await;
+    stuck.await_ack(req).await;
+
+    spew(&server, shared);
+    spew(&server, alone);
+    wait_watched(&mut good, "the stuck viewer is cut", |w| {
+        w.released.contains(&alone)
+    })
+    .await;
+
+    let shared_goes_on = newest_seq(&server, shared).unwrap() + 100;
+    wait_watched(&mut good, "output after the cut", |w| {
+        w.seen.has(shared, shared_goes_on)
+    })
+    .await;
+    let alone_goes_on = newest_seq(&server, alone).unwrap() + 100;
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(60);
+    while newest_seq(&server, alone) < Some(alone_goes_on) {
+        assert!(
+            std::time::Instant::now() < hang_guard,
+            "the agent nobody receives any more is still paused"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(
-        agents.iter().any(|a| a.id == id),
-        "the normal consumer keeps being answered"
+        expect_closed_within(&mut stuck, Duration::from_secs(40)).await,
+        "the viewer that never reads must be closed by the server"
     );
 
     server.shutdown().await;
 }
 
-/// The output that ends block `k` of case 9's flood.
-fn block_done(k: u32) -> String {
-    format!("SLOW9-BLOCK-{k}-DONE")
+/// A viewer that reads in pushes, always letting the spewing agent run into its pause first: what the other agent wrote and the answer to
+///   a command come through between the spewing agent's frames.
+#[tokio::test]
+async fn case09_other_output_and_answers_pass_a_spewing_agent_on_a_slow_link() {
+    let server = start_test_server().await.unwrap();
+    let id = spawn_shell_agent(&server);
+    let (other, _, other_core) = obs_seam::insert_observed_seam_recipient(&server.manager, false);
+    let mut c = connect_slow_and_subscribe(&server, &[id, other]).await;
+    let mut seen = Seen::default();
+
+    spew(&server, id);
+    for push in 0..3 {
+        let paused_at = wait_standstill(&server, id).await;
+        other_core.emit(OutputEvent::TerminalBytes(b"meanwhile".to_vec()));
+        let req = RequestId::new();
+        c.send(&WireCommand::ListAgents { request_id: req }).await;
+        let mut answered = false;
+        read_until(&mut c, &mut seen, |item, seen| {
+            answered |= matches!(
+                item,
+                Incoming::Event(AgentEvent::AgentList { request_id, .. }) if *request_id == req
+            );
+            answered && seen.has(other, push)
+        })
+        .await;
+        read_until(&mut c, &mut seen, |_, seen| seen.has(id, paused_at + 1)).await;
+    }
+
+    server.shutdown().await;
 }
 
-/// Block `k` of case 9's flood in the agent shell's own syntax: `lines` padded lines, then [`block_done`]. The marker is typed broken
-///   (`^` for cmd, `''` for sh) so the echo of the typed line never matches — only the command's output does.
-fn flood_block(k: u32, lines: u32) -> Vec<u8> {
-    #[cfg(windows)]
-    let text = format!(
-        "for /L %i in (1,1,{lines}) do @echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\necho SLOW9-BLOCK-^{k}-DONE\r\n"
-    );
-    #[cfg(not(windows))]
-    let text = format!(
-        "i=1; while [ $i -le {lines} ]; do echo SLOW9_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done; echo SLOW9-BLOCK-''{k}-DONE\n"
-    );
-    text.into_bytes()
+/// The live share of one agent: as many frames as a paused one can have queued (the frames mark and the one that passes it).
+const LIVE_SHARE: usize = 1_024 + 1;
+
+/// An agent without a process, and the core its output is put into. The frames are as big as a full ring of 4,096 of them allows (2 MiB)
+///   — small ones would vanish into the socket buffers.
+fn emit_frames(core: &OutputCore, frames: usize) {
+    for _ in 0..frames {
+        core.emit(OutputEvent::TerminalBytes(vec![b'x'; 512]));
+    }
+}
+
+/// What a link must hold without closing: whole replays and the live shares of several agents at once. Each scene is queued before the
+///   client reads, and each is more than one replay with room for control frames.
+#[tokio::test]
+async fn case09_replays_and_live_shares_of_several_agents_do_not_close_the_link() {
+    let server = start_test_server().await.unwrap();
+    let agent = |ring: usize| {
+        let (id, _, core) = obs_seam::insert_observed_seam_recipient(&server.manager, false);
+        emit_frames(&core, ring);
+        (id, core)
+    };
+    let (a, a_core) = agent(4_096);
+    let (b, _b_core) = agent(4_096);
+    let small: Vec<_> = (0..5).map(|_| agent(0)).collect();
+
+    let complete = |item: &Incoming, id: Uuid| matches!(item, Incoming::Event(AgentEvent::ReplayComplete { agent_id, .. }) if *agent_id == id);
+
+    // The view is mounted again while its agent spews: the seqs start over with the second replay.
+    let mut c = connect_and_subscribe(&server, &[a]).await;
+    emit_frames(&a_core, LIVE_SHARE);
+    subscribe(&mut c, a).await;
+    let mut frames = 0;
+    loop {
+        match c.next().await.expect("closed: a view mounted again") {
+            Incoming::Frame(..) => frames += 1,
+            item if complete(&item, a) => break,
+            Incoming::Event(_) => {}
+        }
+    }
+    assert_eq!(frames, LIVE_SHARE + 4_096);
+
+    // Another full agent is opened beside a spewing one.
+    let mut c = connect_and_subscribe(&server, &[a]).await;
+    emit_frames(&a_core, LIVE_SHARE);
+    subscribe(&mut c, b).await;
+    read_until(&mut c, &mut Seen::default(), |item, _| complete(item, b)).await;
+
+    // Two full agents after a reconnect.
+    let mut c = connect_and_subscribe(&server, &[]).await;
+    subscribe(&mut c, a).await;
+    subscribe(&mut c, b).await;
+    read_until(&mut c, &mut Seen::default(), |item, _| complete(item, b)).await;
+
+    // Five agents spewing small reads.
+    let ids: Vec<Uuid> = small.iter().map(|(id, _)| *id).collect();
+    let mut c = connect_and_subscribe(&server, &ids).await;
+    for (_, core) in &small {
+        emit_frames(core, LIVE_SHARE);
+    }
+    let last = LIVE_SHARE as u64 - 1;
+    read_until(&mut c, &mut Seen::default(), |_, seen| {
+        ids.iter().all(|id| seen.has(*id, last))
+    })
+    .await;
+
+    server.shutdown().await;
 }
 
 // ── case 10: reconnect recovery — lossless after resume (gap 0 after seq dedup) ────────────────
@@ -1411,7 +1651,7 @@ async fn case12_multi_subscribe_demux() {
 // ══════════════════════════════════════════════════════════════════════════════════
 // M1: E2E that really rides WS dispatch().
 //
-// Cases case01~12 above create the agent directly with `server.manager.spawn_agent` to see output-plane (replay/seq/slow-consumer) determinism, bypassing dispatch. Cases case13~ below verify the path that sends commands as WS frames (JSON text control) and really rides read_task→dispatch() —
+// Cases case01~12 above create the agent directly with `server.manager.spawn_agent` to see output-plane (replay/seq/slow-viewer) determinism, bypassing dispatch. Cases case13~ below verify the path that sends commands as WS frames (JSON text control) and really rides read_task→dispatch() —
 // Spawn/WriteStdin/Kill/Interrupt/Resize/Unsubscribe/ListAgents/StopDaemon/second Auth/binary rejection/parse failure — with the request_id echo (Ack/Error mapping) asserted too.
 // ══════════════════════════════════════════════════════════════════════════════════
 
