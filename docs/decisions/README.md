@@ -615,3 +615,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0566](0566-every-popup-closes-through-one-hook-layer-numbers-live-in.md) | Every popup closes through one hook, layer numbers live in one table and a box opened in a dialog belongs to that dialog | Accepted |
 | [0572](0572-the-tab-row-takes-chromes-own-sizes-visible-tab-34-row-40.md) | The tab row takes Chrome's own sizes: visible tab 34, row 40, also when maximized | Accepted |
 | [0573](0573-the-pc-connection-page-says-how-to-connect-each-field-with-a.md) | The PC connection page says how to connect, each field with a label and a help line; Korean leaves out 이 PC | Accepted |
+| [0576](0576-stopping-an-agent-asks-only-while-it-works-and-the-daemon.md) | Stopping an agent asks only while it works, and the daemon checks and stops in one request | Accepted |
