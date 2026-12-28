@@ -35,6 +35,7 @@ import type {
   OutputSubscription,
   QueuedInputListing,
   ReplayLiveInfo,
+  ReplayStartFn,
   RuntimeReading,
   PeerCommandName,
   SpawnAnswer,
@@ -50,6 +51,7 @@ import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindin
 import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import { pcOnlyRefusal } from './pcOnly'
 import type { InboundMessage, Transport } from './transport'
 import type {
@@ -100,6 +102,8 @@ interface HeldMarker {
   continuesConversation: boolean
   /** The head of this replay (the same field of the `InboundMessage` replayBoundary) — used as the flush starting point. */
   replayFrom: number
+  /** The terminal this replay was drawn on (the same field of the `InboundMessage` replayBoundary). */
+  pty: PtyFacts | null
 }
 
 // ── internal subscription state (per view, ADR-0046 F1) ──────────────────────────────────────────────
@@ -108,6 +112,7 @@ interface SubState {
   onChunk: (chunk: OutputChunk) => void
   onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void
   onReset?: ViewResetFn
+  onReplayStart?: ReplayStartFn
   phase: ViewPhase
   buffer: BufferedFrame[]
   bufferBytes: number
@@ -432,6 +437,7 @@ export class ProtocolClient implements AgentClient {
     failed: boolean
     continuesConversation: boolean
     replayFrom: number
+    pty: PtyFacts | null
   }): void {
     for (const st of this.viewsForAgent(m.agentId)) {
       this.evalMarker(st, m)
@@ -457,6 +463,7 @@ export class ProtocolClient implements AgentClient {
           failed: m.failed,
           continuesConversation: m.continuesConversation,
           replayFrom: m.replayFrom,
+          pty: m.pty,
         }
       }
       return
@@ -474,7 +481,7 @@ export class ProtocolClient implements AgentClient {
     }
     // A success marker adopts the epoch (flushToLive), so filter here — taking an old-generation/old-epoch replay's boundary as its own would flush an incomplete buffer.
     if (st.epoch !== undefined && m.epoch !== st.epoch) return
-    this.flushToLive(st, m.epoch, m.truncated, m.continuesConversation, m.replayFrom)
+    this.flushToLive(st, m.epoch, m.truncated, m.continuesConversation, m.replayFrom, m.pty)
   }
 
   private flushToLive(
@@ -483,6 +490,7 @@ export class ProtocolClient implements AgentClient {
     truncated: boolean,
     continuesConversation: boolean,
     replayFrom: number,
+    pty: PtyFacts | null,
   ): void {
     // Epoch adoption: settled with the success marker's epoch (passed the src-tauri decide_epoch filter — ADR-0046 amends ADR-0007 "epoch authority = SubscribeAck alone").
     st.epoch = epoch
@@ -492,6 +500,8 @@ export class ProtocolClient implements AgentClient {
       st.lastDeliveredSeq = -1
       st.onReset?.()
     }
+    // ADR-0564: before the first chunk, also for an empty replay.
+    if (pty) st.onReplayStart?.(pty)
     // Frames of other incarnations are dropped here: a buffer of a view attached with an unknown marker may hold late frames of the previous incarnation whose seq space overlaps (both from 0), so dedup cannot tell them apart.
     // Sort by seq ascending before flush (out-of-order defence): array order delivering a large seq first would raise the high-water and dedup would drop a small one.
     const ordered = st.buffer.filter((f) => f.epoch === epoch).sort((a, b) => a.seq - b.seq)
@@ -614,7 +624,7 @@ export class ProtocolClient implements AgentClient {
       return
     }
     if (st.epoch !== undefined && held.epoch !== st.epoch) return
-    this.flushToLive(st, held.epoch, held.truncated, held.continuesConversation, held.replayFrom)
+    this.flushToLive(st, held.epoch, held.truncated, held.continuesConversation, held.replayFrom, held.pty)
   }
 
   private armWatchdog(st: SubState): void {
@@ -1003,6 +1013,7 @@ export class ProtocolClient implements AgentClient {
     onChunk: (chunk: OutputChunk) => void,
     onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void,
     onReset?: ViewResetFn,
+    onReplayStart?: ReplayStartFn,
   ): Promise<OutputSubscription> {
     const token = ++this.subSeq
     const st: SubState = {
@@ -1010,6 +1021,7 @@ export class ProtocolClient implements AgentClient {
       onChunk,
       onState,
       onReset,
+      onReplayStart,
       phase: 'buffering',
       buffer: [],
       bufferBytes: 0,
@@ -1033,26 +1045,23 @@ export class ProtocolClient implements AgentClient {
     // ★subs.set runs synchronously *before* the await (blocks the StrictMode double-subscribe race)★: this function is async and yields at `await ensureReady()`; StrictMode runs the subscribe effect twice in quick succession —
     //   different viewIds are different SubStates (normal), the same viewId (resubscribe) needs the set hoisted so the final surviving SubState is settled. Premise of the replay issue guard below.
     this.subs.set(viewId, st)
-    // ★Zombie subscription rollback when ensureReady fails★: the set moved before the await, so on reject/hang st would stay in subs and frames leak into a dead subscription. Only its own registration is rolled back (the token guard protects a normal resubscribe).
+    // ★A failed connection wait does not remove the view and does not throw★: the slot stays mounted and nothing subscribes it again, so it would stay empty after the reconnect. It waits as `detached`, as a view whose
+    //   connection dropped: no frame reaches it, and the next agent list attaches it (observeRoster). The caller gets its handle, so its unsubscribe removes the view.
+    let linked = true
     try {
       await this.transport.ensureReady()
     } catch (e) {
-      if (this.subs.get(viewId)?.token === token) {
-        this.clearTimers(st)
-        this.subs.delete(viewId)
-      }
-      throw e
+      // The connection can be back before the rejection lands here.
+      linked = this.transport.connectionState === 'connected'
+      console.warn(`[ProtocolClient] subscribe without a connection (agent=${agentId}):`, e)
     }
     // ★Only the surviving subscriber issues the replay (suppresses StrictMode duplicate invokes)★: a replaced old st is skipped (no duplicate re-request storm); single-flight merges overlap with the assignment-triggered replay of a normal mount.
     if (this.subs.get(viewId)?.token === token) {
       // Mount uses the same rule as re-attach (all in `canAttach`, so one question has one answer): the old unconditional fire at a missing agent hardened into refusal → ladder → error.
-      if (this.canAttach(st.agentId)) {
-        this.issueReplay(st)
-      } else {
-        // While the roster says "absent", nothing is sent. Reviving is the roster observation's job (observeRoster).
-        st.phase = 'detached'
-        st.onState?.('detached')
-      }
+      // While there is no connection or the roster says "absent", nothing is sent. Reviving is the roster observation's job (observeRoster).
+      if (!linked || !this.canAttach(st.agentId)) this.detachView(st)
+      // A drop and a reconnect during the wait above hand the view to observeRoster, which asks by itself. Without a drop it passes over a buffering view, so the first request is sent here.
+      else if (st.phase === 'buffering' && st.replayAsk === 0) this.issueReplay(st)
     } else {
       // A replaced old st drops out quietly without timers (the surviving subscriber issues); its buffer does not fill either (fan-out hits only live sts and viewsForAgent does not catch it).
       this.clearTimers(st)
@@ -1117,7 +1126,7 @@ export class ProtocolClient implements AgentClient {
   }
   async resizePty(agentId: string, cols: number, rows: number): Promise<void> {
     await this.transport.ensureReady()
-    this.transport.send({ Resize: { agent_id: agentId, cols, rows, viewport_id: null } })
+    await this.transport.send({ Resize: { agent_id: agentId, cols, rows, viewport_id: null } })
   }
   async getAgents(): Promise<AgentInfo[]> {
     const agents = await this.sendCommand<AgentInfo[]>((request_id) => ({ ListAgents: { request_id } }))

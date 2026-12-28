@@ -7,7 +7,7 @@ use engram_dashboard_protocol::AgentEvent;
 
 use super::replies::send_error;
 use super::session::ConnectionSession;
-use super::wire::kind_to_action;
+use super::wire::{kind_to_action, pty_facts_to_wire};
 use super::{ConnectionCore, DispatchFlow, Outbound, OutboundSink};
 
 impl ConnectionCore {
@@ -43,8 +43,8 @@ impl ConnectionCore {
 
         let (out_sink, replay_dropped) = sink.make_output_sink();
 
-        // The incarnation marker of the Ack and `ReplayComplete`, and the resume marker of the Ack, come only from the `subscribe_from`
-        //   response: a separate lookup lets the incarnation change before the replay, so the marker would name a different incarnation.
+        // The incarnation marker of the Ack and `ReplayComplete`, and the resume marker and terminal facts of the Ack, come only from the
+        //   `subscribe_from` response: a separate lookup lets the incarnation change before the replay, so they would name a different one.
         // An enqueue failure is swallowed: control is small, and if the queue is full the replay using it is blocked and caught as truncated.
         // ADR-0226
         let on_ready = |reply: &SubscribeReply| {
@@ -58,6 +58,7 @@ impl ConnectionCore {
                 replay_from: outcome.replay_from,
                 truncated: outcome.kind == ReplayKind::Truncated,
                 continues_conversation: reply.incarnation.continues_conversation,
+                pty: reply.pty.map(pty_facts_to_wire),
             }));
         };
 

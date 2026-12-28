@@ -36,7 +36,7 @@ pub fn apply_replay_event(
     deliver: &mut dyn FnMut(&[WindowLabel], &[u8]),
 ) -> ReplayFollowUp {
     match ev {
-        // Subscription ack: update SubState.epoch (basis of the binary arm's decide_epoch) + move in-flight to acked + remember truncated · continues_conversation (ADR-0226) · the replay head `replay_from` (ADR-0231) (propagated to the success marker) + progress (deadline reset).
+        // Subscription ack: update SubState.epoch (basis of the binary arm's decide_epoch) + move in-flight to acked + remember truncated · continues_conversation (ADR-0226) · the replay head `replay_from` (ADR-0231) · the terminal facts `pty` (ADR-0564) (propagated to the success marker) + progress (deadline reset).
         // ADR-0046: no buffer/cursor reset — epoch-transition resubscribe is handled by the frontend's authoritative roster observation (`observeRoster`, ADR-0164 decision 8); the subscription deps `[viewId, agentId]` deliberately exclude the incarnation marker.
         // The returned bool (epoch_changed) is deliberately ignored: with the mirror buffer removed (ADR-0046) no progress state is left in src-tauri to reset; the frontend adopts the epoch with the success marker's epoch (gen fence).
         // Do not drop `replay_from` (ADR-0231): the view starts the success flush at `max(last+1, replay_from)`; the buffer's minimum seq would skip a seq 0 arriving late after the marker in an empty replay (new incarnation).
@@ -46,6 +46,7 @@ pub fn apply_replay_event(
             replay_from,
             truncated,
             continues_conversation,
+            pty,
             ..
         } => {
             let _ = protocol_state::apply_subscribe_ack(
@@ -57,6 +58,11 @@ pub fn apply_replay_event(
                 *truncated,
                 *continues_conversation,
                 *replay_from,
+                pty.map(|pty| replay_flight::PtyFacts {
+                    cols: pty.cols,
+                    rows: pty.rows,
+                    conpty: pty.conpty,
+                }),
                 now,
             );
             ReplayFollowUp::Handled(None)

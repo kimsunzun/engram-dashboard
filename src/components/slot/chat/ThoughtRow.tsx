@@ -16,7 +16,7 @@ interface ThoughtRowProps {
   label?: string
 }
 
-export function ThoughtRow({ content, streaming = false, label = 'Thought' }: ThoughtRowProps) {
+export function ThoughtRow({ content, streaming = false, label = t('chat.thought') }: ThoughtRowProps) {
   const [expanded, setExpanded] = useState(false)
   const hasContent = !!content && content.trim().length > 0
   const interactive = hasContent

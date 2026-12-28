@@ -14,6 +14,7 @@ export const ko = {
     closeCmd: '탭 닫기', // Palette/menu label without interpolation — a key separate from the close seed.
     next: '다음 탭(순환)',
     rename: '탭 이름 변경',
+    movedAway: '탭이 지금 다른 창에 있음',
   },
   slot: {
     setContent: '슬롯 콘텐츠 배치',
@@ -254,6 +255,7 @@ export const ko = {
     queuedMore: '외 {count}개',
     queuedListLabel: '보내기 대기 중인 입력', // Off-screen name (aria-label) — the list has no header line.
     sendCommand: '메시지 보내기',
+    thought: '생각',
     toolGroupSetExpanded: '도구 묶음 펼치기·접기',
     toolGroupSearch: '검색 {count}',
     toolGroupRead: '읽기 {count}',
@@ -389,6 +391,7 @@ export const ko = {
     copied: '복사됨',
     copy: '복사',
     codeCopy: '코드 복사',
+    copyFailed: '복사하지 못함',
     contentPrivate: '내용 비공개',
     noPath: '(경로 없음)',
   },
@@ -803,7 +806,7 @@ export const ko = {
     kindPreset: '프리셋',
     kindUnknown: '알 수 없음',
     noDescription: '설명 없음',
-    problem: '읽을 수 없음: {code}',
+    problem: '읽을 수 없음: {reason}',
     top: '라이브러리',
     empty: '이 폴더는 비어 있습니다.',
     emptyFiltered: '필터에 맞는 항목이 없습니다.',

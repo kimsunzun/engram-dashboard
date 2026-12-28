@@ -8,14 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputChunk, ViewPhase } from '../../api/agentClient'
 
-// Two observers jsdom lacks, created by TerminalSlot at mount (size tracking · ADR-0056 WebGL visibility): no-ops that never fire, leaving only the data path.
+// Two observers jsdom lacks, created by TerminalSlot at mount (size tracking · ADR-0056 WebGL visibility). The size one never fires; the visibility one says once, on observing, that the slot is seen — without that no size is taken.
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver
 globalThis.IntersectionObserver = class {
-  observe() {}
+  constructor(private cb: (entries: unknown[]) => void) {}
+  observe() {
+    this.cb([{ isIntersecting: true, intersectionRatio: 1 }])
+  }
   unobserve() {}
   disconnect() {}
   takeRecords() {
@@ -64,7 +67,13 @@ vi.mock('../../store/agentStore', () => ({
 
 // xterm stub — shares reset/write through a static holder so calls are counted regardless of instance replacement.
 const xtermReset = vi.hoisted(() => vi.fn())
-const xtermWrite = vi.hoisted(() => vi.fn())
+const xtermWrite = vi.hoisted(() =>
+  vi.fn((data: unknown, parsed?: () => void) => {
+    // ESC c (RIS): xterm's parser calls its own reset().
+    if (String(data) === '27,99') xtermReset()
+    parsed?.()
+  }),
+)
 // Size read through a holder to tell by value whether it was read after fit() reflected a measurement (80×24 before fit; the test plants the value after).
 const xtermDims = vi.hoisted(() => ({ cols: 80, rows: 24 }))
 vi.mock('@xterm/xterm', () => ({
@@ -118,8 +127,9 @@ function fireReset(): void {
 /** The full phase vocabulary — measure "never clears with any value" as a set, not one at a time. */
 const ALL_PHASES: ViewPhase[] = ['detached', 'buffering', 'live', 'error']
 
+/** The bytes drawn — the empty write that carries only a callback is none, nor is the reset. */
 function written(): string[] {
-  return xtermWrite.mock.calls.map((c) => new TextDecoder().decode(c[0] as Uint8Array))
+  return xtermWrite.mock.calls.filter((c) => c[0] !== '' && String(c[0]) !== '27,99').map((c) => new TextDecoder().decode(c[0] as Uint8Array))
 }
 
 /**
@@ -129,6 +139,7 @@ function showContainer(): void {
   const container = document.querySelector('div[style*="padding"]')?.querySelector('div')
   if (!container) throw new Error('containerRef div not found')
   Object.defineProperty(container, 'offsetParent', { value: document.body, configurable: true })
+  container.getBoundingClientRect = () => new DOMRect(0, 0, 800, 400)
 }
 
 function domText(): string {
@@ -172,8 +183,8 @@ describe('TerminalSlot — clear signal resets screen · seq guard', () => {
     expect(written()).toEqual(['first', 'second', 'again'])
   })
 
-  // ★Does reattaching push the PTY size in again★ — after a daemon restart a restored agent's PTY starts at the spawn default (80×24) while this xterm keeps the stretched size. Props (viewId·agentId) are unchanged, so the subscription effect does not rerun, and this clear signal is the only place to propagate the size (RO fires only on size *change*, the visibility effect only on transition). Going live misaligned makes the TUI miss by a row · dozens of columns on every update.
-  it('on reattach (clear signal) it pushes the current terminal size to the PTY again', async () => {
+  // ★Does reattaching push the PTY size in again★ — after a daemon restart a restored agent's PTY starts at the spawn default (80×24) while this xterm keeps the stretched size. Props (viewId·agentId) are unchanged, so the subscription effect does not rerun, and the end of the new incarnation's replay is the only place to propagate the size (RO fires only on size *change*, the visibility effect only on transition). Not before it: that replay is drawn at the new PTY's size (ADR-0564). Going live misaligned makes the TUI miss by a row · dozens of columns on every update.
+  it('on reattach it pushes the current terminal size to the PTY again, once the replay is drawn', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
@@ -189,7 +200,11 @@ describe('TerminalSlot — clear signal resets screen · seq guard', () => {
     fitAddonFit.mockClear()
     ;(agentClient.resizePty as ReturnType<typeof vi.fn>).mockClear()
 
+    fireState('buffering')
     fireReset()
+    expect(fitAddonFit).not.toHaveBeenCalled()
+    expect(agentClient.resizePty).not.toHaveBeenCalled()
+    fireState('live')
 
     expect(fitAddonFit).toHaveBeenCalled()
     expect(agentClient.resizePty).toHaveBeenCalledWith(AGENT, 137, 25)
@@ -207,6 +222,7 @@ describe('TerminalSlot — clear signal resets screen · seq guard', () => {
     ;(agentClient.resizePty as ReturnType<typeof vi.fn>).mockClear()
 
     fireReset()
+    fireState('live')
 
     expect(fitAddonFit).not.toHaveBeenCalled()
     expect(agentClient.resizePty).not.toHaveBeenCalled()

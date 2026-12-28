@@ -1,6 +1,6 @@
-// Regression for PTY size re-propagation after reconnect — once the socket is up, re-emit the resize dropped while disconnected.
+// Regression for PTY size re-propagation after reconnect — the replay that ends a reconnect re-emits the resize dropped while disconnected.
 // Why (ADR-0195): a command arriving with no socket fails on the spot (not queued); resize is fire-and-forget, so the failure is swallowed and the PTY stays stuck at its pre-disconnect size (reconnect window 500ms~10s; a divider drag in between never reaches the agent).
-// ★Two opposite sides guarded★: ① mixing connection state into the subscription trigger (viewId·agentId deps) would split the subscription on every reconnect — screen wiped before the replay and incarnation marker lost (ADR-0164) — so we also pin that re-propagation happened **without resubscribing**. ② An implementation firing on the **value**, not the transition, overlaps the subscription path at mount and agentId swap — the 'mount' · 'agentId swap' · StrictMode cases below fail on it.
+// ★Two opposite sides guarded★: ① mixing connection state into the subscription trigger (viewId·agentId deps) would split the subscription on every reconnect — screen wiped before the replay and incarnation marker lost (ADR-0164) — so we also pin that re-propagation happened **without resubscribing**. ② A size sent before that replay would change the PTY under bytes made for the old size (ADR-0564), so the reconnect itself sends nothing — and mount and agentId swap have the one send of their replay.
 
 import { StrictMode } from 'react'
 import { act, cleanup, render } from '@testing-library/react'
@@ -8,14 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { OutputChunk, ViewPhase } from '../../api/agentClient'
 
-// Two observers jsdom lacks — no-ops that never fire, leaving only the connection path (no mixing with size-change / visibility propagation).
+// Two observers jsdom lacks. The size one never fires; the visibility one says once, on observing, that the slot is seen — without that no size is taken. No later event of either mixes with the connection path.
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver
 globalThis.IntersectionObserver = class {
-  observe() {}
+  constructor(private cb: (entries: unknown[]) => void) {}
+  observe() {
+    this.cb([{ isIntersecting: true, intersectionRatio: 1 }])
+  }
   unobserve() {}
   disconnect() {}
   takeRecords() {
@@ -98,7 +101,7 @@ vi.mock('@xterm/xterm', () => ({
     open = vi.fn()
     attachCustomKeyEventHandler = vi.fn()
     reset = vi.fn()
-    write = vi.fn()
+    write = vi.fn((_data: unknown, parsed?: () => void) => parsed?.())
     onData = vi.fn(() => ({ dispose: vi.fn() }))
     dispose = vi.fn()
     refresh = vi.fn()
@@ -134,12 +137,19 @@ async function flushSubscribe(): Promise<void> {
   })
 }
 
-/** Connection-state transition (same shape as the path where the real ProtocolClient notifies all subscribers). */
+/** Connection-state transition, as the real ProtocolClient does it: a drop settles the view into 'detached' before the subscribers hear of it. */
 function setConnection(state: 'connected' | 'reconnecting' | 'down'): void {
   act(() => {
     conn.state = state
+    if (state !== 'connected') captured.onState?.('detached')
     for (const cb of conn.cbs) cb(state)
   })
+}
+
+/** The replay the roster asks for after a (re)connect: requested, then drawn. */
+function replay(): void {
+  act(() => captured.onState!('buffering'))
+  act(() => captured.onState!('live'))
 }
 
 function resizeCalls(client: { resizePty: unknown }): ReturnType<typeof vi.fn> {
@@ -160,7 +170,7 @@ beforeEach(() => {
   layout.height = 400
   xtermDims.cols = 80
   xtermDims.rows = 24
-  // ★Mock of the fit contract (checked against the `@xterm/addon-fit` source)★: `proposeDimensions()` returns undefined only with no terminal · no `element.parentElement` · **cell metrics 0**. ★The box size is not among them★: xterm measures metrics from the font, so a collapsed box gives a negative width clamped to the floor 2×1 and **a real resize is issued**. The no-op in the display:none branch is the mock's placeholder — the real one is not a no-op (measured 11×6 — TerminalSlot helper comment). A mock that breaks this contract invents values the library cannot produce, and a guard built on it can never fire.
+  // ★Mock of the fit contract (checked against the `@xterm/addon-fit` source)★: `proposeDimensions()` returns undefined only with no terminal · no `element.parentElement` · **cell metrics 0**. ★The box size is not among them★: xterm measures metrics from the font, so a collapsed box gives a negative width clamped to the floor 2×1 and **a real resize is issued**. The no-op in the display:none branch is the mock's placeholder — the real one is not a no-op (measured 11×6 — the `measurable` comment in TerminalSlot). A mock that breaks this contract invents values the library cannot produce, and a guard built on it can never fire.
   fitAddonFit.mockReset()
   fitAddonFit.mockImplementation(() => {
     if (!layout.visible) return
@@ -189,6 +199,7 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
     const { agentClient } = await import('../../api/clientFactory')
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    replay()
 
     const subCalls = subscribeCalls(agentClient)
     fitAddonFit.mockClear()
@@ -196,6 +207,7 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
 
     setConnection('reconnecting')
     setConnection('connected')
+    replay()
 
     // Reading the size before fit yields the construction default (80×24), not the measured value.
     expect(fitAddonFit).toHaveBeenCalled()
@@ -204,25 +216,30 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
     expect(subscribeCalls(agentClient)).toBe(subCalls)
   })
 
-  it('while disconnected it sends nothing, and at the moment of reattaching it sends exactly once', async () => {
+  it('from the disconnect until the replay is here it sends nothing, and then exactly once', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    replay()
     resizeCalls(agentClient).mockClear()
+    fitAddonFit.mockClear()
 
     setConnection('reconnecting')
     setConnection('down')
+    setConnection('connected')
+    act(() => captured.onState!('buffering'))
+    expect(fitAddonFit).not.toHaveBeenCalled()
     expect(agentClient.resizePty).not.toHaveBeenCalled()
 
-    setConnection('connected')
+    act(() => captured.onState!('live'))
     expect(agentClient.resizePty).toHaveBeenCalledTimes(1)
   })
 
-  // ★Only the agentId swap block below tells value-watching from transition-watching★: re-notifying the same state is no trigger (setState filters the same value, so no render and deps stay the same — a value-watching implementation does not fire there either); the re-notify · re-render assertions record that contract. ★Deleting the swap block as "duplicate" leaves this test unable to tell anything apart★.
   it('while attached it does not fire — re-notify · re-render · agentId swap are none of them a trigger', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     const { rerender } = render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    replay()
     resizeCalls(agentClient).mockClear()
 
     setConnection('connected')
@@ -230,23 +247,26 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
     await flushSubscribe()
     expect(agentClient.resizePty).not.toHaveBeenCalled()
 
-    // The new agent's initial one-time emit belongs to the subscription .then — emitting here too would overlap it.
+    // The new agent's one emit belongs to its replay — emitting on the swap too would overlap it.
     rerender(<TerminalSlot viewId="v1" agentId={OTHER_AGENT} />)
     await flushSubscribe()
+    expect(agentClient.resizePty).not.toHaveBeenCalled()
+    replay()
     expect(agentClient.resizePty).toHaveBeenCalledTimes(1)
     expect(agentClient.resizePty).toHaveBeenCalledWith(OTHER_AGENT, 137, 25)
   })
 
-  it('mounting attached gives only the one subscription path — this path does not fire twice', async () => {
+  it('mounting attached gives only the one send of its replay', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    replay()
 
     expect(agentClient.resizePty).toHaveBeenCalledTimes(1)
     expect(agentClient.resizePty).toHaveBeenCalledWith(AGENT, 137, 25)
   })
 
-  // The app starts under StrictMode (main.tsx) — the dev double mount runs the effect twice; the transition baseline is a ref, so the second run must read as "already attached". ★Without the mount share, measuring only reconnect loses this claim★ — set up the mount assertion first.
+  // The app starts under StrictMode (main.tsx) — the dev double mount runs the effects twice.
   it('even under a StrictMode double mount it is mount 0 · reconnect 1', async () => {
     const { agentClient } = await import('../../api/clientFactory')
     render(
@@ -256,12 +276,15 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
     )
     await flushSubscribe()
 
-    // The double mount subscribes twice but only the surviving subscription emits a size in .then (the earlier is dropped by the cancelled guard) — total 1 only if this path emits nothing at mount.
+    // The double mount subscribes twice; `captured` holds the surviving subscription, and the mount itself emits nothing.
+    expect(agentClient.resizePty).not.toHaveBeenCalled()
+    replay()
     expect(agentClient.resizePty).toHaveBeenCalledTimes(1)
 
     resizeCalls(agentClient).mockClear()
     setConnection('reconnecting')
     setConnection('connected')
+    replay()
     expect(agentClient.resizePty).toHaveBeenCalledTimes(1)
   })
 
@@ -276,6 +299,7 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
 
     setConnection('down')
     setConnection('connected')
+    replay()
 
     expect(fitAddonFit).not.toHaveBeenCalled()
     expect(agentClient.resizePty).not.toHaveBeenCalled()
@@ -293,6 +317,7 @@ describe('TerminalSlot — PTY size repropagation after reconnect', () => {
 
     setConnection('down')
     setConnection('connected')
+    replay()
 
     expect(fitAddonFit).not.toHaveBeenCalled()
     expect(agentClient.resizePty).not.toHaveBeenCalled()

@@ -102,8 +102,10 @@ pub enum OutputEvent {
     /// ★Some backends have several completed items per turn (measured)★ — **turn end ≠ message end**, so folding the outcome into
     ///   `MessageDone` would split one turn into several boundaries; folding it into [`Error`](Self::Error) would **stamp a user-aborted
     ///   turn a failure.**
-    /// ★`MessageDone` is not migrated to this★ — claude emits ends as `MessageDone` and only the interrupted-turn branch as this
-    ///   (`Interrupted`, ADR-0238); the two coexist, each backend's decoder decides.
+    /// Every turn end comes as this; nothing in production emits `MessageDone` today.
+    /// ★Not every one is a turn that ran★ — a loaded history (`session/load`) that handed out anything ends with one, `turn_id` `None`
+    ///   and [`TurnOutcome::Completed`]. There it means only that nothing is running now, and it writes no turn observation; the old
+    ///   turns inside the history have no boundary of their own. Do not count it as a turn.
     /// ★The outcome is **a neutral enum** — the backend's raw state string is not carried★ (ADR-0004).
     TurnEnd {
         turn_id: Option<String>,
@@ -204,7 +206,7 @@ pub struct DeliveredCopy {
 // ADR-0045
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
-    /// Normal end.
+    /// Normal end. Also what closes a loaded history ([`OutputEvent::TurnEnd`]).
     Completed,
     /// Failure. `detail` = **the human-readable reason the other side made** (may be absent — when only the failure is known without a reason).
     ///   ★Not a neutral vocabulary — do not branch on it, only draw it★ (type doc).
@@ -1149,15 +1151,27 @@ pub struct Incarnation {
     pub continues_conversation: bool,
 }
 
+/// The size a terminal's replay was drawn for, as the session keeps it, and whether that terminal is a Windows console.
+// ADR-0564
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtyFacts {
+    pub cols: u16,
+    pub rows: u16,
+    pub conpty: bool,
+}
+
 /// The result of `subscribe_from` — the replay result and the facts of **the incarnation that did that replay**.
 ///
-/// ★The two fields come from one session lookup★: separate lookups could change the incarnation in between and the marker would speak of a
+/// ★All fields come from one session lookup★: separate lookups could change the incarnation in between and the marker would speak of a
 ///   different incarnation than the one that replayed.
 // ADR-0226
 #[derive(Debug, Clone, Copy)]
 pub struct SubscribeReply {
     pub outcome: SubscribeOutcome,
     pub incarnation: Incarnation,
+    /// `None` for an agent whose output is not terminal bytes.
+    // ADR-0564
+    pub pty: Option<PtyFacts>,
 }
 
 /// Delivery-boundary measurement output of an input write (ADR-0088 Stage 0).

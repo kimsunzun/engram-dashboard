@@ -2,6 +2,8 @@
 //
 // Format (big-endian): [tag:1][agentId:16][epoch:4 BE][seq:8 BE][raw payload...].
 
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
+
 // ── codec.rs binary frame constants (must match codec.rs) ─────────────────────────────
 // tag0 = terminal raw bytes (xterm write), tag1 = StructuredEvent JSON (payload=serde_json, ADR-0045).
 // The header format is the same regardless of tag — only the payload interpretation depends on the tag.
@@ -13,15 +15,17 @@ const FRAME_HEADER_LEN = 1 + 16 + 4 + 8
 //   end and sends it down the same output Channel, and only the transport (decodeReplayMarker) interprets it. Its seq space differs from daemon binary
 //   frames (tag0/1), so decodeOutputFrame still skips this tag (forward compatibility).
 export const FRAME_TAG_REPLAY_MARKER = 255
-// Marker format (big-endian): [tag=255:1][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE] — length 38.
-//   flags: bit0=truncated · bit1=failed · bit2=continues_conversation (matches src-tauri replay_flight).
+// Marker format (big-endian): [tag=255:1][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE] — length 42.
+//   flags: bit0=truncated · bit1=failed · bit2=continues_conversation · bit3=the terminal is a Windows console (matches src-tauri replay_flight).
 //   replay_from = the head of that replay (the same field in SubscribeAck — ADR-0231). Since the shell and webview ship in one build,
-//   a marker shorter than this (the old 30 bytes) is not accepted — it falls to non-marker and the view takes the watchdog · ladder.
-const MARKER_LEN = 1 + 16 + 4 + 8 + 1 + 8
+//   a marker shorter than this is not accepted — it falls to non-marker and the view takes the watchdog · ladder.
+//   cols · rows = the terminal the replay was drawn on, both 0 when nothing is known of it and on every failure marker (ADR-0564).
+const MARKER_LEN = 1 + 16 + 4 + 8 + 1 + 8 + 2 + 2
 const MARKER_FLAG_TRUNCATED = 0x01
 const MARKER_FLAG_FAILED = 0x02
 // ADR-0226: this incarnation came up to resume a saved conversation — not whether the resume succeeded. A failure marker is always 0.
 const MARKER_FLAG_CONTINUES = 0x04
+const MARKER_FLAG_CONPTY = 0x08
 
 /**
  * The text of the placeholder `Error` — **byte-identical** to `PLACEHOLDER_ERROR_MESSAGE` in the protocol `placeholder.rs` (a test
@@ -91,6 +95,7 @@ export function decodeReplayMarker(
   failed: boolean
   continuesConversation: boolean
   replayFrom: number
+  pty: PtyFacts | null
 } | null {
   if (buf.byteLength < MARKER_LEN) return null
   const view = new DataView(buf)
@@ -99,6 +104,8 @@ export function decodeReplayMarker(
   const epoch = view.getUint32(17, false)
   const gen = view.getBigUint64(21, false)
   const flags = view.getUint8(29)
+  const cols = view.getUint16(38, false)
+  const rows = view.getUint16(40, false)
   return {
     agentId,
     epoch,
@@ -108,6 +115,7 @@ export function decodeReplayMarker(
     continuesConversation: (flags & MARKER_FLAG_CONTINUES) !== 0,
     // Read at the same width as seq (the seq of decodeOutputFrame is also a number) — flush compares the two.
     replayFrom: Number(view.getBigUint64(30, false)),
+    pty: cols > 0 && rows > 0 ? { cols, rows, conpty: (flags & MARKER_FLAG_CONPTY) !== 0 } : null,
   }
 }
 

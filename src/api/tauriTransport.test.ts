@@ -156,8 +156,8 @@ function buildFrame(opts: { agentId: string; epoch: number; seq: number; payload
   return buf
 }
 
-// ADR-0046 replay boundary marker frame: [tag=255][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE].
-const MARKER_LEN = 38
+// ADR-0046 replay boundary marker frame: [tag=255][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE].
+const MARKER_LEN = 42
 function buildMarker(opts: {
   agentId: string
   epoch: number
@@ -166,6 +166,7 @@ function buildMarker(opts: {
   failed?: boolean
   continuesConversation?: boolean
   replayFrom?: bigint
+  pty?: { cols: number; rows: number; conpty: boolean }
 }): ArrayBuffer {
   const buf = new ArrayBuffer(MARKER_LEN)
   const view = new DataView(buf)
@@ -178,8 +179,11 @@ function buildMarker(opts: {
   if (opts.truncated) flags |= 0x01
   if (opts.failed) flags |= 0x02
   if (opts.continuesConversation) flags |= 0x04
+  if (opts.pty?.conpty) flags |= 0x08
   view.setUint8(29, flags)
   view.setBigUint64(30, opts.replayFrom ?? 0n, false)
+  view.setUint16(38, opts.pty?.cols ?? 0, false)
+  view.setUint16(40, opts.pty?.rows ?? 0, false)
   return buf
 }
 
@@ -929,6 +933,20 @@ describe('TauriTransport replay boundary marker (tag=255 → replayBoundary)', (
       buildMarker({ agentId: AGENT, epoch: 7, gen: 44n, replayFrom: 40n }),
     )
     expect(got.find((m) => m.kind === 'replayBoundary')).toMatchObject({ gen: 44n, replayFrom: 40 })
+  })
+
+  // ADR-0564
+  it('the terminal facts are carried on the boundary, null when the marker names none', async () => {
+    const t = new TauriTransport()
+    const got: InboundMessage[] = []
+    t.onMessage((m) => got.push(m))
+    await t.start()
+    const pty = { cols: 120, rows: 36, conpty: true }
+    deliver(buildMarker({ agentId: AGENT, epoch: 7, gen: 45n, pty }), buildMarker({ agentId: AGENT, epoch: 7, gen: 46n }))
+    expect(got.filter((m) => m.kind === 'replayBoundary')).toMatchObject([
+      { gen: 45n, pty },
+      { gen: 46n, pty: null },
+    ])
   })
 
   it('failed flag propagation', async () => {

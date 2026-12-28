@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use engram_dashboard_base::sync;
+use engram_dashboard_platform::pty::IS_CONPTY;
 
 use crate::backend::InputEncoder;
 use crate::launch::LaunchLease;
@@ -22,7 +23,7 @@ use crate::session_id_latch::SessionIdLatch;
 use crate::transport::AgentTransport;
 use crate::types::{
     AgentId, AgentStatus, BackendCaps, CancelError, CancelOutcome, Capabilities, Incarnation,
-    InputEvent, InputOrigin, MidTurnPolicy, OutputChunk, OutputSink, PtyError, SinkId,
+    InputEvent, InputOrigin, MidTurnPolicy, OutputChunk, OutputSink, PtyError, PtyFacts, SinkId,
     SubscribeReply, TerminationIntent, TurnInput, Withdraw, WriteOutcome,
 };
 
@@ -563,17 +564,28 @@ impl AgentSession {
             continues_conversation: self.continues_conversation,
         };
         let epoch_matches = requested_epoch == Some(self.epoch);
+        let draws_terminal = self.transport.capabilities().output.terminal_bytes;
+        let mut pty = None;
         let outcome = self
             .core
             .subscribe_from(sink, after_seq, epoch_matches, |outcome| {
+                // ADR-0564: without the `resizing` lock — a resize can hold it while a paused console blocks, and this runs under the
+                //   subscribers lock. So the size can be ahead of a paused console's (accepted).
+                pty = draws_terminal.then(|| PtyFacts {
+                    cols: self.cols(),
+                    rows: self.rows(),
+                    conpty: IS_CONPTY,
+                });
                 on_ready(&SubscribeReply {
                     outcome: *outcome,
                     incarnation,
+                    pty,
                 })
             });
         SubscribeReply {
             outcome,
             incarnation,
+            pty,
         }
     }
 
@@ -1537,6 +1549,51 @@ mod tests {
             assert_eq!(reply.incarnation, expected);
             assert_eq!(at_ready, Some(expected));
         }
+    }
+
+    /// The daemon's `subscribe_ack_carries_the_terminal_facts` covers the agent without a terminal.
+    // ADR-0564
+    #[test]
+    fn subscribe_from_hands_out_the_terminals_size() {
+        let sink = Arc::new(EmitCapturingSink {
+            id: uuid::Uuid::new_v4(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let (session, _captured) = session_with(InputEncoder::Raw);
+        session.resize(101, 37).unwrap();
+        let mut at_ready = None;
+        let reply = session.subscribe_from(sink, None, None, |r| at_ready = Some(r.pty));
+        let expected = Some(PtyFacts {
+            cols: 101,
+            rows: 37,
+            conpty: IS_CONPTY,
+        });
+        assert_eq!(reply.pty, expected);
+        assert_eq!(at_ready, Some(expected));
+    }
+
+    /// A resize can hold its lock while a paused console blocks; a viewer still attaches meanwhile.
+    // ADR-0564
+    #[test]
+    fn subscribe_from_does_not_wait_for_a_resize() {
+        let (session, _captured) = session_with(InputEncoder::Raw);
+        let sink: Arc<dyn OutputSink> = Arc::new(EmitCapturingSink {
+            id: uuid::Uuid::new_v4(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let session = Arc::new(session);
+        let (attached, done) = std::sync::mpsc::channel();
+        let resizing = session.resizing.lock().unwrap();
+        let attaching = std::thread::spawn({
+            let session = session.clone();
+            move || {
+                let _ = attached.send(session.subscribe_from(sink, None, None, |_| {}).pty);
+            }
+        });
+        let pty = done.recv_timeout(Duration::from_secs(60));
+        drop(resizing);
+        attaching.join().unwrap();
+        assert!(matches!(pty, Ok(Some(_))), "it waited for the resize lock");
     }
 
     // ── ADR-0231: input path skeleton — origin · policy · cancel ──

@@ -885,6 +885,11 @@ fn a_cold_wake_reopens_by_the_live_capabilities_and_keeps_the_stored_id_on_failu
                 vec!["hmm"],
                 "the load response closes the thinking block the history left open"
             );
+            assert_eq!(turn_ends(&events), vec![TurnOutcome::Completed]);
+            assert!(
+                matches!(events.last(), Some(OutputEvent::TurnEnd { .. })),
+                "the turn end comes after the whole history: {events:?}"
+            );
         } else {
             assert_eq!(codes, vec![ACP_RESUMED_WITHOUT_HISTORY]);
         }

@@ -12,9 +12,9 @@ use engram_dashboard_agent::runtime::snapshot::{
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, Capabilities as CoreCaps,
     DeliveredCopy as CoreDeliveredCopy, DropCause as CoreDropCause, OutputChunk as CoreOutputChunk,
-    OutputEvent as CoreOutputEvent, QueuedInputEvent as CoreQueuedInputEvent, ReplayKind,
-    ToolCategory as CoreToolCategory, ToolOutcome as CoreToolOutcome,
-    TurnOutcome as CoreTurnOutcome,
+    OutputEvent as CoreOutputEvent, PtyFacts as CorePtyFacts,
+    QueuedInputEvent as CoreQueuedInputEvent, ReplayKind, ToolCategory as CoreToolCategory,
+    ToolOutcome as CoreToolOutcome, TurnOutcome as CoreTurnOutcome,
 };
 use engram_dashboard_protocol::{
     AgentEvent, AgentFailureKind as WireFailureKind, AgentInfo as WireAgentInfo,
@@ -22,13 +22,13 @@ use engram_dashboard_protocol::{
     AgentSpawnCommand as WireSpawnCommand, Capabilities as WireCaps,
     ControlCaps as WireControlCaps, DeliveredCopy as WireDeliveredCopy, DropCause as WireDropCause,
     InputCaps as WireInputCaps, ModelCaps as WireModelCaps, OutputCaps as WireOutputCaps,
-    QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
-    QueuedInputRow as WireQueuedInputRow, RestartPolicy as WireRestartPolicy,
-    RestoreOutcome as WireRestoreOutcome, RestoreReport, RuntimeAdapterEntry, RuntimeEntry,
-    RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState, SessionCaps as WireSessionCaps,
-    SnapshotChunk as WireSnapshotChunk, StructuredEvent as WireStructuredEvent, SubscribeAction,
-    ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
-    TurnOutcome as WireTurnOutcome,
+    PtyFacts as WirePtyFacts, QueuedInputCancel as WireQueuedInputCancel,
+    QueuedInputEvent as WireQueuedInputEvent, QueuedInputRow as WireQueuedInputRow,
+    RestartPolicy as WireRestartPolicy, RestoreOutcome as WireRestoreOutcome, RestoreReport,
+    RuntimeAdapterEntry, RuntimeEntry, RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState,
+    SessionCaps as WireSessionCaps, SnapshotChunk as WireSnapshotChunk,
+    StructuredEvent as WireStructuredEvent, SubscribeAction, ToolCategory as WireToolCategory,
+    ToolOutcome as WireToolOutcome, TurnOutcome as WireTurnOutcome,
 };
 
 // ── type conversion (core → wire) ─────────────────────────────────────────────────────
@@ -100,6 +100,15 @@ pub(crate) fn agent_info_to_wire(a: &CoreAgentInfo) -> WireAgentInfo {
         rows: a.rows,
         epoch: a.epoch,
         capabilities: caps_to_wire(&a.capabilities),
+    }
+}
+
+// ADR-0564
+pub(super) fn pty_facts_to_wire(facts: CorePtyFacts) -> WirePtyFacts {
+    WirePtyFacts {
+        cols: facts.cols,
+        rows: facts.rows,
+        conpty: facts.conpty,
     }
 }
 

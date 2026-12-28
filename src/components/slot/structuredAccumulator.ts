@@ -79,6 +79,8 @@ export class StructuredEventAccumulator {
   private turnDone = false
   // ADR-0244: turn boundaries consumed; reset does not roll it back (callers compare before/after one `feed`).
   private turnBoundaries = 0
+  // `turnBoundaries` at the last reset — equal while this history has no boundary yet (`isUnendedHistory`).
+  private boundariesAtReset = 0
   // Monotonic item id; 0 after reset(), so a refeed reproduces the same ids.
   private nextId = 0
   // ADR-0231: user bubbles drawn, by uuid — each uuid is drawn once. The uuid is the input id: the ACP link's live bubble carries it, and so do the
@@ -89,6 +91,8 @@ export class StructuredEventAccumulator {
   private readonly queued = new QueuedInputRegistry()
   // ADR-0231 reattach reconciliation: largest seq delivered (any tag — one seq space); reset returns it to -1.
   private deliveredSeq = -1
+  // A seq was skipped since the last reset. The client skips one only where the ring lost it (`flushToLive` in `api/protocolClient.ts`), so events are missing here.
+  private seqLost = false
   // Reconciliation generation. ★reset does not return it to 0★: an answer to a pre-clear query would otherwise match a new query with the same number.
   private reconcileGen = 0
   private reconcile: QueuedReconcile | null = null
@@ -212,7 +216,7 @@ export class StructuredEventAccumulator {
       default: {
         // ★Do not swallow unknown events silently★: Release WebView2 has no devtools, so leave an on-screen marker (same reason ConnectionNotice exists).
         // ★Do not carry the original payload · event name★ (protocol words stay off the user's screen — trd-phase2a §6-2); the name goes to the console only.
-        // ★This item does not prop up the waiting indicator (do not revive that misunderstanding)★: the consumer derives `!turnDone && items.length>0`, so from the
+        // ★This item does not prop up the waiting indicator (do not revive that misunderstanding)★: `streaming` in RichSlot also needs an open turn, so from the
         //   second turn on adding an item changes nothing. What guards it is the `false` return below.
         // ★Do not lower `turnDone`★: we do not know whether the unknown event ended the turn, and lowering it makes the waiting indicator spin forever
         //   when the last frame of a restored history is an unknown kind (a newer daemon's new turn-end vocabulary).
@@ -421,6 +425,7 @@ export class StructuredEventAccumulator {
    */
   // ADR-0231
   observeSeq(seq: number): boolean {
+    if (seq > this.deliveredSeq + 1) this.seqLost = true
     if (seq > this.deliveredSeq) this.deliveredSeq = seq
     return this.applyHeldSnapshot()
   }
@@ -456,10 +461,23 @@ export class StructuredEventAccumulator {
     return this.turnBoundaries
   }
 
+  /**
+   * Since the last reset, everything was delivered from seq 0 on, and in it neither a turn boundary nor a live input's bubble (the one with a uuid). In an incarnation that
+   *   resumes a conversation that is a history still loading: the ACP link ends a loaded history with a boundary and opens each live turn with that bubble (`acp/map.rs`).
+   * ★False once a seq was lost★: the lost events may hold the bubble of a turn that is running. So a view that attaches while a history longer than the ring loads
+   *   shows the wait row until that history's end.
+   */
+  // ADR-0226
+  isUnendedHistory(): boolean {
+    return !this.seqLost && this.turnBoundaries === this.boundariesAtReset && this.seenUserUuids.size === 0
+  }
+
   /** Initialize before resubscribing (replay) so the whole history reconstructs to the same state. */
   reset(): void {
     this.items = []
     this.turnDone = false
+    this.boundariesAtReset = this.turnBoundaries
+    this.seqLost = false
     this.nextId = 0
     this.seenUserUuids.clear()
     this.queued.clear()
