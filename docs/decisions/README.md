@@ -594,7 +594,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0545](0545-people-read-docs-human-and-everything-else-under-docs-stays.md) | People read docs/human and everything else under docs stays agent-facing | Accepted |
 | [0546](0546-one-chrome-style-look-for-the-whole-app-on-one-set-of-shared.md) | One Chrome-style look for the whole app on one set of shared parts, dark background #1f1f1f, dialogs dimmed 50% | Accepted |
 | [0547](0547-a-button-works-on-the-first-press-the-only-hold-is-one.md) | A button works on the first press; the only hold is one second in Modal when a question first shows | Accepted |
-| [0548](0548-settings-apply-at-once-without-save-a-method-and-its-field.md) | Settings apply at once without Save; a method and its field are one control; the switch always turns Same network on | Accepted |
+| [0548](0548-settings-apply-at-once-without-save-a-method-and-its-field.md) | Settings apply at once without Save; a method and its field are one control; the switch always turns Same network on | Accepted (partly replaced by ADR-0573: decision 6 what the master switch's description says) |
 | [0549](0549-the-approval-question-says-who-wants-to-do-what-in.md) | The approval question says who wants to do what, in structured fields, with two answers for an agent request and a put-off mark | Accepted |
 | [0550](0550-creating-an-agent-starts-it-and-the-agent-tree-groups-by-pc.md) | Creating an agent starts it, and the agent tree groups by PC with agent rows in a message of their own | Accepted |
 | [0551](0551-one-shell-crate-serves-pc-and-phone-split-into-pc-and-mobile.md) | One shell crate serves PC and phone, split into pc and mobile folders that shared code never names | Accepted |
@@ -614,3 +614,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0565](0565-a-loaded-history-ends-with-one-turn-end-and-no-wait-row.md) | A loaded history ends with one turn end, and no wait row shows while it loads | Accepted |
 | [0566](0566-every-popup-closes-through-one-hook-layer-numbers-live-in.md) | Every popup closes through one hook, layer numbers live in one table and a box opened in a dialog belongs to that dialog | Accepted |
 | [0572](0572-the-tab-row-takes-chromes-own-sizes-visible-tab-34-row-40.md) | The tab row takes Chrome's own sizes: visible tab 34, row 40, also when maximized | Accepted |
+| [0573](0573-the-pc-connection-page-says-how-to-connect-each-field-with-a.md) | The PC connection page says how to connect, each field with a label and a help line; Korean leaves out 이 PC | Accepted |
