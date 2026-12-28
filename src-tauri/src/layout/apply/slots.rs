@@ -1,15 +1,70 @@
 use uuid::Uuid;
 
 use super::notices::{notify, owner_tabs};
-use super::ports::{LayoutEvents, SubscriptionSync, WindowTabsPayload};
-use super::target_write::{applied, locate_slot, lock_for, TargetError, Wrote};
-use crate::layout::manager::{SlotFocusOutcome, ViewManager};
-use crate::layout::rows;
-use crate::layout::target::{Located, Target};
-use crate::layout::types::{
-    SlotContent, SplitDir, SplitRatioApplied, SplitRatioOutcome, ViewSnapshot,
-};
+use super::ports::{LayoutEvents, SubscriptionSync};
+use super::target_write::{applied, lock_for, pick_slot, TargetError, Wrote};
+use crate::layout::manager::{LayoutError, SlotFocusOutcome, ViewId, ViewManager};
+use crate::layout::rows::{self, LayoutRow};
+use crate::layout::target::Target;
+use crate::layout::types::{SlotContent, SplitDir, SplitRatioApplied, SplitRatioOutcome};
 use crate::layout::LayoutState;
+
+// The one body of split · close · assign · content · usage, both editions. In one lock: `pick` (the tab, the area and what to return to the caller) → `act` → that tab's layout and that window's tab list → re-sync → that tab's layout rows (`with_rows`, target edition only); the notification is outside the lock.
+fn slot_write<P, T>(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    pick: impl FnOnce(&ViewManager) -> Result<(ViewId, Uuid, P), TargetError>,
+    with_rows: bool,
+    act: impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<T, LayoutError>,
+) -> Result<(P, T, Vec<LayoutRow>), TargetError> {
+    let (written, layout, tabs) = {
+        let mut mgr = lock_for(state)?;
+        let (view, slot, picked) = pick(&mgr)?;
+        let out = act(&mut mgr, view, slot).map_err(applied)?;
+        let layout = mgr.snapshot(view).ok();
+        let tabs = owner_tabs(&mgr, view);
+        subs.resync(&mgr);
+        let rows = tab_rows(&mgr, view, with_rows);
+        ((picked, out, rows), layout, tabs)
+    };
+    notify(events, layout, tabs);
+    Ok(written)
+}
+
+// The ids go to the model as given, not through `locate`: an unknown one keeps the model's error text.
+fn slot_write_by_id<T>(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_id: Uuid,
+    slot_id: Uuid,
+    act: impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<T, LayoutError>,
+) -> Result<T, String> {
+    let pick = |_: &ViewManager| Ok((view_id, slot_id, ()));
+    slot_write(state, subs, events, pick, false, act)
+        .map(|((), out, _)| out)
+        .map_err(|e| e.to_string())
+}
+
+fn slot_write_at<T>(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    target: &Target,
+    act: impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<T, LayoutError>,
+) -> Result<Wrote<T>, TargetError> {
+    let pick = |mgr: &ViewManager| pick_slot(mgr, target);
+    slot_write(state, subs, events, pick, true, act).map(|(at, out, rows)| Wrote { at, out, rows })
+}
+
+fn tab_rows(mgr: &ViewManager, view: ViewId, with_rows: bool) -> Vec<LayoutRow> {
+    if with_rows {
+        rows::rows_of_views(mgr, &[view])
+    } else {
+        Vec::new()
+    }
+}
 
 pub fn split_slot(
     state: &LayoutState,
@@ -19,18 +74,22 @@ pub fn split_slot(
     slot_id: Uuid,
     dir: SplitDir,
 ) -> Result<Uuid, String> {
-    let (new_id, layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        let new_id = mgr
-            .split_slot(view_id, slot_id, dir)
-            .map_err(|e| e.to_string())?;
-        let layout = mgr.snapshot(view_id).ok();
-        let tabs = owner_tabs(&mgr, view_id);
-        subs.resync(&mgr);
-        (new_id, layout, tabs)
-    };
-    notify(events, layout, tabs);
-    Ok(new_id)
+    slot_write_by_id(state, subs, events, view_id, slot_id, |mgr, view, slot| {
+        mgr.split_slot(view, slot, dir)
+    })
+}
+
+/// The target edition of [`split_slot`] — `out` = the new area id.
+pub fn split_slot_at(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    target: &Target,
+    dir: SplitDir,
+) -> Result<Wrote<Uuid>, TargetError> {
+    slot_write_at(state, subs, events, target, |mgr, view, slot| {
+        mgr.split_slot(view, slot, dir)
+    })
 }
 
 pub fn close_slot(
@@ -40,48 +99,73 @@ pub fn close_slot(
     view_id: Uuid,
     slot_id: Uuid,
 ) -> Result<(), String> {
-    let (layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        mgr.close_slot(view_id, slot_id)
-            .map_err(|e| e.to_string())?;
-        let layout = mgr.snapshot(view_id).ok();
-        let tabs = owner_tabs(&mgr, view_id);
-        subs.resync(&mgr);
-        (layout, tabs)
-    };
-    notify(events, layout, tabs);
-    Ok(())
+    slot_write_by_id(
+        state,
+        subs,
+        events,
+        view_id,
+        slot_id,
+        ViewManager::close_slot,
+    )
+}
+
+/// The target edition of [`close_slot`] (rows = that tab's remaining areas).
+pub fn close_slot_at(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    target: &Target,
+) -> Result<Wrote<()>, TargetError> {
+    slot_write_at(state, subs, events, target, ViewManager::close_slot)
 }
 
 // ★Routing unchanged → no re-sync (so no `SubscriptionSync`)★: moving focus does not change which slot sees which agent (= output routing).
 // The slot that already has the focus notifies nothing (as `set_split_ratio` for `Unchanged`).
+// ★Do not drop the tab notification★ of a focus that moved: the visible name of an auto-named tab is decided by the focus slot, so moving focus changes the tab bar name and the OS window title. (TRD S26-window-chrome §4-2 · §2-4 ②)
+// `pick` · `with_rows` as [`slot_write`].
 // ADR-0066
+fn move_focus<P>(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    pick: impl FnOnce(&ViewManager) -> Result<(ViewId, Uuid, P), TargetError>,
+    with_rows: bool,
+) -> Result<(P, Vec<LayoutRow>), TargetError> {
+    let (picked, rows, (layout, tabs)) = {
+        let mut mgr = lock_for(state)?;
+        let (view, slot, picked) = pick(&mgr)?;
+        let notice = match mgr.set_focused_slot(view, slot).map_err(applied)? {
+            SlotFocusOutcome::Applied => (mgr.snapshot(view).ok(), owner_tabs(&mgr, view)),
+            SlotFocusOutcome::Unchanged => (None, None),
+        };
+        (picked, tab_rows(&mgr, view, with_rows), notice)
+    };
+    notify(events, layout, tabs);
+    Ok((picked, rows))
+}
+
 pub fn focus_slot(
     state: &LayoutState,
     events: &dyn LayoutEvents,
     view_id: Uuid,
     slot_id: Uuid,
 ) -> Result<(), String> {
-    let (layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        match mgr
-            .set_focused_slot(view_id, slot_id)
-            .map_err(|e| e.to_string())?
-        {
-            SlotFocusOutcome::Applied => focus_notice(&mgr, view_id),
-            SlotFocusOutcome::Unchanged => (None, None),
-        }
-    };
-    notify(events, layout, tabs);
-    Ok(())
+    move_focus(state, events, |_| Ok((view_id, slot_id, ())), false)
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
-// What a focus that moved announces. ★Do not drop the tab notification★: the visible name of an auto-named tab is decided by the focus slot, so moving focus changes the tab bar name and the OS window title. (TRD S26-window-chrome §4-2 · §2-4 ②)
-fn focus_notice(
-    mgr: &ViewManager,
-    view_id: Uuid,
-) -> (Option<ViewSnapshot>, Option<WindowTabsPayload>) {
-    (mgr.snapshot(view_id).ok(), owner_tabs(mgr, view_id))
+/// The target edition of [`focus_slot`] (rows = that tab's areas with the focus on the target, also when it was there already and nothing is notified).
+// ADR-0307
+pub fn focus_slot_at(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    target: &Target,
+) -> Result<Wrote<()>, TargetError> {
+    move_focus(state, events, |mgr| pick_slot(mgr, target), true).map(|(at, rows)| Wrote {
+        at,
+        out: (),
+        rows,
+    })
 }
 
 // Where a person's divider drag (Tauri `set_split_ratio`) and the LLM's `split.setRatio` land together.
@@ -124,144 +208,8 @@ pub fn assign_agent(
     slot_id: Uuid,
     agent_id: String,
 ) -> Result<(), String> {
-    let (layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        mgr.assign_agent(view_id, slot_id, agent_id)
-            .map_err(|e| e.to_string())?;
-        let layout = mgr.snapshot(view_id).ok();
-        let tabs = owner_tabs(&mgr, view_id);
-        subs.resync(&mgr);
-        (layout, tabs)
-    };
-    notify(events, layout, tabs);
-    Ok(())
-}
-
-// ADR-0462: the Tauri write of a settings slot is checked here (`SlotContent::check_write`), as the bus one in [`set_slot_content_at`].
-pub fn set_slot_content(
-    state: &LayoutState,
-    subs: &dyn SubscriptionSync,
-    events: &dyn LayoutEvents,
-    view_id: Uuid,
-    slot_id: Uuid,
-    content: SlotContent,
-) -> Result<(), String> {
-    content.check_write()?;
-    let (layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        mgr.set_slot_content(view_id, slot_id, content)
-            .map_err(|e| e.to_string())?;
-        let layout = mgr.snapshot(view_id).ok();
-        let tabs = owner_tabs(&mgr, view_id);
-        subs.resync(&mgr);
-        (layout, tabs)
-    };
-    notify(events, layout, tabs);
-    Ok(())
-}
-
-/// Makes a slot a usage view; a missing field (`None`) is the current value if the slot is already `Usage`, otherwise `true`. ★Reading the current value and writing it happen in one lock★: merging with a value the caller read earlier would overwrite another toggle that came in between.
-pub fn set_usage_slot(
-    state: &LayoutState,
-    subs: &dyn SubscriptionSync,
-    events: &dyn LayoutEvents,
-    view_id: Uuid,
-    slot_id: Uuid,
-    show_claude: Option<bool>,
-    show_codex: Option<bool>,
-) -> Result<(), String> {
-    let (layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        let (claude_now, codex_now) = match mgr
-            .slot_content(view_id, slot_id)
-            .map_err(|e| e.to_string())?
-        {
-            SlotContent::Usage {
-                show_claude,
-                show_codex,
-            } => (show_claude, show_codex),
-            _ => (true, true),
-        };
-        let content = SlotContent::Usage {
-            show_claude: show_claude.unwrap_or(claude_now),
-            show_codex: show_codex.unwrap_or(codex_now),
-        };
-        mgr.set_slot_content(view_id, slot_id, content)
-            .map_err(|e| e.to_string())?;
-        let layout = mgr.snapshot(view_id).ok();
-        let tabs = owner_tabs(&mgr, view_id);
-        subs.resync(&mgr);
-        (layout, tabs)
-    };
-    notify(events, layout, tabs);
-    Ok(())
-}
-
-// One area write of tab `at.view` inside the very lock that resolved one target: re-sync, that tab's layout, that window's tab list and that tab's layout rows are in the same lock; the notification is outside the lock (same order as the id edition).
-fn slot_write_at<T>(
-    state: &LayoutState,
-    subs: &dyn SubscriptionSync,
-    events: &dyn LayoutEvents,
-    target: &Target,
-    act: impl FnOnce(&mut ViewManager, &Located, Uuid) -> Result<T, TargetError>,
-) -> Result<Wrote<T>, TargetError> {
-    let (wrote, layout, tabs) = {
-        let mut mgr = lock_for(state)?;
-        let (at, slot) = locate_slot(&mgr, target)?;
-        let out = act(&mut mgr, &at, slot)?;
-        let layout = mgr.snapshot(at.view).ok();
-        let tabs = owner_tabs(&mgr, at.view);
-        subs.resync(&mgr);
-        let rows = rows::rows_of_views(&mgr, &[at.view]);
-        (Wrote { at, out, rows }, layout, tabs)
-    };
-    notify(events, layout, tabs);
-    Ok(wrote)
-}
-
-/// The target edition of [`focus_slot`] (rows = that tab's areas with the focus on the target, also when it was there already and nothing is notified).
-// ADR-0066 · ADR-0307
-pub fn focus_slot_at(
-    state: &LayoutState,
-    events: &dyn LayoutEvents,
-    target: &Target,
-) -> Result<Wrote<()>, TargetError> {
-    let (wrote, (layout, tabs)) = {
-        let mut mgr = lock_for(state)?;
-        let (at, slot) = locate_slot(&mgr, target)?;
-        let notice = match mgr.set_focused_slot(at.view, slot).map_err(applied)? {
-            SlotFocusOutcome::Applied => focus_notice(&mgr, at.view),
-            SlotFocusOutcome::Unchanged => (None, None),
-        };
-        let rows = rows::rows_of_views(&mgr, &[at.view]);
-        (Wrote { at, out: (), rows }, notice)
-    };
-    notify(events, layout, tabs);
-    Ok(wrote)
-}
-
-/// The target edition of [`close_slot`] (rows = that tab's remaining areas).
-pub fn close_slot_at(
-    state: &LayoutState,
-    subs: &dyn SubscriptionSync,
-    events: &dyn LayoutEvents,
-    target: &Target,
-) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, subs, events, target, |mgr, at, slot| {
-        mgr.close_slot(at.view, slot).map_err(applied)
-    })
-}
-
-/// The target edition of [`split_slot`] — `out` = the new area id.
-pub fn split_slot_at(
-    state: &LayoutState,
-    subs: &dyn SubscriptionSync,
-    events: &dyn LayoutEvents,
-    target: &Target,
-    dir: SplitDir,
-) -> Result<Wrote<Uuid>, TargetError> {
-    slot_write_at(state, subs, events, target, |mgr, at, slot| {
-        mgr.split_slot(at.view, slot, dir).map_err(applied)
+    slot_write_by_id(state, subs, events, view_id, slot_id, |mgr, view, slot| {
+        mgr.assign_agent(view, slot, agent_id)
     })
 }
 
@@ -273,12 +221,32 @@ pub fn assign_agent_at(
     target: &Target,
     agent_id: String,
 ) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, subs, events, target, |mgr, at, slot| {
-        mgr.assign_agent(at.view, slot, agent_id).map_err(applied)
+    slot_write_at(state, subs, events, target, |mgr, view, slot| {
+        mgr.assign_agent(view, slot, agent_id)
     })
 }
 
-/// The target edition of [`set_slot_content`] (the same write check).
+// ADR-0462: a settings slot is checked here (`SlotContent::check_write`), before the lock, for the Tauri write and the bus one alike.
+fn content_write(
+    content: SlotContent,
+) -> Result<impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<(), LayoutError>, String> {
+    content.check_write()?;
+    Ok(move |mgr: &mut ViewManager, view, slot| mgr.set_slot_content(view, slot, content))
+}
+
+pub fn set_slot_content(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_id: Uuid,
+    slot_id: Uuid,
+    content: SlotContent,
+) -> Result<(), String> {
+    let write = content_write(content)?;
+    slot_write_by_id(state, subs, events, view_id, slot_id, write)
+}
+
+/// The target edition of [`set_slot_content`].
 pub fn set_slot_content_at(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -286,24 +254,17 @@ pub fn set_slot_content_at(
     target: &Target,
     content: SlotContent,
 ) -> Result<Wrote<()>, TargetError> {
-    content.check_write().map_err(TargetError::Apply)?;
-    slot_write_at(state, subs, events, target, |mgr, at, slot| {
-        mgr.set_slot_content(at.view, slot, content)
-            .map_err(applied)
-    })
+    let write = content_write(content).map_err(TargetError::Apply)?;
+    slot_write_at(state, subs, events, target, write)
 }
 
-/// The target edition of [`set_usage_slot`]; reading the current value of a missing field and writing share one lock.
-pub fn set_usage_slot_at(
-    state: &LayoutState,
-    subs: &dyn SubscriptionSync,
-    events: &dyn LayoutEvents,
-    target: &Target,
+// ★Reading the current value and writing it happen in one lock★: merging with a value the caller read earlier would overwrite another toggle that came in between.
+fn usage_write(
     show_claude: Option<bool>,
     show_codex: Option<bool>,
-) -> Result<Wrote<()>, TargetError> {
-    slot_write_at(state, subs, events, target, |mgr, at, slot| {
-        let (claude_now, codex_now) = match mgr.slot_content(at.view, slot).map_err(applied)? {
+) -> impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<(), LayoutError> {
+    move |mgr, view, slot| {
+        let (claude_now, codex_now) = match mgr.slot_content(view, slot)? {
             SlotContent::Usage {
                 show_claude,
                 show_codex,
@@ -314,7 +275,33 @@ pub fn set_usage_slot_at(
             show_claude: show_claude.unwrap_or(claude_now),
             show_codex: show_codex.unwrap_or(codex_now),
         };
-        mgr.set_slot_content(at.view, slot, content)
-            .map_err(applied)
-    })
+        mgr.set_slot_content(view, slot, content)
+    }
+}
+
+/// Makes a slot a usage view; a missing field (`None`) is the current value if the slot is already `Usage`, otherwise `true`.
+pub fn set_usage_slot(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_id: Uuid,
+    slot_id: Uuid,
+    show_claude: Option<bool>,
+    show_codex: Option<bool>,
+) -> Result<(), String> {
+    let write = usage_write(show_claude, show_codex);
+    slot_write_by_id(state, subs, events, view_id, slot_id, write)
+}
+
+/// The target edition of [`set_usage_slot`].
+pub fn set_usage_slot_at(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    target: &Target,
+    show_claude: Option<bool>,
+    show_codex: Option<bool>,
+) -> Result<Wrote<()>, TargetError> {
+    let write = usage_write(show_claude, show_codex);
+    slot_write_at(state, subs, events, target, write)
 }

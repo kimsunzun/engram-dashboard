@@ -2,7 +2,7 @@ use uuid::Uuid;
 
 use super::notices::{announce, owner_tabs, tabs_payload};
 use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost};
-use super::target_write::{applied, locate_slot, lock_for, TargetError, Wrote};
+use super::target_write::{applied, lock_for, pick_slot, TargetError, Wrote};
 use super::windows::{new_window_label, settle_new_window, window_answer, withdraw_new_window};
 use crate::layout::manager::{ViewId, ViewManager};
 use crate::layout::rows::{self, LayoutRow};
@@ -72,10 +72,7 @@ pub fn move_slot_to_window_at(
         events,
         host,
         labels,
-        |mgr| {
-            let (at, slot) = locate_slot(mgr, target)?;
-            Ok((at.view, slot, at))
-        },
+        |mgr| pick_slot(mgr, target),
         to_window,
         true,
     )

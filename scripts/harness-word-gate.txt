@@ -122,6 +122,7 @@ src-tauri/src/state/convert.rs@block known-usage · usage-chain · T-263
 src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@set_usage_slot_at · usage-chain · T-263
+src-tauri/src/layout/apply/slots.rs@usage_write · usage-chain · T-263
 src-tauri/src/layout/commands.rs@args LayoutSetSlotContentArgs · usage-chain · T-263
 src-tauri/src/layout/commands/show_verbs.rs@verb_slot_open_unique · usage-chain · T-263
 src-tauri/src/layout/commands/slot_verbs.rs@verb_set_slot_content · usage-chain · T-263

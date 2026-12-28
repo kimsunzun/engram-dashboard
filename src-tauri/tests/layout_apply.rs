@@ -47,8 +47,9 @@ use engram_dashboard_lib::layout::window_ctl::{
     WindowAction, WindowControl,
 };
 use engram_dashboard_lib::layout::{
-    tree, LayoutNode, LayoutState, SlotContent, SpatialToken, SplitDir, SplitRatioOutcome,
-    UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement, MAIN_WINDOW_LABEL,
+    tree, LayoutError, LayoutNode, LayoutState, SlotContent, SpatialToken, SplitDir,
+    SplitRatioOutcome, UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement,
+    MAIN_WINDOW_LABEL,
 };
 use engram_dashboard_lib::output_router::OutputRouter;
 use engram_dashboard_lib::tab_drop::plan::{
@@ -6670,6 +6671,309 @@ fn tab_writes_by_target_take_the_window_from_the_tab() {
     );
     assert_eq!(&*w.host.closed.lock().unwrap(), &[label.clone()]);
     assert_invariants(&w);
+}
+
+// ── the id edition and the target edition of one write ──
+
+type IdWrite = fn(&World, Uuid, Uuid) -> Result<(), String>;
+type TargetWrite = fn(&World, &Target) -> Result<Vec<LayoutRow>, TargetError>;
+
+const SOME_AGENT: Uuid = Uuid::from_u128(7);
+
+// (name, id edition, target edition → its rows, re-syncs of one write). Focus moves no routing, so 0 (ADR-0066).
+const AREA_WRITES: [(&str, IdWrite, TargetWrite, usize); 6] = [
+    (
+        "split_slot",
+        |w, view, slot| {
+            apply::split_slot(&w.state, &w.subs, &w.ev, view, slot, SplitDir::LeftRight).map(drop)
+        },
+        |w, target| {
+            apply::split_slot_at(&w.state, &w.subs, &w.ev, target, SplitDir::LeftRight)
+                .map(|wrote| wrote.rows)
+        },
+        1,
+    ),
+    (
+        "close_slot",
+        |w, view, slot| apply::close_slot(&w.state, &w.subs, &w.ev, view, slot),
+        |w, target| apply::close_slot_at(&w.state, &w.subs, &w.ev, target).map(|wrote| wrote.rows),
+        1,
+    ),
+    (
+        "focus_slot",
+        |w, view, slot| apply::focus_slot(&w.state, &w.ev, view, slot),
+        |w, target| apply::focus_slot_at(&w.state, &w.ev, target).map(|wrote| wrote.rows),
+        0,
+    ),
+    (
+        "assign_agent",
+        |w, view, slot| {
+            apply::assign_agent(&w.state, &w.subs, &w.ev, view, slot, SOME_AGENT.to_string())
+        },
+        |w, target| {
+            apply::assign_agent_at(&w.state, &w.subs, &w.ev, target, SOME_AGENT.to_string())
+                .map(|wrote| wrote.rows)
+        },
+        1,
+    ),
+    (
+        "set_slot_content",
+        |w, view, slot| {
+            apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::AgentList)
+        },
+        |w, target| {
+            apply::set_slot_content_at(&w.state, &w.subs, &w.ev, target, SlotContent::AgentList)
+                .map(|wrote| wrote.rows)
+        },
+        1,
+    ),
+    (
+        "set_usage_slot",
+        |w, view, slot| {
+            apply::set_usage_slot(&w.state, &w.subs, &w.ev, view, slot, Some(false), None)
+        },
+        |w, target| {
+            apply::set_usage_slot_at(&w.state, &w.subs, &w.ev, target, Some(false), None)
+                .map(|wrote| wrote.rows)
+        },
+        1,
+    ),
+];
+
+fn rows_now(w: &World, view: Uuid) -> Vec<LayoutRow> {
+    rows_of_views(&w.state.0.lock().unwrap(), &[view])
+}
+
+// The id edition answers the model's own error, not the target resolver's (`LocateError` names the same miss with other words).
+#[test]
+fn id_writes_refuse_with_the_models_error_text() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    let ghost = Uuid::new_v4();
+    let no_view = Err(LayoutError::ViewNotFound(ghost).to_string());
+    let no_slot = Err(LayoutError::SlotNotFound(ghost).to_string());
+    let no_window = Err(LayoutError::WindowNotFound("no-such".to_string()).to_string());
+
+    for (name, by_id, _, _) in AREA_WRITES {
+        assert_eq!(by_id(&w, ghost, slot), no_view, "{name}: unknown view");
+        assert_eq!(by_id(&w, view, ghost), no_slot, "{name}: unknown slot");
+    }
+    let switch = |window: &str, view| apply::switch_tab(&w.state, &w.subs, &w.ev, window, view);
+    let close =
+        |window: &str, view| apply::close_tab(&w.state, &w.subs, &w.ev, &w.host, window, view);
+    assert_eq!(switch(MAIN_WINDOW_LABEL, ghost), no_view);
+    assert_eq!(switch("no-such", view), no_window);
+    assert_eq!(close(MAIN_WINDOW_LABEL, ghost), no_view);
+    assert_eq!(close("no-such", view), no_window);
+    assert_eq!(
+        apply::rename_tab(&w.state, &w.ev, ghost, "x".to_string()),
+        no_view
+    );
+
+    assert_eq!(w.resyncs(), 0);
+    assert_eq!(w.ev.take_order(), Vec::<&str>::new());
+}
+
+#[test]
+fn both_editions_on_a_poisoned_lock_refuse_with_its_text_after_the_content_check() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    let area = Target::Slot { view: None, slot };
+    let tab = Target::Tab(view);
+    poison(&w.state);
+    let text = w.state.0.lock().map(drop).unwrap_err().to_string();
+    let by_id = Err(text.clone());
+    let refused = TargetError::Apply(text);
+
+    for (name, id_edition, target_edition, _) in AREA_WRITES {
+        assert_eq!(id_edition(&w, view, slot), by_id, "{name}");
+        assert_eq!(
+            target_edition(&w, &area),
+            Err(refused.clone()),
+            "{name} by target"
+        );
+    }
+    assert_eq!(
+        apply::switch_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, view),
+        by_id
+    );
+    assert_eq!(
+        apply::switch_tab_at(&w.state, &w.subs, &w.ev, None, &tab),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        apply::close_tab(&w.state, &w.subs, &w.ev, &w.host, MAIN_WINDOW_LABEL, view),
+        by_id
+    );
+    assert_eq!(
+        apply::close_tab_at(&w.state, &w.subs, &w.ev, &w.host, None, &tab),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        apply::rename_tab(&w.state, &w.ev, view, "x".to_string()),
+        by_id
+    );
+    assert_eq!(
+        apply::rename_tab_at(&w.state, &w.ev, &tab, "x".to_string()),
+        Err(refused)
+    );
+
+    // The poisoned lock would answer first if the check came after it.
+    let unopenable = settings("shortcuts");
+    let why = unopenable.check_write().unwrap_err();
+    assert_eq!(
+        apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, unopenable.clone()),
+        Err(why.clone())
+    );
+    assert_eq!(
+        apply::set_slot_content_at(&w.state, &w.subs, &w.ev, &area, unopenable),
+        Err(TargetError::Apply(why))
+    );
+
+    assert_eq!(w.resyncs(), 0);
+    assert_eq!(w.ev.take_order(), Vec::<&str>::new());
+}
+
+#[test]
+fn both_editions_of_an_area_write_announce_and_resync_alike() {
+    for (name, id_edition, target_edition, resyncs) in AREA_WRITES {
+        for by_target in [false, true] {
+            let case = format!("{name} by_target={by_target}");
+            let w = World::new();
+            let view = w.main_active();
+            let slot = w.empty_slot(view);
+            w.split(view, slot, SplitDir::LeftRight);
+            w.new_tab(MAIN_WINDOW_LABEL);
+            w.forget();
+            let before = w.resyncs();
+
+            if by_target {
+                let rows = target_edition(&w, &Target::Slot { view: None, slot }).unwrap();
+                assert!(!rows.is_empty(), "{case}");
+                assert_eq!(rows, rows_now(&w, view), "{case}: the tab as written");
+            } else {
+                id_edition(&w, view, slot).unwrap();
+            }
+
+            assert_eq!(w.ev.take_order(), ["layout", "tabs"], "{case}");
+            assert_eq!(w.notified_views(), [view], "{case}");
+            assert_eq!(w.notified_windows(), [MAIN_WINDOW_LABEL], "{case}");
+            w.assert_notified_at_current_version();
+            assert_eq!(w.resyncs(), before + resyncs, "{case}");
+        }
+    }
+}
+
+// How a tab write names its tab: `None` = the id edition, `Some(window)` = the target edition with that window argument.
+const TAB_EDITIONS: [Option<Option<&str>>; 3] = [None, Some(None), Some(Some(MAIN_WINDOW_LABEL))];
+
+#[test]
+fn both_editions_of_a_tab_write_announce_and_resync_alike() {
+    for edition in TAB_EDITIONS {
+        let w = World::new();
+        let first = w.main_active();
+        let second = w.new_tab(MAIN_WINDOW_LABEL);
+        w.forget();
+        let before = w.resyncs();
+
+        match edition {
+            None => apply::switch_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, first).unwrap(),
+            Some(window) => assert_eq!(
+                apply::switch_tab_at(&w.state, &w.subs, &w.ev, window, &Target::Tab(first)),
+                Ok(at(MAIN_WINDOW_LABEL, first, None))
+            ),
+        }
+        assert_eq!(w.active_of(MAIN_WINDOW_LABEL), first);
+        assert_eq!(w.ev.take_order(), ["layout", "tabs"], "switch {edition:?}");
+        assert_eq!(w.notified_views(), [first], "switch {edition:?}");
+        assert_eq!(w.resyncs(), before + 1, "switch {edition:?}");
+        w.forget();
+
+        // ADR-0057: the name is only in the tab list, and routing does not change.
+        match edition {
+            None => apply::rename_tab(&w.state, &w.ev, first, "work".to_string()).unwrap(),
+            Some(_) => assert_eq!(
+                apply::rename_tab_at(&w.state, &w.ev, &Target::Tab(first), "work".to_string()),
+                Ok(at(MAIN_WINDOW_LABEL, first, None))
+            ),
+        }
+        assert_eq!(w.ev.take_order(), ["tabs"], "rename {edition:?}");
+        assert_eq!(w.resyncs(), before + 1, "rename {edition:?}");
+        w.forget();
+
+        match edition {
+            None => apply::close_tab(&w.state, &w.subs, &w.ev, &w.host, MAIN_WINDOW_LABEL, first)
+                .unwrap(),
+            Some(window) => {
+                let target = Target::Tab(first);
+                let closed =
+                    apply::close_tab_at(&w.state, &w.subs, &w.ev, &w.host, window, &target)
+                        .unwrap();
+                assert_eq!(closed.at, at(MAIN_WINDOW_LABEL, first, None));
+                assert_eq!(closed.out, Some(second));
+                assert!(!closed.rows.is_empty());
+                assert_eq!(closed.rows, rows_now(&w, second), "the tab now visible");
+            }
+        }
+        assert_eq!(w.ev.take_order(), ["layout", "tabs"], "close {edition:?}");
+        assert_eq!(w.notified_views(), [second], "close {edition:?}");
+        assert_eq!(w.resyncs(), before + 2, "close {edition:?}");
+        assert!(w.host.closed.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn both_editions_closing_a_popouts_last_tab_only_close_its_os_window() {
+    for by_target in [false, true] {
+        let w = World::new();
+        let (label, tabs) = w.popup_with(1);
+        w.forget();
+        let before = w.resyncs();
+
+        if by_target {
+            let target = Target::Tab(tabs[0]);
+            let closed =
+                apply::close_tab_at(&w.state, &w.subs, &w.ev, &w.host, None, &target).unwrap();
+            assert_eq!(closed.at, at(&label, tabs[0], None));
+            assert_eq!((closed.out, closed.rows), (None, Vec::new()));
+        } else {
+            apply::close_tab(&w.state, &w.subs, &w.ev, &w.host, &label, tabs[0]).unwrap();
+        }
+
+        assert_eq!(w.ev.take_order(), Vec::<&str>::new());
+        assert_eq!(
+            &*w.host.closed.lock().unwrap(),
+            std::slice::from_ref(&label)
+        );
+        assert_eq!(w.resyncs(), before + 1);
+    }
+}
+
+#[test]
+fn a_tab_write_by_target_with_another_window_is_refused_by_that_window() {
+    let w = World::new();
+    let main = w.main_active();
+    let label = w.popup();
+    w.forget();
+    let before = w.resyncs();
+    let window = Some(label.as_str());
+    let target = Target::Tab(main);
+    let refused = TargetError::Apply(LayoutError::ViewNotFound(main).to_string());
+
+    assert_eq!(
+        apply::switch_tab_at(&w.state, &w.subs, &w.ev, window, &target),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        apply::close_tab_at(&w.state, &w.subs, &w.ev, &w.host, window, &target),
+        Err(refused)
+    );
+
+    assert_eq!(w.tabs_of(MAIN_WINDOW_LABEL), [main]);
+    assert_eq!(w.resyncs(), before);
+    assert_eq!(w.ev.take_order(), Vec::<&str>::new());
 }
 
 #[test]
