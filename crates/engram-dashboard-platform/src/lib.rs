@@ -29,7 +29,7 @@
 //!   a pseudo console whose one child starts from a command line given as is — Windows ConPTY) · [`account`] (current account id,
 //!   machine id, computer name, the account owning one end of a local TCP connection) · [`secret`] (sealing a secret for the current
 //!   account — DPAPI) · [`owner_only`] (creating and checking files only the current account can open, whether a folder's volume
-//!   stores file ACLs) · [`approval`] (the native approve / deny / deny-and-stop dialog) ·
+//!   stores file ACLs) · [`approval`] (the native approval dialog: allow, deny and an optional third answer) ·
 //!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID) ·
 //!   [`startup`] (sign-in start values of the current user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared
 //!   by the signed-in user's processes in one session) · [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog,

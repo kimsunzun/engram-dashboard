@@ -16,7 +16,9 @@ import { OWN_ESCAPE_ATTR } from '../../commands/focusScope'
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { fetchPresetPreviewFolder } from '../../slots/library/libraryQueries'
-import EditorSection from './EditorSection'
+import { Button } from '../ui/Button'
+import { TextField } from '../ui/Field'
+import EditorSection, { FIELD_ROW_BUTTONS, FIELD_ROW_FAILURE } from './EditorSection'
 import type { DraftEdit, DraftEntry } from './presetDraft'
 import { folderItem } from './presetProblems'
 import { failureText } from './presetWords'
@@ -37,8 +39,10 @@ export function refusalText(refused: Refusal): string {
 type AddState =
   | { status: 'idle' }
   | { status: 'checking' }
+  /** The text in the field cannot be added — the field's error, gone when it is edited. */
   | { status: 'refused'; text: string }
   | { status: 'duplicate'; path: string }
+  /** Anything else that went wrong, on a line of its own. */
   | { status: 'failed'; text: string }
 
 export interface FolderSectionProps {
@@ -55,8 +59,6 @@ export interface FolderSectionProps {
   /** The folder rows. */
   children: ReactNode
 }
-
-const BUTTON = 'shrink-0 rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
 /** The focus is in `form` or already dropped to <body> — the form may move it. */
 function focusIsOurs(form: HTMLFormElement | null): boolean {
@@ -76,8 +78,8 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
     },
     [],
   )
-  const latest = useRef({ folders, after, dispatch })
-  latest.current = { folders, after, dispatch }
+  const latest = useRef({ folders, after, dispatch, text })
+  latest.current = { folders, after, dispatch, text }
   const rootRef = useRef<HTMLDivElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -110,7 +112,9 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
       answer => {
         if (number !== sent.current) return
         if (answer.refused) {
-          setState({ status: 'refused', text: refusalText(answer.refused) })
+          const why = t('presetEditorE.refused', { reason: refusalText(answer.refused) })
+          // Edited since it was sent: the refusal, which names its folder, is not about the text in the field.
+          setState({ status: latest.current.text.trim() === folder.trim() ? 'refused' : 'failed', text: why })
           return
         }
         const path = answer.path
@@ -141,7 +145,7 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
     e.preventDefault()
     const folder = text.trim()
     if (folder !== '') {
-      // Add is disabled while checking, which drops its focus to <body>, where Esc reaches no handler — the input keeps Esc in reach.
+      // The person goes on in the field — to correct the path, or to leave with Esc.
       if (focusIsOurs(formRef.current)) inputRef.current?.focus()
       tryAdd(folder)
     }
@@ -161,6 +165,11 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
     )
   }
   const checking = state.status === 'checking'
+  const progress = checking
+    ? t('presetEditorE.checking')
+    : state.status === 'duplicate'
+      ? t('presetEditorE.duplicate', { path: escapeControls(state.path) })
+      : null
   return (
     <div ref={rootRef} className="flex flex-col">
       <EditorSection
@@ -174,7 +183,7 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
       {open ? (
         <form
           ref={formRef}
-          className="flex flex-col gap-0.5 px-1"
+          className="flex min-w-0 flex-col"
           aria-label={t('presetEditorE.formLabel')}
           onSubmit={submit}
           {...{ [OWN_ESCAPE_ATTR]: '' }}
@@ -186,48 +195,32 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
             closeForm()
           }}
         >
-          <div className="flex min-w-0 items-center gap-1">
-            <input
+          <div className="flex min-w-0 items-start gap-1.5 px-1 pb-1">
+            <TextField
               ref={inputRef}
-              type="text"
               // The form opens on "+": the person came to type a path.
               autoFocus
-              className="min-w-0 flex-1 rounded px-1"
-              style={{ border: '1px solid var(--border)', background: 'transparent' }}
               aria-label={t('presetEditorE.pathLabel')}
               placeholder={t('presetEditorE.pathPlaceholder')}
               value={text}
-              onChange={e => setText(e.target.value)}
+              onChange={e => {
+                setText(e.target.value)
+                if (state.status === 'refused' || state.status === 'duplicate') setState({ status: 'idle' })
+              }}
+              error={state.status === 'refused' ? state.text : undefined}
+              help={progress === null ? undefined : <span role="status">{progress}</span>}
             />
-            <button type="button" className={BUTTON} style={{ border: '1px solid var(--border)' }} onClick={browse}>
-              {t('presetEditorE.browse')}
-            </button>
-            <button
-              type="submit"
-              className={BUTTON}
-              style={{ border: '1px solid var(--border)' }}
-              disabled={checking || text.trim() === ''}
-            >
-              {t('presetEditorE.add')}
-            </button>
+            <div className={FIELD_ROW_BUTTONS}>
+              <Button small onClick={browse}>
+                {t('presetEditorE.browse')}
+              </Button>
+              <Button small kind="main" type="submit" disabled={checking || text.trim() === ''}>
+                {t('presetEditorE.add')}
+              </Button>
+            </div>
           </div>
-          {checking ? (
-            <p role="status" className="text-muted">
-              {t('presetEditorE.checking')}
-            </p>
-          ) : null}
-          {state.status === 'refused' ? (
-            <p role="alert" style={{ color: 'var(--cue-blocking)' }}>
-              {t('presetEditorE.refused', { reason: state.text })}
-            </p>
-          ) : null}
-          {state.status === 'duplicate' ? (
-            <p role="status" className="text-muted">
-              {t('presetEditorE.duplicate', { path: escapeControls(state.path) })}
-            </p>
-          ) : null}
           {state.status === 'failed' ? (
-            <p role="alert" style={{ color: 'var(--cue-warning)' }}>
+            <p role="alert" className={FIELD_ROW_FAILURE}>
               {state.text}
             </p>
           ) : null}

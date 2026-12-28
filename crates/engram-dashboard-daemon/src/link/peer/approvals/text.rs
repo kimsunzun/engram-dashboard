@@ -1,19 +1,25 @@
 //! The words of the approval questions, in each UI language the app has (English source, Korean translation — ADR-0372). Every
 //!   question is built in both languages when it is asked; the seam picks one when the dialog shows.
 //!
+//! ★One model per question★ ([`Wording`]): the fields the app draws and the finished text of the OS dialog ([`Wording::finished`]) come
+//!   from the same strings, so the two never say different things. What a person needs to decide is in the title, the changes, the ID to
+//!   compare, the consequence or a note — ★never only in [`Wording::details`]★, which the app folds away.
+//!
 //! ★What a string from outside looks like here★ ([`visible`], [`quote`]): an agent or a file can put any character in a name, an
 //!   address or a URL, so every such string is shown on one line with `"` and `\` escaped and every whitespace other than a plain space,
 //!   every control character and every invisible format character (bidi overrides, zero-width — `trusted::is_invisible`) replaced by a
-//!   visible U+FFFD — the system-written labels around it cannot be imitated or reordered. In an agent request's body the system-written
-//!   agent id comes before the agent's own name. A helper URL shows its host and port in full (ASCII by its parse rule) and caps only the path and query, so a long
-//!   host cannot hide its real domain. The other PC's ID is always the full grouped ID, never a short fingerprint.
+//!   visible U+FFFD — the system-written labels around it cannot be imitated or reordered. In the details the system-written agent id
+//!   comes before the agent's own name. A helper URL shows its host and port in full (ASCII by its parse rule) and caps only the path and query, so a long
+//!   host cannot hide its real domain. The other PC's ID is always the full grouped ID, never a short fingerprint —
+//!   except in the OS dialog of a long trusted list, which shows the later PCs by the ID's end, or only counts them
+//!   ([`accept_list_question`]); the app always gets the full IDs.
 //!
-//! An agent request's heading reads as one sentence — "Allow agent “{agent}” to …?" and its Korean form — with the agent's own name
-//!   (else its id prefix) and a PC name between the language's marks ([`marked`]: “ ” / 「 」); ★[`visible`] escapes
-//!   those marks (“ ” 「 」 among the quote look-alikes)★, so a name cannot close them and write the rest of the sentence. The heading
-//!   names the agent; the body starts with the system-written id, then the agent's own name (one asked again leads with why — [`asked_again`]).
+//! An agent request's title reads as one sentence — "Agent “{agent}” wants to …" and its Korean form — with the agent's own name
+//!   (else its id prefix) between the language's marks ([`marked`]: “ ” / 「 」); ★[`visible`] escapes those marks (“ ” 「 」 among the
+//!   quote look-alikes)★, so a name cannot close them and write the rest of the sentence, and the word "agent" stays beside it, so a name
+//!   cannot pass for the system.
 
-// ADR-0394, ADR-0467, ADR-0372
+// ADR-0394, ADR-0549, ADR-0372
 
 use std::net::SocketAddr;
 
@@ -47,10 +53,11 @@ fn is_stacking_mark(c: char) -> bool {
         0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
     )
 }
-/// Trusted PCs listed in the accept-list question; the rest are counted.
+/// Trusted PCs the OS dialog of the accept-list question shows with their full ID and address; the rest by name and ID end.
 pub(crate) const LISTED_PCS: usize = 5;
-
-const LANGS: [Lang; 2] = [Lang::En, Lang::Ko];
+/// PCs that dialog shows by name and ID end after those; past them it only counts, and takes no accept. The Task Dialog does not scroll:
+///   measured with five full PCs and ten of these it is 651 px high, 966 px with every name at [`QUOTE_CAP`] (Windows 11, 2026-12-27).
+pub(crate) const SHORT_PCS: usize = 10;
 
 // The Korean text of this table sits in the block below (the Hangul check allows it here only).
 // hangul-ok-begin
@@ -149,7 +156,7 @@ fn marked(lang: Lang, text: &str) -> String {
     }
 }
 
-/// The agent as an agent request's heading names it: its own name in marks, else the system-written id prefix.
+/// The agent as an agent request's title names it: its own name in marks, else the system-written id prefix.
 fn agent_mark(lang: Lang, agent_id: &str, agent_name: Option<&str>) -> String {
     match agent_name {
         Some(name) => marked(lang, name),
@@ -163,12 +170,12 @@ fn agent_mark(lang: Lang, agent_id: &str, agent_name: Option<&str>) -> String {
     }
 }
 
-/// An agent request's heading: "Allow agent {who} to {en}?" / "에이전트 {who}에서 {ko}도록 허용하시겠습니까?" — `ko` is the phrase up to the
-///   stem that takes 도록 (추가하 · 만들 · 바꾸).
-fn allow_heading(lang: Lang, who: &str, en: &str, ko: &str) -> String {
+/// An agent request's title: "Agent {who} wants to {en}" / "{who} 에이전트가 {ko}려고 합니다" — `ko` is the phrase up to the stem that takes
+///   려고 (추가하 · 만들 · 바꾸).
+fn wants_title(lang: Lang, who: &str, en: &str, ko: &str) -> String {
     match lang {
-        Lang::En => format!("Allow agent {who} to {en}?"),
-        Lang::Ko => format!("에이전트 {who}에서 {ko}도록 허용하시겠습니까?"),
+        Lang::En => format!("Agent {who} wants to {en}"),
+        Lang::Ko => format!("{who} 에이전트가 {ko}려고 합니다"),
     }
 }
 
@@ -221,8 +228,8 @@ fn method_text(lang: Lang, on: bool, value: &str) -> String {
     match (lang, on) {
         (Lang::En, true) => format!("on — {value}"),
         (Lang::En, false) => format!("off (kept: {value})"),
-        (Lang::Ko, true) => format!("켬 — {value}"),
-        (Lang::Ko, false) => format!("끔 (보관된 값: {value})"),
+        (Lang::Ko, true) => format!("켜짐 — {value}"),
+        (Lang::Ko, false) => format!("꺼짐 (보관된 값: {value})"),
     }
 }
 
@@ -230,8 +237,8 @@ fn on_off(lang: Lang, on: bool) -> String {
     match (lang, on) {
         (Lang::En, true) => "on".to_string(),
         (Lang::En, false) => "off".to_string(),
-        (Lang::Ko, true) => "켬".to_string(),  // hangul-ok
-        (Lang::Ko, false) => "끔".to_string(), // hangul-ok
+        (Lang::Ko, true) => "켜짐".to_string(),
+        (Lang::Ko, false) => "꺼짐".to_string(),
     }
 }
 
@@ -255,6 +262,12 @@ struct Labels {
     lookup_on: &'static str,
     lookup: &'static str,
     lan_name: &'static str,
+    trusted: &'static str,
+    more: &'static str,
+    earlier: &'static str,
+    machine: &'static str,
+    agent: &'static str,
+    request: &'static str,
 }
 
 const LABELS_EN: Labels = Labels {
@@ -270,6 +283,12 @@ const LABELS_EN: Labels = Labels {
     lookup_on: "Address lookup server",
     lookup: "Address lookup server address",
     lan_name: "This PC's name on the same network",
+    trusted: "Trusted PCs",
+    more: "More PCs",
+    earlier: "Earlier PC with that name",
+    machine: "Machine ID",
+    agent: "Agent",
+    request: "Request",
 };
 
 const LABELS_KO: Labels = Labels {
@@ -285,6 +304,12 @@ const LABELS_KO: Labels = Labels {
     lookup_on: "주소 조회 서버",
     lookup: "주소 조회 서버 주소",
     lan_name: "같은 네트워크에 알리는 이 PC 이름",
+    trusted: "신뢰하는 PC",
+    more: "나머지 PC",
+    earlier: "전에 이 이름을 쓴 PC",
+    machine: "기기 ID",
+    agent: "에이전트",
+    request: "요청 번호",
 };
 
 fn labels(lang: Lang) -> &'static Labels {
@@ -294,48 +319,180 @@ fn labels(lang: Lang) -> &'static Labels {
     }
 }
 
-fn peer_lines(lang: Lang, peer: &TrustedPeer) -> String {
-    let l = labels(lang);
-    format!(
-        "{}: {}\n{}: {}\n{}: {}",
-        l.name,
-        quote(&peer.name),
-        l.id,
-        peer.id.grouped(),
-        l.address,
-        address_text(lang, peer.address)
-    )
+/// One line of a question's change block: a value going from → to, or only what it will be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChangeLine {
+    pub(crate) label: &'static str,
+    pub(crate) from: Option<String>,
+    pub(crate) to: String,
+}
+
+impl ChangeLine {
+    fn new(label: &'static str, from: String, to: String) -> Self {
+        Self {
+            label,
+            from: Some(from),
+            to,
+        }
+    }
+
+    fn only(label: &'static str, to: String) -> Self {
+        Self {
+            label,
+            from: None,
+            to,
+        }
+    }
+
+    fn text(&self) -> String {
+        match &self.from {
+            Some(from) => format!("{}: {from} → {}", self.label, self.to),
+            None => format!("{}: {}", self.label, self.to),
+        }
+    }
+}
+
+/// One line of what the app folds behind "Details".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DetailLine {
+    pub(crate) label: &'static str,
+    pub(crate) value: String,
+}
+
+impl DetailLine {
+    fn text(&self) -> String {
+        format!("{}: {}", self.label, self.value)
+    }
+}
+
+/// One question in one language (module head).
+// ADR-0549 decision 2
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wording {
+    lang: Lang,
+    /// The OS dialog's window caption.
+    caption: String,
+    /// Who wants to do what — the OS dialog's bold line.
+    pub(crate) title: String,
+    /// Why this question is asked a second time ([`asked_again`]) — it leads the dialog's text and the app's notes.
+    asked_again: Option<String>,
+    pub(crate) changes: Vec<ChangeLine>,
+    /// The OS dialog shows these lines instead of the changes in the range — it has no room for them all; the app gets every one.
+    shortened: Option<(std::ops::Range<usize>, Vec<String>)>,
+    /// The full grouped ID of the PC the person has to compare (or, for a rename, the only thing that names it).
+    pub(crate) compare_id: Option<String>,
+    /// What follows from the yes.
+    pub(crate) consequence: String,
+    notes: Vec<String>,
+    pub(crate) details: Vec<DetailLine>,
+    approve: String,
+    /// The OS dialog cannot show all of it, so the yes is given in the app only.
+    approve_in_app: bool,
+    deny: String,
+    third: Option<String>,
+}
+
+impl Wording {
+    /// What the app always shows beside the change.
+    pub(crate) fn notes(&self) -> Vec<String> {
+        self.asked_again
+            .iter()
+            .chain(&self.notes)
+            .cloned()
+            .collect()
+    }
+
+    /// The finished text — what the OS dialog shows, and the app's `title`, `heading` and `lines`.
+    pub(crate) fn finished(&self) -> QuestionText {
+        let mut change: Vec<String> = self.changes.iter().map(ChangeLine::text).collect();
+        if let Some((range, lines)) = &self.shortened {
+            change.splice(range.clone(), lines.iter().cloned());
+        }
+        change.extend(
+            self.compare_id
+                .iter()
+                .map(|id| format!("{}: {id}", labels(self.lang).id)),
+        );
+        let details: Vec<String> = self.details.iter().map(DetailLine::text).collect();
+        let blocks = [
+            self.asked_again.clone().unwrap_or_default(),
+            change.join("\n"),
+            self.consequence.clone(),
+            self.notes.join("\n"),
+            details.join("\n"),
+        ];
+        QuestionText {
+            title: self.caption.clone(),
+            heading: self.title.clone(),
+            body: blocks
+                .into_iter()
+                .filter(|block| !block.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            approve: (!self.approve_in_app).then(|| self.approve.clone()),
+            deny: self.deny.clone(),
+            third: self.third.clone(),
+        }
+    }
+}
+
+/// One question in every language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Worded {
+    /// The rate-limit key (`Question::kind`).
+    pub(crate) kind: &'static str,
+    pub(crate) en: Wording,
+    pub(crate) ko: Wording,
+}
+
+impl Worded {
+    fn new(kind: &'static str, word: impl Fn(Lang) -> Wording) -> Self {
+        Self {
+            kind,
+            en: word(Lang::En),
+            ko: word(Lang::Ko),
+        }
+    }
+
+    pub(crate) fn wording(&self, lang: Lang) -> &Wording {
+        match lang {
+            Lang::En => &self.en,
+            Lang::Ko => &self.ko,
+        }
+    }
+
+    /// What the seam shows.
+    pub(crate) fn question(&self) -> Question {
+        Question {
+            kind: self.kind,
+            en: self.en.finished(),
+            ko: self.ko.finished(),
+        }
+    }
 }
 
 /// The settings as the accept-list question shows them: the switch, each method with the value it uses or keeps, the LAN name.
-fn network_lines(lang: Lang, network: &NetworkSettings) -> String {
+fn network_lines(lang: Lang, network: &NetworkSettings) -> Vec<ChangeLine> {
     let l = labels(lang);
     let port = direct_port_text(lang, network);
-    [
-        format!("{}: {}", l.enabled, on_off(lang, network.enabled)),
-        format!("{}: {}", l.lan, on_off(lang, network.lan)),
-        format!(
-            "{}: {}",
+    vec![
+        ChangeLine::only(l.enabled, on_off(lang, network.enabled)),
+        ChangeLine::only(l.lan, on_off(lang, network.lan)),
+        ChangeLine::only(
             l.relay_on,
-            method_text(lang, network.relay_on, &helper_text(lang, &network.relay))
+            method_text(lang, network.relay_on, &helper_text(lang, &network.relay)),
         ),
-        format!("{}: {}", l.direct, method_text(lang, network.direct, &port)),
-        format!(
-            "{}: {}",
+        ChangeLine::only(l.direct, method_text(lang, network.direct, &port)),
+        ChangeLine::only(
             l.lookup_on,
             method_text(
                 lang,
                 network.lookup_on,
-                &helper_text(lang, &network.address_lookup)
-            )
+                &helper_text(lang, &network.address_lookup),
+            ),
         ),
-        format!(
-            "{}: {}",
-            l.lan_name,
-            lan_name_text(lang, network.lan_name.as_deref())
-        ),
+        ChangeLine::only(l.lan_name, lan_name_text(lang, network.lan_name.as_deref())),
     ]
-    .join("\n")
 }
 
 /// The port External direct opens with these settings — the number, also when it is the build's default.
@@ -347,48 +504,148 @@ fn direct_port_text(lang: Lang, network: &NetworkSettings) -> String {
     }
 }
 
-/// The methods that start when the switch goes on, one line each with what it announces, contacts or opens — or a line saying none
-///   is on. `lan_name` = the name Same network announces ([`announced_text`]).
-fn methods_starting(lang: Lang, network: &NetworkSettings, lan_name: Option<&str>) -> String {
+/// What a network change does, one line per field it names, from → to — also one equal now: the human sees each value approving will
+///   write. A method switched on shows what it announces, contacts or opens ("on — {name|server|port}"), from the settings approving
+///   makes. ★A change that turns the switch on starts every method on in the result★, so the ones it does not name get a line too: kept
+///   on, or Same network turned on with the switch ([`NetworkPatch::applied_to`]). `announced` = the name Same network announces
+///   ([`announced_text`]).
+// ADR-0394 decision 6: one explicit line per `NetworkPatch` field (all-`Option`, so a field left out here would compile silently).
+fn network_changes(
+    lang: Lang,
+    from: &NetworkSettings,
+    patch: &NetworkPatch,
+    announced: Option<&str>,
+) -> Vec<ChangeLine> {
     let l = labels(lang);
+    let next = patch.applied_to(from);
     let mut lines = Vec::new();
-    if network.lan {
-        lines.push(format!("{} — {}", l.lan, announced_text(lang, lan_name)));
+    if let Some(enabled) = patch.enabled {
+        lines.push(ChangeLine::new(
+            l.enabled,
+            on_off(lang, from.enabled),
+            on_off(lang, enabled),
+        ));
     }
-    if network.relay_on {
-        lines.push(format!(
-            "{} — {}",
+    if let Some(lan) = patch.lan {
+        let to = match lan {
+            true => method_text(lang, true, &announced_text(lang, announced)),
+            false => on_off(lang, false),
+        };
+        lines.push(ChangeLine::new(l.lan, on_off(lang, from.lan), to));
+    }
+    if let Some(relay_on) = patch.relay_on {
+        lines.push(ChangeLine::new(
             l.relay_on,
-            helper_text(lang, &network.relay)
+            on_off(lang, from.relay_on),
+            method_text(lang, relay_on, &helper_text(lang, &next.relay)),
         ));
     }
-    if network.direct {
-        lines.push(format!(
-            "{} — {}",
+    if let Some(relay) = &patch.relay {
+        lines.push(ChangeLine::new(
+            l.relay,
+            helper_text(lang, &from.relay),
+            helper_text(lang, relay),
+        ));
+    }
+    if let Some(direct) = patch.direct {
+        lines.push(ChangeLine::new(
             l.direct,
-            direct_port_text(lang, network)
+            on_off(lang, from.direct),
+            method_text(lang, direct, &direct_port_text(lang, &next)),
         ));
     }
-    if network.lookup_on {
-        lines.push(format!(
-            "{} — {}",
+    if let Some(port) = patch.port {
+        lines.push(ChangeLine::new(
+            l.port,
+            port_text(lang, from.port),
+            port_text(lang, port),
+        ));
+    }
+    if let Some(lookup_on) = patch.lookup_on {
+        lines.push(ChangeLine::new(
             l.lookup_on,
-            helper_text(lang, &network.address_lookup)
+            on_off(lang, from.lookup_on),
+            method_text(lang, lookup_on, &helper_text(lang, &next.address_lookup)),
         ));
     }
-    if lines.is_empty() {
-        return pick(
-            lang,
-            "No connection method is on — nothing starts until one is turned on.",
-            "켜진 연결 방법이 없습니다 — 연결 방법을 하나 켜기 전에는 아무것도 시작되지 않습니다.", // hangul-ok
-        );
+    if let Some(lookup) = &patch.address_lookup {
+        lines.push(ChangeLine::new(
+            l.lookup,
+            helper_text(lang, &from.address_lookup),
+            helper_text(lang, lookup),
+        ));
     }
-    let head = pick(
-        lang,
-        "Connection methods that start:",
-        "시작되는 연결 방법:",
-    ); // hangul-ok
-    format!("{head}\n{}", lines.join("\n"))
+    if let Some(lan_name) = &patch.lan_name {
+        lines.push(ChangeLine::new(
+            l.lan_name,
+            lan_name_text(lang, from.lan_name.as_deref()),
+            lan_name_text(lang, lan_name.as_deref()),
+        ));
+    }
+    if patch.turns_on(from) {
+        let unnamed = [
+            (
+                l.lan,
+                patch.lan.is_none(),
+                from.lan,
+                next.lan,
+                announced_text(lang, announced),
+            ),
+            (
+                l.relay_on,
+                patch.relay_on.is_none(),
+                from.relay_on,
+                next.relay_on,
+                helper_text(lang, &next.relay),
+            ),
+            (
+                l.direct,
+                patch.direct.is_none(),
+                from.direct,
+                next.direct,
+                direct_port_text(lang, &next),
+            ),
+            (
+                l.lookup_on,
+                patch.lookup_on.is_none(),
+                from.lookup_on,
+                next.lookup_on,
+                helper_text(lang, &next.address_lookup),
+            ),
+        ];
+        for (label, unnamed, was_on, on, value) in unnamed {
+            if unnamed && on {
+                let to = method_text(lang, true, &value);
+                lines.push(match was_on {
+                    true => ChangeLine::only(label, to),
+                    false => ChangeLine::new(label, on_off(lang, false), to),
+                });
+            }
+        }
+    }
+    lines
+}
+
+/// What others see once a network change is applied: this PC's name and ID on the same network when announcing them starts with it,
+///   its ID and public address on the helper servers when the change has to do with them.
+fn exposure_sentences(lang: Lang, from: &NetworkSettings, patch: &NetworkPatch) -> Vec<String> {
+    let next = patch.applied_to(from);
+    let mut out = Vec::new();
+    if next.enabled && next.lan && !(from.enabled && from.lan) {
+        out.push(pick(
+            lang,
+            "PCs on the same network can then see this PC's name and ID.",
+            "같은 네트워크의 PC에서 이 PC의 이름과 ID를 볼 수 있게 됩니다.",
+        ));
+    }
+    if next.relay_on || next.lookup_on || patch.relay.is_some() || patch.address_lookup.is_some() {
+        out.push(pick(
+            lang,
+            "Relay and address-lookup servers see this PC's ID and public address.",
+            "릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 알 수 있습니다.",
+        ));
+    }
+    out
 }
 
 /// What the agent's change does, as the question shows it (approvals fills it from the state at request time).
@@ -437,95 +694,62 @@ impl Asked<'_> {
     }
 }
 
-/// The agent behind a request: the system-written id first, then its own name.
-fn agent_line(
-    lang: Lang,
-    agent_id: &str,
-    agent_name: Option<&str>,
-    origin: Option<&str>,
-) -> String {
-    let prefix = visible(
-        &agent_id.chars().take(AGENT_ID_PREFIX).collect::<String>(),
-        AGENT_ID_PREFIX,
-    );
-    let mut line = match (lang, agent_name) {
-        (Lang::En, Some(name)) => {
-            format!("An agent (id {prefix}…) asks. Its name: {}", quote(name))
-        }
-        (Lang::En, None) => format!("An agent (id {prefix}…) asks."),
-        (Lang::Ko, Some(name)) => {
-            format!("에이전트(ID {prefix}…)가 요청합니다. 이름: {}", quote(name))
-        } // hangul-ok
-        (Lang::Ko, None) => format!("에이전트(ID {prefix}…)가 요청합니다."), // hangul-ok
-    };
-    if let Some(pc) = origin {
-        match lang {
-            Lang::En => line.push_str(&format!(" It asks after mail from PC {}.", quote(pc))),
-            Lang::Ko => line.push_str(&format!(
-                " PC {}에서 메일을 받은 뒤의 요청입니다.",
-                quote(pc)
-            )), // hangul-ok
-        }
-    }
-    line
-}
-
-fn change_text(
+fn change_wording(
     lang: Lang,
     asked: &Asked<'_>,
     agent_id: &str,
     agent_name: Option<&str>,
     origin: Option<&str>,
     request: &str,
-) -> QuestionText {
+) -> Wording {
     let l = labels(lang);
     let who = agent_mark(lang, agent_id, agent_name);
-    let (heading, detail, allows): (String, String, String) = match asked {
+    let mut changes = Vec::new();
+    let mut compare_id = None;
+    let mut notes = Vec::new();
+    let mut details = Vec::new();
+    let (title, consequence) = match asked {
         Asked::Add {
             peer,
             knocked,
             name_was,
         } => {
-            let mut detail = peer_lines(lang, peer);
+            changes.push(ChangeLine::only(l.name, quote(&peer.name)));
+            changes.push(ChangeLine::only(
+                l.address,
+                address_text(lang, peer.address),
+            ));
+            // ADR-0549 decision 1: always shown — the person compares it with the one on that PC.
+            compare_id = Some(peer.id.grouped());
             if *knocked {
-                detail.push('\n');
-                detail.push_str(&pick(
+                notes.push(pick(
                     lang,
                     "Note: that PC tried to link to this one while it was not on the trusted list.",
-                    "참고: 해당 PC는 신뢰 목록에 없을 때 이 PC에 연결을 시도했습니다.", // hangul-ok
+                    "참고: 해당 PC는 신뢰 PC 목록에 없을 때 이 PC에 연결을 시도했습니다.",
                 ));
             }
             if let Some(other) = name_was {
-                detail.push('\n');
-                detail.push_str(&match lang {
+                notes.push(match lang {
                     Lang::En => format!(
-                        "Note: earlier in this run the name {} belonged to another PC (ID {}).",
-                        quote(&peer.name),
-                        other.grouped()
+                        "Note: earlier in this run the name {} belonged to another PC.",
+                        quote(&peer.name)
                     ),
                     Lang::Ko => format!(
-                        "참고: 이번 실행 앞부분에서 이름 {} 다른 PC(ID {})의 것이었습니다.", // hangul-ok
-                        quote_then(&peer.name, Particle::Topic),
-                        other.grouped()
+                        "참고: 이번 실행 앞부분에서 이름 {} 다른 PC의 것이었습니다.",
+                        quote_then(&peer.name, Particle::Topic)
                     ),
+                });
+                details.push(DetailLine {
+                    label: l.earlier,
+                    value: other.grouped(),
                 });
             }
             (
-                allow_heading(
-                    lang,
-                    &who,
-                    &format!("add PC {}", marked(lang, &peer.name)),
-                    &format!(
-                        "PC {}{} 추가하",
-                        marked(lang, &peer.name),
-                        particle(&visible(&peer.name, QUOTE_CAP), Particle::Object)
-                    ),
-                ),
-                detail,
+                wants_title(lang, &who, "add a PC", "PC를 추가하"),
                 pick(
                     lang,
-                    "Approving adds it to this PC's trusted list: that PC may link to this one and send mail to its agents.",
-                    "승인하면 이 PC의 신뢰 목록에 추가됩니다: 해당 PC가 이 PC에 연결하고 이 PC의 에이전트에게 메일을 보낼 수 있습니다.", // hangul-ok
+                    "Allowing adds it to this PC's trusted list: that PC may link to this one and send mail to its agents. Check that the ID matches the one shown on that PC.",
+                    "허용하면 이 PC의 신뢰 PC 목록에 추가됩니다: 해당 PC가 이 PC에 연결하고 이 PC의 에이전트에게 메일을 보낼 수 있습니다. 그 PC에 표시된 ID와 같은지 확인하세요.",
                 ),
             )
         }
@@ -534,119 +758,94 @@ fn change_text(
             patch,
             lan_name: announced,
         } => {
-            // ADR-0394 decision 6: every field the request names, from → to — also one equal now: the human sees each value approving
-            //   will write. One explicit line per `NetworkPatch` field (all-`Option`, so a field left out here would compile silently).
-            //   A method switched on shows what it announces, contacts or opens ("on — {name|server|port}"), from the settings approving
-            //   makes.
-            let next = patch.applied_to(from);
-            let mut lines = Vec::new();
-            let line = |label: &str, from: String, to: String| format!("{label}: {from} → {to}");
-            if let Some(enabled) = patch.enabled {
-                lines.push(line(l.enabled, on_off(lang, from.enabled), on_off(lang, enabled)));
-            }
-            if let Some(lan) = patch.lan {
-                let to = match lan {
-                    true => method_text(lang, true, &announced_text(lang, *announced)),
-                    false => on_off(lang, false),
-                };
-                lines.push(line(l.lan, on_off(lang, from.lan), to));
-            }
-            if let Some(relay_on) = patch.relay_on {
-                lines.push(line(
-                    l.relay_on,
-                    on_off(lang, from.relay_on),
-                    method_text(lang, relay_on, &helper_text(lang, &next.relay)),
-                ));
-            }
-            if let Some(relay) = &patch.relay {
-                lines.push(line(l.relay, helper_text(lang, &from.relay), helper_text(lang, relay)));
-            }
-            if let Some(direct) = patch.direct {
-                lines.push(line(
-                    l.direct,
-                    on_off(lang, from.direct),
-                    method_text(lang, direct, &direct_port_text(lang, &next)),
-                ));
-            }
-            if let Some(port) = patch.port {
-                lines.push(line(l.port, port_text(lang, from.port), port_text(lang, port)));
-            }
-            if let Some(lookup_on) = patch.lookup_on {
-                lines.push(line(
-                    l.lookup_on,
-                    on_off(lang, from.lookup_on),
-                    method_text(lang, lookup_on, &helper_text(lang, &next.address_lookup)),
-                ));
-            }
-            if let Some(lookup) = &patch.address_lookup {
-                lines.push(line(
-                    l.lookup,
-                    helper_text(lang, &from.address_lookup),
-                    helper_text(lang, lookup),
-                ));
-            }
-            if let Some(lan_name) = &patch.lan_name {
-                lines.push(line(
-                    l.lan_name,
-                    lan_name_text(lang, from.lan_name.as_deref()),
-                    lan_name_text(lang, lan_name.as_deref()),
-                ));
-            }
-            let mut detail = lines.join("\n");
-            // A change that turns the switch on starts every method on in the result — also ones it does not name (kept on).
+            changes = network_changes(lang, from, patch, *announced);
+            let mut sentences = vec![pick(
+                lang,
+                "Allowing applies these settings; a change of a connection method, the port or a server restarts the connections to other PCs.",
+                "허용하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 다른 PC와의 연결이 다시 시작됩니다.",
+            )];
             if patch.turns_on(from) {
-                detail.push_str("\n\n");
-                detail.push_str(&methods_starting(lang, &next, *announced));
+                if patch.applied_to(from).any_method() {
+                    sentences.push(pick(
+                        lang,
+                        "Connecting with other PCs starts with every method shown as on.",
+                        "켜짐으로 표시된 연결 방법으로 다른 PC와 연결이 시작됩니다.",
+                    ));
+                } else {
+                    notes.push(pick(
+                        lang,
+                        "No connection method is on — nothing starts until one is turned on.",
+                        "켜진 연결 방법이 없습니다 — 연결 방법을 하나 켜기 전에는 아무것도 시작되지 않습니다.",
+                    ));
+                }
             }
+            sentences.extend(exposure_sentences(lang, from, patch));
             (
-                allow_heading(lang, &who, "change the network settings", "네트워크 설정을 변경하"),
-                detail,
-                pick(
+                wants_title(
                     lang,
-                    "Approving applies these settings; a change of a connection method, the port or a server restarts the connections to other PCs. Relay and address-lookup servers see this PC's ID and public address.",
-                    "승인하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 다른 PC와의 연결이 다시 시작됩니다. 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 알 수 있습니다.", // hangul-ok
+                    &who,
+                    "change the PC connection settings",
+                    "PC 연결 설정을 바꾸",
                 ),
+                sentences.join(" "),
             )
         }
-        Asked::Enable { from, lan_name } => (
-            allow_heading(
-                lang,
-                &who,
-                "turn on connecting with other PCs",
-                "다른 PC와 연결을 켜",
-            ),
-            methods_starting(lang, from, *lan_name),
-            pick(
-                lang,
-                "Approving turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods, and relay and address-lookup servers among them see this PC's ID and public address.",
-                "승인하면 다른 PC와 연결이 켜집니다: 이 PC가 이 연결 방법으로 신뢰 목록의 PC와 연결하고, 그중 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 알 수 있습니다.", // hangul-ok
-            ),
-        ),
+        Asked::Enable { from, lan_name } => {
+            let patch = NetworkPatch {
+                enabled: Some(true),
+                ..NetworkPatch::default()
+            };
+            changes = network_changes(lang, from, &patch, *lan_name);
+            let mut sentences = vec![if patch.turns_on(from) {
+                pick(
+                    lang,
+                    "Allowing turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods.",
+                    "허용하면 다른 PC와 연결이 켜집니다: 이 PC가 이 연결 방법으로 신뢰 PC 목록의 PC와 연결합니다.",
+                )
+            } else {
+                // Approved while still on it changes nothing; approved after it went off it is refused (`trusted::check_as_asked`).
+                pick(
+                    lang,
+                    "It is already on — allowing changes nothing.",
+                    "이미 켜져 있습니다 — 허용해도 바뀌는 것이 없습니다.",
+                )
+            }];
+            if patch.turns_on(from) {
+                sentences.extend(exposure_sentences(lang, from, &patch));
+            }
+            (
+                wants_title(
+                    lang,
+                    &who,
+                    "turn on connecting with other PCs",
+                    "다른 PC와 연결을 켜",
+                ),
+                sentences.join(" "),
+            )
+        }
         Asked::RegenerateKey {
             instead_of_adopting: false,
         } => (
-            allow_heading(lang, &who, "make a new ID key", "새 ID 키를 만들"),
-            String::new(),
+            wants_title(lang, &who, "make a new ID key", "새 ID 키를 만들"),
             pick(
                 lang,
-                "Approving gives this PC a new ID: every other PC must remove the old ID and add this PC again.",
-                "승인하면 이 PC의 ID가 바뀝니다: 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.", // hangul-ok
+                "Allowing gives this PC a new ID: every other PC must remove the old ID and add this PC again.",
+                "허용하면 이 PC의 ID가 바뀝니다: 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.",
             ),
         ),
         Asked::RegenerateKey {
             instead_of_adopting: true,
         } => (
-            allow_heading(
+            wants_title(
                 lang,
                 &who,
                 "make a new ID key instead of adopting the saved identity",
                 "저장된 신원을 넘겨받는 대신 새 ID 키를 만들",
             ),
-            String::new(),
             pick(
                 lang,
-                "Approving gives this PC a new ID and an empty trusted list; the identity this account saved under another machine id stays as it is. Then add the other PCs here, and this PC's new ID on each of them.",
-                "승인하면 이 PC에 새 ID와 빈 신뢰 목록이 생깁니다. 이 계정이 다른 기기 ID로 저장해 둔 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.", // hangul-ok
+                "Allowing gives this PC a new ID and an empty trusted list; the identity this account saved under another machine id stays as it is. Then add the other PCs here, and this PC's new ID on each of them.",
+                "허용하면 이 PC에 새 ID와 빈 신뢰 PC 목록이 생깁니다. 이 계정이 다른 기기 ID로 저장해 둔 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
             ),
         ),
         Asked::Rename {
@@ -656,66 +855,81 @@ fn change_text(
             from_address,
             to_address,
         } => {
-            let mut detail = format!("{}: {}", l.id, id.grouped());
-            let old = from_name.map(quote).unwrap_or_else(|| pick(lang, "(unknown)", "(알 수 없음)")); // hangul-ok
             if let Some(new) = to_name {
-                detail.push_str(&format!("\n{}: {old} → {}", l.name, quote(new)));
+                let old = from_name
+                    .map(quote)
+                    .unwrap_or_else(|| pick(lang, "(unknown)", "(알 수 없음)"));
+                changes.push(ChangeLine::new(l.name, old, quote(new)));
             }
             if let Some(to) = to_address {
-                detail.push_str(&format!(
-                    "\n{}: {} → {}",
+                changes.push(ChangeLine::new(
                     l.address,
                     address_text(lang, *from_address),
-                    address_text(lang, *to)
+                    address_text(lang, *to),
                 ));
             }
+            match from_name {
+                Some(_) => details.push(DetailLine {
+                    label: l.id,
+                    value: id.grouped(),
+                }),
+                // A PC not on the list has no name to show — only its ID says which one it is.
+                None => compare_id = Some(id.grouped()),
+            }
             let old_bare = from_name.map(|n| visible(n, QUOTE_CAP)).unwrap_or_default();
-            // A PC not on the list has no name to show — the grouped ID (system-written) stands in.
-            let pc = from_name.map_or_else(|| id.grouped(), |n| marked(lang, n));
             (
-                allow_heading(
-                    lang,
-                    &who,
-                    &format!("rename PC {pc}"),
-                    &format!("PC {pc}의 이름을 바꾸"),
-                ),
-                detail,
+                wants_title(lang, &who, "rename a PC", "PC 이름을 바꾸"),
                 match lang {
                     Lang::En => format!(
-                        "Approving changes the name mail uses for that PC: addresses written name@{old_bare} stop resolving."
+                        "Allowing changes the name mail uses for that PC: addresses written name@{old_bare} stop resolving."
                     ),
                     Lang::Ko => format!(
-                        "승인하면 해당 PC에 메일을 보낼 때 쓰는 이름이 바뀝니다. 이후에는 name@{old_bare}{} 적은 주소로 메일을 보낼 수 없습니다.", // hangul-ok
+                        "허용하면 해당 PC에 메일을 보낼 때 쓰는 이름이 바뀝니다. 이후에는 name@{old_bare}{} 적은 주소로 메일을 보낼 수 없습니다.",
                         particle(&old_bare, Particle::Direction)
                     ),
                 },
             )
         }
     };
-    let mut body = agent_line(lang, agent_id, agent_name, origin);
-    if !detail.is_empty() {
-        body.push_str("\n\n");
-        body.push_str(&detail);
+    if let Some(pc) = origin {
+        notes.push(match lang {
+            Lang::En => format!("It asks after mail from PC {}.", quote(pc)),
+            Lang::Ko => format!("PC {}에서 메일을 받은 뒤의 요청입니다.", quote(pc)),
+        });
     }
-    let footer = match lang {
-        Lang::En => format!("Request {request}."),
-        Lang::Ko => format!("요청 {request}."), // hangul-ok
-    };
-    // ADR-0467 decision 4: the third choice lasts until the daemon restarts and there is no unblock — the question says so.
-    let stop = pick(
+    // The system-written id first, then the name the agent gave itself.
+    let id_prefix = agent_mark(lang, agent_id, None);
+    details.push(DetailLine {
+        label: l.agent,
+        value: match agent_name {
+            Some(name) => format!("{id_prefix} · {}", quote(name)),
+            None => id_prefix,
+        },
+    });
+    details.push(request_detail(lang, request));
+    Wording {
         lang,
-        "\u{201C}Deny & don't ask again\u{201D} lasts until the daemon restarts.",
-        "\u{300C}거부하고 다시 묻지 않기\u{300D}는 데몬을 다시 시작할 때까지 유지됩니다.",
-    );
-    body.push_str(&format!("\n\n{allows}\n\n{stop}\n\n{footer}"));
-    QuestionText {
-        title: pick(lang, "Engram — approval needed", "Engram — 승인 필요"),
-        heading,
-        body,
+        caption: pick(lang, "Engram — approval needed", "Engram — 승인 필요"),
+        title,
+        asked_again: None,
+        changes,
+        shortened: None,
+        compare_id,
+        consequence,
+        notes,
+        details,
         approve: pick(lang, "Allow", "허용"),
+        approve_in_app: false,
         deny: pick(lang, "Deny", "거부"),
-        // `&&` = a literal `&` in a dialog button label (`QuestionText`).
-        deny_and_stop: pick(lang, "Deny && don't ask again", "거부하고 다시 묻지 않기"),
+        // ADR-0549 decision 3: two answers — refusing the agent for the run is `peer.deny --stop_asking`, a command without a button.
+        third: None,
+    }
+}
+
+fn request_detail(lang: Lang, request: &str) -> DetailLine {
+    DetailLine {
+        label: labels(lang).request,
+        value: request.to_string(),
     }
 }
 
@@ -726,145 +940,179 @@ pub(crate) fn change_question(
     agent_name: Option<&str>,
     origin: Option<&str>,
     request: &str,
-) -> Question {
-    let [en, ko] =
-        LANGS.map(|lang| change_text(lang, asked, agent_id, agent_name, origin, request));
-    Question {
-        kind: asked.kind(),
-        en,
-        ko,
-    }
+) -> Worded {
+    Worded::new(asked.kind(), |lang| {
+        change_wording(lang, asked, agent_id, agent_name, origin, request)
+    })
 }
 
-/// [`change_question`] for a request asked again because approving the earlier one would now do another operation — its body leads
+/// [`change_question`] for a request asked again because approving the earlier one would now do another operation — its text leads
 ///   with why, in every language.
 // ADR-0519
-pub(crate) fn asked_again(mut question: Question) -> Question {
-    for (lang, text) in [(Lang::En, &mut question.en), (Lang::Ko, &mut question.ko)] {
-        let why = pick(
-            lang,
+pub(crate) fn asked_again(mut question: Worded) -> Worded {
+    for wording in [&mut question.en, &mut question.ko] {
+        wording.asked_again = Some(pick(
+            wording.lang,
             "Asked again — approving the earlier question would have done something else, so nothing was changed.",
             "다시 묻습니다 — 앞의 질문을 승인했다면 다른 작업이 실행되었을 것이므로 아무것도 바꾸지 않았습니다.",
-        );
-        text.body = format!("{why}\n\n{}", text.body);
+        ));
     }
     question
 }
 
 /// The accept-list question: the list was changed outside Engram (`corrupt` = the file is damaged and accepting starts an empty list).
+///   ★Every PC's full ID is in the changes, not in the details★: an ID swapped under a known name is what this question is there to show.
+///   The OS dialog names the PCs after the first [`LISTED_PCS`] by name and ID end — an end can be ground to match, so the line under
+///   them sends the person to the full IDs. ★It never takes a yes to PCs it does not show★: past [`SHORT_PCS`] more it counts them and
+///   offers only "Later"; the list is accepted in the app.
 pub(crate) fn accept_list_question(
     corrupt: bool,
     peers: &[TrustedPeer],
     network: Option<&NetworkSettings>,
     request: &str,
-) -> Question {
-    let [en, ko] = LANGS.map(|lang| {
-        let heading = match corrupt {
-            false => pick(lang, "The trusted list was changed outside Engram", "신뢰 목록이 Engram 밖에서 바뀌었습니다"), // hangul-ok
-            true => pick(lang, "The trusted list file is damaged", "신뢰 목록 파일이 손상되었습니다"), // hangul-ok
-        };
-        let mut body = match lang {
-            Lang::En => format!("Trusted PCs: {}", peers.len()),
-            Lang::Ko => format!("신뢰하는 PC: {}대", peers.len()), // hangul-ok
-        };
-        for peer in peers.iter().take(LISTED_PCS) {
-            body.push_str("\n\n");
-            body.push_str(&peer_lines(lang, peer));
+) -> Worded {
+    Worded::new("acceptList", |lang| {
+        let l = labels(lang);
+        let mut changes = vec![ChangeLine::only(
+            l.trusted,
+            match lang {
+                Lang::En => peers.len().to_string(),
+                Lang::Ko => format!("{}대", peers.len()),
+            },
+        )];
+        let mut rest = changes.len();
+        for (i, peer) in peers.iter().enumerate() {
+            changes.push(ChangeLine::only(l.name, quote(&peer.name)));
+            changes.push(ChangeLine::only(l.id, peer.id.grouped()));
+            changes.push(ChangeLine::only(
+                l.address,
+                address_text(lang, peer.address),
+            ));
+            if i < LISTED_PCS {
+                rest = changes.len();
+            }
         }
-        let more = peers.len().saturating_sub(LISTED_PCS);
-        if more > 0 {
-            body.push_str("\n\n");
-            body.push_str(&match lang {
-                Lang::En => format!("{more} more — review them in the app or with peer.list before accepting."),
-                Lang::Ko => format!("외 {more}대 — 받아들이기 전에 앱이나 peer.list로 확인하세요."), // hangul-ok
-            });
-        }
+        let more = peers.get(LISTED_PCS..).unwrap_or_default();
+        let hidden = more.len().saturating_sub(SHORT_PCS);
+        let shortened = (!more.is_empty()).then(|| {
+            let named: Vec<String> = more
+                .iter()
+                .take(SHORT_PCS)
+                .map(|peer| format!("{} …{}", quote(&peer.name), peer.id.end()))
+                .collect();
+            let compare = match (lang, named.len()) {
+                (Lang::En, 1) => "The PC on the line above is shown with the end of its ID only, and an end can be made to match. Compare its full ID in Engram before accepting.".to_string(),
+                (Lang::En, n) => format!("The {n} PCs on the line above are shown with the end of their ID only, and an end can be made to match. Compare their full IDs in Engram before accepting."),
+                (Lang::Ko, n) => format!("바로 위 줄의 PC {n}대는 ID의 끝자리만 표시했고, 끝자리는 같게 만들 수 있습니다. 받아들이기 전에 Engram에서 전체 ID를 비교하세요."),
+            };
+            let mut lines = vec![format!("{}: {}", l.more, named.join(", ")), compare];
+            if hidden > 0 {
+                lines.push(match (lang, hidden) {
+                    (Lang::En, 1) => "1 more PC is not shown here. Open Engram to see the whole list — it can be accepted only there.".to_string(),
+                    (Lang::En, n) => format!("{n} more PCs are not shown here. Open Engram to see the whole list — it can be accepted only there."),
+                    (Lang::Ko, n) => format!("PC {n}대는 여기에 더 표시하지 않았습니다. 전체 목록은 Engram에서 보세요 — 받아들이기도 Engram에서만 할 수 있습니다."),
+                });
+            }
+            (rest..changes.len(), lines)
+        });
         if let Some(network) = network {
-            body.push_str("\n\n");
-            body.push_str(&network_lines(lang, network));
+            changes.extend(network_lines(lang, network));
         }
         // "Turns on connections to other PCs" only where accepting does: the settings shown have the switch and a method on (a damaged file restarts
         //   from the defaults, whose switch is off).
         let enabled = !corrupt && network.is_some_and(NetworkSettings::runs);
-        let allows = match (corrupt, enabled) {
+        let consequence = match (corrupt, enabled) {
             (false, true) => pick(
                 lang,
                 "Accepting turns on connections to other PCs, with this list as it is now. They stay off until it is accepted.",
-                "받아들이면 지금 목록 그대로 다른 PC와의 연결이 켜집니다. 받아들이기 전에는 다른 PC와의 연결이 꺼져 있습니다.", // hangul-ok
+                "받아들이면 지금 목록 그대로 다른 PC와의 연결이 켜집니다. 받아들이기 전에는 다른 PC와의 연결이 꺼져 있습니다.",
             ),
             (false, false) => pick(
                 lang,
-                "Accepting keeps this list as it is now. Connections to other PCs stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
-                "받아들이면 지금 목록이 그대로 유지됩니다. \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.", // hangul-ok
+                "Accepting keeps this list as it is now. Connections to other PCs stay off until you turn on \u{201C}Connect with other PCs\u{201D} or, if it is on, a connection method.",
+                "받아들이면 지금 목록이 그대로 유지됩니다. 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 \u{300C}다른 PC와 연결\u{300D}을 켜세요. 이미 켜져 있으면 연결 방법을 하나 켜세요.",
             ),
             (true, _) => pick(
                 lang,
-                "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
-                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.", // hangul-ok
+                "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until you turn on \u{201C}Connect with other PCs\u{201D}.",
+                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). 다른 PC와의 연결은 꺼져 있습니다. 연결하려면 \u{300C}다른 PC와 연결\u{300D}을 켜세요.",
             ),
         };
-        let footer = match lang {
-            Lang::En => format!("Request {request}."),
-            Lang::Ko => format!("요청 {request}."), // hangul-ok
-        };
-        QuestionText {
-            title: pick(lang, "Engram — accept the trusted list?", "Engram — 신뢰 목록을 받아들이시겠습니까?"), // hangul-ok
-            heading,
-            body: format!("{body}\n\n{allows}\n\n{footer}"),
-            approve: pick(lang, "Accept the list", "목록 받아들이기"), // hangul-ok
-            deny: pick(lang, "Not now", "나중에"),                    // hangul-ok
-            deny_and_stop: pick(lang, "Not this run", "이번 실행에서는 묻지 않기"), // hangul-ok
+        Wording {
+            lang,
+            caption: pick(
+                lang,
+                "Engram — accept the trusted list?",
+                "Engram — 신뢰 PC 목록을 받아들이시겠습니까?",
+            ),
+            title: match corrupt {
+                false => pick(
+                    lang,
+                    "The trusted list was changed outside Engram",
+                    "신뢰 PC 목록이 Engram 밖에서 바뀌었습니다",
+                ),
+                true => pick(
+                    lang,
+                    "The trusted list file is damaged",
+                    "신뢰 PC 목록 파일이 손상되었습니다",
+                ),
+            },
+            asked_again: None,
+            changes,
+            shortened,
+            compare_id: None,
+            consequence,
+            notes: Vec::new(),
+            details: vec![request_detail(lang, request)],
+            approve: pick(lang, "Accept", "받아들이기"),
+            approve_in_app: hidden > 0,
+            deny: pick(lang, "Later", "나중에"),
+            // ADR-0549 decision 5: "not this run" is on its card in Settings only.
+            third: None,
         }
-    });
-    Question {
-        kind: "acceptList",
-        en,
-        ko,
-    }
+    })
 }
 
 /// The adopt question for one machine id (`others` = how many more machine ids hold an identity of this account). Its third choice is
-///   "Start fresh".
-pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Question {
-    let [en, ko] = LANGS.map(|lang| {
-        let mut body = match lang {
-            Lang::En => format!("Machine id: {}", quote(machine)),
-            Lang::Ko => format!("기기 ID: {}", quote(machine)), // hangul-ok
-        };
+///   "Start fresh" — ★the only question with three★ (ADR-0549 decision 7).
+pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Worded {
+    Worded::new("adopt", |lang| {
+        let mut notes = Vec::new();
         if others > 0 {
-            body.push('\n');
-            body.push_str(&match lang {
+            notes.push(match lang {
                 Lang::En => format!("{others} other machine ids also hold an identity of this account — this question asks about one at a time."),
-                Lang::Ko => format!("다른 기기 ID {others}개에도 이 계정의 신원이 있습니다 — 하나씩 묻습니다."), // hangul-ok
+                Lang::Ko => format!("다른 기기 ID {others}개에도 이 계정의 신원이 있습니다 — 하나씩 묻습니다."),
             });
         }
-        let explain = pick(
+        Wording {
             lang,
-            "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: this PC gets a new ID and an empty trusted list, the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
-            "넘겨받으면 그 신원(ID와 신뢰 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 이 PC에 새 ID와 빈 신뢰 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.", // hangul-ok
-        );
-        let footer = match lang {
-            Lang::En => format!("Request {request}."),
-            Lang::Ko => format!("요청 {request}."), // hangul-ok
-        };
-        QuestionText {
-            title: pick(lang, "Engram — adopt this PC's identity?", "Engram — 이 PC의 신원을 넘겨받으시겠습니까?"), // hangul-ok
-            heading: pick(
+            caption: pick(
+                lang,
+                "Engram — adopt this PC's identity?",
+                "Engram — 이 PC의 신원을 넘겨받으시겠습니까?",
+            ),
+            title: pick(
                 lang,
                 "This Windows account has an identity saved under another machine id",
-                "이 Windows 계정에 다른 기기 ID로 저장된 신원이 있습니다", // hangul-ok
+                "이 Windows 계정에 다른 기기 ID로 저장된 신원이 있습니다",
             ),
-            body: format!("{body}\n\n{explain}\n\n{footer}"),
-            approve: pick(lang, "Adopt", "넘겨받기"), // hangul-ok
-            deny: pick(lang, "Not this run", "이번 실행에서는 묻지 않기"), // hangul-ok
-            deny_and_stop: pick(lang, "Start fresh", "새로 시작"), // hangul-ok
+            asked_again: None,
+            changes: vec![ChangeLine::only(labels(lang).machine, quote(machine))],
+            shortened: None,
+            compare_id: None,
+            consequence: pick(
+                lang,
+                "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: this PC gets a new ID and an empty trusted list, the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
+                "넘겨받으면 그 신원(ID와 신뢰 PC 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 이 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
+            ),
+            notes,
+            details: vec![request_detail(lang, request)],
+            approve: pick(lang, "Adopt", "넘겨받기"),
+            approve_in_app: false,
+            deny: pick(lang, "Not this run", "이번 실행에서는 묻지 않기"),
+            third: Some(pick(lang, "Start fresh", "새로 시작")),
         }
-    });
-    Question {
-        kind: "adopt",
-        en,
-        ko,
-    }
+    })
 }
 
 // hangul-ok-end

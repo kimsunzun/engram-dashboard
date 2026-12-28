@@ -14,6 +14,7 @@ import type { PresetGetOk } from '../../api/busTypes'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { pressButton } from '../ui/testing/pressButton'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
 import { tagMenuItems } from './TagChip'
@@ -127,6 +128,17 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
     expect(calls('preset.harnessTags')).toEqual([['preset.harnessTags', {}]])
     expect(menuRows()).toEqual(['Common', 'claude', '✓codex'])
     expect(row('zeta').hasAttribute('data-selected')).toBe(false)
+  })
+
+  it('a second press on the chip closes its menu', async () => {
+    await mount()
+    pressButton(chip('zeta', 'codex'))
+    await advance()
+    expect(chip('zeta', 'codex').getAttribute('aria-expanded')).toBe('true')
+    pressButton(chip('zeta', 'codex'))
+    expect([screen.queryByRole('menu'), chip('zeta', 'codex').getAttribute('aria-expanded')]).toEqual([null, 'false'])
+    pressButton(chip('zeta', 'codex'))
+    expect(screen.queryByRole('menu')).not.toBeNull()
   })
 
   it('a pick is a draft edit: the chip shows it, ● appears, and Save sends the tag', async () => {

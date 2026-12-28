@@ -16,13 +16,13 @@
 //   is shown by something above it (a list row the push can remove) keeps its run in the scope, and the outcome is logged only if that
 //   too is gone.
 
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { LoaderCircle } from 'lucide-react'
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import { BusCommandError } from '../../api/agentClient'
 import type { PlainKey } from '../../i18n'
 import { isNoAnswer } from '../../lib/refusalCode'
-import './loading-panel.css' // The rotation keyframes (always spins, even under reduced-motion · e-ink).
+import { Button, type ButtonProps } from './Button'
+import { Spinner } from './Spinner'
 
 /** How long a run waits before its button shows the caller's "<Verb>ing…" label with a spinner — under it nothing changes but the lock. */
 export const SHOW_AFTER_MS = 1000
@@ -47,14 +47,20 @@ export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
 /**
  * What an admitted run settles with in its [`WaitScope`] — what a leave waiting on [`WaitScope.inFlight`] reads and shows, worded at
  * render. `refusal` = a failure's [`Refusal`]; `label` = the key of the caller's line for the outcome ([`RunLabels`]) — its no-answer
- * line on `noAnswer`, its not-found line on a `NOT_FOUND` failure, none on any other failure.
+ * line on `noAnswer`, its not-found line on a `NOT_FOUND` failure, none on any other failure; `failureLine` = the caller's on a failure
+ * without a `label`.
  */
-export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: PlainKey }
+export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: PlainKey; failureLine?: FailureLine }
 
-/** The keys of the caller's lines a run settles with in its scope — keys, so a language switch re-words them (ADR-0373). */
+/** Words a refusal in the current language — called at each render, so a language switch re-words it (ADR-0373). */
+export type FailureLine = (refusal: Refusal) => string
+
+/** The caller's lines a run settles with in its scope — keys and a function, never finished text (ADR-0373). */
 export interface RunLabels {
   noAnswerLabel?: PlainKey
   notFoundLabel?: PlainKey
+  /** The line the control itself shows for a failure; without it the reader words the refusal by its `tag`. */
+  failureLine?: FailureLine
 }
 
 function messageOf(e: unknown): string {
@@ -100,9 +106,8 @@ function runResult(result: Exclude<WaitResult<unknown>, { busy: true }>, labels:
   if ('ok' in result) return { outcome: 'ok' }
   if ('noAnswer' in result) return labels?.noAnswerLabel === undefined ? { outcome: 'noAnswer' } : { outcome: 'noAnswer', label: labels.noAnswerLabel }
   const refusal = result.failed.refusal
-  return refusal.code === 'NOT_FOUND' && labels?.notFoundLabel !== undefined
-    ? { outcome: 'failed', refusal, label: labels.notFoundLabel }
-    : { outcome: 'failed', refusal }
+  if (refusal.code === 'NOT_FOUND' && labels?.notFoundLabel !== undefined) return { outcome: 'failed', refusal, label: labels.notFoundLabel }
+  return labels?.failureLine === undefined ? { outcome: 'failed', refusal } : { outcome: 'failed', refusal, failureLine: labels.failureLine }
 }
 
 /**
@@ -243,11 +248,6 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
   return { run, waiting: shown !== null, showing: shown?.showing ?? false, tag: shown?.tag ?? null }
 }
 
-/** The spinner a waiting control shows once [`DaemonWait.showing`] — beside a control whose label does not change (a switch). */
-export function WaitSpinner() {
-  return <LoaderCircle aria-hidden className="engram-loading-spinner size-3.5 shrink-0" />
-}
-
 /**
  * A waiting control's label: `label`, or `busyLabel` with a spinner once the run this control started (`tag`; any run of the group when
  * `tag` is absent) shows.
@@ -256,14 +256,14 @@ export function WaitLabel({ wait, tag, label, busyLabel }: { wait: DaemonWait; t
   if (!wait.showing || (tag !== undefined && wait.tag !== tag)) return <>{label}</>
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <WaitSpinner />
+      <Spinner />
       {busyLabel}
     </span>
   )
 }
 
 /**
- * A button whose action waits for the daemon: off (`aria-disabled`, so it keeps the focus) while its group waits or `off` is set, and
+ * A [`Button`] whose action waits for the daemon: off (`aria-disabled`, so it keeps the focus) while its group waits or `off` is set, and
  * labelled `busyLabel` with a spinner once its own run shows. `onOutcome` gets what the run came to — `{ busy }` never, since a press
  * while the group waits sends nothing.
  */
@@ -274,21 +274,14 @@ export function WaitButton<T>({
   label,
   busyLabel,
   off,
-  testId,
-  ariaLabel,
-  className,
-  style,
-}: {
+  ...button
+}: Omit<ButtonProps, 'busy' | 'disabled' | 'onClick' | 'children'> & {
   wait: DaemonWait
   action: () => Promise<T>
   onOutcome?: (result: WaitResult<T>) => void
   label: ReactNode
   busyLabel: ReactNode
   off?: boolean
-  testId?: string
-  ariaLabel?: string
-  className?: string
-  style?: CSSProperties
 }) {
   const tag = useId()
   const mounted = useRef(false)
@@ -298,18 +291,15 @@ export function WaitButton<T>({
       mounted.current = false
     }
   }, [])
-  const looksOff = wait.waiting || off
+  const mine = wait.waiting && wait.tag === tag
+  const busy = mine && wait.showing
   return (
-    <button
-      type="button"
-      aria-disabled={looksOff || undefined}
-      aria-busy={wait.waiting && wait.tag === tag ? true : undefined}
-      aria-label={ariaLabel}
-      data-testid={testId}
-      className={className}
-      style={style}
+    <Button
+      {...button}
+      disabled={wait.waiting || off}
+      busy={busy}
+      aria-busy={mine || undefined}
       onClick={() => {
-        if (off) return
         void wait.run(action, tag).then(result => {
           if ('busy' in result) return
           if (mounted.current) {
@@ -321,7 +311,7 @@ export function WaitButton<T>({
         })
       }}
     >
-      <WaitLabel wait={wait} tag={tag} label={label} busyLabel={busyLabel} />
-    </button>
+      {busy ? busyLabel : label}
+    </Button>
   )
 }

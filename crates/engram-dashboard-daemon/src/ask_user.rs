@@ -100,10 +100,12 @@ pub(crate) struct QuestionText {
     pub(crate) title: String,
     pub(crate) heading: String,
     pub(crate) body: String,
-    /// The three choice labels; `&` marks an access key in the dialog (write `&&` for a literal `&`).
-    pub(crate) approve: String,
+    /// The choice labels; `&` marks an access key in the dialog (write `&&` for a literal `&`).
+    /// `None` = the dialog offers no yes: it is given in the app only.
+    pub(crate) approve: Option<String>,
     pub(crate) deny: String,
-    pub(crate) deny_and_stop: String,
+    /// The third choice; `None` = the dialog has two buttons.
+    pub(crate) third: Option<String>,
 }
 
 /// One question, every word written by the asker in each UI language.
@@ -129,8 +131,8 @@ impl Question {
 pub(crate) enum Answer {
     Approve,
     Deny,
-    /// The third choice — its meaning is the asker's (deny and don't ask this agent again; for some questions another action).
-    DenyAndStop,
+    /// The third choice — its meaning is the asker's.
+    Third,
 }
 
 /// The app's route: whether the app takes these questions right now (ADR-0468 d1). ★Called under this module's lock — answer from a
@@ -428,9 +430,9 @@ impl Shared {
                         title: &text.title,
                         heading: &text.heading,
                         body: &body,
-                        approve: &text.approve,
+                        approve: text.approve.as_deref(),
                         deny: &text.deny,
-                        deny_and_stop: &text.deny_and_stop,
+                        third: text.third.as_deref(),
                     };
                     let result = self.dialogs.ask(&shown, &closer);
                     state = lock(&self.state);
@@ -446,10 +448,15 @@ impl Shared {
                         state.failing = false;
                     }
                     let answer = match result {
-                        Ok(ApprovalAnswer::Approve) => Some(Answer::Approve),
+                        // Only a yes the dialog offered counts.
+                        Ok(ApprovalAnswer::Approve) if text.approve.is_some() => {
+                            Some(Answer::Approve)
+                        }
                         // ADR-0394 d6: deny is the default — closing without a choice is a deny.
-                        Ok(ApprovalAnswer::Deny | ApprovalAnswer::Closed) => Some(Answer::Deny),
-                        Ok(ApprovalAnswer::DenyAndStop) => Some(Answer::DenyAndStop),
+                        Ok(
+                            ApprovalAnswer::Approve | ApprovalAnswer::Deny | ApprovalAnswer::Closed,
+                        ) => Some(Answer::Deny),
+                        Ok(ApprovalAnswer::Third) => Some(Answer::Third),
                         Ok(ApprovalAnswer::Dismissed) => None,
                         Ok(ApprovalAnswer::NoDesktop) => {
                             tracing::info!("no desktop to show an approval dialog on — questions wait for the app this run");

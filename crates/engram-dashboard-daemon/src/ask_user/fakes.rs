@@ -31,7 +31,7 @@ pub(crate) struct Shown {
     pub(crate) title: String,
     pub(crate) heading: String,
     pub(crate) body: String,
-    pub(crate) labels: [String; 3],
+    pub(crate) labels: Vec<String>,
     answer: Sender<io::Result<ApprovalAnswer>>,
 }
 
@@ -119,11 +119,13 @@ impl Dialogs for FakeDialogs {
             title: question.title.to_string(),
             heading: question.heading.to_string(),
             body: question.body.to_string(),
-            labels: [
-                question.approve.to_string(),
-                question.deny.to_string(),
-                question.deny_and_stop.to_string(),
-            ],
+            labels: question
+                .approve
+                .into_iter()
+                .chain([question.deny])
+                .chain(question.third)
+                .map(str::to_string)
+                .collect(),
             answer: tx,
         };
         if self.shown.lock().unwrap().send(shown).is_err() {

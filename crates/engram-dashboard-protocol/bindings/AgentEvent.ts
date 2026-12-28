@@ -6,6 +6,7 @@ import type { AgentStatus } from "./AgentStatus";
 import type { Capabilities } from "./Capabilities";
 import type { CommandListEntry } from "./CommandListEntry";
 import type { OutputChunk } from "./OutputChunk";
+import type { PeerAgents } from "./PeerAgents";
 import type { PeerState } from "./PeerState";
 import type { QueuedInputRow } from "./QueuedInputRow";
 import type { RequestId } from "./RequestId";
@@ -66,7 +67,7 @@ notice_token?: string,
  * `notice_token` and not acknowledged yet out of date: that token no longer records it, and a screen still
  * holding the set unshown drops it. `false` when the activation launched nothing.
  */
-notices_changed?: boolean, } } | { "CommandList": { request_id: RequestId, entries: Array<CommandListEntry>, } } | { "CommandRequest": { envelope: { name: string, request_id: string, owner: string, proto_ver: number, args: unknown }, } } | { "CommandReply": { reply: { request_id: string, outcome: { Ok: unknown } | { Err: { code?: string | null, message?: string | null, retry?: string | null, [key: string]: unknown } } }, } } | { "QueuedInputs": { request_id: RequestId, agent_id: string, inputs: Array<QueuedInputRow>, as_of_seq: number | null, epoch: number, stopped_after_error: boolean, } } | { "QueuedInputCancelReply": { request_id: RequestId, agent_id: string, input_id: string, outcome: string, } } | { "UsageLimitsUpdated": { snapshot: UsageLimitSnapshot, subscribed: Array<AgentBackendKind>, } } | { "PeerStateUpdated": { state: PeerState, } } | { "Error": { request_id: RequestId | null, message: string, 
+notices_changed?: boolean, } } | { "CommandList": { request_id: RequestId, entries: Array<CommandListEntry>, } } | { "CommandRequest": { envelope: { name: string, request_id: string, owner: string, proto_ver: number, args: unknown }, } } | { "CommandReply": { reply: { request_id: string, outcome: { Ok: unknown } | { Err: { code?: string | null, message?: string | null, retry?: string | null, [key: string]: unknown } } }, } } | { "QueuedInputs": { request_id: RequestId, agent_id: string, inputs: Array<QueuedInputRow>, as_of_seq: number | null, epoch: number, stopped_after_error: boolean, } } | { "QueuedInputCancelReply": { request_id: RequestId, agent_id: string, input_id: string, outcome: string, } } | { "UsageLimitsUpdated": { snapshot: UsageLimitSnapshot, subscribed: Array<AgentBackendKind>, } } | { "PeerStateUpdated": { state: PeerState, } } | { "PeerAgentsUpdated": { agents: PeerAgents, } } | { "Error": { request_id: RequestId | null, message: string, 
 /**
  * Present only when an activation (`Spawn`, `SpawnByCwd`, `SpawnProfile`) was refused because its launch
  * material is blocked — nothing was started, and `message` says the same as text. The object is the `args`

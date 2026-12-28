@@ -5,7 +5,7 @@ import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_MIN_ACTIVE_W } from '../tabStrip/layo
 
 export const TAB_BAR_H = 28
 
-// The active · hover surface sits this far down on the head — the bar must show above it so the tab reads as a piece rising from the bar (Chrome). The head box is the row height; the head content area and the `+` box also stand from this height to the row bottom so the × circle and `+` circle vertical centers match, and the number badge stands its text in the same area to match the tab text. These 4 px are not a draggable area — the head press wins (§7-2 · R19).
+// The active · hover surface sits this far down on the head — the bar must show above it so the tab reads as a piece rising from the bar (Chrome). The head box is the row height; the head content area and the `+` box also stand from this height to the row bottom so the × circle and `+` circle vertical centers match. These 4 px are not a draggable area — the head press wins (§7-2 · R19).
 export const SURFACE_TOP = 4
 
 // Normal state top margin — Chrome's slot docking R25, and also keeps a fast upward drag path inside the source window so it does not leave before the OS drag starts (W13).
@@ -16,6 +16,9 @@ export const TOP_GAP_MAXIMIZED = 0
 
 // Empty draggable area minimum = Chromium `FrameGrabHandle::CalculatePreferredSize` — leaves a grabbable spot even when the tab strip is full; not replaced by the number badge.
 export const GRAB_MIN_W = 42
+
+/** The settings button's cell — as wide as a one-digit number badge, so the two are spaced alike (ui-rules R41). */
+export const SETTINGS_W = 28
 
 /** Number badge width = max(`MARKER_MIN_W`, text width + 2 × `MARKER_PAD`) — one digit = 28. Grows with digits, not clipped. */
 export const MARKER_MIN_W = 28
@@ -31,17 +34,17 @@ export function titleRowHeight(maximized: boolean): number {
 export interface MinWindowSizeInput {
   /** Tab strip left margin — `leading_inset` of the chrome shape. */
   leadingInset: number
-  /** Measured width of the number badge — `null` = the badge is not drawn (waiting mode). */
+  /** Measured width of the number badge — `null` = the badge and the settings button are not drawn (waiting mode). */
   markerW: number | null
   /** Whether the three window buttons are drawn. */
   buttons: boolean
 }
 
 /**
- * Minimum window size (TRD §7-7 · integer CSS px, rounded up). Width = left margin + one active tab + `+` box + empty draggable area + badge + three buttons · height = normal state row height + area minimum. Based on normal state — the shell applies it as the OS minimum size only to a normal-size window and widens once on opening (`src-tauri/src/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
+ * Minimum window size (TRD §7-7 · integer CSS px, rounded up). Width = left margin + one active tab + `+` box + empty draggable area + settings button and badge + three buttons · height = normal state row height + area minimum. Based on normal state — the shell applies it as the OS minimum size only to a normal-size window and widens once on opening (`src-tauri/src/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
  */
 export function minWindowSize(input: MinWindowSizeInput): { width: number; height: number } {
-  const marker = input.markerW === null ? 0 : Math.max(MARKER_MIN_W, input.markerW)
+  const marker = input.markerW === null ? 0 : SETTINGS_W + Math.max(MARKER_MIN_W, input.markerW)
   const width =
     input.leadingInset +
     TAB_MIN_ACTIVE_W +

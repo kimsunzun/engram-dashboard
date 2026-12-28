@@ -34,7 +34,7 @@ export function TerminalView({ output, onResize }: TerminalViewProps) {
     const term = new Terminal({
       fontFamily: 'ui-monospace, "Cascadia Code", Consolas, monospace',
       fontSize: 13,
-      theme: { background: '#0a0a0a', foreground: '#e0e0e0', cursor: '#4a9eff' },
+      theme: { background: '#1f1f1f', foreground: '#ececec', cursor: '#4a9eff' },
     })
     const fit = new FitAddon()
     term.loadAddon(fit)

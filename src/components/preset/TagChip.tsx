@@ -8,8 +8,10 @@ import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { usePresetHarnessTags, type LibraryQuery } from '../../slots/library/libraryQueries'
 import type { PresetHarnessTagsOk } from '../../api/busTypes'
+import { Chip } from '../ui/Chip'
 import ContextMenu, { type ContextMenuItem } from '../ui/ContextMenu'
 import type { Rect } from '../ui/floatingPlacement'
+import { useOpenerPress } from '../ui/openerPress'
 import { failureText } from './presetWords'
 
 export interface TagChipProps {
@@ -22,9 +24,6 @@ export interface TagChipProps {
   /** A pick; absent = a read-only row — the chip only shows a set tag and does not open. */
   onChange?: (backend: string | null) => void
 }
-
-const CHIP_CLASS = 'shrink-0 rounded px-1 text-muted'
-const CHIP_STYLE = { border: '1px solid var(--border)' }
 
 /** The menu rows: common, then each selectable word — the row's own word too when the daemon no longer offers it. */
 export function tagMenuItems(
@@ -55,39 +54,35 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
   const [menuAt, setMenuAt] = useState<{ rect: Rect; path: string } | null>(null)
   // A menu opened for another entry (the row moved away from this place) would set that place's tag, so it closes.
   if (menuAt !== null && menuAt.path !== path) setMenuAt(null)
+  const opener = useOpenerPress(menuAt !== null)
   const word = backend === null ? null : escapeControls(backend)
   if (!onChange) {
-    return word === null ? null : (
-      <span className={CHIP_CLASS} style={CHIP_STYLE}>
-        {word}
-      </span>
-    )
+    return word === null ? null : <Chip small>{word}</Chip>
   }
   const label = word ?? t('presetEditorD.tagCommon')
   const open = (e: MouseEvent<HTMLButtonElement>) => {
     // The press is the chip's, not the row's (no select, no expand).
     e.stopPropagation()
+    if (opener.closes(e)) return
     const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
     // The chip's rectangle, not a point: a point with no room below flips to just above itself, over the chip.
     setMenuAt({ rect: { left, top, right, bottom }, path })
   }
   return (
     <>
-      <button
-        type="button"
+      <Chip
+        small
         aria-label={t('presetEditorD.tagLabel', { name, tag: label })}
         aria-haspopup="menu"
         aria-expanded={menuAt !== null}
         title={t('presetEditorD.tagLabel', { name, tag: label })}
-        className={`${CHIP_CLASS} hover:bg-[var(--row-hover-bg)]${
-          // A common row shows its chip only on hover or focus — the mark is for rows kept to one backend (SD10).
-          backend === null && menuAt === null ? ' opacity-0 group-hover:opacity-100 focus:opacity-100' : ''
-        }`}
-        style={CHIP_STYLE}
+        // A common row shows its chip only on hover or focus — the mark is for rows kept to one backend (SD10).
+        className={backend === null && menuAt === null ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : undefined}
+        onPointerDown={opener.onPointerDown}
         onClick={open}
       >
         {label}
-      </button>
+      </Chip>
       {menuAt ? (
         <TagMenu rect={menuAt.rect} backend={backend} pick={b => onChange(b)} onClose={() => setMenuAt(null)} />
       ) : null}

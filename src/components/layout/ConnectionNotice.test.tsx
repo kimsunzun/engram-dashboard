@@ -148,16 +148,19 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     emit('down', VERSION)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     expect(control.start).toHaveBeenCalledTimes(1)
-    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true)
+    const pressed = screen.getByRole('button', { name: 'Reconnect' })
+    expect(pressed.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(pressed)
+    expect(control.start).toHaveBeenCalledTimes(1)
     act(() => void vi.advanceTimersByTime(SHOW_AFTER_MS))
-    expect((screen.getByRole('button', { name: 'Reconnecting…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Reconnecting…' }).getAttribute('aria-disabled')).toBe('true')
     // The band stays while the start runs — the shell holds it.
     expect(screen.getByRole('alert').getAttribute('data-band')).toBe('version')
     await act(async () => {
       run.resolve(undefined)
       await run.promise
     })
-    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
     vi.useRealTimers()
   })
 
@@ -168,13 +171,13 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     render(<ConnectionNotice actions />)
     emit('down', PLAIN)
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
-    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBe('true')
     const boom = new Error('no daemon')
     await act(async () => {
       run.reject(boom)
       await run.promise.catch(() => undefined)
     })
-    expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
     expect(warn).toHaveBeenCalledWith('[reconnect] refused:', JSON.stringify('no daemon'))
     warn.mockRestore()
   })

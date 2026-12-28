@@ -83,6 +83,8 @@ pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum SettingsTabId {
+    /// "General" — the UI language (ADR-0548).
+    General,
     PcConnection,
     /// "Agents" — the confirmation reset (S25).
     Agents,
@@ -90,13 +92,18 @@ pub enum SettingsTabId {
 
 impl SettingsTabId {
     // Add a new variant here too — a tab missing from this list is refused on every write.
-    pub const ALL: [SettingsTabId; 2] = [SettingsTabId::PcConnection, SettingsTabId::Agents];
+    pub const ALL: [SettingsTabId; 3] = [
+        SettingsTabId::General,
+        SettingsTabId::PcConnection,
+        SettingsTabId::Agents,
+    ];
     /// The tab a new settings slot opens on when none is given.
     pub const DEFAULT: SettingsTabId = SettingsTabId::PcConnection;
 
     /// The id as written in `SlotContent::Settings` — the serde spelling (a test holds the two together).
     pub const fn id(self) -> &'static str {
         match self {
+            SettingsTabId::General => "general",
             SettingsTabId::PcConnection => "pc_connection",
             SettingsTabId::Agents => "agents",
         }
@@ -517,6 +524,14 @@ mod tests {
             Ok(())
         );
         assert_eq!(SlotContent::Empty.check_write(), Ok(()));
+    }
+
+    // ADR-0548: the General tab is openable under the persisted spelling `general`, and a new settings slot still opens on PC connection.
+    #[test]
+    fn the_general_settings_tab_is_openable_as_general_and_is_not_the_default() {
+        assert_eq!(SettingsTabId::parse("general"), Ok(SettingsTabId::General));
+        assert_eq!(SettingsTabId::General.id(), "general");
+        assert_eq!(SettingsTabId::DEFAULT, SettingsTabId::PcConnection);
     }
 
     // ADR-0462: the S25 tab is openable under the persisted spelling `agents`.

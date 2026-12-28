@@ -253,8 +253,10 @@ async fn the_switch_off_closes_the_links_and_on_reconnects() {
         a.snapshot().peers.iter().any(|p| p.peer.id == b_id),
         "the list stays"
     );
+    // Same network named off: the switch would turn it on, and this test runs no mDNS.
     a.patch_network(&NetworkPatch {
         enabled: Some(true),
+        lan: Some(false),
         ..NetworkPatch::default()
     })
     .unwrap();
@@ -837,6 +839,80 @@ async fn a_link_up_notes_the_time_and_the_direct_addresses_in_the_addresses_file
     assert_eq!(kept.last_connected_ms, at, "kept across a restart");
     assert_eq!(lock(&again.core.addrs).addrs(&b_id), noted);
     again.stop().await;
+}
+
+fn path_of(snapshot: &PeerSnapshot, id: &PeerId) -> Option<LinkPath> {
+    snapshot
+        .peers
+        .iter()
+        .find(|p| p.peer.id == *id)
+        .and_then(|p| p.path)
+}
+
+/// Waits for `id`'s path on the change signal alone — no look without a ring, so a change that does not ring never comes.
+async fn path_by_signal(
+    link: &PeerLink,
+    changes: &mut watch::Receiver<u64>,
+    id: &PeerId,
+    path: Option<LinkPath>,
+) {
+    let seen = tokio::time::timeout(PATIENCE, async {
+        loop {
+            changes.changed().await.unwrap();
+            if path_of(&link.snapshot(), id) == path {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        seen.is_ok(),
+        "no ring for {path:?}: {:?}",
+        path_of(&link.snapshot(), id)
+    );
+}
+
+/// ADR-0549 · R36: a linked PC's row says how the link runs and at which address, follows it from a relay to a direct path by ringing
+///   the change signal, and says nothing once the link is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_linked_pcs_row_follows_the_path_its_link_runs_on() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, a_id, a_addr, b, _) = linked_pair(&da, &db).await;
+    let direct = LinkPath::Direct(a_addr);
+    wait_until(&b, "the real path", PATIENCE, |s| {
+        path_of(s, &a_id) == Some(direct)
+    })
+    .await;
+
+    let mut changes = b.changes();
+    changes.borrow_and_update();
+    for path in [LinkPath::Relay, direct] {
+        b.core.tx.send(Msg::FakePath(a_id, path)).unwrap();
+        path_by_signal(&b, &mut changes, &a_id, Some(path)).await;
+    }
+
+    a.stop().await;
+    let gone = wait_until(&b, "offline", PATIENCE, |s| {
+        online_of(s, &a_id) != Some(Online::Online)
+    })
+    .await;
+    assert_eq!(path_of(&gone, &a_id), None, "not linked, no path");
+    b.stop().await;
+    assert!(lock(&b.core.paths).is_empty());
+}
+
+/// A link can come up before the actor subscribes to the paths (the endpoint takes connections from its bind on): its path is there once
+///   the endpoint is up, without waiting for the next change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_path_from_before_the_subscription_is_read_when_the_endpoint_comes_up() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let node = PeerId::from_bytes([90; 32]);
+    *lock(&a.core.early_path) = Some((node, LinkPath::Relay));
+    a.set_network(quiet(free_port())).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    assert_eq!(lock(&a.core.paths).get(&node), Some(&LinkPath::Relay));
+    a.stop().await;
 }
 
 /// A fresh folder starts without an identity; the first need makes one (the `peer.*` commands call it on their first use).

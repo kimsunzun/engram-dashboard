@@ -1,11 +1,11 @@
-// ADR-0462: the settings slot — the registered tabs listed on the left by `order` (`settingsTabs.ts`), the shown tab's panel on
-//   the right.
+// ADR-0462 · ADR-0546: the settings slot — the registered tabs listed on the left by `order` (`settingsTabs.ts`), the shown tab's panel on
+//   the right, on the shared settings parts (`components/ui/SettingsParts.tsx`): a panel is a `SettingsPage`, which owns its spacing.
 // ★The shown tab = the slot's saved tab when it is a registered openable tab, else the first openable tab★ — that fallback is never
 //   written back, so a tab id a newer version saved stays in the file.
 // ★Choosing a tab writes it into the slot through the registry's `layout.setSlotContent`★ (one surface with the LLM — ADR-0055);
 //   the screen follows the shell's `layout:updated`, with no optimistic update (ADR-0035).
-// ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word on a line of its own under the
-//   name, so a long name ("Right-click menu") does not wrap around it in the narrow list.
+// ★A leave waits for what the shown panel sends★ — every panel stands in a `SettingsPanelHost`.
+// ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word under the name.
 // ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively; their scrollbars
 //   follow the theme through `color-scheme`, which theme.css sets once on :root (without it WebView2 draws them light in the dark
 //   theme). The slot's own `colorScheme` repeats that token — redundant, kept because SettingsSlot.test.tsx checks it.
@@ -13,9 +13,11 @@
 import { useId, type CSSProperties } from 'react'
 
 import { fireAndForget } from '../../commands/dispatch'
+import { SettingsTabs } from '../../components/ui/SettingsParts'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import './registrations'
+import { SettingsPanelHost } from './SettingsPanelHost'
 import { isOpenable, settingsTabs, shownSettingsTab } from './settingsTabs'
 
 interface SettingsSlotProps {
@@ -41,34 +43,19 @@ export default function SettingsSlot({ viewId, slotId, tab }: SettingsSlotProps)
   const Panel = shown?.panel
   return (
     <div data-testid="settings-slot" style={ROOT}>
-      <div role="tablist" aria-orientation="vertical" aria-label={t('settings.title')} style={TAB_LIST}>
-        {settingsTabs().map(entry => {
-          const openable = isOpenable(entry)
-          const selected = openable && entry.id === shown?.id
-          return (
-            <button
-              key={entry.id}
-              type="button"
-              role="tab"
-              id={tabId(entry.id)}
-              data-settings-tab={entry.id}
-              aria-selected={selected}
-              // Only the selected tab's panel is in the DOM, so only that tab points at it.
-              aria-controls={selected ? panelId : undefined}
-              disabled={!openable}
-              onClick={() => choose(entry.id)}
-              style={tabStyle(openable, selected)}
-            >
-              <span>{entry.title()}</span>
-              {!openable && (
-                <span data-testid="settings-coming-soon" style={COMING_SOON}>
-                  {t('settings.comingSoon')}
-                </span>
-              )}
-            </button>
-          )
-        })}
-      </div>
+      <SettingsTabs
+        label={t('settings.title')}
+        tabs={settingsTabs().map(entry => ({
+          id: entry.id,
+          title: entry.title(),
+          disabled: !isOpenable(entry),
+          note: !isOpenable(entry) && t('settings.comingSoon'),
+        }))}
+        selected={shown?.id}
+        onSelect={choose}
+        tabId={tabId}
+        panelId={panelId}
+      />
       <div
         role="tabpanel"
         id={panelId}
@@ -76,7 +63,11 @@ export default function SettingsSlot({ viewId, slotId, tab }: SettingsSlotProps)
         data-testid="settings-panel"
         style={PANEL}
       >
-        {Panel ? <Panel viewId={viewId} slotId={slotId} /> : null}
+        {shown && Panel ? (
+          <SettingsPanelHost key={shown.id} slotId={slotId}>
+            <Panel />
+          </SettingsPanelHost>
+        ) : null}
       </div>
     </div>
   )
@@ -90,47 +81,11 @@ const ROOT: CSSProperties = {
   background: 'var(--bg)',
   color: 'var(--text)',
   fontFamily: 'var(--font-ui)',
-  fontSize: '12px',
-}
-
-const TAB_LIST: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '2px',
-  flexShrink: 0,
-  width: '180px',
-  padding: '8px',
-  boxSizing: 'border-box',
-  borderRight: '1px solid var(--border)',
-  overflowY: 'auto',
+  fontSize: '13px',
 }
 
 const PANEL: CSSProperties = {
   flex: '1 1 0',
   minWidth: 0,
   overflow: 'auto',
-  padding: '16px',
-  boxSizing: 'border-box',
-}
-
-const COMING_SOON: CSSProperties = {
-  fontSize: '11px',
-  color: 'var(--text-muted)',
-}
-
-function tabStyle(openable: boolean, selected: boolean): CSSProperties {
-  return {
-    display: 'flex',
-    ...(openable
-      ? { alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }
-      : { flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }),
-    padding: '6px 10px',
-    border: 'none',
-    borderRadius: '6px',
-    textAlign: 'left',
-    font: 'inherit',
-    background: selected ? 'var(--bg-secondary)' : 'transparent',
-    color: openable ? 'var(--text)' : 'var(--text-muted)',
-    cursor: openable ? 'pointer' : 'default',
-  }
 }

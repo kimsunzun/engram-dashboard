@@ -7,6 +7,7 @@
 
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
@@ -570,6 +571,13 @@ export interface AgentClient {
    * On a carrier without a shell, always `null`.
    */
   getCachedPeerState(): Promise<PeerState | null>
+  /**
+   * The other PCs' agent rows (ADR-0550) — a whole snapshot of every listed PC that replaces the one before; same delivery as
+   * [`onPeerStateUpdated`], in a message of its own.
+   */
+  onPeerAgentsUpdated(cb: (agents: PeerAgents) => void): () => void
+  /** [`getCachedPeerState`] for the last agent rows — the same rule: call it **after** [`onPeerAgentsUpdated`] is set up. */
+  getCachedPeerAgents(): Promise<PeerAgents | null>
 
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
   /**
@@ -633,6 +641,7 @@ export interface AgentClient {
   /**
    * Registers a profile that launches agent harness `harness` (any id — the daemon refuses one it does not accept) and does not spawn it.
    * `mode` picks the render mode, fixed at creation (ADR-0044 · ADR-0078): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Omitted = `'Terminal'` (the daemon's default for `CreateProfile` — unlike `spawnAgent`, whose omitted mode is the harness's default).
+   * No caller in the app: creating an agent there starts it (ADR-0550, `spawnAgent`). Kept for a caller of this client that only registers one (`window.__ENGRAM_AGENT__`).
    */
   createHarnessProfile(
     name: string,

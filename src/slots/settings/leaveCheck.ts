@@ -1,11 +1,14 @@
-// ADR-0512: the in-page leave seam — the settings panels' pending-edits registry and `confirmLeave`, which a person's leave of slots
-//   from inside the page awaits before it runs (`runAsHuman` for the commands that declare `leaves`, the tab strip's ✕, the choice in `AgentMonitoringPicker`). A panel that
-//   can hold edits registers under its slot id for its whole mount; the leave reads the registration of each slot it would remove.
+// ADR-0512 · ADR-0548 decision 4: the in-page leave seam — the settings panels' registry and `confirmLeave`, which a person's leave of slots
+//   from inside the page awaits before it runs (`runAsHuman` for the commands that declare `leaves`, the tab strip's ✕, the choice in
+//   `AgentMonitoringPicker`). Every panel is registered under its slot id for its whole mount (`SettingsPanelHost.tsx`); the leave reads the
+//   registration of each slot it would remove.
+// ★A leave first sends what is typed★ (a key leaves without a blur), then waits for every open send; it asks only when one did not land or a
+//   typed value would be lost.
 // ★One registration per slot id, per window★ (module state — each window is its own webview). A registration is removed only by the
 //   unregister its own `register` call returned, and only while it is still the entry: a remount's registration survives the old
 //   mount's cleanup, whatever order React runs them in. The map keeps registration order — the order a leave reads the panels in.
-// ★Only a person's in-page leave asks★: every other path (agent and bus commands, the OS close, tray, Quit, a tab drag, a reload)
-//   removes a panel without asking, and its drafts go with it.
+// ★Only a person's in-page leave asks★ — a pop-out's own ✕ is one (`window.close`, ADR-0512 decision 5): every other path (agent and bus commands, the OS close, tray, Quit, a tab drag, a reload)
+//   removes a panel without asking, and a value it did not send goes with it.
 // ★The prompt is `LeavePrompt`★ (one per window, mounted by `WindowLayout`), which draws the leave being asked here and ends it.
 
 import type { RunResult } from '../../components/ui/daemonWait'
@@ -13,24 +16,13 @@ import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
 export type { RunResult } from '../../components/ui/daemonWait'
 
-/** A card's drafted fields and values, in `peers.setNetwork` field names. */
-export type CardPatch = Record<string, unknown>
-
-/** What a panel's `save` came to — never a rejection. */
-export type SaveResult = RunResult
-
 export interface Registration {
-  /** A card field holds a draft — exactly the fields `patch()` returns. */
+  /** Sends what is typed and not sent yet. */
+  commit(): void
+  /** A typed value the daemon does not have — refused, not answered, or one the screen does not send. The leave would drop it. */
   hasPendingEdits(): boolean
-  /** The card's drafts as fields and values. */
-  patch(): CardPatch
   /** The results of every waiting-piece run open in the panel now. */
   inFlight(): Promise<RunResult>[]
-  /**
-   * Sends the fields of `patch` that still hold a draft, with the values in `patch`; resolves `{ outcome: 'ok' }` without sending when
-   * none does. Resolves, never rejects.
-   */
-  save(patch: CardPatch): Promise<SaveResult>
 }
 
 /** A slot a leave asks about: its registration as the leave read it, and the runs open in it then, in admission order. */
@@ -133,10 +125,13 @@ export function confirmLeave(slots: readonly string[]): Promise<boolean> {
   const listed = new Set(slots)
   const field = blurField(listed)
   // The runs are read here, in the call the leave control made — a run admitted before it (a Name sent by the blur above, or by the blur
-  //   onto that control) is waited for.
+  //   onto that control) is waited for, as is one this sends.
   const entries = [...registrations]
     .filter(([slotId]) => listed.has(slotId))
-    .map(([slotId, reg]) => ({ slotId, reg, runs: reg.inFlight() }))
+    .map(([slotId, reg]) => {
+      reg.commit()
+      return { slotId, reg, runs: reg.inFlight() }
+    })
   if (entries.every(entry => entry.runs.length === 0 && !entry.reg.hasPendingEdits())) {
     // The panel may stay after all (the command is cancelled or refused, or shows its content elsewhere), and with no prompt nothing else
     //   gives the focus back.

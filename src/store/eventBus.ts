@@ -157,6 +157,14 @@ export function initEventBus(): Promise<void> {
       )
       void usePeerStore.getState().fetchCached()
 
+      // ADR-0550: the other PCs' agent rows for the agent tree — the same order for the same reason.
+      unlistenFns.push(
+        agentClient.onPeerAgentsUpdated(agents => {
+          usePeerStore.getState().receiveAgents(agents)
+        }),
+      )
+      void usePeerStore.getState().fetchCachedAgents()
+
       // Reconnect resync (Q2) + re-attach trigger for output views (see resyncAfterReconnect): without it the agent tree and profile list go stale on spawn/kill/profile broadcasts missed while disconnected. ★The first connected is skipped★ to avoid duplicating the App.tsx boot load. Same lastState guard as ProtocolClient (prev!=='connected' && cur==='connected'); the initial value is the current state so a first connected notification is not a re-transition.
       let lastConn = agentClient.connectionState
       unlistenFns.push(

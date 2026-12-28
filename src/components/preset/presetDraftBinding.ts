@@ -31,8 +31,7 @@
 // - A failed first draft_open leaves the editor empty until it is shown again; a read answered by a daemon the link has just
 //   switched to, before library.status names it, is taken as the old daemon's.
 // - A Revert answer that lands after a newer mirrored edit from another view shows the reverted lists until the next notice.
-// - In the quit question, a draft_list answer older than the person's last answer can bring a resolved draft back (Cancel and
-//   quit again clears it); a hold whose key an earlier list omitted waits for the list before showing Cancel.
+// - In the quit question, a hold whose key an earlier list omitted waits for the list before showing Cancel.
 // - [Save] in a close question that finds the draft already clean closes (nothing is left unsaved).
 // ADR-0525 · ADR-0522 · ADR-0338 decision 7
 

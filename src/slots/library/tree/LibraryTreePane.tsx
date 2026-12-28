@@ -11,16 +11,21 @@
 //   a plain folder and a mount are no graph node, so theirs has none (PRD OD6, main's default Q10).
 // ADR-0428
 
-import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, FolderRoot, PackageOpen, RefreshCw, X } from 'lucide-react'
 import { Tree, type NodeApi, type NodeRendererProps, type TreeApi } from 'react-arborist'
 
 import { pickFolder } from '../../../api/localOs'
 import { graphFailureText, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
+import { Button, IconButton } from '../../../components/ui/Button'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
+import { useOpenerPress } from '../../../components/ui/openerPress'
+import { RowMenu } from '../../../components/ui/RowMenu'
+import { SectionHead } from '../../../components/ui/SectionHead'
 import { t } from '../../../i18n'
 import { isMenuKey } from '../../../lib/contextMenuKey'
+import { EMPTY_TEXT } from '../emptyLook'
 import { kindIcon } from '../kindIcon'
 import { useLibraryFolders } from '../libraryQueries'
 import { useLibraryCollapse } from '../libraryViewStore'
@@ -46,17 +51,20 @@ import { buildTree, inMount, renamedPath, sameIds, withExpanded, type MountStatu
 /** The `libraryView.setCollapse` id of the tree head — one open state for Library 1–4. */
 export const TREE_HEAD_COLLAPSE_ID = 'library'
 
-const ROW_HEIGHT = 24
-const INDENT = 14
-const ICON_BUTTON = 'rounded p-0.5 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
+// ADR-0546: the list's row height, so the two panes read as one page; a level's indent is that of Chrome's bookmarks manager.
+const ROW_HEIGHT = 36
+const INDENT = 15
 
-type Menu = { at: ContextMenuPlace; items: ContextMenuItem[] }
+/** `from` = the button it hangs on; absent = a right-click or the Menu key opened it. */
+type Menu = { from?: 'more'; at: ContextMenuPlace; items: ContextMenuItem[] }
 type Prompt = { kind: 'add'; path: string } | { kind: 'rename'; mount: string }
 type Alert = { text: string; detail?: string }
 
 interface RowHandlers {
   folder: string | null
   onMenu: (e: ReactMouseEvent, row: TreeRow) => void
+  /** The items of a row's right-click menu — its ⋮ button opens the same ones (ui-rules R34). */
+  menuItems: (row: TreeRow) => ContextMenuItem[]
 }
 
 const RowContext = createContext<RowHandlers | null>(null)
@@ -136,6 +144,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         title: t('libraryMount.removeTitle', { name: mount.name }),
         body: t('libraryMount.removeBody'),
         confirmLabel: t('libraryMount.removeConfirm'),
+        danger: true,
         hideId: 'mount-remove',
       })
       if (answer !== 'confirm') return
@@ -199,7 +208,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
     }
     const root: ContextMenuItem[] = [
       { id: 'change-folder', label: t('libraryMount.changeFolder'), onSelect: () => changeFolder(mount.name) },
-      { id: 'remove', label: t('libraryMount.remove'), onSelect: () => shown(remove(mount)) },
+      { id: 'remove', label: t('libraryMount.remove'), danger: true, onSelect: () => shown(remove(mount)) },
     ]
     // The research order (`docs/research/tree-context-menu-order-2026-12-06.md`): a ⚠ mount keeps the root group only.
     if (mount.state !== 'ok') return root
@@ -227,40 +236,45 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
   }
 
   const title = t('slot.libraryTitle', { number: String(number) })
+  const moreOpen = menu?.from === 'more'
+  const moreOpener = useOpenerPress(moreOpen)
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-library-tree="">
       <div
-        className="flex shrink-0 items-center gap-0.5"
+        className="flex shrink-0 flex-wrap items-center gap-x-0.5 pb-1"
         onContextMenu={e => {
           e.preventDefault()
           e.stopPropagation()
           setMenu({ at: { x: e.clientX, y: e.clientY }, items: [{ id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(null) }] })
         }}
       >
-        <button
-          type="button"
-          className="flex min-w-0 flex-1 items-center gap-0.5 rounded px-0.5 text-left hover:bg-[var(--row-hover-bg)]"
+        <SectionHead
+          open={headOpen}
+          className="flex-1"
           aria-label={t('libraryTree.head', { name: title })}
-          aria-expanded={headOpen}
           onClick={() => shown(actions.setCollapse(TREE_HEAD_COLLAPSE_ID, !headOpen))}
         >
-          {headOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-          <span className="truncate">{title}</span>
-        </button>
-        <UnsavedDrafts daemonId={status.data?.daemon_id ?? null} />
-        <IconButton label={t('libraryTree.addFolder')} onClick={addFolder}>
-          <FolderPlus size={14} aria-hidden="true" />
+          {title}
+        </SectionHead>
+        <IconButton small label={t('libraryTree.addFolder')} onClick={addFolder}>
+          <FolderPlus aria-hidden="true" />
         </IconButton>
-        <IconButton label={t('libraryTree.refresh')} disabled={refreshing} onClick={() => refresh(null)}>
-          <RefreshCw size={14} aria-hidden="true" />
+        <IconButton small label={t('libraryTree.refresh')} disabled={refreshing} onClick={() => refresh(null)}>
+          <RefreshCw aria-hidden="true" />
         </IconButton>
         <IconButton
+          small
           label={t('libraryTree.more')}
+          aria-haspopup="menu"
+          aria-expanded={moreOpen}
+          onPointerDown={moreOpener.onPointerDown}
           onClick={e => {
+            if (moreOpener.closes(e)) return
             const r = e.currentTarget.getBoundingClientRect()
             // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
             setMenu({
+              from: 'more',
               at: { rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } },
               items: [
                 {
@@ -273,8 +287,9 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
             })
           }}
         >
-          <Ellipsis size={14} aria-hidden="true" />
+          <Ellipsis aria-hidden="true" />
         </IconButton>
+        <UnsavedDrafts daemonId={status.data?.daemon_id ?? null} />
       </div>
       {alert !== null && (
         // The detail (each path and why) is in the text itself, not a tooltip — a keyboard user reads it too, as in the list's notice.
@@ -283,25 +298,23 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         <div data-library-tree-alert="" tabIndex={0} className="max-h-[40%] shrink-0 overflow-y-auto">
           <div role="alert" className="flex items-start gap-1 py-0.5" style={{ color: 'var(--cue-warning)' }}>
             <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{alert.detail === undefined ? alert.text : `${alert.text}\n${alert.detail}`}</span>
-            <IconButton label={t('libraryTree.dismiss')} onClick={() => setAlert(null)}>
-              <X size={12} aria-hidden="true" />
+            <IconButton small label={t('libraryTree.dismiss')} onClick={() => setAlert(null)}>
+              <X aria-hidden="true" />
             </IconButton>
           </div>
         </div>
       )}
       {headOpen && (
         <>
-          {status.error !== null && <p className="text-muted">{t('libraryTree.statusFailed', { err: status.error.message })}</p>}
-          {folders.error !== null && <p className="text-muted">{t('libraryTree.foldersFailed', { err: folders.error.message })}</p>}
+          {status.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.statusFailed', { err: status.error.message })}</p>}
+          {folders.error !== null && <p className="m-0 px-1 py-1 text-muted wrap-anywhere">{t('libraryTree.foldersFailed', { err: folders.error.message })}</p>}
           {status.data !== undefined && !hasUserMount && (
-            <div className="flex shrink-0 flex-col items-start gap-1 py-1">
-              <span className="text-muted">{t('libraryTree.noFolders')}</span>
-              <button type="button" className="rounded px-1 hover:bg-[var(--row-hover-bg)]" style={{ border: '1px solid var(--border)' }} onClick={addFolder}>
-                {t('libraryTree.addFolder')}
-              </button>
+            <div className="flex shrink-0 flex-col items-center gap-3 px-1 py-5">
+              <p className={EMPTY_TEXT}>{t('libraryTree.noFolders')}</p>
+              <Button onClick={addFolder}>{t('libraryTree.addFolder')}</Button>
             </div>
           )}
-          <RowContext.Provider value={{ folder: view.folder, onMenu: onRowContextMenu }}>
+          <RowContext.Provider value={{ folder: view.folder, onMenu: onRowContextMenu, menuItems: rowMenu }}>
             <MountTree
               rows={rows}
               folder={view.folder}
@@ -332,24 +345,6 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       )}
       {dialog}
     </div>
-  )
-}
-
-function IconButton({
-  label,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string
-  disabled?: boolean
-  onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void
-  children: ReactNode
-}) {
-  return (
-    <button type="button" className={ICON_BUTTON} aria-label={label} title={label} disabled={disabled} onClick={onClick}>
-      {children}
-    </button>
   )
 }
 
@@ -454,7 +449,14 @@ function MountTree({
   return (
     <div
       ref={boxRef}
-      className="min-h-0 flex-1"
+      className="@container min-h-0 flex-1"
+      // react-arborist stops a row's focus event before its own listener, so a focus that comes back straight to the focused row (a menu
+      //   opened from it closes, the window is activated again) leaves the tree drawn as unfocused.
+      onFocusCapture={e => {
+        const tree = treeRef.current
+        const back = e.target.querySelector<HTMLElement>(':scope > [data-library-tree-row]')?.dataset.libraryTreeRow
+        if (tree && !tree.hasFocus && back !== undefined && back === tree.focusedNode?.id) tree.onFocus()
+      }}
       onKeyDown={e => {
         const focused = treeRef.current?.focusedNode
         if (!focused) return
@@ -512,20 +514,21 @@ function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
   const cue = row.mount ? mountStateCue(row.mount.state, row.mount.state_why) : null
   const Icon = rowIcon(row)
   const Toggle = node.isOpen ? ChevronDown : ChevronRight
+  const rowRef = useRef<HTMLDivElement>(null)
   return (
     <div
+      ref={rowRef}
       data-library-tree-row={row.id}
       data-selected={selected ? 'true' : 'false'}
-      className="flex items-center gap-1 whitespace-nowrap hover:bg-[var(--row-hover-bg)]"
+      // C11 · R10: the selection stays when the focus leaves the tree, drawn with the inactive fill.
+      className={`flex h-full items-center gap-1.5 rounded-[var(--radius-control)] pr-1 whitespace-nowrap hover:bg-[var(--row-hover-bg)]${
+        selected ? (tree.hasFocus ? ' row-selected' : ' row-selected-inactive') : ''
+      }`}
       title={cue ? (cue.tooltip ?? undefined) : (row.mount?.path ?? undefined)}
       style={{
         ...style,
-        paddingLeft: node.level * INDENT,
-        // C11 · R10: the selection stays when the focus leaves the tree, drawn with the inactive fill.
-        ...(selected
-          ? { background: tree.hasFocus ? 'var(--row-selected-bg)' : 'var(--row-selected-inactive-bg)', fontWeight: 'var(--row-selected-font-weight)' }
-          : {}),
-        ...(node.isFocused && tree.hasFocus ? { outline: 'var(--row-focus-outline)', outlineOffset: -1 } : {}),
+        paddingLeft: 4 + node.level * INDENT,
+        ...(node.isFocused && tree.hasFocus ? { outline: 'var(--row-focus-outline)', outlineOffset: -2 } : {}),
         ...(cue ? { color: 'var(--cue-warning)' } : {}),
         cursor: 'pointer',
         userSelect: 'none',
@@ -535,20 +538,38 @@ function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
       <span
         aria-hidden="true"
         {...(node.isInternal ? { 'data-library-tree-toggle': '' } : {})}
-        className="flex w-3.5 shrink-0 justify-center"
+        className="flex h-full w-4 shrink-0 items-center justify-center"
         onClick={e => {
           if (!node.isInternal) return
           e.stopPropagation()
           node.toggle()
         }}
       >
-        {node.isInternal && <Toggle size={12} />}
+        {node.isInternal && <Toggle size={16} />}
       </span>
-      <Icon size={14} aria-hidden="true" className="shrink-0" />
+      <Icon size={16} aria-hidden="true" className="shrink-0" />
       <span className="truncate">{row.name}</span>
       {cue && (
         <span className="shrink-0" data-library-mount-cue="">
           ⚠ {cue.label}
+        </span>
+      )}
+      {handlers && (
+        <span
+          // In a narrow pane only on the row under the pointer, or with its menu open (Chrome's side panel lists), so the names keep their room.
+          className="ml-auto flex @max-[200px]:[[data-library-tree-row]:not(:hover)_&:not(:has([aria-expanded=true]))]:hidden"
+        >
+          <RowMenu
+            small
+            items={handlers.menuItems(row)}
+            // The tree takes the focus next, on this row.
+            onOpen={() => node.focus()}
+            label={t('ui.moreActionsFor', { name: row.name })}
+            markerPrefix="library-tree-menu"
+            // The tree moves through its rows by itself and holds the focus for them.
+            tabIndex={-1}
+            returnFocusTo={() => rowRef.current?.closest<HTMLElement>('[role="tree"]') ?? null}
+          />
         </span>
       )}
     </div>

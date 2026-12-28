@@ -561,8 +561,8 @@ mod tests {
     #[test]
     fn a_themed_window_is_painted_with_the_themes_background_and_boots_on_that_theme() {
         for (theme, expected, wire) in [
-            (UiTheme::Dark, Color(0x0a, 0x0a, 0x0a, 255), "dark"),
-            (UiTheme::Light, Color(0xf5, 0xf5, 0xf5, 255), "light"),
+            (UiTheme::Dark, Color(0x1f, 0x1f, 0x1f, 255), "dark"),
+            (UiTheme::Light, Color(0xff, 0xff, 0xff, 255), "light"),
             (UiTheme::EInk, Color(0xff, 0xff, 0xff, 255), "e-ink"),
         ] {
             let mut painted = common();

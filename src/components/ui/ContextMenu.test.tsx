@@ -38,6 +38,20 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
     expect(behind).not.toHaveBeenCalled()
   })
 
+  it('a click or a double click inside the menu, on its padding or a submenu row too, does not reach the row it was opened from', () => {
+    const behind = vi.fn()
+    render(
+      <div onClick={behind} onDoubleClick={behind}>
+        <ContextMenu x={0} y={0} items={[{ id: 'new', label: 'New', children: [{ id: 'a', label: 'A' }] }]} onClose={() => {}} />
+      </div>,
+    )
+    for (const el of [document.querySelector('[role="menu"]')!, document.querySelector('[data-context-menu-container="new"] [role="menuitem"]')!]) {
+      fireEvent.click(el)
+      fireEvent.doubleClick(el)
+    }
+    expect(behind).not.toHaveBeenCalled()
+  })
+
   it("opened for a row's rectangle it sits under the row at its left edge, and above it — clear of the row — when there is no room below", () => {
     const menuSize = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.getAttribute('role') === 'menu' ? new DOMRect(0, 0, 150, 100) : new DOMRect(0, 0, 0, 0)
@@ -73,6 +87,26 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
     expect(run).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(document.querySelectorAll('[role="separator"]')).toHaveLength(1)
+  })
+
+  // The attribute is the behaviour: `uiParts.css` draws the red text from it.
+  it('a danger row is marked for the red look and runs like any other', () => {
+    const remove = vi.fn()
+    render(
+      <ContextMenu
+        x={0}
+        y={0}
+        items={[
+          { id: 'edit', label: 'Edit…' },
+          { id: 'remove', label: 'Remove…', danger: true, onSelect: remove },
+        ]}
+        onClose={() => {}}
+      />,
+    )
+    expect(row('edit').hasAttribute('data-danger')).toBe(false)
+    expect(row('remove').hasAttribute('data-danger')).toBe(true)
+    fireEvent.click(row('remove'))
+    expect(remove).toHaveBeenCalledTimes(1)
   })
 
   it('a check row is a menuitemcheckbox with its state; a plain row is a menuitem', () => {
@@ -314,6 +348,37 @@ describe('ContextMenu — keyboard', () => {
     expect(menu()).not.toBeNull()
     press('Escape')
     expect(menu()).toBeNull()
+  })
+
+  // React hears no focus event during a commit, so a focus given back only when the menu unmounts leaves the tree behind it drawn as unfocused.
+  it('Esc and a press outside give the focus back before the menu goes, so the opener hears it', async () => {
+    const heard = vi.fn()
+    function Owner() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <div tabIndex={0} onFocus={heard} onClick={() => setOpen(true)}>
+            open
+          </div>
+          {open ? <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={() => setOpen(false)} /> : null}
+        </>
+      )
+    }
+    const view = render(<Owner />)
+    const owner = view.getByText('open')
+    act(() => owner.focus())
+    for (const [how, close] of [
+      ['Esc', () => press('Escape')],
+      ['a press outside', () => fireEvent.mouseDown(document.body)],
+    ] as const) {
+      fireEvent.click(owner)
+      await nextFrame()
+      expect(document.activeElement, how).toBe(menu())
+      heard.mockClear()
+      close()
+      expect(menu(), how).toBeNull()
+      expect(heard, how).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('asks to close once: the focus going back to the opener is no second close', async () => {

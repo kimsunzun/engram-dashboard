@@ -1,8 +1,11 @@
-// Minimize dependencies: only a plain <button> + lucide icons, with no ui/button·cva·radix (our own implementation).
+// The copy button of a code block — inside the block, at its top right corner, shown on hover and on focus (VS Code, Zed: ADR-0546).
+// The shared button reads one context (`PressHoldContext`), which never changes outside a dialog — there is one button per code block.
 import { Check, Copy } from 'lucide-react'
 import { useCallback, useState } from 'react'
 
 import { t } from '../../../i18n'
+import { copyText } from '../../../lib/copyText'
+import { IconButton } from '../../ui/Button'
 
 const COPIED_MS = 1500
 
@@ -18,23 +21,22 @@ export function CopyButton({ getText, label = t('common.copy') }: CopyButtonProp
   const onClick = useCallback(() => {
     const text = getText()
     if (!text) return
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), COPIED_MS)
-      })
-      .catch((err) => console.warn('[chat/CopyButton] copy failed', err))
+    void copyText(text, 'chat/CopyButton').then((ok) => {
+      if (!ok) return
+      setCopied(true)
+      setTimeout(() => setCopied(false), COPIED_MS)
+    })
   }, [getText])
 
   return (
-    <button
-      type="button"
+    // Its own opaque fill: it lies over the end of a long first line.
+    <IconButton
+      small
+      label={copied ? t('common.copied') : label}
       onClick={onClick}
-      aria-label={copied ? t('common.copied') : label}
-      className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity rounded p-1 text-muted hover:text-foreground hover:bg-surface"
+      className="absolute top-1.5 right-1.5 border-button-border-raised bg-elevated opacity-0 transition-opacity group-hover:opacity-100 hover:bg-button-raised focus-visible:opacity-100"
     >
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-    </button>
+      {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+    </IconButton>
   )
 }

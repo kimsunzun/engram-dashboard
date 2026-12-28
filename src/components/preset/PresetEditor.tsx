@@ -30,10 +30,11 @@ import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { failureWhy } from '../../slots/library/detail/detailWords'
 import { onPresetRead, rereadPreset, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
+import { Button, IconButton } from '../ui/Button'
 import AgentTargetEditor, { type AgentTargetEdits } from './AgentTargetEditor'
 import { PRESET_CHECK_DELAY_MS, useDebounced } from './checkDelay'
 import { useDetailCard } from './DetailFlyout'
-import EditorSection from './EditorSection'
+import EditorSection, { EDITOR_TITLE } from './EditorSection'
 import { keyOf, ListRow, presetName, RowViewContext, statesOf, useRowFocus, type RowView } from './EditorRows'
 import FolderSection from './FolderSection'
 import {
@@ -146,8 +147,6 @@ function conflictSection(row: ProblemRow, root: string, lists: DraftLists): Draf
   }
   return null
 }
-
-const HEAD_BUTTON = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
 /**
  * The binding of this editor to the shell's draft of `path` — one per mount (Strict Mode's second run makes its own); `null` = none
@@ -316,6 +315,7 @@ function PresetTargetEditor({
     },
     gestures: card.gestures,
     relink: adding.relink,
+    relinkOpen: adding.relinkOpen,
     focusKey,
     flashKey,
     onFocused,
@@ -382,18 +382,11 @@ function PresetTargetEditor({
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         {/* ADR-0524 d2 · ui-rules R12: the lock before the name, apart from the document commands on the right. */}
         {lock ? (
-          <button
-            type="button"
-            className={HEAD_BUTTON}
-            aria-pressed={lock.locked}
-            aria-label={t('presetEditor.lock')}
-            title={t('presetEditor.lock')}
-            onClick={toggleLock}
-          >
-            {lock.locked ? <Lock size={14} aria-hidden="true" /> : <LockOpen size={14} aria-hidden="true" />}
-          </button>
+          <IconButton small label={t('presetEditor.lock')} aria-pressed={lock.locked} onClick={toggleLock}>
+            {lock.locked ? <Lock aria-hidden="true" /> : <LockOpen aria-hidden="true" />}
+          </IconButton>
         ) : null}
-        <h2 className="truncate font-semibold">{name}</h2>
+        <h2 className={EDITOR_TITLE}>{name}</h2>
         {dirty ? (
           <span aria-label={t('presetEditor.unsaved')} title={t('presetEditor.unsaved')} style={{ color: 'var(--cue-unsaved)' }}>
             ●
@@ -404,60 +397,33 @@ function PresetTargetEditor({
             {agents === 1 ? t('presetEditor.usedByOne') : t('presetEditor.usedBy', { n: String(agents) })}
           </span>
         ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {/* ADR-0503 d10: Graph at the head's right end, before undo (PRD OD6). */}
-          <button
-            type="button"
-            className={`flex items-center gap-0.5 ${HEAD_BUTTON}`}
-            title={t('graphLinks.showInGraph')}
-            onClick={showGraph}
-          >
-            <Network size={14} aria-hidden="true" />
+          <Button small title={t('graphLinks.showInGraph')} onClick={showGraph}>
+            <Network aria-hidden="true" />
             {t('graphLinks.graph')}
-          </button>
+          </Button>
           {!readOnly ? (
             <>
-              <button
-                type="button"
-                className={HEAD_BUTTON}
-                aria-label={undoTitle}
-                title={undoTitle}
-                disabled={view === null || !canUndo(view)}
-                onClick={() => keys.current.undo()}
-              >
-                <Undo2 size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={HEAD_BUTTON}
-                aria-label={redoTitle}
-                title={redoTitle}
-                disabled={view === null || !canRedo(view)}
-                onClick={() => keys.current.redo()}
-              >
-                <Redo2 size={14} aria-hidden="true" />
-              </button>
+              <IconButton small label={undoTitle} disabled={view === null || !canUndo(view)} onClick={() => keys.current.undo()}>
+                <Undo2 aria-hidden="true" />
+              </IconButton>
+              <IconButton small label={redoTitle} disabled={view === null || !canRedo(view)} onClick={() => keys.current.redo()}>
+                <Redo2 aria-hidden="true" />
+              </IconButton>
               {/* ui-rules R7: [Revert] in the right group before [Save], no confirm. */}
-              <button
-                type="button"
-                className={HEAD_BUTTON}
-                title={t('presetDrafts.revertTooltip')}
-                disabled={!dirty || saving}
-                style={{ border: '1px solid var(--border)' }}
-                onClick={doRevert}
-              >
+              <Button small title={t('presetDrafts.revertTooltip')} disabled={!dirty || saving} onClick={doRevert}>
                 {t('presetDrafts.revert')}
-              </button>
-              <button
-                type="button"
-                className={HEAD_BUTTON}
+              </Button>
+              <Button
+                small
+                kind="main"
                 title={withKey(t('presetEditor.save'), labels(PRESET_EDITOR_COMMANDS.save, chain))}
                 disabled={!dirty || saving}
-                style={dirty ? { color: 'var(--accent)', border: '1px solid var(--accent)' } : { border: '1px solid var(--border)' }}
                 onClick={doSave}
               >
                 {t('presetEditor.save')}
-              </button>
+              </Button>
             </>
           ) : null}
         </div>
@@ -480,15 +446,9 @@ function PresetTargetEditor({
       {bound?.saveFailure != null ? (
         <p role="alert" className="flex shrink-0 items-center gap-1" style={{ color: 'var(--cue-warning)' }}>
           <span className="min-w-0">{t('presetEditor.saveFailed', { why: bound.saveFailure })}</span>
-          <button
-            type="button"
-            className="shrink-0 rounded px-0.5 hover:bg-[var(--row-hover-bg)]"
-            aria-label={t('presetEditor.dismissFailure')}
-            title={t('presetEditor.dismissFailure')}
-            onClick={() => binding?.dismissSaveFailure()}
-          >
-            <X size={12} aria-hidden="true" />
-          </button>
+          <IconButton small label={t('presetEditor.dismissFailure')} onClick={() => binding?.dismissSaveFailure()}>
+            <X aria-hidden="true" />
+          </IconButton>
         </p>
       ) : null}
       {dirty && bound?.hint ? (

@@ -15,7 +15,7 @@
 //   - a conflict that only changes which backend a same-name skill loads on, inside an already-conflicting group, is not dimmed.
 //   - a candidate on a mount gone since the daemon's last scan is judged from its catalog until the next scan.
 //   - different spellings (case) of one path in a hand-written preset file are not dimmed as already added.
-// The popover is placed by `FloatingLayer` (ADR-0493) and closes on a press outside it, Esc in its field or a relink pick; the
+// The popover opens under the button pressed (`PopupSurface`, ADR-0493) and closes on a press outside it, Esc in it or a relink pick; the
 //   focus goes back to where it came from — the "+" button, the relinked row — else the editor root, never <body>, so the editor's
 //   keys (Ctrl+Z …) keep working right after. It also closes when its tab stops being shown, and then moves no focus. A relink carries
 //   the `root_generation` read when the popover opened.
@@ -43,15 +43,19 @@ import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { usePresetCandidates } from '../../slots/library/libraryQueries'
 import { useLibrarySelection } from '../../slots/library/libraryViewStore'
-import FloatingLayer from '../ui/FloatingLayer'
+import { Button } from '../ui/Button'
+import { DIMMED } from '../ui/dimmed'
 import type { Rect } from '../ui/floatingPlacement'
+import { useOpenerPress } from '../ui/openerPress'
+import { PopupSurface } from '../ui/PopupSurface'
+import { SoftDisabledButton } from '../ui/SoftDisabledButton'
 import { BUILT_IN_DEFAULT } from './agentTarget'
-import type { AddSelected } from './EditorSection'
+import type { AddSelected, SectionActions } from './EditorSection'
 import type { SelectedRow } from './PresetEditor'
 import { PRESET_CHECK_DELAY_MS, useDebounced } from './checkDelay'
 import { followReply, relinkReplyMap } from './draftReplies'
 import { entryArgs, type DraftEdit, type DraftLists, type DraftSection, type EntrySection } from './presetDraft'
-import SearchList, { type SearchRow } from './SearchList'
+import SearchList, { SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
 
 const SECTION_KINDS: Record<EntrySection, LibraryKind> = {
   presets: 'Preset',
@@ -192,16 +196,7 @@ export const RESULT_CLEAR_MS = 4000
 
 const BuiltInIcon = kindIcon('Preset')
 
-const POPOVER_STYLE: CSSProperties = {
-  width: 360,
-  padding: 6,
-  background: 'var(--bg-secondary)',
-  border: '1px solid var(--border)',
-  borderRadius: 4,
-  boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
-  boxSizing: 'border-box',
-  zIndex: 1000,
-}
+const POPOVER_STYLE: CSSProperties = { width: 360, padding: 8, zIndex: 1000 }
 
 export type AddItemsMode =
   /**
@@ -221,7 +216,7 @@ export type AddItemsMode =
 
 export interface AddItemsPopoverProps {
   section: EntrySection
-  /** The element rectangle it opens under. */
+  /** The rectangle of the button it opens under. */
   anchor: Rect
   mode: AddItemsMode
   /** `outside` = a press outside it, which may have put the focus somewhere itself; `tabHidden` = its tab is no longer shown. */
@@ -243,7 +238,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
   const label = t(SEARCH_LABELS[section])
   const heading = mode.kind === 'relink' ? t('presetEditorC.replaceWith', { name: lastPart(mode.from) }) : null
   return (
-    <FloatingLayer
+    <PopupSurface
       ref={ref}
       anchor={{ kind: 'side', rect: anchor, side: 'bottom' }}
       role="dialog"
@@ -255,7 +250,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
     >
-      {heading !== null ? <p className="px-1 pb-1 font-semibold">{heading}</p> : null}
+      {heading !== null ? <p className="px-1 pb-2 text-[13px] leading-5 font-semibold">{heading}</p> : null}
       {mode.kind === 'add' && mode.builtIn !== undefined ? (
         <BuiltInGroup
           onPick={mode.builtIn.pick}
@@ -290,7 +285,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
           onEscape={() => onClose('escape')}
         />
       )}
-    </FloatingLayer>
+    </PopupSurface>
   )
 }
 
@@ -303,15 +298,16 @@ function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) |
   const added = onPick === null
   return (
     <div role="group" aria-label={label} className="flex min-w-0 flex-col pb-1">
-      <p className="px-1 text-muted">{label}</p>
-      <button
-        type="button"
+      <p className="px-2 pb-0.5 text-muted">{label}</p>
+      <SoftDisabledButton
         data-builtin-default=""
-        // aria-disabled, not disabled: a disabled button would drop a focus it holds to <body>.
-        aria-disabled={added ? true : undefined}
+        disabled={added}
         title={added ? t('presetEditorC.alreadyAdded') : BUILT_IN_DEFAULT}
-        className="flex min-w-0 items-center gap-1 rounded px-1 text-left hover:bg-[var(--row-hover-bg)]"
-        style={added ? { opacity: 0.5 } : undefined}
+        className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-left hover:bg-[var(--row-hover-bg)]"
+        style={{
+          height: SEARCH_ROW_HEIGHT,
+          ...(added ? DIMMED : {}),
+        }}
         // A press keeps the focus in the search field, as a result row's does.
         onMouseDown={e => e.preventDefault()}
         onClick={() => {
@@ -325,30 +321,33 @@ function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) |
           onEscape()
         }}
       >
-        <BuiltInIcon size={14} aria-hidden="true" className="shrink-0" />
+        <BuiltInIcon size={16} aria-hidden="true" className="shrink-0" />
         <span className="shrink-0 truncate">{t('presetEditorC.pickerDefault')}</span>
         <span className="min-w-0 flex-1 truncate text-muted">{t('agentPresets.defaultDescription')}</span>
         {added ? <span className="shrink-0 text-muted">{t('presetEditorC.alreadyAdded')}</span> : null}
-      </button>
+      </SoftDisabledButton>
     </div>
   )
 }
 
-/** The [Relink] button of a not-found row (R19). */
-export function RelinkButton({ name, onOpen }: { name: string; onOpen: (anchor: Element) => void }) {
+/** The [Relink] button of a not-found row (R19); `open` = its popover is. */
+export function RelinkButton({ name, open, onOpen }: { name: string; open: boolean; onOpen: (anchor: Element) => void }) {
+  const opener = useOpenerPress(open)
   return (
-    <button
-      type="button"
+    <Button
+      small
       aria-label={t('presetEditorC.relinkLabel', { name })}
-      className="shrink-0 rounded px-1 hover:bg-[var(--row-hover-bg)]"
-      style={{ border: '1px solid var(--border)' }}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      onPointerDown={opener.onPointerDown}
       onClick={e => {
         e.stopPropagation()
+        if (opener.closes(e)) return
         onOpen(e.currentTarget)
       }}
     >
       {t('presetEditorC.relink')}
-    </button>
+    </Button>
   )
 }
 
@@ -408,9 +407,11 @@ export type PresetAddingInput = {
 
 export interface PresetAdding {
   /** "+" and "⇐" for a section header (`EditorSection`); none for folders (piece E) or a read-only editor. */
-  sectionProps: (section: DraftSection) => { onAdd?: () => void; addSelected?: AddSelected }
+  sectionProps: (section: DraftSection) => SectionActions
   /** Opens the relink popover for a not-found row, under `anchor`; `null` in a read-only editor. */
   relink: ((section: DraftSection, path: string, anchor: Element) => void) | null
+  /** The relink popover of that row is open. */
+  relinkOpen: (section: DraftSection, path: string) => boolean
   /** The open popover and the result line of the last ⇐ or relink — rendered once, under the problem list. */
   layer: ReactNode
   /** The next edit: the result line goes. */
@@ -503,8 +504,9 @@ export function usePresetAdding({
   }
 
   const openAdd = (section: EntrySection) => {
-    const header = rootRef.current?.querySelector(`[data-editor-section="${section}"]`)?.firstElementChild
-    if (!header) return
+    // The section's first button is its "+".
+    const plus = rootRef.current?.querySelector(`[data-editor-section="${section}"] button`)
+    if (!plus) return
     setResult(null)
     const shown = latest.current.lists
     // ADR-0524 d5: one check per opening — only presets and skills can close a cycle or bring a conflict.
@@ -512,11 +514,10 @@ export function usePresetAdding({
       draft && presetPath !== null && shown !== null && (section === 'presets' || section === 'skills')
         ? { path: presetPath, ...entryArgs(shown), candidates: { section, paths: null } }
         : null
-    // The header's first button is its "+".
     setPopover({
       section,
-      anchor: header.getBoundingClientRect(),
-      back: header.querySelector('button'),
+      anchor: plus.getBoundingClientRect(),
+      back: plus,
       relink: null,
       after: { current: insertionPoint(section) },
       check,
@@ -650,10 +651,15 @@ export function usePresetAdding({
     // focusBack reads only the stable root ref besides `back`.
     [back],
   )
-  const sectionProps = (section: DraftSection): { onAdd?: () => void; addSelected?: AddSelected } => {
+  const sectionProps = (section: DraftSection): SectionActions => {
     if (readOnly || !isEntrySection(section)) return {}
-    return { onAdd: () => openAdd(section), addSelected: addSelectedOf(section) }
+    return {
+      onAdd: () => openAdd(section),
+      addOpen: popover !== null && popover.relink === null && popover.section === section,
+      addSelected: addSelectedOf(section),
+    }
   }
+  const relinkOpen = (section: DraftSection, path: string) => popover !== null && popover.section === section && popover.relink?.from === path
 
   // ADR-0524 d5: the popover's dims — the blocked rows of its opening's answer, while that answer holds.
   const popoverCheck = usePresetCandidates(popover?.check ?? null)
@@ -693,6 +699,7 @@ export function usePresetAdding({
   return {
     sectionProps,
     relink: readOnly ? null : openRelink,
+    relinkOpen,
     layer: (
       <>
         {result !== null ? (

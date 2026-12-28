@@ -1,7 +1,7 @@
 # ADR-0018: Empty-shell (reserved) agent = the tree representation of a saved profile + double-click activation (frontend merge, no backend change)
 
-- Status: Accepted (2026-06-16, basis: the dashboard4 session conversation — the user presented the concept, then delegated after adversarial review)
-- Related: ADR-0016(lifetime model: saved = kept alive · spawn separated) · ADR-0007(epoch resubscribe) · ADR-0017(shells are not persisted) · `agent/profile.rs` · `commands/profile.rs` · `src/components/agent/AgentTree.tsx` · `src/store/agentStore.ts`
+- Status: Accepted (2026-06-16, basis: the dashboard4 session conversation — the user presented the concept, then delegated after adversarial review) · partly replaced by ADR-0550 (decision 3 tree contents and an agent made in the menu)
+- Related: ADR-0016(lifetime model: saved = kept alive · spawn separated) · ADR-0007(epoch resubscribe) · ADR-0017(shells are not persisted) · `agent/profile.rs` · `commands/profile.rs` · `src/components/agent/AgentTree.tsx` · `src/store/agentStore.ts` · Amended by ADR-0550 (decision 3 tree contents and an agent made in the menu)
 - Scope: decide the implementation approach for the UX "split a plan document across N agents, but do not spawn them all at once; reserve them as empty shells → the user activates them one by one with a double-click". **Frontend only, zero backend/protocol changes.**
 
 ## Context

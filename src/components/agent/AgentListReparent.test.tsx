@@ -69,7 +69,7 @@ vi.mock('react-arborist', () => ({
     if (!captured.drawRows || Row === undefined) return null
     return (props.data ?? []).map(data => {
       const node = { id: data.id, data, level: 0, isOpen: true } as unknown as NodeRendererProps<AgentTreeNode>['node']
-      return <Row key={data.id} node={node} style={{}} tree={null as never} />
+      return <Row key={data.id} node={node} style={{}} tree={{ hasFocus: false } as never} />
     })
   },
 }))
@@ -78,6 +78,7 @@ import { OutcomeUnknownError } from '../../api/agentClient'
 import { t } from '../../i18n'
 import AgentList from './AgentList'
 import { useAgentStore } from '../../store/agentStore'
+import { usePeerStore } from '../../store/peerStore'
 import type { AgentProfile } from '../../api/types'
 
 function profile(id: string, cwd: string, createdAt = 0, parentId: string | null = null): AgentProfile {
@@ -102,7 +103,7 @@ type FakeNode = {
   id: string
   isRoot: boolean
   level: number
-  data: { hasProfile?: boolean; children?: unknown[] }
+  data: { kind?: string; hasProfile?: boolean; children?: unknown[] }
   parent: FakeNode | null
 }
 // Internal root pseudo-node (what react-arborist canDrop passes on a root drop — data={id:ROOT_ID}, level=-1).
@@ -138,6 +139,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   useAgentStore.setState({ agents: [], profiles: [], selectedAgentId: null })
+  usePeerStore.setState({ listedPcs: [], agentsByPc: new Map() })
 })
 
 describe('drag reparent wiring (onMove → reparentProfile, ADR-0072 §5)', () => {
@@ -286,5 +288,50 @@ describe('drop guard (disableDrop, #1·#5 + the existing one-level cap)', () => 
     const childB = node('B', { parent: parentA, hasProfile: true })
     const parentC = node('C', { hasProfile: true })
     expect(callDrop(parentC, [childB])).toBe(false)
+  })
+})
+
+// ADR-0550: with another PC listed the agents sit one level lower, under this PC's group, which stands for the root.
+describe('with groups by PC', () => {
+  const thisPc: FakeNode = { id: 'pc:this', isRoot: false, level: 0, data: { kind: 'pc', children: [] }, parent: rootNode }
+  const office: FakeNode = { id: 'pc:p1', isRoot: false, level: 0, data: { kind: 'pc', children: [] }, parent: rootNode }
+
+  function mountGrouped() {
+    usePeerStore.setState({
+      listedPcs: [{ id: 'p1', name: 'office', online: 'online' }],
+      agentsByPc: new Map([['p1', { id: 'p1', agents: [{ id: 'r', name: 'far', state: 'live' }], omitted: 1 }]]),
+    })
+    useAgentStore.setState({ profiles: [profile('A', 'C:/a', 1), profile('B', 'C:/b', 2, 'A')] })
+    render(<AgentList />)
+  }
+
+  it("a drop on this PC's group takes the parent off, as a root drop does", async () => {
+    mountGrouped()
+    await act(async () => {
+      captured.onMove!(moveArgs('B', 'pc:this'))
+      await Promise.resolve()
+    })
+    expect(clientMock.reparentProfile).toHaveBeenCalledWith('B', null)
+  })
+
+  it('the guards count from this PC: a top agent takes a drop, its child does not, and staying at the top is no move', () => {
+    mountGrouped()
+    const a = node('A', { parent: thisPc })
+    const b = node('B', { parent: a })
+    const c = node('C', { parent: thisPc })
+    expect(callDrop(a, [c])).toBe(false)
+    expect(callDrop(b, [c])).toBe(true)
+    expect(callDrop(thisPc, [b])).toBe(false)
+    expect(callDrop(thisPc, [c])).toBe(true)
+  })
+
+  it('another PC, its rows and the space beside the groups take no drop; a PC and its rows cannot be dragged', () => {
+    mountGrouped()
+    const b = node('B', { parent: node('A', { parent: thisPc }) })
+    const far: FakeNode = { id: 'pc:p1/r', isRoot: false, level: 1, data: { kind: 'remote', children: [] }, parent: office }
+    expect(callDrop(office, [b])).toBe(true)
+    expect(callDrop(far, [b])).toBe(true)
+    expect(callDrop(rootNode, [b])).toBe(true)
+    for (const kind of ['pc', 'remote', 'more']) expect(captured.disableDrag!({ kind, children: [] }), kind).toBe(true)
   })
 })

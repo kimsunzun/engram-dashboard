@@ -53,10 +53,12 @@ import {
   resetLibraryViewStoreForTest,
 } from '../../slots/library/libraryViewStore'
 import { RelinkButton, RESULT_CLEAR_MS, usePresetAdding } from './AddItemsPopover'
+import { ANCHOR_GAP } from '../ui/floatingPlacement'
 import EditorSection from './EditorSection'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, type SelectedRow } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
 import { TabShownContext } from '../ui/tabShown'
+import { pressButton } from '../ui/testing/pressButton'
 import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
 
@@ -123,7 +125,7 @@ function Harness({ start, selected = null, readOnly = false }: { start: DraftLis
             // Keyed by place, as the editor's rows: a relinked row keeps its element.
             <div key={index} role="listitem" tabIndex={0} aria-label={e.path}>
               {e.path}
-              {adding.relink ? <RelinkButton name={e.path} onOpen={anchor => adding.relink!(section, e.path, anchor)} /> : null}
+              {adding.relink ? <RelinkButton name={e.path} open={adding.relinkOpen(section, e.path)} onOpen={anchor => adding.relink!(section, e.path, anchor)} /> : null}
             </div>
           ))}
         </EditorSection>
@@ -332,12 +334,12 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     expect(candidateCalls()).toEqual([
       expect.objectContaining({ path: ROOT, skills: [{ path: 'team/b', harness: null }], candidates: { section: null, paths: ['team/a'] } }),
     ])
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('skills').title).toBe('Add selected skill')
     held.resolve()
     await advance()
-    expect(addSelected('skills').disabled).toBe(false)
-    expect(addSelected('instructions').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBeNull()
+    expect(addSelected('instructions').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('instructions').title).toBe('Another kind of item')
   })
 
@@ -346,7 +348,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     states = viewStates(1, [[2, [], []]])
     await mount({ start: lists() })
     await checked()
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('skills').title).toBe('Select a skill in a library slot first')
     expect(candidateCalls()).toEqual([])
   })
@@ -382,13 +384,13 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     states = viewStates(1, [[1, [ROOT], ['preset']]])
     await mount({ start: lists() })
     await checked()
-    expect(addSelected('presets').disabled).toBe(true)
+    expect(addSelected('presets').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('presets').title).toBe('A preset cannot include itself')
     selectionNotice(5, [[2, ['team/q.yaml', 'team/r.yaml'], ['preset']]])
     // A new source: the old answer does not count — off with its usual words until the new one lands.
     expect(addSelected('presets').title).toBe('Add selected preset')
     await checked()
-    expect(addSelected('presets').disabled).toBe(true)
+    expect(addSelected('presets').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('presets').title).toBe('Would create a cycle · Conflicts with s')
   })
 
@@ -397,7 +399,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     states = viewStates(1, [[2, ['team/x'], ['skill']]])
     await mount({ start: lists() })
     await checked()
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('skills').title).toBe('The selection could not be checked: its library folder cannot be read')
   })
 
@@ -413,10 +415,10 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     await checked()
     selectionNotice(5, [[2, ['team/y'], ['skill']]])
     await checked()
-    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBeNull()
     first.resolve()
     await advance()
-    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBeNull()
     expect(addSelected('skills').title).toBe('Add selected skill')
   })
 
@@ -438,7 +440,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     await signal()
     await advance()
     expect(candidateCalls()).toHaveLength(2)
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('skills').title).toBe('Add selected skill')
     again.resolve()
     await advance()
@@ -464,11 +466,11 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     expect(addSelected('skills').title).toBe('The selection could not be checked: its library folder cannot be read')
     fail = false
     selectionNotice(5, next[0] === 2 ? [next] : [next, [2, ['team/x'], ['skill'], 4]])
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('skills').title).toBe('Add selected skill')
     await checked()
     expect(candidateCalls()).toHaveLength(2)
-    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBeNull()
   })
 
   it("after the old source's answer settled, a new source keeps ⇐ off through the debounce — its paths cannot go in early", async () => {
@@ -476,17 +478,17 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     states = viewStates(1, [[2, ['team/x'], ['skill'], 4]])
     await mount({ start: lists() })
     await checked()
-    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBeNull()
     selectionNotice(5, [[3, ['team/x'], ['skill'], 5]])
     await advance(PRESET_CHECK_DELAY_MS - 1)
     expect(candidateCalls()).toHaveLength(1)
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(addSelected('skills'))
     expect(shown.skills).toEqual([])
     await advance(1)
     await advance()
     expect(candidateCalls()).toHaveLength(2)
-    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBeNull()
   })
 
   it('once its add is drawn, ⇐ is off as already added', async () => {
@@ -496,7 +498,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     await checked()
     fireEvent.click(addSelected('skills'))
     expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
-    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').getAttribute('aria-disabled')).toBe('true')
     expect(addSelected('skills').title).toBe('Already added')
   })
 })
@@ -568,6 +570,22 @@ describe('"+" — the add popover', () => {
     expect(option('x').getAttribute('aria-disabled')).toBe('true')
   })
 
+  it('opens under its "+", not under the section title at the other end of the head', async () => {
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('aria-label') === 'Add to skills') return new DOMRect(500, 100, 24, 24)
+      if (this.getAttribute('role') === 'dialog') return new DOMRect(0, 0, 360, 200)
+      return new DOMRect(0, 0, 0, 0)
+    })
+    try {
+      await mount({ start: lists() })
+      fireEvent.click(screen.getByRole('button', { name: 'Add to skills' }))
+      const { left, top } = screen.getByRole('dialog', { name: 'Search skills' }).style
+      expect([left, top]).toEqual(['500px', `${124 + ANCHOR_GAP}px`])
+    } finally {
+      rects.mockRestore()
+    }
+  })
+
   it('a preset cannot pick itself', async () => {
     listRows = [searchRow(ROOT, 'Preset'), searchRow('team/q.yaml', 'Preset')]
     await mount({ start: lists() })
@@ -618,6 +636,22 @@ describe('"+" — the add popover', () => {
     // `hidden`: closed, not merely undrawn with its tab.
     expect(screen.queryByRole('dialog', { hidden: true })).toBeNull()
     expect(view.container.contains(document.activeElement)).toBe(false)
+  })
+
+  it.each(['Add to skills', 'Relink team/gone'])('"%s": a second press closes it, the next one opens it, and only this button says it is open', async name => {
+    await mount({ start: lists({ skills: [entry('team/gone')] }) })
+    const button = screen.getByRole('button', { name })
+    const popup = () => screen.queryByRole('dialog')
+    const open = () => screen.getAllByRole('button').filter(b => b.getAttribute('aria-expanded') === 'true')
+    expect([button.getAttribute('aria-haspopup'), button.getAttribute('aria-expanded')]).toEqual(['dialog', 'false'])
+    pressButton(button)
+    expect(popup()).not.toBeNull()
+    expect(open()).toEqual([button])
+    pressButton(button)
+    expect(popup()).toBeNull()
+    expect(open()).toEqual([])
+    pressButton(button)
+    expect(popup()).not.toBeNull()
   })
 
   it('a right-click inside the popover does not reach the slot menu', async () => {

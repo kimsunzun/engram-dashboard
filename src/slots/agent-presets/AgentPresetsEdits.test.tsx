@@ -302,7 +302,7 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     answer('agent.attachPreset', { applied: ['team/c.yaml'], skipped: [], view: agentView({ presets: [A, B, 'team/c.yaml'] }) })
     await mount()
     const fromLibrary = within(head()).getByRole('button', { name: 'Add selected preset' }) as HTMLButtonElement
-    expect(fromLibrary.disabled).toBe(false)
+    expect(fromLibrary.getAttribute('aria-disabled')).toBeNull()
     fireEvent.click(fromLibrary)
     await advance()
     expect(calls('agent.attachPreset')).toEqual([{ target: AGENT, presets: ['team/c.yaml'], after: null, root_generation: 7 }])
@@ -320,7 +320,7 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     shell.selection = selection
     await mount()
     const fromLibrary = within(head()).getByRole('button', { name: tooltip }) as HTMLButtonElement
-    expect(fromLibrary.disabled).toBe(off)
+    expect(fromLibrary.getAttribute('aria-disabled')).toBe(off ? 'true' : null)
   })
 
   // ADR-0524 d3: the lock is a library slot's — the agent preset slot has none.
@@ -817,7 +817,10 @@ describe('the pinned "Built in" group under "+"', () => {
     const popover = screen.getByRole('dialog', { name: 'Search presets' })
     const pinned = within(within(popover).getByRole('group', { name: 'Built in' })).getByRole('button', { name: /^Default \(built-in\)/ })
     expect(pinned.getAttribute('aria-disabled')).toBe('true')
+    // A key press on it does nothing, so the focus stays on it.
+    pinned.focus()
     fireEvent.click(pinned)
+    expect(document.activeElement).toBe(pinned)
     fireEvent.change(within(popover).getByRole('searchbox'), { target: { value: 'default' } })
     await advance(SEARCH_DELAY_MS)
     await advance()

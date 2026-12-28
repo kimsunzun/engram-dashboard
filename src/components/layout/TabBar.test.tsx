@@ -30,8 +30,6 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'ma
 vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.Engram.Test' }))
 
 import TabBar from './TabBar'
-// ADR-0462: registers `settings.open`, which the ⚙ button runs.
-import '../../commands/settingsCommands'
 // Registers `tab.close` and `tab.create`, whose keys the close and + tooltips show.
 import '../../commands/tabCommands'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
@@ -151,24 +149,6 @@ describe('TabBar', () => {
     const { onCreate } = renderBar()
     fireEvent.click(screen.getByTestId('tab-add'))
     expect(onCreate).toHaveBeenCalledTimes(1)
-  })
-
-  // ADR-0462
-  it('⚙ click → settings.open → invoke open_settings with no tab (a reused settings slot keeps its tab)', () => {
-    renderBar('v1')
-    invokeMock.mockClear()
-    fireEvent.click(screen.getByTestId('tab-settings'))
-    expect(invokeMock).toHaveBeenCalledWith('open_settings', { tab: null })
-    expect(invokeMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('⚙ sits after the tab row — outside the strip measure and the tab drag zone — and is not a window drag spot', () => {
-    renderBar('v1')
-    const gear = screen.getByTestId('tab-settings')
-    expect(screen.getByTestId('tab-strip-row').contains(gear)).toBe(false)
-    expect(screen.getByTestId('tab-bar').lastElementChild).toBe(gear)
-    expect(gear.hasAttribute('data-tauri-drag-region')).toBe(false)
-    expect(gear.getAttribute('aria-label')).toBe('Open settings')
   })
 
   it('tab × click → onClose(that view id) · pressing × is not a head press (no switch)', () => {
@@ -1582,7 +1562,7 @@ describe('TabBar — a refused rename', () => {
   })
 })
 
-// R12: the close, + and ⚙ tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
+// R12: the close and + tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
 describe('TabBar — key labels in tooltips', () => {
   const renderWith = (keybindings: KeybindingsClient) =>
     render(
@@ -1594,7 +1574,6 @@ describe('TabBar — key labels in tooltips', () => {
     renderWith(fakeKeybindingsClient(null).client)
     expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
     expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
-    expect(screen.getByTestId('tab-settings').title).toBe(t('settings.open'))
   })
 
   it('a bound key follows the title in the tooltip format "Title (Ctrl+T)"', () => {
@@ -1603,28 +1582,35 @@ describe('TabBar — key labels in tooltips', () => {
         keybindingsSnapshot(1, [
           { key: 'ctrl+w', area: 'tabbar', command: 'tab.close' },
           { key: 'ctrl+t', command: 'tab.create' },
-          { key: 'ctrl+shift+s', command: 'settings.open' },
         ]),
       ).client,
     )
     expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
     expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
-    expect(screen.getByTestId('tab-settings').title).toBe(`${t('settings.open')} (Ctrl+Shift+S)`)
   })
 
-  it('the tab bar\'s own row is shown before a global one, and a key a tabbar row takes for another command is not shown', () => {
+  it('the tab bar\'s own row is shown before a global one', () => {
     renderWith(
       fakeKeybindingsClient(
         keybindingsSnapshot(1, [
           { key: 'ctrl+n', area: 'tabbar', command: 'tab.create' },
           { key: 'ctrl+t', command: 'tab.create' },
-          { key: 'ctrl+shift+s', command: 'settings.open' },
-          { key: 'ctrl+shift+s', area: 'tabbar', command: 'tab.close' },
         ]),
       ).client,
     )
     expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+N)`)
-    expect(screen.getByTestId('tab-settings').title).toBe(t('settings.open'))
+  })
+
+  it('a key a tabbar row takes for another command is not shown', () => {
+    renderWith(
+      fakeKeybindingsClient(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+shift+s', command: 'tab.create' },
+          { key: 'ctrl+shift+s', area: 'tabbar', command: 'tab.close' },
+        ]),
+      ).client,
+    )
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
     expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+Shift+S)`)
   })
 

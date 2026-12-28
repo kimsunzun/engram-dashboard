@@ -35,6 +35,9 @@ vi.mock('../../../api/clientFactory', () => ({
 
 import { settingsClient } from '../../../api/settingsClient'
 import { t } from '../../../i18n'
+import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
+import LeavePrompt from '../LeavePrompt'
+import { SettingsPanelHost } from '../SettingsPanelHost'
 import AgentsTab from './AgentsTab'
 
 let rev = 0
@@ -67,15 +70,16 @@ describe('AgentsTab', () => {
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
   })
 
-  it('shows the confirmation section and the preset attached to new agents with its grey line and its picker', async () => {
+  it('shows the confirmation section and the preset attached to new agents with its line and its picker', async () => {
     render(<AgentsTab />)
     expect(screen.getByRole('region', { name: t('settings.confirmations') })).toBeTruthy()
-    const presetSection = screen.getByRole('region', { name: t('settings.newAgentPreset') })
-    expect(screen.getByTestId('settings-new-agent-preset').textContent).toBe(t('presetEditorC.pickerHint'))
+    const presetSection = screen.getByRole('region', { name: t('settings.newAgents') })
+    expect(presetSection.textContent).toContain(t('settings.newAgentPreset') + t('presetEditorC.pickerHint'))
     const picker = screen.getByTestId('new-agent-preset-button')
     expect(presetSection.contains(picker)).toBe(true)
     await waitFor(() => expect(picker.textContent).toContain(t('presetEditorC.pickerDefault')))
-    expect(button().textContent).toBe(t('settings.resetHidden'))
+    expect(button().textContent).toBe(t('settings.reset'))
+    expect(screen.getByTestId('settings-reset').textContent).toContain(t('settings.resetHidden'))
   })
 
   it('with none hidden the button is disabled and says "None hidden"', () => {
@@ -124,15 +128,66 @@ describe('AgentsTab', () => {
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
   })
 
-  it('a refused reset shows the reason under the button and leaves it usable', async () => {
+  it('a leave of the panel waits for the reset, the button off until its answer, and says why it was refused in the words of the row', async () => {
     push('detach-default')
-    render(<AgentsTab />)
-    ipc.invoke.mockImplementationOnce(async () => {
-      throw 'could not write the settings file: disk full'
-    })
+    render(
+      <SettingsPanelHost slotId="s1">
+        <AgentsTab />
+        <LeavePrompt label="main" />
+      </SettingsPanelHost>,
+    )
+    let refuse = (_why: string) => {}
+    ipc.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
     fireEvent.click(button())
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
-    expect(off()).toBe(false)
+    expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([1, true])
+    await act(async () => void confirmLeave(['s1']))
+    await act(async () => refuse('disk full'))
+    const line = t('settings.resetFailed', { error: 'disk full' })
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
+    expect(screen.getByTestId('settings-reset').textContent).toContain(line)
+    act(() => askedLeave()!.settle(false))
+    expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([0, false])
+  })
+
+  // ADR-0519: logged under the name of this action.
+  it('a refused reset shows the reason in its row, is logged once and leaves the button usable; the line goes once none is hidden', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      push('detach-default')
+      render(<AgentsTab />)
+      ipc.invoke.mockImplementationOnce(async () => {
+        throw 'could not write the settings file: disk full'
+      })
+      fireEvent.click(button())
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
+      expect(off()).toBe(false)
+      expect(warn.mock.calls).toEqual([['[resetHidden] refused:', JSON.stringify('could not write the settings file: disk full')]])
+      push('detach-default,mount-remove')
+      expect(screen.queryByRole('alert')).not.toBeNull()
+      push('')
+      expect(screen.queryByRole('alert')).toBeNull()
+      push('detach-default')
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('none hidden any more by the time the refusal comes: no line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      push('detach-default')
+      render(<AgentsTab />)
+      let refuse = (_why: string) => {}
+      ipc.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
+      fireEvent.click(button())
+      push('')
+      await act(async () => refuse('disk full'))
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

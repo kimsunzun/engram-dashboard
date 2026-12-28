@@ -17,6 +17,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
@@ -331,6 +332,15 @@ export class TauriTransport implements Transport {
           })
         }),
       )
+      // ADR-0550: the other PCs' agent rows — the protocol `PeerAgents` as is, to every window (any can show an agent tree).
+      registered.push(
+        await listen<unknown>('peer-agents-updated', (e) => {
+          this.messageCb?.({
+            kind: 'control',
+            event: { PeerAgentsUpdated: { agents: e.payload } },
+          })
+        }),
+      )
       // ★Connection state sync (single source of truth)★: the Rust connection task emits this on a transition (connected/reconnecting/down); the frontend changes state only through it.
       //
       // ★Output Channel registration = this single transition path (Fix-C ④)★: on a non-connected → connected transition it calls registerOutputChannel — the first connection and
@@ -571,6 +581,12 @@ export class TauriTransport implements Transport {
   async getCachedPeerState(): Promise<PeerState | null> {
     if (this.unlisten.length === 0) return null
     return (await invoke<PeerState | null>('peer_state_cached')) ?? null
+  }
+
+  // The same rule for `peer-agents-updated`.
+  async getCachedPeerAgents(): Promise<PeerAgents | null> {
+    if (this.unlisten.length === 0) return null
+    return (await invoke<PeerAgents | null>('peer_agents_cached')) ?? null
   }
 
   // Generation guard (Fix-C ①): generation++ makes an in-flight doConnect stale. connectPromise=null lets the next ensureReady/start connect anew (closedByUser blocks it, but start resets it).

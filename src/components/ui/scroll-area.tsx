@@ -45,6 +45,8 @@ export interface ScrollAreaProps {
   viewportClassName?: string
   style?: React.CSSProperties
   viewportStyle?: React.CSSProperties
+  /** `-1` lets the caller put the focus on the scrolling box, so the arrow and Page keys scroll it — a popup whose focus would otherwise sit on the frame around it. */
+  viewportTabIndex?: number
   /** When a horizontal list/code view appears, extend here (keep the single seam). */
   orientation?: 'vertical' | 'horizontal'
   /** Marker to check mount presence and target in cdp eval and tests. */
@@ -54,7 +56,7 @@ export interface ScrollAreaProps {
 // ADR-0053: the ref is forwarded to the Viewport (the real scroll node) — RichSlot/DomSlot plug scroll-follow (ADR-0242)
 //   into this ref (header invariants above).
 export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function ScrollArea(
-  { children, className, viewportClassName, style, viewportStyle, orientation = 'vertical', ...rest },
+  { children, className, viewportClassName, style, viewportStyle, viewportTabIndex, orientation = 'vertical', ...rest },
   viewportRef,
 ) {
   return (
@@ -72,6 +74,7 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
         //   The Root gets height as a flex child (min-h-0 flex-1) and the Viewport fills it.
         className={cn('h-full w-full', viewportClassName)}
         style={viewportStyle}
+        tabIndex={viewportTabIndex}
       >
         {children}
       </RadixScrollArea.Viewport>

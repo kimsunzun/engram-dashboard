@@ -2,11 +2,12 @@
    (its `preset-editor` focus scope) holds the focus, itself or a control on it. Focus elsewhere in the editor (a section's "+", Save) is
    not the rows holding it. */
 
+@reference "../../styles/rowStates.css";
+
 [data-row-key][data-selected] {
-  background: var(--row-selected-inactive-bg);
-  font-weight: var(--row-selected-font-weight);
+  @apply row-selected-inactive-look;
 }
 
 [data-focus-scope='preset-editor']:has([data-row-key]:focus-within) [data-row-key][data-selected] {
-  background: var(--row-selected-bg);
+  @apply row-selected-look;
 }

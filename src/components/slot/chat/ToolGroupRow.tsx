@@ -2,9 +2,9 @@
 // ★No `ChatRow` rail inside★ (ADR-0051): the bundle is one rail row and rail positions are computed from the row list — a rail drawn per member would diverge the calculation and the DOM. Members come via `renderMember` — the row component lives inside `StructuredTextView`, and importing that file here would be circular.
 
 import { Fragment, memo, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Layers } from 'lucide-react'
+import { Layers } from 'lucide-react'
 
-import { cn } from '@/lib/utils'
+import { DisclosureButton } from '@/components/ui/DisclosureButton'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { chosenOpen, useToolGroupStore } from '../../../store/toolGroupStore'
@@ -35,8 +35,9 @@ export interface ToolGroupRowProps {
   onGroupToggle?: (isLast: boolean) => void
 }
 
+/** Counts take the quiet colour of the line; only a failure stands out here (a decline's colour is inline). */
 function toneClass(tone: SummaryTone): string | undefined {
-  return tone === 'error' ? 'text-red-500' : tone === 'default' ? 'text-foreground' : undefined
+  return tone === 'error' ? 'text-danger' : undefined
 }
 
 /**
@@ -91,26 +92,12 @@ export const ToolGroupRow = memo(function ToolGroupRow({
         data-tool-group-count={row.calls.length}
         data-tool-group-live={row.live ? '1' : '0'}
       >
-        <button
-          type="button"
-          onClick={toggle}
-          disabled={slotId === undefined}
-          aria-expanded={open}
-          className={cn(
-            'flex w-full items-center gap-2.5 select-none text-left',
-            slotId === undefined ? 'cursor-default' : 'cursor-pointer',
-          )}
-        >
-          {open ? (
-            <ChevronDown className="size-3.5 flex-none text-muted" />
-          ) : (
-            <ChevronRight className="size-3.5 flex-none text-muted" />
-          )}
-          <Layers className="size-3.5 flex-none text-foreground" />
-          <span className="truncate font-bold">
+        <DisclosureButton open={open} onClick={toggle} disabled={slotId === undefined}>
+          <Layers aria-hidden className="size-3 flex-none" />
+          <span className="truncate">
             {parts.map((part, i) => (
               <Fragment key={part.key}>
-                {i > 0 && <span className="text-muted"> · </span>}
+                {i > 0 && ' · '}
                 <span
                   className={toneClass(part.tone)}
                   style={part.tone === 'declined' ? { color: 'var(--status-blocked)' } : undefined}
@@ -122,9 +109,9 @@ export const ToolGroupRow = memo(function ToolGroupRow({
           </span>
           {/* ADR-0263: the progressive indicator is decided by `live`. It is put outside the summary area, so what gets cut at narrow width is the summary. */}
           {row.live && (
-            <span className="flex-none animate-pulse text-muted">{t('chat.toolGroupRunning')}</span>
+            <span className="flex-none animate-pulse">{t('chat.toolGroupRunning')}</span>
           )}
-        </button>
+        </DisclosureButton>
         {shown.length > 0 && (
           <div className="mt-1 border-l border-border pl-3">
             {shown.map((item) => (

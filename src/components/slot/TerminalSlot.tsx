@@ -10,6 +10,10 @@ import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
 import { SlotAbsenceCover } from './RuntimePanels'
 import { useAgentAbsence } from './useAgentAbsence'
 
+/** ADR-0546 decision 3: `--bg` and `--text` of the dark theme (`theme.css`), as literals: xterm paints on a canvas, and the terminal stays dark in every theme. */
+const TERMINAL_BACKGROUND = '#1f1f1f'
+const TERMINAL_FOREGROUND = '#ececec'
+
 interface TerminalSlotProps {
   /** Subscription key (ADR-0046) = slot id; two slots with the same agentId get independent subscriptions and progress. */
   viewId: string
@@ -53,7 +57,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       cursorStyle: 'bar',
       cursorInactiveStyle: 'bar',
       cursorBlink: true,
-      theme: { background: '#0a0a0a', foreground: '#e0e0e0', cursor: '#ffffff' },
+      theme: { background: TERMINAL_BACKGROUND, foreground: TERMINAL_FOREGROUND, cursor: '#ffffff' },
     })
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
@@ -317,7 +321,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         position: 'relative',
         boxSizing: 'border-box',
         padding: '4px 8px',        // Terminal left/right margin (wezterm style). Inset by the margin → FitAddon computes cols/rows at that size.
-        background: '#0a0a0a',     // Same as the terminal background (Terminal theme) → the margin is seamless
+        background: TERMINAL_BACKGROUND, // the margin is seamless
       }}
     >
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />

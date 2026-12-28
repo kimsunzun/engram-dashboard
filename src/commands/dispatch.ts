@@ -40,9 +40,12 @@ function outcomeWord(err: unknown): string {
   return isNoAnswer(err) ? 'no answer' : 'failed'
 }
 
-/** For a person's click that does not await the result: a failure is a warn line and a band naming the command, one band per command. */
+/**
+ * For a person's click that does not await the result: a failure is a warn line and a band naming the command, one band per command —
+ * only the warn line for a command that shows its failures itself (`showsFailures`).
+ */
 export function fireAndForget(id: string, args?: CommandArgs): void {
-  runGuarded(id, args, (err, how) => reportClickFailure(id, err, how))
+  runGuarded(id, args, (err, how) => (getCommand(id)?.showsFailures ? warnFailure : reportClickFailure)(id, err, how))
 }
 
 /**
@@ -80,12 +83,13 @@ function expectedFailure(id: string, err: unknown): boolean {
 /**
  * The keymap's run: as [`fireAndForget`] (human path, nothing propagates), with the key context handed to the run, and a failure —
  * sync throw or async reject — shown as a band naming the key, the command title and the error (a lost answer: that it may still finish), one band per key and command,
- * unless the command declares that failure expected (`quietKeyFailures`, ADR-0237), which keeps only the warn line.
+ * unless the command declares that failure expected (`quietKeyFailures`, ADR-0237) or shows its failures itself (`showsFailures`), which
+ * keeps only the warn line.
  */
 export function runFromKey(id: string, args: CommandArgs, key: KeyContext): void {
   const fail = (err: unknown): void => {
     console.warn(`[commands] '${id}' ${outcomeWord(err)} (key ${key.key}):`, loggable(err))
-    if (expectedFailure(id, err)) return
+    if (getCommand(id)?.showsFailures || expectedFailure(id, err)) return
     reportKeyFailure({ key: keyLabel(key.key), commandId: id, message: bandMessage(err) })
   }
   try {

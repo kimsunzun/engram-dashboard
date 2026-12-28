@@ -51,9 +51,10 @@ function mount(initial: RestoreStatusView, opts: { strict?: boolean } = {}) {
 
 const dialog = () => screen.queryByRole('alertdialog')
 const overlay = () => screen.queryByTestId('restore-overlay')
-/** Past the modal's input guard (ADR-0484) — only `performance` is faked, so the IPC fakes' promises run as before. */
-const pastGuard = () => vi.advanceTimersByTime(MODAL_GUARD_MS)
+/** Past the question's first second (ADR-0547) — the IPC fakes run on promises alone, which the fake clock leaves as they are. */
+const pastGuard = () => act(() => void vi.advanceTimersByTime(MODAL_GUARD_MS))
 const acceptBtn = () => screen.getByRole('button', { name: t('restore.accept') }) as HTMLButtonElement
+const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
 const rejectBtn = () => screen.getByRole('button', { name: t('restore.reject') }) as HTMLButtonElement
 
 function fireCtrlTab(target: EventTarget): KeyboardEvent {
@@ -66,7 +67,7 @@ let disposeKeys: (() => void) | null = null
 let shortcut: Mock<() => void>
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['performance'] })
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   __resetRegistryForTest()
   shortcut = vi.fn<() => void>()
   register({ id: 'tab.next', title: () => 'next', run: shortcut })
@@ -105,7 +106,7 @@ describe('RestoreModal — covers and blocks', () => {
     const observer = new MutationObserver(() => {
       if (overlay() === null || atCommit.length > 0) return
       fireCtrlTab(document.body)
-      atCommit.push(layer().hasAttribute('inert'), document.activeElement === acceptBtn(), shortcut.mock.calls.length)
+      atCommit.push(layer().hasAttribute('inert'), document.activeElement === dialog(), shortcut.mock.calls.length)
     })
     observer.observe(document.body, { childList: true })
     f.server.view = view('awaiting')
@@ -150,10 +151,10 @@ describe('RestoreModal — covers and blocks', () => {
     expect(earlier.hasAttribute('inert')).toBe(false)
   })
 
-  it('when a modal above it closes, the focus that fell outside comes back to 「restore previous screen」', async () => {
+  it('when a modal above it closes, the focus comes back to the dialog box, not to a button (ADR-0547)', async () => {
     mount(view('awaiting'))
     await settle()
-    expect(document.activeElement).toBe(acceptBtn())
+    acceptBtn().focus()
     function Above() {
       const ref = useRef<HTMLDivElement>(null)
       useModalLayer(ref)
@@ -169,7 +170,7 @@ describe('RestoreModal — covers and blocks', () => {
     const above = render(<Above />)
     ;(document.querySelector('[data-above-button]') as HTMLElement).focus()
     above.unmount()
-    expect(document.activeElement).toBe(acceptBtn())
+    expect(document.activeElement).toBe(dialog())
   })
 
   it('even with a load without a saves field (version mismatch with the shell) the modal shows — there is no guard ⅱ notice', async () => {
@@ -233,7 +234,7 @@ describe('RestoreModal — covers and blocks', () => {
     expect(shortcut).toHaveBeenCalledTimes(1)
   })
 
-  it('moves focus to the inner 「restore previous screen」 — also focus that was on an input beneath it', async () => {
+  it('moves focus to the dialog box, on no button (ADR-0547) — also focus that was on an input beneath it', async () => {
     const { f } = mount(view('none'))
     await settle()
     const under = screen.getByTestId('under-input')
@@ -243,14 +244,16 @@ describe('RestoreModal — covers and blocks', () => {
     f.server.view = view('awaiting')
     f.push('awaiting')
     await settle()
-    expect(document.activeElement).toBe(acceptBtn())
+    expect(document.activeElement).toBe(dialog())
   })
 
-  it('even pressing outside the buttons does not drop focus (mousedown default is prevented) — the button is still pressed as is', async () => {
+  it('a press outside the box does not take the focus out (its mousedown default is prevented); inside it stays native', async () => {
     mount(view('awaiting'))
     await settle()
     expect(fireEvent.mouseDown(overlay() as HTMLElement)).toBe(false)
-    expect(fireEvent.mouseDown(screen.getByRole('heading'))).toBe(false)
+    // The box takes the focus of a press on its text (`tabIndex` -1).
+    expect(fireEvent.mouseDown(screen.getByRole('heading'))).toBe(true)
+    expect(dialog()?.tabIndex).toBe(-1)
     expect(fireEvent.mouseDown(acceptBtn())).toBe(true)
   })
 
@@ -291,7 +294,7 @@ describe('RestoreModal — covers and blocks', () => {
     expect(dialog()).toBeNull()
   })
 
-  // ADR-0484: a guarded modal — it appears at startup, under a click aimed at something else.
+  // ADR-0547: it comes up by itself — it appears at startup, under a click aimed at something else.
   it('a click on its buttons within 1 s of appearing answers nothing; Esc and a backdrop press never close it, before or after', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
@@ -317,11 +320,11 @@ describe('RestoreModal — covers and blocks', () => {
   it('Tab cycles inside the modal', async () => {
     mount(view('awaiting'))
     await settle()
-    rejectBtn().focus()
-    fireEvent.keyDown(rejectBtn(), { key: 'Tab' })
-    expect(document.activeElement).toBe(acceptBtn())
-    fireEvent.keyDown(acceptBtn(), { key: 'Tab', shiftKey: true })
+    acceptBtn().focus()
+    fireEvent.keyDown(acceptBtn(), { key: 'Tab' })
     expect(document.activeElement).toBe(rejectBtn())
+    fireEvent.keyDown(rejectBtn(), { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(acceptBtn())
   })
 
   it('after a StrictMode double effect there is one listener · the dispatcher stays stopped', async () => {
@@ -388,11 +391,10 @@ describe('RestoreModal — answer and closing', () => {
     fireEvent.click(acceptBtn())
     fireEvent.click(rejectBtn())
     await settle()
-    expect(acceptBtn().disabled).toBe(true)
-    expect(rejectBtn().disabled).toBe(true)
+    expect([isOff(acceptBtn()), isOff(rejectBtn())]).toEqual([true, true])
     act(() => void vi.advanceTimersByTime(SHOW_AFTER_MS))
-    expect((screen.getByRole('button', { name: 'Restoring…' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(rejectBtn().disabled).toBe(true)
+    expect(isOff(screen.getByRole('button', { name: 'Restoring…' }))).toBe(true)
+    expect(isOff(rejectBtn())).toBe(true)
     expect(f.answerArgs).toEqual([true])
 
     gate.resolve({ restored_windows: 0, durable: true })
@@ -411,30 +413,27 @@ describe('RestoreModal — answer and closing', () => {
     await settle()
     expect(dialog()).not.toBeNull()
     expect(screen.getByRole('alert').textContent).toBe(t('restore.answerFailed'))
-    expect(acceptBtn().disabled).toBe(false)
-    expect(rejectBtn().disabled).toBe(false)
+    expect([isOff(acceptBtn()), isOff(rejectBtn())]).toEqual([false, false])
     expect(f.calls.slice(-2)).toEqual(['invoke:restore_answer', 'invoke:restore_status'])
     // Do not show the error string as is.
     expect(dialog()?.textContent).not.toContain('INTERNAL')
   })
 
-  it('when the buttons revive after a failure it brings focus that fell outside back to 「restore previous screen」', async () => {
+  it('the pressed button keeps the focus while its answer is processing and after it failed', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
     pastGuard()
     const gate = deferred<AnswerReply>()
     f.setOnAnswer(() => gate.promise)
-    // Chromium releases the focus of a button that became disabled — jsdom does not, and ignores blur on a disabled button, so before pressing,
-    //   drop it by hand to create 「focus is outside while processing」.
-    acceptBtn().blur()
+    rejectBtn().focus()
     fireEvent.click(rejectBtn())
     await settle()
-    expect(rejectBtn().disabled).toBe(true)
-    expect(document.activeElement).toBe(document.body)
-
+    // `aria-disabled`, not `disabled`: Chromium drops the focus of a button that becomes disabled (jsdom does not).
+    expect([isOff(rejectBtn()), rejectBtn().disabled]).toEqual([true, false])
     gate.reject('INTERNAL')
     await settle()
-    expect(document.activeElement).toBe(acceptBtn())
+    expect(isOff(rejectBtn())).toBe(false)
+    expect(document.activeElement).toBe(rejectBtn())
   })
 
   it('pressing again lifts the earlier error line', async () => {
@@ -473,7 +472,7 @@ describe('RestoreModal — answer and closing', () => {
     gate.reject('INTERNAL')
     await settle()
     expect(dialog()).not.toBeNull()
-    expect(acceptBtn().disabled).toBe(false)
+    expect(isOff(acceptBtn())).toBe(false)
   })
 })
 

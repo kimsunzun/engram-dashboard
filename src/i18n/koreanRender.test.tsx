@@ -365,6 +365,20 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
+  it.each([null, 'p-1'])('AgentList — the delete question (an agent under it: %s)', parent => {
+    useAgentStore.setState({
+      agents: [],
+      agentsLoaded: true,
+      profiles: [profile('p-1', 'alpha'), { ...profile('p-2', 'beta'), parent_id: parent }],
+      profilesLoaded: true,
+    })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="p-1"]') as HTMLElement)
+    fireEvent.click(document.querySelector('[data-agent-row-menu-item="cancelReserved"]') as HTMLElement)
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
   it('AgentList — the empty list', () => {
     useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [], profilesLoaded: true })
     render(<AgentList />)
@@ -440,7 +454,14 @@ describe('Korean render shows no English table text', () => {
   // ADR-0462: the tab list with the coming-soon entries and the PC connection tab.
   it('SettingsSlot — the tab list and the PC connection tab', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
-    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(4)
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(5)
+    expectNoEnglish()
+  })
+
+  // ADR-0548: the General tab (the language names are in their own language).
+  it('SettingsSlot — the General tab', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="general" />)
+    expect(document.querySelector('[data-testid="settings-general"]')).not.toBeNull()
     expectNoEnglish()
   })
 
@@ -452,15 +473,14 @@ describe('Korean render shows no English table text', () => {
   })
 
   // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
-  //   an agent request in ①, a system question in ②, each row state in ③, ④ with a
-  //   nearby PC and a PC that tried to connect, a link error, and the new-ID-key confirm open.
+  //   an agent request, a system question, each row state of the other PCs, a nearby PC and a PC asking to connect, a link error, and the new-ID-key confirm open.
   it.each<[string, () => PeerState]>([
     ['a fresh install', () => peerFixture({ endpoint: 'off', enabled: false, lan: false })],
     ['every section filled', () => peerFixture({ filled: true })],
   ])('PcConnectionTab — %s', async (_name, make) => {
     client.peerState = make()
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    render(<PcConnectionTab />)
     await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
     expectNoEnglish()
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
@@ -510,14 +530,16 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
-  // ADR-0518: a row's [Remove] opens its confirm from the page.
+  // ADR-0518: a row's Remove… opens its confirm from the page.
   it('PcConnectionTab — a PC row with its remove confirm open', async () => {
     const s = peerFixture({ filled: true })
     client.peerState = s
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
-    await waitFor(() => expect(document.querySelector('[data-testid="pc-remove"]')).not.toBeNull())
-    fireEvent.click(document.querySelector('[data-testid="pc-remove"]') as HTMLElement)
+    render(<PcConnectionTab />)
+    await waitFor(() => expect(document.querySelector('[data-testid="pc-more"]')).not.toBeNull())
+    fireEvent.click(document.querySelector('[data-testid="pc-more"]') as HTMLElement)
+    expectNoEnglish()
+    fireEvent.click(document.querySelector('[data-pc-menu-item="remove"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()
   })
@@ -575,7 +597,7 @@ describe('Korean render shows no English table text', () => {
   })
 })
 // hangul-ok-begin — the Korean particle after a PC name (ADR-0509)
-// ADR-0509: the two dialog strings with a particle after a PC name — `Sentence` fills the name as an isolated node and the particle
+// ADR-0509: the string of the PC pages with a particle after a PC name — `Sentence` fills the name as an isolated node and the particle
 //   beside it follows that name.
 describe('Korean particle after a PC name', () => {
   it.each([
@@ -585,27 +607,10 @@ describe('Korean particle after a PC name', () => {
   ])('PcConnectionTab — the name hint for %s', async (name, direction) => {
     client.peerState = { ...peerFixture({}), name }
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    render(<PcConnectionTab />)
     await waitFor(() => expect(document.body.textContent).toContain(`다른 PC에 「${name}」${direction} 표시됩니다`))
     expect([...document.querySelectorAll('bdi[data-outside]')].some(el => el.textContent === name)).toBe(true)
   })
 
-  it.each([
-    ['본점', '을'],
-    ['회사', '를'],
-    ['pc-1', '을'],
-    ['office', '을(를)'],
-  ])('PcConnectionTab — the remove confirm for %s', async (name, object) => {
-    const s = peerFixture({ filled: true })
-    s.pcs[0] = { ...s.pcs[0], name }
-    client.peerState = s
-    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
-    render(<PcConnectionTab viewId={null} slotId="s1" />)
-    const remove = `[data-pc="${s.pcs[0].id}"] [data-testid="pc-remove"]`
-    await waitFor(() => expect(document.querySelector(remove)).not.toBeNull())
-    fireEvent.click(document.querySelector(remove) as HTMLElement)
-    const confirm = document.querySelector('[role="alertdialog"]') as HTMLElement
-    expect(confirm.textContent).toContain(`「${name}」${object} 제거하시겠습니까?`)
-  })
 })
 // hangul-ok-end

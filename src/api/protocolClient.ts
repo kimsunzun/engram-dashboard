@@ -48,6 +48,7 @@ import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bind
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindings/RuntimeEntry'
 import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
+import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { InboundMessage, Transport } from './transport'
 import type {
@@ -213,6 +214,7 @@ export class ProtocolClient implements AgentClient {
   private profileListCbs = new Set<(profiles: AgentProfile[]) => void>()
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
   private peerStateCbs = new Set<(state: PeerState) => void>()
+  private peerAgentsCbs = new Set<(agents: PeerAgents) => void>()
   private libraryCbs = new Set<() => void>()
   private harnessCbs = new Set<(revision: number) => void>()
   private runtimeCbs = new Set<(reading: RuntimeReading) => void>()
@@ -812,6 +814,11 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.peerStateCbs) cb(p.state)
       return
     }
+    if ('PeerAgentsUpdated' in msg) {
+      const p = msg.PeerAgentsUpdated as { agents: PeerAgents }
+      for (const cb of this.peerAgentsCbs) cb(p.agents)
+      return
+    }
     if ('Snapshot' in msg) {
       const s = msg.Snapshot as { request_id: string; agent_id: string; chunks: unknown[] }
       this.resolvePending(s.request_id, s.chunks)
@@ -1153,6 +1160,9 @@ export class ProtocolClient implements AgentClient {
   getCachedPeerState(): Promise<PeerState | null> {
     return this.transport.getCachedPeerState()
   }
+  getCachedPeerAgents(): Promise<PeerAgents | null> {
+    return this.transport.getCachedPeerAgents()
+  }
 
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
   // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
@@ -1226,6 +1236,12 @@ export class ProtocolClient implements AgentClient {
     this.peerStateCbs.add(cb)
     return () => {
       this.peerStateCbs.delete(cb)
+    }
+  }
+  onPeerAgentsUpdated(cb: (agents: PeerAgents) => void): () => void {
+    this.peerAgentsCbs.add(cb)
+    return () => {
+      this.peerAgentsCbs.delete(cb)
     }
   }
 

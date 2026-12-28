@@ -217,11 +217,22 @@ describe('LaunchBlockedPage — boot', () => {
     expect(firstPaint).toHaveBeenCalledWith(null)
   })
 
+  // The problem list cuts its lines at the window's width, and here that cut the reason, which stands last.
+  it('lets every line of the editor\'s problem list wrap', async () => {
+    const { container } = await mount()
+    const classes = (container.firstElementChild as HTMLElement).className.split(' ')
+    expect(classes).toEqual(
+      expect.arrayContaining(['[&_[data-problem-list]_:is(p,button)]:whitespace-normal', '[&_[data-problem-list]_:is(p,button)]:wrap-anywhere']),
+    )
+  })
+
   // QA: the page runs outside the app root, so with no colour of its own its text was the UA's black on the dark theme.
   it("draws its text in the theme's text colour, the × included", async () => {
     const { container } = await mount()
     expect((container.firstElementChild as HTMLElement).style.color).toBe('var(--text)')
-    expect(screen.getByRole('button', { name: 'Close' }).style.color).toBe('var(--text)')
+    // The shared icon button names its own colour (`uiParts.css`), so nothing here may be inline.
+    expect(screen.getByRole('button', { name: 'Close' }).className.split(' ')).toContain('ui-icon-button')
+    expect(screen.getByRole('button', { name: 'Close' }).style.color).toBe('')
     expect(screen.getByRole('heading', { level: 1 }).style.color, 'inherits the root colour').toBe('')
   })
 })

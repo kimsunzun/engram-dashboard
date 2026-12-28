@@ -88,13 +88,53 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
     render(<Host />)
     open()
+    const looksSelected = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-monitoring-candidate]')].map(row => [row.classList.contains('row-selected'), row.style.background])
+    expect(looksSelected()[0]).toEqual([true, ''])
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    expect(looksSelected().slice(0, 2)).toEqual([
+      [false, ''],
+      [true, ''],
+    ])
     fireEvent.keyDown(search(), { key: 'ArrowDown', altKey: true })
     fireEvent.keyDown(search(), { key: 'ArrowUp' })
     fireEvent.keyDown(search(), { key: 'Enter' })
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     // ADR-0512: the choice goes through the leave seam first (async).
     await vi.waitFor(() => expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2'))
+  })
+
+  // T-330. That the list scrolls at all needs layout, which jsdom has not: measured in a browser.
+  it('the arrow keys and a new search bring the selected row into view; a still pointer the list moves under selects nothing, one that moves does', () => {
+    const shown: (string | undefined)[] = []
+    const native = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: HTMLElement, options) {
+      expect(options).toEqual({ block: 'nearest' })
+      shown.push(this.dataset.monitoringCandidate)
+    }
+    try {
+      useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
+      render(<Host />)
+      open()
+      const row = (id: string) => document.querySelector<HTMLElement>(`[data-monitoring-candidate="${id}"]`)!
+      const selected = () => document.querySelector<HTMLElement>('[data-monitoring-candidate].row-selected')?.dataset.monitoringCandidate
+      shown.length = 0
+      fireEvent.keyDown(search(), { key: 'ArrowDown' })
+      fireEvent.keyDown(search(), { key: 'ArrowDown' })
+      fireEvent.keyDown(search(), { key: 'ArrowUp' })
+      expect(shown).toEqual(['a2', 'a3', 'a2'])
+      // What a browser sends when the list scrolls under a pointer that does not move.
+      fireEvent.mouseEnter(row('a1'))
+      expect(selected()).toBe('a2')
+      fireEvent.mouseMove(row('a3'))
+      expect(selected()).toBe('a3')
+      expect(shown).toHaveLength(3)
+      fireEvent.change(search(), { target: { value: 'C:/t' } })
+      expect(selected()).toBe('a2')
+      expect(shown).toEqual(['a2', 'a3', 'a2', 'a2'])
+    } finally {
+      Element.prototype.scrollIntoView = native
+    }
   })
 
   it('a refused assignment shows a failure band; the popup is closed all the same', async () => {
@@ -286,6 +326,7 @@ describe('AgentMonitoringPicker — focus return', () => {
 
   it('a second open while it is open keeps the first opener — Esc goes there, not to the replaced search field', () => {
     const { opener } = slotFixture()
+    vi.useFakeTimers()
     render(<Host />)
     act(() => opener.focus())
     open()
@@ -293,8 +334,11 @@ describe('AgentMonitoringPicker — focus return', () => {
     open()
     expect(search()).not.toBe(first)
     expect(document.activeElement).toBe(search())
+    // It took the place of a modal: its first second is held (ADR-0547).
+    act(() => void vi.advanceTimersByTime(MODAL_GUARD_MS))
     fireEvent.keyDown(search(), { key: 'Escape' })
     expect(document.activeElement).toBe(opener)
+    vi.useRealTimers()
   })
 
   it('the opener is gone → the tabIndex -1 element of the target slot\'s frame', () => {
@@ -375,13 +419,12 @@ describe('AgentMonitoringPicker — focus return', () => {
   })
 
   // T-283 · ADR-0512: the question belongs at the choice, not where the picker opens.
-  it('a choice over a panel with unsaved changes asks first: Cancel assigns nothing and gives the focus back to the opener, Discard assigns', async () => {
+  it('a choice over a panel with unsaved changes asks first: Cancel assigns nothing and gives the focus back to the opener, Leave assigns', async () => {
     useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
     const unregister = registerPanel('s1', {
+      commit: () => {},
       hasPendingEdits: () => true,
-      patch: () => ({ port: '1' }),
       inFlight: () => [],
-      save: async () => ({ outcome: 'ok' }),
     })
     vi.useFakeTimers()
     try {
@@ -393,16 +436,19 @@ describe('AgentMonitoringPicker — focus return', () => {
       expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
       await act(async () => void fireEvent.keyDown(search(), { key: 'Enter' }))
       expect(overlay()).toBeNull()
+      // The prompt follows the picker, so its first second is held (ADR-0547).
+      await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
       await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-cancel')))
       expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
       expect(assignAgent).not.toHaveBeenCalled()
       expect(document.activeElement).toBe(opener)
 
       open()
-      await act(async () => void fireEvent.keyDown(search(), { key: 'Enter' }))
-      // The prompt follows the picker, so it holds [Discard] for a moment (`useFollowsModal`).
+      // The picker follows the prompt now, so its first second is held too.
       await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
-      await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-discard')))
+      await act(async () => void fireEvent.keyDown(search(), { key: 'Enter' }))
+      await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
+      await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-leave')))
       expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
     } finally {
       unregister()

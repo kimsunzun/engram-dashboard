@@ -32,6 +32,9 @@ describe('RootErrorBoundary', () => {
     expect(screen.getByRole('alert').textContent).toContain(t('window.renderFailed'))
     expect(screen.getByRole('button', { name: t('window.redraw') })).toBeTruthy()
     expect(screen.getByRole('button', { name: t('window.reload') })).toBeTruthy()
+    // ui-rules R34: one main button — Chrome's crash page fills Reload.
+    expect(document.querySelectorAll('[data-kind="main"]')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: t('window.reload') }).dataset.kind).toBe('main')
     expect(screen.queryByTestId('child')).toBeNull()
     expect(consoleError.mock.calls.some((c: unknown[]) => String(c[0]).includes('[RootErrorBoundary]'))).toBe(true)
   })

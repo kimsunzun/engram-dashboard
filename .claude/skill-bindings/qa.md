@@ -184,6 +184,7 @@ When triaging a broken test, if both name and message match, it is `FAIL(알려�
 When main records a load-timing failure in `docs/tracking.md`, it adds the entry here in the same commit — panic text · local runs only · removal condition.
 
 - `ws_e2e` `real_process::ignored_daemon_kill_cleans_pty_child` — panic `… the PTY child (cmd.exe) of the daemon (pid=…) could not be identified by OS tree enumeration` (S38 translated it to English) (the daemon's boot auto-restore is turned off, so the child does not start). Record = `docs/process/step-log.md` 「부팅 자동 resume OFF」 (Boot auto-resume OFF).
+- `src/util/harnessWordGate.test.ts` "exits 0 when every occurrence is covered, …" — message `Test timed out in 5000ms`. Known failure for local runs only, in a full `npm test` beside other builds: it starts git and node. Not listed: any other message, a failure when the file runs alone, and any failure of `src/util/buildOutputCargo.test.ts` — its limit is 60 s since 2026-12-28. A failure in CI is outside the list. Owner = main. Remove when = T-308 is closed. Record = `docs/tracking.md` T-308.
 
 ## Where tracking records go
 
