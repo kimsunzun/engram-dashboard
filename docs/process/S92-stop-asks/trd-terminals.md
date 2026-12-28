@@ -1,8 +1,8 @@
 # TRD - Stop asks for terminal agents too (S92, stage B)
 
-**Status:** version 1, 2026-12-29. Not reviewed. Canonical ADR: written after the review (extends ADR-0576 decision 4; brings back the PTY observer ADR-0217 decision 3 removed).
+**Status:** version 2, 2026-12-29. In review. Canonical ADR: written after the review (extends ADR-0576: decision 4, and decision 1 for an agent without a turn signal; brings back a PTY observer, which ADR-0217 decision 3 removed with its only user).
 
-Parent: `trd.md` (stage A, implemented: the question, `Kill` with `unless_working`). This stage only gives the daemon the missing fact: does this terminal agent work? RO = `docs/research/osc-7501-through-conpty-2026-12-28.md`, RH = `docs/research/claude-http-hooks-in-a-terminal-2026-12-29.md`.
+Parent: `trd.md` (stage A, implemented: the question, `Kill` with `unless_working`). This stage only gives the daemon the missing fact: does this terminal agent work? RO = `docs/research/osc-7501-through-conpty-2026-12-28.md`, RH = `docs/research/claude-http-hooks-in-a-terminal-2026-12-29.md`, RS = `docs/research/stop-confirmation-and-working-signal-2026-12-28.md`.
 
 ## 1. Scope
 
@@ -12,32 +12,34 @@ Parent: `trd.md` (stage A, implemented: the question, `Kill` with `unless_workin
 ## 2. Decisions
 
 - D1. **The report is advice.** It decides only whether Stop asks. A wrong "working" costs one question, a wrong "idle" the stop without a question that terminals have today. No report = not working.
-- D2. **The state lives in the PTY transport of the running session** and answers `AgentTransport::holds_work`, which the stop check already asks. It is one flag shared by the pump and the manager, set without a lock, and gone with the session, so an ended or restarted agent starts empty. The turn table is not touched: mail, its doorbell and its stale-turn warning see nothing.
-- D3. **Codex: a reader of OSC 7501 on the pump.** Codex sends it unasked and ConPTY passes it unchanged (RO §2, §3).
-  - The root record counts: `working` and `blocked` = working; `idle`, `done`, `error`, `clear` = not. Records with an id are ignored, and so are unknown keys. Text fields are never read or logged.
-  - Pump rules from ADR-0216 decisions 2 - 4: it never panics or blocks, carries a sequence over from one read to the next, takes both terminators, and drops one longer than 4096 bytes (the protocol's limit).
-  - Switched on per program in `plugin.toml`, as `session_id_source` is; the reader itself is host code and knows no vendor (ADR-0004).
-- D4. **Claude: http hooks in the `--settings` file of a terminal launch.** Its own OSC reports would need a reply that ConPTY discards (RO §3).
-  - Working: `UserPromptSubmit`, `PreToolUse`. Not: `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`. `PreToolUse` is there for turns that start without a prompt event (RH); it costs one local request per tool call.
-  - The host hands the plugin a base address with the launch (a new optional field of the plugin contract; none for a chat launch or without a control server). The plugin writes `<base>/working` and `<base>/idle` into its hooks, so the daemon learns no claude event name. The address has to be literal: claude fills no variable into a url (RH). The token stays in the environment and is named in a header; the plugin never sees it (ADR-0438).
-  - The layer is added to the person's and the presets' hooks, never instead of them. Timeout 2 s (`unverified`: our own value; claude's defaults are 30 s and 600 s, far too long to hold a turn for advice). The route answers before any work, so only a hung daemon meets it.
-- D5. **The route** `POST /control/status/working|idle` takes the agent from the token (id and epoch), sets the flag of that incarnation's terminal, and answers an empty 200 whatever it did. It carries no identity and changes nothing else (ADR-0216). A chat agent's post is ignored. A child that inherits the token can post too: accepted by D1.
-- D6. **A queued prompt.** A `Stop` sets idle although a queued prompt may follow as a turn of its own; the next `PreToolUse` sets working again. The gap (1.3 s measured, or the whole turn when it uses no tool) is accepted by D1: keeping "working" instead would leave an idle agent asking for good.
+- D2. **One reader in the daemon, on the PTY output,** for both CLIs: it finds OSC sequences and hands each complete one to the rule the program's plugin names. Nothing is added to a launch and nothing is sent to the CLI.
+  - **Codex: OSC 7501.** Sent unasked, and ConPTY passes it unchanged (RO §2, §3). The record without an id counts: `working`, `blocked` = working; `idle`, `done`, `error`, `clear` = not. Records with an id and unknown keys are ignored.
+  - **Claude: the first character of the title** (OSC 0 or 2). One of the listed signs = working; anything else = not. Listed: `◐`, `◑` (2.1.354, RH). Seen in every case: a prompt, a tool, Esc, an error, a queued prompt, a turn after a background shell. While a question waits for the person the title says idle, so Stop does not ask.
+- D3. **The rule is named in `plugin.toml`,** as `session_id_source` is: a mechanism of the host (`osc7501`, or `title-sign` with its signs) and the vendor's parameters. The host code knows no vendor (ADR-0004); a CLI that changes its signs needs a changed line in the plugin.
+- D4. **The state is one flag of the running session's PTY transport.** The pump writes it, `AgentTransport::holds_work` answers with it, and the stop check already asks that. It goes with the session, so an agent that ended or was started again begins empty. The turn table is not touched: mail, its doorbell and its stale-turn warning see nothing.
+- D5. **Pump rules** (ADR-0216 decisions 2 - 4): the reader never panics, blocks or takes a lock; it carries a sequence over from one read to the next, takes both terminators and drops one over 4096 bytes (the limit of OSC 7501; a title is far shorter). After a dropped or broken one it finds the next, in the same read too. It only looks: the terminal gets every byte as before. What a sequence says is not logged.
 
-## 3. Pieces
+## 3. Rejected alternatives
 
-1. The flag, `holds_work` of the PTY transport, the OSC reader and codex's switch.
-2. The contract field, the route and claude's hook layer.
+- **Claude's http hooks** (version 1): measured and working (RH), but they miss a turn that starts from a queued prompt or an ended background shell, cost a request per tool call, print an error line in the person's terminal when a post fails, and need a route, a contract field and a hook layer. Kept in reserve: they are documented, the signs are not.
+- **Claude's own OSC 7501:** starts only after a reply that ConPTY discards; an early re-encoded one rests on timing (RO §3).
+- **A newer `conpty.dll`** shipped with the app: a new dependency for one question.
+- **The words on the screen:** they change with each version (RS §4).
+- **The title for codex too:** it declares its state by a protocol made for it.
 
-Tests: the reader split at every byte, both terminators, over-long, records with ids, garbage; a flag that ends with its session; Stop on a terminal in each state, and mail unchanged by it; the hook layer beside hooks of the person and of a preset, none for chat, none without a control server; the route with a good, an old and no token, and for a chat agent. GUI: a real codex and a real claude terminal in a long command, idle, after Esc, after `/exit`; nothing new to see in the terminal.
+## 4. One piece
 
-## 4. Risks
+The reader, the two rules, the manifest key, the flag. The comments that say a terminal never works or that no PTY observer may come back (`transport/mod.rs`, `manager/stop.rs`) change with it.
 
-- A slow viewer holds the pump (ADR-0562), so a codex report can come late. Accepted by D1.
-- A claude version that changes hook names or refuses http hooks: no report, so no question, as today. `Interrupt` needs 2.1.335; before it, Esc leaves "working" until the next end.
-- A managed policy may switch hooks off: as above.
+Tests: the reader split at every byte, inside a character too, both terminators, over-long and broken ones followed by a good one in the same read and in the next, two sequences in one read, the output unchanged byte for byte; each rule in each state; an unknown sign and no title at all; a flag that ends with its session; Stop on a terminal in each state; mail unchanged by it. GUI: a real codex and a real claude terminal in a long command, idle, after Esc, with a queued prompt, after `/exit`.
 
-## 5. Left to the user
+## 5. Risks
+
+- A claude version with other signs: it never works for us, so no question, as today. QA of a claude update looks at it (the claude lane).
+- A person who switches claude's title off, or a program inside the terminal that sets a title of its own: as above, or a question too many until the next title.
+- A slow viewer holds the pump (ADR-0562), so a report can come late. Accepted by D1.
+
+## 6. Left to the user
 
 Nothing blocks.
 
