@@ -1055,6 +1055,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     act(() => captured.onState!('live', { continuesConversation }))
   }
   const USAGE = JSON.stringify({ type: 'Usage', input_tokens: 10, output_tokens: 2 })
+  const COMPLETED = JSON.stringify({ type: 'TurnEnd', outcome: { kind: 'Completed' } })
 
   it('marker true + 0 items → loading and a faint veil instead of the first screen, the input box active at the bottom placement', async () => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
@@ -1143,6 +1144,55 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     expect(document.querySelector('[data-rich-live="1"] .h-3')).not.toBeNull() // The divider really did stand
     expect(loadingPanel()).not.toBeNull()
     expect(emptyState()).toBeNull()
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  // The end of a loaded history (`Mapper::finish_replay`) comes whenever the replay handed out an event, also one that draws no row.
+  it.each([
+    ['an empty text', JSON.stringify({ type: 'TextDelta', text: '' })],
+    ['an empty thinking block', JSON.stringify({ type: 'Structured', kind: 'thinking', json: JSON.stringify({ type: 'thinking', thinking: '' }) })],
+    ['the output of a call not in the history', JSON.stringify({ type: 'ToolOutput', id: 'gone', text: 'out' })],
+  ])('a loaded history of only %s keeps the loading after its turn end', async (_name, frame) => {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireLive(true)
+    act(() => captured.onChunk!(tag1(0, frame)))
+    act(() => captured.onChunk!(tag1(1, COMPLETED)))
+    expect(loadingPanel()).not.toBeNull()
+    expect(emptyState()).toBeNull()
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+  })
+
+  // The frames of an ACP load (`acp/map.rs`): history bubbles without uuid, one turn end after the whole history, then live turns whose bubble has a uuid.
+  it('a loaded history leaves no waiting indicator — a live turn after it turns it on, its end off, and a view attached mid-turn shows it', async () => {
+    const user = (text: string, uuid?: string): string =>
+      JSON.stringify({ type: 'Structured', kind: 'user', json: JSON.stringify({ type: 'text', text, uuid }) })
+    const delta = (text: string): string => JSON.stringify({ type: 'TextDelta', text })
+    const loaded = [user('Say hi'), delta('Hi!'), user('Run it'), user('[Request interrupted by user]'), COMPLETED]
+    const live = [user('next', 'q-1'), delta('working')]
+    const feed = (frames: string[], from: number): void =>
+      frames.forEach((frame, i) => act(() => captured.onChunk!(tag1(from + i, frame))))
+
+    const first = render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    fireLive(true)
+    feed(loaded, 0)
+    expect(screen.getByText('Hi!')).toBeTruthy()
+    expect(loadingPanel()).toBeNull()
+    expect(screen.queryByText(t('chat.wait'))).toBeNull()
+
+    feed(live, loaded.length)
+    expect(screen.getByText(t('chat.wait'))).toBeTruthy()
+
+    // Re-attached mid-turn: the whole ring comes again, before 'live'.
+    first.unmount()
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+    feed([...loaded, ...live], 0)
+    fireLive(true)
+    expect(screen.getByText(t('chat.wait'))).toBeTruthy()
+
+    feed([COMPLETED], loaded.length + live.length)
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
   })
 

@@ -102,8 +102,10 @@ pub enum OutputEvent {
     /// ★Some backends have several completed items per turn (measured)★ — **turn end ≠ message end**, so folding the outcome into
     ///   `MessageDone` would split one turn into several boundaries; folding it into [`Error`](Self::Error) would **stamp a user-aborted
     ///   turn a failure.**
-    /// ★`MessageDone` is not migrated to this★ — claude emits ends as `MessageDone` and only the interrupted-turn branch as this
-    ///   (`Interrupted`, ADR-0238); the two coexist, each backend's decoder decides.
+    /// Every turn end comes as this; nothing in production emits `MessageDone` today.
+    /// ★Not every one is a turn that ran★ — a loaded history (`session/load`) that handed out anything ends with one, `turn_id` `None`
+    ///   and [`TurnOutcome::Completed`]. There it means only that nothing is running now, and it writes no turn observation; the old
+    ///   turns inside the history have no boundary of their own. Do not count it as a turn.
     /// ★The outcome is **a neutral enum** — the backend's raw state string is not carried★ (ADR-0004).
     TurnEnd {
         turn_id: Option<String>,
@@ -204,7 +206,7 @@ pub struct DeliveredCopy {
 // ADR-0045
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
-    /// Normal end.
+    /// Normal end. Also what closes a loaded history ([`OutputEvent::TurnEnd`]).
     Completed,
     /// Failure. `detail` = **the human-readable reason the other side made** (may be absent — when only the failure is known without a reason).
     ///   ★Not a neutral vocabulary — do not branch on it, only draw it★ (type doc).

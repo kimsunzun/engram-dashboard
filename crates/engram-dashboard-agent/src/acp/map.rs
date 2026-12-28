@@ -1,8 +1,8 @@
 //! The pure mapping from ACP session updates and prompt responses to the core's output events, and the ACP turn classifier.
 //!
-//! No I/O, clock or threads — the link feeds updates in arrival order. The only state here is the open thinking block, the
-//!   tool calls held for their input (bounded), the command output codex-acp streams in `_meta` (bounded) and the exact
-//!   secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
+//! No I/O, clock or threads — the link feeds updates in arrival order. The state here is the open thinking block, the
+//!   tool calls held for their input (bounded), the current prompt's calls and the command output codex-acp streams in `_meta`
+//!   (both bounded), where the mapper stands (turn ended, history replaying) and the exact secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
 //!   whether a cancel hold is on) and what the link acts on goes back raw (the usage `_meta`, the word of a dropped update
 //!   kind, a tool's text output, a count of ids replaced for length).
 //! Every text and JSON payload is capped and every peer id is bounded in length before it becomes an event: the replay
@@ -141,6 +141,8 @@ pub(crate) struct Mapper {
     /// A `session/load` history replay is mapping ([`Self::begin_replay`] to [`Self::finish_replay`]): each replayed user
     ///   message ends the replayed prompt before it, so [`Self::calls`]' bound is per replayed prompt, as it is live.
     replaying: bool,
+    /// The replay being mapped handed out something, so [`Self::finish_replay`] ends it with a turn end.
+    replay_drew: bool,
 }
 
 /// A call announced in the current prompt.
@@ -175,6 +177,7 @@ impl Mapper {
             calls: Vec::new(),
             calls_untracked: false,
             replaying: false,
+            replay_drew: false,
         }
     }
 
@@ -185,6 +188,14 @@ impl Mapper {
         update: &SessionUpdate,
         refused: impl Fn(&str) -> bool,
     ) -> Mapped {
+        let mapped = self.map_update(update, refused);
+        if self.replaying && !(mapped.events.is_empty() && mapped.tool_text.is_none()) {
+            self.replay_drew = true;
+        }
+        mapped
+    }
+
+    fn map_update(&mut self, update: &SessionUpdate, refused: impl Fn(&str) -> bool) -> Mapped {
         let mut out = Mapped::default();
         if !matches!(update, SessionUpdate::AgentThoughtChunk(_)) {
             out.events.extend(self.flush_thinking());
@@ -491,14 +502,25 @@ impl Mapper {
     ///   (or a live prompt's write) each replayed user message is a replayed prompt's final end ([`Self::close_outputs`]).
     pub(crate) fn begin_replay(&mut self) {
         self.replaying = true;
+        self.replay_drew = false;
     }
 
     /// The end of a `session/load` history replay (its response arrived): the calls, the thinking block and the outputs the
-    ///   history left open.
+    ///   history left open, then one turn end — ACP replays no prompt response, so without it the chat slot reads the history
+    ///   as a turn still running. `Completed` means only that nothing is running now, not that the last old turn ended well;
+    ///   the other outcomes draw a marker. A replay that handed out nothing gets no end, and neither does one a live prompt's
+    ///   write already closed: the end would be that live turn's.
+    // ADR-0226: an empty history hands out no event, so the slot keeps its loading panel.
     pub(crate) fn finish_replay(&mut self) -> Vec<OutputEvent> {
-        self.replaying = false;
+        let replaying = std::mem::take(&mut self.replaying);
         let mut events = self.flush_open();
         events.extend(self.close_outputs());
+        if replaying && (self.replay_drew || !events.is_empty()) {
+            events.push(OutputEvent::TurnEnd {
+                turn_id: None,
+                outcome: TurnOutcome::Completed,
+            });
+        }
         events
     }
 
@@ -928,9 +950,9 @@ mod tests {
         }
     }
 
-    /// Plays a fixture through the mapper the way the link will: the live bubble at each prompt write, a refused set
-    ///   from our reject answers to permission requests, the synthetic end at a cancel and the late mapping of the prompt
-    ///   response that follows it.
+    /// Plays a fixture through the mapper the way the link will: a history replay from a load request to its response, the
+    ///   live bubble at each prompt write, a refused set from our reject answers to permission requests, the synthetic end at
+    ///   a cancel and the late mapping of the prompt response that follows it.
     fn replay(name: &str, tokens: InputTokens) -> Replay {
         let mut mapper = Mapper::new();
         let mut out = Replay::default();
@@ -951,6 +973,9 @@ mod tests {
                         out.events
                             .extend(mapper.live_user_bubble(text, &input_id(&id)));
                         cancel_hold = false;
+                    }
+                    if method == method::SESSION_LOAD {
+                        mapper.begin_replay();
                     }
                     asked.insert(id, method);
                 }
@@ -1551,6 +1576,7 @@ mod tests {
                 ),
                 history("Run the command `ping -n 30 127.0.0.1` with your Bash tool, then tell me its last line."),
                 history("[Request interrupted by user]"),
+                end(TurnOutcome::Completed),
             ],
         );
         assert!(replay.dropped.is_empty(), "{:?}", replay.dropped);
@@ -2441,6 +2467,12 @@ mod tests {
         }))
     }
 
+    fn message(text: &str) -> SessionUpdate {
+        update_of(json!({
+            "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text }
+        }))
+    }
+
     /// One replayed prompt: its user message, then `calls` calls numbered from `first`, each announced, chunked and ended —
     ///   the drawn outputs, and how many updates reported the bound.
     fn replay_prompt(
@@ -2529,6 +2561,68 @@ mod tests {
         );
         mapper.update(&thought("history"), |_| false);
         assert_events(&mapper.finish_replay(), &[thinking("history")]);
+        assert_events(&mapper.finish_replay(), &[]);
+    }
+
+    #[test]
+    fn a_replay_ends_with_one_turn_end_after_what_the_history_left_open() {
+        let mut mapper = Mapper::new();
+        mapper.begin_replay();
+        let mut events = Vec::new();
+        for update in [
+            user_chunk("first"),
+            message("one"),
+            user_chunk("second"),
+            thought("left open"),
+        ] {
+            events.extend(mapper.update(&update, |_| false).events);
+        }
+        events.extend(mapper.finish_replay());
+        assert_events(
+            &events,
+            &[
+                history("first"),
+                says("one", None),
+                history("second"),
+                thinking("left open"),
+                end(TurnOutcome::Completed),
+            ],
+        );
+
+        // Only a block the end itself closes was handed out.
+        mapper.begin_replay();
+        mapper.update(&thought("alone"), |_| false);
+        assert_events(
+            &mapper.finish_replay(),
+            &[thinking("alone"), end(TurnOutcome::Completed)],
+        );
+    }
+
+    #[test]
+    fn a_replay_that_handed_out_nothing_gets_no_turn_end() {
+        let mut mapper = Mapper::new();
+        mapper.begin_replay();
+        assert_events(&mapper.finish_replay(), &[]);
+
+        // An earlier replay's history does not count for the next one.
+        mapper.begin_replay();
+        mapper.update(&user_chunk("history"), |_| false);
+        mapper.finish_replay();
+        mapper.begin_replay();
+        let commands = update_of(
+            json!({ "sessionUpdate": "available_commands_update", "availableCommands": [] }),
+        );
+        mapper.update(&commands, |_| false);
+        assert_events(&mapper.finish_replay(), &[]);
+    }
+
+    #[test]
+    fn a_replay_end_after_a_live_prompt_was_written_does_not_end_its_turn() {
+        let mut mapper = Mapper::new();
+        mapper.begin_replay();
+        mapper.update(&user_chunk("history"), |_| false);
+        mapper.live_user_bubble("next", "q-1");
+        mapper.update(&message("answer"), |_| false);
         assert_events(&mapper.finish_replay(), &[]);
     }
 
