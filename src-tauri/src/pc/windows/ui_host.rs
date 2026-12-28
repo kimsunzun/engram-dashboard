@@ -498,7 +498,7 @@ fn show_restart_box(app: &AppHandle, ui: Arc<UiHost>) {
         tracing::info!(module = "ui_host", "restart box shown");
         main.dialog()
             .message(crate::ui_text::ui_failed_body(lang))
-            .title(crate::ui_text::ui_failed_title(lang))
+            .title(crate::pc::ui_text::ui_failed_title(lang))
             .kind(MessageDialogKind::Error)
             .show(move |_| ui.core.box_closed());
     });

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use ts_rs::TS;
+
 use crate::daemon_client::{ConnectionStatus, DaemonClient};
 
 // T7c: the TauriTransport.start() entry point — attach-only (ADR-0442: no window path starts the daemon; `daemon_start` is the explicit start).
@@ -27,4 +29,14 @@ pub fn daemon_close(client: tauri::State<'_, std::sync::Arc<crate::daemon_client
 #[tauri::command]
 pub fn daemon_connection_state(client: tauri::State<'_, Arc<DaemonClient>>) -> ConnectionStatus {
     client.status()
+}
+
+/// The answer of `daemon_status`, an invoke each side has of its own. A side that sees no process of the daemon leaves `pid` and `port` empty.
+// ADR-0551
+#[derive(Debug, PartialEq, Eq, serde::Serialize, TS)]
+#[ts(export)]
+pub struct DaemonStatusDto {
+    pub alive: bool,
+    pub pid: Option<u32>,
+    pub port: Option<u16>,
 }

@@ -1,4 +1,4 @@
-//! The PC's shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, 「Start at sign-in」 failures, the first-hide notice and the Quit confirmation. The rules are `crate::ui_text`'s: pure, and every function takes the [`Lang`] explicitly.
+//! The PC's shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, 「Start at sign-in」 failures, the first-hide notice, the titles of the UI restart box and of the launch-block window, and the Quit confirmation. The rules are `crate::ui_text`'s: pure, and every function takes the [`Lang`] explicitly.
 // ADR-0372 — the shell keeps its own small en/ko table
 // ADR-0373 — no process-global language
 
@@ -134,6 +134,25 @@ pub(crate) const fn tray_hide_notice_body(lang: Lang, icon_click: IconClick) -> 
     }
 }
 
+/// The title of the restart box after the UI build failed; its body is `crate::ui_text::ui_failed_body`.
+// ADR-0443 decision 8
+pub(crate) const fn ui_failed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Engram — Window could not open",
+        Lang::Ko => "Engram — 창을 열 수 없음", // hangul-ok: the Korean UI table
+    }
+}
+
+/// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
+/// last). Built once, when the window opens.
+pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
+    let content = match lang {
+        Lang::En => "Launch blocked",
+        Lang::Ko => "실행 막힘",
+    };
+    format!("{content} - {agent} - Engram")
+}
+
 /// The Quit confirmation's texts — `heading` is the dialog's large first line, `check` the opt-out check's label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QuitConfirmText {
@@ -172,6 +191,7 @@ pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
 mod tests {
     use super::*;
     use crate::ui_text::tests::assert_distinct_and_filled;
+    use crate::ui_text::ui_failed_body;
 
     fn menu_view(daemon: DaemonItem, ui: UiView) -> MenuView {
         MenuView {
@@ -320,6 +340,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_ui_restart_box_exists_in_both_languages() {
+        for lang in Lang::ALL {
+            assert_distinct_and_filled(
+                &[ui_failed_title(lang), ui_failed_body(lang)],
+                &format!("{lang:?} restart box"),
+            );
+        }
+        assert_ne!(ui_failed_title(Lang::En), ui_failed_title(Lang::Ko));
+        assert_ne!(ui_failed_body(Lang::En), ui_failed_body(Lang::Ko));
+        assert_eq!(
+            ui_failed_body(Lang::En),
+            "The Engram window could not be opened in this session. Restart Engram."
+        );
+    }
+
+    // PRD SD42: content first, the agent next, the app name last — in both languages.
+    #[test]
+    fn the_block_window_title_reads_content_agent_then_app() {
+        assert_eq!(
+            launch_blocked_title(Lang::En, "reviewer"),
+            "Launch blocked - reviewer - Engram"
+        );
+        let ko = launch_blocked_title(Lang::Ko, "reviewer");
+        assert!(ko.ends_with(" - reviewer - Engram"), "{ko}");
+        assert_ne!(ko, launch_blocked_title(Lang::En, "reviewer"));
     }
 
     #[test]
