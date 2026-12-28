@@ -28,7 +28,9 @@ The app has one link to the daemon and all agents' output shares its outgoing qu
 ## Consequences / invariants
 - The marks (500,000 / 100,000 bytes, 1,024 / 256 frames) are trial values until the measurement of TRD §7.
 - A program that writes asynchronously keeps its output in its own memory while paused.
-- What the webview has taken and not drawn is not counted; the live test measures it.
+- What the webview has taken and not drawn is not counted. Live test (release builds, 60 s of endless output): 0 link drops in four runs against 4 and 16 without this change. The page kept up, so the pause itself is shown by the automated tests only. The page's memory grows meanwhile, with and without this change (T-347).
+- macOS: a program that ends while paused loses its last output (T-345).
+- One outgoing turn of the transport writes at most 32 frames and then lets waiting inbound frames in. An unbounded turn made every command wait for the whole queue and could cut a viewer that read slowly but steadily.
 - A viewer that is slow but keeps reading holds the agent at its speed. Whether that needs a limit is open and matters once phones attach.
 - On Windows a paused terminal takes 683 resizes, then the next one waits for the viewer or a stop (measured). Accepted: the view sends a size only once it has stood for 50 ms, so that many inside one pause take over 34 s. A resize therefore never runs on an async worker, where it could hold up the writer that ends the pause.
 - A count must end in the drop of its permit; a count kept anywhere else can leave an agent paused for good.

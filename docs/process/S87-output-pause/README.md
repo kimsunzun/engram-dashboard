@@ -9,4 +9,4 @@ One terminal agent that writes faster than the app takes it filled the link's on
 
 ## TRDs
 
-- `trd.md` — reviewed 2026-12-28, not built
+- `trd.md` — Implemented 2026-12-28

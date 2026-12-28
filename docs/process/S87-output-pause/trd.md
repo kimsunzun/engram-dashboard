@@ -1,6 +1,6 @@
 # TRD — pause the terminal that outruns the app
 
-Status: reviewed · 2026-12-28 · canonical ADR: ADR-0562 (amends ADR-0310 decision 22) · no PRD: what to build is settled with the user (T-80, 2026-12-27/28).
+Status: Implemented · 2026-12-28 · canonical ADR: ADR-0562 (amends ADR-0310 decision 22) · no PRD: what to build is settled with the user (T-80, 2026-12-27/28).
 
 ## 1. What the user decided
 
