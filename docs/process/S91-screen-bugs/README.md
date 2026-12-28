@@ -1,4 +1,4 @@
-# S90 — screen bugs from the tracking list
+# S91 — screen bugs from the tracking list
 
 - In scope (user 2026-12-28 「할거 있으면 해」, 「쭉쭉 해. 뭔가 결정이 필요없는건 너가하고 결정이 있는건 외부 사례 조사한다음에 올리면 될듯?」): the bugs with one obvious fix. A part that needs a choice is researched and goes to the user.
   1. T-348 — a terminal shows old lines overwritten after a resize
