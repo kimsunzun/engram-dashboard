@@ -146,7 +146,7 @@ pub(crate) enum NotRunning {
 impl fmt::Display for NotRunning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch (peer.setNetwork --enabled true turns Same network on with it) or, if it is on already, a connection method, then retry",
+            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch (peer.setNetwork --enabled true turns Local network on with it) or, if it is on already, a connection method, then retry",
             Self::Down => "the peer link is not running right now — nothing was done. It may be starting or restarting (then retry in a few seconds), its endpoint may have failed, the peer state may keep it off, or it stopped",
             Self::Stopping => "the peer link has stopped (the daemon is shutting down) — nothing was changed",
         })

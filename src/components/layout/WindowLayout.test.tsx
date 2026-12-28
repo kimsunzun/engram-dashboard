@@ -361,12 +361,12 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     reportFirstPaintMock.mockImplementation(() => void order.push('first-paint'))
 
     render(<WindowLayout label="main" />)
-    await waitFor(() => expect(order).toEqual(['report:314x64']))
+    await waitFor(() => expect(order).toEqual(['report:325x70']))
     await new Promise(res => setTimeout(res, MIN_SIZE_WAIT_CAP_MS / 3))
     expect(reportFirstPaintMock).not.toHaveBeenCalled()
 
     await act(async () => answerReport())
-    await waitFor(() => expect(order).toEqual(['report:314x64', 'first-paint']))
+    await waitFor(() => expect(order).toEqual(['report:325x70', 'first-paint']))
   })
 
   // Virtual time: how long the first screen takes to come up must not eat into the wait.

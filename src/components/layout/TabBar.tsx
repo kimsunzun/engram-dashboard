@@ -16,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject,
 } from 'react'
@@ -32,12 +33,23 @@ import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
-import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_HEAD_GAP, TAB_HEAD_PAD, TAB_MIN_ACTIVE_W, TAB_STANDARD_W } from './tabStrip/layout'
+import { windowFrame } from './dock/windowFrame'
+import {
+  TAB_ADD_GAP,
+  TAB_ADD_SIZE,
+  TAB_CLOSE_SIZE,
+  TAB_HEAD_GAP,
+  TAB_HEAD_PAD_LEFT,
+  TAB_HEAD_PAD_RIGHT,
+  TAB_MIN_ACTIVE_W,
+  TAB_STANDARD_W,
+  TAB_STRIP_INSET,
+} from './tabStrip/layout'
 import { measureStrip, stripBounds, tabsEnd } from './tabStrip/measure'
 import { EASE_OUT_CSS, slideMs, slideTargets } from './tabStrip/reorderGeometry'
 import { useTabDragSource } from './tabStrip/useTabDragSource'
 import { dragProps, useBlurOnDragRegionPress } from './titleRow/dragRegion'
-import { SURFACE_TOP, TAB_BAR_H } from './titleRow/metrics'
+import { TAB_BAR_H, TOP_GAP } from './titleRow/metrics'
 
 interface TabBarProps {
   /** Label of the window this tab bar belongs to (main·slot-popup-N). */
@@ -133,6 +145,7 @@ export default function TabBar({
   // Window draggable area = empty part of the tab strip · title row · empty draggable area — a press there also ends the edit (the commit rule stays as in onBlur).
   useBlurOnDragRegionPress(editingId !== null, inputRef)
 
+  const maximized = useSyncExternalStore(windowFrame.subscribe, () => windowFrame.current()?.maximized ?? false)
   const rowRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
   const available = useStripAvailable(rowRef, addRef)
@@ -296,10 +309,15 @@ export default function TabBar({
       data-testid="tab-bar"
       // ADR-0526: the keymap's `tabbar` area marker — its `window` target argument is read from here (`src/keymap/areas.ts`).
       data-window-label={label}
+      // The empty width before the first head = window draggable area, like the row's empty part.
+      {...dragProps()}
       style={{
         display: 'flex',
         alignItems: 'stretch',
         height: TAB_BAR_H,
+        boxSizing: 'border-box',
+        // Padding, not a part of the row — the row's left stays the left of the first head (`measure.ts`), and the clip below leaves the left flare.
+        paddingLeft: TAB_STRIP_INSET,
         // In the title row only the tab bar shrinks — when the row narrows, the measured width (`useStripAvailable`) shrinks and tabs shrink first (TRD S26-window-chrome §7-1).
         flex: '1 1 0px',
         minWidth: 0,
@@ -384,6 +402,7 @@ export default function TabBar({
                 color: fg,
               }}
             >
+              {maximized && <span aria-hidden data-testid="tab-press-above" style={PRESS_ABOVE} />}
               {/* The surface · flare · separator only draw (`pointer-events: none`) — the head box (press · grab decision) is unchanged, and a press on a flare sticking out over a neighbor belongs to the neighbor.
                   ★Do not bring back the accent underline★ — the 2px blue line stood out most in the frame and was the main culprit of the "high contrast" (compared with Orca). */}
               {isActive ? (
@@ -478,7 +497,7 @@ export default function TabBar({
                     className={BUTTON_HOVER}
                     style={{ ...CLOSE_STYLE, color: fg }}
                   >
-                    <X aria-hidden size={BUTTON_ICON} strokeWidth={2} />
+                    <X aria-hidden size={CLOSE_ICON} strokeWidth={CLOSE_ICON_STROKE} />
                   </button>
                 )}
               </div>
@@ -496,7 +515,7 @@ export default function TabBar({
           style={{ ...ADD_STYLE, transform: `translateX(${end}px)`, transition: slide }}
         >
           <span aria-hidden data-testid="tab-add-circle" className={ADD_HOVER} style={ADD_CIRCLE}>
-            <Plus size={BUTTON_ICON} strokeWidth={2} />
+            <Plus size={ADD_ICON} strokeWidth={2} />
           </span>
         </button>
         {marker !== null && (
@@ -521,17 +540,20 @@ export default function TabBar({
   )
 }
 
-// Close · `+` buttons = a 13 px icon inside a `TAB_BUTTON_SIZE`(22) px circle (ADR-0298 decision 5). `+` circle = Chrome `tab_strip_control_button.cc` `kButtonSize` 28 scaled by the head-height ratio 28/34 (≈ 23 — 22 is chosen). × circle = the same 22 — deliberately larger than the visible size of Chrome's close button
-//   (hover shape = `layout_constants.cc` `kTabCloseButtonSize` 16 dp · `tab.cc` #545-548), so do not shrink it by the Chrome ratio. Both icons = Chrome `tab_strip_control_button.cc` `kIconSize` 16 × 28/34 ≈ 13. Hover circle = Chrome ink drop highlight opacity 0.16 (`--tab-button-hover-bg`).
-const BUTTON_ICON = 13
+// Close · `+` buttons = an icon in a circle painted on hover (Chrome's ink drop highlight, opacity 0.16 — `--tab-button-hover-bg`). `+` = Chrome's `kIconSize` 16 in `kButtonSize` 28 (`tab_strip_control_button.cc`).
+//   × = a 22 circle, larger than the hover shape of Chrome's close button (`kTabCloseButtonSize` 16) by the user's choice, so do not shrink it. Stroke in lucide units (24 per glyph width).
+// ADR-0572
+const CLOSE_ICON = 13
+const CLOSE_ICON_STROKE = 3
+const ADD_ICON = 16
 // ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments produce no classes. Do not put the hover color in inline `background` — inline beats the class and the hover circle disappears.
 const BUTTON_HOVER = 'bg-transparent hover:bg-[var(--tab-button-hover-bg)]'
 const ADD_HOVER = 'group-hover/add:bg-[var(--tab-button-hover-bg)]'
 
 const CLOSE_STYLE: CSSProperties = {
   flexShrink: 0,
-  width: TAB_BUTTON_SIZE,
-  height: TAB_BUTTON_SIZE,
+  width: TAB_CLOSE_SIZE,
+  height: TAB_CLOSE_SIZE,
   borderRadius: '50%',
   display: 'flex',
   alignItems: 'center',
@@ -541,10 +563,10 @@ const CLOSE_STYLE: CSSProperties = {
   cursor: 'pointer',
 }
 
-// Do not add horizontal margin — the usable width is row width − the `+` border box width (`measure.ts`), so the gap before the circle is left padding (box = gap 4 + circle 22). The hover circle is painted only on the inner circle (Tailwind `group-hover/add`).
+// Do not add horizontal margin — the usable width is row width − the `+` border box width (`measure.ts`), so the gap before the circle is left padding (box = `TAB_ADD_GAP` + `TAB_ADD_SIZE`). The hover circle is painted only on the inner circle (Tailwind `group-hover/add`).
 const ADD_STYLE: CSSProperties = {
   position: 'absolute',
-  top: SURFACE_TOP,
+  top: 0,
   bottom: 0,
   left: 0,
   display: 'flex',
@@ -558,8 +580,8 @@ const ADD_STYLE: CSSProperties = {
 }
 
 const ADD_CIRCLE: CSSProperties = {
-  width: TAB_BUTTON_SIZE,
-  height: TAB_BUTTON_SIZE,
+  width: TAB_ADD_SIZE,
+  height: TAB_ADD_SIZE,
   borderRadius: '50%',
   display: 'flex',
   alignItems: 'center',
@@ -580,6 +602,16 @@ function placeAt(ids: readonly string[], view: string, index: number): string[] 
   return [...others.slice(0, k), view, ...others.slice(k)]
 }
 
+// While the window is maximized the bar above a head belongs to that head, so a press at the top edge of the screen reaches the tab — Chrome does not extend the drag handle above tabs there (Chromium `TabStrip::CanExtendDragHandle`). In normal state it is a window draggable area (`metrics.ts` `TOP_GAP`).
+// ADR-0303
+const PRESS_ABOVE: CSSProperties = {
+  position: 'absolute',
+  top: -TOP_GAP,
+  height: TOP_GAP,
+  left: 0,
+  right: 0,
+}
+
 // Active tab shape = exactly Chrome (PRD R27 · ADR-0295 decision 1 · Chromium `tab_style.cc` `GetTopCornerRadius` · `GetBottomCornerRadius`) — top corner radius and bottom outer flare radius differ.
 const CORNER_RADIUS = 10
 const FLARE_RADIUS = 12
@@ -587,7 +619,7 @@ const FLARE_RADIUS = 12
 // The flare (`FLARE_*`) sticks out of the head, so the head itself has no `overflow: hidden` — clipping is done by this content area.
 const HEAD_CONTENT: CSSProperties = {
   position: 'absolute',
-  top: SURFACE_TOP,
+  top: 0,
   bottom: 0,
   left: 0,
   right: 0,
@@ -596,14 +628,14 @@ const HEAD_CONTENT: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: TAB_HEAD_GAP,
-  padding: `0 ${TAB_HEAD_PAD}px`,
+  padding: `0 ${TAB_HEAD_PAD_RIGHT}px 0 ${TAB_HEAD_PAD_LEFT}px`,
   whiteSpace: 'nowrap',
 }
 
 // `bottom: -1` = also covers the border (1px) under the bar so it joins the content without a break.
 const ACTIVE_SURFACE: CSSProperties = {
   position: 'absolute',
-  top: SURFACE_TOP,
+  top: 0,
   bottom: -1,
   left: 0,
   right: 0,
@@ -629,7 +661,7 @@ const FLARE_RIGHT = flare('right')
 // Leave the bottom 2px empty — so the hover surface does not cover the flare of the neighboring active tab.
 const HOVER_SURFACE: CSSProperties = {
   position: 'absolute',
-  top: SURFACE_TOP,
+  top: 0,
   bottom: 2,
   left: 2,
   right: 2,
@@ -649,7 +681,7 @@ const EDIT_COVER: CSSProperties = {
 const MARKER_W = 2
 const MARKER_STYLE: CSSProperties = {
   position: 'absolute',
-  top: SURFACE_TOP,
+  top: 0,
   bottom: 0,
   left: 0,
   width: MARKER_W,
@@ -658,10 +690,11 @@ const MARKER_STYLE: CSSProperties = {
   zIndex: 3,
 }
 
-// Separator = Chrome style (PRD R27 · Chromium `tab_style.cc` `kSeparator*` · `horizontal_tab_style_views.cc` `GetSeparatorBounds`) — side margin 2 · rounding = half the thickness · top and bottom = the head-height center unchanged, and ★thickness 1 · height 13 is ADR-0298 decision 3★
-//   (thinner than Chrome's 2 · height = Chrome's tab 34 : separator 16 ratio applied to our head 28). The margin · thickness · margin area hangs at the middle of the boundary with the neighbor head — Chrome puts it in the region where tabs overlap (18), but our heads do not overlap (`tabStrip/layout.ts` head).
+// Separator = Chrome's (Chromium `tab_style.cc` `kSeparator*` · `horizontal_tab_style_views.cc` `GetSeparatorBounds`): height 16 · side margin 2 · rounding = half the thickness · centred in the head's height. ★Thickness 1, not Chrome's 2, is the user's★.
+//   The margin · thickness · margin area hangs at the middle of the boundary with the neighbor head — Chrome puts it in the region where tabs overlap (18), but our heads do not overlap (`tabStrip/layout.ts` head).
+// ADR-0572
 const SEPARATOR_W = 1
-const SEPARATOR_H = 13
+const SEPARATOR_H = 16
 const SEPARATOR_MARGIN = 2
 const SEPARATOR_SLOT = SEPARATOR_MARGIN + SEPARATOR_W + SEPARATOR_MARGIN
 // Disappearing · appearing = exactly Chrome source (PRD R27 · Q23) — the separator next to a tab whose background is visible (active · hovered) disappears immediately (0 before interpolating the hover value — `horizontal_tab_style_views.cc` `GetSeparatorOpacity`).

@@ -375,7 +375,7 @@ async function whereTabIs(label: string, viewId: string): Promise<'here' | 'else
   }
 }
 
-// The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's row height · maximize button follow the window state.
+// The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's maximize button · dimming follow the window state.
 function TabBarStandIn({ pullFrame }: { pullFrame: boolean }) {
   useEffect(() => (pullFrame ? windowFrame.install() : undefined), [pullFrame])
   return <div data-testid="tab-bar-standin" aria-hidden {...dragProps()} style={TAB_BAR_STAND_IN} />

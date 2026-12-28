@@ -162,7 +162,7 @@ pub use secret::Secret;
 /// one is absent-tolerant and says less, never something else: a new page behind an old daemon shows the old lines and no route; an old
 /// page behind a new daemon drops the unknown keys, and lists a question put off as one more waiting, which it is. `presentation` goes back
 /// with an answer only when the row had one, so an old daemon never gets the argument; without it the answer counts as before. The switch turning
-/// Same network on (ADR-0548 decision 5) is decided and reported by the daemon — either page shows the methods that daemon has on.
+/// Local network on (ADR-0548 decision 5) is decided and reported by the daemon — either page shows the methods that daemon has on.
 /// Phones (ADR-0552) — `PeerState::phone_access` · `phones` and `PeerStateKnock::kind`, and the `phone.*` bus commands: a new page behind
 /// an old daemon reads "access off, no phones", which is so there; an old page behind a new daemon drops the keys. Its one wrong reading is
 /// loud enough: a phone asking to connect shows there as a PC, and adding it as one gives it no more than mail.

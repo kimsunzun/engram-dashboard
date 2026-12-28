@@ -538,7 +538,7 @@ describe('drop — one command from the last verdict', () => {
 
 // ── tab bar zone inside the title row ───────────────────────────────────────────────────────
 
-// T-66 · TRD S26-window-chrome §7-9: only where tabs are (first tab ~ `+`) is the tab bar zone. Base = first tab left ~ `+` right end × title row (top margin 6 + tab bar 28 — `tabStrip/measure.ts` `stripZoneArea`). Title row = x 0..1200 · y 0..34 · tabs T · U (head 160) 0..320 · `+` 320..346 · right of it: empty space · empty draggable area · number badge · buttons (1062..1200) · canvas origin (0, 34).
+// T-66 · TRD S26-window-chrome §7-9: only where tabs are (first tab ~ `+`) is the tab bar zone. Base = first tab ~ `+` right end × title row (`tabStrip/measure.ts` `stripZoneArea`). By hand here: title row = x 0..1200 · y 0..34 · tabs T · U (head 160) 0..320 · `+` 320..346 · right of it: empty space · empty draggable area · number badge · buttons (1062..1200) · canvas origin (0, 34).
 describe('tab bar zone inside the title row — drop on a tab · + = tab bar · drop on its right (empty part · marker · button) = new window', () => {
   const ZONE = { x0: 0, y0: 0, x1: 346, y1: 34 }
   const titleStrip = (): StripGeometry => ({ ...otherStrip(), zoneViewport: bands.stripZone(ZONE) })

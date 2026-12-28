@@ -336,7 +336,7 @@ pub(crate) struct PeerSnapshot {
     /// Every PC that tried to link while not listed this run, one without a row in `knocks` included: ignored since, or PCs may not link now.
     pub(crate) tried_pcs: Vec<PeerId>,
     /// Engram PCs on the same network, this PC and the listed PCs left out, most recently heard first — empty unless the endpoint
-    ///   runs with Same network on and PCs may link.
+    ///   runs with Local network on and PCs may link.
     pub(crate) nearby: Vec<NearbyPc>,
 }
 
@@ -2111,7 +2111,7 @@ fn offered_protocols(pcs_may_link: bool) -> Vec<IrohProtocol> {
 }
 
 /// The direct addresses a dial of `peer` gives the adapter: its typed address while External direct is on, then the addresses it was
-///   last reached at (`last`, newest first) while Same network or External direct is on — each once.
+///   last reached at (`last`, newest first) while Local network or External direct is on — each once.
 // ADR-0464 decision 3
 fn dial_addrs(
     network: &NetworkSettings,

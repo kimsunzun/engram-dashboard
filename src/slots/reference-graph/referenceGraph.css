@@ -2,7 +2,7 @@
    React Flow's own look is set through its --xy-* variables on the slot root, so its base.css carries layout only. */
 
 .rg-root {
-  --rg-dim-opacity: 0.2;
+  --rg-dim-opacity: 0.3;
   --xy-background-color: var(--bg);
   --xy-background-pattern-dots-color: var(--border);
   --xy-edge-stroke: var(--graph-edge);
@@ -97,9 +97,10 @@
   height: 46px;
   padding: 0 10px 0 12px;
   /* The kind's colour is the bar and the type tag. */
-  border: 1px solid var(--elevated-border);
+  border: 1px solid var(--graph-node-border);
   border-radius: var(--radius-card);
   background: var(--graph-node-bg);
+  box-shadow: var(--graph-node-shadow);
   transition: opacity 0.15s;
 }
 .rg-node::before {

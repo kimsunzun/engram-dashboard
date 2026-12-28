@@ -182,6 +182,14 @@ describe('the switch', () => {
     expect(sent('peer.setNetwork')).toEqual([])
   })
 
+  // ui-rules R32
+  it('its description says what a phone can do and what leaves this PC', async () => {
+    await mount(off())
+    expect(document.getElementById(el('phone-access').getAttribute('aria-describedby')!)!.textContent).toBe(
+      'Phones you add can use everything in this app' + 'Turning this on makes this PC’s name and ID visible on the local network',
+    )
+  })
+
   // ADR-0548 decision 3: it starts the same endpoint, so it does not start it with a value the screen shows as wrong.
   it('stays off while a value of a method that is on was refused, and names the field', async () => {
     daemon.answers['peer.setNetwork'] = () => {

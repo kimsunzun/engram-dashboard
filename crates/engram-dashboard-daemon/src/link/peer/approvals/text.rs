@@ -16,11 +16,11 @@
 //!   everything the app does, so a dialog without room for every phone takes no yes at all.
 //!
 //! An agent request's title reads as one sentence — "Agent “{agent}” wants to …" and its Korean form — with the agent's own name
-//!   (else its id prefix) between the language's marks ([`marked`]: “ ” / 「 」); ★[`visible`] escapes those marks (“ ” 「 」 among the
-//!   quote look-alikes)★, so a name cannot close them and write the rest of the sentence, and the word "agent" stays beside it, so a name
-//!   cannot pass for the system.
+//!   (else its id prefix) between the language's marks ([`marked`]: “ ” / 「 」), and the old name of a PC to rename likewise; ★[`visible`]
+//!   escapes those marks (“ ” 「 」 among the quote look-alikes)★, so a name cannot close them and write the rest of the sentence, and the
+//!   words "agent" and "PC" stay beside the names, so a name cannot pass for the system.
 
-// ADR-0394, ADR-0549, ADR-0372, ADR-0552
+// ADR-0394, ADR-0549, ADR-0372, ADR-0552, ADR-0573
 
 use std::net::SocketAddr;
 
@@ -198,7 +198,7 @@ fn helper_text(lang: Lang, helper: &Helper) -> String {
         Helper::Default => pick(
             lang,
             "n0's public servers (default)",
-            "n0 공용 서버(기본값)",
+            "n0 공개 서버(기본값)",
         ),
         Helper::Url(url) => url_text(url),
     }
@@ -218,14 +218,14 @@ fn lan_name_text(lang: Lang, name: Option<&str>) -> String {
     }
 }
 
-/// The name Same network announces, as that method's value — `name` = [`super::super::trusted::lan_name`] of the settings approving
+/// The name Local network announces, as that method's value — `name` = [`super::super::trusted::lan_name`] of the settings approving
 ///   makes; `None` only while neither a name nor the computer name is known and there is no ID yet (the ID approving creates names it).
 fn announced_text(lang: Lang, name: Option<&str>) -> String {
     match (lang, name) {
         (Lang::En, Some(name)) => format!("announced as {}", quote(name)),
         (Lang::Ko, Some(name)) => format!("{} 알림", quote_then(name, Particle::Direction)),
         (Lang::En, None) => "announced as \"PC-\" and the end of the ID this PC gets".to_string(),
-        (Lang::Ko, None) => "\"PC-\"와 이 PC가 받을 ID의 끝자리로 알림".to_string(),
+        (Lang::Ko, None) => "\"PC-\"와 새 ID의 끝자리로 알림".to_string(),
     }
 }
 
@@ -286,14 +286,14 @@ const LABELS_EN: Labels = Labels {
     id: "PC ID",
     address: "Direct address",
     enabled: "Connect with other PCs",
-    lan: "Same network",
+    lan: "Local network",
     relay_on: "Relay server",
     relay: "Relay server address",
     direct: "External direct connection",
-    port: "Listen port",
+    port: "This PC's port",
     lookup_on: "Address lookup server",
     lookup: "Address lookup server address",
-    lan_name: "This PC's name on the same network",
+    lan_name: "This PC's name on the local network",
     trusted: "Trusted PCs",
     more: "More PCs",
     phones: "Phones",
@@ -311,14 +311,14 @@ const LABELS_KO: Labels = Labels {
     id: "PC ID",
     address: "직접 주소",
     enabled: "다른 PC와 연결",
-    lan: "같은 네트워크",
+    lan: "로컬 네트워크",
     relay_on: "릴레이 서버",
     relay: "릴레이 서버 주소",
     direct: "외부 직접 연결",
-    port: "수신 포트",
+    port: "내 포트",
     lookup_on: "주소 조회 서버",
     lookup: "주소 조회 서버 주소",
-    lan_name: "같은 네트워크에 알리는 이 PC 이름",
+    lan_name: "로컬 네트워크에 알리는 이름",
     trusted: "신뢰하는 PC",
     more: "나머지 PC",
     phones: "휴대폰",
@@ -341,6 +341,7 @@ fn labels(lang: Lang) -> &'static Labels {
 /// One line of a question's change block: a value going from → to, or only what it will be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChangeLine {
+    /// Empty where the title already says what changes.
     pub(crate) label: &'static str,
     pub(crate) from: Option<String>,
     pub(crate) to: String,
@@ -364,9 +365,13 @@ impl ChangeLine {
     }
 
     fn text(&self) -> String {
-        match &self.from {
-            Some(from) => format!("{}: {from} → {}", self.label, self.to),
-            None => format!("{}: {}", self.label, self.to),
+        let value = match &self.from {
+            Some(from) => format!("{from} → {}", self.to),
+            None => self.to.clone(),
+        };
+        match self.label {
+            "" => value,
+            label => format!("{label}: {value}"),
         }
     }
 }
@@ -535,7 +540,7 @@ fn phone_lines(
             l.phone,
             match lang {
                 Lang::En => format!("{name} — can do everything this app does"),
-                Lang::Ko => format!("{name} — 이 앱의 모든 기능을 쓸 수 있음"),
+                Lang::Ko => format!("{name} — Engram의 모든 기능을 쓸 수 있음"),
             },
         ));
         lines.push(ChangeLine::only(l.phone_id, phone.id.grouped()));
@@ -568,7 +573,7 @@ fn phones_follow(lang: Lang, access: bool) -> String {
         true => pick(
             lang,
             "Every phone shown can then connect to this PC and do everything this app does.",
-            "그러면 표시된 모든 휴대폰이 이 PC에 연결해 이 앱의 모든 기능을 쓸 수 있습니다.",
+            "그러면 표시된 모든 휴대폰이 현재 PC에 연결해 Engram의 모든 기능을 쓸 수 있습니다.",
         ),
         false => pick(
             lang,
@@ -615,7 +620,7 @@ fn direct_port_text(lang: Lang, network: &NetworkSettings) -> String {
 /// What a network change does, one line per field it names, from → to — also one equal now: the human sees each value approving will
 ///   write. A method switched on shows what it announces, contacts or opens ("on — {name|server|port}"), from the settings approving
 ///   makes. ★A change that turns the switch on starts every method on in the result★, so the ones it does not name get a line too: kept
-///   on, or Same network turned on with the switch ([`NetworkPatch::applied_to`]). `announced` = the name Same network announces
+///   on, or Local network turned on with the switch ([`NetworkPatch::applied_to`]). `announced` = the name Local network announces
 ///   ([`announced_text`]).
 // ADR-0394 decision 6: one explicit line per `NetworkPatch` field (all-`Option`, so a field left out here would compile silently).
 fn network_changes(
@@ -741,7 +746,7 @@ fn network_changes(
     lines
 }
 
-/// What others see once a network change is applied: this PC's name and ID on the same network when announcing them starts with it,
+/// What others see once a network change is applied: this PC's name and ID on the local network when announcing them starts with it,
 ///   its ID and public address on the helper servers when the change has to do with them.
 fn exposure_sentences(lang: Lang, from: &NetworkSettings, patch: &NetworkPatch) -> Vec<String> {
     let next = patch.applied_to(from);
@@ -750,15 +755,15 @@ fn exposure_sentences(lang: Lang, from: &NetworkSettings, patch: &NetworkPatch) 
     if announces(&next) && !announces(from) {
         out.push(pick(
             lang,
-            "PCs on the same network can then see this PC's name and ID.",
-            "같은 네트워크의 PC에서 이 PC의 이름과 ID를 볼 수 있게 됩니다.",
+            "Other devices on the local network can then see this PC's name and ID.",
+            "로컬 네트워크의 다른 기기에서 현재 PC의 이름과 ID를 볼 수 있게 됩니다.",
         ));
     }
     if next.relay_on || next.lookup_on || patch.relay.is_some() || patch.address_lookup.is_some() {
         out.push(pick(
             lang,
-            "Relay and address-lookup servers see this PC's ID and public address.",
-            "릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 알 수 있습니다.",
+            "Relay and address-lookup servers can see this PC's ID and public address.",
+            "릴레이 서버와 주소 조회 서버에서 ID와 공인 주소를 볼 수 있습니다.",
         ));
     }
     out
@@ -776,13 +781,13 @@ pub(crate) enum Asked<'a> {
     SetNetwork {
         from: &'a NetworkSettings,
         patch: &'a NetworkPatch,
-        /// The name Same network announces with the settings approving makes ([`announced_text`]).
+        /// The name Local network announces with the settings approving makes ([`announced_text`]).
         lan_name: Option<&'a str>,
     },
     /// A network change naming only `enabled: true` — the switch, asked as its own question.
     Enable {
         from: &'a NetworkSettings,
-        /// The name Same network announces ([`announced_text`]).
+        /// The name Local network announces ([`announced_text`]).
         lan_name: Option<&'a str>,
     },
     RegenerateKey {
@@ -791,6 +796,7 @@ pub(crate) enum Asked<'a> {
         /// Phones are listed — each knows this PC by the ID that goes.
         phones: bool,
     },
+    /// Asked only with a name other than the listed one: an agent changes an address alone without a question (`PeerCommands::gate`).
     Rename {
         id: PeerId,
         from_name: Option<&'a str>,
@@ -843,7 +849,7 @@ fn change_wording(
                 notes.push(pick(
                     lang,
                     "Note: that PC tried to link to this one while it was not on the trusted list.",
-                    "참고: 해당 PC는 신뢰 PC 목록에 없을 때 이 PC에 연결을 시도했습니다.",
+                    "참고: 해당 PC는 신뢰 PC 목록에 없을 때 연결을 시도했습니다.",
                 ));
             }
             if let Some(other) = name_was {
@@ -867,7 +873,7 @@ fn change_wording(
                 pick(
                     lang,
                     "Allowing adds it to this PC's trusted list: that PC may link to this one and send mail to its agents. Check that the ID matches the one shown on that PC.",
-                    "허용하면 이 PC의 신뢰 PC 목록에 추가됩니다: 해당 PC가 이 PC에 연결하고 이 PC의 에이전트에게 메일을 보낼 수 있습니다. 그 PC에 표시된 ID와 같은지 확인하세요.",
+                    "허용하면 신뢰 PC 목록에 추가됩니다. 해당 PC가 현재 PC에 연결하고 현재 PC의 에이전트에게 메일을 보낼 수 있습니다. 해당 PC에 표시된 ID와 같은지 확인하세요.",
                 ),
             )
         }
@@ -926,7 +932,7 @@ fn change_wording(
                 pick(
                     lang,
                     "Allowing turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods.",
-                    "허용하면 다른 PC와 연결이 켜집니다: 이 PC가 이 연결 방법으로 신뢰 PC 목록의 PC와 연결합니다.",
+                    "허용하면 다른 PC와 연결이 켜집니다. 표시된 연결 방법으로 신뢰 PC 목록의 PC와 연결합니다.",
                 )
             } else {
                 // Approved while still on it changes nothing; approved after it went off it is refused (`trusted::check_as_asked`).
@@ -937,7 +943,7 @@ fn change_wording(
                 )
             }];
             if patch.turns_on(from) {
-                // Phones run the endpoint already; Same network going on with the switch (ADR-0548 d5) makes a new one.
+                // Phones run the endpoint already; Local network going on with the switch (ADR-0548 d5) makes a new one.
                 if from.endpoint_runs() && !from.lan {
                     sentences.push(pick(
                         lang,
@@ -966,7 +972,7 @@ fn change_wording(
                 let mut sentences = vec![pick(
                     lang,
                     "Allowing gives this PC a new ID: every other PC must remove the old ID and add this PC again.",
-                    "허용하면 이 PC의 ID가 바뀝니다: 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.",
+                    "허용하면 현재 PC의 ID가 바뀝니다. 다른 모든 PC에서 옛 ID를 지우고 새 ID를 추가해야 합니다.",
                 )];
                 if *phones {
                     sentences.push(pick(
@@ -991,7 +997,7 @@ fn change_wording(
             pick(
                 lang,
                 "Allowing gives this PC a new ID and an empty trusted list; the identity this account saved under another machine id stays as it is. Then add the other PCs here, and this PC's new ID on each of them.",
-                "허용하면 이 PC에 새 ID와 빈 신뢰 PC 목록이 생깁니다. 이 계정이 다른 기기 ID로 저장해 둔 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
+                "허용하면 현재 PC에 새 ID와 빈 신뢰 PC 목록이 생깁니다. 다른 기기 ID로 저장된 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요.",
             ),
         ),
         Asked::Rename {
@@ -1005,7 +1011,9 @@ fn change_wording(
                 let old = from_name
                     .map(quote)
                     .unwrap_or_else(|| pick(lang, "(unknown)", "(알 수 없음)"));
-                changes.push(ChangeLine::new(l.name, old, quote(new)));
+                let label = if to_address.is_some() { l.name } else { "" };
+                // ADR-0573: the quotes stay without a label too — a PC name can hold `"` or `→` (`trusted::check_name`).
+                changes.push(ChangeLine::new(label, old, quote(new)));
             }
             if let Some(to) = to_address {
                 changes.push(ChangeLine::new(
@@ -1022,19 +1030,44 @@ fn change_wording(
                 // A PC not on the list has no name to show — only its ID says which one it is.
                 None => compare_id = Some(id.grouped()),
             }
-            let old_bare = from_name.map(|n| visible(n, QUOTE_CAP)).unwrap_or_default();
-            (
-                wants_title(lang, &who, "rename a PC", "PC 이름을 바꾸"),
-                match lang {
-                    Lang::En => format!(
-                        "Allowing changes the name mail uses for that PC: addresses written name@{old_bare} stop resolving."
-                    ),
-                    Lang::Ko => format!(
-                        "허용하면 해당 PC에 메일을 보낼 때 쓰는 이름이 바뀝니다. 이후에는 name@{old_bare}{} 적은 주소로 메일을 보낼 수 없습니다.",
-                        particle(&old_bare, Particle::Direction)
-                    ),
-                },
-            )
+            let changes_mail = pick(
+                lang,
+                "Allowing changes its mail address too.",
+                "허용하면 메일 주소도 바뀝니다.",
+            );
+            match from_name {
+                Some(old) => {
+                    let named = marked(lang, old);
+                    // Mail finds a PC by its name in any letter case (`resolve_at_pc` in the messaging crate's `service/addressing.rs`), so a
+                    //   rename that changes only the case stops no address.
+                    let still_found =
+                        to_name.is_some_and(|new| new.to_lowercase() == old.to_lowercase());
+                    let old = visible(old, QUOTE_CAP);
+                    let consequence = match lang {
+                        _ if still_found => changes_mail,
+                        Lang::En => {
+                            format!("{changes_mail} Mail can no longer be sent to agent@{old}.")
+                        }
+                        Lang::Ko => format!(
+                            "{changes_mail} 에이전트@{old}{}는 더 이상 메일을 보낼 수 없습니다.",
+                            particle(&old, Particle::Direction)
+                        ),
+                    };
+                    (
+                        wants_title(
+                            lang,
+                            &who,
+                            &format!("rename the PC {named}"),
+                            &format!("{named} PC의 이름을 바꾸"),
+                        ),
+                        consequence,
+                    )
+                }
+                None => (
+                    wants_title(lang, &who, "rename a PC", "PC 이름을 바꾸"),
+                    changes_mail,
+                ),
+            }
         }
     };
     if let Some(pc) = origin {
@@ -1302,12 +1335,12 @@ pub(crate) fn adopt_question(
             SavedPhones::Unreadable(_) => pick(
                 lang,
                 "The saved identity cannot be adopted now. Start fresh gives this PC a new ID and an empty trusted list; the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
-                "저장된 신원을 지금은 넘겨받을 수 없습니다. \u{300C}새로 시작\u{300D}을 고르면 이 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
+                "저장된 신원을 지금은 넘겨받을 수 없습니다. \u{300C}새로 시작\u{300D}을 고르면 현재 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요.",
             ),
             SavedPhones::Listed { .. } | SavedPhones::Damaged => pick(
                 lang,
                 "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: this PC gets a new ID and an empty trusted list, the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
-                "넘겨받으면 그 신원(ID와 신뢰 PC 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 이 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.",
+                "넘겨받으면 그 신원(ID와 신뢰 PC 목록)이 현재 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 현재 PC에 새 ID와 빈 신뢰 PC 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요.",
             ),
         };
         let approve = match (saved, shortened.is_empty()) {
@@ -1325,13 +1358,13 @@ pub(crate) fn adopt_question(
             lang,
             caption: pick(
                 lang,
-                "Engram — adopt this PC's identity?",
-                "Engram — 이 PC의 신원을 넘겨받으시겠습니까?",
+                "Engram — adopt the saved identity?",
+                "Engram — 저장된 신원을 넘겨받으시겠습니까?",
             ),
             title: pick(
                 lang,
                 "This Windows account has an identity saved under another machine id",
-                "이 Windows 계정에 다른 기기 ID로 저장된 신원이 있습니다",
+                "현재 Windows 계정에 다른 기기 ID로 저장된 신원이 있습니다",
             ),
             asked_again: None,
             changes,

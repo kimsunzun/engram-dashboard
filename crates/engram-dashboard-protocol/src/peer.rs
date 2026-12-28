@@ -42,7 +42,7 @@ pub struct PeerState {
     #[ts(as = "Option<Vec<PeerStatePhone>>", optional)]
     pub phones: Vec<PeerStatePhone>,
     /// Engram PCs on the same network (this PC and the listed PCs left out), most recently heard first — at most 32; empty unless the
-    /// peer link runs with Same network on and PCs may link ([`PeerStateNetwork::enabled`]).
+    /// peer link runs with Local network on and PCs may link ([`PeerStateNetwork::enabled`]).
     #[serde(default)]
     pub nearby: Vec<PeerStateNearby>,
     pub requests: Vec<PeerStateRequest>,
@@ -58,7 +58,7 @@ pub struct PeerStateNetwork {
     /// Connect with other PCs — no PC links while off. Phones have a switch of their own ([`PeerState::phone_access`]).
     #[serde(default)]
     pub enabled: bool,
-    /// Same network.
+    /// Local network.
     #[serde(default)]
     pub lan: bool,
     #[serde(default)]
@@ -205,6 +205,7 @@ pub struct PeerStateNearby {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct PeerStateChange {
+    /// Empty where the title already says what changes.
     pub label: String,
     /// Absent = nothing to compare with; only what it will be.
     #[serde(default)]
@@ -397,7 +398,7 @@ pub(crate) mod tests {
                         to: "\"office\"".into(),
                     },
                     PeerStateChange {
-                        label: "Same network".into(),
+                        label: "Local network".into(),
                         from: Some("off".into()),
                         to: "on".into(),
                     },
@@ -496,7 +497,7 @@ pub(crate) mod tests {
                     "title_text": "Agent \u{201C}worker\u{201D} wants to add a PC",
                     "changes": [
                         { "label": "PC name", "from": null, "to": "\"office\"" },
-                        { "label": "Same network", "from": "off", "to": "on" }
+                        { "label": "Local network", "from": "off", "to": "on" }
                     ],
                     "consequence": "c",
                     "notes": ["n"],

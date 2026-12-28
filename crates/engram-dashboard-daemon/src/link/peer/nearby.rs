@@ -1,6 +1,6 @@
 //! Nearby Engram PCs on the same network — what this PC's mDNS reported, for `peer.list` ("PCs nearby") and the names shown beside
 //!   IDs that knocked. ★Pure★: time comes in as an argument; the runtime feeds it the link adapter's LAN events of the running endpoint
-//!   and clears it when that endpoint goes or Same network is switched off. Memory only.
+//!   and clears it when that endpoint goes or Local network is switched off. Memory only.
 //!
 //! ★Nothing in it is authenticated★ — any host on the LAN can announce any ID, name and addresses. Names are made visible and capped
 //!   here (`approvals::text::visible`, [`MAX_LAN_NAME_BYTES`]) and are shown as text only, always beside the ID. Bounded: at most
@@ -81,7 +81,7 @@ impl Nearby {
         self.by_id.remove(id).is_some()
     }
 
-    /// Everything goes (the endpoint went, or Same network was switched off). Returns whether anything went.
+    /// Everything goes (the endpoint went, or Local network was switched off). Returns whether anything went.
     pub(crate) fn clear(&mut self) -> bool {
         let had = !self.by_id.is_empty();
         self.by_id.clear();

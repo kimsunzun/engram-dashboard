@@ -2,7 +2,7 @@
 
 export type PhoneLinkMethods = { 
 /**
- * Same network.
+ * Local network.
  */
 lan: boolean, relay_on: boolean, 
 /**

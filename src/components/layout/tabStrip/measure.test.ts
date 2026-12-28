@@ -31,8 +31,8 @@ describe('measureStrip', () => {
   })
 })
 
-// User decision 2026-10-26 (T-66) — only where tabs are (first tab ~ `+`) is the tab bar zone.
-describe('stripZoneArea — tab bar zone background = first tab left ~ + right end × title row (the tab bar row if absent)', () => {
+// User decision 2026-10-26 (T-66) — only where tabs are (first tab ~ `+`) is the tab bar zone; the empty width before the first tab, where its flare is drawn, counts as the first tab's.
+describe('stripZoneArea — tab bar zone background = the empty 12 px before the first tab ~ + right end × title row (the tab bar row if absent)', () => {
   // Tab bar row x 100..800 · y 40..68 · + box width 26.
   const m = measureStrip({ row: box(100, 40, 700, 28), add: box(0, 40, 26, 28) })
   const three = idealBounds({ widths: [160, 160, 160], visible: [true, true, true] })
@@ -44,12 +44,12 @@ describe('stripZoneArea — tab bar zone background = first tab left ~ + right e
     expect(tabsEnd(idealBounds({ widths: [], visible: [] }))).toBe(0)
   })
 
-  it('horizontal = first tab ~ + right end — the empty place to its right · drag spot · number marker · window buttons are outside the zone · vertical = tab bar row', () => {
-    expect(stripZoneArea(m, three, null)).toEqual({ x0: 100, y0: 40, x1: 606, y1: 68 })
+  it('horizontal = 12 px before the first tab ~ + right end — the empty place to its right · drag spot · number marker · window buttons are outside the zone · vertical = tab bar row', () => {
+    expect(stripZoneArea(m, three, null)).toEqual({ x0: 88, y0: 40, x1: 606, y1: 68 })
   })
 
   it('if inside the title row, only vertical is the title row (including the top margin) — horizontal is the same', () => {
-    expect(stripZoneArea(m, three, TITLE)).toEqual({ x0: 100, y0: 34, x1: 606, y1: 68 })
+    expect(stripZoneArea(m, three, TITLE)).toEqual({ x0: 88, y0: 34, x1: 606, y1: 68 })
   })
 
   it('hidden heads are not counted — up to the visible end where + stands', () => {
@@ -57,11 +57,11 @@ describe('stripZoneArea — tab bar zone background = first tab left ~ + right e
     expect(stripZoneArea(m, narrow, null).x1).toBe(100 + 84 + 26)
   })
 
-  it('with no tabs only + · with no + either width 0 (no zone)', () => {
+  it('with no tabs only the empty 12 px and + · with no + either only the 12 px', () => {
     const none = idealBounds({ widths: [], visible: [] })
-    expect(stripZoneArea(m, none, null)).toEqual({ x0: 100, y0: 40, x1: 126, y1: 68 })
+    expect(stripZoneArea(m, none, null)).toEqual({ x0: 88, y0: 40, x1: 126, y1: 68 })
     const bare = measureStrip({ row: box(100, 40, 700, 28), add: null })
-    expect(stripZoneArea(bare, none, null)).toEqual({ x0: 100, y0: 40, x1: 100, y1: 68 })
+    expect(stripZoneArea(bare, none, null)).toEqual({ x0: 88, y0: 40, x1: 100, y1: 68 })
   })
 
   it('with no + up to the right end of the last visible head', () => {
@@ -69,7 +69,7 @@ describe('stripZoneArea — tab bar zone background = first tab left ~ + right e
     expect(stripZoneArea(bare, three, null).x1).toBe(580)
   })
 
-  it('clips at the right end of the tab bar row (when heads are wider than the row because they could not be measured — where the tab bar clips horizontally and it cannot be seen) · row width 0 = width 0', () => {
+  it('clips at the right end of the tab bar row (when heads are wider than the row because they could not be measured — where the tab bar clips horizontally and it cannot be seen) · row width 0 = nothing of it', () => {
     const short = measureStrip({ row: box(100, 40, 300, 28), add: box(0, 40, 26, 28) })
     expect(stripZoneArea(short, three, null).x1).toBe(400)
     const zero = measureStrip({ row: box(100, 40, 0, 28), add: box(0, 40, 26, 28) })

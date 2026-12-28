@@ -255,7 +255,7 @@ const REASK_HEAD = {
 /** This page's own reason, never the daemon's: the switch waits for a value that is not the daemon's (ADR-0548 decision 3). */
 const FIELD_NOT_SAVED = 'field_not_saved'
 
-/** What the send of the switch, or of Same network, rejects with while `field` holds it back; `refused` = its value has to be corrected, else it is not confirmed. */
+/** What the send of the switch, or of Local network, rejects with while `field` holds it back; `refused` = its value has to be corrected, else it is not confirmed. */
 export function fieldNotSaved(field: HoldingField, refused: boolean): BusCommandError {
   return new BusCommandError({ code: 'CONFLICT', message: `the value of ${field} is not saved`, args: { reason: FIELD_NOT_SAVED, field, refused } })
 }
@@ -772,9 +772,11 @@ const GROUPED_ID = /^[0-9a-f]{4}( [0-9a-f]{4}){15}$/
 function ChangeLine({ change: { label, from, to } }: { change: PeerStateChange }) {
   return (
     <div>
-      <span style={muted}>
-        <Outside>{label}</Outside>{' '}
-      </span>
+      {label !== '' && (
+        <span style={muted}>
+          <Outside>{label}</Outside>{' '}
+        </span>
+      )}
       {from != null && (
         <>
           <span style={muted}>
@@ -928,7 +930,6 @@ export function RequestButtons({
           // Armed for one question only.
           key={askingOf(request)}
           testId="peers-start-fresh"
-          danger
           disabled={off || wait.waiting}
           busy={starting}
           warning={t('peers.startFreshConfirm')}

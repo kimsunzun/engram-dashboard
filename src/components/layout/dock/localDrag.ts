@@ -38,7 +38,7 @@ export interface StripGeometry {
   /** `available` of `dragAreaWidth` — the measured value (`null` = could not be measured). */
   available: number | null
   /**
-   * Tab bar zone = `STRIP_ZONE_PX` (`bands.stripZone`) above and below the base rectangle (first tab left ~ `+` right end × the title row if the tab bar is inside it, otherwise the tab bar row — `tabStrip/measure.ts` `stripZoneArea`) — viewport coordinates.
+   * Tab bar zone = `STRIP_ZONE_PX` (`bands.stripZone`) above and below the base rectangle (just before the first tab ~ `+` right end × the title row if the tab bar is inside it, otherwise the tab bar row — `tabStrip/measure.ts` `stripZoneArea`) — viewport coordinates.
    */
   zoneViewport: RectCss
   /** Tab ids in `bounds.tabs` order. */

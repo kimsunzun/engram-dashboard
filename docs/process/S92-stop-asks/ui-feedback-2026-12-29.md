@@ -1,6 +1,6 @@
 # User feedback 2026-12-29 - tab row, Korean wording, reference graph (apply in one batch)
 
-Collected while the user looked at the S79 report. ★Not in the app yet.★ User: "ㅇㅇ 한꺼번에 반영하면 됨.", then "아 아직 덜 얘기함. 다 안끝났어." - start only when they say they are done. They want to test after the whole batch is in.
+Collected while the user looked at the S79 report. Built 2026-12-29 (ADR-0572, ADR-0573). User: "ㅇㅇ 한꺼번에 반영하면 됨.", then "아 아직 덜 얘기함. 다 안끝났어." - start only when they say they are done. They want to test after the whole batch is in.
 Pictures (untracked, local, `.claude/explain/`): `2026-12-29-tab-height-vs-chrome.html` ("세부를 맞춘 것") · `docs/process/S92-stop-asks/pc-connection-wording.html`, tracked (the whole page, popups, table of 40 texts: its "후" column is the wording to build) · `2026-12-29-graph-nodes.html` ("살짝 옅게", 30%).
 
 ## Decided by the user

@@ -294,7 +294,7 @@ describe('the switch', () => {
     expect(screen.getByTestId('pc-turn-on-hint').textContent).toBe(t('pcLink.turnOnHint'))
   })
 
-  it('the switch turns the peer link on and off through peers.setNetwork --enabled — that Same network goes with it is the daemon\'s', async () => {
+  it('the switch turns the peer link on and off through peers.setNetwork --enabled — that Local network goes with it is the daemon\'s', async () => {
     await mount(fresh())
     await click(screen.getByTestId('pc-switch'))
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
@@ -304,11 +304,10 @@ describe('the switch', () => {
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { enabled: false }]])
   })
 
-  // ui-rules R32
-  it('its description says what it is for and what leaves this PC', async () => {
+  it('its description says what it is for and that both ways are chosen under Connection methods', async () => {
     await mount(fresh())
     const described = document.getElementById(screen.getByTestId('pc-switch').getAttribute('aria-describedby')!)!
-    expect(described.textContent).toBe(t('pcLink.switchLine') + t('pcLink.switchExposes'))
+    expect(described.textContent).toBe(t('pcLink.switchLine') + t('pcLink.switchHow'))
   })
 
   // ADR-0548 decision 3: it never starts a method the screen does not show, nor with another value.
@@ -333,7 +332,7 @@ describe('the switch', () => {
       return (i: number, r: { ok: true } | { error: unknown }) => act(async () => ('ok' in r ? waiting[i].resolve({}) : waiting[i].reject(r.error)))
     }
 
-    it('names relay, direct and lookup as shown, with the value of each that is on — whatever another window changed meanwhile — and leaves Same network out', async () => {
+    it('names relay, direct and lookup as shown, with the value of each that is on — whatever another window changed meanwhile — and leaves Local network out', async () => {
       await mount(relayOn({ direct: true, port: 47200, address_lookup: 'https://off.lookup' }))
       await press()
       expect(sent('peer.setNetwork')).toEqual([
@@ -404,12 +403,12 @@ describe('the switch', () => {
       expect(line()).toBeNull()
     })
 
-    // ADR-0548 decision 5: Same network goes on with the switch whatever its own switch shows, so a failed press of it changes nothing.
+    // ADR-0548 decision 5: Local network goes on with the switch whatever its own switch shows, so a failed press of it changes nothing.
     //   Its own line stays only while the state is not what that press asked for.
     it.each([
       ['on', fresh, false],
       ['off', () => ({ ...fresh(), network: { ...fresh().network!, lan: true } }), true],
-    ] as const)('Same network whose switching %s did not land does not hold it', async (_name, of, lineStays) => {
+    ] as const)('Local network whose switching %s did not land does not hold it', async (_name, of, lineStays) => {
       const lanLine = () => document.querySelector('[data-method="lan"] [role="alert"]')?.textContent ?? null
       const printed = `${t('pcLink.refusedSetting')} ${t('pcLink.refusalTryAgain')} not saved`
       await mount(of())
@@ -446,7 +445,7 @@ describe('the switch', () => {
     ] as const)('a turning on that was %s', (_name, error, why) => {
       it.each([
         ['relay', 'pc-relay-value', () => t('pcLink.methodRelay'), { relay_on: true }],
-        ['direct', 'pc-port-value', () => t('pcLink.port', { n: '' }).trim(), { direct: true }],
+        ['direct', 'pc-port-value', () => t('pcLink.port'), { direct: true }],
         ['lookup', 'pc-lookup-value', () => t('pcLink.methodLookup'), { lookup_on: true }],
       ] as const)('%s: a state that comes with it still off keeps its line, and it holds the switch; one with it on ends both', async (id, field, label, on) => {
         const s = fresh()
@@ -599,9 +598,9 @@ describe('the switch', () => {
       const nameLine = (key: 'pcLink.switchNameHeldBack' | 'pcLink.switchNameNotConfirmed') => t(key, { field: t('pcLink.name') })
 
       it.each([
-        ['Same network on', lanOn, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
+        ['Local network on', lanOn, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
         ['no method on', fresh, { ...ONLY_THE_SWITCH, lan_name: 'study' }],
-        ['another method on and Same network off', relayOn, { ...ONLY_THE_SWITCH, relay_on: true, relay: 'https://a.relay', lan_name: 'study' }],
+        ['another method on and Local network off', relayOn, { ...ONLY_THE_SWITCH, relay_on: true, relay: 'https://a.relay', lan_name: 'study' }],
       ] as const)('%s: a Name still typed goes first, and the switch waits for it', async (_name, of, patch) => {
         await mount(of())
         type('pc-name', 'study')
@@ -688,7 +687,7 @@ describe('the switch', () => {
         expect(line()).toBe(nameLine('pcLink.switchNameNotConfirmed'))
       })
 
-      it('the line stays when Same network is switched off: turning on would turn it on again', async () => {
+      it('the line stays when Local network is switched off: turning on would turn it on again', async () => {
         const s = lanOn({ relay_on: true })
         await mount(s)
         type('pc-name', 'my study')
@@ -698,7 +697,7 @@ describe('the switch', () => {
         expect(line()).toBe(nameLine('pcLink.switchNameHeldBack'))
       })
 
-      describe('Same network turned on while the switch is on', () => {
+      describe('Local network turned on while the switch is on', () => {
         const linked = () => {
           const s = relayOn()
           return { ...s, network: { ...s.network, enabled: true } }
@@ -706,7 +705,7 @@ describe('the switch', () => {
         const patches = () => sent('peer.setNetwork').map(c => c[1])
         const lanLine = () => within(method('lan').closest<HTMLElement>('[data-method]')!).queryByRole('alert')?.textContent ?? null
 
-        it('a Name still typed goes first, then Same network', async () => {
+        it('a Name still typed goes first, then Local network', async () => {
           await mount(linked())
           type('pc-name', 'study')
           const answer = holdEach(linked())
@@ -772,7 +771,7 @@ describe('the switch', () => {
             cleanup()
             await answer(0, { ok: true })
             expect(patches()).toEqual([{ lan_name: 'study' }])
-            expect(warn).toHaveBeenCalledWith(expect.stringContaining('[pcLink] Same network was not turned on'))
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('[pcLink] Local network was not turned on'))
           } finally {
             warn.mockRestore()
           }
@@ -844,14 +843,14 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     await mount(state())
     const group = screen.getByRole('region', { name: t('pcLink.methods') })
     for (const [id, name, desc] of [
-      ['lan', 'methodLan', 'descLan'],
-      ['relay', 'methodRelay', 'descRelay'],
-      ['direct', 'methodDirect', 'descDirect'],
-      ['lookup', 'methodLookup', 'descLookup'],
+      ['lan', 'methodLan', t('pcLink.descLan')],
+      ['relay', 'methodRelay', t('pcLink.descRelay')],
+      ['direct', 'methodDirect', t('pcLink.descDirect')],
+      ['lookup', 'methodLookup', t('pcLink.descLookup') + t('pcLink.descLookupExposes')],
     ] as const) {
       const control = within(group).getByRole('switch', { name: t(`pcLink.${name}`) })
       expect(control).toBe(method(id))
-      expect(document.getElementById(control.getAttribute('aria-describedby')!)!.textContent).toBe(t(`pcLink.${desc}`))
+      expect(document.getElementById(control.getAttribute('aria-describedby')!)!.textContent).toBe(desc)
     }
     expect(within(group).queryAllByRole('button')).toEqual([])
   })
@@ -998,11 +997,37 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     expect(value('pc-port-value')).toBe('47300')
   })
 
-  it('the port sits in the words of "Port {n}" and shows the port in use as its placeholder', async () => {
-    await mount(state())
-    const row = method('direct').closest<HTMLElement>('[data-method]')!
-    expect(row.textContent).toContain(t('pcLink.port', { n: '' }).trim())
-    expect((screen.getByRole('textbox', { name: t('pcLink.port', { n: '' }).trim() }) as HTMLInputElement).placeholder).toBe('47120')
+  it.each<[string, string, () => string, () => string, () => string]>([
+    ['relay', 'pc-relay-value', () => t('pcLink.serverAddress'), () => t('pcLink.helperDefault'), () => t('pcLink.serverHelp')],
+    ['lookup', 'pc-lookup-value', () => t('pcLink.serverAddress'), () => t('pcLink.helperDefault'), () => t('pcLink.serverHelp')],
+    ['direct', 'pc-port-value', () => t('pcLink.port'), () => '47120', () => t('pcLink.portHelp', { port: '47120' })],
+  ])('%s: its field is named by the label on screen, says what empty means and is described by its help line', async (id, field, label, empty, help) => {
+    await mount(fresh())
+    const row = method(id).closest<HTMLElement>('[data-method]')!
+    const input = within(row).getByRole('textbox', { name: label() }) as HTMLInputElement
+    expect(input).toBe(screen.getByTestId(field))
+    expect(within(row).getByText(label()).tagName).toBe('LABEL')
+    expect(input.placeholder).toBe(empty())
+    const line = within(row).getByText(help())
+    expect(input.getAttribute('aria-describedby')!.split(' ')).toContain(line.id)
+  })
+
+  it('a refused value is described by its error and still by its help line', async () => {
+    const s = fresh()
+    await mount(s)
+    const reply = holdCommand(s, 'peer.setNetwork')
+    type('pc-relay-value', 'nope')
+    enterIn('pc-relay-value')
+    await reply({ error: new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'no' }) })
+    const described = screen.getByTestId('pc-relay-value').getAttribute('aria-describedby')!.split(' ')
+    expect(described).toEqual([screen.getByTestId('pc-relay-value-help').id, screen.getByTestId('pc-relay-value-error').id])
+  })
+
+  it('the example of the port help follows the port that is set', async () => {
+    const s = fresh()
+    await mount(s)
+    push({ ...s, network: { ...s.network!, port: 47300, listen_port: 47300 } })
+    expect(screen.getByTestId('pc-port-value-help').textContent).toBe(t('pcLink.portHelp', { port: '47300' }))
   })
 })
 
@@ -1749,7 +1774,7 @@ describe('other PCs', () => {
 })
 
 describe('PCs nearby and PCs asking to connect', () => {
-  it('with Same network off, one line says so', async () => {
+  it('with Local network off, one line says so', async () => {
     await mount(fresh())
     expect(within(screen.getByTestId('pc-nearby')).getByText(t('pcLink.nearbyOff'))).toBeTruthy()
   })
@@ -1777,6 +1802,13 @@ describe('a new ID key', () => {
     await click(screen.getByTestId('pc-new-key'))
     return screen.getByRole('alertdialog', { name: t('pcLink.newKeyTitle') })
   }
+
+  // ui-rules R34: red is for what removes something.
+  it('neither the button that opens it nor its confirm is red', async () => {
+    const dialog = await open()
+    expect(screen.getByTestId('pc-new-key').hasAttribute('data-danger')).toBe(false)
+    expect(within(dialog).getByTestId('pc-new-key-confirm').hasAttribute('data-danger')).toBe(false)
+  })
 
   it('opens a confirm whose focused default is Cancel; Enter cancels and sends nothing', async () => {
     const dialog = await open()
@@ -2390,7 +2422,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
 
   it.each([
     ['with a nearby PC listed', [{ id: NEAR_ID, name: 'study-pc', addresses: [] as string[], last_seen_ms: 0 }]],
-    ['with Same network off', []],
+    ['with Local network off', []],
   ])('the only knock row going with the focus hands it to its section heading (%s) — PCs nearby is a section of its own', async (_name, nearby) => {
     const base = state({ knocks: [knock(PC_ID)], nearby })
     const s = nearby.length === 0 ? { ...base, network: { ...base.network!, lan: false } } : base

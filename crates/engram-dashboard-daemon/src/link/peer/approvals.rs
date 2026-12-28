@@ -1303,7 +1303,7 @@ fn change_question(
     request: &str,
 ) -> text::Worded {
     let current_network = snapshot.and_then(|s| s.network.clone()).unwrap_or_default();
-    // The name Same network would announce after approving — shown wherever the question shows that method starting.
+    // The name Local network would announce after approving — shown wherever the question shows that method starting.
     let announced = match change {
         Change::SetNetwork(patch) => lan_name(
             &patch.applied_to(&current_network),

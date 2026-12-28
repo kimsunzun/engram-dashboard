@@ -358,7 +358,38 @@ describe('surfaces', () => {
   })
 })
 
+// The dark values are the user's drawing; light repeats its contrast; e-ink stays black and white (ADR-0546 decision 8).
+describe('the tab separator and the graph node', () => {
+  it('are the drawn values in dark', () => {
+    const dark = rootOf('dark')
+    expect(['--tab-separator', '--graph-node-bg', '--graph-node-border', '--graph-node-shadow'].map(name => dark.get(name))).toEqual(['#4e4e4e', '#303030', '#525252', '0 2px 5px #0005'])
+  })
+
+  it('stand out in light from what is under them as much as in dark', () => {
+    const root = rootOf('light')
+    const ratio = (one: string, two: string) => contrast(colour(root, one), colour(root, two))
+    expect(ratio('--tab-separator', '--tab-bar-bg')).toBeCloseTo(1.52, 1)
+    expect(ratio('--graph-node-bg', '--bg')).toBeCloseTo(1.25, 1)
+    expect(ratio('--graph-node-border', '--bg')).toBeCloseTo(2.11, 1)
+    expect(ratio('--graph-node-border', '--graph-node-bg')).toBeCloseTo(1.69, 1)
+  })
+
+  it('in e-ink are a black separator and a paper node with a black line and no shadow', () => {
+    const eink = rootOf('e-ink')
+    const [ink, paper] = [eink.get('--text'), eink.get('--bg')]
+    expect(['--tab-separator', '--graph-node-bg', '--graph-node-border', '--graph-node-shadow'].map(name => eink.get(name))).toEqual([ink, paper, ink, 'none'])
+  })
+})
+
 describe('reference graph', () => {
+  it('a node is drawn with its own fill, line and shadow; what is dimmed keeps 30%', () => {
+    const css = rules('src/slots/reference-graph/referenceGraph.css')
+    const node = declarations(css, '.rg-node')
+    expect(['background', 'border', 'box-shadow'].map(name => node.get(name))).toEqual(['var(--graph-node-bg)', '1px solid var(--graph-node-border)', 'var(--graph-node-shadow)'])
+    expect(declarations(css, '.rg-root').get('--rg-dim-opacity')).toBe('0.3')
+    expect(declarations(css, ".rg-node[data-dimmed='true']").get('opacity')).toBe('var(--rg-dim-opacity)')
+  })
+
   // As drawn: the stroke, thinned by the opacity of the class the edge has. A lit edge has none, also one of the kinds that are quiet
   //   otherwise (`edgeClass`, `viewState.test.ts`).
   it.each(THEMES)('%s: a plain edge is well seen on the page, a quiet one still seen, a lit one far above a plain one', theme => {

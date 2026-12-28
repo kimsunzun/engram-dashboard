@@ -40,7 +40,7 @@ const TOKENS_WITH_A_COLOUR: [token: RegExp, why: string][] = [
   [/^--vendor-/, 'the marks of the harness vendors'],
   [/^--graph-kind-/, 'seven hues that tell the node kinds apart'],
   [/^--caption-close-hover-/, "Windows' close button: its red and the glyph on it"],
-  [/^--(?:dialog|menu|card)-shadow(?![\w-])/, 'shadows, not a surface or a line'],
+  [/^--(?:dialog|menu|card|graph-node)-shadow(?![\w-])/, 'shadows, not a surface or a line'],
 ]
 
 const FILES_WITH_A_COLOUR: [file: string, what: RegExp, why: string][] = [

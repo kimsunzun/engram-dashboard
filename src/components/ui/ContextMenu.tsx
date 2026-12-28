@@ -35,7 +35,7 @@ export interface ContextMenuItem {
   separatorBefore?: boolean
   /** Defined = a check row (`menuitemcheckbox`) drawn on or off. */
   checked?: boolean
-  /** It removes something: red text (ui-rules R34). Not drawn on a submenu row. */
+  /** It removes something for good: red text (ui-rules R34). Not drawn on a submenu row. */
   danger?: boolean
   /** Drawn dimmed; pressing it neither runs nor closes, and a submenu row does not open. */
   disabled?: boolean
