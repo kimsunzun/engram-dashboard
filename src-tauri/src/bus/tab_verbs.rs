@@ -6,7 +6,7 @@ use super::layout_rows::layout_of;
 use super::pick::{after_choice, beside_choice, tab_choice, view_choice, ChoiceBy};
 use super::refusals::{not_applied, target_error};
 use super::{
-    DockSide, LayoutPorts, TabCloseArgs, TabCloseOk, TabCreateArgs, TabCreateOk, TabDetachArgs,
+    DockSide, ShellPorts, TabCloseArgs, TabCloseOk, TabCreateArgs, TabCreateOk, TabDetachArgs,
     TabDetachOk, TabDockArgs, TabDockOk, TabListArgs, TabListOk, TabMoveArgs, TabMoveOk,
     TabRenameArgs, TabRenameOk, TabRow, TabSwitchArgs, TabSwitchOk,
 };
@@ -16,7 +16,7 @@ use crate::layout::dock;
 // ── Verbs ────────────────────────────────────────────────────────────────────
 
 pub(super) fn verb_tab_create(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabCreateArgs,
 ) -> Result<TabCreateOk, CommandError> {
     let window = window_label(ports, "window", &args.window)?;
@@ -35,7 +35,7 @@ pub(super) fn verb_tab_create(
 }
 
 pub(super) fn verb_tab_list(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabListArgs,
 ) -> Result<TabListOk, CommandError> {
     let window = window_label(ports, "window", &args.window)?;
@@ -60,7 +60,7 @@ pub(super) fn verb_tab_list(
 // ADR-0307
 
 pub(super) fn verb_tab_move(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabMoveArgs,
 ) -> Result<TabMoveOk, CommandError> {
     // Accepted and refused so that a call confusing it with the `window` of `tab.dock` does not silently become an in-place reorder.
@@ -122,7 +122,7 @@ pub(super) fn verb_tab_move(
 }
 
 pub(super) fn verb_tab_dock(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabDockArgs,
 ) -> Result<TabDockOk, CommandError> {
     let subject = tab_choice(args.tab.as_deref(), args.tab_of.as_deref())?;
@@ -174,7 +174,7 @@ pub(super) fn verb_tab_dock(
 }
 
 pub(super) fn verb_tab_detach(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabDetachArgs,
 ) -> Result<TabDetachOk, CommandError> {
     let subject = tab_choice(args.tab.as_deref(), args.tab_of.as_deref())?;
@@ -206,7 +206,7 @@ pub(super) fn verb_tab_detach(
 // ── Widened tab verbs — tab = view_id | tab_of · window (known from the tab if omitted) ── (TRD S28 §7)
 
 pub(super) fn verb_tab_switch(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabSwitchArgs,
 ) -> Result<TabSwitchOk, CommandError> {
     let tab = view_choice(args.view_id.as_deref(), args.tab_of.as_deref())?;
@@ -228,7 +228,7 @@ pub(super) fn verb_tab_switch(
 }
 
 pub(super) fn verb_tab_close(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabCloseArgs,
 ) -> Result<TabCloseOk, CommandError> {
     let tab = view_choice(args.view_id.as_deref(), args.tab_of.as_deref())?;
@@ -253,7 +253,7 @@ pub(super) fn verb_tab_close(
 }
 
 pub(super) fn verb_tab_rename(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: TabRenameArgs,
 ) -> Result<TabRenameOk, CommandError> {
     let tab = view_choice(args.view_id.as_deref(), args.tab_of.as_deref())?;

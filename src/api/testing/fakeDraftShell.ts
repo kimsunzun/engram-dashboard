@@ -4,7 +4,7 @@
 //   Save All / Discard All, which no window sent; `drafts:changed` on a dirty / saving change). A test can hold the events
 //   (`holdEvents`) or a command's answer (`holdAnswer`) to order a notice against the answer. The save is the test's `save(path, fields)` — the fields that differ from the
 //   baseline, as the shell sends them; it resolves the file's new `rev`, and a thrown `BusCommandError`-like error is a refusal,
-//   anything else no answer. The canonical rules are `src-tauri/src/layout/preset_drafts/mod.rs`.
+//   anything else no answer. The canonical rules are `src-tauri/src/preset_drafts/mod.rs`.
 
 import { resetDraftSummaryForTest } from '../../components/preset/draftSummary'
 import { resetDraftViewsForTest } from '../../components/preset/draftViews'

@@ -1023,7 +1023,8 @@ mod tests {
     use crate::layout::ViewManager;
     use crate::settings::SettingsService;
     use crate::state::landing::tests::{landing, rect, PRIMARY, RIGHT};
-    use crate::theme::{EffectiveThemes, ThemeWindows, UiSettingsPayload, UiTheme, DEFAULT_THEME};
+    use crate::theme::{EffectiveThemes, ThemeWindows, UiSettingsPayload, DEFAULT_THEME};
+    use crate::ui_theme::UiTheme;
 
     // ── ⑨ Opening restored popouts ──
 

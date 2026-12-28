@@ -15,10 +15,11 @@ use uuid::Uuid;
 use super::schema::{
     Bounds, StateFile, TabEntry, TabStrip, WindowEntry, WindowKind, STATE_VERSION,
 };
+use crate::fnv1a::fnv1a_hex;
 use crate::layout::library_view::{self, AgentPresetsCollapse, LibraryViewState, SavedPanels};
 use crate::layout::numbering;
 use crate::layout::types::LIBRARY_NUMBERS;
-use crate::theme::UiTheme;
+use crate::ui_theme::UiTheme;
 
 /// The read cap and also the write cap — text over it makes the next boot fold the whole file as unusable (I4). The caller reads with `engram_dashboard_base::file::read_file_capped` using this value.
 pub const STATE_READ_CAP: u64 = 4 * 1024 * 1024;
@@ -196,20 +197,6 @@ fn not_a_state_file(error: &serde_json::Error) -> String {
 /// The identity of a crash copy — the value for [`StateFile::resolved_crash_copy`], measured over the raw bytes read as is; boot and the writer must both use this function to see the same copy as the same.
 pub fn crash_copy_hash(text: &str) -> String {
     fnv1a_hex(text.as_bytes())
-}
-
-/// 64-bit FNV-1a — the same bytes give the same value across builds · runs (std `DefaultHasher` does not promise that). For telling whether content is the same, not security — a deliberately crafted collision is not prevented.
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    bytes.iter().fold(OFFSET_BASIS, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
-    })
-}
-
-/// [`fnv1a_64`] as 16 lowercase hex digits — also the draft file names (`layout::preset_drafts`), so a change renames those files.
-pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
-    format!("{:016x}", fnv1a_64(bytes))
 }
 
 #[derive(Deserialize)]
@@ -453,15 +440,16 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        crash_copy_hash, decode, encode, fnv1a_64, fnv1a_hex, DecodeWarning, EncodeError, Unusable,
-        STATE_READ_CAP, WARNING_RAW_MAX_CHARS,
+        crash_copy_hash, decode, encode, DecodeWarning, EncodeError, Unusable, STATE_READ_CAP,
+        WARNING_RAW_MAX_CHARS,
     };
+    use crate::fnv1a::fnv1a_hex;
     use crate::layout::{SlotContent, SplitDir};
     use crate::state::schema::{
         Bounds, PersistedContent, PersistedNode, StateFile, TabEntry, TabStrip, WindowEntry,
         WindowKind, STATE_VERSION,
     };
-    use crate::theme::UiTheme;
+    use crate::ui_theme::UiTheme;
 
     fn bounds() -> Bounds {
         Bounds {
@@ -684,16 +672,6 @@ mod tests {
         let text = "\u{feff}{\"version\":1}\r\n";
         assert_eq!(crash_copy_hash(text), fnv1a_hex(text.as_bytes()));
         assert_ne!(crash_copy_hash(text), crash_copy_hash(&text[3..]));
-    }
-
-    #[test]
-    fn fnv1a_matches_the_published_vectors() {
-        assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
-        assert_eq!(fnv1a_hex(b""), "cbf29ce484222325");
-        assert_eq!(fnv1a_hex(b"a"), "af63dc4c8601ec8c");
-        assert_eq!(fnv1a_hex(b"foobar"), "85944171f73967e8");
     }
 
     // ── unknown slot content (ADR-0060) ──

@@ -14,8 +14,8 @@ use super::answers::DEVICE_SCRIPT;
 use super::starts::Starts;
 use super::window::{NoBlockWindows, OneWindow, OneWindowRestore, PhoneWindow, Shown};
 use crate::data_layout::DataLayout;
-use crate::layout::preset_drafts::PresetDrafts;
 use crate::layout::MAIN_WINDOW_LABEL;
+use crate::preset_drafts::PresetDrafts;
 use crate::shell::{ConnectParts, Connected, Shell};
 use crate::shell_surface::ShellSurface;
 use crate::webview_env::{Backdrop, WebviewEnv};
@@ -103,7 +103,7 @@ fn start(
     );
     if let Some(client) = &connected.client {
         // ADR-0372
-        client.set_ui_language(crate::ui_text::Lang::from_settings(&shell.settings).code());
+        client.set_ui_language(crate::ui_language::effective(&shell.settings).code());
         phone_link.attach(client.clone());
     }
     Ok(Started {

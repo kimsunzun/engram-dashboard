@@ -1,5 +1,5 @@
 //! The Tauri adapter of shell settings · per-window theme — five settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports · the tray check's hook.
-//! No logic in this file: setting values · validation · storage belong to `crate::settings`, the per-window effective theme to `crate::theme`; what remains is translation into the Tauri world (query response · counting live webviews · `emit`/`emit_to`) (same division as `commands/layout.rs`). The five settings commands are a second shell calling the same service · write entry point as the bus `settings.*` (`layout::commands`) (ADR-0081 decision 3).
+//! No logic in this file: setting values · validation · storage belong to `crate::settings`, the per-window effective theme to `crate::theme`; what remains is translation into the Tauri world (query response · counting live webviews · `emit`/`emit_to`) (same division as `commands/layout.rs`). The five settings commands are a second shell calling the same service · write entry point as the bus `settings.*` (`crate::bus`) (ADR-0081 decision 3).
 //! Why two places read the per-window theme:
 //! - Boot = the frontend pulls (`get_ui_settings`): the shell does not know when a window has finished loading its scripts, so pushing would lose the first value — the race layout went through (ADR-0102).
 //! - After that = the shell pushes (`window.setTheme` · `theme.default` write · boot · restore acceptance): the frontend does not know when the value changed.
@@ -16,8 +16,9 @@ use crate::settings::{
     hide_confirm_and_notify, reset_and_notify, set_and_notify, ResetOutcome, SetOutcome,
     SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot,
 };
-use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, UiTheme};
+use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload};
 use crate::ui_language::LanguageHook;
+use crate::ui_theme::UiTheme;
 use crate::webview_env;
 
 /// Each window receives its own value — sent by pointing at the destination, so the receiving side must also subscribe by its own label (`src/theme/uiSettings.ts` · reason = `theme::deliver_per_window`).
@@ -191,7 +192,7 @@ impl SettingsEvents for TauriSettingsEvents {
             .app
             .try_state::<Arc<crate::daemon_client::DaemonClient>>()
         {
-            client.set_ui_language(crate::ui_text::Lang::from_settings(&settings).code());
+            client.set_ui_language(crate::ui_language::effective(&settings).code());
         }
     }
 

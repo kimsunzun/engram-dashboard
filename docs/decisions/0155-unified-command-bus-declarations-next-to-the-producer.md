@@ -16,6 +16,7 @@ This decision is a concretization of ADR-0022 (a proposal that fixed only the di
 ## Decision
 
 1. **Put the declaration and the body together as one set next to the producer module.** core = `agent.*` · daemon = `mail.*` · src-tauri = `window`/`tab`/`slot` · webview (TypeScript) = `theme`/`chat`. **No 「주인」 (owner) field is put in the declaration — where the declaration lives is the owner.**
+   - **[Pointer 2026-12-28 — decision unchanged]** In the shell the producer is the shell as a whole: its declarations stand in one block in `src-tauri/src/bus/` (until S90 `src-tauri/src/layout/commands.rs`), above the modules whose services the thin bodies call. Those modules do not name `bus`, and `layout` imports only the modules listed in `src-tauri/tests/pc_boundary.rs`.
 2. **Create a tool crate `engram-dashboard-command`.** It holds only the envelope, errors, the declaration macro, the table and routing, with **zero workspace dependencies and zero commands.**
 3. **Delivery is the same 3 steps at every hop** — is it in my table → is it in the registry → error. Two-stage delivery (daemon → shell → webview) follows the same rule, and **no special case is put in per hop.**
 4. **Do not execute at the place of receipt (the connection task).** The inbound receiver returns at once and application runs outside it. It is a global rule that covers the shell, the daemon and the webview alike.

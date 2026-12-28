@@ -2,11 +2,11 @@ use engram_dashboard_command::{CommandError, ErrorCode};
 
 use super::args::optional_text;
 use super::{
-    AgentPresetsSetCollapseArgs, AgentPresetsSetCollapseOk, LayoutPorts, LibraryViewGetArgs,
-    LibraryViewGetOk, LibraryViewNavigateArgs, LibraryViewNavigateOk, LibraryViewRow,
-    LibraryViewSelectArgs, LibraryViewSelectOk, LibraryViewSetCollapseArgs,
-    LibraryViewSetCollapseOk, LibraryViewSetLayoutArgs, LibraryViewSetLayoutOk,
-    LibraryViewSetLockArgs, LibraryViewSetLockOk, PresetsArea,
+    AgentPresetsSetCollapseArgs, AgentPresetsSetCollapseOk, LibraryViewGetArgs, LibraryViewGetOk,
+    LibraryViewNavigateArgs, LibraryViewNavigateOk, LibraryViewRow, LibraryViewSelectArgs,
+    LibraryViewSelectOk, LibraryViewSetCollapseArgs, LibraryViewSetCollapseOk,
+    LibraryViewSetLayoutArgs, LibraryViewSetLayoutOk, LibraryViewSetLockArgs, LibraryViewSetLockOk,
+    PresetsArea, ShellPorts,
 };
 use crate::layout::library_view::{self, LayoutChange, LibraryViewState, ViewRefused};
 use crate::layout::types::check_library_number;
@@ -79,7 +79,7 @@ fn library_row(mgr: &crate::layout::ViewManager, number: u8) -> LibraryViewRow {
 
 /// One library view-state write under the layout lock; its notices go out after the lock is released. Answers that number's row.
 fn library_write(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     number: u8,
     write: impl FnOnce(&mut crate::layout::ViewManager) -> Result<library_view::ViewNews, ViewRefused>,
 ) -> Result<LibraryViewRow, CommandError> {
@@ -97,7 +97,7 @@ fn library_write(
 }
 
 pub(super) fn library_state_row(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     number: u8,
 ) -> Result<LibraryViewRow, CommandError> {
     let mgr = ports
@@ -109,7 +109,7 @@ pub(super) fn library_state_row(
 }
 
 pub(super) fn verb_library_navigate(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewNavigateArgs,
 ) -> Result<LibraryViewNavigateOk, CommandError> {
     let number = library_number(args.number)?;
@@ -119,7 +119,7 @@ pub(super) fn verb_library_navigate(
 }
 
 pub(super) fn verb_library_step(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     number: u32,
     forward: bool,
 ) -> Result<(bool, LibraryViewRow), CommandError> {
@@ -134,7 +134,7 @@ pub(super) fn verb_library_step(
 }
 
 pub(super) fn verb_library_select(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewSelectArgs,
 ) -> Result<LibraryViewSelectOk, CommandError> {
     let number = library_number(args.number)?;
@@ -146,7 +146,7 @@ pub(super) fn verb_library_select(
 }
 
 pub(super) fn verb_library_set_lock(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewSetLockArgs,
 ) -> Result<LibraryViewSetLockOk, CommandError> {
     let number = library_number(args.number)?;
@@ -158,7 +158,7 @@ pub(super) fn verb_library_set_lock(
 }
 
 pub(super) fn verb_library_set_layout(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewSetLayoutArgs,
 ) -> Result<LibraryViewSetLayoutOk, CommandError> {
     let number = library_number(args.number)?;
@@ -177,7 +177,7 @@ pub(super) fn verb_library_set_layout(
 }
 
 pub(super) fn verb_library_get(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewGetArgs,
 ) -> Result<LibraryViewGetOk, CommandError> {
     let number = library_number(args.number)?;
@@ -201,7 +201,7 @@ pub(super) fn verb_library_get(
 }
 
 pub(super) fn verb_library_set_collapse(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LibraryViewSetCollapseArgs,
 ) -> Result<LibraryViewSetCollapseOk, CommandError> {
     let ((open_ids, closed_ids), news) = {
@@ -223,7 +223,7 @@ pub(super) fn verb_library_set_collapse(
 }
 
 pub(super) fn verb_agent_presets_set_collapse(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: AgentPresetsSetCollapseArgs,
 ) -> Result<AgentPresetsSetCollapseOk, CommandError> {
     let (now, news) = {

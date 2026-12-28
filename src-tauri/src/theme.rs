@@ -1,4 +1,4 @@
-//! Window theme — the value ([`UiTheme`]) · the global theme ([`global_theme`] — config `theme.default`) · **the effective theme per window**
+//! Window theme — the global theme ([`global_theme`] — config `theme.default`) · **the effective theme per window**
 //! ([`EffectiveThemes`]) · per-window delivery ([`deliver_per_window`]) · the read·write·push handle ([`ThemeControl`]).
 //!
 //! - The window theme lives in the screen-state model (the `ViewManager` window entry, `WindowAttrs::theme`), dies with the window, and is carried in `state.json` by the recorder.
@@ -15,58 +15,10 @@ use engram_dashboard_base::sync;
 
 use crate::layout::LayoutState;
 use crate::settings::{SettingsService, THEME_DEFAULT};
+use crate::ui_theme::UiTheme;
 
 /// The value used when `theme.default` does not read as a [`UiTheme`]; never reached while the table's choices match [`UiTheme::as_wire`] (this module's test checks it).
 pub const DEFAULT_THEME: UiTheme = UiTheme::Dark;
-
-/// The screen theme — the three values are all there is.
-///
-/// ★Do not remove `EInk`★: e-ink is not a brightness variant but a separate intent that **neutralizes color**, so it does not
-/// fold into dark/light (ADR-0062).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UiTheme {
-    Dark,
-    Light,
-    EInk,
-}
-
-impl UiTheme {
-    pub const ALL: [UiTheme; 3] = [UiTheme::Dark, UiTheme::Light, UiTheme::EInk];
-
-    /// The string the frontend sets as is into `data-theme` of `document.documentElement`.
-    ///
-    /// ★It must have the **same spelling** as the `:root[data-theme='…']` selectors in `src/styles/theme.css`★ — if they diverge, the styles
-    /// simply do not attach without a single error, and from the screen alone you cannot tell whether the spelling is wrong or the file was not read.
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            UiTheme::Dark => "dark",
-            UiTheme::Light => "light",
-            UiTheme::EInk => "e-ink",
-        }
-    }
-
-    /// The inverse of [`Self::as_wire`] — accepts only those three spellings (case-sensitive).
-    pub fn from_wire(raw: &str) -> Option<Self> {
-        match raw {
-            "dark" => Some(UiTheme::Dark),
-            "light" => Some(UiTheme::Light),
-            "e-ink" => Some(UiTheme::EInk),
-            _ => None,
-        }
-    }
-
-    /// The color (RGB) the shell paints on the window · webview background — the color seen before the page is first painted (`webview_env::Backdrop`).
-    ///
-    /// ★It must be the same value as that theme's `--bg` in `src/styles/theme.css` (the page background — `html, body, #root` in `src/index.css`)★ —
-    /// if they diverge, the background is seen to change once when the window appears. This module's test reads that file and puts them side by side.
-    pub const fn page_background(self) -> (u8, u8, u8) {
-        match self {
-            UiTheme::Dark => (0x1f, 0x1f, 0x1f),
-            UiTheme::Light => (0xff, 0xff, 0xff),
-            UiTheme::EInk => (0xff, 0xff, 0xff),
-        }
-    }
-}
 
 /// The config's global theme; [`DEFAULT_THEME`] if the value is not a [`UiTheme`] spelling.
 pub fn global_theme(settings: &SettingsService) -> UiTheme {
@@ -512,41 +464,6 @@ mod tests {
             settings,
             layout,
             themes,
-        }
-    }
-
-    /// All three values must stay alive — if e-ink is folded into dark/light, that theme's intent (neutralizing color) disappears (ADR-0062).
-    #[test]
-    fn every_theme_name_round_trips() {
-        for (raw, expected) in [
-            ("dark", UiTheme::Dark),
-            ("light", UiTheme::Light),
-            ("e-ink", UiTheme::EInk),
-        ] {
-            assert_eq!(UiTheme::from_wire(raw), Some(expected));
-            // The spelling the frontend sets in `data-theme` = the selectors of `src/styles/theme.css`.
-            assert_eq!(expected.as_wire(), raw);
-        }
-    }
-
-    #[test]
-    fn the_page_background_is_the_themes_bg_token_in_theme_css() {
-        let css = include_str!("../../src/styles/theme.css");
-        for theme in [UiTheme::Dark, UiTheme::Light, UiTheme::EInk] {
-            let selector = format!(":root[data-theme='{}']", theme.as_wire());
-            let token = css
-                .lines()
-                .filter(|line| line.starts_with(&selector))
-                .find_map(|line| line.split("--bg:").nth(1))
-                .and_then(|rest| rest.split(';').next())
-                .unwrap_or_else(|| panic!("no --bg in the {selector} block"))
-                .trim();
-            let (r, g, b) = theme.page_background();
-            assert_eq!(
-                token.to_ascii_lowercase(),
-                format!("#{r:02x}{g:02x}{b:02x}"),
-                "{selector}"
-            );
         }
     }
 

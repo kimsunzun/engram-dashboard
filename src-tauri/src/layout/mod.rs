@@ -2,8 +2,6 @@
 
 pub mod apply;
 pub mod bands;
-// ADR-0155 decision 1: the `window`/`tab`/`slot` declarations live next to their body (the apply service).
-pub mod commands;
 pub mod dock;
 pub mod drag_size;
 // Find-and-focus: the per-slot recency record and the shared chooser (Reference Graph · Library · Agent Presets · `slot.focusLast`).
@@ -14,8 +12,6 @@ pub mod labels;
 pub mod library_view;
 pub mod manager;
 pub mod numbering;
-// ADR-0525: the preset edit drafts — one per preset, shared by every library view; the shell saves them and keeps them on disk.
-pub mod preset_drafts;
 // `referenceGraph.show`'s memory: viewer registrations, last touched, pending requests (in `ViewManager`, not saved).
 pub mod reference_graph;
 pub mod rows;

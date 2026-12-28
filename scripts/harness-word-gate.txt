@@ -123,11 +123,11 @@ src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@set_usage_slot_at · usage-chain · T-263
 src-tauri/src/layout/apply/slots.rs@usage_write · usage-chain · T-263
-src-tauri/src/layout/commands.rs@args LayoutSetSlotContentArgs · usage-chain · T-263
-src-tauri/src/layout/commands/show_verbs.rs@verb_slot_open_unique · usage-chain · T-263
-src-tauri/src/layout/commands/slot_verbs.rs@verb_set_slot_content · usage-chain · T-263
-src-tauri/src/layout/commands/slot_verbs.rs@SlotContentWrite · usage-chain · T-263
-src-tauri/src/layout/commands/slot_verbs.rs@slot_content · usage-chain · T-263
+src-tauri/src/bus/mod.rs@args LayoutSetSlotContentArgs · usage-chain · T-263
+src-tauri/src/bus/show_verbs.rs@verb_slot_open_unique · usage-chain · T-263
+src-tauri/src/bus/slot_verbs.rs@verb_set_slot_content · usage-chain · T-263
+src-tauri/src/bus/slot_verbs.rs@SlotContentWrite · usage-chain · T-263
+src-tauri/src/bus/slot_verbs.rs@slot_content · usage-chain · T-263
 src/api/types.ts@AgentBackendKind · usage-chain · T-263
 src/commands/usageCommands.ts · usage-chain · T-263
 src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
@@ -164,7 +164,7 @@ crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/link/server/tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/usage_service/fakes.rs · test-module · permanent
 src-tauri/src/daemon_client/connection/tests.rs · test-module · permanent
-src-tauri/src/layout/preset_drafts/tests.rs · test-module · permanent
+src-tauri/src/preset_drafts/tests.rs · test-module · permanent
 src-tauri/src/daemon_client/link/test_log.rs · test-module · permanent
 src-tauri/src/pc/daemon/link_stop/tests.rs · test-module · permanent
 src-tauri/src/daemon_client/test_support.rs · test-module · permanent

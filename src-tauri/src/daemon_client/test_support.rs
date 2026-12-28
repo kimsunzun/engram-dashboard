@@ -1,5 +1,5 @@
 //! Test doubles and builders shared by the daemon client's suites and its callers' — the frontend-event recorder, the
-//! layout command table on a client, the usage-slot layout helpers, the daemon on / off recorder.
+//! shell's command table on a client, the usage-slot layout helpers, the daemon on / off recorder.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -14,8 +14,8 @@ use engram_dashboard_protocol::{
 use super::events::DaemonEvents;
 use super::usage_interest::InterestAction;
 use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageInterest};
+use crate::bus::{make_table, ShellPorts, CATALOG_VERSION};
 use crate::commands::layout::OwnedSubs;
-use crate::layout::commands::{make_table, LayoutPorts, CATALOG_VERSION};
 use crate::layout::labels::PopupCounter;
 use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, OsWindowState, ShowAll, UnloadAll, WindowAction, WindowControl,
@@ -435,7 +435,7 @@ impl SettingsEvents for NoSettingsEvents {
     fn daemon_start_on_launch_changed(&self) {}
 }
 
-// A command table for layout that includes the same subscription-resync adapter as the production bus table (`OwnedSubs` — passed to the human path's `RouterSubs`).
+// The shell's command table with the same subscription-resync adapter as the production one (`OwnedSubs` — passed to the human path's `RouterSubs`).
 pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> CommandTable {
     // Does not open writes — this test does not touch settings, and loading does not create a folder that does not exist.
     let settings = Arc::new(SettingsService::load_from_dir(
@@ -445,7 +445,7 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
         Arc::new(EffectiveThemes::new(Arc::clone(&settings), state.clone())),
         Arc::new(NoThemeWindows),
     );
-    make_table(LayoutPorts {
+    make_table(ShellPorts {
         state: state.clone(),
         subs: Arc::new(OwnedSubs {
             router: client.router.clone(),

@@ -23,5 +23,5 @@ The S25 design had the library answer only on request: the screen asks with a bu
 
 ## Consequences / invariants
 - Every daemon path that changes what `library.referenceGraph` answers must reach the changed port or one of the listed triggers; a path that does not leaves viewers stale until the next trigger or Refresh. U2 tests enumerate the write families.
-- `emit_broadcast` in the shell ends in a wildcard arm — the relay is guarded by its route test, not the compiler.
+- `emit_broadcast` in the shell names every variant (since 2026-12-28, S90): a new one does not compile until it has an arm or stands among those dropped on purpose. The route test still holds that the arm is the right one.
 - A connection the daemon skips because its queue is full gets no signal; the focus/visibility pull and Refresh cover it.

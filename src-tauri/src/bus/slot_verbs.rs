@@ -9,7 +9,7 @@ use super::layout_rows::layout_of;
 use super::pick::{Assignee, SlotPick};
 use super::refusals::{not_applied, target_error};
 use super::{
-    LayoutPorts, LayoutSetSlotContentArgs, LayoutSetSlotContentOk, RatioOutcome,
+    LayoutSetSlotContentArgs, LayoutSetSlotContentOk, RatioOutcome, ShellPorts,
     SlotAssignAgentArgs, SlotAssignAgentOk, SlotCloseArgs, SlotCloseOk, SlotContentKind,
     SlotFocusArgs, SlotFocusOk, SlotPopoutArgs, SlotPopoutOk, SlotResolveSpatialArgs,
     SlotResolveSpatialOk, SlotSplitArgs, SlotSplitOk, SplitDirection, SplitListArgs, SplitListOk,
@@ -21,7 +21,7 @@ use crate::layout::{SettingsTabId, SlotContent, SplitDir};
 
 // ADR-0227
 pub(super) fn verb_split_set_ratio(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SplitSetRatioArgs,
 ) -> Result<SplitSetRatioOk, CommandError> {
     let view = uuid_arg("view_id", &args.view_id)?;
@@ -48,7 +48,7 @@ pub(super) fn verb_split_set_ratio(
 
 // ADR-0227
 pub(super) fn verb_split_list(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SplitListArgs,
 ) -> Result<SplitListOk, CommandError> {
     let view = uuid_arg("view_id", &args.view_id)?;
@@ -72,7 +72,7 @@ pub(super) fn verb_split_list(
 }
 
 pub(super) fn verb_resolve_spatial(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotResolveSpatialArgs,
 ) -> Result<SlotResolveSpatialOk, CommandError> {
     let token = text("token", &args.token)?;
@@ -94,7 +94,7 @@ pub(super) fn verb_resolve_spatial(
 // ADR-0307
 
 pub(super) fn verb_slot_focus(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotFocusArgs,
 ) -> Result<SlotFocusOk, CommandError> {
     let pick = SlotPick::read(
@@ -113,7 +113,7 @@ pub(super) fn verb_slot_focus(
 }
 
 pub(super) fn verb_slot_split(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotSplitArgs,
 ) -> Result<SlotSplitOk, CommandError> {
     let pick = SlotPick::read(
@@ -143,7 +143,7 @@ pub(super) fn verb_slot_split(
 }
 
 pub(super) fn verb_slot_close(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotCloseArgs,
 ) -> Result<SlotCloseOk, CommandError> {
     let pick = SlotPick::read(
@@ -167,7 +167,7 @@ pub(super) fn verb_slot_close(
 }
 
 pub(super) fn verb_slot_popout(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotPopoutArgs,
 ) -> Result<SlotPopoutOk, CommandError> {
     let pick = SlotPick::read(
@@ -204,7 +204,7 @@ pub(super) fn verb_slot_popout(
 }
 
 pub(super) fn verb_slot_assign_agent(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: SlotAssignAgentArgs,
 ) -> Result<SlotAssignAgentOk, CommandError> {
     let pick = SlotPick::read(
@@ -236,7 +236,7 @@ pub(super) fn verb_slot_assign_agent(
 }
 
 pub(super) fn verb_set_slot_content(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LayoutSetSlotContentArgs,
 ) -> Result<LayoutSetSlotContentOk, CommandError> {
     let pick = SlotPick::read(

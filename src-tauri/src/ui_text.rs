@@ -7,9 +7,6 @@
 // ADR-0372 — the shell keeps its own small en/ko table
 // ADR-0373 — no process-global language
 
-use crate::daemon_client::refusal::RefusalSite;
-use crate::settings::{SettingsService, UI_LANGUAGE};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
     #[default]
@@ -30,14 +27,13 @@ impl Lang {
     pub fn from_code(code: &str) -> Option<Lang> {
         Lang::ALL.into_iter().find(|lang| lang.code() == code)
     }
+}
 
-    /// The effective `ui.language` now. The service holds only values from the key's choice list, which equals [`Lang::ALL`] (a test pins that), so the default is reached only if that pin breaks.
-    pub fn from_settings(settings: &SettingsService) -> Lang {
-        settings
-            .effective(UI_LANGUAGE)
-            .and_then(|code| Lang::from_code(&code))
-            .unwrap_or_default()
-    }
+/// What the daemon refused — the shell's whole command registration, or a later change of the list of screen commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RefusalSite {
+    Register,
+    Update,
 }
 
 pub(crate) const fn refusal_title(lang: Lang) -> &'static str {

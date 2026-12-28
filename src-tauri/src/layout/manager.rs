@@ -54,8 +54,8 @@ use super::types::{
     LayoutNode, SlotContent, SlotGeneration, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View,
     ViewMeta, ViewSnapshot,
 };
-use crate::theme::UiTheme;
 use crate::ui_text::Lang;
+use crate::ui_theme::UiTheme;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 

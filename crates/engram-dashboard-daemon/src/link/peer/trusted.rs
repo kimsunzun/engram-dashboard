@@ -18,7 +18,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, Refused, Spec, WritePolicy};
+use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, Refused, SaveError, Spec};
 use engram_dashboard_base::text::hex_lower;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -855,30 +855,20 @@ pub(crate) enum WriteError {
     Io(io::Error),
 }
 
-/// Writes `text` to `path` under base `file`'s rules: the current file is read again and decided right before the write
-///   ([`Loaded::write_policy`] with `claim`); a usable file this run has not claimed and a corrupt file are set aside first (a failed
-///   set-aside fails the write, the original untouched).
+/// Saves `text` at `path` (base `file::save`).
 // ADR-0291 R6 · R8 · R16
 pub(crate) fn write_list(path: &Path, text: &str, claim: Claim) -> Result<(), WriteError> {
-    file::check_cap(text.len(), &SPEC).map_err(|e| WriteError::TooLarge(e.to_string()))?;
-    let current = file::load(path, &SPEC, OS_HOOKS);
-    match current.write_policy(claim) {
-        WritePolicy::Write => {}
-        WritePolicy::CopyAsideFirst => {
-            file::copy_aside(path, OS_HOOKS).map_err(WriteError::Io)?;
-        }
-        WritePolicy::Refuse(Refused::Newer { found }) => {
-            return Err(WriteError::Refused(ListRefusal::Newer { found }))
-        }
-        WritePolicy::Refuse(Refused::ReadFailed) => {
-            let why = match current {
+    file::save(path, &SPEC, claim, text.as_bytes(), OS_HOOKS, |_| {}).map_err(|e| match e {
+        SaveError::TooLarge(e) => WriteError::TooLarge(e.to_string()),
+        SaveError::CopyAside(e) | SaveError::Write(e) => WriteError::Io(e),
+        SaveError::Refused { why, current } => WriteError::Refused(match why {
+            Refused::Newer { found } => ListRefusal::Newer { found },
+            Refused::ReadFailed => ListRefusal::ReadFailed(match current {
                 Loaded::Failed(e) => e.to_string(),
                 _ => "unknown".to_string(),
-            };
-            return Err(WriteError::Refused(ListRefusal::ReadFailed(why)));
-        }
-    }
-    file::write_atomic(path, text.as_bytes(), OS_HOOKS).map_err(WriteError::Io)
+            }),
+        }),
+    })
 }
 
 #[cfg(test)]
