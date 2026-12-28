@@ -450,6 +450,20 @@ describe('LaunchBlockedPage — closing', () => {
     expect(closes()).toBe(0)
   })
 
+  it.each(['in the search field', 'on the body, after a press on the heading'])('an Esc that closes the relink popover leaves the window open: the focus %s', async where => {
+    const missing = { kind: 'missing', item: 'team/gone.yaml', via: [], code: 'not-found', args: {} } as const
+    daemon.answers.set(`agent.presets ${AGENT}`, { ...agentView(AGENT, 'reviewer'), presets: ['team/gone.yaml'], problems: [missing] })
+    await mount()
+    fireEvent.click(within(row('gone.yaml')).getByRole('button', { name: 'Relink gone.yaml' }))
+    await advance()
+    const field = within(screen.getByRole('dialog')).getByRole('searchbox')
+    expect(document.activeElement).toBe(field)
+    if (where !== 'in the search field') act(() => field.blur())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(closes()).toBe(0)
+  })
+
   it('a press outside the editor, or the window losing its focus, leaves it open', async () => {
     await mount()
     fireEvent.mouseDown(document.body)

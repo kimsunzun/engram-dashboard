@@ -18,7 +18,7 @@ export default function Popup({ x, y, role, children }: PopupProps) {
     <PopupSurface
       anchor={{ kind: 'point', x, y }}
       tooltip={role === 'tooltip'}
-      onBack="not-a-layer"
+      closing="own"
       role={role}
       className="rg-popup"
       data-reference-graph-popup=""

@@ -1,7 +1,7 @@
 # ADR-0429: Popups opened from a slot render in the window top layer at full size, not inside the slot
 
-- Status: Accepted (2026-11-27, basis: user 2026-11-27, S41 TRD §4.4) · partly replaced by ADR-0431 (capped at the window size and scrolls inside)
-- Related: ADR-0060 · Amended by ADR-0431 (capped at the window size and scrolls inside)
+- Status: Accepted (2026-11-27, basis: user 2026-11-27, S41 TRD §4.4) · partly replaced by ADR-0431 (capped at the window size and scrolls inside) · partly replaced by ADR-0566 (a popup opened inside a dialog)
+- Related: ADR-0060 · Amended by ADR-0431 (capped at the window size and scrolls inside) · Amended by ADR-0566 (a popup opened inside a dialog)
 
 ## Context
 Content inside a slot is sized to the slot. A popup opened from it (menu, tooltip, dialog, a later detail popup) should not be clipped by the slot. Today `SlotContextMenu` stays inside the slot and uses `position: fixed`, which an ancestor's CSS transform breaks (the note in `LayoutLeaf.tsx` and `ViewLayoutRenderer.tsx`); the Reference Graph's React Flow canvas moves with transforms.

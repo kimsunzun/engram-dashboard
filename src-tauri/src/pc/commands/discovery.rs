@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::commands::daemon_link::DaemonStatusDto;
 use crate::pc::daemon::local::LocalDaemon;
 use crate::pc::daemon::start::{SpawnOptions, StartOrigin};
 use crate::pc::discovery::{self, StartFailure};
@@ -42,14 +43,6 @@ pub fn discover_daemon() -> Result<DaemonInfoDto, String> {
 
 /// `discover_daemon`'s answer when no live daemon is recorded.
 const NO_DAEMON: &str = "no daemon running — start it with daemon_start or the tray";
-
-// Decided by daemon.json + PID liveness.
-#[derive(serde::Serialize)]
-pub struct DaemonStatusDto {
-    pub alive: bool,
-    pub pid: Option<u32>,
-    pub port: Option<u16>,
-}
 
 // ADR-0442: an explicit start request (origin `Request`) — the shell's one start: attach (return its connection info) if a daemon runs, else spawn it, serialized with every other start and through the launch admission; `console=true` spawns with a console window (debug logs visible), `timeout_ms` bounds the wait for a new daemon (default 5 s, at most 60 s). Callers: the band 「Reconnect」, the LLM in-page `connection.reconnect`, cdp `__ENGRAM_DAEMON__.start()` (all `DaemonControl.start`). No window path starts the daemon on its own; the reconnect loop never calls this. Rejects with [`StartFailure`] — the typed volume refusal (ADR-0399) and the English text.
 #[tauri::command]
@@ -103,6 +96,7 @@ async fn request_start(
         .map_err(StartFailure::from)
 }
 
+// Decided by daemon.json + PID liveness.
 #[tauri::command]
 pub fn daemon_status() -> Result<DaemonStatusDto, String> {
     let data_dir = discovery::default_data_dir();

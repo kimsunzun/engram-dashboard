@@ -40,6 +40,7 @@ import type { AgentPresetsOk, LibraryListOk, PresetGetOk, ProblemRow } from '../
 import { __resetRegistryForTest } from '../../commands/registry'
 import { RESULT_CLEAR_MS } from '../../components/preset/AddItemsPopover'
 import { SEARCH_DELAY_MS, type SearchRow } from '../../components/preset/SearchList'
+import { pressButton } from '../../components/ui/testing/pressButton'
 import { clearLibraryQueriesForTest } from '../library/libraryQueries'
 import { resetLibraryViewStoreForTest } from '../library/libraryViewStore'
 import AgentPresetsSlot from './AgentPresetsSlot'
@@ -428,6 +429,23 @@ describe('detach — × (agent.detachPreset)', () => {
 })
 
 describe('detach — two in flight, the agent gone, another view of the agent', () => {
+  it('a detach refused after "+" was pressed leaves the popover open with the focus in its search', async () => {
+    const detached = deferred<unknown>()
+    answer('agent.detachPreset', () => detached.promise)
+    await mount()
+    pressRemove('a.yaml')
+    await advance()
+    pressButton(within(head()).getByRole('button', { name: 'Add to Presets' }))
+    await advance()
+    const search = within(screen.getByRole('dialog', { name: 'Search presets' })).getByRole('searchbox')
+    expect(document.activeElement).toBe(search)
+    detached.reject(refusal('CONFLICT', 'library-unavailable'))
+    await advance()
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
+    expect(screen.queryByRole('dialog', { name: 'Search presets' })).not.toBeNull()
+    expect(document.activeElement).toBe(search)
+  })
+
   it('two quick × go one at a time, each built from the answer before it; the focus ends on the row now in their place', async () => {
     answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml'] }))
     const answers = [deferred<AgentPresetsOk>(), deferred<AgentPresetsOk>()]

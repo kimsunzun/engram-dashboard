@@ -1,22 +1,13 @@
 // The phone's stand-ins for what the PC app opens outside its page: the system's folder picker and the window of a refused start. Mounted once, in main.
 
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 
 import { agentClient } from '../api/clientFactory'
-import { returnFocus } from '../components/ui/returnFocus'
+import { useDialogReturn } from '../components/ui/useDialogReturn'
 import { BlockedLaunchDialog } from './BlockedLaunchDialog'
 import { closeBlockedLaunch, useBlockedLaunch } from './blockedLaunch'
 import { FolderPickerDialog } from './FolderPickerDialog'
 import { closeFolderPicker, useFolderPicker } from './folderPicker'
-
-/** After the close: the dialog has unmounted by then, and the opener is no longer inert. */
-function useFocusBack(shown: { opener: Element | null } | null): void {
-  const last = useRef(shown)
-  useEffect(() => {
-    if (shown === null && last.current !== null) returnFocus(last.current.opener, null)
-    last.current = shown
-  }, [shown])
-}
 
 export function PhoneDialogs() {
   const blocked = useBlockedLaunch(s => s.blocked)
@@ -30,8 +21,8 @@ export function PhoneDialogs() {
       }),
     [],
   )
-  useFocusBack(blocked)
-  useFocusBack(question)
+  useDialogReturn(blocked !== null, { opener: blocked?.opener })
+  useDialogReturn(question !== null, { opener: question?.opener })
   return (
     <>
       {blocked !== null && <BlockedLaunchDialog key={blocked.at} blocked={blocked} />}

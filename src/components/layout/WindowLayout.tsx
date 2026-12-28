@@ -380,7 +380,7 @@ const TAB_BAR_STAND_IN: React.CSSProperties = {
 
 const FILL: React.CSSProperties = { position: 'absolute', inset: 0 }
 
-// The z of the drag guide layer = above the split bars · focus ring (z 20) in an area · below the connection guide (z 40) · menu (1000 and up). The canvas box and the tab canvas layer create no stacking context, so z inside them and this layer compare in the same context.
+// The z of the drag guide layer = above the split bars · focus ring (z 20) in an area · below the connection guide (z 40) · menu (`components/ui/layers.ts`). The canvas box and the tab canvas layer create no stacking context, so z inside them and this layer compare in the same context.
 const OVERLAY_LAYER: React.CSSProperties = { position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 30 }
 
 /** Observation state owned by the hook instance. */

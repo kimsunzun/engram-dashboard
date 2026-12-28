@@ -22,6 +22,7 @@ import { pathKey, presetName } from '../../lib/libraryPath'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { Dialog } from '../ui/Dialog'
+import { useDialogReturn } from '../ui/useDialogReturn'
 import { deliverEntry } from './draftViews'
 import { readDraftList, useAllUnsaved, useDraftsRead } from './draftSummary'
 import { closeSaveText, draftRefusalText } from './presetWords'
@@ -103,8 +104,6 @@ export default function QuitHeldQuestion() {
     }
   }, [held])
 
-  if (held === null) return null
-
   /** A held draft as known now: from the shell's list once it read, else from what this question saw through or the hold said. */
   const known = (draft: HeldDraft): { dirty: boolean; saving: boolean } => {
     const row = unsaved[draft.daemon_id]?.[pathKey(draft.path)]
@@ -112,8 +111,9 @@ export default function QuitHeldQuestion() {
     if (read[draft.daemon_id] === true || settled.has(draftKey(draft))) return { dirty: false, saving: false }
     return { dirty: true, saving: draft.saving }
   }
-  const draft = held.drafts.find(d => known(d).dirty)
-  if (draft === undefined) return null
+  const draft = held?.drafts.find(d => known(d).dirty)
+  useDialogReturn(draft !== undefined)
+  if (held === null || draft === undefined) return null
   const name = presetName(draft.path)
   const { saving } = known(draft)
   if (!busy && !saving) ownSave.current = null

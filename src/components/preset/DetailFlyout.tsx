@@ -197,7 +197,9 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
       ref={setRef}
       anchor={{ kind: 'fullHeight', side, rect, area: rect }}
       gap={0}
-      onBack="not-a-layer"
+      // It accompanies the rows: ↑ / ↓ in them step it, so it stays open with the focus outside. `useDetailCard` closes it.
+      closing="own"
+      layer="card"
       role="dialog"
       aria-label={t('presetEditorB.cardLabel', { name })}
       tabIndex={-1}
@@ -205,7 +207,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
       // ADR-0526: the keymap's `presetEditor` area marker (`src/keymap/areas.ts`).
       {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
       className="focus:outline-none"
-      style={{ width: CARD_WIDTH_PX, padding: '10px 12px', zIndex: 900 }}
+      style={{ width: CARD_WIDTH_PX, padding: '10px 12px' }}
       onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
         const delta = stepOf(e.nativeEvent)
         if (delta === null) return

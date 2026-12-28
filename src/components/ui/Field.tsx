@@ -1,5 +1,5 @@
-// The fields of the app (ui-rules R26, R37): text field, text area, search field, the button that opens a popup list, and the checkbox. A screen
-//   draws no input of its own. There is no native select: `SelectButton` is only the look, its list is the caller's popup.
+// The fields of the app (ui-rules R26, R37): text field, text area, search field, the button that opens a popup list, the checkbox, and a value that
+//   only shows. A screen draws no input of its own. There is no native select: `SelectButton` is only the look, its list is the caller's popup.
 // ★Only fields have the 3:1 border★ (R34), and a field is filled with the page's colour on every surface.
 // ★An unavailable field is `aria-disabled` and read-only, not `disabled`★ — it keeps the focus and its text can still be copied. A field that only
 //   waits for an answer takes `readOnly` and keeps its look.
@@ -103,6 +103,24 @@ export function TextArea({ label, help, error, mono, disabled, width, testId, cl
       data-testid={testId}
       className={cn('ui-input row-own-fill', className)}
     />,
+  )
+}
+
+export interface ReadOnlyValueProps {
+  label: string
+  testId: string
+  children: ReactNode
+}
+
+/** What a dialog shows and lets no one change — an ID, how a link runs — under a label like a field's. */
+export function ReadOnlyValue({ label, testId, children }: ReadOnlyValueProps) {
+  return (
+    <div className="ui-field" data-labelled="">
+      <div className="ui-field-label">{label}</div>
+      <div className="ui-dialog-block" data-testid={testId}>
+        {children}
+      </div>
+    </div>
   )
 }
 

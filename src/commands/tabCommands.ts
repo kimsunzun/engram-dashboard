@@ -13,6 +13,7 @@ import type {
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
+import { SLOT_CONTENT_KINDS, SLOT_CONTENT_TYPES, USAGE_SHOW_FIELDS } from '../api/slotContentKinds'
 import { shellOutcomeUnknown } from '../api/tauriTransport'
 import { closeAsking, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
@@ -267,20 +268,6 @@ function optionalUuidArg(v: unknown, name: string): string | null {
   return v
 }
 
-// SlotContent union tag whitelist (set_slot_content validation — ADR-0060/0063). ★Order = declared spelling★: whatever letter case the caller uses, the tag sent to the backend folds to an element of this array (CLI and this surface must agree).
-const SLOT_CONTENT_TYPES = [
-  'empty',
-  'agent',
-  'agent_list',
-  'usage',
-  'reference_graph',
-  'settings',
-  'library',
-  'agent_presets',
-] as const
-
-const USAGE_SHOW_FIELDS = ['show_claude', 'show_codex'] as const
-
 function findSlotContent(node: LayoutNode, slotId: string): SlotContent | null {
   if (node.type === 'slot') return node.id === slotId ? node.content : null
   return findSlotContent(node.a, slotId) ?? findSlotContent(node.b, slotId)
@@ -297,60 +284,6 @@ function mergeUsageShows(viewId: string, slotId: string, content: Record<string,
   const merged = { ...content }
   for (const field of USAGE_SHOW_FIELDS) if (merged[field] === undefined) merged[field] = current[field]
   return merged
-}
-
-/**
- * ★SlotContent variant shape validation (FIX LOW)★: checking only the tag lets a malformed value like `{type:'agent'}` (no agent_id) pass and fail late in Rust deserialization. Required fields per variant are validated at the registry boundary so a bad value throws **before** invoke (like optionalUuidArg). The tag is already validated by SLOT_CONTENT_TYPES.
- */
-function validateSlotContent(content: { type: string } & Record<string, unknown>): void {
-  switch (content.type) {
-    case 'agent':
-      if (typeof content.agent_id !== 'string' || content.agent_id.length === 0) {
-        throw new Error(
-          `[layout.setSlotContent] agent variant requires a string agent_id (got: ${JSON.stringify(content)})`,
-        )
-      }
-      break
-    case 'empty':
-    case 'agent_list':
-    case 'reference_graph':
-      // Unit variant with no extra fields — passes when the tag matches (extra fields are ignored by the backend).
-      break
-    case 'library':
-      // Only the shape is checked here — the shell refuses a number outside 1–4 and a number another slot shows (ADR-0428).
-      if (typeof content.number !== 'number' || !Number.isInteger(content.number)) {
-        throw new Error(
-          `[layout.setSlotContent] library variant requires an integer number (got: ${JSON.stringify(content)})`,
-        )
-      }
-      break
-    case 'agent_presets':
-      if (typeof content.agent_id !== 'string' || content.agent_id.length === 0) {
-        throw new Error(
-          `[layout.setSlotContent] agent_presets variant requires a string agent_id (got: ${JSON.stringify(content)})`,
-        )
-      }
-      break
-    case 'settings':
-      // Only the shape is checked here — the shell refuses a tab it does not open and lists the ones it does (ADR-0462).
-      if (typeof content.tab !== 'string' || content.tab.length === 0) {
-        throw new Error(
-          `[layout.setSlotContent] settings variant requires a string tab (got: ${JSON.stringify(content)})`,
-        )
-      }
-      break
-    case 'usage':
-      // Missing fields are not filled here — the caller fills them with that slot's current value (`mergeUsageShows`).
-      for (const field of USAGE_SHOW_FIELDS) {
-        if (content[field] !== undefined && typeof content[field] !== 'boolean') {
-          throw new Error(
-            `[layout.setSlotContent] ${field} of the usage variant must be a boolean (got: ${JSON.stringify(content)})`,
-          )
-        }
-      }
-      break
-    // default is unreachable (already filtered by SLOT_CONTENT_TYPES at the caller) — defence only.
-  }
 }
 
 register({
@@ -378,6 +311,7 @@ register({
     const raw = args?.content
     if (typeof viewId !== 'string') throw new Error('[layout.setSlotContent] viewId required')
     if (typeof slotId !== 'string') throw new Error('[layout.setSlotContent] slotId required')
+    // The tag folds to the spelling declared in `SLOT_CONTENT_TYPES`, whatever letter case the caller used (ADR-0060/0063) — the CLI and this surface must agree.
     const type = matchDeclaredSpelling((raw as { type?: unknown } | undefined)?.type, SLOT_CONTENT_TYPES)
     if (!type) {
       throw new Error(
@@ -386,7 +320,9 @@ register({
     }
     // The folded tag is put back — extra fields (agent_id etc.) pass through as the caller gave them, and only the tag is swapped.
     const content = { ...(raw as Record<string, unknown>), type }
-    validateSlotContent(content)
+    // Checked before the invoke: `{type:'agent'}` without its agent_id would fail late, in the shell's deserialization.
+    const fieldError = SLOT_CONTENT_KINDS[type].fieldError?.(content) ?? null
+    if (fieldError !== null) throw new Error(`[layout.setSlotContent] ${fieldError} (got: ${JSON.stringify(content)})`)
     const sent = type === 'usage' ? mergeUsageShows(viewId, slotId, content) : content
     return useViewStore.getState().setSlotContent(viewId, slotId, sent as SlotContent)
   },

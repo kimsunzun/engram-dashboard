@@ -11,6 +11,9 @@
 //   before paint, so no key in between reaches a shortcut beneath it. Tab stays inside the dialog box and skips disabled controls.
 // ★A portal's events still bubble up the React tree★ to the slot's `LayoutLeaf` (its click focuses the slot, its right-click opens the
 //   slot menu), so the overlay stops click, context menu, mouse, pointer and key events.
+// ★A menu, popover or tooltip opened from inside renders in the overlay★, beside the box (`boxes`, `ModalBoxesContext`): it is not inert, stands
+//   above the dialog, and its presses are not outside. An open popup is closed before the dialog: by Esc, a phone's Back and a press outside it.
+//   The input gate and the caller's key policy are for the box alone.
 // ★A press outside the box — backdrop or title row — never closes or answers a dialog★ (ADR-0518, settings-ui-conventions rule 12); only
 //   a picker that holds no unsaved input may close on it (`lightDismiss`). The modal stack takes that press (`modalStack.ts` head): it
 //   keeps the focus in the dialog and opens no context menu.
@@ -25,14 +28,16 @@
 //   appears, when its question changes and when it is on top again — so Enter and Space press nothing until the person moves the focus.
 // ADR-0429 · ADR-0431 · ADR-0484
 
-import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 import { pauseKeybindings } from '../../commands/keybindings'
 import { useBackLayer, type BackAnswer } from '../../device/backLayers'
 import { longPressSelects } from '../../device/presses'
+import { topmostOpenPopup } from '../../keymap/openPopups'
 import { useInputGate } from './inputGate'
-import { TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
+import { LAYER } from './layers'
+import { ModalBoxesContext, TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
 import { PressHoldContext } from './pressHold'
 
 export { MODAL_GUARD_MS } from './inputGate'
@@ -107,10 +112,18 @@ export function Modal({
   const overlay = useRef<HTMLDivElement>(null)
   const ownBox = useRef<HTMLDivElement>(null)
   const dialog = boxRef ?? ownBox
+  // Made before the first commit and put in place by a ref ahead of the box, so what the content opens in that very commit is in the page too.
+  const [boxes] = useState(() => {
+    const el = document.createElement('div')
+    el.style.display = 'contents'
+    return el
+  })
+  const placeBoxes = useCallback((el: HTMLElement | null) => el?.append(boxes), [boxes])
   const gate = useInputGate({ overlay, box: dialog, appearedByItself, questionKey })
 
   useModalLayer(overlay, {
     box: () => dialog.current,
+    boxes,
     onRegistered: gate.registered,
     onTopAgain: () => {
       gate.resurfaced()
@@ -135,10 +148,19 @@ export function Modal({
   }, [gate.question]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const keyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    onKeyDown?.(e)
+    const box = dialog.current
+    if (box === null) return
+    // React bubbles the keys of a box opened from here through the dialog.
+    if (box.contains(e.target as Node)) onKeyDown?.(e)
     if (e.defaultPrevented) return
     if (e.key === 'Escape') {
-      if (onEscape) {
+      const popup = topmostOpenPopup()
+      if (popup !== undefined && boxes.contains(popup.element)) {
+        // The focus is on what the popup belongs to; a key inside it was its own.
+        e.preventDefault()
+        e.stopPropagation()
+        popup.close()
+      } else if (onEscape) {
         e.preventDefault()
         e.stopPropagation()
         onEscape()
@@ -146,13 +168,15 @@ export function Modal({
       return
     }
     if (e.key !== 'Tab') return
-    const items = [...(dialog.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter(tabbable)
-    const first = items[0]
-    const last = items[items.length - 1]
+    // What was opened from the dialog comes before the box, as in the page's own order.
+    const items = [boxes, box].flatMap(el => [...el.querySelectorAll<HTMLElement>(FOCUSABLE)]).filter(tabbable)
+    const active = document.activeElement as HTMLElement
+    const at = items.indexOf(active)
     // From the box itself (after a press on text) too — a Shift+Tab from it would leave the dialog.
-    if (document.activeElement === (e.shiftKey ? first : last) || !items.includes(document.activeElement as HTMLElement)) {
+    const from = at < 0 && box.contains(active) ? items.filter(el => box.contains(el)) : items
+    if (at < 0 || at === (e.shiftKey ? 0 : items.length - 1)) {
       e.preventDefault()
-      ;(e.shiftKey ? last : first)?.focus()
+      from[e.shiftKey ? from.length - 1 : 0]?.focus()
     }
   }
   return createPortal(
@@ -168,13 +192,14 @@ export function Modal({
       }}
       onPointerDown={e => e.stopPropagation()}
       onKeyDown={e => e.stopPropagation()}
+      // No transform, filter, contain or overflow here: they would shift or cut the boxes opened from the dialog, which are `position: fixed`.
       style={{
         position: 'fixed',
         top: TITLE_ROW_HEIGHT,
         right: 0,
         bottom: 0,
         left: 0,
-        zIndex: 50,
+        zIndex: LAYER.modal,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -190,6 +215,7 @@ export function Modal({
         data-modal-row-dimming=""
         style={{ position: 'absolute', right: 0, bottom: '100%', left: 0, height: TITLE_ROW_HEIGHT, background: DIMMING, pointerEvents: 'none' }}
       />
+      <div ref={placeBoxes} style={{ display: 'contents' }} />
       <div
         ref={dialog}
         role={role}
@@ -215,7 +241,9 @@ export function Modal({
           overflowWrap: 'anywhere',
         }}
       >
-        <PressHoldContext.Provider value={gate.held}>{children}</PressHoldContext.Provider>
+        <ModalBoxesContext value={boxes}>
+          <PressHoldContext.Provider value={gate.held}>{children}</PressHoldContext.Provider>
+        </ModalBoxesContext>
       </div>
     </div>,
     document.body,

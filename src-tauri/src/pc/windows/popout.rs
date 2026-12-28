@@ -23,44 +23,45 @@ use crate::pc::windows::placement;
 use crate::state::landing::{resolve_place, usable_size, Fallback, MonitorArea};
 use crate::webview_env::{Backdrop, WebviewEnv};
 
-pub(crate) struct TauriWindowHost<'a> {
-    pub app: &'a AppHandle,
+/// The PC's window host — the shell manages the one instance (handed over in the setup of `pc::run`), and every caller takes that one.
+pub(crate) struct TauriWindowHost {
+    pub(crate) app: AppHandle,
 }
 
 // ADR-0447: `open` · `open_at` · `move_window` · `claim_spare` ask `ui_host::require_ui` before anything else — with no UI a command would open a pop-out with no main, or load a spare WebView.
-impl WindowHost for TauriWindowHost<'_> {
+impl WindowHost for TauriWindowHost {
     // ADR-0558
     fn can_open(&self) -> bool {
         true
     }
 
     fn open(&self, label: &str) -> Result<(), String> {
-        crate::pc::windows::ui_host::require_ui(self.app)?;
-        open_new_window(self.app, label, None, true)
+        crate::pc::windows::ui_host::require_ui(&self.app)?;
+        open_new_window(&self.app, label, None, true)
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
-        crate::pc::windows::ui_host::require_ui(self.app)?;
-        open_new_window(self.app, label, Some(at), activate)
+        crate::pc::windows::ui_host::require_ui(&self.app)?;
+        open_new_window(&self.app, label, Some(at), activate)
     }
 
     // ADR-0299
     fn claim_spare(&self) -> Option<SpareClaim> {
-        claim_with_ui(crate::pc::windows::ui_host::require_ui(self.app), || {
-            crate::pc::commands::spare::claim(self.app)
+        claim_with_ui(crate::pc::windows::ui_host::require_ui(&self.app), || {
+            crate::pc::commands::spare::claim(&self.app)
         })
     }
 
     fn committed(&self, claim: &SpareClaim) {
-        crate::pc::commands::spare::commit(self.app, claim);
+        crate::pc::commands::spare::commit(&self.app, claim);
     }
 
     fn release_spare(&self, claim: &SpareClaim) {
-        crate::pc::commands::spare::release(self.app, claim);
+        crate::pc::commands::spare::release(&self.app, claim);
     }
 
     fn close(&self, label: &str) {
-        destroy_window(self.app, label);
+        destroy_window(&self.app, label);
     }
 
     fn is_open(&self, label: &str) -> bool {
@@ -69,11 +70,11 @@ impl WindowHost for TauriWindowHost<'_> {
 
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
         // Refused before the first step, so nothing moved; the step named is that first one.
-        crate::pc::windows::ui_host::require_ui(self.app).map_err(|error| MoveFailed {
+        crate::pc::windows::ui_host::require_ui(&self.app).map_err(|error| MoveFailed {
             step: MoveStep::Position,
             error,
         })?;
-        placement::move_window(self.app, label, at)
+        placement::move_window(&self.app, label, at)
     }
 
     fn record_placement(&self, label: &str) {
@@ -83,59 +84,7 @@ impl WindowHost for TauriWindowHost<'_> {
     }
 
     fn require_ui(&self) -> Result<(), String> {
-        crate::pc::windows::ui_host::require_ui(self.app)
-    }
-}
-
-/// The window host the shell manages (handed over in the setup of `pc::run`) — [`TauriWindowHost`] on an `AppHandle` of its own, since managed state holds no borrow.
-pub(crate) struct OwnedWindowHost {
-    pub(crate) app: AppHandle,
-}
-
-impl WindowHost for OwnedWindowHost {
-    fn can_open(&self) -> bool {
-        TauriWindowHost { app: &self.app }.can_open()
-    }
-
-    fn open(&self, label: &str) -> Result<(), String> {
-        TauriWindowHost { app: &self.app }.open(label)
-    }
-
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
-        TauriWindowHost { app: &self.app }.open_at(label, at, activate)
-    }
-
-    fn close(&self, label: &str) {
-        TauriWindowHost { app: &self.app }.close(label);
-    }
-
-    fn is_open(&self, label: &str) -> bool {
-        TauriWindowHost { app: &self.app }.is_open(label)
-    }
-
-    fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
-        TauriWindowHost { app: &self.app }.move_window(label, at)
-    }
-
-    fn record_placement(&self, label: &str) {
-        TauriWindowHost { app: &self.app }.record_placement(label);
-    }
-
-    // ADR-0299
-    fn claim_spare(&self) -> Option<SpareClaim> {
-        TauriWindowHost { app: &self.app }.claim_spare()
-    }
-
-    fn committed(&self, claim: &SpareClaim) {
-        TauriWindowHost { app: &self.app }.committed(claim);
-    }
-
-    fn release_spare(&self, claim: &SpareClaim) {
-        TauriWindowHost { app: &self.app }.release_spare(claim);
-    }
-
-    fn require_ui(&self) -> Result<(), String> {
-        TauriWindowHost { app: &self.app }.require_ui()
+        crate::pc::windows::ui_host::require_ui(&self.app)
     }
 }
 

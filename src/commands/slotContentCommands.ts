@@ -8,6 +8,7 @@ import { agentClient } from '../api/clientFactory'
 import { DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
+import { SLOT_CONTENT_KINDS, SLOT_CONTENT_TYPES } from '../api/slotContentKinds'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
@@ -174,16 +175,14 @@ registerSlotMenu('empty', [
   },
 ])
 
-// ADR-0067: "Monitor agent" contribution — shown on empty·agent slots (assigns a running agent to the right-clicked slot).
-//   ★hideOn = ['agent_list','usage','reference_graph','settings','library','agent_presets']★: on the source slot (tree), the usage slot, the reference graph slot, the settings slot and the library and agent preset slots, "monitor an agent
-//   here" is meaningless (the content of those slots is itself UI). The universal '*' registration covers empty·agent together and only these types
-//   are taken out by subtraction (ADR-0065 hideOn — not an allowlist, keeps the common single source).
+// ADR-0067: "Monitor agent" (assigns a running agent to the right-clicked slot) — taken out, by subtraction (ADR-0065 hideOn), of every slot
+//   whose content is itself UI: "monitor an agent here" means nothing there.
 registerSlotMenu('*', [
   {
     commandId: 'slot.assignRunningAgent',
     group: 'content',
     order: 5,
-    hideOn: ['agent_list', 'usage', 'reference_graph', 'settings', 'library', 'agent_presets'],
+    hideOn: SLOT_CONTENT_TYPES.filter(type => !SLOT_CONTENT_KINDS[type].takesAgent),
   },
 ])
 

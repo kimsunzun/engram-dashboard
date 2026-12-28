@@ -1,4 +1,5 @@
 //! The invokes a phone answers in its own way, under the names the PC's have (`crate::pc::commands`); what they answer without Tauri is in [`super::answers`].
+//! The page sends both sides the same arguments and reads the same answer. `src/device/phoneInvokes.test.ts` compares the two sides and lists where a phone differs.
 //! Not in the PC's test build: Tauri exports the helper macros of every command from the crate root, where the PC's of the same names stand.
 // ADR-0551
 
@@ -6,6 +7,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, State, Window};
 
+use crate::commands::daemon_link::DaemonStatusDto;
 use crate::commands::layout::{RouterSubs, TauriEvents};
 use crate::commands::tab_drop::TauriDropShell;
 use crate::daemon_client::DaemonClient;
@@ -17,7 +19,7 @@ use crate::tab_drop::wire::{TabDrop, TabDropReply};
 use crate::tab_drop::{self, DropBook, DropPorts};
 use crate::window_facts::{WindowFrame, WindowRoleReply};
 
-use super::answers::{ask_the_pc, status_of, DaemonStatusDto, FRAME, NO_POINTER, ROLE};
+use super::answers::{ask_the_pc, status_of, FRAME, NO_POINTER, ROLE};
 use super::link::PhoneLink;
 use super::starts::{PageShows, Starts};
 use super::window::OneWindow;

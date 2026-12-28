@@ -34,6 +34,7 @@ globalThis.IntersectionObserver = class {
 import { BusCommandError } from '../api/agentClient'
 import type { HostFoldersOk } from '../api/hostFolders'
 import { clearLibraryQueriesForTest } from '../slots/library/libraryQueries'
+import { answerBack } from './backLayers'
 import { closeBlockedLaunch, showBlockedLaunch, useBlockedLaunch } from './blockedLaunch'
 import { closeFolderPicker, pickPcFolder, useFolderPicker } from './folderPicker'
 import { PhoneDialogs } from './PhoneDialogs'
@@ -253,7 +254,7 @@ describe('a refused start on a phone (ADR-0497, ADR-0551)', () => {
       'agent.presets': { ...nothing, agent_id: AGENT, name: 'reviewer', default_preset: false, presets: [PRESET], cwd: 'D:/work', workspace_lock: null, harness: 'claude', mode: 'StreamJson', base_rev: 'r', takes_presets: true },
       'agent.launchBlocks': { agent_id: AGENT, name: 'reviewer', reasons: [] },
       'library.status': { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 1 },
-      'preset.get': { ...nothing, path: PRESET, rev: 'r', agents: 1, instructions: [{ path: 'team/rules.md', line: 2 }] },
+      'preset.get': { ...nothing, path: PRESET, rev: 'r', agents: 1, instructions: [{ path: 'team/rules.md', line: 2 }, { path: 'team/codex.md', harness: 'codex', line: 3 }] },
     }
     const shown = () => screen.queryByTestId('blocked-launch') !== null
     const item = (name: string) => screen.getByRole('listitem', { name })
@@ -303,6 +304,51 @@ describe('a refused start on a phone (ADR-0497, ADR-0551)', () => {
       expect(shown()).toBe(false)
     })
 
+    // jsdom focuses and clicks what is inert too; a phone does not.
+    describe('what is opened from it is in its overlay and not inert', () => {
+      const expectUsable = (el: Element | null) => {
+        expect(el).not.toBeNull()
+        expect(screen.getByTestId('blocked-launch').contains(el)).toBe(true)
+        expect(el!.closest('[inert]')).toBeNull()
+      }
+
+      it("the row's menu; Back closes the menu first", async () => {
+        await blocked()
+        fireEvent.contextMenu(item('rules.md'))
+        expectUsable(screen.getByRole('menu'))
+        act(() => void answerBack())
+        expect(screen.queryByRole('menu')).toBeNull()
+        expect(shown()).toBe(true)
+        act(() => void answerBack())
+        expect(shown()).toBe(false)
+      })
+
+      it('the [Relink] popover, with the focus in its search; one Esc closes it, the next one the dialog', async () => {
+        const gone = { kind: 'missing', item: PRESET, via: [], code: 'not-found', args: {} }
+        daemon.busCommand.mockImplementation(
+          async name => (name === 'agent.presets' ? { ...(answers[name] as object), problems: [gone] } : answers[name]) ?? new Promise(() => {}),
+        )
+        render(<PhoneDialogs />)
+        act(() => showBlockedLaunch(AGENT, reasons))
+        fireEvent.click(await screen.findByRole('button', { name: 'Relink review.yaml' }))
+        const search = screen.getByRole('searchbox')
+        expectUsable(search)
+        expect(document.activeElement).toBe(search)
+        fireEvent.keyDown(search, { key: 'Escape' })
+        expect(screen.queryByRole('searchbox')).toBeNull()
+        expect(shown()).toBe(true)
+        expect(document.activeElement).toBe(item('review.yaml'))
+        fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+        expect(shown()).toBe(false)
+      })
+
+      it('the reason of a dimmed row', async () => {
+        await blocked()
+        fireEvent.mouseEnter(item('codex.md'))
+        expectUsable(screen.getByRole('tooltip'))
+      })
+    })
+
     it('an answer that comes when the next refused start is shown leaves that one', async () => {
       await blocked()
       let answer!: () => void
@@ -311,6 +357,45 @@ describe('a refused start on a phone (ADR-0497, ADR-0551)', () => {
       act(() => showBlockedLaunch('another', reasons))
       await act(async () => answer())
       expect(useBlockedLaunch.getState().blocked?.agentId).toBe('another')
+    })
+  })
+
+  describe('the focus after them', () => {
+    const page: HTMLElement[] = []
+    const button = () => {
+      page.push(document.body.appendChild(document.createElement('button')))
+      return page[page.length - 1]
+    }
+    afterEach(() => page.splice(0).forEach(el => el.remove()))
+    const opens: [string, () => void, () => void][] = [
+      ['the folder picker', () => void pickPcFolder('Folder'), closeFolderPicker],
+      ['a refused start', () => showBlockedLaunch(AGENT, reasons), closeBlockedLaunch],
+    ]
+
+    it.each(opens)('%s: stays where the act of the answer put it', async (_what, open, close) => {
+      const [opener, elsewhere] = [button(), button()]
+      opener.focus()
+      render(<PhoneDialogs />)
+      act(open)
+      await settle()
+      act(() => {
+        close()
+        elsewhere.focus()
+      })
+      expect(document.activeElement).toBe(elsewhere)
+    })
+
+    it('one asked in place of another is the same opening: the focus goes back to before the first', async () => {
+      const opener = button()
+      opener.focus()
+      render(<PhoneDialogs />)
+      act(() => showBlockedLaunch(AGENT, reasons))
+      await settle()
+      expect(document.activeElement).not.toBe(opener)
+      act(() => showBlockedLaunch('another', reasons))
+      await settle()
+      act(closeBlockedLaunch)
+      expect(document.activeElement).toBe(opener)
     })
   })
 

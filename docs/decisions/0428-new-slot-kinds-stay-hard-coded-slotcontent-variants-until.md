@@ -8,7 +8,7 @@ The Reference Graph is the first slot of a planned default plugin pack (T-109). 
 
 ## Decision
 - `SlotContent::ReferenceGraph` is added as a variant like `Usage` (ADR-0060 unchanged). All slot kinds move to a registry together in the plugin topic — not one at a time.
-- The touch points are listed in `docs/reference/structure/reference-graph.md` and kept current; that list is the work list of the conversion.
+- The touch points are the compiler's and `src-tauri/tests/layout_commands.rs`'s findings plus the comment on `SlotContent` (`src-tauri/src/layout/types.rs`), which lists what neither finds and is kept current; that is the work list of the conversion. (Until S48 the list stood in `docs/reference/structure/reference-graph.md`.)
 - The existing kinds `agent_list` and `usage` already shipped in v0.4.0's `state.json`, so the conversion must read those saved shapes whenever it lands (ADR-0398 decision 2); only `ReferenceGraph` is unshipped and joins them if the conversion lands after the v0.5.0 tag.
 - The plugin data half stays compiled into the daemon now; DLL vs separate process is decided in the plugin topic (T-109, T-134).
 
@@ -20,5 +20,5 @@ The Reference Graph is the first slot of a planned default plugin pack (T-109). 
 - Codebase survey and PRD+TRD review (2026-11-27) counted the touch points; the review found the `tabCommands` whitelist and checked v0.4.0's `state.json` shapes with `git show v0.4.0:`.
 
 ## Consequences / invariants
-- A new slot kind before the registry conversion follows the same path and updates the touch-point list.
+- A new slot kind before the registry conversion follows the same path and updates that comment.
 - PRD R14 / AC6 of S41: "removing the slot" means removing its folder and the listed touch points.

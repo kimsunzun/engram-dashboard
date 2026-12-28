@@ -1,11 +1,12 @@
 //! Invokes `show_main_ui` · `hide_main_ui` — the older pair that does two of `window_control`'s actions (`commands::window_ctl`).
 
-use tauri::AppHandle;
+use std::sync::Arc;
+
+use tauri::{AppHandle, State};
 
 use crate::commands::window_ctl::show_all_invoke;
 use crate::layout::window_ctl::{Activation, WindowControl};
 use crate::pc::windows::ui_windows::AskedBy;
-use crate::pc::windows::window_ctl::TauriWindowControl;
 
 /// Revive main and all pop-out windows — a show that does not steal focus, the same as bus `window.showAll` (ADR-0229 · TRD
 /// S26-window-chrome §6-2 「which branch is whose」): a window before first paint is skipped, and focus is given only to main when our app is already the foreground.
@@ -15,9 +16,8 @@ use crate::pc::windows::window_ctl::TauriWindowControl;
 /// ★Do not revert it to the tray left-click (press branch)★ — this is a surface called by the LLM · cdp, and the press branch would become a second way to steal
 /// another app's foreground.
 #[tauri::command]
-pub fn show_main_ui(app: AppHandle) -> Result<ShowMainUiReply, String> {
-    let (focused, ui) =
-        show_all_invoke(TauriWindowControl::new(app).show_all(Activation::NoSteal))?;
+pub fn show_main_ui(control: State<'_, Arc<dyn WindowControl>>) -> Result<ShowMainUiReply, String> {
+    let (focused, ui) = show_all_invoke(control.show_all(Activation::NoSteal))?;
     Ok(ShowMainUiReply { focused, ui })
 }
 

@@ -15,6 +15,7 @@ import { IconButton } from '../ui/Button'
 import { DIMMED } from '../ui/dimmed'
 import type { Rect } from '../ui/floatingPlacement'
 import { PopupSurface } from '../ui/PopupSurface'
+import { mayTakeRequestedFocus } from './lateFocus'
 import { problemLine, ProblemMark } from './ProblemList'
 import './editorRow.css'
 import { worst, type Severity } from './presetProblems'
@@ -51,7 +52,7 @@ export interface EditorRowProps {
   selected: boolean
   /** The border flashes for about a second after a problem line took the person here. */
   flashing: boolean
-  /** The editor asks this row to scroll into view and take the focus; it calls `onFocused` once it has. */
+  /** The editor asks this row to scroll into view and take the focus; the row answers `onFocused`, also when the person went on meanwhile and it takes nothing. */
   focusRequested: boolean
   onFocused: () => void
   /** A press (click, Enter, Space): select the row as the insertion point; a preset row also toggles its expansion. */
@@ -75,8 +76,12 @@ export default function EditorRow(props: EditorRowProps) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!focusRequested) return
-    ref.current?.scrollIntoView({ block: 'nearest' })
-    ref.current?.focus()
+    // The row may be drawn long after the press: its preset is read first.
+    const row = ref.current
+    if (row !== null && mayTakeRequestedFocus(row)) {
+      row.scrollIntoView({ block: 'nearest' })
+      row.focus()
+    }
     onFocused()
   }, [focusRequested, onFocused])
 
@@ -213,12 +218,12 @@ function DimReason({ rect, text }: { rect: Rect; text: string }) {
   return (
     <PopupSurface
       tooltip
-      onBack="not-a-layer"
+      closing="own"
       role="tooltip"
       data-dim-reason=""
       anchor={{ kind: 'side', side: 'bottom', rect }}
       gap={2}
-      style={{ padding: '4px 8px', zIndex: 950, fontSize: '11px', whiteSpace: 'nowrap' }}
+      style={{ padding: '4px 8px', fontSize: '11px', whiteSpace: 'nowrap' }}
     >
       {text}
     </PopupSurface>

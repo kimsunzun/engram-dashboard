@@ -7,7 +7,7 @@
 // ★Time is driven by a single per-minute tick★ — age · remaining time · next attempt flow locally with no request (R32).
 // Values are kept as DOM text + `data-usage-vendor`/`data-usage-window` (R27 — LLM and cdp read them).
 
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
 import { Hourglass, RefreshCw } from 'lucide-react'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -15,11 +15,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import type { SlotContent } from '../../api/layoutTypes'
 import type { AgentBackendKind } from '../../api/types'
 import { fireAndForget } from '../../commands/dispatch'
-import type { KeyContext } from '../../commands/registry'
-import { useBackLayer } from '../../device/backLayers'
 import { t } from '../../i18n'
-import { registerOpenPopup } from '../../keymap/openPopups'
-import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import {
   blocksRefresh,
   useUsagePending,
@@ -30,10 +26,10 @@ import {
 import { IconButton, TextLink } from '../ui/Button'
 import { DIMMED } from '../ui/dimmed'
 import { Checkbox } from '../ui/Field'
-import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN } from '../ui/floatingPlacement'
-import { PopupFrame } from '../ui/PopupSurface'
+import { FLOATING_MARGIN } from '../ui/floatingPlacement'
+import { belowTitleRow, TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
+import { PopupSurface } from '../ui/PopupSurface'
 import { ScrollArea } from '../ui/scroll-area'
-import { useTabShown } from '../ui/tabShown'
 import VendorIcon from './VendorIcon'
 import {
   STALE_AFTER_SECS,
@@ -271,13 +267,6 @@ const GROUP_TO_GROUP = '0.9em'
 const LABEL_TO_BAR = '0.25em'
 const PCT_TO_RESET = '0.45em'
 
-/** The on-screen rectangle of the summary button — the popup opens downward, and when flipped it opens from the summary's top edge (so it does not cover the summary). */
-interface Anchor {
-  left: number
-  top: number
-  bottom: number
-}
-
 function UsageSummary({
   views,
   nowWall,
@@ -327,11 +316,6 @@ function UsageSummary({
   }, [])
 
   const stage = pickStage(measures)
-
-  const closePopup = useCallback((restoreFocus: boolean) => {
-    setOpen(false)
-    if (restoreFocus) buttonRef.current?.focus()
-  }, [])
 
   const runSlotCommand = (id: string) => fireAndForget(id, { viewId, slotId, content })
   const refreshVendor = (vendor: AgentBackendKind) =>
@@ -416,7 +400,7 @@ function UsageSummary({
           shown={shown}
           onToggle={toggleShown}
           onRefresh={refreshVendor}
-          onClose={closePopup}
+          onClose={() => setOpen(false)}
         />
       )}
     </div>
@@ -829,19 +813,6 @@ function ValueText({
 
 // ── Popup ──────────────────────────────────────────────────────────────────────────────────
 
-/**
- * Opens downward first, flipping upward from the summary's top edge if it does not fit (flipping from the bottom edge would cover the summary). If neither fits, it falls back to the slot right-click menu's push, and ★then the popup may partly cover the summary★ (staying on screen comes first). Horizontally exactly that menu's rule (R7).
- */
-// ADR-0498 · ADR-0429: not yet on the shared placement — this popup stays in the slot's DOM (it caps its own height); a new popup uses `FloatingLayer`.
-function placePopup(anchor: Anchor, w: number, h: number, vw: number, vh: number): { top: number; left: number } {
-  const pushed = clampMenuPosition(anchor.left, anchor.bottom, w, h, vw, vh)
-  const below = anchor.bottom + ANCHOR_GAP
-  if (below + h <= vh) return { top: below, left: pushed.left }
-  const above = anchor.top - ANCHOR_GAP - h
-  if (above >= 0) return { top: above, left: pushed.left }
-  return pushed
-}
-
 // ADR-0261: the popup's two company areas are one table — columns are set on one grid and the company area · window rows inherit them (`subgrid`); laid out per row, a long name (`gpt-reserve`) would push only that row's bar and the % digit count only that row's hourglass.
 //   Columns = name | bar | remaining % | reset time | remaining time 「… left」. The company head · link row span all columns.
 const POPUP_TABLE_STYLE: CSSProperties = {
@@ -877,97 +848,46 @@ function UsagePopup({
   summaryRef: RefObject<HTMLElement | null>
   views: VendorView[]
   nowWall: number
-  /** The summary row that opened the popup (summary button · ⟳) — presses and focus inside it do not count as outside the popup. */
+  /** The summary row (summary button · ⟳): the button closes the popup by its own click, and ⟳ refreshes with the popup open. */
   ownerRef: RefObject<HTMLDivElement | null>
   shown: Record<AgentBackendKind, boolean>
   onToggle: (vendor: AgentBackendKind) => void
   /** Refresh one company — the popup stays open. */
   onRefresh: (vendor: AgentBackendKind) => void
-  onClose: (restoreFocus: boolean) => void
+  onClose: () => void
 }) {
-  const ref = useRef<HTMLDivElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
-
-  // Measured on every draw of the popup and summary, stopping if the position is the same — the popup height varies with values, and enabling a company while open adds a row to the summary grid, so keeping the opening-time summary rectangle would make the popup cover it.
-  //   The summary's size changes only when this popup's parent redraws (content · stage · slot size reach the parent's measurement observer), so it is not observed separately; a pure position shift without a size change (swapping same-size slots) is not re-measured.
-  useLayoutEffect(() => {
-    const popup = ref.current
-    const summary = summaryRef.current
-    if (!popup || !summary) return
-    const { width, height } = popup.getBoundingClientRect()
-    const next = placePopup(summary.getBoundingClientRect(), width, height, window.innerWidth, window.innerHeight)
-    setPos(prev => (prev !== null && prev.top === next.top && prev.left === next.left ? prev : next))
-  })
-
-  // ★Focus is moved only after the position is set★ — the first commit is before measurement so it is `visibility:hidden`, and Chromium refuses focus() on an invisible element (Esc·Tab would not reach the popup).
-  //   It goes to the scrolling box, not the frame: the arrow and Page keys scroll the focused box or one around it, never one inside it.
-  const positioned = pos !== null
-  useEffect(() => {
-    if (positioned) scrollerRef.current?.focus()
-  }, [positioned])
-
-  useEffect(() => {
-    const popup = ref.current
-    if (!popup) return
-    const inPopup = (node: Node | null) => node !== null && (ref.current?.contains(node) ?? false)
-    const inOwner = (node: Node | null) => node !== null && (ownerRef.current?.contains(node) ?? false)
-    // ADR-0530: Esc is a keymap row — the `popup` row while focus is inside the popup, the `global` row (this registration) while it is
-    //   on the summary row or the body (the focused element inside the popup went away; otherwise only the mouse could close it). When
-    //   focus went anywhere else, focusin below has already closed the popup. Focus on the summary row (⟳ etc.) is left in place.
-    const close = (ctx: KeyContext) => onClose(!inOwner(ctx.target))
-    const unregister = registerOpenPopup(popup, close)
-    const release = provideWidgetHandler(popup, 'popup.close', close)
-    // A press on the summary row does not close — the summary button closes by its own click (closing here too would make that click reopen it at once), and ⟳ refreshes with the popup left open.
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (!inPopup(target) && !inOwner(target)) onClose(false)
-    }
-    // Closes when focus goes outside, but the focus is left where it went (it is not taken back).
-    const onFocusIn = (e: FocusEvent) => {
-      const target = e.target as Node
-      if (!inPopup(target) && !inOwner(target)) onClose(false)
-    }
-    // Capture phase — a press on a window-drag spot does not reach the bubble phase (`layout/titleRow/dragRegion.ts`) and does not move focus either, so focusin below does not come.
-    document.addEventListener('mousedown', onDown, true)
-    document.addEventListener('focusin', onFocusIn)
-    return () => {
-      unregister()
-      release()
-      document.removeEventListener('mousedown', onDown, true)
-      document.removeEventListener('focusin', onFocusIn)
-    }
-  }, [onClose, ownerRef])
-  const tabShown = useTabShown()
-  useBackLayer(tabShown ? () => onClose(true) : null)
 
   const troubled = views.filter(v => v.line !== null)
   return (
-    <PopupFrame
-      ref={ref}
+    <PopupSurface
+      closing={{
+        onClose,
+        opener: () => summaryRef.current,
+        owner: () => ownerRef.current,
+        // The scrolling box, not the frame: the arrow and Page keys scroll the focused box or one around it, never one inside it.
+        initialFocus: () => scrollerRef.current,
+      }}
+      // ADR-0498: below the summary, else above it. Measured with every draw of the popup and the summary: enabling a company while it is open
+      //   adds a row to the summary. The summary's size changes only when this popup's parent redraws (content · stage · slot size reach the
+      //   parent's measurement observer), so it is not observed separately; a pure position shift (swapping same-size slots) is not re-measured.
+      anchor={() => ({ kind: 'side', side: 'bottom', corner: true, rect: summaryRef.current!.getBoundingClientRect() })}
+      boundary={belowTitleRow}
       role="dialog"
       aria-label={t('usage.popupLabel')}
       data-usage-popup=""
-      // ADR-0530: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc inside the popup runs its `popup.close` row.
-      data-engram-overlay="1"
-      style={{
-        position: 'fixed',
-        top: pos?.top ?? 0,
-        left: pos?.left ?? 0,
-        visibility: pos ? 'visible' : 'hidden',
-        zIndex: 1000,
-        minWidth: '220px',
-        maxWidth: `min(calc(100vw - ${2 * FLOATING_MARGIN}px), 32rem)`,
-        fontFamily: 'var(--font-ui)',
-        fontSize: '12px',
-        cursor: 'default',
-      }}
+      style={{ minWidth: '220px', cursor: 'default' }}
     >
-      {/* The cap counts the frame's two 1px lines. `overflowX`: the table does not wrap, and at the smallest window it can be wider than the frame. */}
+      {/* The caps count the frame's two 1px lines. `overflowX`: the table does not wrap, and at the smallest window it can be wider than the frame. */}
       <ScrollArea
         ref={scrollerRef}
         viewportTabIndex={-1}
-        viewportStyle={{ maxHeight: `calc(100vh - ${2 * FLOATING_MARGIN + 2}px)`, overflowX: 'auto', outline: 'none' }}
+        style={{ maxWidth: 'calc(32rem - 2px)' }}
+        viewportStyle={{
+          maxHeight: `calc(100vh - var(${TITLE_ROW_HEIGHT_VAR}, 0px) - ${2 * FLOATING_MARGIN + 2}px)`,
+          overflowX: 'auto',
+          outline: 'none',
+        }}
       >
         <div data-usage-popup-body="" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '8px 10px' }}>
           {troubled.length > 0 && (
@@ -990,7 +910,7 @@ function UsagePopup({
           <ShowToggles shown={shown} onToggle={onToggle} divided={views.length > 0} />
         </div>
       </ScrollArea>
-    </PopupFrame>
+    </PopupSurface>
   )
 }
 

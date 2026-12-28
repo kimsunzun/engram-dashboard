@@ -14,7 +14,7 @@ vi.mock('../../commands/dispatch', async importOriginal => ({
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
 }))
 
-import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN, placeFloating } from '../ui/floatingPlacement'
+import { ANCHOR_GAP, FLOATING_MARGIN, placeFloating } from '../ui/floatingPlacement'
 import { flyoutPosition, SUBMENU_CLOSE_DELAY_MS } from '../ui/ContextMenu'
 import SlotContextMenu from './SlotContextMenu'
 // ADR-0530: registers `popup.close` and its `popup` Esc row.
@@ -515,8 +515,8 @@ describe('SlotContextMenu — checked · enabled · role', () => {
   })
 })
 
-// ── ★Viewport clamp (Bug1)★: the pure helper clampMenuPosition is unit-tested broadly — jsdom's getBoundingClientRect returns 0, so the component path cannot overflow; the component places itself through FloatingLayer, whose rule (`placeFloating`) gives the same results as this helper for a point anchor (GUI measurement is separate). ──
-describe('clampMenuPosition — flips on overflow (the anchor stays at the gap outside the menu)', () => {
+// ── ★Viewport clamp (Bug1)★: the rule the menu is placed by (`placeFloating`, a point anchor in the window) is unit-tested broadly — jsdom's getBoundingClientRect returns 0, so the component path cannot overflow (GUI measurement is separate). ──
+describe('a menu at a point (placeFloating) — flips on overflow (the anchor stays at the gap outside the menu)', () => {
   const VW = 1000
   const VH = 800
   const W = 150
@@ -526,6 +526,9 @@ describe('clampMenuPosition — flips on overflow (the anchor stays at the gap o
    * ★The required value is written apart from the implementation constant (ANCHOR_GAP)★: using `ANCHOR_GAP` in the assertion would neutralize it if the constant became 0. This is a *lower bound* derived from the OS — Windows' default double-click tolerance rectangle is 4px (radius 2px), so twice that is required. Passes if the implementation shrinks from 8 to 6, fails below the radius.
    */
   const REQUIRED_GAP = 4
+
+  const placed = (x: number, y: number, height = H) =>
+    placeFloating({ anchor: { kind: 'point', x, y }, size: { width: W, height }, boundary: { left: 0, top: 0, right: VW, bottom: VH } })
 
   /**
    * The *larger* of the per-axis distances from the anchor to the menu rectangle. The second click lands on the menu only if both axes are inside the rectangle, so one axis this far off does not reach it within the tolerance radius. 0 = the anchor is inside the rectangle (an item under the cursor).
@@ -537,49 +540,49 @@ describe('clampMenuPosition — flips on overflow (the anchor stays at the gap o
   }
 
   it('if it does not overflow a position the gap away from the anchor (below and right of the anchor)', () => {
-    expect(clampMenuPosition(100, 100, W, H, VW, VH)).toEqual({
+    expect(placed(100, 100)).toEqual({
       top: 100 + ANCHOR_GAP,
       left: 100 + ANCHOR_GAP,
     })
   })
 
   it('bottom overflow → flips up and also keeps the gap in that direction (menu bottom is above the anchor)', () => {
-    const pos = clampMenuPosition(100, 700, W, H, VW, VH)
+    const pos = placed(100, 700)
     expect(pos.top).toBe(700 - ANCHOR_GAP - H)
     expect(pos.top + H).toBeLessThanOrEqual(VH)
     expect(anchorClearance(100, 700, pos, W, H)).toBeGreaterThanOrEqual(REQUIRED_GAP)
   })
 
   it('right overflow → flips left and also keeps the gap in that direction', () => {
-    const pos = clampMenuPosition(950, 100, W, H, VW, VH)
+    const pos = placed(950, 100)
     expect(pos.left).toBe(950 - ANCHOR_GAP - W)
     expect(pos.left + W).toBeLessThanOrEqual(VW)
     expect(anchorClearance(950, 100, pos, W, H)).toBeGreaterThanOrEqual(REQUIRED_GAP)
   })
 
   it('bottom-right corner overflow → flips both axes and keeps the gap on both axes', () => {
-    const pos = clampMenuPosition(950, 700, W, H, VW, VH)
+    const pos = placed(950, 700)
     expect(pos).toEqual({ top: 700 - ANCHOR_GAP - H, left: 950 - ANCHOR_GAP - W })
     expect(anchorClearance(950, 700, pos, W, H)).toBeGreaterThanOrEqual(REQUIRED_GAP)
   })
 
   it('the menu is larger than the viewport (h>vh) → it does not fit even flipped, so push fallback (top fixed, prevents negative)', () => {
     // In a degenerate case "it is inside the screen" beats the anchor rule (including the gap) — the anchor is allowed to come inside.
-    const { top } = clampMenuPosition(100, 700, W, 900, VW, VH)
+    const { top } = placed(100, 700, 900)
     expect(top).toBe(4)
   })
 
   it('an exact fit including the gap (y+GAP+h===vh) is not an overflow → it does not flip', () => {
     // Pins that the overflow decision boundary includes the gap (deciding without the gap lets the menu go 1..GAP px off screen).
     const y = VH - H - ANCHOR_GAP
-    expect(clampMenuPosition(0, y, W, H, VW, VH).top).toBe(VH - H)
+    expect(placed(0, y).top).toBe(VH - H)
   })
 
   // ★Property assertion★: pins "the anchor is at least the required gap from the menu + the menu is on screen" rather than a number, so touching the placement formula again is caught (the whole normal range where menu ≤ viewport). ★Strengthened (ADR-0143 decision 4)★: a placement flush against a corner passed the old "does not go inside" assertion, yet a double-click's second click executed an item.
   it('from any anchor inside the viewport the anchor stays at least the required gap from the menu and the menu is on screen', () => {
     for (const x of [0, 1, 100, 500, 841, 842, 843, 950, 999, VW]) {
       for (const y of [0, 1, 100, 400, 491, 492, 493, 700, 799, VH]) {
-        const pos = clampMenuPosition(x, y, W, H, VW, VH)
+        const pos = placed(x, y)
         expect(
           anchorClearance(x, y, pos, W, H),
           `the anchor (${x},${y}) is too close to the menu`,

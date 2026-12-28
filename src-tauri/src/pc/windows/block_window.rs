@@ -79,7 +79,7 @@ impl BlockWindowHost for TauriBlockWindows {
             });
         let place = place_block_window(anchor, frame, &monitors, primary, BLOCK_WINDOW_SIZE);
         let first_scale = frame.map_or(1.0, |frame| frame.scale);
-        let title = crate::ui_text::launch_blocked_title(
+        let title = crate::pc::ui_text::launch_blocked_title(
             crate::ui_language::current(&self.app),
             &request.agent_name,
         );

@@ -21,6 +21,7 @@ import { Button } from '../ui/Button'
 import { TextField } from '../ui/Field'
 import { useTabShown } from '../ui/tabShown'
 import EditorSection, { FIELD_ROW_BUTTONS, FIELD_ROW_FAILURE } from './EditorSection'
+import { focusStillIn } from './lateFocus'
 import type { DraftEdit, DraftEntry } from './presetDraft'
 import { folderItem } from './presetProblems'
 import { failureText } from './presetWords'
@@ -62,12 +63,6 @@ export interface FolderSectionProps {
   children: ReactNode
 }
 
-/** The focus is in `form` or already dropped to <body> — the form may move it. */
-function focusIsOurs(form: HTMLFormElement | null): boolean {
-  const active = document.activeElement
-  return active === null || active === document.body || (form?.contains(active) ?? false)
-}
-
 export default function FolderSection({ title, conflicts, folders, readOnly, after, dispatch, children }: FolderSectionProps) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -89,7 +84,7 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
   /** Closes the form and clears its text; the focus, when it is ours, goes back to the "+" it came from. */
   const closeForm = useCallback(() => {
     sent.current += 1
-    if (focusIsOurs(formRef.current)) {
+    if (focusStillIn(formRef.current)) {
       const label = t('presetEditor.add', { section: title })
       rootRef.current?.querySelector<HTMLButtonElement>(`[data-editor-section="folders"] button[aria-label="${label}"]`)?.focus()
     }
@@ -102,7 +97,7 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
 
   useEffect(() => {
     if (state.status === 'refused' || state.status === 'duplicate' || state.status === 'failed') {
-      if (focusIsOurs(formRef.current)) inputRef.current?.focus()
+      if (focusStillIn(formRef.current)) inputRef.current?.focus()
     }
   }, [state])
 
@@ -150,7 +145,7 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
     const folder = text.trim()
     if (folder !== '') {
       // The person goes on in the field — to correct the path, or to leave with Esc.
-      if (focusIsOurs(formRef.current)) inputRef.current?.focus()
+      if (focusStillIn(formRef.current)) inputRef.current?.focus()
       tryAdd(folder)
     }
   }

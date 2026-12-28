@@ -33,7 +33,7 @@ import '../../commands/usageCommands' // side-effect: usageSlot.* registration
 import { useUsageStore } from '../../store/usageStore'
 import UsageSlot, { USAGE_PAGE_URL } from './UsageSlot'
 import SlotContextMenu from './SlotContextMenu'
-import { ANCHOR_GAP } from '../ui/floatingPlacement'
+import { ANCHOR_GAP, FLOATING_MARGIN } from '../ui/floatingPlacement'
 // ADR-0530: Esc reaches the popup through keymap rows — `popup.close` and its `popup` / `global` Esc rows, the window listener installed
 //   as in the app (no user rows). A key is fired at the focused element, its real target.
 import '../../keymap/coreBindings'
@@ -1580,6 +1580,35 @@ describe('popup position · focus · Esc', () => {
     expect(parseFloat(popup.style.top) + 200).toBeLessThanOrEqual(summaryTop)
   })
 
+  it('it stands clear of the title row: with no room above the summary under the row, it is pushed to the bottom instead of over the row', () => {
+    seed(snap('claude'))
+    mount(true, false)
+    const vh = window.innerHeight
+    document.documentElement.style.setProperty('--title-row-height', '36px')
+    try {
+      // Room above it in the window (0), none below the row.
+      const height = vh - 90
+      stubRects(rect(10, vh - 70, 300, 40), rect(0, 0, 240, height))
+      const popup = openPopup()
+      expect(popup.style.top).toBe(`${vh - height - FLOATING_MARGIN}px`)
+      expect(parseFloat(popup.style.top)).toBeGreaterThanOrEqual(36)
+      expect(popup.style.maxHeight).toBe(`${vh - 36 - 2 * FLOATING_MARGIN}px`)
+    } finally {
+      document.documentElement.style.removeProperty('--title-row-height')
+    }
+  })
+
+  it('horizontally it is placed as a menu opened at the left edge of the summary', () => {
+    seed(snap('claude'))
+    mount(true, false)
+    stubRects(rect(10, 10, 300, 40), rect(0, 0, 240, 200))
+    expect(openPopup().style.left).toBe(`${10 + ANCHOR_GAP}px`)
+    fireEvent.click(summary())
+    const left = window.innerWidth - 200
+    stubRects(rect(left, 10, 200, 40), rect(0, 0, 240, 200))
+    expect(openPopup().style.left).toBe(`${left - ANCHOR_GAP - 240}px`)
+  })
+
   it('if the summary grows while open (enabling a company adds a line) it re-measures so the grown summary is not covered either', () => {
     seed(snap('claude'))
     seed(snap('codex'))
@@ -2051,7 +2080,7 @@ describe('popup one table', () => {
     seed(snap('claude'))
     mount(true, false)
     const viewport = scrollerOf(openPopup())
-    expect([viewport.style.maxHeight, viewport.style.overflowX]).toEqual(['calc(100vh - 10px)', 'auto'])
+    expect([viewport.style.maxHeight, viewport.style.overflowX]).toEqual(['calc(100vh - var(--title-row-height, 0px) - 10px)', 'auto'])
     expect(viewport.contains(popupBody(screen.getByRole('dialog')))).toBe(true)
   })
 })

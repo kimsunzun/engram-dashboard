@@ -9,7 +9,7 @@
 // Screen only: the LLM cannot reach a person's draft (G52).
 // ADR-0525 · ADR-0338 decision 10
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, TriangleAlert } from 'lucide-react'
 
 import { runLibraryScreenCommand } from '../../../api/libraryScreenCommand'
@@ -20,6 +20,7 @@ import { Button } from '../../../components/ui/Button'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import type { Rect } from '../../../components/ui/floatingPlacement'
 import { PopupSurface } from '../../../components/ui/PopupSurface'
+import { focusOnBody, returnFocus } from '../../../components/ui/returnFocus'
 import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
 import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
@@ -30,39 +31,36 @@ async function showPreset(path: string): Promise<void> {
   await runLibraryScreenCommand('libraryView.reveal', { path, preset: true })
 }
 
-export default function UnsavedDrafts({ daemonId }: { daemonId: string | null }) {
+/** `focusFallback` = what gets the focus when the list goes with its last draft, its button too. */
+export default function UnsavedDrafts({ daemonId, focusFallback }: { daemonId: string | null; focusFallback?: () => HTMLElement | null }) {
   useEffect(() => {
     if (daemonId !== null) watchDrafts(daemonId)
   }, [daemonId])
   const { rows, unwritten } = useUnsavedDrafts(daemonId)
-  const { ask, dialog } = useConfirm()
   const [open, setOpen] = useState<Rect | null>(null)
   /** Why a row did not save in the last Save All, by path identity. */
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map())
   const [line, setLine] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
-  const popRef = useRef<HTMLDivElement>(null)
-
-  // The [Discard All] question is part of this list: a press on it or its backdrop is no press outside.
-  const asking = dialog !== null
-  useEffect(() => {
-    if (open === null || asking) return
-    // Capture phase, as `ContextMenu`: a press on the window-drag area never reaches the bubble phase.
-    const onPress = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (!popRef.current?.contains(target) && !buttonRef.current?.contains(target)) setOpen(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const { ask, dialog } = useConfirm({ fallback: () => buttonRef.current ?? focusFallback?.() ?? null })
+  const nothing = daemonId === null || (rows.length === 0 && !unwritten)
+  // The button and the list go one render after their last draft, before a paint: the focus is handed on while they are still there. Taken away with it in
+  //   them, the popup gives it to the slot's root (`usePopup`), in a commit, where React hears no focus and the tree would not draw it.
+  const [gone, setGone] = useState(nothing)
+  useLayoutEffect(() => {
+    if (nothing && !gone) {
+      const focused = document.activeElement
+      if (listRef.current?.contains(focused) || buttonRef.current === focused || (open !== null && focusOnBody())) returnFocus(null, null, focusFallback)
+      // The next draft shows the button again, not the list.
+      setOpen(null)
     }
-    document.addEventListener('mousedown', onPress, true)
-    return () => document.removeEventListener('mousedown', onPress, true)
-  }, [open, asking])
+    setGone(nothing)
+  }, [nothing]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (daemonId === null || (rows.length === 0 && !unwritten)) return dialog
+  if (daemonId === null || (nothing && gone)) return dialog
 
-  const closeList = () => {
-    setOpen(null)
-    buttonRef.current?.focus()
-  }
   const toggle = () => {
     if (open !== null) {
       setOpen(null)
@@ -121,7 +119,8 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
   const openRow = (path: string) => {
     setLine(null)
     showPreset(path).then(
-      () => setOpen(null),
+      // Not a list closed and opened again meanwhile.
+      () => setOpen(now => (now === open ? null : now)),
       (e: unknown) => {
         console.error(`[UnsavedDrafts] showing ${escapeControls(path)} failed: ${escapeControls(draftFailureText(e))}`)
         setLine(t('presetDrafts.openFailed', { path, why: escapeControls(draftFailureText(e)) }))
@@ -149,21 +148,18 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
       </div>
       {open !== null ? (
         <PopupSurface
-          ref={popRef}
+          ref={listRef}
+          closing={{
+            onClose: () => setOpen(null),
+            opener: () => buttonRef.current,
+            owner: () => buttonRef.current,
+          }}
           anchor={{ kind: 'side', rect: open, side: 'bottom' }}
           role="dialog"
           aria-label={t('presetDrafts.unsavedList')}
-          data-engram-overlay="1"
           className="p-1.5"
-          style={{ minWidth: 240, maxWidth: 420, zIndex: 1000, fontSize: '13px' }}
-          onTabHidden={() => setOpen(null)}
-          onBack={closeList}
+          style={{ minWidth: 240, maxWidth: 420, fontSize: '13px' }}
           onContextMenu={e => e.stopPropagation()}
-          onKeyDown={e => {
-            if (e.key !== 'Escape') return
-            e.stopPropagation()
-            closeList()
-          }}
         >
           {unwritten ? (
             <p role="alert" className="m-0 flex items-center gap-1.5 px-2 py-1" style={{ color: 'var(--cue-warning)' }}>
