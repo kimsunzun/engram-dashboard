@@ -1,64 +1,79 @@
-# S75 mobile client - the phone app starts on Android and connects to a PC's daemon on the emulator; next: close the review of L4, then the page work after S79 is in master
+# S90 refactoring: eleven pieces are on master; next: the default shortcuts (item 8), once S91 is merged
 
-## What to know first
-- The user's order (2026-12-27): build it all without questions, refactoring comes after that. Stages 1 to 3 need no approval. **Ask before merging to master.** The user asked for this handoff and is around.
-- **This PC is on a workplace network.** No switch or connection method of PC or phone linking is ever turned on here, not even in a test data folder. Link tests run on 127.0.0.1 only: a debug daemon with `ENGRAM_DEV_PEER_LOOPBACK=1`, the emulator reaches it as 10.0.2.2.
-- **A real phone is plugged in now and then ("unauthorized"): never address it.** Name the emulator in every adb call.
-- Do not touch without the user's answer: `CLAUDE.md` (two lines, see Open) and the missing `applicationIdSuffix = ".dev"` in `src-tauri/gen/android/app/build.gradle.kts` (removed 2026-12-27 17:44 by someone unknown, no worker of ours did it).
-- The user reads short Korean status answers and asks "is it running?" when a turn ends silently: say what runs in the background.
+## Know first
+- Everything started in this session is on master (33ac175cb). No worker, build or CI run of mine is left. The next work is on this branch, `v0.5.0/feat/default-shortcuts` (cut from 33ac175cb, holds only the S90 README and this handoff).
+- **Limit the load on this PC.** Builds of several sessions made it unusable for the user. Set: `~/.cargo/config.toml` jobs = 3; user environment VITEST_MAX_WORKERS=4 and RUST_TEST_THREADS=4 (only sessions started since see them: check with `echo $VITEST_MAX_WORKERS`, else put them into the commands). Rule, in global-rules and worker-rules: one agent of a session builds or runs a full test at a time. Prefer the full CI run to a full local run.
+- wt2-Tracking owns bugs and tracking items; this line of work is refactoring and shortcuts. Its S91 (branch v0.5.0/fix/screen-bugs, worktree wt5) is reviewed and green and waits for the user's word to merge. Until then do not edit TerminalSlot.tsx, en.ts / ko.ts, RichSlot.tsx, StructuredTextView.tsx, AgentList.tsx, WindowLayout.tsx. Free at once: src/keymap, src/commands/tabCommands.ts. TerminalSlot.tsx also has T-358 coming on their side: ask before touching it.
+- The user reads short Korean, answer first, explained by what happens on screen; asks "what is this?" about terms (rustc, cargo, keymap): say it in one line. Do not start app windows without asking: the user works on this PC.
 
-## One-line status and next first action
-- Stage 1 done. Stage 2: Q1 and Q2 in. Stage 3: the daemon side (L1, L2a, L3) done; L4 (the phone's shell) committed as a snapshot with **review findings open**.
-- **Next:** (1) spawn a fresh coder with I:/engram-spike/s75-notes/briefs/code-l4-r1.md (complete, 11 items), then re-review (lead reviewer, fresh; findings in I:/engram-spike/s75-review/l4-lead.md and l4-codex.md), then QA of L4. (2) When S79 is in master: one merge of origin/master into the topic branch and of the daemon branch into it. Expect conflicts where master split files (S82: `daemon connection_core.rs`, `layout/apply.rs`, `layout/window_ctl.rs`, `layout/commands.rs`; its notes "where the split code went" are on master, docs/process/S82*); a trial merge of S79's head into the daemon branch showed four conflicts (docs/human/architecture.html, docs/tracking.md, layout/apply.rs, layout/window_ctl.rs). (3) Then Q3 (touch layer, trd-port.md section 5) and L5 (page of the phone link, trd-phone-link.md section 7), with mocks shown to the user first (CLAUDE.md "Conventions first"). (4) Full review of stages 2 and 3, a full CI run, then ask about master. (5) Stage 4 and refactoring with the user.
+## One-line status · next first action
+All merged. Next first action (proposal): check whether S91 is on master (`git merge-base --is-ancestor v0.5.0/fix/screen-bugs origin/master`); then item 8 as settled in `docs/process/S90-shell-refactor/README.md` "Item 8, default shortcuts". Start with an inventory: which of the listed actions have a command, and whether WebView2 takes the keys first (not checked).
 
-## Repo state (measured 20261227-222756)
-- I:/Engram/apps/engram-dashboard-wt-mobile · v0.5.0/feat/mobile-client at 6355d526f, pushed; 32 behind and 45 ahead of origin/master before this handoff commit. Uncommitted on purpose: three HTML pages in .claude/explain (other products' screenshots).
-- I:/Engram/apps/engram-dashboard-wt-mobile-daemon · v0.5.0/feat/mobile-client-daemon at 3a95a9b8e, pushed, clean. It holds the topic branch up to Q1 and S79's branch as of 3975e325c; not Q2, not the newest S79.
-- S79 (v0.5.0/feat/chrome-ui) is finished with a report for the user and **not in master**.
-- `target/debug` of both worktrees was deleted at this handoff (disk): the first build is cold. `src-tauri/bindings` and `gen/schemas` often show as modified by line endings only.
-- Nothing is running.
+## What is on master since 6b576e2ba
+| Merge | What |
+|---|---|
+| 8ccee9476 | one body per layout write, for a click and an LLM command |
+| 729361af5 | the shell's command table is src-tauri/src/bus/; no import cycle between the top-level modules, held by tests/pc_boundary.rs |
+| 0bd80e99e | src-tauri/src/preset_drafts/ split by subject |
+| da7e744fd | base::file::save; a daemon broadcast without an arm does not compile |
+| dfc9e6f2b | agent manager.rs split into manager/ |
+| 917780440 | one palette block per theme; a colour written elsewhere fails a test |
+| 33ac175cb | popups through usePopup (ADR-0566), dialogs through useDialogReturn / useDialogSubmit (ui-rules R44), slot kind table, PC / phone tidy-up |
+
+## Open, in the order proposed (numbers = S90 README)
+1. Item 8, default shortcuts.
+2. Item 13, a streaming chat renders once per frame: what a user feels most (39 ms per message at 100 turns); needs S91 in.
+3. Item 10, one refusal-to-text function; new wording in the library list is visible: show it.
+4. T-363, what the dialog focus rule leaves open; "Move under…" and the delete question of AgentList.tsx onto useDialogReturn.
+5. Item 14, small ones; T-334 has the daemon's peer table onto CommandTable::plug.
+6. T-228 first step (error code and args on AgentEvent::Error), before notifications: system survey F1.
+Questions for the user, not urgent: the colour of a failed action (red or amber, show mocks: colour survey F4); the frontend split T-148 (logic survey F1: the library's data layer out of its screen takes 56 cross-screen imports to 19); whether hidden chats may lag; low priority for all builds by a global hook (asked twice, not answered).
 
 ## Verification state
-- Stage 1: whole review PASS; QA PASS (GUI on Windows; tray clicks not run, see docs/unverified-tests.md).
-- Q1 + Q2: reviews PASS; QA: shell 2605, page 5525, agent 1702, daemon 1522 tests, all gates, Android checks, PC scenes, a release APK for x86_64 on the emulator. **One defect:** on the phone the restore question drops the first tap (old modal guard re-arms on window focus); S79 replaces that guard (ADR-0547), check again after its merge. Re-run: `cargo test -p engram-dashboard`, `npm test`.
-- L1 + L3: deep review PASS after one round; QA PASS (daemon 1613, transport 533, one known failure fixed on S79). L2a: deep PASS, QA passed.
-- **L4: 게이트 미통과 - lead PASS with recommendations, Codex FIX; no checker, no fix round, no QA.** Coder's runs green (shell 2621, daemon 1609, transport 533); emulator against a real dev daemon: add 2.9 s, remove 1.1 s, access off / on, restart, airplane mode, background.
-- Not verified anywhere: a real phone, relay, finding a PC on the same network, two PCs with this code, Android below API 35, iOS, a full CI run (affected-tests asks for one because of .gitattributes), the new CI job `android`.
+- Every merge: review without an open must and a green full CI run. Second attempts: dfc9e6f2b (phone::link_tests::an_endpoint_on_its_way_out_lets_nobody_in, T-362) and 33ac175cb (T-320); neither touches the change. S91 has the fix for T-320 (12e57aa74).
+- Reviews were by Claude only (user setting); no cross-family check.
+- **Not verified: nothing of 33ac175cb was looked at in the app or on a phone.** The checks are the six S90 rows at the top of docs/unverified-tests.md "To test" (user's decision). Not measured: any performance claim of the surveys; the effect of the build limits.
+- Re-run: `node scripts/affected-tests.mjs`.
 
-## Failed approaches
-- `git worktree add /i/...` with MSYS_NO_PATHCONV=1 lands in I:/i/...: use I:/ paths. The worktree I:/i/engram-spike/s75-android is left (its target was deleted); its removal was refused by the safety check, the user has the command.
-- `tauri android build` ends at a symbolic link; `scripts/build-android.mjs` handles it. `emulator -no-window` hangs: docs/workflow/android.md has the way that works.
-- The emulator's Wi-Fi refuses batched UDP sends: batching is off on Android, else the first connection of every start stalls.
-- Tests under load fail by time (T-308, T-321, T-322, T-327, ws_e2e case09, control_send with a real claude): named, not rerun until green.
+## Failed approaches (do-not)
+- A snapshot tree for a review: copy the real index BEFORE exporting GIT_INDEX_FILE (`I="$(git rev-parse --git-path index)"; cp "$I" x; export GIT_INDEX_FILE=x`). The other order gives an empty index and a diff that deletes the repository.
+- The CI gates run locally in a child bash need `export -f rg` first, else 35 of 41 fail for want of rg. Run them before the push whenever a file moved: scripts/harness-word-gate.txt names files and items.
+- `Get-CimInstance Win32_Process` hangs for a minute on a loaded PC; `Get-Process` twice with a pause is enough to see who loads it.
+- Stopping a worker leaves the build it started running for a while: look for cargo / rustc afterwards.
+- Merging while another branch of mine waits: each merge of code to master costs the waiting branch a merge and a new CI run. Merge what needs no look first, collect the rest in one branch.
+
+## Repo state (measured 20261228-222018)
+- wt3 = this branch, HEAD f73986b14 before this handoff, 1 ahead of origin/master, 0 behind, not pushed before this handoff. Untracked docs/process/S52-agent-harness-plugins/structure.html is not ours.
+- wt6 = v0.5.0/refactor/popup-behaviour, merged, clean, no longer needed. wt3 has a warm target/. Drive I: 97 GB free.
+- I:/Engram (rules): the rule commit dd84c3e and 17 others are local only; push was refused, origin/master there has commits this PC lacks, and settings.json has another session's changes. Left alone; the user was told.
+- A vite server of another session still runs from I:/engram-qa/wt-before on port 1431 (since 2026-12-28 04:28).
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt-mobile fetch && git -C I:/Engram/apps/engram-dashboard-wt-mobile status -sb | head -4 && git -C I:/Engram/apps/engram-dashboard-wt-mobile-daemon log --oneline -2 && git -C I:/Engram/apps/engram-dashboard-wt-mobile log --oneline -3 origin/master`
+`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline --first-parent -5 origin/master; git -C I:/Engram/apps/engram-dashboard-wt3 status -sb | head -3; git -C I:/Engram/apps/engram-dashboard-wt3 merge-base --is-ancestor v0.5.0/fix/screen-bugs origin/master && echo "S91 merged"`
 
 ## Decisions
-### 사용자가 정한 것
-- (묻지 않음) 이번 작업 순서 · 상황: 구조 승인 뒤 첫 세션, 코드 없음 · 선택지 없음 · 고른 것 「구조 손보고 pc 하고 동일하게 일단 만들고 그 이후에 쭉 리펙토링하자.」 · 추천과 같음
-- (묻지 않음) 컨텍스트 70%에서 저장할지 · 상황: 자리 비움 규칙은 70%에서 저장 · 선택지 저장 / 안 함 · 고른 것 「70에 저장하지 말고 그냥 쭉 진행해 컴팩트해도되고」 · 추천과 —
-- (묻지 않음) 만드는 것과 리팩토링의 순서 · 상황: 구조 정리 3조각 진행 중, 확인은 가상 폰으로 한다고 설명한 뒤 · 선택지 없음 · 고른 것 「ㅇㅇ 그럼 일단 쭉 만들어줘. 이후에 리팩토링 할게」 · 추천과 같음
-- (묻지 않음) 빌드 캐시 정리 · 상황: I: 드라이브 102GB 남음, 여러 세션의 빌드 폴더가 있음 · 선택지 지움 / 안 함 · 고른 것 「캐싱 정리해줘.engram 에서 필요없는 캐싱들 지우면 될듯.」 · 추천과 —
-- (묻지 않음) 핸드오프 시점 · 상황: 두 조각이 도는 중 · 선택지 없음 · 고른 것 「핸드오프 괜찮아지는 시점에 핸드오프 하면 될듯.」 · 추천과 —
-
-### Claude decided (show the user in the closing report)
-- A phone never changes a terminal's size, it scrolls sideways (ADR-0555 Proposed, T-326; the research recommended the smallest viewer). Asked once, not answered.
-- A phone may not change the PC's network settings or its key; "Allow phones to connect" is a switch of its own; the PC's row for an asking phone shows the ID, no name, until QR (ADR-0552, 0553).
-- A phone restores without asking; it asks only from three unsettled starts in a row (ADR-0557, 0561). Accepted: a state that freezes the page later than 10 s after the start comes back without a question.
-- The phone's key is a private file for now (T-325); an unreadable key is left alone and reported. A phone's name may contain spaces.
-- Versions of phone and PC must be equal for now (T-324).
-- Caches deleted on the user's word: debug builds of wt4 and flake-probe-target, the spike's and our own targets. Left: engram-dashboard (60 GB) and wt2 (83 GB), used the same day.
-
-### Open (asked, not answered)
-- May the two folder-rule lines go into `CLAUDE.md`? "Modules", shell line: "One crate for PC and phone: PC-only code = src/pc/, phone-only code = src/mobile/; shared code names neither (ADR-0551)." · "Platform neutrality": "desktop / mobile pick a module of the shell and are named in its lib.rs only (ADR-0551)."
-- Did the user remove the `.dev` line? Without it a debug app replaces a release app (ADR-0556 decision 4).
-- mDNS asks about every 0.7 s while "Same network" is on, also when connected (battery): item 10 of the L4 brief.
-- QA could not test: the phone's terminal content after a PC resize (L5).
+User decided:
+- (묻지 않음) 추적 항목과 리팩토링 나누기 · 상황: 추적 세션이 따로 돌고 있었음, 이 세션은 채팅 대기 줄 버그를 제안한 상태 · 선택지 없음 · 고른 것 「일단 트레킹은 저쪽에서 수정하고 있어서 섞이지 않게 하면 될것같은데? 만약에 지금 수정 가능하면 트레킹 쪽으로 넘기고 너는 리펙토링만 보면 될듯」 · 추천과 —
+- `manager.rs` 나누기를 지금 시작할지 · 상황: 다른 두 브랜치의 머지 전, 겹치는 줄은 적음 · 선택지 지금 시작 ★ / 안 함 · 고른 것 「음? 나누기는 기다리고 하던지. 다른거 리펙토링 할거있나 찾아보면 될듯?」 · 추천과 갈림
+- (묻지 않음) 통과한 리팩토링을 묻지 않고 머지할지 · 상황: 첫 항목 구현 중, 되돌릴 수 있음, 리뷰와 전체 CI 통과가 전제 · 선택지 머지 / 안 함 · 고른 것 「다 되면 알아서 머지하면되는데 어떤것들 작업한거지? 그리고 다른것도 탐색해주면 될것같은데?」 · 추천과 —
+- 화면 동작이 바뀌는 공용화도 지금 구현할지 · 상황: 모양에 대한 대화가 끝나지 않아 바뀔 수 있음, 팝업 다섯 곳이 닫는 코드를 따로 가짐 · 선택지 구현 / 안 함 ★ · 고른 것 「아니 구현하고 이것까지 포함해서 하면될듯. esc? 이건 단축키 시스템? 에 편입시키면 되려나?」 · 추천과 갈림
+- (묻지 않음) 기본 단축키를 유명 앱에 맞추기 · 상황: 흔한 동작에도 기본 키가 거의 없음 · 선택지 없음 · 고른 것 「그런것들 구글이나 마소 윈도우? 그런거 참고해서 기본 설정? 정도는 매칭시킬수 있잖아.」 · 추천과 —
+- 터미널 안에서 Ctrl+W가 단어를 지울지 탭을 닫을지 · 상황: 앱 키와 셸 키가 겹침, 나중에 바꾸기 쉬움 · 선택지 터미널 안에서는 앱 키를 Ctrl+Shift로 ★ / 어디서나 Ctrl+W로 탭 닫기 · 고른 것 「어쨋든 단축키 다 등록하고, 터미널은 터미널 만의 명령? 있나? 어쨋든 무조건 관례 기준으로 단축키 구성하면 될듯.」 · 추천과 같음 · 근거: 무조건 관례 기준
+- (묻지 않음) 빌드의 CPU 제한 · 상황: 여러 세션의 빌드와 테스트가 겹쳐 사용자가 PC를 쓰지 못함, 제한이 전혀 없었음 · 선택지 없음 · 고른 것 「아니다 어쨋든 빌드 때문에 끊긴다는거아냐. cpu 제한수가 있어야될듯?」 · 추천과 — · 근거: 빌드 때문에 끊김
+- 세션끼리 무거운 작업을 어떻게 나눌지 · 상황: 두 세션이 동시에 빌드함, Claude가 잠금 폴더 규칙을 제안함 · 선택지 한 번에 하나만(잠금 폴더) ★ / 동시 실행 수만 제한 · 고른 것 「아니 그냥 빌드하거나 테스트할때 너무 멀티로 하지만 않으면 될듯」 · 추천과 갈림
+- 한 세션에서 빌드하는 에이전트 수를 전역 규칙에 넣을지 · 상황: 워커 둘이 동시에 빌드하고 있었음, 설정으로는 막을 수 없음 · 선택지 규칙 두 줄 ★ / 안 함 · 고른 것 「ㅇㅇ 넣고」 · 추천과 같음 · 근거: 「겹치는건 서로 모르니 어쩔수 없다치고, 빌드 및 다중 에이전트 테스트? 수량 자체는 제한해야지」
+- (묻지 않음) 끝나면 다음 일을 스스로 찾을지 · 상황: 첫 리팩토링 테스트 중 · 선택지 없음 · 고른 것 「ㅇㅇ 쭉쭉 진행하고, 완료하면 다음거 물색하고 물색하고 하면 될듯?」 · 추천과 —
+- 앱을 띄워 확인한 뒤 머지할지 · 상황: 리뷰와 CI는 통과, 화면 동작이 바뀐 네 작업이 앱 확인만 남음 · 선택지 지금 창을 띄워 확인 ★ / 테스트 목록에 넣고 머지 · 고른 것 「그리고 내가 확인? 해야될게 너무 쌓이긴해서. 테스트 목록? 에 넣으면 될것같은데?」 · 추천과 갈림 · 근거: 확인할 것이 너무 쌓임
+- (묻지 않음) 마무리 순서 · 상황: 머지 직전에 멈춘 상태, 추적 세션도 머지를 앞둠 · 선택지 없음 · 고른 것 「트레킹쪽하고 알아서 조율해서 해봐. 어쨋든 다 끝나고 핸드오프.」 · 추천과 —
+Claude decided:
+- A dialog that comes up by itself does not close an open popover (against the letter of ADR-0530 decision 1, recorded in ADR-0566): what was typed would be lost, and it survived before.
+- jobs = 3, not 6: another session had measured 14 linkers at once taking 62 of 64 GB, and no stutter with 3.
+- The popup fix of the tracking session (aae7b9d7d) was dropped for usePopup, which covers more; agreed with that session.
+- No slot registry, no layout crate, no plugin seam now: the surveys found saved screens already keep unknown slot kinds.
 
 ## Stop conditions
-- Merging to master · opening phone access by default or without Add on the PC · anything that opens a port or announces on this network.
+- Launching the app window, anything that loads the PC beyond the limits, a visible change without a named outside basis: the user's word first.
+- Merging: allowed for S90 items once review and the full CI run pass; what changes the screen goes to docs/unverified-tests.md. Ask once whether that also holds for the shortcuts, which are new behaviour.
 
 ## Reference paths
-- docs/process/S75-mobile-client/ (README, trd-port, trd-phone-link, android-spike) · docs/decisions/0551 to 0558, 0561 · docs/workflow/android.md · docs/research/mobile-port-and-link-conventions-2026-12-27.md
-- Outside the repo: I:/engram-spike/s75-notes/briefs (all briefs), I:/engram-spike/s75-review (reports and reviews; l4-*.md, qa-q-report.md), I:/engram-spike/s75-l4 (second AVD, logs, pc.mjs that adds a phone like the PC app)
+- docs/process/S90-shell-refactor/README.md (the queue) · docs/refactoring/shell-survey-2026-12-28/ · docs/refactoring/page-survey-2026-12-28/ · docs/research/default-shortcuts-2026-12-28.md · docs/research/terminal-focus-shortcuts-2026-12-06.md · docs/decisions/0505, 0526, 0527, 0530, 0566
