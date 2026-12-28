@@ -145,6 +145,11 @@ export interface Command {
    */
   requires?: readonly string[]
   /**
+   * One press of its key runs it once: a repeat of a held key is taken and runs nothing (`handleKeydown`) — for what opens or closes
+   * something (Chromium `accelerator_table.cc` lets only next / previous tab, pane and find result and move tab repeat). Not a `when`: a false `when` lets the key go on.
+   */
+  oncePerPress?: true
+  /**
    * A key run's failure this command expects (ADR-0237): matched failures keep only the warn line; any other failure of a key run
    * shows the key-run failure band (`dispatch.runFromKey`).
    */

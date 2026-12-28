@@ -7,6 +7,8 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { SettingsShown } from '../api/layoutTypes'
 import { t } from '../i18n'
+import { AREA } from '../keymap/areas'
+import { registerDefaultKeybindings } from '../keymap/rows'
 import { register } from './registry'
 
 register({
@@ -22,3 +24,5 @@ register({
     return invoke<SettingsShown>('open_settings', { tab: tab ?? null })
   },
 })
+
+registerDefaultKeybindings([{ key: 'ctrl+,', area: AREA.global, command: 'settings.open' }])

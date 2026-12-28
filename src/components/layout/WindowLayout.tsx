@@ -14,6 +14,7 @@ import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 
 import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
+import { whereTabIs } from '../../commands/closeRefusal'
 import { reportClickFailure, runAutomatic } from '../../commands/dispatch'
 import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
@@ -27,6 +28,7 @@ import {
   submitCanvasSize,
   type CanvasPx,
 } from './windowCanvasReport'
+import ShownTabFocus from './ShownTabFocus'
 import ViewLayoutRenderer from './ViewLayoutRenderer'
 import TabBar from './TabBar'
 import TitleRow from './titleRow/TitleRow'
@@ -350,6 +352,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           ADR-0531: keep it mounted while closed and keyed by openId only — its focus return runs in the same instance's effect after close,
           so mounting it only while open, or a key that changes on close, would drop the return silently. */}
       {tabs && <AgentMonitoringPicker key={openId} />}
+      <ShownTabFocus shown={shown} bar={titleRowRef} />
       {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
       <LeavePrompt label={label} />
       {/* ADR-0576: the question of a person's stop — here and not in the agent tree, which a pop-out has none of. */}
@@ -358,27 +361,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   )
 }
 
-/**
- * Where tab `viewId` is after window `label` could not close it — asked of the shell, as this window may not have received the change yet.
- * `'elsewhere'` = another window has it (an agent moved it meanwhile); `null` = the shell did not say.
- */
-async function whereTabIs(label: string, viewId: string): Promise<'here' | 'elsewhere' | 'closed' | null> {
-  try {
-    await invoke<ViewSnapshot>('get_view', { viewId })
-  } catch (e) {
-    // The shell's `LayoutError::ViewNotFound`; any other refusal says nothing about the tab.
-    return String(e).startsWith('view not found') ? 'closed' : null
-  }
-  try {
-    const { tabs } = await invoke<WindowTabsPayload>('list_tabs', { window: label })
-    return tabs.some(tab => tab.id === viewId) ? 'here' : 'elsewhere'
-  } catch {
-    // This window is gone and the tab is not: it was a pop-out's last tab, moved out.
-    return 'elsewhere'
-  }
-}
-
-// The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's maximize button · dimming follow the window state.
+// The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's maximize button and dimming follow the window state.
 function TabBarStandIn({ pullFrame }: { pullFrame: boolean }) {
   useEffect(() => (pullFrame ? windowFrame.install() : undefined), [pullFrame])
   return <div data-testid="tab-bar-standin" aria-hidden {...dragProps()} style={TAB_BAR_STAND_IN} />

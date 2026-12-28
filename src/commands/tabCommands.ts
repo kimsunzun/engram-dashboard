@@ -1,4 +1,4 @@
-// ADR-0055/0057: human clicks (TabBar·Ctrl+Tab) and the LLM (__engramCmd) pass through this same store action (§5 single control surface).
+// ADR-0055/0057: human clicks (TabBar), keys and the LLM (__engramCmd) pass through this same store action (§5 single control surface).
 // ★Window resolution★: taken from the command args; when omitted, falls back to this webview window (readWindowLabelFromHash), so "focused window" consumers like Ctrl+Tab need no label.
 
 import { invoke } from '@tauri-apps/api/core'
@@ -17,10 +17,12 @@ import { SLOT_CONTENT_KINDS, SLOT_CONTENT_TYPES, USAGE_SHOW_FIELDS } from '../ap
 import { shellOutcomeUnknown } from '../api/tauriTransport'
 import { closeAsking, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
+import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
+import { closedIfNotFound, isAlreadyClosed, tabCloseRefusal } from './closeRefusal'
 import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
-import { CommandFailure, register } from './registry'
+import { CommandFailure, register, type CommandArgs, type CommandArgSchema, type RunContext } from './registry'
 import { shownSettingsTab } from '../slots/settings/settingsTabs'
 import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, tabSlotIds, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
@@ -47,7 +49,7 @@ function describeArg(v: unknown): string {
 }
 
 // Turns a shell refusal (invoke refuses with a string) into an Error carrying the command name, so a bus answer's error text shows which command it belongs to.
-async function tagShellRejection<T>(cmd: string, call: Promise<T>): Promise<T> {
+export async function tagShellRejection<T>(cmd: string, call: Promise<T>): Promise<T> {
   try {
     return await call
   } catch (e) {
@@ -58,7 +60,7 @@ async function tagShellRejection<T>(cmd: string, call: Promise<T>): Promise<T> {
 /**
  * Tab list of the `window` argument from the shell, which resolves it with the bus's resolver (takes window_id and a label in the same run, refuses numbers — TRD S26-window-chrome §4-5); the answer's `label` is the resolved window. ★Do not look it up in the web store (`windows`)★ — its key is the label only, so a window_id silently finds nothing. A shell refusal is thrown as an Error carrying the command name.
  */
-function listTabsOf(cmd: string, window: string): Promise<WindowTabsPayload> {
+export function listTabsOf(cmd: string, window: string): Promise<WindowTabsPayload> {
   return tagShellRejection(cmd, invoke<WindowTabsPayload>('list_tabs', { window }))
 }
 
@@ -66,6 +68,7 @@ register({
   id: 'tab.create',
   title: () => t('tab.create'),
   category: 'tab',
+  oncePerPress: true,
   // name is trimmed like tab.rename, and blank-only throws before invoke — when omitted, an automatic name.
   run: args => {
     let name: string | undefined
@@ -89,60 +92,153 @@ register({
   },
 })
 
+/**
+ * The run of `tab.close`, which `slot.closeOrTab` also closes a tab with (`slotCloseCommands.ts`). `view` omitted = the active tab of the
+ * given window, not this webview's active one (S4-F1). ADR-0338 decision 10: a person's close, its view already resolved by `leaves`,
+ * then asks about the dirty preset drafts that tab shows in this window, and is told in plain words of a tab that another window has now;
+ * other callers close without asking and get the shell's refusal.
+ */
+export async function runTabClose(args?: CommandArgs, context?: RunContext): Promise<unknown> {
+  const window = resolveWindow('tab.close', args)
+  const view = args?.view
+  if (typeof view === 'string') {
+    const close = () => useViewStore.getState().closeTab(window, view)
+    if (!context?.human) return close()
+    try {
+      return await closeAsking(tabCanvas(view), close)
+    } catch (e) {
+      throw await tabCloseRefusal(e, window, view)
+    }
+  }
+  const tabs = await listTabsOf('tab.close', window)
+  return useViewStore.getState().closeTab(tabs.label, tabs.active)
+}
+
 register({
   id: 'tab.close',
   title: () => t('tab.closeCmd'),
   category: 'tab',
+  oncePerPress: true,
+  quietKeyFailures: isAlreadyClosed,
   // ADR-0512: a person's close resolves the tab before the prompt and closes that tab after it, whichever is active by then.
   leaves: async args => {
     const view = args?.view
     if (typeof view === 'string') return { slots: tabSlotIds(view), args: { ...args, view } }
-    const tabs = await listTabsOf('tab.close', resolveWindow('tab.close', args))
+    const window = resolveWindow('tab.close', args)
+    const tabs = await listTabsOf('tab.close', window).catch(e => {
+      // This pop-out went with the tab a press before closed.
+      throw window === readWindowLabelFromHash() ? closedIfNotFound(e, 'window') : e
+    })
     return { slots: tabSlotIds(tabs.active), args: { ...args, window: tabs.label, view: tabs.active } }
   },
-  // view omitted = the active tab of the given window (window) — not this webview's active one (S4-F1).
-  // ADR-0338 decision 10: a person's close, its view already resolved by `leaves`, then asks about the dirty preset drafts that tab
-  //   shows in this window; other callers close without asking.
-  run: async (args, context) => {
-    const window = resolveWindow('tab.close', args)
-    const view = args?.view
-    if (typeof view === 'string') {
-      const close = () => useViewStore.getState().closeTab(window, view)
-      return context?.human ? closeAsking(tabCanvas(view), close) : close()
-    }
-    const tabs = await listTabsOf('tab.close', window)
-    return useViewStore.getState().closeTab(tabs.label, tabs.active)
-  },
+  run: runTabClose,
 })
+
+// ★State exactly what changes when omitted★: a bus caller has no "own window"; the target is the destination window the shell picks (usually main), and resolveWindow's fallback reads that window's URL hash — so omitting means effectively main. This text is the LLM's only basis for passing window, so do not say "this window".
+const SWITCH_WINDOW_ARG: CommandArgSchema = {
+  type: 'string',
+  description:
+    'Target window — a window_id from window.list (the same window across restarts) or a label within the same run. Numbers are not accepted (they get reused — refused if given). When omitted it is effectively main — a bus call has no "calling window", so the hash of the destination window the shell picked is read, and that value falls to main.',
+}
+
+/**
+ * Switches the window named by `args.window` to the tab at the place `pick` returns, in the shell's tab order (the tab bar's). `pick` gets
+ * the tab count and the active tab's place (-1 = not in the list); places count from 0. `false` = no tab is there, nothing changed.
+ */
+async function switchToPlace(cmd: string, args: CommandArgs | undefined, pick: (count: number, active: number) => number): Promise<boolean> {
+  const { label, tabs, active } = await listTabsOf(cmd, resolveWindow(cmd, args))
+  const place = pick(tabs.length, tabs.findIndex(tab => tab.id === active))
+  if (place < 0 || place >= tabs.length) return false
+  await useViewStore.getState().switchTab(label, tabs[place].id)
+  return true
+}
+
+/** `tab.next` and `tab.previous`: one tab along the order, wrapping at both ends. */
+function registerTabStep(id: string, title: () => string, step: 1 | -1, summary: string): void {
+  register({
+    id,
+    title,
+    category: 'tab',
+    help: { summary, effect: 'write', args: { window: SWITCH_WINDOW_ARG } },
+    run: async args => {
+      await switchToPlace(id, args, (count, active) => {
+        if (count <= 1) return -1
+        return active < 0 ? 0 : (active + step + count) % count
+      })
+    },
+  })
+}
+
+registerTabStep(
+  'tab.next',
+  () => t('tab.next'),
+  1,
+  "Moves that window's active tab to the next tab (does nothing when there is only one tab).",
+)
+registerTabStep(
+  'tab.previous',
+  () => t('tab.previous'),
+  -1,
+  "Moves that window's active tab to the previous tab — from the first tab to the last (does nothing when there is only one tab).",
+)
+
+/** The place a call of `tab.switchByIndex` names: its `index` (from 1), or `'last'`. */
+function readTabPlace(args: CommandArgs | undefined): number | 'last' {
+  const invalid = (message: string) => new CommandFailure('INVALID_ARGUMENT', `[tab.switchByIndex] ${message}`)
+  const index = args?.index ?? undefined
+  const last = args?.last ?? undefined
+  if (last !== undefined && typeof last !== 'boolean') throw invalid(`last must be true or false (got: ${describeArg(last)})`)
+  if (last === true) {
+    if (index !== undefined) throw invalid('give index or last, not both')
+    return 'last'
+  }
+  if (index === undefined) throw invalid('give index (the first tab is 1) or last: true')
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 1) {
+    throw invalid(`index must be a whole number from 1 (got: ${describeArg(index)})`)
+  }
+  return index
+}
 
 register({
-  id: 'tab.next',
-  title: () => t('tab.next'),
+  id: 'tab.switchByIndex',
+  title: () => t('tab.switchByIndex'),
   category: 'tab',
-  // ★State exactly what changes when omitted★: a bus caller has no "own window"; the target is the destination window the shell picks (usually main), and resolveWindow's fallback reads that window's URL hash — so omitting means effectively main. This text is the LLM's only basis for passing window, so do not say "this window".
   help: {
-    summary: "Moves that window's active tab to the next tab (does nothing when there is only one tab).",
+    summary:
+      "Switches that window to a tab by its place in the tab bar: index (the first tab is 1) or last. Give one of the two. Reply = {switched}: false when the window has no tab at that index (nothing changed).",
     effect: 'write',
     args: {
-      window: {
-        type: 'string',
-        description:
-          'Target window — a window_id from window.list (the same window across restarts) or a label within the same run. Numbers are not accepted (they get reused — refused if given). When omitted it is effectively main — a bus call has no "calling window", so the hash of the destination window the shell picked is read, and that value falls to main.',
-      },
+      index: { type: 'integer', description: 'The place of the tab in the tab bar, from 1. Not with last.' },
+      last: { type: 'boolean', description: 'true = the last tab. Not with index.' },
+      window: SWITCH_WINDOW_ARG,
     },
   },
-  // ★Ctrl+Tab (D-8)★: the same command path as human keys and clicks (§5). Active tab and tab order are based on the shell answer (list_tabs).
   run: async args => {
-    const tabs = await listTabsOf('tab.next', resolveWindow('tab.next', args))
-    if (tabs.tabs.length <= 1) return
-    const idx = tabs.tabs.findIndex(t => t.id === tabs.active)
-    const next = tabs.tabs[idx < 0 ? 0 : (idx + 1) % tabs.tabs.length]
-    return useViewStore.getState().switchTab(tabs.label, next.id)
+    const place = readTabPlace(args)
+    return { switched: await switchToPlace('tab.switchByIndex', args, count => (place === 'last' ? count : place) - 1) }
   },
 })
 
-// ★Ctrl+Tab (D-8, ADR-0057)★: a `global` default row, so it also switches tabs from a terminal or a text input (ADR-0505 decision 3).
-registerDefaultKeybindings([{ key: 'ctrl+tab', area: 'global', command: 'tab.next' }])
+// D-8 (Ctrl+Tab) · ADR-0057: `global` rows also run from a terminal or a text input (ADR-0505 decision 3). The keys = Chrome and Edge; Ctrl+9 is the last
+//   tab there, not the ninth.
+// ADR-0527 decision 3: in a terminal Ctrl+T and Ctrl+W belong to the program in it, so the app's new tab moves to Ctrl+Shift+T there
+//   (Windows Terminal); the close is `slot.closeOrTab` (`slotCloseCommands.ts`).
+registerDefaultKeybindings([
+  { key: 'ctrl+t', area: AREA.global, command: 'tab.create' },
+  { key: 'ctrl+w', area: AREA.global, command: 'tab.close' },
+  { key: 'ctrl+tab', area: AREA.global, command: 'tab.next' },
+  { key: 'ctrl+shift+tab', area: AREA.global, command: 'tab.previous' },
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map(index => ({
+    key: `ctrl+${index}`,
+    area: AREA.global,
+    command: 'tab.switchByIndex',
+    args: { index },
+  })),
+  { key: 'ctrl+9', area: AREA.global, command: 'tab.switchByIndex', args: { last: true } },
+  { key: 'ctrl+t', area: AREA.terminal, command: null },
+  { key: 'ctrl+w', area: AREA.terminal, command: null },
+  { key: 'ctrl+shift+t', area: AREA.terminal, command: 'tab.create' },
+])
 
 register({
   id: 'tab.rename',

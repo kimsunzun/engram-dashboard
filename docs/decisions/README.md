@@ -613,6 +613,9 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0564](0564-a-terminal-replay-is-drawn-at-the-size-of-its-console-and.md) | A terminal replay is drawn at the size of its console, and both sides change size in one step | Accepted |
 | [0565](0565-a-loaded-history-ends-with-one-turn-end-and-no-wait-row.md) | A loaded history ends with one turn end, and no wait row shows while it loads | Accepted |
 | [0566](0566-every-popup-closes-through-one-hook-layer-numbers-live-in.md) | Every popup closes through one hook, layer numbers live in one table and a box opened in a dialog belongs to that dialog | Accepted |
+| [0568](0568-default-shortcuts-are-the-keys-widely-known-products-share.md) | Default shortcuts are the keys widely known products share, and a focused terminal keeps Ctrl+T and Ctrl+W | Accepted |
+| [0569](0569-the-keyboard-focus-goes-back-into-the-shown-tab-when-a-tab.md) | The keyboard focus goes back into the shown tab when a tab change, a closed slot or a press beside a terminal took it | Accepted |
+| [0571](0571-f6-moves-the-keyboard-focus-through-every-slot-of-the-tab.md) | F6 moves the keyboard focus through every slot of the tab, and the focus ring stays on the last content slot | Accepted |
 | [0572](0572-the-tab-row-takes-chromes-own-sizes-visible-tab-34-row-40.md) | The tab row takes Chrome's own sizes: visible tab 34, row 40, also when maximized | Accepted |
 | [0573](0573-the-pc-connection-page-says-how-to-connect-each-field-with-a.md) | The PC connection page says how to connect, each field with a label and a help line; Korean leaves out 이 PC | Accepted |
 | [0576](0576-stopping-an-agent-asks-only-while-it-works-and-the-daemon.md) | Stopping an agent asks only while it works, and the daemon checks and stops in one request | Accepted |

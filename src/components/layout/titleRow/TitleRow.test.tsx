@@ -209,7 +209,7 @@ describe('TitleRow — settings button', () => {
   it('the tooltip shows the key that runs it — live, and one a tab bar row takes there still counts (it is outside the tab bar)', () => {
     const keys = fakeKeybindingsClient(null)
     renderRow({ keybindings: keys.client })
-    expect(gear().title).toBe(t('settings.open'))
+    expect(gear().title).toBe(`${t('settings.open')} (Ctrl+,)`)
     act(() =>
       keys.set(
         keybindingsSnapshot(1, [
@@ -219,6 +219,8 @@ describe('TitleRow — settings button', () => {
       ),
     )
     expect(gear().title).toBe(`${t('settings.open')} (Ctrl+Shift+S)`)
+    act(() => keys.set(keybindingsSnapshot(2, [{ key: 'ctrl+,', command: null }])))
+    expect(gear().title).toBe(t('settings.open'))
   })
 
   it('takes the glyph colour of the window buttons, so it dims with an inactive window', () => {

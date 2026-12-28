@@ -639,7 +639,7 @@ describe('the table', () => {
   /** Drawn by a host that is not in the table, and why. */
   const APART: Record<string, string> = {
     'components/agent/AgentList.tsx': 'the delete question: its own effect over `returnFocus` (`AgentList.test.tsx`)',
-    'components/layout/RestoreModal.tsx': 'the first thing of the window: nothing had the focus before it',
+    'components/layout/RestoreModal.tsx': 'its host `AppLayout` gives it back (`RestoreModal.test.tsx`)',
     'components/slot/AgentMonitoringPicker.tsx': 'gives it back after a dismissal alone, not after a choice (ADR-0531 decision 5)',
     'device/MoveUnderPicker.tsx': '★gives none★: its host is `AgentList.tsx`',
   }

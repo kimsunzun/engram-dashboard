@@ -1,0 +1,116 @@
+// The default rows for tabs and settings, as loaded by the app's manifest: which command each key runs outside and inside a terminal, and
+//   which keys a terminal keeps. Real key presses in WebView2 are not covered here.
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
+vi.mock('../api/clientFactory', () => ({
+  agentClient: new Proxy({}, { get: () => vi.fn(async () => undefined) }),
+  getAgentClient: vi.fn(),
+}))
+
+import '../commands/contributions' // side-effect: every command and default row
+import { handleKeydown } from '../commands/keybindings'
+import { getCommand, register, type Command, type CommandArgs } from '../commands/registry'
+
+const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'settings.open']
+const ran = vi.fn<(id: string, args: CommandArgs | undefined) => void>()
+
+beforeAll(() => {
+  // The rows and the resolver are the subject; what each command does has its own test.
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  for (const id of COMMANDS) {
+    const { leaves: _leaves, ...cmd } = getCommand(id) as Command
+    register({ ...cmd, run: args => ran(id, args) })
+  }
+  warn.mockRestore()
+})
+
+beforeEach(() => {
+  ran.mockClear()
+  document.body.innerHTML = `
+    <div data-window-label="main"><button id="tabbar"></button></div>
+    <div data-view-id="v1">
+      <div class="engram-slot-frame" data-slot-id="s1"><div class="xterm"><textarea id="terminal"></textarea></div></div>
+      <div class="engram-slot-frame" data-slot-id="s2"><div data-rich-live="1" data-agent-id="a1"><textarea id="chat"></textarea></div></div>
+    </div>`
+})
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+/** Presses `key` (`ctrl+shift+w`) on the element `on`, or repeats it; `true` = the app took it. */
+function press(key: string, on: string, repeat = false): boolean {
+  const parts = key.split('+')
+  const base = parts.pop()!
+  const shift = parts.includes('shift')
+  const [produced, code] = /^[a-z]$/.test(base)
+    ? [shift ? base.toUpperCase() : base, `Key${base.toUpperCase()}`]
+    : /^[0-9]$/.test(base)
+      ? [base, `Digit${base}`]
+      : base === ','
+        ? [',', 'Comma']
+        : ['Tab', 'Tab']
+  const e = new KeyboardEvent('keydown', { key: produced, code, ctrlKey: parts.includes('ctrl'), shiftKey: shift, repeat, bubbles: true, cancelable: true })
+  let taken = false
+  const target = document.getElementById(on)!
+  target.addEventListener('keydown', ev => (taken = handleKeydown(ev)), { once: true })
+  target.dispatchEvent(e)
+  expect(e.defaultPrevented).toBe(taken)
+  return taken
+}
+
+const EVERYWHERE: [key: string, command: string, args: CommandArgs][] = [
+  ['ctrl+tab', 'tab.next', {}],
+  ['ctrl+shift+tab', 'tab.previous', {}],
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map((index): [string, string, CommandArgs] => [`ctrl+${index}`, 'tab.switchByIndex', { index }]),
+  ['ctrl+9', 'tab.switchByIndex', { last: true }],
+  ['ctrl+,', 'settings.open', {}],
+]
+
+describe('default shortcuts', () => {
+  it.each(['tabbar', 'chat', 'terminal'])('focus in the %s: the tab switching keys and the settings key are the app\'s', on => {
+    for (const [key, command, args] of EVERYWHERE) {
+      ran.mockClear()
+      expect(press(key, on), key).toBe(true)
+      expect(ran.mock.calls, key).toEqual([[command, expect.objectContaining(args)]])
+    }
+  })
+
+  it.each(['tabbar', 'chat'])('focus in the %s: Ctrl+T opens and Ctrl+W closes a tab; the terminal keys do nothing', on => {
+    expect(press('ctrl+t', on)).toBe(true)
+    expect(press('ctrl+w', on)).toBe(true)
+    expect(ran.mock.calls.map(([id]) => id)).toEqual(['tab.create', 'tab.close'])
+    expect(press('ctrl+shift+t', on)).toBe(false)
+    expect(press('ctrl+shift+w', on)).toBe(false)
+    expect(ran).toHaveBeenCalledTimes(2)
+  })
+
+  it('in a terminal Ctrl+T and Ctrl+W reach the program, and Ctrl+Shift+T opens a tab', () => {
+    expect(press('ctrl+t', 'terminal')).toBe(false)
+    expect(press('ctrl+w', 'terminal')).toBe(false)
+    expect(ran).not.toHaveBeenCalled()
+    expect(press('ctrl+shift+t', 'terminal')).toBe(true)
+    expect(ran.mock.calls.map(([id]) => id)).toEqual(['tab.create'])
+  })
+
+  it.each([
+    ['ctrl+t', 'chat', 'tab.create', 1],
+    ['ctrl+w', 'chat', 'tab.close', 1],
+    ['ctrl+shift+t', 'terminal', 'tab.create', 1],
+    ['ctrl+shift+w', 'terminal', 'slot.closeOrTab', 1],
+    ['ctrl+tab', 'terminal', 'tab.next', 3],
+    ['ctrl+shift+tab', 'chat', 'tab.previous', 3],
+    ['ctrl+2', 'terminal', 'tab.switchByIndex', 3],
+  ])('held: %s in the %s runs %s %i time(s) for a press and two repeats, all taken', (key, on, command, times) => {
+    expect([press(key, on), press(key, on, true), press(key, on, true)]).toEqual([true, true, true])
+    expect(ran.mock.calls.map(([id]) => id)).toEqual(Array.from({ length: times }, () => command))
+  })
+
+  it("in a terminal Ctrl+Shift+W closes that terminal's slot (or tab)", () => {
+    expect(press('ctrl+shift+w', 'terminal')).toBe(true)
+    expect(ran.mock.calls).toEqual([['slot.closeOrTab', { viewId: 'v1', slotId: 's1' }]])
+  })
+})

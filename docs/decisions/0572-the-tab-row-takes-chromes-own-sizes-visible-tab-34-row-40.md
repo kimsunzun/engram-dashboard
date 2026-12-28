@@ -1,7 +1,7 @@
 # ADR-0572: The tab row takes Chrome's own sizes: visible tab 34, row 40, also when maximized
 
 - Status: Accepted (2026-12-29, basis: user decisions 2026-12-29 on a drawing beside a capture of Chrome 157; the drop zone, the press area above a maximized tab and the light separator are Claude's)
-- Related: Amends ADR-0298 (decision 3 separator size and decision 5 close and new-tab button sizes) · Amends ADR-0303 (decision 2 tab bar and top margin sizes and decision 6 left end of the tab-bar zone) · ADR-0546 (decision 3 dark bar colours, decision 8 light and e-ink) · `docs/process/S92-stop-asks/ui-feedback-2026-12-29.md` (item 1) · `docs/conventions/ui-rules.md` R45 · `docs/conventions/ui-conventions.md` C54 · `src/components/layout/titleRow/metrics.ts` · `src/components/layout/tabStrip/layout.ts`
+- Related: Amends ADR-0298 (decision 3 separator size and decision 5 close and new-tab button sizes) · Amends ADR-0303 (decision 2 tab bar and top margin sizes and decision 6 left end of the tab-bar zone) · ADR-0546 (decision 3 dark bar colours, decision 8 light and e-ink) · `docs/process/S92-stop-asks/ui-feedback-2026-12-29.md` (item 1) · `docs/conventions/ui-rules.md` R49 · `docs/conventions/ui-conventions.md` C54 · `src/components/layout/titleRow/metrics.ts` · `src/components/layout/tabStrip/layout.ts`
 
 ## Context
 ADR-0298 scaled Chrome's constants by 28/34, because the tab was 28 px high. On the built screens the user found the row low (「여기서 탭이 좀 낮은것 같은데 높이는게 좋을듯?」) and the × too far from the tab's right edge (「x 버튼이 좀더 오른쪽에 붙는게 자연스러워 보이는데?」). A first drawing at 34 px still looked wrong to them (「아 뭔가 구글에 비해서 어색하네.」), so the details were drawn again from a capture of a real Chrome window. They took that one (「ㅇㅇ 세부를 맞춘걸로 하고」).

@@ -307,6 +307,27 @@ describe('Splitter — default action (text selection · compat mousedown)', () 
     up(at(0.5))
   })
 
+  it('mousedown is prevented (the browser moves the focus by it) with any button and on a locked divider, and still reaches the document', () => {
+    const { el, rerender } = setup()
+    const reached = vi.fn()
+    document.addEventListener('mousedown', reached, true)
+    try {
+      for (const button of [0, 1, 2]) expect(fireEvent.mouseDown(el, { button })).toBe(false)
+      rerender({ range: null })
+      expect(fireEvent.mouseDown(el)).toBe(false)
+      expect(reached).toHaveBeenCalledTimes(4)
+    } finally {
+      document.removeEventListener('mousedown', reached, true)
+    }
+  })
+
+  it("a finger's tap keeps its mousedown default: it ends the typing in a field", () => {
+    mainPointer('finger')
+    const { el } = setup()
+    fireEvent.pointerDown(el, { pointerType: 'touch', pointerId: 7, button: 0 })
+    expect(fireEvent.mouseDown(el)).toBe(true)
+  })
+
   it('pointermove during the press prevents the default action (including before moving), and after release it does not', () => {
     const s = setup()
     down(s.el, at(0.5))
