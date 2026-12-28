@@ -1,7 +1,7 @@
 // A person chose the agent a slot is to show: the keyboard focus goes into that slot once it shows it. Asked by the agent monitoring picker, served or
 //   dropped by `components/layout/ShownTabFocus.ts`.
 // ★Only a person's choice asks★: an agent's command assigns through `viewStore` alone and moves no focus.
-// ADR-0531 decision 5
+// ADR-0577
 
 import { create } from 'zustand'
 
@@ -9,6 +9,8 @@ export interface SlotFocusRequest {
   viewId: string
   slotId: string
   agentId: string
+  /** The slot's content generation when it was asked (`ViewSnapshot::slot_generations`): another one with another content = something else was put there. */
+  generation: number
 }
 
 interface SlotFocusRequestState {

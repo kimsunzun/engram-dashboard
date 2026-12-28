@@ -154,6 +154,7 @@ fn an_agents_gated_calls_only_request_and_return_at_once() {
         // It can go without an answer (`approvals.rs`).
         let message = answer["message"].as_str().unwrap();
         assert!(message.contains("when it expires"), "{answer}");
+        assert!(message.contains("the user stops your requests"), "{answer}");
         assert_eq!(
             message.contains("already has the values"),
             name == EDIT,
@@ -162,7 +163,9 @@ fn an_agents_gated_calls_only_request_and_return_at_once() {
     }
     let missing = run(&rig, APPROVE, json!({ "request": "none" }), &human()).unwrap_err();
     assert!(
-        missing.message().contains("already had the values"),
+        missing
+            .message()
+            .contains("the user stopped that agent's requests"),
         "{}",
         missing.message()
     );

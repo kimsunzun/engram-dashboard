@@ -102,7 +102,7 @@ import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import { phoneState, thePc } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import type { PeerState } from '../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerAgentsPc } from '../../../crates/engram-dashboard-protocol/bindings/PeerAgentsPc'
-import { announceCreate, reportRefusedCreate } from '../../lib/launchFeedback'
+import { announceCreate, newCreate, reportRefusedCreate } from '../../lib/launchFeedback'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { POPUP_SELECTOR } from '../../keymap/areas'
@@ -3018,8 +3018,12 @@ describe('a created agent whose start is not answered yet', () => {
   const appears = () => act(() => useAgentStore.setState({ agents: [agent('made', 'C:/w/new')] }))
   beforeEach(() => {
     vi.useFakeTimers()
+    // Another daemon for every test: its agent is another one, though its id is the same here.
+    const { agents, agentsLoaded, profiles, profilesLoaded, daemonReplaced } = useAgentStore.getState()
+    daemonReplaced()
+    useAgentStore.setState({ agents, agentsLoaded, profiles, profilesLoaded })
     answered = announceCreate(
-      'C:\\w\\new',
+      newCreate('C:\\w\\new'),
       new Promise<{ agent: { id: string } }>((resolve, reject) => {
         started = () => resolve({ agent: { id: 'made' } })
         refused = reject

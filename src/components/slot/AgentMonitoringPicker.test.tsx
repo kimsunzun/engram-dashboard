@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const assignAgent = vi.hoisted(() => vi.fn(async () => undefined))
 // Assignment goes no further than this stub — no shell invoke.
 vi.mock('../../store/viewStore', () => ({
-  useViewStore: { getState: () => ({ assignAgent, layouts: {} }) },
+  useViewStore: { getState: () => ({ assignAgent, layouts: {}, slotGenerations: { s1: 7 } }) },
   // Read by the keymap's focused-slot fallback (`commands/keybindings.ts`) — no tab here.
   currentViewId: () => null,
 }))
@@ -224,7 +224,7 @@ describe('AgentMonitoringPicker — keymap paused while open', () => {
   })
 })
 
-// ADR-0531 decision 4–5: focus goes back after Esc or a press outside the box (backdrop, title row) — to the element focused when the
+// ADR-0531 decision 4 · ADR-0577: focus goes back after Esc or a press outside the box (backdrop, title row) — to the element focused when the
 //   picker opened, else into the target slot's frame. After a selection the picker moves none and asks for it (`ShownTabFocus.test.tsx` has where it goes).
 describe('AgentMonitoringPicker — focus return', () => {
   /** Tab `v1` with slot `s1`: a frame holding a rich-slot-like root (`tabIndex` -1) and the opener button. */
@@ -418,7 +418,7 @@ describe('AgentMonitoringPicker — focus return', () => {
     expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     expect(document.activeElement).toBe(document.body)
-    expect(useSlotFocusRequest.getState().request).toEqual({ viewId: 'v1', slotId: 's1', agentId: 'a1' })
+    expect(useSlotFocusRequest.getState().request).toEqual({ viewId: 'v1', slotId: 's1', agentId: 'a1', generation: 7 })
   })
 
   // T-283 · ADR-0512: the question belongs at the choice, not where the picker opens.

@@ -314,6 +314,8 @@ describe('agent_list creation-family routing', () => {
     ['answered', async () => ({ agent: { id: 'made' }, notices: [], noticeToken: null, noticesChanged: false })],
     ['refused', async () => Promise.reject(new LaunchRefusedError('refused', null, 'made'))],
   ])('the agent that appears in the folder counts as starting until the start is %s', async (_how, settle) => {
+    // Another daemon: its agents are other ones, whatever their ids here.
+    useAgentStore.getState().daemonReplaced()
     useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [], profilesLoaded: true })
     pickMock.pickFolder.mockResolvedValueOnce('C:\\work\\engram')
     let answer!: () => void
@@ -398,7 +400,7 @@ describe('agent_list creation-family routing', () => {
     useAgentStore.setState({ profiles: [old, at('new', 'C:/work/engram')] })
     expect(createFailures()).toEqual([])
 
-    await lose([old, at('new', 'C:/work/engram')])
+    await lose([old, at('new-2', 'C:/work/engram')])
     expect(createFailures()).toEqual([])
 
     // Running there before the create, though its profile has not come yet: not the one the create made.
@@ -407,8 +409,18 @@ describe('agent_list creation-family routing', () => {
     useAgentStore.setState({ profiles: [old, at('running', 'C:/work/engram')] })
     expect(createFailures()).toHaveLength(1)
     // The running list can have the new one first.
-    useAgentStore.setState({ agents: [at('running', 'C:/work/engram'), at('new', 'C:/work/engram')] })
+    useAgentStore.setState({ agents: [at('running', 'C:/work/engram'), at('new-3', 'C:/work/engram')] })
     expect(createFailures()).toEqual([])
+    useAgentStore.setState({ agents: [] })
+
+    // Without the running list an agent of before could not be told from a new one, so nothing takes the band off.
+    useAgentStore.setState({ agentsLoaded: false, profiles: [old], profilesLoaded: true })
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+    clientMock.spawnAgent.mockRejectedValueOnce(new OutcomeUnknownError('no reply'))
+    clientMock.listProfiles.mockResolvedValueOnce([old])
+    await expect(run('agentlist.createJson', {})).rejects.toThrow('no reply')
+    useAgentStore.setState({ agents: [at('early', 'C:/work/engram')], agentsLoaded: true, profiles: [old, at('early', 'C:/work/engram')] })
+    expect(createFailures()).toHaveLength(1)
     useAgentStore.setState({ agents: [] })
 
     // A refusal is news whatever appears.
@@ -417,6 +429,36 @@ describe('agent_list creation-family routing', () => {
     await expect(run('agentlist.createJson', {})).rejects.toThrow('refused')
     useAgentStore.setState({ profiles: [old, at('newer', 'C:/work/engram')] })
     expect(createFailures()).toHaveLength(1)
+  })
+
+  it("a lost answer keeps its band while the new agent in that folder is another create's", async () => {
+    const at = (id: string) => ({ ...createdProfile, id, cwd: 'C:/work/engram' }) as never
+    useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [], profilesLoaded: true })
+    const settle: { ok: (answer: unknown) => void; no: (e: unknown) => void }[] = []
+    const ended: Promise<unknown>[] = []
+    // Both on their way before the first is lost.
+    for (let i = 0; i < 2; i++) {
+      pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+      clientMock.spawnAgent.mockImplementationOnce(() => new Promise((ok, no) => settle.push({ ok, no })))
+      ended.push(Promise.resolve(run('agentlist.createJson', {})).catch(() => undefined))
+      await vi.waitFor(() => expect(settle).toHaveLength(i + 1))
+    }
+    clientMock.listProfiles.mockResolvedValueOnce([])
+    settle[0].no(new OutcomeUnknownError('no reply'))
+    await ended[0]
+    expect(createFailures()).toHaveLength(1)
+    // Listed before its create is answered, as the daemon does it.
+    useAgentStore.setState({ agents: [at('second')] })
+    expect(createFailures()).toHaveLength(1)
+    expect([...startingCreates()]).toEqual(['second'])
+    clientMock.listProfiles.mockResolvedValueOnce([at('second')])
+    settle[1].ok({ agent: { id: 'second' }, notices: [], noticeToken: null, noticesChanged: false })
+    await ended[1]
+    expect(createFailures()).toHaveLength(1)
+    // The lost one made its agent after all.
+    useAgentStore.setState({ profiles: [at('second'), at('first')] })
+    expect(createFailures()).toEqual([])
+    useAgentStore.setState({ agents: [] })
   })
 
   it.each([

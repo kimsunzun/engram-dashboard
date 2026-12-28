@@ -47,7 +47,8 @@ register({
 
 // ADR-0505, ADR-0536: Enter in the chat input — the input box provides the handler (`RichSlot.tsx`). Only these modifier combinations, on purpose:
 //   Shift+Enter is the box's own newline (a `textInput` unbind row) and any other (Ctrl+Shift+Enter …) reaches the box untouched.
-registerWidgetCommand({ id: 'chat.send', title: () => t('chat.sendCommand') })
+// Once per press: an Enter still held from another window's dialog would send what was left in the box.
+registerWidgetCommand({ id: 'chat.send', title: () => t('chat.sendCommand'), oncePerPress: true })
 registerDefaultKeybindings(
   ['enter', 'ctrl+enter', 'alt+enter', 'meta+enter'].map(key => ({
     key,

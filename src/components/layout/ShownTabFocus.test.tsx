@@ -17,6 +17,8 @@ const shell = vi.hoisted(() => ({
   version: 1,
   listeners: new Map<string, Set<(e: { payload: unknown }) => void>>(),
   calls: [] as string[],
+  /** The content generation of each slot written to (`ViewSnapshot::slot_generations`). */
+  generations: new Map<string, number>(),
   /** How an assignment goes: waits for it before the layout changes; a rejection = the shell refuses it. Absent = at once. */
   assignment: undefined as Promise<void> | undefined,
 }))
@@ -53,7 +55,7 @@ const viewPayload = ({ id, layout, focused }: Tab) => {
     split_rects: splitRects,
     ratio_min: 0.1,
     ratio_max: 0.9,
-    slot_generations: [],
+    slot_generations: slots(layout).map(slot_id => ({ slot_id, generation: shell.generations.get(slot_id) ?? 0 })),
     version: ++shell.version,
   }
 }
@@ -112,6 +114,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'assign_agent':
         await shell.assignment
         tab!.layout = showing(tab!.layout, args!.slotId as string, args!.agentId as string)
+        shell.generations.set(args!.slotId as string, ++shell.version)
         emit('layout:updated', viewPayload(tab!))
         return undefined
       case 'focus_slot':
@@ -179,6 +182,7 @@ import '../../commands/contributions'
 import { installKeybindings } from '../../commands/keybindings'
 import { run } from '../../commands/registry'
 import { mainPointer } from '../../device/testing/finger'
+import { t } from '../../i18n'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import { registerOpenPopup } from '../../keymap/openPopups'
 import { askedLeave, register as registerPanel } from '../../slots/settings/leaveCheck'
@@ -221,6 +225,7 @@ beforeEach(() => {
   shell.version = 1
   shell.calls = []
   shell.assignment = undefined
+  shell.generations.clear()
   typed.clear()
   __resetKeyFailuresForTest()
   useViewStore.setState({ layouts: {}, windows: {}, renderModeOverride: {} })
@@ -1025,7 +1030,7 @@ describe('a close that happened already', () => {
   })
 })
 
-// ADR-0531 decision 5
+// ADR-0577
 describe('an agent chosen in the monitoring picker', () => {
   /** Opens the picker for `slotId` and clicks `agentId` there. */
   async function pick(slotId: string, agentId: string): Promise<void> {
@@ -1144,6 +1149,60 @@ describe('an agent chosen in the monitoring picker', () => {
     expect([focused(), tabs()[0].focused]).toEqual(['term-e2', 'e2'])
   })
 
+  // ADR-0577 decision 3
+  it('an assignment by a command moves nothing, though nothing has the focus', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    act(() => at('term-t1').blur())
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2'))
+    await settled()
+    expect(document.getElementById('term-e1')).not.toBeNull()
+    expect([focused(), tabs()[0].focused, asked()]).toEqual(['BODY', 't1', null])
+  })
+
+  it('a command puts another agent there first: the choice is over, and the same agent put there later by a command gets no focus', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    // The assignment never answers.
+    holdAssignment()
+    await pick('e1', 'agent-t2')
+    shell.assignment = undefined
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-c1'))
+    await settled()
+    expect(asked()).toBeNull()
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2'))
+    await settled()
+    expect([focused(), tabs()[0].focused]).toEqual(['BODY', 't1'])
+  })
+
+  it('a write to another slot meanwhile does not end it', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(empty('e1'), empty('e2'))))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    const held = shell.assignment
+    shell.assignment = undefined
+    await act(() => useViewStore.getState().assignAgent('v1', 'e2', 'agent-c1'))
+    shell.assignment = held
+    await end()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-e1', 'e1'])
+  })
+
+  it('the agent ends before it is drawn: the choice is over, and a closed slot gives its focus on as ever', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(empty('e1'), agent('t3'))))], 'term-t1')
+    const end = holdAssignment()
+    await pick('e1', 'agent-t2')
+    act(() => useAgentStore.setState({ agents: ['t1', 't3'].map(info), profiles: [{ id: 'agent-t2' } as AgentProfile] }))
+    await end()
+    expect(asked()).toBeNull()
+    expect(focused()).toBe('BODY')
+    await act(async () => void (await run('slot.close', { viewId: 'v1', slotId: 't3' })))
+    await settled()
+    expect(focused()).toBe('term-t1')
+    act(() => at('term-t1').blur())
+    act(() => useAgentStore.setState({ agents: ['t1', 't2', 't3'].map(info) }))
+    await settled()
+    expect(document.getElementById('term-e1')).not.toBeNull()
+    expect(focused()).toBe('BODY')
+  })
+
   it('a refused assignment leaves nothing behind: an agent put there later by a command gets no focus', async () => {
     await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
     const end = holdAssignment()
@@ -1195,5 +1254,89 @@ describe('an agent chosen in the monitoring picker', () => {
     expect([focused(), tabs()[0].focused]).toEqual(['BODY', 'e1'])
     await pick('e2', 'agent-c1')
     expect([focused(), tabs()[0].focused]).toEqual(['chat-e2', 'e2'])
+  })
+})
+
+// Enter that is still down when the focus arrives would answer whatever the agent asks.
+describe('Enter held on what gives the focus to a terminal', () => {
+  const ENTER = { key: 'Enter', code: 'Enter' }
+  /** Enter goes down on what has the focus — a button is clicked by it — and stays down. */
+  async function holdEnter(): Promise<void> {
+    const on = document.activeElement!
+    if (fireEvent.keyDown(on, ENTER) && on.tagName === 'BUTTON') fireEvent.click(on)
+    await settled()
+  }
+  /** What the program in the terminal of slot `id` got from three repeats, then from Enter pressed anew. */
+  async function repeatsAndPress(id: string): Promise<(string[] | undefined)[]> {
+    expect(focused()).toBe(`term-${id}`)
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(document.activeElement!, { ...ENTER, repeat: true })
+    const held = typed.get(id)
+    fireEvent.keyUp(document.activeElement!, ENTER)
+    fireEvent.keyDown(document.activeElement!, ENTER)
+    return [held, typed.get(id)]
+  }
+  const none = [undefined, ['Enter']]
+  beforeEach(() => resetModalCloseForTest())
+
+  it('a pick in the monitoring picker', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    act(() => useMonitoringPickerStore.getState().open('v1', 'e1'))
+    await holdEnter()
+    expect(await repeatsAndPress('e1')).toEqual(none)
+  })
+
+  it('[Leave] after a pick', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    const unregister = registerPanel('e1', { commit: () => {}, hasPendingEdits: () => true, inFlight: () => [] })
+    try {
+      act(() => useMonitoringPickerStore.getState().open('v1', 'e1'))
+      vi.useFakeTimers()
+      await act(async () => void fireEvent.keyDown(document.activeElement!, ENTER))
+      await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
+      vi.useRealTimers()
+      act(() => screen.getByTestId('leave-prompt-leave').focus())
+      await holdEnter()
+      expect(await repeatsAndPress('e1')).toEqual(none)
+    } finally {
+      vi.useRealTimers()
+      unregister()
+    }
+  })
+
+  it('a tab name', async () => {
+    await open([tab('v1', agent('t1'))], 'term-t1')
+    fireEvent.doubleClick(screen.getByTestId('tab'))
+    expect(document.activeElement).toBe(screen.getByTestId('tab-rename-input'))
+    await holdEnter()
+    expect(await repeatsAndPress('t1')).toEqual(none)
+  })
+
+  it('the ✕ of a tab', async () => {
+    await open([tab('v1', agent('t1')), tab('v2', agent('t2'))], 'term-t1')
+    act(() => screen.getAllByTestId('tab-close')[0].focus())
+    await holdEnter()
+    await isShown('v2')
+    expect(await repeatsAndPress('t2')).toEqual(none)
+  })
+
+  it('an item of the slot menu', async () => {
+    await open([tab('v1', agent('t1'))], 'term-t1')
+    fireEvent.contextMenu(at('term-t1'))
+    await settled()
+    const item = screen.getByText(t('slot.splitTopBottom'))
+    act(() => item.closest<HTMLElement>('[role="menuitem"]')!.focus())
+    await holdEnter()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(await repeatsAndPress('t1')).toEqual(none)
+  })
+
+  it('[Start] of a failed start', async () => {
+    useAgentStore.setState({ agents: [], profiles: [{ id: 'agent-t1', last_failure: 'RuntimeFailed', last_failure_reason: 'why' } as AgentProfile] })
+    useAgentStore.setState({ agents: ['t1'].map(info) })
+    await open([tab('v1', agent('t1'))])
+    act(() => useAgentStore.setState({ agents: [] }))
+    act(() => document.querySelector<HTMLElement>('[data-runtime-failed] button')!.focus())
+    await holdEnter()
+    expect(await repeatsAndPress('t1')).toEqual(none)
   })
 })

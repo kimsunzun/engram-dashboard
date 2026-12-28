@@ -14,6 +14,7 @@ import {
   handOverLaunch,
   handOverLaunchAnswer,
   loggable,
+  newCreate,
   onRefusedCreate,
   receiveLaunchRefusal,
   reportRefusedCreate,
@@ -194,7 +195,7 @@ describe('announceCreate', () => {
     let started!: (id: string) => void
     let failed!: (e: unknown) => void
     const answered = announceCreate(
-      cwd,
+      newCreate(cwd),
       new Promise<{ agent: { id: string } }>((resolve, reject) => {
         started = id => resolve({ agent: { id } })
         failed = reject

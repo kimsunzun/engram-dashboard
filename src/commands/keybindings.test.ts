@@ -7,7 +7,7 @@ import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { __resetRegistryForTest, register, type RunContext } from './registry'
-import { installKeybindings, pauseKeybindings } from './keybindings'
+import { handleKeydown, installKeybindings, pauseKeybindings } from './keybindings'
 import { useThemeStore } from '../store/themeStore'
 
 let dispose: (() => void) | null = null
@@ -228,6 +228,129 @@ describe('a held key (oncePerPress)', () => {
     fire(document.body)
     fire(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true, repeat: true })
     expect(spy).toHaveBeenCalledTimes(2)
+  })
+})
+
+// The focus goes on into a terminal or a text field while the key that sent it there is still down.
+describe('a held key whose press was for something else', () => {
+  const ENTER: KeyboardEventInit = { key: 'Enter', code: 'Enter' }
+  const held = (init: KeyboardEventInit) => ({ ...init, repeat: true })
+  const add = <K extends keyof HTMLElementTagNameMap>(tag: K, parent: Element = document.body) => parent.appendChild(document.createElement(tag))
+  /** A terminal's input, whose keys come through the hook as in `TerminalSlot.tsx`; `got` = what its program receives. */
+  function terminal() {
+    const box = add('div')
+    box.className = 'xterm'
+    const input = add('textarea', box)
+    const got: string[] = []
+    input.addEventListener('keydown', e => {
+      if (!handleKeydown(e)) got.push(e.key)
+    })
+    return { input, got }
+  }
+
+  it('pressed under a modal: its repeats go nowhere once the modal is gone, a new press does', () => {
+    install()
+    const { input, got } = terminal()
+    const button = add('button')
+    const release = pause()
+    expect(fire(add('input'), ENTER).defaultPrevented).toBe(false)
+    release()
+    expect(fire(input, held(ENTER)).defaultPrevented).toBe(true)
+    expect(fire(button, held(ENTER)).defaultPrevented).toBe(true)
+    // A modifier pressed meanwhile starts no new press.
+    fire(input, { key: 'Shift', code: 'ShiftLeft' })
+    fire(input, held({ ...ENTER, shiftKey: true }))
+    expect(got).toEqual(['Shift'])
+    fire(input, { key: 'Enter', code: 'Enter', keyCode: 229 })
+    expect(got).toEqual(['Shift', 'Enter'])
+  })
+
+  it('a release the window never saw: the next real press and its repeats count', () => {
+    install()
+    const { input, got } = terminal()
+    const release = pause()
+    fire(add('input'), ENTER)
+    release()
+    window.dispatchEvent(new Event('blur'))
+    fire(input, ENTER)
+    fire(input, held(ENTER))
+    expect(got).toEqual(['Enter', 'Enter'])
+  })
+
+  it('under a modal every repeat reaches its element, as the press did', () => {
+    install()
+    const field = add('input')
+    pause()
+    for (const init of [ENTER, { key: 'a', code: 'KeyA' }]) {
+      fire(field, init)
+      expect(fire(field, held(init)).defaultPrevented).toBe(false)
+    }
+  })
+
+  // S68 C29
+  it('a held Esc goes on, as before', () => {
+    install()
+    const { input, got } = terminal()
+    const release = pause()
+    fire(add('input'), { key: 'Escape', code: 'Escape' })
+    release()
+    fire(input, held({ key: 'Escape', code: 'Escape' }))
+    fire(add('button'), { key: 'Escape', code: 'Escape' })
+    fire(input, held({ key: 'Escape', code: 'Escape' }))
+    expect(got).toEqual(['Escape', 'Escape'])
+  })
+
+  it('pressed on a button, a field or nothing: a terminal or a text field gets none of its repeats', () => {
+    install()
+    const { input, got } = terminal()
+    const field = add('input')
+    for (const from of [add('button'), add('input'), document.body]) {
+      fire(from, ENTER)
+      expect(fire(input, held(ENTER)).defaultPrevented).toBe(true)
+      expect(fire(field, held(ENTER)).defaultPrevented).toBe(true)
+    }
+    // An idle Korean IME can report a key as 229.
+    expect(fire(input, held({ key: 'Process', code: 'Enter', keyCode: 229 })).defaultPrevented).toBe(true)
+    expect(got).toEqual([])
+  })
+
+  it('held where it was pressed it repeats; Tab goes on through the fields', () => {
+    install()
+    const { input, got } = terminal()
+    fire(input, { key: 'a', code: 'KeyA' })
+    fire(input, held({ key: 'a', code: 'KeyA' }))
+    expect(got).toEqual(['a', 'a'])
+    const field = add('input')
+    fire(field, { key: 'a', code: 'KeyA' })
+    expect(fire(field, held({ key: 'a', code: 'KeyA' })).defaultPrevented).toBe(false)
+    fire(field, { key: 'Tab', code: 'Tab' })
+    expect(fire(add('input'), held({ key: 'Tab', code: 'Tab' })).defaultPrevented).toBe(false)
+  })
+
+  it('pressed in another window: a terminal gets none of its repeats', () => {
+    install()
+    const { input, got } = terminal()
+    fire(input, { key: 'F2', code: 'F2' })
+    expect(fire(input, held(ENTER)).defaultPrevented).toBe(true)
+    expect(got).toEqual(['F2'])
+  })
+
+  it('a command the press did not run is not run by a repeat elsewhere; the one it ran goes on', () => {
+    const send = vi.fn()
+    const next = vi.fn()
+    register({ id: 'send', title: () => 'send', run: send })
+    register({ id: 'tab.next', title: () => 'next', run: next })
+    registerDefaultKeybindings([{ key: 'enter', area: 'textInput', command: 'send' }])
+    install()
+    const field = add('input')
+    fire(add('button'), ENTER)
+    expect(fire(field, held(ENTER)).defaultPrevented).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    fire(field, ENTER)
+    expect(send).toHaveBeenCalledTimes(1)
+    fire(document.body)
+    fire(terminal().input, { key: 'Tab', code: 'Tab', ctrlKey: true, repeat: true })
+    expect(next).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -12,8 +12,9 @@
 // - ★A dialog or popup comes first★: while one is open nothing is moved, and once it is gone its own return (`useDialogReturn`, `usePopup`) has
 //   already run — every look happens in this component's passive effect, and React runs the effects of the commit that closed it before it.
 // - ★A person's choice of the agent a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that agent, and the
-//   ring with it. Not when the person went elsewhere meanwhile, by a press or by the focus, or another tab is shown.
-// ADR-0531 decision 5
+//   ring with it. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed) and when the person went
+//   elsewhere meanwhile, by a press or by the focus, or another tab is shown.
+// ADR-0577
 // ADR-0526 decision 2: this moves the DOM focus; the keymap still reads its area from there, never from the shell's focused slot.
 
 import { useEffect, useReducer, useRef, type RefObject } from 'react'
@@ -21,7 +22,8 @@ import { useEffect, useReducer, useRef, type RefObject } from 'react'
 import type { LayoutNode } from '../../api/layoutTypes'
 import { POPUP_SELECTOR, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { topmostOpenPopup } from '../../keymap/openPopups'
-import { useSlotFocusRequest } from '../../store/slotFocusRequestStore'
+import { useAgentStore } from '../../store/agentStore'
+import { useSlotFocusRequest, type SlotFocusRequest } from '../../store/slotFocusRequestStore'
 import { selectView, useViewStore, type CachedView } from '../../store/viewStore'
 import { tabCanvas } from '../preset/draftClose'
 import { modalOpen, useModalOpen } from '../ui/modalStack'
@@ -62,6 +64,12 @@ function agentIn(node: LayoutNode, slotId: string): string | null {
   return node.id === slotId && node.content.type === 'agent' ? node.content.agent_id : null
 }
 
+/** Whether slot `request.slotId` of the shown `view` can still come to show the agent. */
+function canCome(request: SlotFocusRequest, shown: string | null, view: CachedView | null, generation: number): boolean {
+  if (request.viewId !== shown || view === null || !slotIds(view.layout).includes(request.slotId)) return false
+  return generation === request.generation || agentIn(view.layout, request.slotId) === request.agentId
+}
+
 /** The person went to `target`: a choice for another slot has no claim to the focus any more. */
 function dropRequestElsewhere(target: Element): void {
   const { request, drop } = useSlotFocusRequest.getState()
@@ -78,6 +86,8 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
   useModalOpen()
   const [, lookAgain] = useReducer((n: number) => n + 1, 0)
   const request = useSlotFocusRequest(s => s.request)
+  const generation = useViewStore(s => (request === null ? 0 : (s.slotGenerations[request.slotId] ?? 0)))
+  const agentGone = useAgentStore(s => request !== null && s.agentsLoaded && s.agents.every(({ id }) => id !== request.agentId))
   /** What had the focus last in each tab. */
   const last = useRef(new Map<string, Element>())
   /** The focus was lost and is not given yet. */
@@ -170,7 +180,7 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
     if (was.shown !== shown || (view !== null && was.slots.some(id => !slots.includes(id)))) wanted.current = true
     const { drop } = useSlotFocusRequest.getState()
     // Dropping it renders again: what else is wanted has its turn then.
-    if (request !== null && (request.viewId !== shown || !slots.includes(request.slotId))) return drop(request)
+    if (request !== null && (agentGone || !canCome(request, shown, view, generation))) return drop(request)
     if (!wanted.current && request === null) return
     const settled = () => {
       wanted.current = false
