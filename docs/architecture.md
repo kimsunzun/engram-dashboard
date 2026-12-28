@@ -105,7 +105,7 @@ An index, not the text: read the comment before touching the area. If the code d
 | I7 | Transport owns process and channel, core owns output, status and the waiting-input registry, session owns identity; each process group has one owner. | agent session.rs header · platform group/mod.rs `GroupOwner` |
 | I8 | A run's turn observation is removed at exactly two points; a third caller, or a missed one, blocks mail or lets it in mid-turn. | agent turn.rs `TurnObservations::forget` · output_core.rs `apply_turn_signal` |
 | I9 | Waiting input is one event stream reduced by the same rule in Rust and TypeScript, and it never counts as turn activity. | agent queued_input.rs header · output_core.rs `emit_batch_without_turn_observation` |
-| I10 | A session is registered before its output pump starts. | agent manager.rs `spawn_session` · session.rs `start_pump` |
+| I10 | A session is registered before its output pump starts. | agent manager/spawn.rs `spawn_session` · session.rs `start_pump` |
 | I11 | A session id is saved only once the conversation has a first turn, by compare-and-swap, through one latch; the one exception is claude terminal `/clear` tracking. | agent session_id_latch.rs header · profile.rs `commit_session_id` · session_tracker.rs header |
 | I12 | Every change to what the library answers signals viewers through one port, or through the agent and profile lists; nothing watches folders or polls. | asset-library lib.rs `ChangedPort` · gate.rs header |
 | I13 | Harnesses are reached only through a port the agent crate defines; built-in ids are reserved, and untrusted plugins never run. | agent harness_lookup.rs `HarnessLookup` · daemon harnesses.rs `RESERVED_IDS`, `scan_folders` |

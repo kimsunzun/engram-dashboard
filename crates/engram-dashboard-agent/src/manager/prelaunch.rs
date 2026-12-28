@@ -15,7 +15,8 @@
 // ADR-0334
 // TRD S25 §1-5 (ga)
 
-use super::{profile_vanished_mid_spawn, AgentManager};
+use super::spawn::profile_vanished_mid_spawn;
+use super::AgentManager;
 use crate::backend::CallCtx;
 use crate::launch::{
     notice_fingerprint, reports_launch_skip, LaunchBlocked, LaunchPlan, LaunchScope, Notice,
@@ -232,11 +233,9 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::super::tests::{put_live_session, put_live_session_leased};
-    use super::super::{
-        AgentManager, LaunchOrigin, NoticeDelivery, ReservationHolder, SpawnOutcome,
-        SpawnReservation,
-    };
+    use super::super::spawn::{ReservationHolder, SpawnReservation};
+    use super::super::tests::{manager_sources, put_live_session, put_live_session_leased};
+    use super::super::{AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
     use super::PlanNotices;
     use crate::backend;
     use crate::failure::AgentFailureKind;
@@ -2195,7 +2194,7 @@ mod tests {
     // ── source order ──
 
     /// Cuts the production section between `start` and `end`, drops comment lines, removes all whitespace and folds trailing commas
-    /// (`,}` · `,)`) — the same shape as `squashed_production_body` in the `manager.rs` tests, so a rustfmt line split reads the same.
+    /// (`,}` · `,)`) — the same shape as `squashed_production_body` in `manager/tests.rs`, so a rustfmt line split reads the same.
     fn squashed(src: &str, start: &str, end: &str) -> String {
         let production = src.split("mod tests {").next().expect("production section");
         let body = production
@@ -2240,11 +2239,11 @@ mod tests {
     // ADR-0319
     #[test]
     fn the_prelaunch_sits_after_the_reservation_and_before_the_incarnation_in_source() {
-        let manager = include_str!("../manager.rs");
+        let manager = manager_sources();
         let spawn = squashed(
             manager,
             "fn spawn_agent_watching_link(",
-            "pub fn activate_profile(",
+            "fn spawn_session(",
         );
         assert_in_order(
             &spawn,
@@ -2347,11 +2346,11 @@ mod tests {
     // TRD S25 §1-5 (na) 4 · 6 · 7 · §5-2 4 (c2)
     #[test]
     fn the_kit_guard_is_armed_before_prepare_and_handed_off_after_the_session_in_source() {
-        let manager = include_str!("../manager.rs");
+        let manager = manager_sources();
         let spawn = squashed(
             manager,
             "fn spawn_agent_watching_link(",
-            "pub fn activate_profile(",
+            "fn spawn_session(",
         );
         assert_in_order(
             &spawn,
@@ -2430,7 +2429,7 @@ mod tests {
         // The spawn path is the only place that makes a lease (making two = two owners reclaiming one set of materials).
         assert_eq!(
             callers("kit_guard.lease()"),
-            vec![("manager.rs".to_string(), 1)]
+            vec![("manager/spawn.rs".to_string(), 1)]
         );
         // The reap winner removes the session, lets it go and revokes permissions, then reclaims **after** lowering auto_restore · the list
         //   notification (so reclaiming does not hold up ADR-0019 「lowering is last」).
