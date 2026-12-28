@@ -2,10 +2,11 @@
 //   Split, close and promote do not change the parent or key, so the leaf and its per-slot memory and terminal survive.
 //   A popout has a new slot id and a new webview, so it mounts fresh.
 
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { FileQuestionMark, Plus } from 'lucide-react'
 
-import type { LayoutNode, SlotRect } from '../../api/layoutTypes'
+import type { LayoutNode, SlotContent, SlotRect } from '../../api/layoutTypes'
+import { SLOT_CONTENT_KINDS } from '../../api/slotContentKinds'
 import type { AgentInfo, AgentProfile } from '../../api/types'
 import { useCurrentViewId, useViewStore } from '../../store/viewStore'
 import { useAgentStore } from '../../store/agentStore'
@@ -231,16 +232,11 @@ const SlotBody = memo(function SlotBody({
           : presence === 'reserved'
             ? 'stopped'
             : 'noTarget'
-  // The agent_list, usage, reference_graph, settings, library and agent_presets variants are renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
-  const isAgentList = node.content.type === 'agent_list'
-  const isUsage = node.content.type === 'usage'
-  const isReferenceGraph = node.content.type === 'reference_graph'
-  const isSettings = node.content.type === 'settings'
-  const isLibrary = node.content.type === 'library'
-  const isAgentPresets = node.content.type === 'agent_presets'
-  /** These three show nothing but what the PC's daemon answers. */
-  const readsPc = isReferenceGraph || isLibrary || isAgentPresets
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isSettings || (readsPc && !noPc)
+  const filled = filledSlot(node.content, { slotId: node.id, viewId: targetViewId, daemon, agents, profiles })
+  // `?.`: a kind of a later version has no row — it is drawn as an empty slot.
+  const lacksPc = noPc && SLOT_CONTENT_KINDS[node.content.type]?.readsPc === true
+  // What fills the slot 100% — the centering placeholder style must not break it (ADR-0060/0062).
+  const hasContent = agentSlot === 'view' || (filled !== null && !lacksPc)
   return (
     <div
       ref={borderRef}
@@ -306,28 +302,10 @@ const SlotBody = memo(function SlotBody({
               }
             })()
           )
-        ) : node.content.type === 'agent_list' ? (
-          // Actions flow inside AgentList through agentClient/viewStore (single control surface) (§5).
-          <AgentList />
-        ) : node.content.type === 'usage' ? (
-          // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
-          <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
-        ) : readsPc && noPc ? (
+        ) : lacksPc ? (
           <NoPcAdded />
-        ) : node.content.type === 'reference_graph' ? (
-          <ReferenceGraphSlot key={daemon} slotId={node.id} />
-        ) : node.content.type === 'settings' ? (
-          // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
-          <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
-        ) : node.content.type === 'library' ? (
-          <LibrarySlot key={daemon} slotId={node.id} number={node.content.number} />
-        ) : node.content.type === 'agent_presets' ? (
-          <AgentPresetsSlot
-            key={daemon}
-            slotId={node.id}
-            agentId={node.content.agent_id}
-            title={t('slot.presetsTitle', { agent: presetsAgentName(node.content.agent_id, agents, profiles) })}
-          />
+        ) : filled !== null ? (
+          filled
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280
@@ -384,6 +362,49 @@ const SlotBody = memo(function SlotBody({
     </div>
   )
 })
+
+/**
+ * What a slot of this kind draws — null for an empty slot and for an agent slot, which `SlotBody` draws itself. A kind without a case here does
+ * not compile; one this page does not know (a later version's) is null too.
+ */
+// ADR-0060
+function filledSlot(
+  content: SlotContent,
+  at: { slotId: string; viewId: string | null; daemon: number; agents: AgentInfo[]; profiles: AgentProfile[] },
+): ReactElement | null {
+  switch (content.type) {
+    case 'empty':
+    case 'agent':
+      return null
+    case 'agent_list':
+      // Actions flow inside AgentList through agentClient/viewStore (single control surface) (§5).
+      return <AgentList />
+    case 'usage':
+      // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
+      return <UsageSlot content={content} viewId={at.viewId} slotId={at.slotId} />
+    case 'reference_graph':
+      return <ReferenceGraphSlot key={at.daemon} slotId={at.slotId} />
+    case 'settings':
+      // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
+      return <SettingsSlot viewId={at.viewId} slotId={at.slotId} tab={content.tab} />
+    case 'library':
+      return <LibrarySlot key={at.daemon} slotId={at.slotId} number={content.number} />
+    case 'agent_presets':
+      return (
+        <AgentPresetsSlot
+          key={at.daemon}
+          slotId={at.slotId}
+          agentId={content.agent_id}
+          title={t('slot.presetsTitle', { agent: presetsAgentName(content.agent_id, at.agents, at.profiles) })}
+        />
+      )
+    default: {
+      const unhandled: never = content
+      void unhandled
+      return null
+    }
+  }
+}
 
 /**
  * The agent an agent preset slot edits, by the tree's name (`agentTreeName`). It must equal the shell's tab name for the slot
