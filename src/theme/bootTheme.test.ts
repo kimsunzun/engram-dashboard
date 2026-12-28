@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { useThemeStore } from '../store/themeStore'
+import { THEME_NAMES, useThemeStore } from '../store/themeStore'
 import { applyBootTheme } from './bootTheme'
 
 const root = document.documentElement
@@ -15,7 +15,7 @@ describe('applyBootTheme', () => {
     root.removeAttribute('data-theme')
   })
 
-  it.each(['light', 'e-ink', 'dark'] as const)(
+  it.each(THEME_NAMES)(
     'does not overwrite the %s the shell stamped and aligns the store to that value',
     preset => {
       root.dataset.theme = preset
