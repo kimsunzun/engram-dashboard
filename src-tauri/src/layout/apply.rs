@@ -37,7 +37,7 @@
 //! Beside the writes taking ids there are versions taking a [`Target`](super::target::Target) (agent · spatial word · id) — LLM commands use them (TRD S28 §5-2). The target is
 //! resolved **inside the same lock that changes it** (`target::locate`), so a write cutting in between resolving and applying cannot make it change the wrong tab.
 //! Target versions that change the layout also capture the layout rows of the changed tab in that lock and put them in the outcome ([`Wrote`] · [`DockOutcome::rows`]) (TRD S28 §7).
-//! The id versions are unchanged — mouse · web · drop commands call them. The lock · port discipline of the two versions is the same.
+//! Mouse · web · drop commands call the id versions. The two versions of a write in `slots.rs` · `tabs.rs` are thin wrappers over one body and differ only in `pick`, which that body runs inside its lock (ids as given · target resolved), and in the rows, which only the target version takes. The lock · port discipline of the two versions is the same.
 
 mod docking;
 mod measurements;
