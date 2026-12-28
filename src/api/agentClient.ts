@@ -122,7 +122,7 @@ import type {
 /** When a stop leaves the agent alone (WS `Kill`) — the daemon checks and stops in one request. */
 // ADR-0576
 export interface StopCondition {
-  /** While it works: its turn runs, or an input waits to be sent. */
+  /** While it works: its turn runs, or an input waits to be sent and the queue is not stopped by an error. */
   unlessWorking?: boolean
   /** When another incarnation than this one stands for it; with none left there it counts as stopped. */
   epoch?: number

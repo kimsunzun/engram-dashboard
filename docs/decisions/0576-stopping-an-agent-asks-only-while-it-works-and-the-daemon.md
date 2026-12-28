@@ -26,5 +26,5 @@
 ## Consequences / invariants
 - A new way for a person to stop an agent goes through the page's one stop function, or it stops without asking.
 - An old daemon would ignore `unless_working` and stop a working agent: the protocol version is raised with it.
-- The turn state stays what mail needs (in a turn during the handshake); the check looks at the link's ready state besides.
+- The turn state stays what mail needs (in a turn during the handshake); the check asks the link itself what it holds (a person's inputs and mail) and whether it is in a handshake. The user-input list and the error mark of the turn table are not enough for it: mail is not on the list, and the mark outlives the link's halt.
 - A turn whose end is lost makes an idle agent ask at each press. Accepted. With the inbound lane full, `Kill` can overtake a prompt sent just before it and stop the agent unasked. Accepted.

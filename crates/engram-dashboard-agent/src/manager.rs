@@ -684,13 +684,13 @@ impl AgentManager {
     }
 
     /// ★Harness-only session injection seam (ADR-0088 / ADR-0012)★ — registers a pre-assembled `AgentSession` (incl. a test transport) in the sessions map, to drive delivery-boundary
-    /// observation tests **without binaries** (no PTY / claude). Gated by the `test-harness` feature, turned on only in the daemon's `[dev-dependencies]`; it must not compile into
+    /// observation tests **without binaries** (no PTY / claude), and this crate's own tests of a stop over a real ACP link. Gated by `test` and the `test-harness` feature, turned on only in the daemon's `[dev-dependencies]`; it must not compile into
     /// production (an arbitrary session bypasses spawn reservation, profile+epoch coordination, token issuing, pump/reaper wiring and tracker lifetime). Only `spawn_session` is the
     /// regular registration point.
     ///
     /// ★Invariants★: (a) no reaper — no pump, no finish hook, no `ReapMsg`; it stays in the map until the manager Drop (`kill_agent` does not remove it either; tests use a fresh manager).
     /// (b) ADR-0006 — takes the sessions write lock, inserts, releases, takes no internal lock. (c) profiles untouched (no auto_restore flip or persist). Reinjecting the same id replaces it.
-    #[cfg(feature = "test-harness")]
+    #[cfg(any(test, feature = "test-harness"))]
     #[doc(hidden)]
     pub fn insert_test_session(&self, session: Arc<AgentSession>) {
         self.sessions

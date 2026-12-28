@@ -497,6 +497,12 @@ impl AgentSession {
         self.transport.in_handshake()
     }
 
+    /// Whether the link holds an accepted input it has yet to send or has just sent ([`AgentTransport::holds_work`]).
+    // ADR-0576
+    pub(crate) fn holds_work(&self) -> bool {
+        self.transport.holds_work()
+    }
+
     /// `true` = the size is another one now. ★One resize at a time★, the terminal's own included: of two that overlap, the size kept here would
     ///   otherwise not have to be the terminal's, and neither might see a change.
     // ADR-0555

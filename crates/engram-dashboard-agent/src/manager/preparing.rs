@@ -449,7 +449,7 @@ impl AgentManager {
         }
     }
 
-    /// `kill_agent`'s pending half. `true` = the stop is answered here: a waiting launch is removed (and the list emitted), an
+    /// The pending half of a stop without an epoch (`stop_agent`). `true` = the stop is answered here: a waiting launch is removed (and the list emitted), an
     ///   opening one is marked cancelled for its opener to settle, and an agent whose last pending launch a stop already ended (no
     ///   launch of it started since — [`AgentManager::reserve_ordinary_launch`]) answers as that stop did — a stop of a pending agent
     ///   is idempotent.

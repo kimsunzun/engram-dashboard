@@ -1098,8 +1098,10 @@ export default function AgentList() {
   const killAgentGuarded = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
-    const shown = stopShown(agentId, listsNow())
-    stopAsPerson(agentId)
+    // The first request stops what the row stands for; the confirmed one names its incarnation, which the row may not have shown yet.
+    const listed = listsNow().agents.find(a => a.id === agentId)?.epoch
+    let shown = stopShown(agentId, [listed])
+    stopAsPerson(agentId, epoch => (shown = stopShown(agentId, [epoch, listed])))
       .then(result => {
         if (result === 'replaced') setError(agentId, { key: 'agent.stopReplaced' })
       })

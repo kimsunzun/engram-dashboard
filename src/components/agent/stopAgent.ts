@@ -74,8 +74,11 @@ function ask(agentId: string, late: boolean): Promise<boolean> {
   })
 }
 
-/** Stops `agentId` for a person, asking first while it works. Rejects with a failed request. */
-export async function stopAsPerson(agentId: string): Promise<StopResult> {
+/**
+ * Stops `agentId` for a person, asking first while it works. Rejects with a failed request. `onConfirmed` = the person answered [Stop] and the
+ * request for that incarnation goes out now: a failure from here on is that request's.
+ */
+export async function stopAsPerson(agentId: string, onConfirmed?: (epoch: number) => void): Promise<StopResult> {
   if (underWay.has(agentId)) return 'under-way'
   underWay.add(agentId)
   try {
@@ -83,6 +86,7 @@ export async function stopAsPerson(agentId: string): Promise<StopResult> {
     const working = await agentClient.killAgent(agentId, isConfirmHidden(STOP_CONFIRM_ID) ? {} : { unlessWorking: true })
     if (working === undefined) return 'stopped'
     if (!(await ask(agentId, performance.now() - pressedAt > LATE_ANSWER_MS))) return 'cancelled'
+    onConfirmed?.(working.epoch)
     const other = await agentClient.killAgent(agentId, { epoch: working.epoch })
     return other === undefined ? 'stopped' : 'replaced'
   } finally {

@@ -7,7 +7,7 @@ import type { SpawnDelivery } from "./SpawnDelivery";
 
 export type AgentCommand = { "Spawn": { profile_id: string, request_id: RequestId, } } | { "Kill": { agent_id: string, request_id: RequestId, 
 /**
- * Leave an agent that works alone: its turn runs, or an input waits to be sent. Absent = `false`.
+ * Leave an agent that works alone: its turn runs, or an input waits to be sent and the queue is not stopped by an error. Absent = `false`.
  */
 unless_working?: boolean, 
 /**

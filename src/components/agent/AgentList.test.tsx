@@ -120,6 +120,9 @@ import { CommandFailure, run, runAsHuman } from '../../commands/registry'
 import { failureLine } from './failureKinds'
 import { longPress, mainPointer, tap, tapAgain } from '../../device/testing/finger'
 import { resetModalCloseForTest } from '../ui/modalStack'
+import '../../commands/slotContentCommands' // `agent.kill`
+import { fireAndForget } from '../../commands/dispatch'
+import { keyFailures } from '../../keymap/keyFailures'
 import StopQuestion from './StopQuestion'
 import { __resetStopsForTest } from './stopAgent'
 
@@ -2001,6 +2004,38 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     expect(errorHoverOf('a1')).toBe(t('agent.stopReplaced'))
   })
 
+  // ADR-0576: both places press the same stop, so the second press starts nothing of its own.
+  it.each(['the tree, then the slot menu', 'the slot menu, then the tree'])('a stop pressed in %s: one request, one question', async order => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/builder')], profiles: [profile('a1', 'C:/builder')] })
+    render(
+      <>
+        <AgentList />
+        <StopQuestion />
+      </>,
+    )
+    let answer: (held: unknown) => void = () => {}
+    clientMock.killAgent.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+    const presses = [
+      () => {
+        fireEvent.contextMenu(rowOf('a1'))
+        fireEvent.click(screen.getByText('Stop'))
+      },
+      // What the item of the slot menu runs (`SlotContextMenu`).
+      () => fireAndForget('agent.kill', { agentId: 'a1' }),
+    ]
+    for (const press of order.startsWith('the tree') ? presses : presses.reverse()) press()
+    await flush()
+    expect(clientMock.killAgent.mock.calls).toEqual([['a1', { unlessWorking: true }]])
+    await act(async () => answer({ reason: 'working', epoch: 1 }))
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+    fireEvent.click(screen.getByTestId('agent-stop-confirm'))
+    await flush()
+    expect(clientMock.killAgent.mock.calls).toEqual([['a1', { unlessWorking: true }], ['a1', { epoch: 1 }]])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(errorOf('a1')).toBeUndefined()
+    expect(keyFailures()).toEqual([])
+  })
+
   it('a made copy whose profile re-read fails is not "Duplicate failed" — the re-read failure is only logged', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     clientMock.busCommand.mockImplementation(async (name: string) =>
@@ -3533,6 +3568,34 @@ describe('"may still finish" goes once the lists show that the action worked', (
     act(() => useAgentStore.setState({ profiles: [top()] }))
     act(() => useAgentStore.setState(reserved()))
     expect(rowOf('p1')).not.toBeNull()
+    expect(errorOf('p1')).toBeUndefined()
+  })
+
+  // ADR-0576: the confirmed request names the incarnation the daemon answered with, which the row may not have shown at the press.
+  it.each([
+    ['the one the row showed', 1],
+    ['a newer one than the row showed', 2],
+  ])('a confirmed stop whose answer was lost goes by the incarnation it named: %s', async (_what, epoch) => {
+    clientMock.killAgent.mockResolvedValueOnce({ reason: 'working', epoch }).mockRejectedValueOnce(new OutcomeUnknownError('connection lost'))
+    const at = (epoch: number, type: 'Running' | 'Exiting' | 'Killed') => ({ ...running(), agents: [{ ...agent('p1', 'C:/r', { type }), epoch }] })
+    useAgentStore.setState(at(1, 'Running'))
+    render(
+      <>
+        <AgentList />
+        <StopQuestion />
+      </>,
+    )
+    choose('Stop')
+    await flush()
+    fireEvent.click(screen.getByTestId('agent-stop-confirm'))
+    await flush()
+    expect(clientMock.killAgent).toHaveBeenLastCalledWith('p1', { epoch })
+    // The list the press saw, then the incarnation itself, up and on its way out.
+    for (const says of [at(1, 'Running'), at(epoch, 'Running'), at(epoch, 'Exiting')]) {
+      act(() => useAgentStore.setState(says))
+      expect(errorOf('p1')).toBe(t('agent.killMayFinish'))
+    }
+    act(() => useAgentStore.setState(at(epoch, 'Killed')))
     expect(errorOf('p1')).toBeUndefined()
   })
 

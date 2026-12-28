@@ -235,6 +235,19 @@ impl TurnState {
         self.hold.is_some()
     }
 
+    /// The link's own half of [`crate::transport::AgentTransport::holds_work`]: an input waits and nothing halts the queue, or a prompt is in
+    ///   flight. The prompt counts from the writer's reservation to its response, not only until the hand-over: that is emitted after this state
+    ///   changed, so for a moment the turn table does not say it. `handshake` = the prompt in flight is the cancelled one a restart drops.
+    // ADR-0576
+    pub(super) fn holds_work(&self, handshake: bool) -> bool {
+        let waits = !self.queue.is_empty() && !self.halted;
+        let sent = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.write != WritePhase::Failed);
+        waits || (sent && !handshake)
+    }
+
     /// A tool's end update (failed or completed) takes its id out of the refused set.
     fn note_tool_end(&mut self, update: &SessionUpdate) {
         let (id, status) = match update {

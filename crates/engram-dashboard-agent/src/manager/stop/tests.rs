@@ -1,20 +1,19 @@
-//! The stop with conditions over injected sessions: the turn table and the waiting list are fed as a link feeds them, the link is a double.
-//!   A pending launch and a real handshake: `manager/acp_launch/tests.rs`; the link's own answer: `acp/tests.rs`.
+//! The stop with conditions over injected sessions: the turn table is fed as a link feeds it, the link is a double that says what the test wants.
+//!   The states of a real link: `acp/tests.rs`; a pending launch and a real handshake: `manager/acp_launch/tests.rs`.
 // ADR-0576
 
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::backend::InputEncoder;
 use crate::manager::tests::{bare_manager, NoopStatus};
-use crate::output_core::{OutputCore, QueuedWiring, TurnWiring};
-use crate::queued_input::QueuedInputs;
+use crate::output_core::{OutputCore, TurnWiring};
 use crate::transport::AgentTransport;
 use crate::turn::{TurnEndKind, TurnSignal};
 use crate::types::{
-    AgentStatus, BackendCaps, InputEvent, ModelCaps, OutputEvent, QueuedInputEvent, SessionCaps,
-    TerminalReason, TerminationIntent, TransportCaps,
+    AgentStatus, BackendCaps, InputEvent, ModelCaps, SessionCaps, TerminalReason,
+    TerminationIntent, TransportCaps,
 };
 
 const EPOCH: u32 = 7;
@@ -25,8 +24,9 @@ const WHEN_WORKING_LEAVE: StopCondition = StopCondition {
 
 type Answer = Box<dyn Fn() -> bool + Send + Sync>;
 
-/// A link whose handshake answer is the test's and which counts its shutdowns.
+/// A link whose answers are the test's and which counts its shutdowns.
 struct Link {
+    holds: Arc<AtomicBool>,
     handshake: Arc<Mutex<Answer>>,
     shutdowns: Arc<AtomicUsize>,
 }
@@ -38,6 +38,9 @@ impl AgentTransport for Link {
     }
     fn in_handshake(&self) -> bool {
         self.handshake.lock().unwrap()()
+    }
+    fn holds_work(&self) -> bool {
+        self.holds.load(Ordering::SeqCst)
     }
     fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
         Ok(())
@@ -59,6 +62,7 @@ struct Rig {
     id: AgentId,
     core: Arc<OutputCore>,
     session: Arc<AgentSession>,
+    holds: Arc<AtomicBool>,
     handshake: Arc<Mutex<Answer>>,
     shutdowns: Arc<AtomicUsize>,
 }
@@ -67,19 +71,13 @@ fn rig() -> Rig {
     let manager = Arc::new(bare_manager());
     let id = AgentId::new_v4();
     manager.turns.register(id, EPOCH);
-    manager.inputs_pending.register(id, EPOCH);
-    let core = Arc::new(
-        OutputCore::new(
-            id,
-            EPOCH,
-            Arc::new(NoopStatus),
-            TurnWiring::new(manager.turns.clone(), |_| None),
-        )
-        .with_queued(QueuedWiring {
-            registry: Arc::new(QueuedInputs::new()),
-            pending: manager.inputs_pending.clone(),
-        }),
-    );
+    let core = Arc::new(OutputCore::new(
+        id,
+        EPOCH,
+        Arc::new(NoopStatus),
+        TurnWiring::new(manager.turns.clone(), |_| None),
+    ));
+    let holds = Arc::new(AtomicBool::new(false));
     let handshake: Arc<Mutex<Answer>> = Arc::new(Mutex::new(Box::new(|| false)));
     let shutdowns = Arc::new(AtomicUsize::new(0));
     let session = Arc::new(AgentSession::new(
@@ -105,6 +103,7 @@ fn rig() -> Rig {
         true,
         core.clone(),
         Box::new(Link {
+            holds: holds.clone(),
             handshake: handshake.clone(),
             shutdowns: shutdowns.clone(),
         }),
@@ -119,6 +118,7 @@ fn rig() -> Rig {
         id,
         core,
         session,
+        holds,
         handshake,
         shutdowns,
     }
@@ -130,12 +130,8 @@ impl Rig {
         self.manager.turns.observe(self.id, EPOCH, seq, signal);
     }
 
-    fn queue(&self, id: &str) {
-        self.core
-            .emit(OutputEvent::QueuedInput(QueuedInputEvent::Queued {
-                id: id.into(),
-                text: "next".into(),
-            }));
+    fn link_holds(&self, holds: bool) {
+        self.holds.store(holds, Ordering::SeqCst);
     }
 
     fn link_says(&self, answer: impl Fn() -> bool + Send + Sync + 'static) {
@@ -192,12 +188,13 @@ fn a_stop_without_a_condition_ends_an_agent_that_works() {
     rig.assert_stopped();
 }
 
+/// Whatever the table says of the last end: only the link knows whether the error still stops what it holds.
 #[test]
-fn between_two_queued_prompts_the_agent_works() {
+fn an_agent_whose_link_holds_an_input_works_between_two_turns() {
     let rig = rig();
     rig.turn(1, TurnSignal::Progress);
-    rig.queue("q1");
-    rig.turn(2, TurnSignal::Ended(TurnEndKind::Clean));
+    rig.link_holds(true);
+    rig.turn(2, TurnSignal::Ended(TurnEndKind::Failed));
     assert!(!rig.manager.turns.is_in_turn(rig.id, EPOCH), "premise");
 
     assert_eq!(
@@ -208,24 +205,13 @@ fn between_two_queued_prompts_the_agent_works() {
 }
 
 #[test]
-fn a_queue_stopped_by_an_error_does_not_work() {
-    let rig = rig();
-    rig.turn(1, TurnSignal::Progress);
-    rig.queue("q1");
-    rig.turn(2, TurnSignal::Ended(TurnEndKind::Failed));
-
-    assert_eq!(rig.stop(WHEN_WORKING_LEAVE), StopOutcome::Stopped);
-    rig.assert_stopped();
-}
-
-#[test]
-fn the_handshake_hold_is_no_work_until_an_input_waits() {
+fn the_handshake_hold_is_no_work_until_the_link_holds_an_input() {
     let rig = rig();
     rig.turn(1, TurnSignal::Progress);
     rig.link_says(|| true);
     assert!(!rig.manager.is_working(&rig.session));
 
-    rig.queue("q1");
+    rig.link_holds(true);
     assert_eq!(
         rig.stop(WHEN_WORKING_LEAVE),
         StopOutcome::Working { epoch: EPOCH }
@@ -250,28 +236,26 @@ fn an_idle_agent_and_one_that_gives_no_turn_signal_are_stopped() {
 fn an_agent_that_ended_in_a_turn_does_not_work() {
     let rig = rig();
     rig.turn(1, TurnSignal::Progress);
-    rig.queue("q1");
+    rig.link_holds(true);
     rig.core.finish(TerminalReason::Exited { code: Some(1) });
     assert!(!rig.manager.is_working(&rig.session));
     assert_eq!(rig.stop(WHEN_WORKING_LEAVE), StopOutcome::Stopped);
 }
 
-/// The hand-over of the last waiting input lands between the reads.
+/// The last held input is handed over, and its turn ends, between the reads.
 #[test]
 fn an_input_handed_over_during_the_check_is_seen() {
     let rig = rig();
-    rig.queue("q1");
-    let (turns, core, id) = (rig.manager.turns.clone(), rig.core.clone(), rig.id);
+    rig.link_holds(true);
+    let (turns, holds, id) = (rig.manager.turns.clone(), rig.holds.clone(), rig.id);
     rig.link_says(move || {
-        // As a link does it: in a turn first, then off the list.
         turns.observe(id, EPOCH, 1, TurnSignal::Progress);
-        core.emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
-            id: "q1".into(),
-        }));
+        turns.observe(id, EPOCH, 2, TurnSignal::Ended(TurnEndKind::Clean));
+        holds.store(false, Ordering::SeqCst);
         false
     });
     assert!(rig.manager.is_working(&rig.session));
-    assert!(rig.core.queued_inputs().lock().is_empty(), "premise");
+    assert!(!rig.session.holds_work(), "premise");
 }
 
 /// The handshake ends between the reads: its hold is no turn.
