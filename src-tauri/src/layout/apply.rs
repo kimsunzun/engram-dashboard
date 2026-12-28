@@ -62,6 +62,7 @@ pub(crate) use notices::announce;
 pub use ports::{
     AgentSpawner, LabelSource, LayoutEvents, MoveFailed, MoveStep, SpareClaim, SpawnChoice,
     SpawnRefusal, SpawnedAgent, SubscriptionSync, WindowHost, WindowPlace, WindowTabsPayload,
+    ONE_WINDOW,
 };
 pub use queries::{
     agent_display_name, get_view, layout_rows, list_splits, list_tabs, list_windows,

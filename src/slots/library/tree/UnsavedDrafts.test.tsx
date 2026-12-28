@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const screenCommand = vi.hoisted(() => ({ run: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})) }))
@@ -11,6 +11,7 @@ import { entryArgs, type DraftLists } from '../../../components/preset/presetDra
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { TabShownContext } from '../../../components/ui/tabShown'
 import UnsavedDrafts from './UnsavedDrafts'
+import { answerBack } from '../../../device/backLayers'
 
 const lists = (skills: string[]): DraftLists => ({
   presets: [],
@@ -80,6 +81,17 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     }
     expect(look('Save All')).toEqual({ kind: 'main', danger: false })
     expect(look('Discard All')).toEqual({ kind: 'ordinary', danger: true })
+  })
+
+  it('Back closes the list and puts the focus back on its button', async () => {
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    expect(popover()).toBeTruthy()
+    act(() => void answerBack())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(button())
   })
 
   it('the list closes when its tab stops being shown', async () => {

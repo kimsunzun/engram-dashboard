@@ -42,6 +42,7 @@ import { topmostOpenPopup } from '../../keymap/openPopups'
 import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
 import { register } from '../../commands/registry'
 import { formatAge, formatClock, formatResetAt, STALE_AFTER_SECS, statusLine, statusSentence } from './usageFormat'
+import { answerBack } from '../../device/backLayers'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
 declare function require(id: string): { readFileSync(p: string, enc: string): string }
@@ -695,6 +696,15 @@ describe('popup', () => {
     mount(true, false)
     openPopup()
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(summary())
+  })
+
+  it('Back closes it and returns focus to the summary button', () => {
+    seed(snap('claude'))
+    mount(true, false)
+    openPopup()
+    act(() => void answerBack())
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(summary())
   })

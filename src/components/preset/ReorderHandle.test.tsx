@@ -1,4 +1,4 @@
-import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
+import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { Tree } from 'react-arborist'
@@ -17,6 +17,7 @@ import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
+import { longPress, mainPointer } from '../../device/testing/finger'
 
 const ROOT = 'team/p.yaml'
 
@@ -124,9 +125,12 @@ function dragOnto(source: HTMLElement, target: HTMLElement): boolean {
   return started
 }
 
+let shell: FakeDraftShell
+
 beforeEach(() => {
   // ADR-0525: the shell saves — the fake sends the lists that differ from the baseline as the daemon's preset.save.
-  installFakeDraftShell().save = async (path, fields) => {
+  shell = installFakeDraftShell()
+  shell.save = async (path, fields) => {
     await daemon.busCommand('preset.save', { path, ...fields })
     return 'saved'
   }
@@ -204,6 +208,87 @@ describe('ReorderHandle — Alt+↑ / Alt+↓ on a focused row', () => {
     expect(names('Instructions')).toEqual(['a.md', 'b.md', 'c.md'])
     expect(names('Skills')).toEqual(['s1', 's2'])
     expect(unsaved()).toBeNull()
+  })
+})
+
+describe('Move up and Move down in the row menu, where a finger does not drag', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  const item = (name: string) => screen.queryByRole('menuitem', { name })
+
+  it('move the row one place and keep the focus on it, also on a folder row, which has no menu otherwise', async () => {
+    mainPointer('finger')
+    await mount()
+    longPress(row('b.md'))
+    fireEvent.click(item('Move up')!)
+    await advance()
+    expect(names('Instructions')).toEqual(['b.md', 'a.md', 'c.md'])
+    expect(document.activeElement).toBe(row('b.md'))
+    longPress(row('D:\\f1'))
+    expect(screen.getAllByRole('menuitem').map(el => el.textContent)).toEqual(['Move up', 'Move down'])
+    fireEvent.click(item('Move down')!)
+    await advance()
+    expect(names('Folders')).toEqual(['D:\\f2', 'D:\\f1'])
+  })
+
+  it('are off at the end of the list, and absent on a skill, on a row of an expanded preset and in a read-only editor', async () => {
+    mainPointer('finger')
+    await mount()
+    longPress(row('a.md'))
+    expect(item('Move up')!.getAttribute('aria-disabled')).toBe('true')
+    expect(item('Move down')!.getAttribute('aria-disabled')).toBeNull()
+    longPress(row('s1'))
+    expect(item('Show in reference graph')).not.toBeNull()
+    expect(item('Move up')).toBeNull()
+    fireEvent.click(row('inner.yaml'))
+    await advance()
+    longPress(row('n.md'))
+    expect(item('Move up')).toBeNull()
+    cleanup()
+    await mount({ readOnly: true })
+    longPress(row('b.md'))
+    expect(item('Show in reference graph')).not.toBeNull()
+    expect(item('Move up')).toBeNull()
+  })
+
+  it('move the row the menu was opened on, wherever the list has it by now, and nothing once it is gone', async () => {
+    mainPointer('finger')
+    await mount()
+    /** Another window orders the draft so. */
+    const ordered = async (...files: string[]) => {
+      const { daemonId, path, baseline, baseRev, current, rev } = shell.entry('d', ROOT)!
+      const next = { ...current, instructions: files.map(name => ({ path: `team/${name}`, harness: null })) }
+      Object.assign(shell.entry('d', ROOT)!, { current: next, rev: rev + 1 })
+      const state = { rev: rev + 1, current: next, baseline, base_rev: baseRev, dirty: true, saving: false, baseline_unknown: false }
+      shell.emit('preset-draft:updated', { daemon_id: daemonId, path, ...state, map: null })
+      await advance()
+      expect(names('Instructions')).toEqual(files)
+    }
+    longPress(row('a.md'))
+    await ordered('b.md', 'a.md', 'c.md')
+    fireEvent.click(item('Move down')!)
+    await advance()
+    expect(names('Instructions')).toEqual(['b.md', 'c.md', 'a.md'])
+    // Longer by then: the end is the list's own now.
+    longPress(row('c.md'))
+    await ordered('b.md', 'a.md', 'c.md', 'd.md')
+    fireEvent.click(item('Move down')!)
+    await advance()
+    expect(names('Instructions')).toEqual(['b.md', 'a.md', 'd.md', 'c.md'])
+    longPress(row('a.md'))
+    await ordered('b.md', 'c.md')
+    fireEvent.click(item('Move down')!)
+    await advance()
+    expect(names('Instructions')).toEqual(['b.md', 'c.md'])
+  })
+
+  it('are not in the menu with a mouse', async () => {
+    mainPointer('mouse')
+    await mount()
+    fireEvent.contextMenu(row('b.md'))
+    expect(item('Show in reference graph')).not.toBeNull()
+    expect(item('Move up')).toBeNull()
   })
 })
 

@@ -1,57 +1,64 @@
-# S87 (T-80): design reviewed, nothing built - next is coding the pause of a terminal that outruns the app
+# S75 mobile client - the phone app starts on Android and connects to a PC's daemon on the emulator; next: close the review of L4, then the page work after S79 is in master
 
 ## What to know first
-- The user wants the build started in a fresh session, and gave the go-ahead: 「문제없으면 진행해. 쭉쭉」, 「알아서 진행하고」, 「알아서혀」. No further question is needed before coding.
-- They are learning this topic: explain with a picture, short sentences, one thing at a time; they stop long or abstract answers. Their page = `docs/process/S87-output-pause/spec-brief.html` (Korean).
-- S78 (tracking sweep, about 30 rows) is merged: db59c7ea on master, full CI 52116582009 passed. Nothing of it is open.
-- Merging S87 to master was not asked for yet. For S78 the user first excluded the merge, then said 「ㅇㅇ 알아서 하고」 when asked.
+- The user's order (2026-12-27): build it all without questions, refactoring comes after that. Stages 1 to 3 need no approval. **Ask before merging to master.** The user asked for this handoff and is around.
+- **This PC is on a workplace network.** No switch or connection method of PC or phone linking is ever turned on here, not even in a test data folder. Link tests run on 127.0.0.1 only: a debug daemon with `ENGRAM_DEV_PEER_LOOPBACK=1`, the emulator reaches it as 10.0.2.2.
+- **A real phone is plugged in now and then ("unauthorized"): never address it.** Name the emulator in every adb call.
+- Do not touch without the user's answer: `CLAUDE.md` (two lines, see Open) and the missing `applicationIdSuffix = ".dev"` in `src-tauri/gen/android/app/build.gradle.kts` (removed 2026-12-27 17:44 by someone unknown, no worker of ours did it).
+- The user reads short Korean status answers and asks "is it running?" when a turn ends silently: say what runs in the background.
 
-## One-line status · next first action
-- Status: branch claimed, survey, TRD (reviewed PASS), ADR-0562 and the user's page are committed and pushed. No code changed.
-- Next: `/engram-implement` from the plan notice (§1) with `docs/process/S87-output-pause/trd.md`. Merge origin/master first (2 commits, tests and tracking only when measured). Unit 1 = agent crate (gate, pump wait, stop, natural exit), then unit 2 = daemon (permit from `FrameSink` to `RawOut`, counting sink, queue size, real-socket tests, `ws_e2e` case09). Sequential, one coder each. Risk area (lifetime, kill): review `deep`.
-- Before unit 2 read S84 (`docs/process/S84-*/README.md`): the shell now sends output to the page in batches. It is in the base; the TRD was written without looking at it. It touches the hop after ours (TRD §8, webview backlog), not the daemon - 미검 추정.
+## One-line status and next first action
+- Stage 1 done. Stage 2: Q1 and Q2 in. Stage 3: the daemon side (L1, L2a, L3) done; L4 (the phone's shell) committed as a snapshot with **review findings open**.
+- **Next:** (1) spawn a fresh coder with I:/engram-spike/s75-notes/briefs/code-l4-r1.md (complete, 11 items), then re-review (lead reviewer, fresh; findings in I:/engram-spike/s75-review/l4-lead.md and l4-codex.md), then QA of L4. (2) When S79 is in master: one merge of origin/master into the topic branch and of the daemon branch into it. Expect conflicts where master split files (S82: `daemon connection_core.rs`, `layout/apply.rs`, `layout/window_ctl.rs`, `layout/commands.rs`; its notes "where the split code went" are on master, docs/process/S82*); a trial merge of S79's head into the daemon branch showed four conflicts (docs/human/architecture.html, docs/tracking.md, layout/apply.rs, layout/window_ctl.rs). (3) Then Q3 (touch layer, trd-port.md section 5) and L5 (page of the phone link, trd-phone-link.md section 7), with mocks shown to the user first (CLAUDE.md "Conventions first"). (4) Full review of stages 2 and 3, a full CI run, then ask about master. (5) Stage 4 and refactoring with the user.
 
-## Repo state (measured 20261228-024016, before this handoff's commit)
-- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/fix/output-pause at 03ab2e204, level with its origin, base 7a9e32622, 2 behind origin/master (1fce82385). No tracked changes. Untracked: 167 old handoff attachments and explain pages of earlier sessions.
-- I: had 63 GB free on 2026-12-27 12:08; a cold build of the whole workspace takes about 40 GB.
-- Other branches near this code: v0.5.0/feat/mobile-client-daemon (S75) edits `link/` and `conn_port.rs`; v0.5.0/feat/chrome-ui (S79) edits the UI. Keep the change in `conn_port.rs` to one additive piece.
+## Repo state (measured 20261227-222756)
+- I:/Engram/apps/engram-dashboard-wt-mobile · v0.5.0/feat/mobile-client at 6355d526f, pushed; 32 behind and 45 ahead of origin/master before this handoff commit. Uncommitted on purpose: three HTML pages in .claude/explain (other products' screenshots).
+- I:/Engram/apps/engram-dashboard-wt-mobile-daemon · v0.5.0/feat/mobile-client-daemon at 3a95a9b8e, pushed, clean. It holds the topic branch up to Q1 and S79's branch as of 3975e325c; not Q2, not the newest S79.
+- S79 (v0.5.0/feat/chrome-ui) is finished with a report for the user and **not in master**.
+- `target/debug` of both worktrees was deleted at this handoff (disk): the first build is cold. `src-tauri/bindings` and `gen/schemas` often show as modified by line endings only.
+- Nothing is running.
 
 ## Verification state
-- TRD review: full, Claude lead (FIX: 2 must, 8 recommended) + GPT cross-family (FIX: 3 must); draft 2 re-reviewed by the lead: PASS with 4 recommended. Those 4 are worked into the TRD and were **not** re-reviewed: the gate as a map of last steps, natural exit opening the gate only where `CLOSE_NEEDS_DRAIN`, the turn logic of a deep queue, the memory figures.
-- `adr.mjs lint` clean, index check without differences.
-- Verified in code by main: the queue item lives until its write ends (`peer.rs` `on_cmd`, `PeerOp::Notify`); the write deadline is 19.999 s. Superset's fix and its removed acks were read in its issues (#5747, #5031, #7145).
-- Unverified: every number of the marks (trial values, TRD §7 names the measurement) · 16 shown agents as the size · whether the backlog moves into the webview · whether claude writes synchronously.
-- Master's own CI fails now and then on tests that need fixing on their own, none from this topic: `peer_mail_tests` a_bare_name_on_two_pcs… (run 52144636101), `buildOutputCargo` 5 s (raised to 60 s by S86), T-320, T-335. The user asked why the failure mails come; answered.
+- Stage 1: whole review PASS; QA PASS (GUI on Windows; tray clicks not run, see docs/unverified-tests.md).
+- Q1 + Q2: reviews PASS; QA: shell 2605, page 5525, agent 1702, daemon 1522 tests, all gates, Android checks, PC scenes, a release APK for x86_64 on the emulator. **One defect:** on the phone the restore question drops the first tap (old modal guard re-arms on window focus); S79 replaces that guard (ADR-0547), check again after its merge. Re-run: `cargo test -p engram-dashboard`, `npm test`.
+- L1 + L3: deep review PASS after one round; QA PASS (daemon 1613, transport 533, one known failure fixed on S79). L2a: deep PASS, QA passed.
+- **L4: 게이트 미통과 - lead PASS with recommendations, Codex FIX; no checker, no fix round, no QA.** Coder's runs green (shell 2621, daemon 1609, transport 533); emulator against a real dev daemon: add 2.9 s, remove 1.1 s, access off / on, restart, airplane mode, background.
+- Not verified anywhere: a real phone, relay, finding a PC on the same network, two PCs with this code, Android below API 35, iOS, a full CI run (affected-tests asks for one because of .gitattributes), the new CI job `android`.
 
-## Failed approaches (do not)
-- No acknowledgement from the screen: Superset removed it, lost acks stopped agents for good.
-- No set of "behind" subscriptions in the gate: a "free" that overtakes a "behind" leaves the agent paused. Keep the last step per subscription.
-- Do not look at the subscribers list from inside the gate: the replay is sent under that lock (deadlock, also of the kill).
-- Dropping `self.reader` does not unblock ClosePseudoConsole; it has to be read (T-79, `drain_unread`).
-- QA in this worktree: `mutate.mjs` refuses because two old result files under `.claude/handoff/attachments/s55-u3u4-2026-12-06/` hold its marker. Run mutations in `git worktree add --detach` of the commit.
+## Failed approaches
+- `git worktree add /i/...` with MSYS_NO_PATHCONV=1 lands in I:/i/...: use I:/ paths. The worktree I:/i/engram-spike/s75-android is left (its target was deleted); its removal was refused by the safety check, the user has the command.
+- `tauri android build` ends at a symbolic link; `scripts/build-android.mjs` handles it. `emulator -no-window` hangs: docs/workflow/android.md has the way that works.
+- The emulator's Wi-Fi refuses batched UDP sends: batching is off on Android, else the first connection of every start stalls.
+- Tests under load fail by time (T-308, T-321, T-322, T-327, ws_e2e case09, control_send with a real claude): named, not rerun until green.
 
 ## Resume command
-- `git -C I:/Engram/apps/engram-dashboard-wt2 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt2 status -sb | head -1; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline HEAD..origin/master | head`
+- `git -C I:/Engram/apps/engram-dashboard-wt-mobile fetch && git -C I:/Engram/apps/engram-dashboard-wt-mobile status -sb | head -4 && git -C I:/Engram/apps/engram-dashboard-wt-mobile-daemon log --oneline -2 && git -C I:/Engram/apps/engram-dashboard-wt-mobile log --oneline -3 origin/master`
 
 ## Decisions
-User:
-- (묻지 않음) 출력이 넘칠 때 연결을 끊을지 에이전트를 멈출지 · 상황: 터미널 하나가 쏟아내면 모든 에이전트 화면이 함께 끊김, 되돌릴 수 있음 · 선택지 멈춤 ★ / 끊음 · 고른 것 「딱히 뭐 큰 수정없는거지? 그 방식으로 하고」 · 추천과 같음 · 근거: 「일단 보통 끊는 방식은 안한다는거잖아. 보통 국룰은 뭐임?」
-- 줄인 범위로 만들지(막고 풀기, 받을 곳이 없으면 풀기, 막힌 중에도 중지) · 상황: 화면이 그렸다고 알려 주기와 채팅은 뺌, 앱이 멎은 경우는 이미 있는 20초 장치가 끊음 · 선택지 진행 ★ / 안 함 · 고른 것 「한번 html로 구조도로 그려주고 진행은 음.. 문제없으면 진행해. 쭉쭉」 · 추천과 같음 · 근거(Claude): 같은 구조인 Superset이 80줄쯤으로 고침
-- (묻지 않음) 다른 곳의 구현을 먼저 볼지 · 상황: 할 일이 여섯 가지로 보여 범위가 커 보임 · 선택지 없음 · 고른 것 「야 뭔가 내용이 많아보이는데 다른곳은 어떤식으로 구현했는지 오픈소스 여러개 참고해봐.」 · 추천과 —
-- (지적) 「일단 3번은 지금 하고있는거 아님?」 → 오래 막히면 끊는 장치를 새로 만들지 않고 이미 있는 쓰기 제한 시간을 씀
-- (지적) 「구조도 그림은 잘 그렸는데 읽는 스레드가 뭐고, 약간 디테일이 필요할것같은데」 → 페이지에 에이전트 하나를 확대한 그림과 단계 표를 넣음
-- S78 트래킹 수정을 master에 머지할지 · 상황: CI 통과, 충돌 없음, 전날 밤에는 「머지 빼고 다 하면 될듯」으로 정했음 · 선택지 머지 ★ / 안 함 · 고른 것 「ㅇㅇ 알아서 하고」 · 추천과 같음 · 근거(Claude): 늦어질수록 충돌이 늘어남
-- (묻지 않음) 구현을 이 세션에서 이을지 · 상황: 맥락이 60%를 넘음, 설계 리뷰가 도는 중 · 선택지 설계를 확정한 뒤 핸드오프 ★ / 이어서 구현 · 고른 것 「핸드오프? 하고 나서 시작하는게 좋지 않음? 작업 시작할때는?」 · 추천과 같음
+### 사용자가 정한 것
+- (묻지 않음) 이번 작업 순서 · 상황: 구조 승인 뒤 첫 세션, 코드 없음 · 선택지 없음 · 고른 것 「구조 손보고 pc 하고 동일하게 일단 만들고 그 이후에 쭉 리펙토링하자.」 · 추천과 같음
+- (묻지 않음) 컨텍스트 70%에서 저장할지 · 상황: 자리 비움 규칙은 70%에서 저장 · 선택지 저장 / 안 함 · 고른 것 「70에 저장하지 말고 그냥 쭉 진행해 컴팩트해도되고」 · 추천과 —
+- (묻지 않음) 만드는 것과 리팩토링의 순서 · 상황: 구조 정리 3조각 진행 중, 확인은 가상 폰으로 한다고 설명한 뒤 · 선택지 없음 · 고른 것 「ㅇㅇ 그럼 일단 쭉 만들어줘. 이후에 리팩토링 할게」 · 추천과 같음
+- (묻지 않음) 빌드 캐시 정리 · 상황: I: 드라이브 102GB 남음, 여러 세션의 빌드 폴더가 있음 · 선택지 지움 / 안 함 · 고른 것 「캐싱 정리해줘.engram 에서 필요없는 캐싱들 지우면 될듯.」 · 추천과 —
+- (묻지 않음) 핸드오프 시점 · 상황: 두 조각이 도는 중 · 선택지 없음 · 고른 것 「핸드오프 괜찮아지는 시점에 핸드오프 하면 될듯.」 · 추천과 —
 
-Claude:
-- Terminal agents only; chat keeps its path (little output, other reading structure). Shown to the user, not objected to.
-- The queue grows to 82,480 frames instead of sending replays in pieces, because four ordinary cases overflow 4,608 (TRD §4).
-- Marks 500,000 / 100,000 bytes and 1,024 / 256 frames as trial values.
+### Claude decided (show the user in the closing report)
+- A phone never changes a terminal's size, it scrolls sideways (ADR-0555 Proposed, T-326; the research recommended the smallest viewer). Asked once, not answered.
+- A phone may not change the PC's network settings or its key; "Allow phones to connect" is a switch of its own; the PC's row for an asking phone shows the ID, no name, until QR (ADR-0552, 0553).
+- A phone restores without asking; it asks only from three unsettled starts in a row (ADR-0557, 0561). Accepted: a state that freezes the page later than 10 s after the start comes back without a question.
+- The phone's key is a private file for now (T-325); an unreadable key is left alone and reported. A phone's name may contain spaces.
+- Versions of phone and PC must be equal for now (T-324).
+- Caches deleted on the user's word: debug builds of wt4 and flake-probe-target, the spike's and our own targets. Left: engram-dashboard (60 GB) and wt2 (83 GB), used the same day.
 
-Open (ask at the close, one at a time): should a viewer that is slow but keeps reading be cut after a total pause (default: no; Superset 30 s, tmux control mode 5 min; matters for phones) · T-319, edits of the qa binding that need approval · the GPT must left unbuilt in S78 (a Fresh launch releases the stored handle before it is published, ADR-0226 decision 1).
+### Open (asked, not answered)
+- May the two folder-rule lines go into `CLAUDE.md`? "Modules", shell line: "One crate for PC and phone: PC-only code = src/pc/, phone-only code = src/mobile/; shared code names neither (ADR-0551)." · "Platform neutrality": "desktop / mobile pick a module of the shell and are named in its lib.rs only (ADR-0551)."
+- Did the user remove the `.dev` line? Without it a debug app replaces a release app (ADR-0556 decision 4).
+- mDNS asks about every 0.7 s while "Same network" is on, also when connected (battery): item 10 of the L4 brief.
+- QA could not test: the phone's terminal content after a PC resize (L5).
 
 ## Stop conditions
-- The live test shows the webview growing without bound or Ctrl+C lagging by seconds: report it before adding anything (TRD §8).
+- Merging to master · opening phone access by default or without Add on the PC · anything that opens a port or announces on this network.
 
 ## Reference paths
-- `docs/process/S87-output-pause/trd.md` · `docs/decisions/0562-*.md` · `docs/research/terminal-output-backpressure-2026-12-27.md` · agent `src/transport/pty.rs` (`run_pump`, `PtyTransport::shutdown`, the exit watcher) · daemon `src/agent_conn.rs` `FrameOutputSink`, `link/server.rs`, `link/wire.rs` `RawOut`, `connection_core/subscribe.rs`
+- docs/process/S75-mobile-client/ (README, trd-port, trd-phone-link, android-spike) · docs/decisions/0551 to 0558, 0561 · docs/workflow/android.md · docs/research/mobile-port-and-link-conventions-2026-12-27.md
+- Outside the repo: I:/engram-spike/s75-notes/briefs (all briefs), I:/engram-spike/s75-review (reports and reviews; l4-*.md, qa-q-report.md), I:/engram-spike/s75-l4 (second AVD, logs, pc.mjs that adds a phone like the PC app)

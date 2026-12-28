@@ -34,6 +34,13 @@ export function dismissKeyFailure(id: string): void {
   emit()
 }
 
+/** The link stands for another daemon: what these runs came to is about the one that was left. */
+// ADR-0554
+export function clearKeyFailures(): void {
+  failures = []
+  emit()
+}
+
 /** `useSyncExternalStore` pair — the array identity changes only on a change. */
 export function keyFailures(): readonly KeyFailure[] {
   return failures
@@ -47,7 +54,4 @@ export function subscribeKeyFailures(listener: () => void): () => void {
 }
 
 /** Test only. */
-export function __resetKeyFailuresForTest(): void {
-  failures = []
-  emit()
-}
+export const __resetKeyFailuresForTest = clearKeyFailures

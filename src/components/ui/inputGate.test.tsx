@@ -25,7 +25,7 @@ const escape = vi.fn()
 function Dialog({ id = 'a', children, ...modal }: { id?: string; children?: ReactNode } & Partial<ModalProps>) {
   const first = useRef<HTMLButtonElement>(null)
   return (
-    <Modal testId={`${id}-overlay`} labelledBy={`${id}-title`} onEscape={escape} initialFocus={first} {...modal}>
+    <Modal onBack="must-answer" testId={`${id}-overlay`} labelledBy={`${id}-title`} onEscape={escape} initialFocus={first} {...modal}>
       <h2 id={`${id}-title`}>{id}</h2>
       <input data-testid={`${id}-field`} />
       <Button ref={first} testId={`${id}-button`} onClick={() => pressed(id)}>
@@ -272,6 +272,22 @@ describe('the second counts only while the question can be read', () => {
     act(() => void document.dispatchEvent(new Event('visibilitychange')))
     await advance(MODAL_GUARD_MS)
     expect(held()).toBe(false)
+  })
+
+  it('on a phone the page alone says whether it is shown: Android\'s getters say a window in full view is not', async () => {
+    shell.present = true
+    shell.visible = false
+    document.documentElement.dataset.device = 'phone'
+    try {
+      render(<Dialog appearedByItself />)
+      await advance(MODAL_GUARD_MS)
+      expect(held()).toBe(false)
+      down(button())
+      fireEvent.click(button(), { detail: 1 })
+      expect(pressed).toHaveBeenCalledTimes(1)
+    } finally {
+      delete document.documentElement.dataset.device
+    }
   })
 
   it('no answer from the shell keeps it held; a refusal leaves the word of the page, so the question can be answered', async () => {

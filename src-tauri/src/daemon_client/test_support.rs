@@ -11,14 +11,12 @@ use engram_dashboard_protocol::{
     UsageLimitSnapshot, UsageVendorState,
 };
 
-use super::control::DaemonControl;
 use super::events::DaemonEvents;
-use super::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use super::usage_interest::InterestAction;
 use super::{Band, ConnectionState, ConnectionStatus, DaemonClient, SharedUsageInterest};
 use crate::commands::layout::OwnedSubs;
-use crate::commands::popout::PopupCounter;
 use crate::layout::commands::{make_table, LayoutPorts, CATALOG_VERSION};
+use crate::layout::labels::PopupCounter;
 use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, OsWindowState, ShowAll, UnloadAll, WindowAction, WindowControl,
 };
@@ -27,6 +25,8 @@ use crate::layout::{
     SpawnRefusal, SpawnedAgent, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
     WindowTabsPayload, MAIN_WINDOW_LABEL,
 };
+use crate::pc::daemon::control::DaemonControl;
+use crate::pc::daemon::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::settings::{SettingsEvents, SettingsService, SettingsSnapshot};
 use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload};
 
@@ -67,7 +67,7 @@ impl RecordingEvents {
 
 const STATUS_TAG: &str = "status:";
 
-/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop` · `other_account` · `account_unverified` · `unprotected_volume` · `volume_unreadable` — then `:<cause>` when a start failure cause rides along.
+/// One emitted status as the record writes it: `status:<state word>:<band>` — the state's serialized word (what the frontend receives) and the band as `none` · `not_connected` · `refused` · `version` · `version_can_stop` · `other_account` · `account_unverified` · `no_pc_added` · `not_added` · `removed` · `access_off` · `other_version` · `unprotected_volume` · `volume_unreadable` — then `:<cause>` when a start failure cause rides along.
 pub(crate) fn status_line(status: &ConnectionStatus) -> String {
     let word = serde_json::to_value(status.state).expect("a state word");
     let band = match status.band {
@@ -78,6 +78,11 @@ pub(crate) fn status_line(status: &ConnectionStatus) -> String {
         Some(Band::Version { can_stop: true }) => "version_can_stop",
         Some(Band::Account { unverified: false }) => "other_account",
         Some(Band::Account { unverified: true }) => "account_unverified",
+        Some(Band::NoPcAdded) => "no_pc_added",
+        Some(Band::NotAdded { removed: false }) => "not_added",
+        Some(Band::NotAdded { removed: true }) => "removed",
+        Some(Band::AccessOff) => "access_off",
+        Some(Band::OtherVersion { .. }) => "other_version",
         Some(Band::Volume { unreadable: false }) => "unprotected_volume",
         Some(Band::Volume { unreadable: true }) => "volume_unreadable",
     };
@@ -127,6 +132,10 @@ impl DaemonEvents for RecordingEvents {
         }
     }
 
+    fn daemon_replaced(&self) {
+        self.record("daemon_replaced".to_string());
+    }
+
     fn agent_list_updated(&self, agents: &[AgentInfo]) {
         self.record(format!("agent_list:{}", agents.len()));
     }
@@ -137,6 +146,10 @@ impl DaemonEvents for RecordingEvents {
 
     fn restore_result(&self, _report: &RestoreReport) {
         self.record("restore".to_string());
+    }
+
+    fn output_lost(&self, agent_id: &AgentId) {
+        self.record(format!("output_lost:{agent_id}"));
     }
 
     fn profile_list_updated(&self, profiles: &[AgentProfile]) {
@@ -318,6 +331,9 @@ struct NoWindows;
 const NO_OS_WINDOW: &str = "this test has no OS window";
 
 impl WindowHost for NoWindows {
+    fn can_open(&self) -> bool {
+        true
+    }
     fn open(&self, _label: &str) -> Result<(), String> {
         Err(NO_OS_WINDOW.to_string())
     }
@@ -535,6 +551,9 @@ pub(crate) fn active_slot(state: &LayoutState, window: &str) -> (uuid::Uuid, uui
 pub(crate) struct OpenWindows;
 
 impl WindowHost for OpenWindows {
+    fn can_open(&self) -> bool {
+        true
+    }
     fn open(&self, _label: &str) -> Result<(), String> {
         Ok(())
     }

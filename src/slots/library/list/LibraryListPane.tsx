@@ -26,7 +26,7 @@ import { pathKey } from '../../../lib/libraryPath'
 import { isNoAnswer } from '../../../lib/refusalCode'
 import { useUnsavedKeys, watchDrafts } from '../../../components/preset/draftSummary'
 import type { LibrarySortColumn } from '../libraryActions'
-import { invalidateLibrary, useLibraryFolders, useLibraryList } from '../libraryQueries'
+import { invalidateLibrary, readErrorText, useLibraryFolders, useLibraryList } from '../libraryQueries'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
 import { attachListKeys, registerListCommands } from './listCommands'
@@ -724,7 +724,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
           )}
           {list.error && (
             <p data-library-list-read-failure="" className="m-0 shrink-0 text-muted wrap-anywhere">
-              {t('libraryList.readFailed', { err: list.error.message })}
+              {t('libraryList.readFailed', { err: readErrorText(list.error) })}
             </p>
           )}
           {unsearched.map(row => {

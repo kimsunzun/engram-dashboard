@@ -1560,7 +1560,7 @@ function dragOver(types: string[]): Event {
 describe('WindowLayout — tab drag wiring', () => {
   beforeEach(() => {
     stripWidth = 800
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false }) as MediaQueryList))
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList))
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -1730,7 +1730,7 @@ describe('WindowLayout — tab drag wiring', () => {
     fireDrag('dragenter', { x: 5, y: 300 })
     expect(guideShown()).toBe(true)
     render(
-      <Modal testId="m" labelledBy="m-title">
+      <Modal testId="m" labelledBy="m-title" onBack={() => {}}>
         <p id="m-title">m</p>
       </Modal>,
     )

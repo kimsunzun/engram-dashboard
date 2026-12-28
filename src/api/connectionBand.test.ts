@@ -4,7 +4,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { setLanguage } from '../i18n'
 import { ko } from '../i18n/ko'
-import { bandText, bandView } from './connectionBand'
+import type { Band } from '../../src-tauri/bindings/Band'
+import type { PhoneLinkState } from '../../src-tauri/bindings/PhoneLinkState'
+import { PHONE_ID, phoneState } from '../slots/settings/phoneLink/testing/phoneLinkState'
+import type { ConnectionState } from './agentClient'
+import { bandText, bandView, phoneBandView, shownBand } from './connectionBand'
 
 const HEAD = 'Could not connect to the daemon.'
 const REFUSED = 'The daemon refused authentication from this app.'
@@ -47,6 +51,12 @@ describe('bandView · bandText', () => {
     expect(bandText(view!)).toBe(`${HEAD} ${text}`)
   })
 
+  it('no PC added = its own sentence without the failure head, and no start cause', () => {
+    const view = bandView({ kind: 'no_pc_added' }, 'cannot write to the folder')
+    expect(view).toEqual({ kind: 'no_pc_added', cause: null })
+    expect(bandText(view!)).toBe('No PC added yet.')
+  })
+
   it('no band = no view, even with a start cause', () => {
     expect(bandView(null, 'cannot write to the folder')).toBeNull()
   })
@@ -68,5 +78,69 @@ describe('the volume band', () => {
     expect(bandText(view!)).toBe(`${HEAD} ${en}`)
     setLanguage('ko')
     expect(bandText(view!)).toBe(`${ko.connection.head} ${ko.connection[key]}`)
+  })
+})
+
+// ADR-0554: a phone's page words its own link, never the daemon's; what each answer of the PC means there = table 5.1 of the phone link's design.
+describe('phoneBandView', () => {
+  const PLAIN: Band = { kind: 'not_connected', refused: false }
+  const says = (state: ConnectionState, band: Band | null, link: Partial<PhoneLinkState> = {}, pcSilent = false) => {
+    const view = phoneBandView(state, band, phoneState(link), pcSilent)
+    return view === null ? null : [view.kind, bandText(view)]
+  }
+
+  it.each<[string, ConnectionState, Band | null, Partial<PhoneLinkState>, [string, string] | null, boolean?]>([
+    ['connected', 'connected', null, {}, null],
+    ['no PC', 'down', { kind: 'no_pc_added' }, { pc: null }, ['no_pc_added', 'No PC added yet.']],
+    ['the first try', 'down', null, {}, ['connecting', 'Connecting to desk…']],
+    ['two tries failed', 'down', PLAIN, { failed_tries: 2 }, ['connecting', 'Connecting to desk…']],
+    ['a lost link', 'reconnecting', null, {}, ['reconnecting', 'Reconnecting…']],
+    ['a lost link, two tries failed', 'reconnecting', PLAIN, { failed_tries: 2 }, ['reconnecting', 'Reconnecting…']],
+    ['three tries failed', 'reconnecting', PLAIN, { failed_tries: 3 }, ['unreachable', 'Could not connect to desk. Check that the PC is on and Engram is running.']],
+    ['refused without a word about this phone', 'down', { kind: 'not_connected', refused: true }, {}, ['unreachable', 'Could not connect to desk. Check that the PC is on and Engram is running.']],
+    ['no network', 'reconnecting', PLAIN, { online: false, failed_tries: 9 }, ['offline', 'No internet connection.'], true],
+    ['Android sees no network and the link is up', 'connected', null, { online: false }, null],
+    ['Android has not said yet', 'down', null, { online: null }, ['connecting', 'Connecting to desk…']],
+    ['removed', 'down', { kind: 'not_added', removed: true }, {}, ['not_added', 'This phone was removed on the PC.']],
+    ['access off', 'down', { kind: 'access_off' }, {}, ['access_off', 'Phone access is turned off on the PC.']],
+    ['access off without a network', 'down', { kind: 'access_off' }, { online: false }, ['offline', 'No internet connection.'], true],
+    ['access off, said after Android saw no network', 'down', { kind: 'access_off' }, { online: false }, ['access_off', 'Phone access is turned off on the PC.'], false],
+    ['removed without a network', 'down', { kind: 'not_added', removed: true }, { online: false }, ['not_added', 'This phone was removed on the PC.'], true],
+    ['the phone is older', 'down', { kind: 'other_version', older: 'app' }, {}, ['other_version', 'Update Engram on this phone to connect.']],
+    ['the PC is older', 'down', { kind: 'other_version', older: 'pc' }, {}, ['other_version', 'Update Engram on the PC to connect.']],
+  ])('%s', (_name, state, band, link, expected, pcSilent) => {
+    expect(says(state, band, link, pcSilent)).toEqual(expected)
+  })
+
+  it('no network while the link still reads as up is said once the PC is silent too, and never with a network', () => {
+    expect(says('connected', null, { online: false }, true)).toEqual(['offline', 'No internet connection.'])
+    expect(says('connected', null, { online: true }, true)).toBeNull()
+  })
+
+  it.each<[string, Partial<PhoneLinkState>]>([
+    ['', {}],
+    [', also when Android sees no network but the PC answered since', { online: false }],
+  ])('waiting to be added says how, with the ID to look for%s', (_when, link) => {
+    const [kind, text] = says('down', { kind: 'not_added', removed: false }, link)!
+    expect(kind).toBe('not_added')
+    expect(text).toMatch(/^Waiting for the PC to add this phone\. On the PC, open Settings › PC connection, turn on “Allow phones to connect”/)
+    expect(text.endsWith(PHONE_ID)).toBe(true)
+  })
+
+  it('an endpoint that failed is the phone\'s own trouble, with its reason', () => {
+    expect(says('down', PLAIN, { endpoint: 'failed', endpoint_error: 'no key', failed_tries: 5 })).toEqual([
+      'link_failed',
+      'The connection could not be started on this phone. no key',
+    ])
+  })
+
+  it('never speaks of a daemon', () => {
+    const bands: (Band | null)[] = [null, PLAIN, { kind: 'not_connected', refused: true }, { kind: 'not_added', removed: false }, { kind: 'access_off' }, { kind: 'other_version', older: null }]
+    for (const band of bands) expect(says('down', band)![1]).not.toMatch(/daemon/i)
+  })
+
+  it('a PC has no such side and keeps its own words', () => {
+    expect(shownBand('down', PLAIN, 'why', { link: null, pcSilent: false })).toEqual(bandView(PLAIN, 'why'))
+    expect(shownBand('down', PLAIN, 'why', { link: phoneState(), pcSilent: false })?.kind).toBe('connecting')
   })
 })

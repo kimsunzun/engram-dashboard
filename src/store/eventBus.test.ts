@@ -55,6 +55,7 @@ function stubClient() {
       heard.harnesses = cb
       return () => {}
     },
+    onDaemonReplaced: off,
     onRuntimeChanged: (cb: (reading: RuntimeReading) => void) => {
       heard.runtime = cb
       return () => {}

@@ -1,15 +1,31 @@
 //! The running peer link — [`PeerLink`]: the trust operations over the peer state ([`PeerStore`]), the link endpoint's lifecycle, the
 //!   accept gate, one transport registry of PeerWire links (dialing handles and accepted links) and the state `peer.list` and the app read.
+//!   The endpoint serves two protocols: the link between PCs, whose links live here, and the phones' ([`PHONE_LINK_PROTOCOL`]), whose links
+//!   are accepted here and handed to the daemon's connection server (`link::client`).
 //!
-//! Lifecycle (ADR-0389, ADR-0463): the endpoint runs only while the peer status is ready (a loaded key, the identity not held by another
-//!   copy, a verified list), the switch is on and at least one connection method is on — whether or not a PC is listed. Every trust
-//!   operation re-publishes the state and the runtime brings the endpoint up, tears it down (the switch going off closes the links with
-//!   the short [`FLUSH`]; the list and the key stay), or restarts it when the identity or what the endpoint is built from changed
+//! Lifecycle (ADR-0389, ADR-0463, ADR-0552): the endpoint runs only while the peer status is ready (a loaded key, the identity not held by
+//!   another copy, a verified list), PCs or phones may link and at least one connection method is on — whether or not anything is listed.
+//!   Every trust operation re-publishes the state and the runtime brings the endpoint up, tears it down (the last switch going off closes the
+//!   links with the short [`FLUSH`]; the list and the key stay), or restarts it when the identity or what the endpoint is built from changed
 //!   ([`Want`]: the methods, the bound port, the active helper servers) — ★a rename on the same network is applied live, never a
 //!   restart★. Building it runs the link adapter's check of the active helper URLs first — ★a refused URL is an endpoint error, never a
 //!   fallback to n0's servers★ — and a bind failure (e.g. the port in use) is retried every [`BIND_RETRY`] (right after a restart, first
 //!   quickly for about 3 s). The link book's duplicate evidence survives a restart. While the identity is only transiently unreadable,
 //!   held by another copy, or the list file could not be read, the store is retried with a backoff.
+//!
+//! ★PCs off while phones keep the endpoint up★ is, for the PCs, the endpoint's end ([`Actor::stop_pcs`]): their links close with the same flush,
+//!   nothing is dialed, their protocol is not offered any more, and one that still reaches the gate is told "going away" and makes no row. The
+//!   rows there are of either kind are not shown while that kind may not link. A link of a PC stands on the switch and the list since it was let in,
+//!   not on what they say when the actor looks ([`super::gate::PcCuts`]): off and on again closes it all the same.
+//!   The phones' protocol is offered as long as the endpoint runs, whatever their switch says: a listed phone is told that access is off.
+//!
+//! ★A phone's rights end in memory before a link is cut and before a file is written★ (ADR-0552 decision 6): a removal and access going off
+//!   narrow the published list, then mark the phone's admissions, then save ([`PeerLink::remove_phone`], [`PeerLink::switch_phones_off`]). The
+//!   accept gate goes the other way round, it enters the admission and then asks the list ([`Core::gate_phone`]): whichever comes first, the link
+//!   is refused or marked, and what the gate decided stays with that one admission to its end.
+//! ★An endpoint that is to go down or restart lets nobody in from the moment that is decided★: the change is published as under way, every
+//!   admission is marked, then it is saved ([`Core::leave`]). The gate of an endpoint asks whether what is published still wants that endpoint
+//!   ([`Published::keeps`]), so it stays shut until the actor closed it, and opens again when the save failed. [`Actor::teardown`] marks once more.
 //!
 //! Around a running endpoint: its same-network events fill the nearby list ([`super::nearby`]; subscribed right after the bind, cleared
 //!   with the endpoint) and, like the refused knocks at the accept gate, ring the change signal only through the network ring limiter
@@ -40,35 +56,39 @@
 //!   in the copies, where a directory frame's link is checked — applying a frame never holds the link book.
 //! - A PC's directory copy follows the PC, not a link: it is kept while the PC is offline (shown `disconnected`), dropped when the PC
 //!   leaves the trusted list.
-//! - Lock order: the store lock before the verdict gate's write side, then the published state and the copies (a removal; a verdict holds
+//! - Lock order: the store lock before the addresses book (a removal's clean-up) and before the verdict gate's write side, then the published state and the copies (a removal; a verdict holds
 //!   the gate's read side over the trust check, the link book and the mail kernel's lock); the publisher before the routes; the link book
 //!   before the copies (the rows); the store lock before the entry tokens; the addresses file's write lock before the addresses book. ★The
 //!   published state is innermost★: trust is read again under the refused-knock list, the link book, the copies, the publisher and the
 //!   addresses book, and nothing takes a lock while holding the published state. The knock list and the addresses book otherwise, the
 //!   nearby list, the link paths, the endpoint view, the network ring limiter, the in-flight counts, the receive and overdue queues and the resync state
 //!   are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's checks of directory rows run before
-//!   the copies' lock is taken — again under it when this PC's agent ids changed in between.
+//!   the copies' lock is taken — again under it when this PC's agent ids changed in between. The connected phones' lock, the
+//!   PCs' cuts and the book of admissions are leaves; an admission's mark is held open over the connected phones' lock and the addresses book
+//!   ([`Core::linked`]), and nothing marks under those.
 //!
 //! Not here: who may call which operation and asking a human (approvals), `peer.*` commands, and what mail means to the agents (the
 //!   daemon's host behind [`MailInbox`]).
 
-// ADR-0388, ADR-0389, ADR-0390, ADR-0391, ADR-0401, ADR-0411
+// ADR-0388, ADR-0389, ADR-0390, ADR-0391, ADR-0401, ADR-0411, ADR-0552
 
-use std::collections::HashMap;
+use std::any::Any;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use engram_dashboard_base::sync::{lock, read, write};
+use engram_dashboard_protocol::{LAN_SERVICE, PHONE_LINK_MAX_MESSAGE_BYTES, PHONE_LINK_PROTOCOL};
 use engram_dashboard_transport::iroh::{
     self as adapter, IrohAcceptPolicy, IrohConfig, IrohDialer, IrohEndpoint, IrohListener,
-    LanConfig, LanEvent, LinkPath, LinkPaths,
+    IrohProtocol, LanConfig, LanEvent, LinkPath, LinkPaths,
 };
 use engram_dashboard_transport::{
     with_deadline, Accepted, Address, Clock, CloseCode, DialFailure, Dialer, GaveUpReason,
-    Generation, Inbox, Incoming, LinkError, LinkRx, LinkTx, Listener, Peer, PeerId as Label,
-    PeerState, Policy, ReconnectPolicy, Registry, SystemClock, TransportEvent,
+    Generation, Inbox, Incoming, LinkError, LinkRefusal, LinkRx, LinkTx, Listener, Pass, Peer,
+    PeerId as Label, PeerState, Policy, ReconnectPolicy, Registry, SystemClock, TransportEvent,
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -77,7 +97,7 @@ use tokio::task::JoinHandle;
 use super::addrs::{self, AddrBook};
 use super::book::{Action, CloseAs, Dir, LinkBook, LinkKey, Online, Warning};
 use super::directory::{sort, Applied, Copies, DirectoryBell, Publish, Publisher, Report};
-use super::gate::{Knock, Knocks, LogLine, NetRing, NotIgnored, Ring};
+use super::gate::{Knock, Knocks, LogLine, NetRing, NotIgnored, PcCuts, Ring, Visitor};
 use super::handshake::{HandshakeNotes, PeerHandshake, Role};
 use super::id::PeerId;
 use super::identity::Secret;
@@ -86,15 +106,20 @@ use super::mail::{
     MAIL_DEADLINE, MAX_MAIL_BYTES, MAX_MAIL_ROWS, MAX_OVERDUE_RUNNING, MAX_OVERDUE_WAITING,
 };
 use super::nearby::{Nearby, NearbyPc};
-use super::store::{NotRunning, PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
+use super::store::{
+    NotRunning, PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval, Regenerated, Removal,
+    SavedPhones, ShownList,
+};
 use super::trusted::{
-    check_helpers, lan_name, Helper, ListRefusal, NetworkPatch, NetworkSettings, Permission,
-    TrustedPeer,
+    check_helpers, lan_name, Helper, NetworkPatch, NetworkSettings, Permission, TrustedPeer,
+    TrustedPhone,
 };
 use super::wire::{
     encoded_len, DirAgent, DirDelta, DirSnapshot, Instance, Mail, MailVerdict, PeerMsg, PeerWire,
     ALPN, MAX_FRAME_BYTES, PEER_WIRE_VERSION,
 };
+use crate::link::client::{refusal, PhoneGate, Phones};
+use crate::phone::admission::{Admission, Mark, PhoneCut};
 
 /// A bind that failed is tried again after this.
 pub(crate) const BIND_RETRY: Duration = Duration::from_secs(60);
@@ -137,13 +162,16 @@ const LAN_INBOX_CAP: usize = 64;
 /// The answer when the actor did not take a `peer.redial` within [`REDIAL_WAIT`] (it may be tearing an endpoint down) — nothing was done.
 pub(crate) const LINK_BUSY: &str = "the peer link is busy (it may be restarting after a network change) — nothing was done; retry in a few seconds";
 
-/// The refusal of an ignore of a listed PC — nothing was changed.
-pub(crate) fn trusted_not_ignored(id: &PeerId) -> String {
-    format!("PC {id} is on the trusted list — only a PC that tried to link without being on it can be ignored; nothing was changed (peer.remove removes a trusted PC)")
+/// The refusal of an ignore of a listed PC or phone — nothing was changed.
+pub(crate) fn trusted_not_ignored(visitor: Visitor, id: &PeerId) -> String {
+    match visitor {
+        Visitor::Pc => format!("PC {id} is on the trusted list — only a PC that tried to link without being on it can be ignored; nothing was changed (peer.remove removes a trusted PC)"),
+        Visitor::Phone => format!("{id} is on the trusted list — only a phone that asked to connect without being on it can be ignored; nothing was changed (phone.remove removes a phone)"),
+    }
 }
 
 /// The refusal of an ignore past [`super::gate::MAX_IGNORED`] — nothing was changed.
-pub(crate) const IGNORED_FULL: &str = "too many PCs are ignored this run — nothing was changed; restarting the daemon clears the list";
+pub(crate) const IGNORED_FULL: &str = "too many PCs and phones are ignored this run — nothing was changed; restarting the daemon clears the list";
 
 /// The publisher waits this long after a ring before it recomputes, so a burst of changes is one delta.
 const COALESCE: Duration = Duration::from_millis(250);
@@ -157,16 +185,29 @@ const DIR_WARN_WINDOW: Duration = Duration::from_secs(60);
 /// The logical dial address of a listed PC — resolved to its key and current direct address at each dial ([`PeerDialer`]).
 const DIAL_PREFIX: &str = "peer:";
 
-/// Engram's own mDNS service — only Engram PCs see each other on the same network.
-// ADR-0465
-const LAN_SERVICE: &str = "engram-peer";
+/// `1` = the peer link of this dev daemon stays on this machine: bound to 127.0.0.1 and dialing nothing else, with no relay, no lookup server and no announcement, whatever its settings say. For an
+/// emulator on the same PC, which reaches its loopback. ★Read in debug builds only★ — a release build has neither the name nor the way.
+#[cfg(debug_assertions)]
+const ENV_LOOPBACK: &str = "ENGRAM_DEV_PEER_LOOPBACK";
+
+fn loopback_asked(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    #[cfg(debug_assertions)]
+    let asked = env(ENV_LOOPBACK).is_some_and(|value| value == "1");
+    #[cfg(not(debug_assertions))]
+    let asked = {
+        let _ = env;
+        false
+    };
+    asked
+}
 
 /// How the endpoint binds, and what this machine is called.
 #[derive(Debug, Clone)]
 pub(crate) struct LinkSettings {
     /// The dev build's default port (data root `.engram-dev`) instead of release's.
     pub(crate) dev: bool,
-    /// Bind 127.0.0.1 only — in-process tests (nothing leaves the machine, no firewall prompt).
+    /// Bind 127.0.0.1 only and contact nothing outside — in-process tests and a dev daemon that asks for it ([`loopback_asked`]): nothing leaves the machine, no
+    ///   firewall prompt.
     pub(crate) loopback_only: bool,
     /// The OS computer name, read once at start — the LAN name's default ([`lan_name`]); `None` = unknown.
     pub(crate) computer_name: Option<String>,
@@ -175,6 +216,10 @@ pub(crate) struct LinkSettings {
 impl LinkSettings {
     /// A daemon's settings — the dev port in debug builds, which are the ones that run on `.engram-dev`.
     pub(crate) fn daemon() -> Self {
+        Self::daemon_in(|name| std::env::var_os(name))
+    }
+
+    fn daemon_in(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         let computer_name = match engram_dashboard_platform::account::computer_name() {
             Ok(name) => Some(name),
             Err(e) => {
@@ -184,7 +229,7 @@ impl LinkSettings {
         };
         Self {
             dev: Self::dev_build(),
-            loopback_only: false,
+            loopback_only: loopback_asked(env),
             computer_name,
         }
     }
@@ -198,7 +243,7 @@ impl LinkSettings {
 /// The endpoint as `peer.list` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EndpointView {
-    /// Not running — the switch or every connection method is off, or the peer status keeps the feature off (the status says which).
+    /// Not running — both switches or every connection method are off, or the peer status keeps the feature off (the status says which).
     Off,
     /// Running on these sockets.
     Up {
@@ -230,6 +275,15 @@ pub(crate) struct PeerRow {
     pub(crate) last_connected_ms: Option<i64>,
     /// How its live link runs now — `None` while it is not online or iroh has not said yet; ★never read as "over a relay"★.
     pub(crate) path: Option<LinkPath>,
+}
+
+/// One listed phone as `peer.list` and `phone.list` show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PhoneRow {
+    pub(crate) phone: TrustedPhone,
+    pub(crate) connected: bool,
+    /// The last time it was let in, in milliseconds since the Unix epoch — `None` = never.
+    pub(crate) last_connected_ms: Option<i64>,
 }
 
 /// The daemon's side of mail and the directory, handed to [`PeerLink::start`].
@@ -272,20 +326,25 @@ pub(crate) struct PeerSnapshot {
     pub(crate) computer_name: Option<String>,
     pub(crate) endpoint: EndpointView,
     pub(crate) peers: Vec<PeerRow>,
-    /// PCs refused at the accept gate this run, most recent first — never a listed one.
+    pub(crate) phones: Vec<PhoneRow>,
+    /// While the adopt question is open: per machine id, the phones its identity would let in ([`PeerStore::saved_phones`]).
+    pub(crate) saved_phones: BTreeMap<String, SavedPhones>,
+    /// While the list waits to be accepted: the list a yes would take ([`PeerStore::list_to_accept`]).
+    pub(crate) list_to_accept: Option<ShownList>,
+    /// PCs and phones refused at the accept gate this run, most recent first — never a listed one, and none of a kind that may not link now.
     pub(crate) knocks: Vec<Knock>,
-    /// PCs ignored this run (`peer.ignore`) — they tried to link too ([`PeerSnapshot::knocked`]).
-    pub(crate) ignored: Vec<PeerId>,
+    /// Every PC that tried to link while not listed this run, one without a row in `knocks` included: ignored since, or PCs may not link now.
+    pub(crate) tried_pcs: Vec<PeerId>,
     /// Engram PCs on the same network, this PC and the listed PCs left out, most recently heard first — empty unless the endpoint
-    ///   runs with Same network on.
+    ///   runs with Same network on and PCs may link.
     pub(crate) nearby: Vec<NearbyPc>,
 }
 
 impl PeerSnapshot {
-    /// Whether `id` tried to link while not listed this run — a row, or ignored since.
+    /// Whether the PC `id` tried to link while not listed this run.
     // ADR-0506 decision 4: ignoring a PC does not erase that it tried to link (the add question's note).
     pub(crate) fn knocked(&self, id: &PeerId) -> bool {
-        self.knocks.iter().any(|knock| knock.id == *id) || self.ignored.contains(id)
+        self.tried_pcs.contains(id)
     }
 }
 
@@ -295,7 +354,14 @@ struct Published {
     status: PeerStatus,
     id: Option<PeerId>,
     peers: Vec<TrustedPeer>,
+    phones: Vec<TrustedPhone>,
+    saved_phones: BTreeMap<String, SavedPhones>,
+    list_to_accept: Option<ShownList>,
+    /// The store has something to try again ([`PeerStore::retries`]).
+    retries: bool,
     network: Option<NetworkSettings>,
+    /// An operation under way ends the running endpoint ([`Core::leave`]) — cleared when the operation is published.
+    leaving: bool,
     /// A copy of the identity secret for the endpoint — zeroed when the last copy goes.
     key: Option<Arc<Secret>>,
     lock_note: Option<String>,
@@ -307,7 +373,12 @@ impl Published {
             status: store.status(),
             id: store.id(),
             peers: store.peers().to_vec(),
+            phones: store.phones().to_vec(),
+            saved_phones: store.saved_phones().clone(),
+            list_to_accept: store.list_to_accept(),
+            retries: store.retries(),
             network: store.network().cloned(),
+            leaving: false,
             key: store
                 .secret()
                 .map(|secret| Arc::new(Secret::from_bytes(*secret.expose()))),
@@ -315,7 +386,8 @@ impl Published {
         }
     }
 
-    /// A listed PC that may link now — only while the feature runs, and only with the `mail` permission.
+    /// A listed PC, trusted while the feature runs, and only with the `mail` permission. Whether PCs may link at all now is
+    ///   [`Published::pcs_may_link`]'s: what a PC sent before the switch went off still counts while its links flush.
     fn trusted(&self, id: &PeerId) -> Option<&TrustedPeer> {
         if self.status != PeerStatus::Ready {
             return None;
@@ -325,11 +397,60 @@ impl Published {
             .find(|p| p.id == *id && p.permission == Permission::Mail)
     }
 
+    fn pcs_may_link(&self) -> bool {
+        self.network
+            .as_ref()
+            .is_some_and(NetworkSettings::pcs_may_link)
+    }
+
+    /// May the phone `id` link now? A phone counts only while the feature runs; until it does again it is told to come back, never that it
+    ///   was removed.
+    // ADR-0552 decision 3, ADR-0554 decision 1
+    fn phone_may_link(&self, id: &PeerId) -> Result<(), PhoneCut> {
+        let Some(network) = self
+            .network
+            .as_ref()
+            .filter(|_| self.status == PeerStatus::Ready)
+        else {
+            return Err(PhoneCut::GoingAway);
+        };
+        if !self.phones.iter().any(|phone| phone.id == *id) {
+            return Err(PhoneCut::NotAdded);
+        }
+        if !network.phones_may_link() {
+            return Err(PhoneCut::AccessOff);
+        }
+        Ok(())
+    }
+
+    /// May this kind link at all now?
+    fn lets_in(&self, visitor: Visitor) -> bool {
+        self.network.as_ref().is_some_and(|network| match visitor {
+            Visitor::Pc => network.pcs_may_link(),
+            Visitor::Phone => network.phones_may_link(),
+        })
+    }
+
+    /// Is the endpoint built from `endpoint` still the wanted one? Not from the moment an operation that ends it began.
+    fn keeps(&self, endpoint: &Want, dev: bool) -> bool {
+        !self.leaving && self.want(dev).as_ref() == Some(endpoint)
+    }
+
+    /// A key on either list.
+    fn lists(&self, id: &PeerId) -> bool {
+        self.peers.iter().any(|peer| peer.id == *id)
+            || self.phones.iter().any(|phone| phone.id == *id)
+    }
+
     /// What the endpoint should be built from — `None` = no endpoint (`dev` = the dev build's default port).
-    // ADR-0463 decision 1: the switch and a method, whether or not a PC is listed.
     fn want(&self, dev: bool) -> Option<Want> {
-        let network = self.network.as_ref()?;
-        if self.status != PeerStatus::Ready || self.key.is_none() || !network.runs() {
+        self.want_with(self.network.as_ref()?, dev)
+    }
+
+    /// [`Published::want`] with other settings.
+    // ADR-0463 decision 1: a switch and a method, whether or not anything is listed.
+    fn want_with(&self, network: &NetworkSettings, dev: bool) -> Option<Want> {
+        if self.status != PeerStatus::Ready || self.key.is_none() || !network.endpoint_runs() {
             return None;
         }
         Some(Want {
@@ -341,18 +462,20 @@ impl Published {
         })
     }
 
-    /// Why the link is not running, from the saved settings — no saved settings count as down.
+    /// Why the link with other PCs is not running, from the saved settings — no saved settings count as down.
     // ADR-0519
     fn not_running(&self) -> NotRunning {
         match &self.network {
-            Some(network) if !network.runs() => NotRunning::Off,
+            Some(network) if !(network.pcs_may_link() && network.endpoint_runs()) => {
+                NotRunning::Off
+            }
             _ => NotRunning::Down,
         }
     }
 }
 
-/// What the running endpoint is built from — a change restarts it. ★Only what the endpoint uses★: a value kept while its method is off
-///   and the LAN name (renamed live) are not here, so changing them restarts nothing.
+/// What the running endpoint is built from — a change restarts it. ★Only what the endpoint uses★: a value kept while its method is off,
+///   the LAN name (renamed live) and who may link ([`Running::pcs`]) are not here, so changing them restarts nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Want {
     id: PeerId,
@@ -361,6 +484,15 @@ struct Want {
     relay: Option<Helper>,
     address_lookup: Option<Helper>,
     lan: bool,
+}
+
+/// What the accept gate decided about one link. It goes with that link to the actor ([`Accepted::take_pass`]), so what ends the decision in between
+///   ends the link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LetIn {
+    /// Let in at this number of [`PcCuts`].
+    Pc(u64),
+    Phone(Admission),
 }
 
 /// The actor's mailbox. What comes from an endpoint or its links carries that endpoint's `epoch` — the actor drops a message of another
@@ -459,6 +591,8 @@ struct Core {
     published: RwLock<Arc<Published>>,
     book: Arc<Mutex<LinkBook>>,
     knocks: Mutex<Knocks>,
+    /// What ended links with other PCs this run.
+    pc_cuts: Mutex<PcCuts>,
     /// When the network's changes may ring the change signal ([`Core::ring_network`]).
     net_ring: Mutex<NetRing>,
     /// How each PC with an open link is reached, as the actor last read it ([`Actor::read_paths`]).
@@ -503,6 +637,10 @@ struct Core {
     in_flight: Mutex<HashMap<PeerId, usize>>,
     /// [`IN_FLIGHT_CAP`] (tests lower it).
     in_flight_cap: std::sync::atomic::AtomicUsize,
+    /// The phones' admissions and the door they are handed to.
+    phones: Phones,
+    /// The greeted links of the phones, by their admission's number.
+    linked_phones: Mutex<HashMap<u64, (PeerId, Mark)>>,
     /// Inbound mail per PC (module head).
     inbound: Mutex<HashMap<PeerId, Inbound<Reply>>>,
     /// Draws each receive queue's and overdue queue's generation.
@@ -523,6 +661,9 @@ struct Core {
     /// Tests: endpoints brought up so far.
     #[cfg(test)]
     bring_ups: std::sync::atomic::AtomicU64,
+    /// Tests: links the accept gates let in so far.
+    #[cfg(test)]
+    let_in: std::sync::atomic::AtomicU64,
     /// Tests: dial attempts per PC, and the PCs nudged to dial now by an address change.
     #[cfg(test)]
     dials: Mutex<HashMap<PeerId, u64>>,
@@ -534,6 +675,12 @@ struct Core {
     /// Tests: the next applied add, once published, tells `reached` and waits for `release` before [`PeerLink::added`] runs.
     #[cfg(test)]
     added_hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Tests: the next removal, once it released the store lock, tells `reached` and waits for `release` before it goes on.
+    #[cfg(test)]
+    removed_hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Tests: the next pass of [`Actor::reconcile`], once it read the published state, tells `reached` and waits for `release`.
+    #[cfg(test)]
+    reconcile_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     /// Tests: the next endpoint start, once its bind succeeded, tells `reached` and waits for `release` before it goes on.
     #[cfg(test)]
     bind_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -619,7 +766,17 @@ impl Core {
 
     /// Re-publishes the store's state (the store lock is held by the caller) and tells the actor.
     fn publish(&self, store: &PeerStore) {
-        *write(&self.published) = Arc::new(Published::of(store));
+        let next = Published::of(store);
+        let pcs_ended = {
+            let mut published = write(&self.published);
+            let ended = published.lets_in(Visitor::Pc) && !next.lets_in(Visitor::Pc);
+            *published = Arc::new(next);
+            ended
+        };
+        // Before the actor hears of it: it closes what stood until now even when the switch is on again by the time it looks.
+        if pcs_ended {
+            lock(&self.pc_cuts).switched_off();
+        }
         let _ = self.tx.send(Msg::Changed);
         self.bump();
     }
@@ -630,11 +787,9 @@ impl Core {
         {
             // ADR-0390 d4: waits for a verdict being applied, so none of this PC's is applied after the revocation.
             let _verdicts = write(&self.verdict_gate);
-            let mut published = write(&self.published);
-            let mut next = Published::clone(&published);
-            next.peers.retain(|p| p.id != *id);
-            *published = Arc::new(next);
+            self.narrow(|published| published.peers.retain(|p| p.id != *id));
         }
+        lock(&self.pc_cuts).removed(*id);
         // ADR-0391: its directory copy goes with it; its waiting mail and overdue reports are not run.
         lock(&self.copies).drop_node(id);
         lock(&self.inbound).remove(id);
@@ -717,6 +872,7 @@ impl Core {
         let paths = lock(&self.paths).clone();
         let book = lock(&self.book);
         let copies = lock(&self.copies);
+        let pcs_may_link = published.pcs_may_link();
         published
             .peers
             .iter()
@@ -725,6 +881,8 @@ impl Core {
                 let online = match endpoint {
                     EndpointView::Error(_) => Online::EndpointError,
                     EndpointView::Off => Online::Offline,
+                    // Phones alone keep it up.
+                    EndpointView::Up { .. } if !pcs_may_link => Online::Offline,
                     EndpointView::Up { .. } => book.online(&peer.id),
                 };
                 PeerRow {
@@ -742,14 +900,36 @@ impl Core {
             .collect()
     }
 
-    /// A link with `node` came up now — its time goes to the addresses file (while it is listed).
+    /// The rows of the listed phones.
+    fn phone_rows(&self, published: &Published) -> Vec<PhoneRow> {
+        // Copied out: a mark is not looked at under this lock (module head).
+        let links: Vec<(PeerId, Mark)> = lock(&self.linked_phones).values().cloned().collect();
+        // A cut link is cleaned up a moment later, by when the phone may be listed again.
+        let connected: HashSet<PeerId> = links
+            .into_iter()
+            .filter(|(_, mark)| mark.get().is_none())
+            .map(|(phone, _)| phone)
+            .collect();
+        let addrs = lock(&self.addrs);
+        published
+            .phones
+            .iter()
+            .map(|phone| PhoneRow {
+                phone: phone.clone(),
+                connected: connected.contains(&phone.id),
+                last_connected_ms: addrs.last_connected_ms(&phone.id),
+            })
+            .collect()
+    }
+
+    /// A link with the PC or phone `node` came up now — its time goes to the addresses file (while it is listed).
     fn note_link_up(self: &Arc<Self>, node: PeerId) {
         let at_ms = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let noted = {
             let mut addrs = lock(&self.addrs);
-            let listed = self.is_listed(&node);
+            let listed = self.published().lists(&node);
             if listed {
                 addrs.note_link_up(node, at_ms);
             }
@@ -769,6 +949,14 @@ impl Core {
 
     fn is_listed(&self, node: &PeerId) -> bool {
         self.published().peers.iter().any(|p| p.id == *node)
+    }
+
+    /// Changes the published state in memory alone, ahead of the store; [`Core::publish`] follows with the store's.
+    fn narrow(&self, take: impl FnOnce(&mut Published)) {
+        let mut published = write(&self.published);
+        let mut next = Published::clone(&published);
+        take(&mut next);
+        *published = Arc::new(next);
     }
 
     /// Writes the addresses file on the blocking pool (disk).
@@ -835,30 +1023,121 @@ impl Core {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// The accept gate (`accept_if`): a listed PC with the `mail` permission passes; anyone else is refused before any stream, recorded
-    ///   as a row unless ignored, and logged (throttled).
-    // ADR-0390 d3
-    fn gate(&self, key: &[u8; 32]) -> bool {
-        let id = PeerId::from_bytes(*key);
-        if self.is_trusted(&id) {
-            return true;
+    /// The accept gate (`accept_if`) of the endpoint built from `endpoint`: [`Core::gate`], and that endpoint is not on its way out. ★Asked last★: an
+    ///   operation that ends it shuts this gate before it marks the phones ([`Core::leave`]), and the phone is entered by now.
+    // ADR-0552 decision 6
+    fn gate_of(
+        &self,
+        endpoint: &Want,
+        key: &[u8; 32],
+        protocol: &[u8],
+    ) -> Result<LetIn, LinkRefusal> {
+        let let_in = self.gate(key, protocol)?;
+        let stopping = self.stopped.load(std::sync::atomic::Ordering::Acquire);
+        if stopping || !self.published().keeps(endpoint, self.settings.dev) {
+            return Err(LinkRefusal::GoingAway);
         }
+        #[cfg(test)]
+        self.let_in
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(let_in)
+    }
+
+    /// Asked before any stream with the key and the protocol the TLS handshake proved. ★Each protocol asks its own list★: a PC's key passes
+    ///   nothing on the phones' protocol and the other way round.
+    // ADR-0390 d3, ADR-0552 decision 1
+    fn gate(&self, key: &[u8; 32], protocol: &[u8]) -> Result<LetIn, LinkRefusal> {
+        let id = PeerId::from_bytes(*key);
+        if protocol == PHONE_LINK_PROTOCOL {
+            self.gate_phone(id).map(LetIn::Phone)
+        } else {
+            self.gate_pc(id).map(LetIn::Pc)
+        }
+    }
+
+    /// A listed PC with the `mail` permission passes; anyone else is refused, recorded as a row unless ignored, and logged (throttled).
+    ///   While PCs may not link every one is told to come back later and none makes a row.
+    fn gate_pc(&self, id: PeerId) -> Result<u64, LinkRefusal> {
+        // Drawn before the list is asked: what ends this link later is recorded after it.
+        let since = lock(&self.pc_cuts).now();
+        let published = self.published();
+        if !published.pcs_may_link() {
+            return Err(LinkRefusal::GoingAway);
+        }
+        if published.trusted(&id).is_some() {
+            return Ok(since);
+        }
+        self.refuse_unlisted(Visitor::Pc, id);
+        Err(LinkRefusal::NotAccepted)
+    }
+
+    /// A listed phone passes while phone access is on. An unlisted one is refused as not added and, with access on, recorded as a row. ★The admission is
+    ///   entered first, then the list is asked★ (module head).
+    // ADR-0554 decision 1: "access off" is told to listed phones only — a stranger learns nothing about the switch.
+    fn gate_phone(&self, id: PeerId) -> Result<Admission, LinkRefusal> {
+        // ADR-0552 decision 2: no door yet, or the daemon is stopping — said here, before a stream: there may be no door left to say it.
+        if !self.phones.door.is_bound() || self.phones.admissions.is_closed() {
+            return Err(LinkRefusal::GoingAway);
+        }
+        let admission = self.phones.admissions.admit(id);
+        if let Err(why) = self.published().phone_may_link(&id) {
+            if why == PhoneCut::NotAdded {
+                self.refuse_unlisted(Visitor::Phone, id);
+            }
+            return Err(refusal::of(why));
+        }
+        // Cut since it was entered, though the list says yes again.
+        match admission.mark() {
+            Some(why) => Err(refusal::of(why)),
+            None => Ok(admission),
+        }
+    }
+
+    /// Records and logs a refusal of a key that is not on its protocol's list.
+    fn refuse_unlisted(&self, visitor: Visitor, id: PeerId) {
         let refusal = {
             let mut knocks = lock(&self.knocks);
             // ADR-0506: trust read again under the knock lock — an add publishes before its `forget` takes it (`PeerLink::add`), so a
-            //   listed PC never gets a row after that forget.
-            let listed = self.is_listed(&id);
-            knocks.knock(id, self.clock.now(), SystemTime::now(), listed)
+            //   listed PC never gets a row after that forget. ADR-0552: a key on the other list gets none either — it cannot be added.
+            let published = self.published();
+            let no_row = published.lists(&id) || !published.lets_in(visitor);
+            knocks.knock(visitor, id, self.clock.now(), SystemTime::now(), no_row)
         };
         // One log budget for every refusal (gate.rs head, ADR-0310 D9, ADR-0346 d5).
         if let LogLine::Now { folded, pcs } = refusal.line {
-            tracing::warn!(pc = %id, folded, folded_pcs = pcs, "a PC that is not on the trusted list tried to link — refused (not paired)");
+            tracing::warn!(visitor = visitor.word(), %id, folded, folded_ids = pcs, "a PC or phone that is not on its list tried to link — refused");
         }
         // ADR-0506 decision 1: rung after the row is recorded, so the copy built for that ring holds it; an ignored PC asks nothing.
         if refusal.recorded {
             self.ring_network();
         }
-        false
+    }
+
+    /// [`Core::leave`] when the endpoint will restart or go down with `next` as its settings — called right before they are saved.
+    fn leave_for(&self, next: &NetworkSettings) {
+        let published = self.published();
+        let dev = self.settings.dev;
+        let running = published.want(dev);
+        if running.is_some() && published.want_with(next, dev) != running {
+            self.leave();
+        }
+    }
+
+    /// An operation is about to end the running endpoint (the store lock is held): its gate lets nobody in from now on, then every phone's admission
+    ///   is marked. The publish that follows the operation decides: the endpoint is not wanted any more, or, when nothing was saved, its gate is
+    ///   open again and the phones only have to dial again.
+    // ADR-0552 decision 6
+    fn leave(&self) {
+        self.narrow(|published| published.leaving = true);
+        self.phones.admissions.cut_all(PhoneCut::GoingAway);
+    }
+
+    /// Drops the last addresses and link-up times of what is not listed. The list is read under the addresses lock, so an entry made since something
+    ///   was added is never taken for the old one's. Returns whether any went (then the file is due).
+    fn forget_unlisted_addrs(&self) -> bool {
+        let mut addrs = lock(&self.addrs);
+        let published = self.published();
+        addrs.retain(|id| published.lists(id))
     }
 
     /// A change the network made (a refusal's row, a batch of same-network events, a link that moved to another path) rings the change signal through [`NetRing`]: now,
@@ -892,19 +1171,51 @@ impl Core {
         }
     }
 
-    /// Drops the rows and ends the ignores of the PCs listed now (`only`: of that one, if listed now). The list is read under the
-    ///   knock lock, so a PC removed since — and ignored or refused again after the removal — keeps what it has (an add ends the
+    /// Drops the rows and ends the ignores of the PCs and phones listed now (`only`: of that one, if listed now). The list is read under
+    ///   the knock lock, so a PC removed since — and ignored or refused again after the removal — keeps what it has (an add ends the
     ///   ignore of its own PC before this, whatever ran since — [`PeerLink::added`]).
     fn forget_listed(&self, only: Option<&PeerId>) {
         let mut knocks = lock(&self.knocks);
         let published = read(&self.published);
-        for peer in published
-            .peers
-            .iter()
-            .filter(|peer| only.map_or(true, |id| peer.id == *id))
+        let peers = published.peers.iter().map(|peer| peer.id);
+        let phones = published.phones.iter().map(|phone| phone.id);
+        for listed in peers
+            .chain(phones)
+            .filter(|listed| only.map_or(true, |id| listed == id))
         {
-            knocks.forget(&peer.id);
+            knocks.forget(&listed);
         }
+    }
+}
+
+impl PhoneGate for Core {
+    fn may_link(&self, phone: &PeerId) -> Result<(), PhoneCut> {
+        self.published().phone_may_link(phone)
+    }
+
+    fn linked(self: Arc<Self>, admission: &Admission) -> Box<dyn Any + Send> {
+        let phone = *admission.phone();
+        lock(&self.linked_phones).insert(admission.number(), (phone, admission.mark_only()));
+        self.note_link_up(phone);
+        self.bump();
+        Box::new(LinkedPhone {
+            core: self,
+            number: admission.number(),
+        })
+    }
+}
+
+/// One greeted link of a phone — it counts as connected until it is cut or this is dropped.
+struct LinkedPhone {
+    core: Arc<Core>,
+    /// Its admission's number.
+    number: u64,
+}
+
+impl Drop for LinkedPhone {
+    fn drop(&mut self) {
+        lock(&self.core.linked_phones).remove(&self.number);
+        self.core.bump();
     }
 }
 
@@ -918,17 +1229,20 @@ pub(crate) struct PeerLink {
 impl PeerLink {
     /// Daemon start: loads this account's peer state from the daemon state folder, clears temp files a crash left, and starts the
     ///   runtime, which brings the endpoint up if the state allows. Loading runs on the blocking pool.
-    ///   With a `host`, the link carries mail and the agent directory.
+    ///   With a `host`, the link carries mail and the agent directory. `phones` = the daemon's one book of admissions and the door its
+    ///   server is bound to.
     pub(crate) async fn start(
         state_dir: PathBuf,
         settings: LinkSettings,
         host: Option<Host>,
+        phones: Phones,
     ) -> Result<Self, String> {
         Self::start_loading(
             move || PeerStore::open(state_dir),
             settings,
             Arc::new(SystemClock),
             host,
+            phones,
         )
         .await
     }
@@ -939,6 +1253,7 @@ impl PeerLink {
         settings: LinkSettings,
         clock: Arc<dyn Clock>,
         host: Option<Host>,
+        phones: Phones,
     ) -> Result<Self, String> {
         let store = tokio::task::spawn_blocking(move || {
             let store = load();
@@ -973,6 +1288,7 @@ impl PeerLink {
             store: Mutex::new(store),
             book: Arc::new(Mutex::new(LinkBook::new(own, nonce_seed()))),
             knocks: Mutex::new(Knocks::default()),
+            pc_cuts: Mutex::new(PcCuts::default()),
             net_ring: Mutex::new(NetRing::default()),
             paths: Mutex::new(HashMap::new()),
             entries: Mutex::new(HashMap::new()),
@@ -996,6 +1312,8 @@ impl PeerLink {
             routes: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             in_flight_cap: std::sync::atomic::AtomicUsize::new(IN_FLIGHT_CAP),
+            phones,
+            linked_phones: Mutex::new(HashMap::new()),
             inbound: Mutex::new(HashMap::new()),
             inbound_gen: std::sync::atomic::AtomicU64::new(0),
             overdue: Mutex::new(HashMap::new()),
@@ -1007,6 +1325,8 @@ impl PeerLink {
             #[cfg(test)]
             bring_ups: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
+            let_in: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
             dials: Mutex::new(HashMap::new()),
             #[cfg(test)]
             nudged: Mutex::new(Vec::new()),
@@ -1014,6 +1334,10 @@ impl PeerLink {
             teardown_hold: Mutex::new(None),
             #[cfg(test)]
             added_hold: Mutex::new(None),
+            #[cfg(test)]
+            removed_hold: Mutex::new(None),
+            #[cfg(test)]
+            reconcile_hold: Mutex::new(None),
             #[cfg(test)]
             bind_hold: Mutex::new(None),
             #[cfg(test)]
@@ -1096,6 +1420,7 @@ impl PeerLink {
         let published = self.core.published();
         let endpoint = lock(&self.core.endpoint).clone();
         let rows = self.core.rows(&published, &endpoint);
+        let phones = self.core.phone_rows(&published);
         let name = published.network.as_ref().and_then(|network| {
             lan_name(
                 network,
@@ -1109,10 +1434,23 @@ impl PeerLink {
             (knocks.list(), knocks.ignored())
         };
         // A row recorded before an add published stays until the add's `forget` — never shown.
-        knocks.retain(|knock| !published.peers.iter().any(|peer| peer.id == knock.id));
-        let nearby = lock(&self.core.nearby).list(|id| {
-            published.id == Some(*id) || published.peers.iter().any(|peer| peer.id == *id)
-        });
+        knocks.retain(|knock| !published.lists(&knock.id));
+        let tried_pcs = knocks
+            .iter()
+            .map(|knock| (knock.visitor, knock.id))
+            .chain(ignored)
+            .filter(|(visitor, _)| *visitor == Visitor::Pc)
+            .map(|(_, id)| id)
+            .collect();
+        // ADR-0552 decision 5: a row offers to add what could not connect then; it is shown again once its kind may link.
+        knocks.retain(|knock| published.lets_in(knock.visitor));
+        let nearby = if published.pcs_may_link() {
+            lock(&self.core.nearby).list(|id| {
+                published.id == Some(*id) || published.peers.iter().any(|peer| peer.id == *id)
+            })
+        } else {
+            Vec::new()
+        };
         PeerSnapshot {
             status: published.status.clone(),
             id: published.id,
@@ -1122,8 +1460,11 @@ impl PeerLink {
             computer_name: self.core.settings.computer_name.clone(),
             endpoint,
             peers: rows,
+            phones,
+            saved_phones: published.saved_phones.clone(),
+            list_to_accept: published.list_to_accept.clone(),
             knocks,
-            ignored,
+            tried_pcs,
             nearby,
         }
     }
@@ -1148,7 +1489,8 @@ impl PeerLink {
         if self.core.tx.is_closed() {
             return Err(PeerError::NotRunning(NotRunning::Down));
         }
-        if !matches!(*lock(&self.core.endpoint), EndpointView::Up { .. }) {
+        let up = matches!(*lock(&self.core.endpoint), EndpointView::Up { .. });
+        if !up || !self.core.published().pcs_may_link() {
             return Err(PeerError::NotRunning(self.core.published().not_running()));
         }
         let ask = Arc::new(RedialAsk::default());
@@ -1316,14 +1658,14 @@ impl PeerLink {
 
     /// This PC's ID, making the key on first need.
     pub(crate) fn ensure_identity(&self) -> Result<PeerId, PeerError> {
-        self.change(PeerStore::ensure_identity)
+        self.change("make this PC's key", None, PeerStore::ensure_identity)
     }
 
     /// Adds a PC; an applied add also re-arms every dialing handle the other side refused. Returns the entry token naming this insertion
     ///   ([`PeerLink::remove_entry`]).
     pub(crate) fn add(&self, peer: TrustedPeer) -> Result<String, PeerError> {
         let id = peer.id;
-        let added = self.change(|store| self.insert(store, peer));
+        let added = self.change("add a PC", Some(&id), |store| self.insert(store, peer));
         if added.is_ok() {
             #[cfg(test)]
             {
@@ -1359,31 +1701,119 @@ impl PeerLink {
         let _ = self.core.tx.send(Msg::Rearm);
     }
 
-    /// Ignores a PC that tried to connect until the daemon restarts ([`Knocks::ignore`]): its row goes and its later attempts record
+    /// Lets a phone in from now on, whatever its switch says then. Its row and an ignore of it end as with [`PeerLink::add`].
+    pub(crate) fn add_phone(&self, phone: TrustedPhone) -> Result<(), PeerError> {
+        let id = phone.id;
+        self.change("add a phone", Some(&id), |store| store.add_phone(phone))?;
+        // Only after the add is published, as in [`PeerLink::add`].
+        lock(&self.core.knocks).end_ignore(&id);
+        self.core.forget_listed(Some(&id));
+        Ok(())
+    }
+
+    /// Its links stay.
+    pub(crate) fn rename_phone(&self, id: &PeerId, name: String) -> Result<(), PeerError> {
+        self.change("rename a phone", Some(id), |store| {
+            store.rename_phone(id, name)
+        })
+    }
+
+    /// Removes a phone: its rights end first, then the list is saved — a refused save is in [`PhoneRemoval::saved`] and the phone stays
+    ///   out for this run.
+    pub(crate) fn remove_phone(&self, id: &PeerId) -> Result<PhoneRemoval, PeerError> {
+        self.refuse_if_stopped()?;
+        let forgotten;
+        let removed = {
+            let mut store = lock(&self.core.store);
+            // ADR-0552 decision 6: published, then marked, then saved (module head).
+            self.core
+                .narrow(|published| published.phones.retain(|phone| phone.id != *id));
+            self.core.phones.admissions.cut(id, PhoneCut::NotAdded);
+            let removed = store.remove_phone(id);
+            self.core.publish(&store);
+            // Under the store lock: added again, it starts without what is dropped here.
+            forgotten = removed.is_ok() && self.core.forget_unlisted_addrs();
+            removed
+        };
+        self.after_removal(forgotten);
+        if let Ok(PhoneRemoval { saved: Err(e), .. }) = &removed {
+            log_unsaved("remove a phone", Some(id), e);
+        }
+        removed
+    }
+
+    /// The disk part of a removal's clean-up, after the store lock.
+    fn after_removal(&self, forgotten: bool) {
+        #[cfg(test)]
+        {
+            let hold = lock(&self.core.removed_hold).take();
+            if let Some((reached, release)) = hold {
+                let _ = reached.send(());
+                let _ = release.recv();
+            }
+        }
+        if forgotten {
+            self.core.save_addrs();
+        }
+    }
+
+    /// Switches phone access on, through the same change as every network setting ([`PeerLink::patch_network`]).
+    pub(crate) fn switch_phones_on(&self) -> Result<NetworkSettings, PeerError> {
+        self.patch_network(&NetworkPatch {
+            phone_access: Some(true),
+            ..NetworkPatch::default()
+        })
+    }
+
+    /// Switches phone access off: every phone's rights end first, nothing is checked, then it is saved. The inner answer is the save's — a
+    ///   refused one leaves access off for this run.
+    pub(crate) fn switch_phones_off(&self) -> Result<Result<(), PeerError>, PeerError> {
+        self.refuse_if_stopped()?;
+        let mut store = lock(&self.core.store);
+        // ADR-0552 decision 6: published, then marked, then saved (module head).
+        self.core.narrow(|published| {
+            if let Some(network) = &mut published.network {
+                network.phone_access = false;
+            }
+        });
+        self.core.phones.admissions.cut_all(PhoneCut::AccessOff);
+        let saved = store.switch_phones_off();
+        self.core.publish(&store);
+        drop(store);
+        if let Ok(Err(e)) = &saved {
+            log_unsaved("switch phone access off", None, e);
+        }
+        saved
+    }
+
+    /// Ignores a PC or phone that tried to connect until the daemon restarts ([`Knocks::ignore`]): its row goes and its later attempts record
     ///   none. `NotFound` when no row has that ID; `Conflict` when a row is left for a PC now listed (a refusal that raced its add),
     ///   or ([`IGNORED_FULL`]) when [`super::gate::MAX_IGNORED`] PCs are ignored already — nothing changed then.
     // ADR-0506 decision 4
-    pub(crate) fn ignore(&self, id: &PeerId) -> Result<(), PeerError> {
+    pub(crate) fn ignore(&self, visitor: Visitor, id: &PeerId) -> Result<(), PeerError> {
         let ignored = {
             let mut knocks = lock(&self.core.knocks);
             // Read under the knock lock, as the gate does — a listed PC is never ignored.
-            let listed = self.core.is_listed(id);
-            knocks.ignore(id, listed)
+            let listed = self.core.published().lists(id);
+            knocks.ignore(visitor, id, listed)
         };
         match ignored {
             Ok(()) => {
                 self.core.bump();
                 Ok(())
             }
-            Err(NotIgnored::NoRow) => Err(PeerError::NotFound(*id)),
-            Err(NotIgnored::Listed) => Err(PeerError::Conflict(trusted_not_ignored(id))),
+            Err(NotIgnored::NoRow) => Err(match visitor {
+                Visitor::Pc => PeerError::NotFound(*id),
+                Visitor::Phone => PeerError::PhoneNotFound(*id),
+            }),
+            Err(NotIgnored::Listed) => Err(PeerError::Conflict(trusted_not_ignored(visitor, id))),
             Err(NotIgnored::Full) => Err(PeerError::Conflict(IGNORED_FULL.to_string())),
         }
     }
 
     /// Changes a PC's name and / or direct address; its links stay (a new address is used from the next dial).
     pub(crate) fn edit(&self, id: &PeerId, edit: PeerEdit) -> Result<(), PeerError> {
-        self.change(|store| store.edit(id, edit))
+        self.change("edit a PC", Some(id), |store| store.edit(id, edit))
     }
 
     /// Removes a PC: revoked and its links closed first, then the list is saved — a refused save is in [`Removal::saved`] and the
@@ -1417,6 +1847,7 @@ impl PeerLink {
         check: impl FnOnce(&PeerStore) -> Result<(), PeerError>,
     ) -> Result<Removal, PeerError> {
         self.refuse_if_stopped()?;
+        let forgotten;
         let removed = {
             let mut store = lock(&self.core.store);
             check(&store)?;
@@ -1426,11 +1857,13 @@ impl PeerLink {
                 lock(&self.core.entries).remove(id);
             }
             self.core.publish(&store);
+            // As in [`PeerLink::remove_phone`].
+            forgotten = removed.is_ok() && self.core.forget_unlisted_addrs();
             removed
         };
-        // Its last addresses go with it (after the store lock — the addresses book is taken alone).
-        if removed.is_ok() && lock(&self.core.addrs).retain(|pc| pc != id) {
-            self.core.save_addrs();
+        self.after_removal(forgotten);
+        if let Ok(Removal { saved: Err(e), .. }) = &removed {
+            log_unsaved("remove a PC", Some(id), e);
         }
         removed
     }
@@ -1438,13 +1871,17 @@ impl PeerLink {
     /// Tests: replaces the network settings; the endpoint follows them (a restart only when what it is built from changed — [`Want`]).
     #[cfg(test)]
     pub(crate) fn set_network(&self, network: NetworkSettings) -> Result<(), PeerError> {
-        self.change(|store| store.set_network(network))
+        self.change("change the network settings", None, |store| {
+            store.set_network(network, |next| self.core.leave_for(next))
+        })
     }
 
     /// Applies a network patch to the settings of this moment under the store lock; the endpoint follows the result (a restart only
     ///   when what it is built from changed — [`Want`]). Returns the settings it found.
     pub(crate) fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError> {
-        self.change(|store| store.patch_network(patch))
+        self.change("change the network settings", None, |store| {
+            store.patch_network(patch, |next| self.core.leave_for(next))
+        })
     }
 
     /// [`PeerLink::patch_network`] for an approved request asked from `asked` while this PC's ID was `asked_id`
@@ -1456,23 +1893,33 @@ impl PeerLink {
         asked_id: Option<PeerId>,
     ) -> Result<NetworkSettings, PeerError> {
         let computer = self.core.settings.computer_name.as_deref();
-        self.change(|store| store.patch_network_as_asked(patch, Some((asked, asked_id)), computer))
+        self.change("change the network settings", None, |store| {
+            store.patch_network_as_asked(patch, Some((asked, asked_id)), computer, |next| {
+                self.core.leave_for(next)
+            })
+        })
     }
 
+    /// Makes a new key — every phone is cut first: it knows this PC by the ID that goes.
     pub(crate) fn regenerate(&self) -> Result<Regenerated, PeerError> {
-        self.change(PeerStore::regenerate)
+        self.change("make a new key", None, |store| {
+            self.core.leave();
+            store.regenerate()
+        })
     }
 
-    pub(crate) fn accept_list(&self) -> Result<(), PeerError> {
-        self.replace_list(PeerStore::accept_list)
+    /// `shown` = what the answered question showed; another list is refused ([`PeerStore::accept_list`]).
+    pub(crate) fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError> {
+        self.replace_list("accept the list", |store| store.accept_list(shown))
     }
 
-    pub(crate) fn adopt(&self, machine: &str) -> Result<(), PeerError> {
-        self.replace_list(|store| store.adopt(machine))
+    /// `shown` = what the answered question showed; other phones are refused ([`PeerStore::adopt`]).
+    pub(crate) fn adopt(&self, machine: &str, shown: &SavedPhones) -> Result<(), PeerError> {
+        self.replace_list("adopt an identity", |store| store.adopt(machine, shown))
     }
 
     pub(crate) fn start_fresh(&self) -> Result<PeerId, PeerError> {
-        self.replace_list(PeerStore::start_fresh)
+        self.replace_list("start fresh", PeerStore::start_fresh)
     }
 
     /// [`PeerLink::change`] for an operation that takes the list as a whole from elsewhere (the file as it is, another identity's, a new
@@ -1480,9 +1927,10 @@ impl PeerLink {
     ///   PC the list now holds leaves the knock list and its ignore ends, as after [`PeerLink::add`].
     fn replace_list<T>(
         &self,
+        what: &'static str,
         op: impl FnOnce(&mut PeerStore) -> Result<T, PeerError>,
     ) -> Result<T, PeerError> {
-        let out = self.change(|store| {
+        let out = self.change(what, None, |store| {
             let out = op(store)?;
             lock(&self.core.entries).clear();
             Ok(out)
@@ -1492,14 +1940,25 @@ impl PeerLink {
         Ok(out)
     }
 
+    /// Runs `op` on the store and publishes what came of it. `what` (and the PC or phone `id` it is about) names it in the log when it could not be
+    ///   written.
     fn change<T>(
         &self,
+        what: &'static str,
+        id: Option<&PeerId>,
         op: impl FnOnce(&mut PeerStore) -> Result<T, PeerError>,
     ) -> Result<T, PeerError> {
         self.refuse_if_stopped()?;
-        let mut store = lock(&self.core.store);
-        let out = op(&mut store);
-        self.core.publish(&store);
+        let out = {
+            let mut store = lock(&self.core.store);
+            let out = op(&mut store);
+            self.core.publish(&store);
+            out
+        };
+        // The other refusals are the caller's to read: nothing was to be written.
+        if let Err(e @ (PeerError::Io(_) | PeerError::Conflict(_))) = &out {
+            log_unsaved(what, id, e);
+        }
         out
     }
 
@@ -1511,23 +1970,35 @@ impl PeerLink {
     }
 }
 
+/// A change of the PCs, the phones, the settings or the key whose save failed, with the reason — which says so when a part was written (an adopted
+///   key without its list). A removal and phone access off hold for this run all the same.
+fn log_unsaved(what: &'static str, id: Option<&PeerId>, error: &PeerError) {
+    let id = id.map(PeerId::to_text).unwrap_or_default();
+    tracing::warn!(change = what, %id, "saving a peer state change failed: {error}");
+}
+
 /// One line at start: whether the endpoint comes up, and if not, why — an endpoint that stays off logs nothing else.
 fn log_start(published: &Published, dev: bool) {
     let pcs = published.peers.len();
+    let phones = published.phones.len();
     if published.want(dev).is_some() {
-        tracing::info!(pcs, "peer link started — endpoint starting");
+        tracing::info!(pcs, phones, "peer link started — endpoint starting");
         return;
     }
+    let may_link = published
+        .network
+        .as_ref()
+        .is_some_and(|network| network.pcs_may_link() || network.phones_may_link());
     let why = if published.status != PeerStatus::Ready {
         published.status.to_string()
     } else if published.key.is_none() {
         "no identity key".to_string()
-    } else if !published.network.as_ref().is_some_and(|n| n.enabled) {
-        "\"Connect with other PCs\" is off".to_string()
+    } else if !may_link {
+        "neither PCs nor phones may link".to_string()
     } else {
         "every connection method is off".to_string()
     };
-    tracing::info!(pcs, "peer link started — endpoint off: {why}");
+    tracing::info!(pcs, phones, "peer link started — endpoint off: {why}");
 }
 
 /// Clears the key, list and last-addresses temp files a crashed write left and logs what happened.
@@ -1579,11 +2050,18 @@ fn adapter_helper(helper: Option<&Helper>) -> adapter::Helper {
     }
 }
 
-/// The endpoint config for `want`, announcing `name` on the same network when that method is on.
-fn iroh_config(want: &Want, secret: &Secret, loopback_only: bool, name: &str) -> IrohConfig {
-    IrohConfig {
+/// The endpoint config for `want`, offering `protocols` and announcing `name` on the same network when that method is on. With `loopback_only` nothing that reaches past this
+///   machine is on, whatever `want` says: a loopback bind alone does not stop mDNS or the helper servers.
+fn iroh_config(
+    want: &Want,
+    secret: &Secret,
+    loopback_only: bool,
+    name: &str,
+    protocols: Vec<IrohProtocol>,
+) -> IrohConfig {
+    let config = IrohConfig {
         secret_key: *secret.expose(),
-        alpn: ALPN.to_vec(),
+        protocols,
         listen_port: want.listen_port,
         loopback_only,
         relay: adapter_helper(want.relay.as_ref()),
@@ -1592,8 +2070,43 @@ fn iroh_config(want: &Want, secret: &Secret, loopback_only: bool, name: &str) ->
         lan: want.lan.then(|| LanConfig {
             service_name: LAN_SERVICE.to_string(),
             name: name.to_string(),
+            announce: true,
         }),
+    };
+    if !loopback_only {
+        return config;
+    }
+    IrohConfig {
+        relay: adapter::Helper::Disabled,
+        address_lookup: adapter::Helper::Disabled,
+        lan: None,
+        ..config
+    }
+}
+
+/// The protocol of the link between PCs.
+fn peer_protocol() -> IrohProtocol {
+    IrohProtocol {
+        alpn: ALPN.to_vec(),
         max_payload: MAX_FRAME_BYTES,
+    }
+}
+
+/// The protocol of a phone's link.
+fn phone_protocol() -> IrohProtocol {
+    IrohProtocol {
+        alpn: PHONE_LINK_PROTOCOL.to_vec(),
+        max_payload: PHONE_LINK_MAX_MESSAGE_BYTES,
+    }
+}
+
+/// What a running endpoint offers. Without PCs another PC finds no such protocol and reads "disconnected", not "waiting to be added", which
+///   would send its user to look for a row that is never made.
+// ADR-0552 decision 5
+fn offered_protocols(pcs_may_link: bool) -> Vec<IrohProtocol> {
+    match pcs_may_link {
+        true => vec![peer_protocol(), phone_protocol()],
+        false => vec![phone_protocol()],
     }
 }
 
@@ -1696,6 +2209,12 @@ impl Dialer for PeerDialer {
                     reason: "that PC is no longer trusted".to_string(),
                 });
             };
+            // The actor ends the dialing handles a moment after the switch goes off.
+            if !network.pcs_may_link() {
+                return Err(DialFailure::Unreachable(LinkError::new(
+                    "connecting with other PCs is off",
+                )));
+            }
             let direct = dial_addrs(network, peer, lock(&self.core.addrs).addrs(&id));
             #[cfg(test)]
             {
@@ -1717,20 +2236,43 @@ struct Handle {
     drain: JoinHandle<()>,
 }
 
-/// A running endpoint and everything on it.
+/// The links with other PCs on a running endpoint.
+struct PcLinks {
+    /// The number of [`PcCuts`] they were started at.
+    since: u64,
+    /// Drawn anew each time they start, on the same endpoint too — an event of links that were stopped touches none of these.
+    epoch: u64,
+    registry: Registry<PeerWire>,
+    handles: HashMap<LinkKey, Handle>,
+    /// The direct address each PC was last dialed with in mind — an edit nudges a waiting handle.
+    addresses: HashMap<PeerId, Option<SocketAddr>>,
+    /// When to read a linked PC's direct addresses ([`ADDR_CHECKS`]).
+    addr_checks: Vec<(Instant, PeerId)>,
+}
+
+/// ★No link outlives its `PcLinks`★: every handle is cut at once and its drain task aborted (a drain task's `Peer` clone would otherwise
+///   keep its supervisor alive). After [`Actor::stop_pcs`] only what did not finish within the flush is left to cut.
+impl Drop for PcLinks {
+    fn drop(&mut self) {
+        for handle in self.handles.values() {
+            handle.peer.abort(CloseCode::GOING_AWAY, "going away");
+            handle.drain.abort();
+        }
+    }
+}
+
+/// A running endpoint and everything on it. The phones' links are not here: the connection server owns them, and they end with their
+///   admissions.
 struct Running {
     epoch: u64,
     want: Want,
     endpoint: IrohEndpoint,
-    registry: Registry<PeerWire>,
     accept_task: JoinHandle<()>,
-    handles: HashMap<LinkKey, Handle>,
-    /// The direct address each PC was last dialed with in mind — an edit nudges a waiting handle.
-    addresses: HashMap<PeerId, Option<SocketAddr>>,
+    /// `None` while PCs may not link (phones keep the endpoint up).
+    pcs: Option<PcLinks>,
+    phones: Phones,
     /// The name announced on the same network now (renamed live).
     lan_name: String,
-    /// When to read a linked PC's direct addresses ([`ADDR_CHECKS`]).
-    addr_checks: Vec<(Instant, PeerId)>,
     /// The path each link of the endpoint runs on.
     paths: LinkPaths,
     /// The tasks handing the endpoint's same-network and address-change events to the actor.
@@ -1740,18 +2282,16 @@ struct Running {
 }
 
 /// ★Nothing of an endpoint outlives its `Running`★ — also when the actor is aborted mid-way (a stop past [`STOP_DEADLINE`]) and never
-///   runs [`Actor::teardown`]: the accept task and the drain tasks are aborted, every handle is cut at once (a drain task's `Peer` clone
-///   would otherwise keep its supervisor alive), and the endpoint is closed. After a normal teardown all of this is already done.
+///   runs [`Actor::teardown`]: the phones' admissions are marked, the accept task is aborted, the PCs' links are cut ([`PcLinks`]) and the
+///   endpoint is closed. After a normal teardown all of this is already done.
 impl Drop for Running {
     fn drop(&mut self) {
+        self.phones.admissions.cut_all(PhoneCut::GoingAway);
         self.accept_task.abort();
         for watcher in &self.watchers {
             watcher.abort();
         }
-        for handle in self.handles.values() {
-            handle.peer.abort(CloseCode::GOING_AWAY, "going away");
-            handle.drain.abort();
-        }
+        drop(self.pcs.take());
         if self.closed {
             return;
         }
@@ -1878,12 +2418,17 @@ impl Actor {
                 Msg::DialState(node, answer) => {
                     let dial = lock(&self.core.book).dial_of(&node);
                     let state = dial
-                        .and_then(|key| self.running.as_ref()?.handles.get(&key))
+                        .and_then(|key| self.pcs()?.handles.get(&key))
                         .map(|handle| handle.peer.peer_state());
                     let _ = answer.send(state);
                 }
             }
         }
+    }
+
+    /// The links with other PCs, while the endpoint runs and PCs may link.
+    fn pcs(&self) -> Option<&PcLinks> {
+        self.running.as_ref()?.pcs.as_ref()
     }
 
     /// Takes over how each link runs now; a change rings through the network ring limiter, so a link that flaps between paths cannot
@@ -1912,7 +2457,7 @@ impl Actor {
     /// Re-reads each PC's chosen link; a newly chosen one first gets this PC's directory snapshot (module head).
     fn refresh_routes(&self) {
         let mut next: HashMap<PeerId, Route> = HashMap::new();
-        if let Some(running) = &self.running {
+        if let Some(pcs) = self.pcs() {
             let book = lock(&self.core.book);
             for node in book.nodes() {
                 // ADR-0390 d4: a PC just removed is still in the book until the actor handles its revocation — never routed to.
@@ -1922,12 +2467,12 @@ impl Actor {
                 let (Some(key), Some(run)) = (book.chosen(node), book.chosen_run(node)) else {
                     continue;
                 };
-                if let Some(handle) = running.handles.get(&key) {
+                if let Some(handle) = pcs.handles.get(&key) {
                     next.insert(
                         *node,
                         Route {
                             key,
-                            epoch: running.epoch,
+                            epoch: pcs.epoch,
                             peer: handle.peer.clone(),
                             run,
                         },
@@ -1967,8 +2512,7 @@ impl Actor {
 
     fn next_deadline(&self) -> Option<Instant> {
         let book = self
-            .running
-            .as_ref()
+            .pcs()
             .and_then(|_| lock(&self.core.book).next_deadline());
         let bind = match &self.failed {
             Some((_, EndpointError::Bind(_), at)) => Some(*at),
@@ -1977,9 +2521,8 @@ impl Actor {
         let retry = self.retry.as_ref().map(|r| r.at);
         let net_ring = lock(&self.core.net_ring).due();
         let addr_check = self
-            .running
-            .as_ref()
-            .and_then(|r| r.addr_checks.iter().map(|(at, _)| *at).min());
+            .pcs()
+            .and_then(|pcs| pcs.addr_checks.iter().map(|(at, _)| *at).min());
         let redial = self.running.as_ref().and_then(|_| self.redial.due());
         [book, bind, retry, net_ring, addr_check, redial]
             .into_iter()
@@ -2009,7 +2552,7 @@ impl Actor {
             self.failed = None;
             self.reconcile().await;
         }
-        if self.running.is_some() {
+        if self.pcs().is_some() {
             let actions = lock(&self.core.book).tick(now);
             self.execute(actions);
             ring = true;
@@ -2026,11 +2569,11 @@ impl Actor {
     /// The dialing handles waiting out a backoff dial now (this PC's addresses changed) — ★not `reconnect_now`★, which on a live link
     ///   fails its pending requests and redials, and not [`LinkBook::rearm_all`], which only touches handles that gave up.
     fn redial_waiting(&self) {
-        let Some(running) = &self.running else {
+        let Some(pcs) = self.pcs() else {
             return;
         };
         let busy = |key: LinkKey| {
-            running.handles.get(&key).is_some_and(|h| {
+            pcs.handles.get(&key).is_some_and(|h| {
                 matches!(
                     h.peer.peer_state(),
                     PeerState::Dialing | PeerState::Handshaking | PeerState::Live
@@ -2039,7 +2582,7 @@ impl Actor {
         };
         let waiting = lock(&self.core.book).waiting_dials(busy);
         for key in waiting {
-            if let Some(handle) = running.handles.get(&key) {
+            if let Some(handle) = pcs.handles.get(&key) {
                 tracing::debug!(pc = %handle.node, "this PC's addresses changed — dialing that PC now");
                 handle.peer.reconnect_if_waiting();
                 #[cfg(test)]
@@ -2053,11 +2596,12 @@ impl Actor {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let (due, later): (Vec<_>, Vec<_>) = running
-            .addr_checks
-            .drain(..)
-            .partition(|(at, _)| *at <= now);
-        running.addr_checks = later;
+        let Some(pcs) = running.pcs.as_mut() else {
+            return;
+        };
+        let (due, later): (Vec<_>, Vec<_>) =
+            pcs.addr_checks.drain(..).partition(|(at, _)| *at <= now);
+        pcs.addr_checks = later;
         if due.is_empty() {
             return;
         }
@@ -2090,7 +2634,7 @@ impl Actor {
 
     /// One PC's dialing, asked to try now ([`PeerLink::redial`]).
     fn redial_one(&mut self, node: PeerId) -> Result<Redialed, PeerError> {
-        if self.running.is_none() {
+        if self.pcs().is_none() {
             return Err(PeerError::NotRunning(self.core.published().not_running()));
         }
         if !self.core.is_trusted(&node) {
@@ -2109,7 +2653,7 @@ impl Actor {
             self.core.bump();
             return Ok(Redialed::Requested);
         }
-        let handle = dial.and_then(|key| self.running.as_ref()?.handles.get(&key));
+        let handle = dial.and_then(|key| self.pcs()?.handles.get(&key));
         match handle {
             Some(handle) if handle.peer.peer_state() == PeerState::Backoff => {
                 handle.peer.reconnect_if_waiting();
@@ -2161,17 +2705,19 @@ impl Actor {
         }
     }
 
-    /// One pass of [`Actor::reconcile`] — `false` = a teardown ran for a restart, or a start found the settings moved; decide again
-    ///   from what is published now.
+    /// One pass of [`Actor::reconcile`] — `false` = a teardown ran for a restart, the PCs' links were stopped, or a start found the settings
+    ///   moved; decide again from what is published now.
     async fn reconcile_once(&mut self) -> bool {
         let published = self.core.published();
-        let retryable = matches!(
-            published.status,
-            PeerStatus::KeyTransient(_)
-                | PeerStatus::IdentityInUse
-                | PeerStatus::ListRefused(ListRefusal::ReadFailed(_))
-        );
-        match (retryable, &self.retry) {
+        #[cfg(test)]
+        {
+            let hold = lock(&self.core.reconcile_hold).take();
+            if let Some((reached, release)) = hold {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
+        match (published.retries, &self.retry) {
             (true, None) => {
                 self.retry = Some(Retry {
                     at: self.core.clock.now() + IDENTITY_RETRY_FIRST,
@@ -2192,6 +2738,18 @@ impl Actor {
         };
         if self.running.as_ref().is_some_and(|r| r.want == want) {
             self.rename(&published);
+            // ADR-0552 decision 5: an off that an on followed before this look ended these links too.
+            let ended = self
+                .pcs()
+                .is_some_and(|pcs| !lock(&self.core.pc_cuts).on_since(pcs.since));
+            match (self.pcs().is_some(), published.pcs_may_link()) {
+                (true, may_link) if ended || !may_link => {
+                    self.stop_pcs().await;
+                    return false;
+                }
+                (false, true) => self.start_pcs(),
+                _ => {}
+            }
             self.sync_nodes(&published);
             return true;
         }
@@ -2227,10 +2785,22 @@ impl Actor {
             return true;
         }
         let name = self.lan_name_of(published);
-        let config = iroh_config(&want, &secret, self.core.settings.loopback_only, &name);
-        let gate = self.core.clone();
+        let config = iroh_config(
+            &want,
+            &secret,
+            self.core.settings.loopback_only,
+            &name,
+            offered_protocols(published.pcs_may_link()),
+        );
         let accept = IrohAcceptPolicy {
-            accept_if: Arc::new(move |key: &[u8; 32]| gate.gate(key)),
+            accept_if: {
+                let (gate, endpoint) = (self.core.clone(), want.clone());
+                Arc::new(move |key: &[u8; 32], protocol: &[u8]| {
+                    let let_in = gate.gate_of(&endpoint, key, protocol)?;
+                    let pass: Pass = Box::new(let_in);
+                    Ok(Some(pass))
+                })
+            },
             handshake_timeout: HANDSHAKE_TIMEOUT,
             stream_accept_timeout: STREAM_ACCEPT_TIMEOUT,
             max_pending: ACCEPT_PERMITS,
@@ -2287,8 +2857,9 @@ impl Actor {
             None
         };
         // A change saved during the bind or the subscription (the switch off) wins: no accept, dial or `Up` from the settings read
-        //   before them. The failed bind above makes the same check.
-        if self.core.published().want(self.core.settings.dev).as_ref() != Some(&want) {
+        //   before them. The failed bind above makes the same check. Who may link is read again below.
+        let published = self.core.published();
+        if published.want(self.core.settings.dev).as_ref() != Some(&want) {
             tracing::debug!(
                 "the peer link settings changed while the endpoint started — closing it unused"
             );
@@ -2317,18 +2888,6 @@ impl Actor {
             self.core.tx.clone(),
             self.epoch,
         )));
-        // ADR-0389 d8: the duplicate evidence lives for the daemon run — only links and dialing start over.
-        let restarted = lock(&self.core.book).restart(want.id);
-        let registry = Registry::new(
-            Arc::new(PeerWire),
-            Arc::new(PeerDialer {
-                iroh: endpoint.dialer(),
-                core: self.core.clone(),
-            }),
-            self.core.clock.clone(),
-            policy(),
-        );
-        lock(&self.core.resyncs).epoch = self.epoch;
         let accept_task = tokio::spawn(accept_loop(listener, self.core.tx.clone(), self.epoch));
         let addrs = endpoint.bound_addrs();
         #[cfg(test)]
@@ -2341,20 +2900,23 @@ impl Actor {
             epoch: self.epoch,
             want,
             endpoint,
-            registry,
             accept_task,
-            handles: HashMap::new(),
-            addresses: HashMap::new(),
+            pcs: None,
+            phones: self.core.phones.clone(),
             lan_name: name,
-            addr_checks: Vec::new(),
             paths,
             watchers,
             closed: false,
         });
         // The subscription does not replay what the table held before it — the endpoint takes connections from its bind on.
         self.read_paths();
-        self.execute(restarted);
-        self.sync_nodes(published);
+        if published.pcs_may_link() {
+            self.start_pcs();
+        } else if let Some(running) = &self.running {
+            // PCs may have been switched off since the bind offered them.
+            offer(&running.endpoint, false);
+        }
+        self.sync_nodes(&published);
         // Up only once the listed PCs are tracked — a link that comes up is then never taken for an unlisted PC's.
         self.core.set_endpoint(EndpointView::Up { addrs });
         #[cfg(test)]
@@ -2364,8 +2926,73 @@ impl Actor {
         true
     }
 
+    /// Offers the PCs' protocol and starts dialing the listed ones, on the running endpoint.
+    fn start_pcs(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        offer(&running.endpoint, true);
+        self.epoch += 1;
+        // ADR-0389 d8: the duplicate evidence lives for the daemon run — only links and dialing start over.
+        let restarted = lock(&self.core.book).restart(running.want.id);
+        let registry = Registry::new(
+            Arc::new(PeerWire),
+            Arc::new(PeerDialer {
+                iroh: running.endpoint.dialer(peer_protocol()),
+                core: self.core.clone(),
+            }),
+            self.core.clock.clone(),
+            policy(),
+        );
+        lock(&self.core.resyncs).epoch = self.epoch;
+        running.pcs = Some(PcLinks {
+            since: lock(&self.core.pc_cuts).now(),
+            epoch: self.epoch,
+            registry,
+            handles: HashMap::new(),
+            addresses: HashMap::new(),
+            addr_checks: Vec::new(),
+        });
+        self.execute(restarted);
+    }
+
+    /// Takes the PCs' protocol off the offer and closes every link with a PC, letting each send what it holds. The endpoint and the phones'
+    ///   links stay.
+    async fn stop_pcs(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        offer(&running.endpoint, false);
+        let Some(pcs) = running.pcs.take() else {
+            return;
+        };
+        self.close_pcs(pcs).await;
+        self.core.bump();
+        tracing::info!("links with other PCs stopped");
+    }
+
+    async fn close_pcs(&self, pcs: PcLinks) {
+        // The drain tasks keep reading these inboxes to the end; this task drains none of them.
+        if pcs.registry.close_all(FLUSH).await.is_err() {
+            tracing::debug!("not every peer link finished closing within the flush deadline");
+        }
+        // Its links are gone; their resync state with them (link keys are never reused, so this only frees memory). Its drains may still
+        //   read a request until the drop below cuts them — the retired epoch keeps such a request from adding state back (`on_resync`).
+        let mut resyncs = lock(&self.core.resyncs);
+        resyncs.epoch = 0;
+        resyncs.links.clear();
+        drop(resyncs);
+        // Cuts whatever did not finish within the flush.
+        drop(pcs);
+    }
+
     /// Closes every link and the endpoint.
     async fn teardown(&mut self) {
+        if self.running.is_some() {
+            // ADR-0552 decision 6: first of all. Its gate lets nobody in any more — this endpoint is not wanted, or the link stops — and a link that
+            //   gate let in before is dropped when it gets here ([`Actor::on_accepted`]).
+            self.core.phones.admissions.cut_all(PhoneCut::GoingAway);
+        }
         let Some(mut running) = self.running.take() else {
             return;
         };
@@ -2385,24 +3012,14 @@ impl Actor {
         lock(&self.core.nearby).clear();
         lock(&self.core.paths).clear();
         lock(&self.core.lan_inbox).events.clear();
-        // The drain tasks keep reading these inboxes to the end; this task drains none of them.
-        if running.registry.close_all(FLUSH).await.is_err() {
-            tracing::debug!("not every peer link finished closing within the flush deadline");
+        if let Some(pcs) = running.pcs.take() {
+            self.close_pcs(pcs).await;
         }
         running.endpoint.close().await;
         running.closed = true;
-        // Its links are gone; their resync state with them (link keys are never reused, so this only frees memory). Its drains may still
-        //   read a request until `Running`'s drop cuts them — the retired epoch keeps such a request from adding state back (`on_resync`).
-        {
-            let mut resyncs = lock(&self.core.resyncs);
-            resyncs.epoch = 0;
-            resyncs.links.clear();
-        }
-        // Its drop cuts whatever did not finish within the flush (`Running`'s `Drop`).
         drop(running);
-        // No PC removed while this endpoint ran keeps last addresses (`sync_nodes` does this while it runs).
-        let published = self.core.published();
-        if lock(&self.core.addrs).retain(|id| published.peers.iter().any(|p| p.id == *id)) {
+        // No PC or phone removed while this endpoint ran keeps its entry (`sync_nodes` does this while it runs).
+        if self.core.forget_unlisted_addrs() {
             self.core.save_addrs_later();
         }
         tracing::info!("peer link endpoint down");
@@ -2441,6 +3058,12 @@ impl Actor {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if self.core.forget_unlisted_addrs() {
+            self.core.save_addrs_later();
+        }
+        let Some(pcs) = running.pcs.as_mut() else {
+            return;
+        };
         let mut actions = Vec::new();
         let gone: Vec<PeerId> = {
             let mut book = lock(&self.core.book);
@@ -2458,20 +3081,17 @@ impl Actor {
             gone
         };
         for id in gone {
-            close_node(running, &id);
-            running.addresses.remove(&id);
+            close_node(pcs, &id);
+            pcs.addresses.remove(&id);
             lock(&self.core.copies).drop_node(&id);
             lock(&self.core.inbound).remove(&id);
         }
-        if lock(&self.core.addrs).retain(|id| published.peers.iter().any(|p| p.id == *id)) {
-            self.core.save_addrs_later();
-        }
         for peer in &published.peers {
-            let before = running.addresses.insert(peer.id, peer.address);
+            let before = pcs.addresses.insert(peer.id, peer.address);
             if before.is_some_and(|before| before != peer.address) {
                 // A handle waiting out its backoff tries the new address now; one mid-attempt or live keeps going. ★Not
                 //   `reconnect_now` after a look at the state★ — the link may come up between the two, and that call would cut it.
-                for handle in running.handles.values() {
+                for handle in pcs.handles.values() {
                     if handle.node == peer.id && handle.dir == Dir::Dialed {
                         handle.peer.reconnect_if_waiting();
                     }
@@ -2483,13 +3103,13 @@ impl Actor {
 
     fn revoke(&mut self, node: PeerId) {
         lock(&self.core.book).forget(&node);
-        if let Some(running) = self.running.as_mut() {
-            close_node(running, &node);
-            running.addresses.remove(&node);
+        if let Some(pcs) = self.running.as_mut().and_then(|r| r.pcs.as_mut()) {
+            close_node(pcs, &node);
+            pcs.addresses.remove(&node);
         }
     }
 
-    fn on_accepted(&mut self, epoch: u64, accepted: Accepted) {
+    fn on_accepted(&mut self, epoch: u64, mut accepted: Accepted) {
         let Some(running) = self.running.as_mut().filter(|r| r.epoch == epoch) else {
             return;
         };
@@ -2499,9 +3119,26 @@ impl Actor {
             .as_deref()
             .and_then(|key| <[u8; 32]>::try_from(key).ok())
             .map(PeerId::from_bytes);
-        // The gate let it in; it may have been removed since — dropping it closes the connection.
-        let Some(node) = node.filter(|node| self.core.is_trusted(node)) else {
-            tracing::debug!("an accepted link from a PC no longer trusted — dropped");
+        let let_in = accepted
+            .take_pass()
+            .and_then(|pass| pass.downcast::<LetIn>().ok());
+        // Dropping a link closes its connection.
+        let (Some(node), Some(let_in)) = (node, let_in) else {
+            tracing::error!(
+                "an accepted link came without its key or the gate's decision — dropped"
+            );
+            return;
+        };
+        let since = match *let_in {
+            LetIn::Phone(admission) => return self.hand_over(accepted, admission),
+            LetIn::Pc(since) => since,
+        };
+        // It waited since the gate let it in: the switch went off, or that PC was removed — whatever they say again by now.
+        let stands = self.core.published().pcs_may_link()
+            && self.core.is_trusted(&node)
+            && lock(&self.core.pc_cuts).stands(&node, since);
+        let Some(pcs) = running.pcs.as_mut().filter(|_| stands) else {
+            tracing::debug!(pc = %node, "an accepted link of a PC that may not link any more — dropped");
             return;
         };
         let key = lock(&self.core.book).accepted_key();
@@ -2514,7 +3151,7 @@ impl Actor {
             self.core.clock.clone(),
             notes.clone(),
         );
-        let (peer, inbox) = running.registry.attach(
+        let (peer, inbox) = pcs.registry.attach(
             Label::new(format!("acc-{key}")),
             accepted,
             Arc::new(handshake),
@@ -2522,14 +3159,14 @@ impl Actor {
         tracing::debug!(pc = %node, key, "peer link accepted");
         let drain = tokio::spawn(drain(
             self.core.clone(),
-            epoch,
+            pcs.epoch,
             key,
             node,
             Dir::Accepted,
             peer.clone(),
             inbox,
         ));
-        running.handles.insert(
+        pcs.handles.insert(
             key,
             Handle {
                 node,
@@ -2541,8 +3178,18 @@ impl Actor {
         );
     }
 
+    /// Hands a phone's link to the door with the admission the gate entered it under. One that was cut on the way is closed there, with its reason.
+    // ADR-0552
+    fn hand_over(&self, accepted: Accepted, admission: Admission) {
+        tracing::debug!(phone = %admission.phone(), "phone link accepted");
+        self.core
+            .phones
+            .door
+            .hand_over(accepted, admission, self.core.clone());
+    }
+
     fn start_dial(&mut self, node: PeerId, key: LinkKey) {
-        let Some(running) = self.running.as_mut() else {
+        let Some(pcs) = self.running.as_mut().and_then(|r| r.pcs.as_mut()) else {
             return;
         };
         let notes = Arc::new(HandshakeNotes::default());
@@ -2555,21 +3202,21 @@ impl Actor {
             notes.clone(),
         );
         // One label per PC: a new dialing handle replaces whatever the old one left.
-        let (peer, inbox) = running.registry.add(
+        let (peer, inbox) = pcs.registry.add(
             Label::new(format!("dial-{node}")),
             Address::new(format!("{DIAL_PREFIX}{node}")),
             Arc::new(handshake),
         );
         let drain = tokio::spawn(drain(
             self.core.clone(),
-            running.epoch,
+            pcs.epoch,
             key,
             node,
             Dir::Dialed,
             peer.clone(),
             inbox,
         ));
-        running.handles.insert(
+        pcs.handles.insert(
             key,
             Handle {
                 node,
@@ -2581,30 +3228,39 @@ impl Actor {
         );
     }
 
+    /// The PCs' links that events of `epoch` are about — `None` = links stopped since.
+    fn pcs_of(&mut self, epoch: u64) -> Option<&mut PcLinks> {
+        self.running
+            .as_mut()?
+            .pcs
+            .as_mut()
+            .filter(|pcs| pcs.epoch == epoch)
+    }
+
     fn on_link(&mut self, epoch: u64, key: LinkKey, event: LinkEvent) {
-        let Some(running) = self.running.as_mut().filter(|r| r.epoch == epoch) else {
+        let core = self.core.clone();
+        let Some(pcs) = self.pcs_of(epoch) else {
             return;
         };
-        let Some(handle) = running.handles.get(&key) else {
+        let Some(handle) = pcs.handles.get(&key) else {
             return;
         };
         let (node, dir) = (handle.node, handle.dir);
-        let now = self.core.clock.now();
+        let now = core.clock.now();
         let actions = match event {
             LinkEvent::Up => match handle.notes.take_run() {
                 Some(run) => {
                     tracing::info!(pc = %node, ?dir, %run, "peer link up");
                     // ADR-0464 decision 4: the time once per link-up; the addresses now and again later (it may be relay-only yet).
-                    self.core.note_link_up(node);
-                    running
-                        .addr_checks
+                    core.note_link_up(node);
+                    pcs.addr_checks
                         .extend(ADDR_CHECKS.iter().map(|delay| (now + *delay, node)));
-                    let mut book = lock(&self.core.book);
+                    let mut book = lock(&core.book);
                     // ADR-0388 d7: a dialing handle between attempts is closed at once; only one mid-attempt is left to the tie-break.
                     let dial_idle = book
                         .dial_of(&node)
                         .filter(|dial| *dial != key)
-                        .and_then(|dial| running.handles.get(&dial))
+                        .and_then(|dial| pcs.handles.get(&dial))
                         .is_some_and(|dial| {
                             matches!(
                                 dial.peer.peer_state(),
@@ -2623,23 +3279,23 @@ impl Actor {
                 }
             },
             LinkEvent::Down => {
-                let actions = lock(&self.core.book).link_down(key, now);
+                let actions = lock(&core.book).link_down(key, now);
                 tracing::info!(pc = %node, ?dir, "peer link down");
                 actions
             }
-            LinkEvent::Failed => lock(&self.core.book).dial_failed(key),
+            LinkEvent::Failed => lock(&core.book).dial_failed(key),
             LinkEvent::GaveUp { rejected: true } => {
                 let why = handle.notes.refusal();
                 tracing::warn!(pc = %node, ?why, "the other PC refused this one — dialing waits for a re-arm");
-                lock(&self.core.book).dial_gave_up(key, why, now)
+                lock(&core.book).dial_gave_up(key, why, now)
             }
             LinkEvent::GaveUp { rejected: false } => {
                 tracing::warn!(pc = %node, "dialing gave up");
                 Vec::new()
             }
-            LinkEvent::ProbeAck(nonce) => lock(&self.core.book).probe_ack(key, nonce, now),
+            LinkEvent::ProbeAck(nonce) => lock(&core.book).probe_ack(key, nonce, now),
             LinkEvent::NotTrusted => {
-                close_node(running, &node);
+                close_node(pcs, &node);
                 Vec::new()
             }
         };
@@ -2648,10 +3304,10 @@ impl Actor {
     }
 
     fn on_ended(&mut self, epoch: u64, key: LinkKey) {
-        let Some(running) = self.running.as_mut().filter(|r| r.epoch == epoch) else {
+        let Some(pcs) = self.pcs_of(epoch) else {
             return;
         };
-        running.handles.remove(&key);
+        pcs.handles.remove(&key);
         lock(&self.core.resyncs).links.remove(&key);
         let actions = lock(&self.core.book).handle_ended(key, self.core.clock.now());
         self.execute(actions);
@@ -2660,18 +3316,18 @@ impl Actor {
 
     fn execute(&mut self, actions: Vec<Action>) {
         for action in actions {
-            let Some(running) = self.running.as_mut() else {
+            let Some(pcs) = self.running.as_mut().and_then(|r| r.pcs.as_mut()) else {
                 return;
             };
             match action {
                 Action::Close { key, how, reason } => {
-                    if let Some(handle) = running.handles.get(&key) {
+                    if let Some(handle) = pcs.handles.get(&key) {
                         // The close proceeds without awaiting the returned future.
                         drop(handle.peer.close_after_flush(close_code(how), reason));
                     }
                 }
                 Action::Send { key, msg } => {
-                    if let Some(handle) = running.handles.get(&key) {
+                    if let Some(handle) = pcs.handles.get(&key) {
                         let kind = msg.kind();
                         if let Err(e) = handle.peer.notify(msg) {
                             tracing::debug!(pc = %handle.node, kind, "a peer link message was not sent: {e}");
@@ -2684,13 +3340,24 @@ impl Actor {
                     }
                 }
                 Action::Redial { key } => {
-                    if let Some(handle) = running.handles.get(&key) {
+                    if let Some(handle) = pcs.handles.get(&key) {
                         handle.notes.rearm();
                         handle.peer.reconnect_now();
                     }
                 }
             }
         }
+    }
+}
+
+/// Changes what `endpoint` offers. New connections only: the links of a protocol taken off are the caller's to close.
+fn offer(endpoint: &IrohEndpoint, pcs_may_link: bool) {
+    if let Err(e) = endpoint.set_protocols(offered_protocols(pcs_may_link)) {
+        // Only a protocol no endpoint could offer is refused, and the bind has taken both.
+        tracing::error!(
+            pcs_may_link,
+            "the offered protocols could not be changed: {e}"
+        );
     }
 }
 
@@ -2705,8 +3372,8 @@ async fn paths_moved(running: &mut Option<Running>) {
 /// Cuts every handle of `node` as refused, at once — trust was withdrawn, nothing more is owed to that PC: no flush, and no wait for
 ///   the PC to acknowledge what was written (transport `Peer::abort`), so a PC that stops reading or answering cannot hold the link.
 // ADR-0390 d4
-fn close_node(running: &Running, node: &PeerId) {
-    for handle in running.handles.values().filter(|h| h.node == *node) {
+fn close_node(pcs: &PcLinks, node: &PeerId) {
+    for handle in pcs.handles.values().filter(|h| h.node == *node) {
         handle
             .peer
             .abort(CloseCode::HANDSHAKE_REJECTED, "not paired");
@@ -3521,4 +4188,4 @@ async fn drain(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

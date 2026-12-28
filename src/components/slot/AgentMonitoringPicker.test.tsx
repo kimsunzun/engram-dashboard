@@ -155,7 +155,7 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     render(<Host />)
     open()
     const stacked = render(
-      <Modal testId="stacked" labelledBy="stacked-title">
+      <Modal onBack="must-answer" testId="stacked" labelledBy="stacked-title">
         <p id="stacked-title">stacked</p>
         <button>ok</button>
       </Modal>,
@@ -283,7 +283,7 @@ describe('AgentMonitoringPicker — focus return', () => {
     act(() => screen.getByTestId('caption').focus())
     open()
     render(
-      <Modal testId="above" labelledBy="above-title">
+      <Modal onBack="must-answer" testId="above" labelledBy="above-title">
         <p id="above-title">above</p>
       </Modal>,
     )

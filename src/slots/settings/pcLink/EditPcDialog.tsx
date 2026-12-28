@@ -156,6 +156,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
       onEscape={() => {
         if (!wait.waiting) onClose()
       }}
+      onBack={wait.waiting ? 'must-answer' : onClose}
       actions={
         <>
           <Button ref={closeButton} testId="pc-edit-close" onClick={onClose}>

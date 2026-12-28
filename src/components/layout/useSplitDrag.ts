@@ -15,12 +15,13 @@ import {
 import { invoke } from '@tauri-apps/api/core'
 
 import type { SlotRect, SplitRect, ViewSnapshot } from '../../api/layoutTypes'
+import { useCoarsePointer } from '../../device/pointer'
 import { useViewStore } from '../../store/viewStore'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
 import type { SplitterProps } from './Splitter'
 import {
   COMMIT_PULL_DELAY_MS,
-  MIN_PANE_PX,
+  minPanePx,
   needsPull,
   ratioRange,
   reducePreview,
@@ -169,6 +170,7 @@ export function useSplitDrag(args: UseSplitDragArgs): UseSplitDragResult {
     [slotRects, splitRects, preview],
   )
 
+  const minPane = minPanePx(useCoarsePointer())
   const ranges = useMemo(() => {
     const m = new Map<string, Range>()
     for (const s of splitRects) {
@@ -181,7 +183,7 @@ export function useSplitDrag(args: UseSplitDragArgs): UseSplitDragResult {
           : ratioRange({
               ratioMin,
               ratioMax,
-              minPanePx: MIN_PANE_PX,
+              minPanePx: minPane,
               axisPx,
               // Snapshot box before remap — must be the same input as the shell, bit for bit.
               boxExtent: leftRight ? s.x1 - s.x0 : s.y1 - s.y0,
@@ -189,7 +191,7 @@ export function useSplitDrag(args: UseSplitDragArgs): UseSplitDragResult {
       )
     }
     return m
-  }, [splitRects, ratioMin, ratioMax, axisW, axisH])
+  }, [splitRects, ratioMin, ratioMax, minPane, axisW, axisH])
 
   const splitterProps = useCallback(
     (split: SplitRect): SplitterProps => {

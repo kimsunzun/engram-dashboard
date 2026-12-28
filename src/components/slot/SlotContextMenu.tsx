@@ -11,11 +11,9 @@ import type { CommandArgs } from '../../commands/registry'
 import type { ResolvedSlotMenuItem, SlotMenuCtx } from '../../commands/slotMenu'
 import { innermostAreaElement, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
-import ContextMenu, { type ContextMenuItem } from '../ui/ContextMenu'
+import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 
-interface SlotContextMenuProps {
-  x: number
-  y: number
+type SlotContextMenuProps = ContextMenuPlace & {
   /** Items already sorted by group·order and registry-resolved (buildSlotMenu output). */
   items: ResolvedSlotMenuItem[]
   ctx: SlotMenuCtx
@@ -80,7 +78,7 @@ function toRow(item: ResolvedSlotMenuItem, ctx: SlotMenuCtx, keyOf: (id: string)
   return { ...row, keyLabel: keyOf(item.id) ?? undefined, onSelect: () => fireAndForget(item.id, commandArgs(ctx)) }
 }
 
-export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings }: SlotContextMenuProps) {
+export default function SlotContextMenu({ items, ctx, onClose, keybindings, ...place }: SlotContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   // R12: a keybindings change redraws the open menu too (it subscribes as any reader does).
   const labels = useKeyLabels(keybindings)
@@ -89,8 +87,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings
   const target = slotTarget(ctx)
   return (
     <ContextMenu
-      x={x}
-      y={y}
+      {...place}
       items={items.map(item => toRow(item, ctx, id => labels(id, chain, target)))}
       onClose={onClose}
       markerPrefix="slot-menu"

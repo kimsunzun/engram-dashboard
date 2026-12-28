@@ -39,7 +39,7 @@ tauri-build = { version = "2", features = [] }
 
 # ★snap-overlay — default OFF (user decision Q1 2026-10-24 · TRD S26-window-chrome §8-4)★: compiles in the overlay that makes the Windows 11 snap layout menu
 #   appear from the maximize button the web draws (platform `window::snap`) and its invoke `report_max_button_rect`
-#   (`src/commands/snap_overlay.rs`). Compile check of the enabled build = `cargo check -p engram-dashboard --features
+#   (`src/pc/commands/snap_overlay.rs`). Compile check of the enabled build = `cargo check -p engram-dashboard --features
 #   snap-overlay`. ★Do not launch a shell exe built with `cargo build`★ (`.claude/worker-rules.md` ·
 #   ADR-0137) — `scripts/build-client-shell.mjs`, which builds the exe to launch, takes no feature argument. A launchable enabled build
 #   is built by adding feature passing to that script on the day this feature is turned on (there is none now).
@@ -56,18 +56,16 @@ snap-overlay = ["engram-dashboard-platform/snap-overlay"]
 tauri = { version = "2", features = ["tray-icon", "image-ico"] }
 tauri-plugin-opener = "2"
 # Native folder picker dialog (an OS window outside the webview) — the shell's invoke `os_pick_folder` calls it through the Rust API
-#   (`commands/local_os.rs`, ADR-0492), so the webview is granted no dialog permission. The command-refusal box also uses this plugin's
-#   Rust API (the registration line in `src/lib.rs`).
+#   (`pc/commands/local_os.rs`, ADR-0492), so the webview is granted no dialog permission. The command-refusal box also uses this plugin's
+#   Rust API (the registration line in `src/pc/run.rs`).
 tauri-plugin-dialog = "2"
-# single-instance: ADR-0029 (daemon-only) — the app is a global single instance as the daemon client (plugin always registered).
-tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1.8", features = ["v4", "serde"] }
 # S14 ViewManager: mirrors the layout types to the frontend (ts-rs). ★Exported only from inside src-tauri, not from the
 # protocol/daemon crate★ — daemon UI agnosticism (ADR-0035): View/Layout/Slot types must not leak into the daemon or protocol.
 ts-rs = { version = "10", features = ["uuid-impl"] }
 tracing = "0.1"
-thiserror = "1"   # discovery::DiscoveryError
+thiserror = "1"   # pc::discovery::DiscoveryError
 dunce = "1"       # absolute daemon exe path (canonicalize, avoiding UNC) — WMI returns RV=9 for a relative path
 # File log init (`logging::init_logging_with_file`) and `mask_secrets` — moved from the core to the leaf crate by
 #   ADR-0175 decision 1. Picking the cwd spelling the user typed for `agent.spawnInto` (`path::normalize_spelling`) also comes
@@ -87,16 +85,16 @@ engram-dashboard-command = { path = "../crates/engram-dashboard-command" }
 #   The first frame's shape lives in protocol (ADR-0310 decision 9), so the shell needs no daemon-side crate for it.
 engram-dashboard-protocol = { path = "../crates/engram-dashboard-protocol" }
 # ADR-0266: OS layer — every OS task of this shell comes from here.
-#   Finding and starting the daemon (`crate::discovery`) — PID liveness (`process::pid_alive_with_start_time`), the
+#   Finding and starting the daemon (`crate::pc::discovery`) — PID liveness (`process::pid_alive_with_start_time`), the
 #   daemon exe's path and file name (`env::sibling_exe` · `env::exe_file_name` — `locate_daemon_exe`), starting outside
-#   the Job (`spawn::spawn_outside_job` — WMI). Stopping it (`crate::daemon_client::shutdown`) — the identity-checked
+#   the Job (`spawn::spawn_outside_job` — WMI). Stopping it (`crate::pc::daemon::shutdown`) — the identity-checked
 #   kill fallback (`process::terminate_if_same`).
 #   Screen state (`crate::state`) — liveness of a temp file's owner when sweeping the state folder (`process::pid_alive`
 #   — `state::boot`'s `sweep_temps`), and the foreground-window check that decides whether main gets focus at the end
-#   of a runtime-restore accept (`window::foreground_is_current_process` — `state::placement`'s `foreground_is_ours`).
+#   of a runtime-restore accept (`window::foreground_is_current_process` — `pc::windows::placement`'s `foreground_is_ours`).
 #   The snap layout overlay (`window::snap`) only with `[features] snap-overlay` above — that feature turns on
 #   platform's feature of the same name.
-#   The stop path (`daemon_client::shutdown`) — whether the target still runs (`process::presence`) and the
+#   The stop path (`pc::daemon::shutdown`) — whether the target still runs (`process::presence`) and the
 #   identity-checked kill (`process::terminate_if_same` — ADR-0343).
 #   ★Do not bring `windows` back directly into this shell★ — OS crate production dependencies live only in platform (CI `platform gate 5`).
 #   ★Do not turn on `test-support` in production dependencies★ (CI `platform gate 3` — test features only in the dev re-declaration below).
@@ -107,9 +105,8 @@ engram-dashboard-platform = { path = "../crates/engram-dashboard-platform" }
 #   ★Never turn on `test-support` here★ — the harness is for tests only (dev re-declaration below). Wall = CI
 #   `shell gate 5` (0 lines of that feature in this package's normal · build graph).
 engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["ws"] }
-# ★No direct `tungstenite` here★ — the stop client runs on the transport (`daemon_client::link::stop` · TRD S21
+# ★No direct `tungstenite` here★ — the stop client runs on the transport (`pc::daemon::link_stop` · TRD S21
 #   trd-3-2-u5 §3-5). Wall = CI `shell gate 6` (no `tungstenite` among this package's direct normal dependencies).
-tauri-plugin-autostart = "2"
 
 # T1 (S14 module ①): to add DaemonClient (async WS client) + OutputRouter (arc-swap),
 #   restores the async/WS deps removed in ADR-0029. Versions aligned with the daemon crate (ADR-0036).
@@ -122,7 +119,22 @@ serde_json = { version = "1", features = ["raw_value"] }
 # OutputRouter hot-path lock-free snapshot (spike §2 FIX-F6). Not in the daemon, so the latest stable 1.x.
 arc-swap = "1"
 
+# Both crates are empty on a phone; only `src/pc/` uses them.
+# ADR-0551
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# single-instance: ADR-0029 (daemon-only) — the app is a global single instance as the daemon client (plugin always registered).
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+
+# The phone's link to its PC runs over iroh; the PC's shell reaches its daemon over ws only.
+# ADR-0552
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["iroh"] }
+
 [dev-dependencies]
+# `tests/pc_boundary.rs` reads this package's sources as syntax (ADR-0551). `span-locations` = the line numbers in its findings.
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 # The daemon crate for tests only (ADR-0286 — the release graph has no daemon): the data-folder same-path test and the
 #   write-check race test (`discovery`) call the daemon's canonical `data_dir` through this edge, `layout_commands`
 #   reads the daemon's command delivery deadline, and `tests/stop_smoke.rs` reads the runtime store's fixture marker and
@@ -146,7 +158,8 @@ engram-dashboard-platform = { path = "../crates/engram-dashboard-platform", feat
 # Feature re-declaration — the link tests drive `daemon_client::link` over the transport's in-memory harness
 #   (`MemoryNetwork` · `ManualClock`). The request stays in the dev graph, so release binaries do not get it
 #   (CI `shell gate 5` checks the resolved normal graph; the `--all-targets` caveat above applies the same way).
-engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["test-support", "ws"] }
+#   `iroh` = the phone's link (`mobile/link/`), whose tests run in this package's test build on a PC (ADR-0551).
+engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["test-support", "ws", "iroh"] }
 # Temp data folder isolation for the real daemon graceful-stop round-trip test (`tests/stop_smoke.rs` · `#[ignore]`).
 tempfile = "3"
 # feature-only re-declaration — reads the docking golden (`src/layout/bands_golden.json`) bit-exactly. Without this feature serde_json

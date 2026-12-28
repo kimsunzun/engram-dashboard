@@ -7,8 +7,49 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
+use crate::phone::admission::{Admission, Mark, PhoneCut};
+
 /// Connection identifier (monotonically increasing). Both port traits take it, so it lives on the port side.
 pub type ConnId = u64;
+
+/// Who is at the other end of a connection. The door the link came in through decides it (`link::server`), never something the client says.
+///
+/// It goes with every frame and every command up to the body: whoever starts work for a connection on a new path carries it, or a phone is taken
+/// for the person at the PC there.
+// ADR-0553
+#[derive(Debug, Clone)]
+pub enum ConnOrigin {
+    /// This PC's app, let in by its OS account and the token.
+    App,
+    /// A registered phone, under the admission its link was let in with.
+    Phone(Admission),
+}
+
+impl ConnOrigin {
+    /// Set = the connection may start no more work. Only a phone's rights can be taken away.
+    pub(crate) fn mark(&self) -> Option<PhoneCut> {
+        match self {
+            Self::App => None,
+            Self::Phone(admission) => admission.mark(),
+        }
+    }
+
+    /// The mark for the connection's way out; `None` = nothing takes this connection's rights away.
+    pub(crate) fn mark_only(&self) -> Option<Mark> {
+        match self {
+            Self::App => None,
+            Self::Phone(admission) => Some(admission.mark_only()),
+        }
+    }
+
+    /// Resolves when the connection loses its rights — never for the PC's app.
+    pub(crate) async fn until_cut(&self) -> PhoneCut {
+        match self {
+            Self::App => std::future::pending().await,
+            Self::Phone(admission) => admission.until_cut().await,
+        }
+    }
+}
 
 /// The output unit put on one connection's outbound queue — these three are the whole frame vocabulary.
 #[derive(Debug)]
@@ -33,8 +74,9 @@ impl std::error::Error for FrameError {}
 
 /// The only exit for frames leaving on one connection; the network row does not know the vocabulary of what is carried.
 ///
-/// ★The methods behave differently on saturation (load-bearing asymmetry)★:
+/// ★The methods behave differently on saturation (load-bearing asymmetry)★, and alike for a phone that was cut:
 /// - `try_send` · `try_send_counted` = non-blocking only, for paths where blocking is forbidden (output pump thread, status callbacks). On saturation it is an immediate `FrameError`, and the implementation must close the connection at that moment without going through the queue — a saturated queue cannot even take `Frame::Close`, so the connection would stay open with nothing to end it (`link::server::ConnFrameSink` closes the peer at once).
+/// - Once a phone's rights were taken away (ADR-0552) every method refuses every frame but `Close` — nothing is queued for it after the cut, wherever the frame comes from. The connection is closed by whoever watches the mark, not by this refusal.
 /// - `send` = async context only. ★The daemon's implementation does not wait for room★ — on saturation it closes the connection like `try_send`. Do not push a burst through it expecting backpressure; it carries only `on_connect`'s two frames and the `Close`.
 pub trait FrameSink: Send + Sync {
     fn try_send(&self, frame: Frame) -> Result<(), FrameError>;
@@ -106,6 +148,9 @@ pub trait ConnectionHandler: Send + Sync {
     ///
     /// ★Put in only a few frames and do not block for long★: the read task is spawned only after this returns, so a long wait delays everything the connection receives — and if it never returns, the connection is never cleaned up (no `on_disconnect`). (The writer already runs during this call and a saturated `send` closes the connection instead of waiting.)
     ///
+    /// A phone that loses its rights meanwhile is not waited for: the call is dropped at an `.await`, and `on_disconnect` follows (ADR-0552). What it still
+    /// puts in is refused ([`FrameSink`]); a long step without an `.await` looks at the mark itself, to stop early.
+    ///
     /// ★No safe upper bound as a number★: do not read the queue capacity (`CONN_TX_CAP` in `link::server`) as that bound. The connection is registered in the fanout registry before this call, so the fanout concurrently takes slots from the same queue; real headroom is smaller than the capacity and variable.
     fn on_connect<'a>(
         &'a self,
@@ -154,7 +199,7 @@ pub trait ConnectionHandler: Send + Sync {
 
 /// The upper-layer factory making a handler per connection. The network row (`link::server::Server`) holds only this, so it does not know the agent vocabulary even as a type.
 pub trait ConnectionHandlerFactory: Send + Sync {
-    fn handler_for(&self, conn_id: ConnId) -> Arc<dyn ConnectionHandler>;
+    fn handler_for(&self, conn_id: ConnId, origin: ConnOrigin) -> Arc<dyn ConnectionHandler>;
 
     /// A text frame telling the client the handshake failed. No connection queue or handler exists yet and the network row does not know the error vocabulary, so it takes only the encoding from the upper layer and writes it straight to the socket. `None` = encoding failed → close with no body.
     fn handshake_error_frame(&self, message: &str) -> Option<String>;

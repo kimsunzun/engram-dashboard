@@ -1,5 +1,6 @@
 //! The recorder — the only writer of `state.json` after the boot steps and the only deleter of the crash copy `state.crash.json` (TRD S21-storage §6-4). One thread runs; other threads send requests through [`SaverHandle`] and wait for the answer, so writes never overlap.
 //! - Periodic save: every [`POLL_INTERVAL`] it reads the change number and, if changed, writes the whole snapshot once quiet for [`QUIET`] after the last change or [`MAX_DELAY`] after the first.
+//! - A write asked for at once ([`SaverHandle::save_now`]) carries what the periodic save would, without the debounce, and nothing about the recorder changes: no mark, no end.
 //! - A write failure = log only (user decision D8). A snapshot-source failure · disk error leaves the change unwritten and the debounce writes again; a snapshot the codec rejected (a shape the next boot cannot read) waits for the next change. A clean-exit write (`Final`) is not redone on failure — the recorder just ends.
 //! - Right before every write it decides again on the current `state.json` (base `file` rules down to the header shape). A newer-version file is not written over and, like a codec rejection, waits for the next change; an unreadable one is decided again after the debounce, like a disk error. A corrupt file, or a usable file placed while this run had not yet written, is copied aside as `state.json.corrupt` and then written — even if copying aside fails (D8).
 //! - Resolved slot = the hash of the answered crash copy. It stands when the recorder takes out `Resolve` — if the sender set it, a snapshot taken before take-out (without the post-answer screen) would carry the hash (I8). From then on every written snapshot carries it, and after each successful write the recorder rereads the copy and deletes it only if the hash is the same (N1); deleted · absent · a different copy clears the slot.
@@ -25,12 +26,12 @@ use crate::file_hooks::OS_HOOKS;
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const QUIET: Duration = Duration::from_secs(1);
 pub const MAX_DELAY: Duration = Duration::from_secs(5);
-/// Deadline for which exit (`Final`) and restore settlement (`Resolve`) wait for the answer (TRD §6-4 · §6-7). The boot's shell-run lock wait (≈3 s — §6-5 ①) must be longer than this, or a new instance would not wait for the previous instance's clean-exit write.
+/// Deadline for which exit (`Final`), restore settlement (`Resolve`) and a write at once (`save_now`) wait for the answer (TRD §6-4 · §6-7). The boot's shell-run lock wait (≈3 s — §6-5 ①) must be longer than this, or a new instance would not wait for the previous instance's clean-exit write.
 pub const REPLY_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The snapshot source — production is `ViewManager` ([`super::boot_plugin::LiveSource`]). Called on the recorder thread.
 /// - Must not panic: the shell isolates nothing, so a panic on this thread ends the whole app via the hook (ADR-0292). A poisoned lock is revived (`engram_dashboard_base::sync`) or [`Self::snapshot`] returns `Err`.
-/// - Must not wait for the thread that called [`SaverHandle::finish`] · [`SaverHandle::resolve`] — it is waiting for the answer; taking a lock that thread holds would stall the recorder to the deadline, so `finish` would miss it every time and every clean exit read as abnormal.
+/// - Must not wait for the thread that called [`SaverHandle::finish`] · [`SaverHandle::resolve`] · `save_now` — it is waiting for the answer; taking a lock that thread holds would stall the recorder to the deadline, so `finish` would miss it every time and every clean exit read as abnormal.
 /// - Must not call Tauri window getters (`outer_position` · `inner_size` · `is_maximized`, …): off the main thread they wait for the main thread, which in `RunEvent::Exit` is exactly the one calling `finish` and waiting. Position · size are written into the model at `WindowEvent` (P3b); only the model is read here.
 pub trait SnapshotSource: Send + 'static {
     /// The change number — the recorder only checks equality, not magnitude. Never roll it back or reset it: becoming equal again to the value the recorder last saw would miss the changes in between.
@@ -108,6 +109,8 @@ impl StateFiles for Fs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveOutcome {
     Written,
+    /// Nothing changed since the last write, so none was made ([`SaverHandle::save_now`] only).
+    Unchanged,
     Skipped,
     /// Snapshot source failure · codec rejection ([`EncodeError`]) · rejection by the pre-save re-decision (newer version · unreadable) · disk error. The resolved slot stays, so the next successful write carries it; after a failed `Final` there is no next write.
     Failed,
@@ -131,6 +134,15 @@ impl SaverHandle {
     /// Attach the hash of the answered crash copy to disk (TRD §6-7 ⑤). `Done(Written)` = a `state.json` carrying that hash was published; it does not say whether deleting the copy succeeded. While waiting, do not hold a lock (`ViewManager`) that [`SnapshotSource`] will take — the recorder would stall at it to the deadline and the answer become `TimedOut`.
     pub fn resolve(&self, hash: String, deadline: Duration) -> RequestOutcome {
         match self.send(|reply| Request::Resolve { hash, reply }) {
+            Some(answer) => wait(answer, deadline),
+            None => RequestOutcome::SaverGone,
+        }
+    }
+
+    /// Write what changed since the last write now; the recorder goes on, and a failed write is made again by the periodic save. While waiting, do not hold a lock (`ViewManager`) that [`SnapshotSource`] will take.
+    // ADR-0557
+    pub fn save_now(&self, deadline: Duration) -> RequestOutcome {
+        match self.send(|reply| Request::Now { reply }) {
             Some(answer) => wait(answer, deadline),
             None => RequestOutcome::SaverGone,
         }
@@ -237,6 +249,9 @@ enum Request {
         hash: String,
         reply: Sender<SaveOutcome>,
     },
+    Now {
+        reply: Sender<SaveOutcome>,
+    },
     Final {
         reply: Sender<SaveOutcome>,
     },
@@ -257,6 +272,10 @@ where
         match inbox.recv_timeout(wait) {
             Ok(Request::Resolve { hash, reply }) => {
                 let outcome = saver.resolve(hash);
+                deliver(reply, outcome);
+            }
+            Ok(Request::Now { reply }) => {
+                let outcome = saver.save_now();
                 deliver(reply, outcome);
             }
             Ok(Request::Final { reply }) => {
@@ -312,6 +331,7 @@ fn deliver(reply: Sender<SaveOutcome>, outcome: SaveOutcome) {
 enum Cause {
     Periodic,
     Resolve,
+    Now,
     Final,
 }
 
@@ -475,6 +495,13 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
         self.save(Cause::Resolve)
     }
 
+    fn save_now(&mut self) -> SaveOutcome {
+        if self.pending_since.is_none() && self.source.revision() == self.seen {
+            return SaveOutcome::Unchanged;
+        }
+        self.save(Cause::Now)
+    }
+
     fn save(&mut self, cause: Cause) -> SaveOutcome {
         if self.is_closed() {
             return SaveOutcome::Skipped;
@@ -523,9 +550,10 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
                 // ADR-0291 R15: once a write succeeds, the copy-aside failure count also restarts from the beginning (the next failure is error again).
                 self.aside_failures.end();
                 match cause {
-                    Cause::Periodic => {
+                    Cause::Periodic | Cause::Now => {
                         tracing::debug!(
                             module = "state",
+                            ?cause,
                             bytes = text.len(),
                             "wrote the state file"
                         )
@@ -1077,6 +1105,41 @@ mod tests {
         rig.tick();
         assert_eq!(rig.published().len(), 1, "5 s after the first change");
         assert_eq!(rig.last().windows[0].id, "rev-11");
+    }
+
+    // ADR-0557
+    #[test]
+    fn save_now_writes_a_change_without_the_debounce_and_the_periodic_save_goes_on() {
+        let mut rig = rig(FakeFiles::default(), None);
+        assert_eq!(rig.saver.save_now(), SaveOutcome::Unchanged);
+        assert_eq!(rig.files.disk().write_calls, 0);
+
+        // One change the period has not seen, then one it has and still holds back.
+        rig.source.change();
+        assert_eq!(rig.saver.save_now(), SaveOutcome::Written);
+        assert_eq!(rig.last().windows[0].id, "rev-1");
+        rig.source.change();
+        rig.tick();
+        assert_eq!(rig.saver.save_now(), SaveOutcome::Written);
+        assert_eq!(rig.last().windows[0].id, "rev-2");
+        assert!(!rig.last().clean_exit, "no mark");
+        assert_eq!(rig.saver.save_now(), SaveOutcome::Unchanged);
+        rig.ticks(20);
+        assert_eq!(rig.files.disk().write_calls, 2, "nothing is written twice");
+
+        rig.change_and_settle();
+        assert_eq!(rig.last().windows[0].id, "rev-3");
+    }
+
+    #[test]
+    fn a_failed_save_now_is_made_again_by_the_periodic_save() {
+        let mut rig = rig(FakeFiles::default(), None);
+        rig.files.disk().fail_writes = true;
+        rig.source.change();
+        assert_eq!(rig.saver.save_now(), SaveOutcome::Failed);
+        rig.files.disk().fail_writes = false;
+        rig.ticks(3);
+        assert_eq!(rig.last().windows[0].id, "rev-1");
     }
 
     #[test]

@@ -6,7 +6,7 @@ interface AgentState {
   /** The real agent list of the backend. agent-list-updated is the authoritative replacement basis (T-4). */
   agents: AgentInfo[]
   /**
-   * Whether the authoritative roster has been received even once (ADR-0148). `agents: []` alone cannot tell "not received yet" (right after launch/reconnect) from "really empty" — the slot of an agent reaped by exit showed "Connecting to agent…". connectionState looks only at the transport layer, so it cannot stand in. setAgents sets it and it never comes down — boot pull, reconnect resync and broadcast all pass that one place.
+   * Whether the authoritative roster has been received even once (ADR-0148). `agents: []` alone cannot tell "not received yet" (right after launch/reconnect) from "really empty" — the slot of an agent reaped by exit showed "Connecting to agent…". connectionState looks only at the transport layer, so it cannot stand in. setAgents sets it and only [`daemonReplaced`] takes it down — boot pull, reconnect resync and broadcast all pass that one place.
    */
   agentsLoaded: boolean
   /**
@@ -18,6 +18,14 @@ interface AgentState {
    */
   profilesLoaded: boolean
   selectedAgentId: string | null
+  /**
+   * Which daemon all this is of — goes up in [`daemonReplaced`]. A component that keeps what it read from the daemon by itself drops it when this
+   * changes (as part of its `key`, or beside the value).
+   */
+  daemon: number
+  /** The link stands for another daemon: nothing here is known any more, the "loaded" marks included. */
+  // ADR-0554
+  daemonReplaced: () => void
   setSelectedAgent: (id: string | null) => void
   /** Full replacement on agent-list-updated. Existence/removal is decided only by this. */
   setAgents: (agents: AgentInfo[]) => void
@@ -36,6 +44,9 @@ export const useAgentStore = create<AgentState>(set => ({
   profiles: [],
   profilesLoaded: false,
   selectedAgentId: null,
+  daemon: 0,
+  daemonReplaced: () =>
+    set(s => ({ agents: [], agentsLoaded: false, profiles: [], profilesLoaded: false, selectedAgentId: null, daemon: s.daemon + 1 })),
   setSelectedAgent: id => set({ selectedAgentId: id }),
   setAgents: agents => set({ agents, agentsLoaded: true }),
   setProfiles: profiles => set({ profiles, profilesLoaded: true }),

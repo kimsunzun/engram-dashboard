@@ -74,6 +74,28 @@ describe('the checks before anything is sent', () => {
     expect(sent('peer.add')).toEqual([])
   })
 
+  // ADR-0552: added as a PC it could only send mail, and its own request to be added as a phone would be refused.
+  it.each([
+    ['a phone on the list', { phones: [{ id: PC_ID, name: 'my phone', connected: false, last_connected_ms: null }] }],
+    ['a phone that asks to connect', { knocks: [{ kind: 'phone', id: PC_ID, name: null, count: 1, last_at_ms: NOW }] }],
+  ] as [string, Partial<ReturnType<typeof state>>][])('the ID of %s is refused in words of its own and not sent, also when it turns out to be one while the dialog is open', async (_name, over) => {
+    await open({ kind: 'add' })
+    type(idField(), groupId(PC_ID))
+    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
+    push(state(over))
+    expect(screen.getByTestId('pc-add-id-error').textContent).toBe(t('phones.notPc'))
+    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(true)
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toEqual([])
+  })
+
+  it.each(['pc', undefined])('a PC that asked to connect (kind %s) can be added by its ID', async kind => {
+    await open({ kind: 'add' }, state({ knocks: [{ kind, id: PC_ID, name: null, count: 1, last_at_ms: NOW }] }))
+    type(idField(), PC_ID)
+    expect(screen.queryByTestId('pc-add-id-error')).toBeNull()
+    expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(false)
+  })
+
   it('reads the ID in the daemon forms — grouped and uppercase — and sends the canonical text; the field shows the whole ID in groups of four', async () => {
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add' })

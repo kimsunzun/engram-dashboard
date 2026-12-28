@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use super::fanout::broadcast_lease_changed;
 use super::multiview::LeasePass;
 use super::replies::{reply, send_error};
-use super::session::ConnectionSession;
+use super::session::{may_start, ConnectionSession};
 use super::wire::queued_listing_to_wire;
 use super::{ConnectionCore, Outbound, OutboundSink, INPUT_LOCKED_REFUSAL};
 
@@ -40,6 +40,16 @@ fn cancel_error_text(agent_id: AgentId, input_id: &str, e: CancelError) -> Strin
 }
 
 impl ConnectionCore {
+    /// What stands before the manager for a frame that touches an agent's input. ★The lease first, the mark last★: the lease waits for a lock,
+    /// and a phone can be cut meanwhile.
+    // ADR-0552
+    fn may_input(&self, agent_id: AgentId, session: &ConnectionSession) -> Result<(), String> {
+        match self.multiview.check_input(agent_id, session.conn_id) {
+            LeasePass::Allow => may_start(&session.origin).map_err(|e| e.to_string()),
+            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
+        }
+    }
+
     pub(super) fn handle_interrupt(
         &self,
         agent_id: AgentId,
@@ -47,10 +57,9 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
-        let result = match self.multiview.check_input(agent_id, session.conn_id) {
-            LeasePass::Allow => self.manager.interrupt(agent_id).map_err(|e| e.to_string()),
-            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
-        };
+        let result = self
+            .may_input(agent_id, session)
+            .and_then(|()| self.manager.interrupt(agent_id).map_err(|e| e.to_string()));
         reply(sink, request_id, result);
     }
 
@@ -63,13 +72,11 @@ impl ConnectionCore {
         sink: &dyn OutboundSink,
     ) {
         // ADR-0231: input typed by a viewer = human input (`User`) — mid-turn the only entrance that can reach the pending list.
-        let result = match self.multiview.check_input(agent_id, session.conn_id) {
-            LeasePass::Allow => self
-                .manager
+        let result = self.may_input(agent_id, session).and_then(|()| {
+            self.manager
                 .write_stdin(agent_id, &data, InputOrigin::User)
-                .map_err(|e| e.to_string()),
-            LeasePass::Denied => Err(INPUT_LOCKED_REFUSAL.to_string()),
-        };
+                .map_err(|e| e.to_string())
+        });
         reply(sink, request_id, result);
     }
 
@@ -124,20 +131,27 @@ impl ConnectionCore {
         self.resize_off_the_worker(move |manager| {
             multiview
                 .apply_agreed_size(agent_id, |cols, rows| manager.resize(agent_id, cols, rows))
-                .unwrap_or(Ok(()))
+                .unwrap_or(Ok(false))
         })
     }
 
     /// ★The daemon resizes an agent only through here, never on an async worker★ — on Windows the resize of a paused terminal can wait
     ///   until the pause ends (`PtyTransport::resize`), and a blocked worker can starve the very writer whose progress ends it (the
-    ///   LIFO slot, as in `handle_kill`). A stop ends the pause too, so the wait never outlasts the agent.
-    // ADR-0562
+    ///   LIFO slot, as in `handle_kill`). A stop ends the pause too, so the wait never outlasts the agent. A resize elsewhere would also
+    ///   leave a phone drawing the old size. `resize` answers whether the size changed.
+    // ADR-0562, ADR-0555
     fn resize_off_the_worker(
         &self,
-        resize: impl FnOnce(&AgentManager) -> Result<(), PtyError> + Send + 'static,
+        resize: impl FnOnce(&AgentManager) -> Result<bool, PtyError> + Send + 'static,
     ) -> JoinHandle<Result<(), PtyError>> {
         let manager = self.manager.clone();
-        tokio::task::spawn_blocking(move || resize(&manager))
+        let size_notice = self.size_notice.clone();
+        tokio::task::spawn_blocking(move || {
+            if resize(&manager)? {
+                size_notice.size_changed();
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn handle_acquire_input(
@@ -211,25 +225,24 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
-        match self.multiview.check_input(agent_id, session.conn_id) {
-            LeasePass::Denied => {
-                send_error(sink, Some(request_id), INPUT_LOCKED_REFUSAL.to_string())
+        if let Err(refusal) = self.may_input(agent_id, session) {
+            send_error(sink, Some(request_id), refusal);
+            return;
+        }
+        match self.manager.cancel_queued_input(agent_id, &input_id) {
+            Ok(outcome) => {
+                let _ = sink.enqueue(Outbound::event(AgentEvent::QueuedInputCancelReply {
+                    request_id,
+                    agent_id,
+                    input_id,
+                    outcome: outcome.as_str().to_string(),
+                }));
             }
-            LeasePass::Allow => match self.manager.cancel_queued_input(agent_id, &input_id) {
-                Ok(outcome) => {
-                    let _ = sink.enqueue(Outbound::event(AgentEvent::QueuedInputCancelReply {
-                        request_id,
-                        agent_id,
-                        input_id,
-                        outcome: outcome.as_str().to_string(),
-                    }));
-                }
-                Err(e) => send_error(
-                    sink,
-                    Some(request_id),
-                    cancel_error_text(agent_id, &input_id, e),
-                ),
-            },
+            Err(e) => send_error(
+                sink,
+                Some(request_id),
+                cancel_error_text(agent_id, &input_id, e),
+            ),
         }
     }
 }

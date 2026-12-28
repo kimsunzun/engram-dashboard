@@ -74,7 +74,7 @@ export interface AgentTargetEdits {
   relink?: boolean
 }
 
-export type AgentTargetEditorProps = Pick<PresetEditorProps, 'noCard' | 'cardSlot' | 'hostRef' | 'agentEdits'> & {
+export type AgentTargetEditorProps = Pick<PresetEditorProps, 'noCard' | 'cardSlot' | 'hostRef' | 'agentEdits' | 'onShownElsewhere'> & {
   agentId: string
 }
 
@@ -129,6 +129,7 @@ export default function AgentTargetEditor({
   cardSlot,
   hostRef,
   agentEdits = {},
+  onShownElsewhere,
 }: AgentTargetEditorProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const { view: read, blocks, rootGeneration } = useAgentPresets(agentId)
@@ -192,6 +193,7 @@ export default function AgentTargetEditor({
     cardSlot,
     mode: 'agent',
     hostRef,
+    onShownElsewhere,
   })
   keys.current = { undo() {}, redo() {}, save() {}, closeCard: card.closeCard }
   useEffect(() => registerPresetEditorCommands(), [])
@@ -272,7 +274,7 @@ export default function AgentTargetEditor({
   }, [workingFolderFolded, presetsFolded]) // eslint-disable-line react-hooks/exhaustive-deps
   const showGraph = () => {
     setNote(null)
-    showInReferenceGraph({ agent: agentId }).catch((e: unknown) =>
+    showInReferenceGraph({ agent: agentId }).then(onShownElsewhere, (e: unknown) =>
       setNote(graphFailureText({ agent: agentId }, view?.name ?? agentId, e, error => escapeControls(failureWhy(error)))),
     )
   }

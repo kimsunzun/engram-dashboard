@@ -1,4 +1,4 @@
-//! The `peer.*` commands — the daemon's own command table, declared beside its producer and joined into the daemon table behind
+//! The `peer.*` and `phone.*` commands — the daemon's own command table, declared beside its producer and joined into the daemon table behind
 //!   `control::commands::call_daemon_command` (the only entrance: argument check, then [`PeerCommands::call`] — this module's approval gate,
 //!   then the handler). The table is private: no other path reaches a handler.
 //!
@@ -10,6 +10,10 @@
 //!   and is answered at once ("requested"); a human's call applies at once;
 //! - human-only: `peer.approve` / `peer.deny` — the answers to requests, including the system questions (accept the trusted list, adopt —
 //!   whose third answer is `peer.approve --start_fresh true`).
+//! - phones (ADR-0553 decision 5): `phone.list`, `phone.remove` and switching phone access off are open to agents; `phone.add`,
+//!   `phone.rename`, `phone.ignore` and switching access on are for a person only — ★an agent is refused, no request is recorded★: one yes would
+//!   give full control of this PC to a key the agent chose. Every change logs its caller.
+//! - What a phone's own connection may call is decided before this table (`phone::rights`); `peer.list` leaves the open questions out for it.
 //!
 //! The first `peer.*` call of a PC without an identity makes it (ADR-0389 d3: once, on first need), whoever calls — this PC's own key
 //!   widens no trust — so `peer.list` shows an ID to pair with.
@@ -22,7 +26,7 @@
 //!   one PC), a PC named by `--name` or `--id` (separate arguments), refusals that say what to do next, and `actions` in `peer.list`
 //!   naming every state that needs a human.
 
-// ADR-0394, ADR-0390, ADR-0389, ADR-0307, ADR-0506
+// ADR-0394, ADR-0390, ADR-0389, ADR-0307, ADR-0506, ADR-0553
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,7 +34,8 @@ use std::time::UNIX_EPOCH;
 
 use engram_dashboard_protocol::{
     PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
-    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStateRequest,
+    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStatePhone,
+    PeerStateRequest,
 };
 use engram_dashboard_transport::iroh::LinkPath;
 
@@ -45,12 +50,18 @@ use super::approvals::{
 };
 pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
+use super::gate::{Knock, Visitor};
 use super::id::PeerId;
 use super::interfaces::{cached_interface_ips, my_addresses};
-use super::runtime::{EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, Redialed};
+use super::runtime::{
+    EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, PhoneRow, Redialed,
+};
 use super::store::{NotRunning, PeerEdit, PeerError, PeerStatus};
 use super::trusted::{check_name, Helper, Permission, TrustedPeer};
 use super::wire::{AgentState, DuplicateKind};
+use crate::peer_state::Reader;
+
+mod phones;
 
 declare_commands! {
     // v1: the first daemon-declared table (ADR-0394). v2: `peer.list` rows carry each trusted PC's agent directory (`directory`,
@@ -62,12 +73,13 @@ declare_commands! {
     //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`. v5: a request row's question in
     //   fields, `put_off` and `presentation` (ADR-0549), which `peer.approve` / `peer.deny` take back; `peer.deny` answers `put_off` for
     //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on
-    //   (ADR-0548).
-    catalog_version: 5;
+    //   (ADR-0548). v6: `phone.*` (ADR-0552, ADR-0553); `peer.list` carries `phone_access`, `phones` and `knocks[].kind`;
+    //   a request row carries `takes_yes`.
+    catalog_version: 6;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
     struct PeerNetworkRow {
-        /// Connect with other PCs — nothing runs while off.
+        /// Connect with other PCs.
         enabled: bool,
         /// Same network.
         lan: bool,
@@ -125,10 +137,22 @@ declare_commands! {
         address_in_use: Option<String>,
     }
 
-    /// A PC refused at the accept gate this run (not on the trusted list) — `peer.ignore` hides it until the daemon restarts.
-    struct PeerKnockRow {
+    /// One phone on the list: it can do everything the PC app does.
+    struct PeerPhoneRow {
         id: String,
-        /// The name that ID announces on the same network, if it does (unauthenticated).
+        name: String,
+        connected: bool,
+        /// The last time it connected (milliseconds since the Unix epoch, kept across restarts); absent = never.
+        last_connected_ms: Option<i64>,
+    }
+
+    /// A PC or a phone refused at the accept gate this run (not on its list) — `peer.ignore` hides a PC until the daemon restarts,
+    /// `phone.ignore` a phone.
+    struct PeerKnockRow {
+        /// pc | phone.
+        kind: String,
+        id: String,
+        /// The name that PC announces on the same network, if it does (unauthenticated); never for a phone — the user names it when adding it.
         name: Option<String>,
         count: u64,
         last_at_ms: i64,
@@ -183,11 +207,14 @@ declare_commands! {
         /// The number of this asking — `peer.approve` / `peer.deny --presentation` answers exactly it. A new one is drawn when the
         /// question is put off and when it is asked again.
         presentation: Option<u64>,
+        /// Whether `peer.approve` can apply it now — false: it would be refused, `notes` say why (the other answers stand).
+        takes_yes: bool,
     }
 
     /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
-    /// its link state, warnings, agents and last link-up, PCs nearby on the same network, refused PCs, requests waiting for a human, and
-    /// the actions a human must take. `--name` / `--id` narrow it to one PC; `--agents false` leaves the agent rows out.
+    /// its link state, warnings, agents and last link-up, the phones, PCs nearby on the same network, refused PCs and phones, requests
+    /// waiting for a human, and the actions a human must take. `--name` / `--id` narrow it to one PC (`--id` also to one phone);
+    /// `--agents false` leaves the agent rows out.
     #[effect(Read)]
     #[since(1)]
     "peer.list" => args PeerListArgs {
@@ -209,8 +236,11 @@ declare_commands! {
         endpoint: String,
         endpoint_error: Option<String>,
         pcs: Vec<PeerPcRow>,
+        /// Allow phones to connect.
+        phone_access: bool,
+        phones: Vec<PeerPhoneRow>,
         knocks: Vec<PeerKnockRow>,
-        /// Engram PCs on the same network, not listed here — empty unless the endpoint runs with Same network on.
+        /// Engram PCs on the same network, not listed here — empty unless the endpoint runs with Same network on and PCs may link.
         nearby: Vec<PeerNearbyRow>,
         requests: Vec<PeerRequestRow>,
         actions: Vec<String>,
@@ -265,7 +295,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` over a
-    /// switch that is off turns Same network on too unless `--lan` is given. An agent's call only requests it.
+    /// switch that is off turns Same network on too unless `--lan` is given; if phones could connect without it, their connections restart.
+    /// An agent's call only requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {
@@ -371,6 +402,90 @@ declare_commands! {
         outcome: String,
         message: String,
     } errors [NOT_FOUND, CONFLICT];
+
+    /// The phones that may use this PC's app: the switch, each phone with whether it is connected, the phones that ask to be added, and what
+    /// a human must do. `id` is what the person types into the phone.
+    #[effect(Read)]
+    #[since(6)]
+    "phone.list" => args PhoneListArgs {} -> ok PhoneListOk {
+        /// Allow phones to connect.
+        access: bool,
+        /// This PC's ID.
+        id: Option<String>,
+        /// As `peer.list`'s; phones connect only while it is ready.
+        state: String,
+        reason: Option<String>,
+        /// off | up | error.
+        endpoint: String,
+        endpoint_error: Option<String>,
+        phones: Vec<PeerPhoneRow>,
+        knocks: Vec<PeerKnockRow>,
+        actions: Vec<String>,
+    } errors [];
+
+    /// Adds a phone by its ID — a human only. While phone access is on it can then do everything the PC app does.
+    #[effect(Write)]
+    #[since(6)]
+    "phone.add" => args PhoneAddArgs {
+        id: String,
+        /// What the user calls it; plain spaces are allowed ("Galaxy S24").
+        name: String,
+    } -> ok PhoneAddOk {
+        id: String,
+        name: String,
+        message: String,
+    } errors [CONFLICT];
+
+    /// Gives a phone another name — a human only: the name is what a lost phone is found by.
+    #[effect(Write)]
+    #[since(6)]
+    "phone.rename" => args PhoneRenameArgs {
+        name: Option<String>,
+        id: Option<String>,
+        new_name: String,
+    } -> ok PhoneRenameOk {
+        id: String,
+        name: String,
+        message: String,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// Removes a phone at once: its connection closes and nothing it still had waiting starts. A refused save is reported (`saved` false) and
+    /// the removal holds for this run.
+    #[effect(Write)]
+    #[since(6)]
+    "phone.remove" => args PhoneRemoveArgs {
+        name: Option<String>,
+        id: Option<String>,
+    } -> ok PhoneRemoveOk {
+        id: String,
+        name: String,
+        saved: bool,
+        message: String,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// Ignores a phone that asked to connect (a `knocks` row of kind phone, by its ID) until the daemon restarts — a human only. Otherwise as
+    /// `peer.ignore`.
+    #[effect(Write)]
+    #[since(6)]
+    "phone.ignore" => args PhoneIgnoreArgs {
+        id: String,
+    } -> ok PhoneIgnoreOk {
+        ignored: bool,
+        message: String,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// Allows phones to connect, or not. Off closes every phone's connection at once and keeps the list; an agent may switch it off, only a
+    /// human on. On turns Same network on too, whatever connection methods are on; if it was off, the links to other
+    /// PCs restart. A refused save of off is reported (`saved` false) and access stays off for this run.
+    #[effect(Write)]
+    #[since(6)]
+    "phone.setAccess" => args PhoneSetAccessArgs {
+        enabled: bool,
+    } -> ok PhoneSetAccessOk {
+        access: bool,
+        saved: bool,
+        message: String,
+    } errors [CONFLICT];
 }
 
 const LIST: &str = "peer.list";
@@ -383,12 +498,21 @@ const IGNORE: &str = "peer.ignore";
 const REGENERATE_KEY: &str = "peer.regenerateKey";
 const APPROVE: &str = "peer.approve";
 const DENY: &str = "peer.deny";
+const PHONE_LIST: &str = "phone.list";
+const PHONE_ADD: &str = "phone.add";
+const PHONE_RENAME: &str = "phone.rename";
+const PHONE_REMOVE: &str = "phone.remove";
+const PHONE_IGNORE: &str = "phone.ignore";
+const PHONE_SET_ACCESS: &str = "phone.setAccess";
 
 /// The answer to an agent calling a human-only command.
 const HUMAN_ONLY: &str = "only a human answers a request — the user approves or denies it in the Engram app or the dialog that shows it; agents cannot (peer.list shows what waits)";
 const NOT_RUNNING: &str = "the peer link is not running on this daemon (it is starting, or it failed to start — see the daemon log); nothing was changed";
 
-/// What an agent may do with a `peer.*` name (ADR-0394 decision 1). ★Every declared name has one★ — a name without one is refused for
+/// The answer to an agent calling a command that is for the person at this PC.
+const PERSON_ONLY: &str = "only the user can do this, in the Engram app on this PC — a phone that is let in can do everything the app does. Nothing was recorded or changed; ask the user (phone.list shows the phones and the switch)";
+
+/// What an agent may do with a `peer.*` or `phone.*` name (ADR-0394 decision 1, ADR-0553 decision 5). ★Every declared name has one★ — a name without one is refused for
 ///   agents (fail closed), and a test checks every declaration is classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentPolicy {
@@ -400,6 +524,10 @@ enum AgentPolicy {
     Gated,
     /// Agents are refused.
     HumanOnly,
+    /// Agents are refused, and pointed to the user — not turned into a request.
+    PersonOnly,
+    /// Runs for agents when it switches off; switching on is [`AgentPolicy::PersonOnly`].
+    OffOnly,
 }
 
 fn agent_policy(name: &str) -> Option<AgentPolicy> {
@@ -409,6 +537,9 @@ fn agent_policy(name: &str) -> Option<AgentPolicy> {
         EDIT => Some(AgentPolicy::OpenUnlessRename),
         ADD | SET_NETWORK | REGENERATE_KEY => Some(AgentPolicy::Gated),
         APPROVE | DENY => Some(AgentPolicy::HumanOnly),
+        PHONE_LIST | PHONE_REMOVE => Some(AgentPolicy::Open),
+        PHONE_ADD | PHONE_RENAME | PHONE_IGNORE => Some(AgentPolicy::PersonOnly),
+        PHONE_SET_ACCESS => Some(AgentPolicy::OffOnly),
         _ => None,
     }
 }
@@ -436,7 +567,7 @@ impl PeerCommands {
         table
             .insert(
                 LIST,
-                blocking_handler(move |args: PeerListArgs| list(&a, args)),
+                blocking_handler(move |args: PeerListArgs| list(&a, args, Reader::App)),
             )
             .expect("could not plug peer.list into the table");
         let a = approvals.clone();
@@ -528,8 +659,16 @@ impl PeerCommands {
                 blocking_handler(move |args: PeerSetNetworkArgs| {
                     let ops = running(&a)?;
                     let patch = patch_of(args, &ops.snapshot())?;
-                    let message =
-                        applied_message(&apply(ops, &Change::SetNetwork(patch)).map_err(refused)?);
+                    let before = ops.patch_network(&patch).map_err(refused)?;
+                    let mut message = applied_message(&Applied::Done);
+                    // As an agent's question says it (`approvals/text.rs`): with PCs off, an endpoint that ran ran for the phones.
+                    if patch.turns_on(&before)
+                        && before.endpoint_runs()
+                        && !before.lan
+                        && patch.applied_to(&before).lan
+                    {
+                        message.push_str("; the connections to phones restart, because Same network was turned on with it");
+                    }
                     Ok(PeerSetNetworkOk {
                         outcome: "applied".to_string(),
                         request: None,
@@ -570,7 +709,7 @@ impl PeerCommands {
                 blocking_handler(move |args: PeerIgnoreArgs| {
                     let ops = running(&a)?;
                     let id = parse_id(&args.id)?;
-                    ops.ignore(&id).map_err(|e| match e {
+                    ops.ignore(Visitor::Pc, &id).map_err(|e| match e {
                         PeerError::NotFound(_) => CommandError::not_found(format!(
                             "no PC that tried to connect has the ID {id} — peer.list lists them under knocks (it may have been added, ignored already, or pushed out by newer ones)"
                         )),
@@ -661,6 +800,7 @@ impl PeerCommands {
                 }),
             )
             .expect("could not plug peer.deny into the table");
+        phones::plug(&mut table, &approvals);
         Self { table, approvals }
     }
 
@@ -705,21 +845,33 @@ impl PeerCommands {
         caller: &PeerCaller,
     ) -> Result<PeerCall, CommandError> {
         self.ensure_identity();
-        if let PeerCaller::Agent(agent) = caller {
-            if let Some(answer) = self.gate(name, args, agent)? {
-                return Ok(PeerCall::Answered(answer));
+        match caller {
+            PeerCaller::Agent(agent) => {
+                if let Some(answer) = self.gate(name, args, agent)? {
+                    return Ok(PeerCall::Answered(answer));
+                }
             }
+            // ADR-0553 decision 4
+            PeerCaller::Phone if name == LIST => {
+                let listed = list(&self.approvals, parse(args)?, Reader::Phone)?;
+                return serde_json::to_value(listed)
+                    .map(PeerCall::Answered)
+                    .map_err(|e| CommandError::internal(e.to_string()));
+            }
+            PeerCaller::Human | PeerCaller::Phone => {}
         }
-        // Read before the table takes the arguments.
+        // Both read before the table takes the arguments.
+        let phone_change = phones::is_change(name).then(|| phones::Change::of(name, args, caller));
         let ignored = (name == IGNORE).then(|| ignored_pc(args));
         // Names reach here only after `contains`, and the table does not change.
         let run = self
             .table
             .call(name, args)
             .ok_or_else(|| CommandError::internal(format!("'{name}' is not in the peer table")))?;
-        Ok(PeerCall::Run(match ignored {
-            Some(pc) => log_ignore(run, caller, pc),
-            None => run,
+        Ok(PeerCall::Run(match (ignored, phone_change) {
+            (Some(pc), _) => log_ignore(run, caller, pc),
+            (None, Some(change)) => change.logged(run),
+            (None, None) => run,
         }))
     }
 
@@ -770,6 +922,14 @@ impl PeerCommands {
                 tracing::warn!(agent = %agent.id, command = name, "an agent tried to answer an approval request — refused");
                 return Err(CommandError::of(ErrorCode::Conflict, HUMAN_ONLY));
             }
+            Some(AgentPolicy::OffOnly) => {
+                let args: PhoneSetAccessArgs = parse(args)?;
+                if args.enabled {
+                    return Err(person_only(name, agent));
+                }
+                return Ok(None);
+            }
+            Some(AgentPolicy::PersonOnly) => return Err(person_only(name, agent)),
             None => return Err(unclassified(name, agent)),
         };
         let requested = self
@@ -778,6 +938,12 @@ impl PeerCommands {
             .map_err(request_refused)?;
         requested_answer(name, &requested).map(Some)
     }
+}
+
+// ADR-0553 decision 5: a recorded exception to ADR-0307.
+fn person_only(name: &str, agent: &Requester) -> CommandError {
+    tracing::warn!(agent = %agent.id, command = name, "an agent called a command that is for the person at this PC — refused");
+    CommandError::of(ErrorCode::Conflict, PERSON_ONLY)
 }
 
 /// A name no agent rule covers — refused (fail closed).
@@ -813,6 +979,7 @@ fn log_ignore(run: CommandFuture, caller: &PeerCaller, pc: Option<PeerId>) -> Co
 fn caller_word(caller: &PeerCaller) -> String {
     match caller {
         PeerCaller::Human => "human".to_string(),
+        PeerCaller::Phone => "phone".to_string(),
         PeerCaller::Agent(agent) => agent.id.clone(),
     }
 }
@@ -875,6 +1042,9 @@ fn refused(e: PeerError) -> CommandError {
         PeerError::Invalid(why) => CommandError::invalid_argument(why),
         PeerError::NotFound(id) => CommandError::not_found(format!(
             "no trusted PC has the ID {id} — peer.list lists them"
+        )),
+        PeerError::PhoneNotFound(id) => CommandError::not_found(format!(
+            "no phone on the list has the ID {id} — phone.list lists them"
         )),
         PeerError::Blocked(why)
         | PeerError::Conflict(why)
@@ -992,7 +1162,7 @@ fn applied_message(applied: &Applied) -> String {
                 .map(|old| format!(" (the old ID was {})", old.grouped()))
                 .unwrap_or_default();
             format!(
-                "this PC's ID is now {}{old}. Every other PC must remove this PC's old ID and pair with the new one. Peer links stay off until a human accepts the trusted list again (peer.list shows the request).",
+                "this PC's ID is now {}{old}. Every other PC must remove this PC's old ID and pair with the new one, and every phone must be given the new ID. Peer links stay off until a human accepts the trusted list again (peer.list shows the request).",
                 regenerated.id.grouped()
             )
         }
@@ -1155,6 +1325,15 @@ fn add_of(args: PeerAddArgs, snapshot: Option<&PeerSnapshot>) -> Result<TrustedP
                 format!("that PC is already trusted as {}", quote(&row.peer.name)),
             ));
         }
+        if let Some(row) = snapshot.phones.iter().find(|row| row.phone.id == id) {
+            return Err(CommandError::of(
+                ErrorCode::Conflict,
+                format!(
+                    "that ID is a phone's, already listed as {}",
+                    quote(&row.phone.name)
+                ),
+            ));
+        }
         if let Some(row) = snapshot
             .peers
             .iter()
@@ -1279,8 +1458,16 @@ fn patch_of(
 
 // ── peer.list ──
 
-fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, CommandError> {
-    let pending = approvals.pending();
+/// `reader`: a phone gets no open question and no word of one (ADR-0553 decision 4).
+fn list(
+    approvals: &Approvals,
+    args: PeerListArgs,
+    reader: Reader,
+) -> Result<PeerListOk, CommandError> {
+    let pending = match reader {
+        Reader::App => approvals.pending(),
+        Reader::Phone => Vec::new(),
+    };
     let requests: Vec<PeerRequestRow> = pending.iter().map(request_row).collect();
     let Some(ops) = approvals.ops() else {
         return Ok(PeerListOk {
@@ -1293,6 +1480,8 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
             endpoint: "off".to_string(),
             endpoint_error: None,
             pcs: Vec::new(),
+            phone_access: false,
+            phones: Vec::new(),
             knocks: Vec::new(),
             nearby: Vec::new(),
             requests,
@@ -1308,20 +1497,22 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
             ))
         }
         (Some(name), None) => Some(pick(&snapshot, Some(name), None)?),
-        // An ID may name a trusted PC or one that only knocked.
+        // An ID may name a trusted PC, a listed phone, or one of either kind that only knocked.
         (None, Some(id)) => {
             let id = parse_id(id)?;
             if !snapshot.peers.iter().any(|row| row.peer.id == id)
+                && !snapshot.phones.iter().any(|row| row.phone.id == id)
                 && !snapshot.knocks.iter().any(|knock| knock.id == id)
             {
                 return Err(CommandError::not_found(format!(
-                    "no trusted PC and no refused PC has the ID {id}"
+                    "no trusted PC, no phone on the list and no refused PC or phone shown now has the ID {id}"
                 )));
             }
             Some(id)
         }
     };
-    let actions = actions(&snapshot, &pending);
+    let mut actions = actions(&snapshot, &pending, reader);
+    actions.extend(phones::actions(&snapshot));
     let with_agents = args.agents.unwrap_or(true);
     let pcs = snapshot
         .peers
@@ -1351,16 +1542,13 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
         .knocks
         .iter()
         .filter(|knock| only.map_or(true, |id| knock.id == id))
-        .map(|knock| PeerKnockRow {
-            id: knock.id.to_text(),
-            name: snapshot
-                .nearby
-                .iter()
-                .find(|pc| pc.id == knock.id)
-                .and_then(|pc| pc.name.clone()),
-            count: knock.count,
-            last_at_ms: epoch_ms(knock.last_at),
-        })
+        .map(|knock| knock_row(&snapshot, knock))
+        .collect();
+    let phones = snapshot
+        .phones
+        .iter()
+        .filter(|row| only.map_or(true, |id| row.phone.id == id))
+        .map(phone_row)
         .collect();
     let nearby = snapshot
         .nearby
@@ -1372,11 +1560,7 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
             last_seen_ms: epoch_ms(pc.last_seen),
         })
         .collect();
-    let (endpoint, endpoint_error) = match &snapshot.endpoint {
-        EndpointView::Off => ("off", None),
-        EndpointView::Up { .. } => ("up", None),
-        EndpointView::Error(e) => ("error", Some(endpoint_error_text(e))),
-    };
+    let (endpoint, endpoint_error) = endpoint_words(&snapshot.endpoint);
     let addresses = match &snapshot.endpoint {
         EndpointView::Up { addrs } => my_addresses(addrs, &cached_interface_ips()),
         _ => Vec::new(),
@@ -1406,11 +1590,55 @@ fn list(approvals: &Approvals, args: PeerListArgs) -> Result<PeerListOk, Command
         endpoint: endpoint.to_string(),
         endpoint_error,
         pcs,
+        phone_access: access(&snapshot),
+        phones,
         knocks,
         nearby,
         requests,
         actions,
     })
+}
+
+fn access(snapshot: &PeerSnapshot) -> bool {
+    snapshot
+        .network
+        .as_ref()
+        .is_some_and(|network| network.phones_may_link())
+}
+
+fn endpoint_words(endpoint: &EndpointView) -> (&'static str, Option<String>) {
+    match endpoint {
+        EndpointView::Off => ("off", None),
+        EndpointView::Up { .. } => ("up", None),
+        EndpointView::Error(e) => ("error", Some(endpoint_error_text(e))),
+    }
+}
+
+fn knock_row(snapshot: &PeerSnapshot, knock: &Knock) -> PeerKnockRow {
+    PeerKnockRow {
+        kind: knock.visitor.word().to_string(),
+        id: knock.id.to_text(),
+        // ADR-0552 decision 4: a phone's row has its kind and its ID — a name comes from the person who adds it.
+        name: match knock.visitor {
+            Visitor::Pc => snapshot
+                .nearby
+                .iter()
+                .find(|pc| pc.id == knock.id)
+                .and_then(|pc| pc.name.clone()),
+            Visitor::Phone => None,
+        },
+        count: knock.count,
+        last_at_ms: epoch_ms(knock.last_at),
+    }
+}
+
+fn phone_row(row: &PhoneRow) -> PeerPhoneRow {
+    PeerPhoneRow {
+        id: row.phone.id.to_text(),
+        name: row.phone.name.clone(),
+        connected: row.connected,
+        last_connected_ms: row.last_connected_ms,
+    }
 }
 
 /// ADR-0391: a copy is kept while its PC is offline (`disconnected`); no copy this run = `unknown`.
@@ -1461,7 +1689,7 @@ impl AppPeerState {
 }
 
 impl crate::peer_state::PeerStateSource for AppPeerState {
-    fn state(&self) -> PeerState {
+    fn state(&self, reader: Reader) -> PeerState {
         // ADR-0389 d3: `list` directly, never `PeerCommands::call` — `call` makes this PC's identity on first need, and a push to the app
         //   must not (the shell's `daemon_client::peer_cache` relies on it, so app start makes no ID).
         match list(
@@ -1471,6 +1699,7 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
                 id: None,
                 agents: Some(false),
             },
+            reader,
         ) {
             Ok(ok) => app_state(ok),
             // Unreachable without a filter; still a state the app can show, never a silent gap.
@@ -1485,6 +1714,8 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
                 endpoint_error: None,
                 pcs: Vec::new(),
                 knocks: Vec::new(),
+                phone_access: false,
+                phones: Vec::new(),
                 nearby: Vec::new(),
                 requests: Vec::new(),
                 actions: Vec::new(),
@@ -1570,10 +1801,22 @@ fn app_state(ok: PeerListOk) -> PeerState {
             .knocks
             .into_iter()
             .map(|k| PeerStateKnock {
+                kind: k.kind,
                 id: k.id,
                 name: k.name,
                 count: k.count,
                 last_at_ms: k.last_at_ms,
+            })
+            .collect(),
+        phone_access: ok.phone_access,
+        phones: ok
+            .phones
+            .into_iter()
+            .map(|phone| PeerStatePhone {
+                id: phone.id,
+                name: phone.name,
+                connected: phone.connected,
+                last_connected_ms: phone.last_connected_ms,
             })
             .collect(),
         nearby: ok
@@ -1625,6 +1868,7 @@ fn app_state(ok: PeerListOk) -> PeerState {
                 compare_id: r.compare_id,
                 put_off: r.put_off,
                 presentation: r.presentation,
+                takes_yes: r.takes_yes,
             })
             .collect(),
         actions: ok.actions,
@@ -1675,27 +1919,34 @@ fn request_row(row: &PendingRow) -> PeerRequestRow {
         compare_id: wording.compare_id.clone(),
         put_off: row.put_off,
         presentation: Some(row.presentation),
+        takes_yes: wording.takes_yes(),
     }
 }
 
-/// Every state that needs a human, with what to do. A question the user put off is said to be put off, not pointed at.
-fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow]) -> Vec<String> {
+/// Every state of the link between PCs that needs a human, with what to do ([`phones::actions`] has the phones'). A question the user put off
+///   is said to be put off, not pointed at. A phone hears of no question: it is not connected in a state that raises one.
+fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow], reader: Reader) -> Vec<String> {
     let waiting = |kind: Kind| {
         pending
             .iter()
             .find(|row| row.kind == kind)
-            .map(|row| (row.id.clone(), row.put_off))
+            .map(|row| (row.id.clone(), row.put_off, row.wording.takes_yes()))
     };
     let mut out = Vec::new();
     match &snapshot.status {
+        PeerStatus::AdoptOrFresh { .. }
+        | PeerStatus::ListChangedOutside
+        | PeerStatus::ListCorrupt(_)
+            if reader == Reader::Phone => {}
         PeerStatus::KeyUnreadable(_) => out.push("this PC's identity key cannot be used — a human makes a new one with peer.regenerateKey (every other PC must pair again)".to_string()),
         PeerStatus::AdoptOrFresh { .. } => out.push(match waiting(Kind::Adopt) {
-            Some((id, _)) => format!("this account's identity was found under another machine id — a human answers request {id}: adopt it (peer.approve), or start fresh (peer.approve --start_fresh true)"),
+            Some((id, _, true)) => format!("this account's identity was found under another machine id — a human answers request {id}: adopt it (peer.approve), or start fresh (peer.approve --start_fresh true)"),
+            Some((id, _, false)) => format!("this account's identity was found under another machine id, but it cannot be adopted now (the request's notes say why) — a human waits, or answers request {id} by starting fresh (peer.approve --start_fresh true)"),
             None => "this account's identity was found under another machine id — the user put the question off for this run; it comes back at the next start, or a human starts fresh with peer.regenerateKey".to_string(),
         }),
         PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_) => out.push(match waiting(Kind::AcceptList) {
-            Some((id, false)) => format!("peer links stay off until a human accepts the trusted list — request {id} (the app, or the dialog)"),
-            Some((id, true)) => format!("peer links stay off until a human accepts the trusted list — the user put the question off (request {id}, still in the app's settings); it comes back after about 10 minutes"),
+            Some((id, false, _)) => format!("peer links stay off until a human accepts the trusted list — request {id} (the app, or the dialog)"),
+            Some((id, true, _)) => format!("peer links stay off until a human accepts the trusted list — the user put the question off (request {id}, still in the app's settings); it comes back after about 10 minutes"),
             None => "peer links stay off until a human accepts the trusted list — the user put the question off for this run; it comes back at the next start".to_string(),
         }),
         PeerStatus::IdentityInUse => out.push("another Engram copy on this PC uses this identity — stop that copy; this one retries by itself".to_string()),
@@ -1715,7 +1966,11 @@ fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow]) -> Vec<String> {
             ));
         }
     }
-    if !snapshot.knocks.is_empty() {
+    if snapshot
+        .knocks
+        .iter()
+        .any(|knock| knock.visitor == Visitor::Pc)
+    {
         out.push("PCs not on the trusted list tried to link (knocks) — a human pairs one only after its owner confirms its ID another way; an unknown ID is not a reason to add it (peer.ignore --id hides one until the daemon restarts)".to_string());
     }
     let agent_waiting = pending.iter().filter(|row| row.agent.is_some()).count();

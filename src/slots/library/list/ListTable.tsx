@@ -8,6 +8,9 @@ import { ArrowDown, ArrowUp, TriangleAlert } from 'lucide-react'
 
 import { TextLink } from '../../../components/ui/Button'
 import type { ContextMenuItem } from '../../../components/ui/ContextMenu'
+import { useRowHeight } from '../../../device/pointer'
+import { longPressSelects } from '../../../device/presses'
+import { tapOpens } from '../../../device/tapOpen'
 import { TextField } from '../../../components/ui/Field'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
@@ -93,15 +96,17 @@ function kindLabel(item: ListItem): string {
 export default function ListTable(props: ListTableProps) {
   const { items, query, emptyLine } = props
   const scrollRef = useRef<HTMLDivElement>(null)
+  const rowHeight = useRowHeight(ROW_HEIGHT)
   const virtualizer = useVirtualizer({
     count: emptyLine === null ? items.length : 0,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 8,
     paddingStart: HEADER_HEIGHT,
     // A row scrolled to at the top lands under the sticky header, not behind it.
     scrollPaddingStart: HEADER_HEIGHT,
   })
+  useEffect(() => virtualizer.measure(), [rowHeight, virtualizer])
   const focusedIndex = props.focused === null ? -1 : items.findIndex(item => item.path === props.focused)
   useEffect(() => {
     if (focusedIndex >= 0) virtualizer.scrollToIndex(focusedIndex, { align: 'auto' })
@@ -143,7 +148,7 @@ export default function ListTable(props: ListTableProps) {
               </p>
             </div>
           ) : (
-            virtualizer.getVirtualItems().map(v => <Row key={items[v.index].path} {...props} item={items[v.index]} top={v.start} columns={columns} />)
+            virtualizer.getVirtualItems().map(v => <Row key={items[v.index].path} {...props} item={items[v.index]} top={v.start} height={rowHeight} columns={columns} />)
           )}
         </div>
       </div>
@@ -191,8 +196,8 @@ function Header({
   )
 }
 
-function Row(props: ListTableProps & { item: ListItem; top: number; columns: string }) {
-  const { item, top, columns, query, selection, focused, editing } = props
+function Row(props: ListTableProps & { item: ListItem; top: number; height: number; columns: string }) {
+  const { item, top, height, columns, query, selection, focused, editing } = props
   const Icon = kindIcon(item.kind)
   const mount = mountStateCue(item.mountState, item.mountWhy)
   const location = parentFolder(item.path)
@@ -205,12 +210,12 @@ function Row(props: ListTableProps & { item: ListItem; top: number; columns: str
       data-library-list-row={item.path}
       {...(focused === item.path ? { 'data-focused': '' } : {})}
       className="library-list-row grid cursor-default items-center"
-      style={{ position: 'absolute', top, left: 0, right: 0, height: ROW_HEIGHT, gridTemplateColumns: columns }}
-      onClick={e => props.onRowClick(item, e)}
-      onDoubleClick={() => props.onRowDoubleClick(item)}
+      style={{ position: 'absolute', top, left: 0, right: 0, height, gridTemplateColumns: columns }}
+      {...tapOpens(e => props.onRowClick(item, e), () => props.onRowDoubleClick(item))}
       onContextMenu={e => {
-        e.preventDefault()
         e.stopPropagation()
+        if (longPressSelects(e)) return
+        e.preventDefault()
         props.onRowContextMenu(item, e)
       }}
     >

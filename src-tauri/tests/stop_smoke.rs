@@ -1,4 +1,4 @@
-//! Isolation harness — the stop path against a real daemon process, end to end. Subject: does one stop flight (`daemon_client::shutdown::stop_flight` on production's ports — `daemon.json`, the ws dialer, the OS) make a live daemon exit gracefully: the stop handshake with the daemon's own version → `StopDaemon{force}` → the daemon's `shutdown_all` → self-exit. The single flight and the link around it are unit-tested in memory (`daemon_client::shutdown` tests); this measures the wire and the process.
+//! Isolation harness — the stop path against a real daemon process, end to end. Subject: does one stop flight (`pc::daemon::shutdown::stop_flight` on production's ports — `daemon.json`, the ws dialer, the OS) make a live daemon exit gracefully: the stop handshake with the daemon's own version → `StopDaemon{force}` → the daemon's `shutdown_all` → self-exit. The single flight and the link around it are unit-tested in memory (`pc::daemon::shutdown` tests); this measures the wire and the process.
 //! Also the app's quit right after it launched a daemon: the daemon half of `quit_app` leaves no process of a daemon that has not published (ADR-0445).
 //! ENGRAM_DATA_DIR isolation (unlike the WMI path): this test spawns directly with `std::process::Command`, so the env is inherited and it is fully isolated to a temp folder — it does not touch the production `.engram-dev` (a direct spawn suffices for the stop round trip; WMI's detached nature is unrelated).
 //! Run: `cargo build -p engram-dashboard-daemon --features runtime-fixtures`, then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` (skipped by `#[ignore]` in the default `cargo test` — needs the daemon exe + a real process; kept as a verification asset).
@@ -15,23 +15,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 
 use engram_dashboard_daemon::runtime_wiring::{FIXTURE_MARKER, PREFETCH_ENV};
-use engram_dashboard_lib::app_exit::stop_before_exit;
-use engram_dashboard_lib::daemon_client::control::DaemonControl;
-use engram_dashboard_lib::daemon_client::link::stop::DaemonFileReader;
-use engram_dashboard_lib::daemon_client::shutdown::{
+use engram_dashboard_lib::pc::app_exit::stop_before_exit;
+use engram_dashboard_lib::pc::daemon::control::DaemonControl;
+use engram_dashboard_lib::pc::daemon::link_stop::DaemonFileReader;
+use engram_dashboard_lib::pc::daemon::shutdown::{
     stop_flight, OsProcess, StopOrigin, StopOutcome, StopPlan, StopPorts, TargetProcess,
 };
-use engram_dashboard_lib::daemon_client::start::LaunchAdmission;
-use engram_dashboard_lib::discovery::{daemon_status, LaunchGate};
+use engram_dashboard_lib::pc::daemon::start::LaunchAdmission;
+use engram_dashboard_lib::pc::discovery::{daemon_status, LaunchGate};
 use engram_dashboard_platform::process::{process_creation_time, Presence, ProcessIdentity};
 use engram_dashboard_transport::{Clock, SystemClock};
 
 /// The daemon exe of the build this test belongs to = the one in the test exe's cargo profile folder (`<target root>/<profile>/`)
-/// and nowhere else — a daemon copy beside the test exe, at the target root or above is never launched. discovery::locate_daemon_exe's
+/// and nowhere else — a daemon copy beside the test exe, at the target root or above is never launched. pc::discovery::locate_daemon_exe's
 ///   candidates (next to current_exe · based on cwd) do not fit tests, so tests use this (production keeps locate_daemon_exe). The
 ///   test exe's depth under the profile folder is not assumed — cargo moved it from `deps/` to `build/<pkg>/<hash>/out/` in 1.100.
 ///   The path is returned whether or not the file exists, so the caller's `is_file` check reports a missing daemon; with no
-///   target root found it names a folder that does not exist. Same rule as `test_daemon_exe` in `src/discovery/tests.rs` — change
+///   target root found it names a folder that does not exist. Same rule as `test_daemon_exe` in `src/pc/discovery/tests.rs` — change
 ///   both together.
 fn daemon_exe_path() -> PathBuf {
     let name = format!("engram-dashboard-daemon{}", std::env::consts::EXE_SUFFIX);
@@ -97,7 +97,7 @@ fn runtime_status(data_dir: &Path) -> serde_json::Value {
     use std::net::TcpStream;
     use tokio_tungstenite::tungstenite::{self, Message};
 
-    let layout = engram_dashboard_lib::discovery::DataLayout::new(data_dir);
+    let layout = engram_dashboard_lib::data_layout::DataLayout::new(data_dir);
     let info = engram_dashboard_protocol::DaemonInfo::parse(
         &std::fs::read(layout.daemon_file()).expect("daemon.json"),
     )
@@ -212,7 +212,7 @@ enum RecordAt {
 /// Copies a root-level record (a pre-ADR-0264 daemon's) to this app's location once it names a live pid.
 fn adopt_root_record(data_dir: &Path, timeout: Duration) {
     let root = data_dir.join("daemon.json");
-    let target = engram_dashboard_lib::discovery::DataLayout::new(data_dir).daemon_file();
+    let target = engram_dashboard_lib::data_layout::DataLayout::new(data_dir).daemon_file();
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let live = std::fs::read(&root).ok().filter(|bytes| {
@@ -361,8 +361,8 @@ impl TargetProcess for CountedKills {
     }
 }
 
-/// The daemon client's side of a quit on one data folder: the two calls [`stop_before_exit`] makes, on the parts the real client
-///   gives them — the launch admission with the folder's record and the OS, and the stop flight. The real client itself needs an app
+/// The daemon client's side of a quit on one data folder: the two calls [`stop_before_exit`] makes, on the parts `LocalDaemon`
+///   gives them — the launch admission with the folder's record and the OS, and the stop flight. `LocalDaemon` itself needs an app
 ///   handle, so two things of it are not in this run: its single flight around the stop, and its own `end_unpublished` with the ports it
 ///   holds for it (this one calls the admission directly, on ports made here).
 struct QuitSide {
@@ -489,7 +489,7 @@ fn a_quit_before_the_launched_daemon_published_leaves_no_daemon_process() {
     panic!("in {TRIES} tries no quit came before the daemon published — nothing was shown");
 }
 
-/// Diagnosis: tells apart whether the close timing right after `StopDaemon` leaves it unprocessed (pinned the QA root cause of the old sync client — kept as the evidence behind `link::stop`'s "no close right behind StopDaemon"). Takes a scenario and changes only the close behavior after sending Auth → StopDaemon: "noclose" = no close after flush (connection kept) — diag baseline; "delayclose" = close 250 ms after flush — gives the daemon time to read StopDaemon. If in both the daemon vanishes from the OS (graceful self-exit), the problem is an immediate close.
+/// Diagnosis: tells apart whether the close timing right after `StopDaemon` leaves it unprocessed (pinned the QA root cause of the old sync client — kept as the evidence behind `pc::daemon::link_stop`'s "no close right behind StopDaemon"). Takes a scenario and changes only the close behavior after sending Auth → StopDaemon: "noclose" = no close after flush (connection kept) — diag baseline; "delayclose" = close 250 ms after flush — gives the daemon time to read StopDaemon. If in both the daemon vanishes from the OS (graceful self-exit), the problem is an immediate close.
 fn diag_send_with_close_mode(mode: &str) -> bool {
     use std::net::TcpStream;
     use tokio_tungstenite::tungstenite::{self, Message};
@@ -506,7 +506,7 @@ fn diag_send_with_close_mode(mode: &str) -> bool {
     let mut guard = Guard { child };
 
     let daemon_pid = wait_published(&data_dir, Duration::from_secs(15)).expect("published");
-    let layout = engram_dashboard_lib::discovery::DataLayout::new(&data_dir);
+    let layout = engram_dashboard_lib::data_layout::DataLayout::new(&data_dir);
     let info =
         engram_dashboard_protocol::DaemonInfo::parse(&std::fs::read(layout.daemon_file()).unwrap())
             .unwrap();

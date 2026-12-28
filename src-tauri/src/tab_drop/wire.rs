@@ -1,13 +1,12 @@
-//! The webview ↔ shell wire types of the drop command `tab_drop` · the window fact `window:frame` — ts-rs bakes them into `src-tauri/bindings/`.
+//! The webview ↔ shell wire types of the drop command `tab_drop` — ts-rs bakes them into `src-tauri/bindings/`.
 //! Coordinates · sizes are CSS px (logical) of that window's viewport. The cursor · input state the shell reads is not carried here.
-// TRD S21-slot-docking §3-1 · §3-8
+// TRD S21-slot-docking §3-1
 
 use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::layout::bands::{PointCss, SizeCss};
 use crate::layout::dock::DockSide;
-use crate::layout::geometry::Insets;
 
 /// The argument of `tab_drop` — at most two come per drag (the source dragend's `drag_end` · the receiving window's `drop`). The calling window's label is taken
 /// from the window Tauri injects, not from the argument.
@@ -158,39 +157,6 @@ pub enum DropOutcome {
     Rejected,
 }
 
-/// Window fact — shell → that window's event `window:frame` (only when the value changes) · the answer of `window_frame`, pulled at mount.
-///
-/// - `restored`: that window's normal (restored) inner size — even while maximized it is the size before maximize. `null` if not yet known.
-/// - `maximized`: is it maximized.
-/// - `insets`: window frame = outer rectangle − inner rectangle (CSS px — divided by that window's scale factor · including the invisible resize border).
-/// - `focused`: is that window the OS foreground window (for dimming the title bar — TRD S26-window-chrome §6-5). The value pushed by that window's focus event is
-///   that event's value, and a pull · any other push is the OS foreground-window decision at that time — the two values may briefly disagree (unverified · S12).
-/// - `caption`: the title-bar chrome shape — an OS constant, so the same for every window · throughout a run.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, TS)]
-#[ts(export)]
-// ADR-0303 — Chrome-style title bar
-pub struct WindowFrame {
-    pub restored: Option<SizeCss>,
-    pub maximized: bool,
-    pub insets: Insets,
-    pub focused: bool,
-    pub caption: CaptionChrome,
-}
-
-/// The title-bar chrome shape (TRD S26-window-chrome §3-2 · §7-11).
-///
-/// - `buttons`: the web draws the minimize · maximize · close buttons. False = the OS draws them (macOS's share — always true for now).
-/// - `leading_inset`: the width the web leaves empty at the left of the title bar (CSS px — the OS draws buttons there · always 0 for now).
-/// - `snap_overlay`: is this a build where the shell turned on the snap-layout overlay — only when true does the web report the maximize-button rectangle (only a build made with the shell feature
-///   `snap-overlay` is true · off by default · §8-4).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, TS)]
-#[ts(export)]
-pub struct CaptionChrome {
-    pub buttons: bool,
-    pub leading_inset: f64,
-    pub snap_overlay: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,31 +287,6 @@ mod tests {
             })
             .unwrap(),
             json!({ "drag": id(9), "outcome": "canceled" })
-        );
-        assert_eq!(
-            serde_json::to_value(WindowFrame {
-                restored: Some(SizeCss { w: 640.0, h: 480.0 }),
-                maximized: true,
-                insets: Insets {
-                    t: 31.0,
-                    r: 8.0,
-                    b: 8.0,
-                    l: 8.0
-                },
-                focused: true,
-                caption: CaptionChrome {
-                    buttons: true,
-                    leading_inset: 0.0,
-                    snap_overlay: false,
-                },
-            })
-            .unwrap(),
-            json!({
-                "restored": { "w": 640.0, "h": 480.0 }, "maximized": true,
-                "insets": { "t": 31.0, "r": 8.0, "b": 8.0, "l": 8.0 },
-                "focused": true,
-                "caption": { "buttons": true, "leading_inset": 0.0, "snap_overlay": false },
-            })
         );
     }
 }

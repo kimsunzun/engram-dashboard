@@ -179,10 +179,13 @@ export interface DaemonWaitOptions {
    * a dialog closed during its wait) the run leaves the scope at unmount.
    */
   shownWhile?: () => boolean
+  /** The runs send no value of the panel they stand in (a new try to connect), so a leave does not wait for them: they join no [`WaitScope`]. */
+  holdsNoLeave?: boolean
 }
 
 export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
-  const scope = useContext(WaitScopeContext)
+  const panelScope = useContext(WaitScopeContext)
+  const scope = options.holdsNoLeave ? null : panelScope
   const shownWhile = useRef(options.shownWhile)
   shownWhile.current = options.shownWhile
   const [shown, setShown] = useState<{ tag: string | null; showing: boolean } | null>(null)

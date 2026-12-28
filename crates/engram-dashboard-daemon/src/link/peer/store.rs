@@ -1,6 +1,6 @@
-//! The peer state — one object the rest of the peer module reads: the identity status, this PC's ID, the trusted list and the network
-//!   settings — and the operations that change them (add / edit / remove a PC, set the network, regenerate the key, accept a changed list,
-//!   adopt or start fresh). ★Plain synchronous calls with no gating★: who may call which operation (human vs agent, approvals) and when
+//! The peer state — one object the rest of the peer module reads: the identity status, this PC's ID, the trusted list (the PCs and the
+//!   phones) and the network settings — and the operations that change them (add / edit / remove a PC or a phone, set the network, regenerate
+//!   the key, accept a changed list, adopt or start fresh). ★Plain synchronous calls with no gating★: who may call which operation (human vs agent, approvals) and when
 //!   the link starts are the callers' — this object only refuses what its state forbids.
 //!
 //! Invariants:
@@ -14,17 +14,19 @@
 //!   A list file that is corrupt as a whole keeps the feature off the same way once a key is loaded ([`PeerStatus::ListCorrupt`]):
 //!   accepting starts an empty list with default settings, signed, and the corrupt file is set aside by that write. A missing file is
 //!   simply an empty list.
-//! - A list change is applied to a copy, saved, and kept only when the save succeeded — except removal, which narrows trust: it is
-//!   applied in memory first and stays even when its save is refused.
+//! - A list change is applied to a copy, saved, and kept only when the save succeeded — except removal and switching phone access off,
+//!   which narrow trust: they are applied in memory first and stay even when their save is refused. ★One change path for the PCs and the
+//!   phones★ ([`PeerStore::change`]): both lists are checked together, so a key is never in both.
 //! - While a key is loaded the identity lock for that ID is held — an account lock shared by this account's sessions on this machine,
 //!   which no other account can create or hold. Another holder means another Engram copy with this identity on this machine, and the
 //!   feature stays off. A lock that fails for an OS reason is gone without; [`PeerStore::lock_note`] holds why, and nothing shows it yet (network duplicate
 //!   detection still applies).
 //! - Nothing here logs: the secret and the MAC key never leave as text.
 
-// ADR-0389, ADR-0291
+// ADR-0389, ADR-0291, ADR-0552
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
@@ -42,8 +44,8 @@ use super::mac;
 use super::os::{LockAttempt, OsPeer, PeerOs};
 use super::trusted::{
     body_of, check_as_asked, check_entries, file_text, read_list, write_list, ListFile,
-    ListRefusal, NameBasis, NetworkPatch, NetworkSettings, TrustedList, TrustedPeer, WriteError,
-    SPEC,
+    ListRefusal, NameBasis, NetworkPatch, NetworkSettings, TrustedList, TrustedPeer, TrustedPhone,
+    WriteError, SPEC,
 };
 use crate::file_hooks::OS_HOOKS;
 
@@ -115,6 +117,8 @@ pub(crate) enum PeerError {
     Invalid(String),
     /// No listed PC has that ID.
     NotFound(PeerId),
+    /// No listed phone has that ID.
+    PhoneNotFound(PeerId),
     /// The operation does not apply in this state (regenerate while the key is only transiently unreadable, accept with nothing to accept,
     ///   adopt without the question).
     NotOffered(String),
@@ -159,6 +163,7 @@ impl fmt::Display for PeerError {
             | Self::NotAsShown(why)
             | Self::Io(why) => f.write_str(why),
             Self::NotFound(id) => write!(f, "no trusted PC has the ID {id}"),
+            Self::PhoneNotFound(id) => write!(f, "no phone on the list has the ID {id}"),
             Self::NotRunning(kind) => kind.fmt(f),
         }
     }
@@ -179,6 +184,54 @@ pub(crate) struct PeerEdit {
 pub(crate) struct Removal {
     pub(crate) removed: TrustedPeer,
     pub(crate) saved: Result<(), PeerError>,
+}
+
+/// What [`PeerStore::remove_phone`] did — as [`Removal`].
+#[derive(Debug)]
+pub(crate) struct PhoneRemoval {
+    pub(crate) removed: TrustedPhone,
+    pub(crate) saved: Result<(), PeerError>,
+}
+
+/// The list an accept question showed ([`PeerStore::list_to_accept`]). ★A yes takes this one and no other★ ([`PeerStore::accept_list`]).
+// ADR-0552 decision 3
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShownList {
+    /// The file is damaged: a yes starts an empty list with the default settings, which `list` then is.
+    pub(crate) corrupt: bool,
+    pub(crate) list: TrustedList,
+}
+
+/// The phones an identity saved under another machine id would let in, as its list file says now (not checked with its key, which is not
+///   this PC's yet). The adopt question shows it, and its yes brings it back ([`PeerStore::adopt`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SavedPhones {
+    Listed {
+        phones: Vec<TrustedPhone>,
+        access: bool,
+    },
+    /// The list file is damaged. Adopting starts with the question about a damaged list, so none of its phones comes along.
+    Damaged,
+    /// The list file cannot be read, or not by this version: which phones it lets in is not known, so that identity is not adopted now.
+    Unreadable(ListRefusal),
+}
+
+impl SavedPhones {
+    fn of(file: &ListFile) -> Self {
+        match file {
+            ListFile::Missing => Self::of_list(&TrustedList::default()),
+            ListFile::Signed { list, .. } => Self::of_list(list),
+            ListFile::Corrupt(_) => Self::Damaged,
+            ListFile::Refused(why) => Self::Unreadable(why.clone()),
+        }
+    }
+
+    fn of_list(list: &TrustedList) -> Self {
+        Self::Listed {
+            phones: list.phones.clone(),
+            access: list.network.phone_access,
+        }
+    }
 }
 
 /// What [`PeerStore::regenerate`] did — every other PC must remove `old` and pair with `id` again.
@@ -250,6 +303,11 @@ pub(crate) struct PeerStore {
     key: KeyState,
     list: ListState,
     lock: LockState,
+    /// While the adopt-or-fresh question is open: per machine id, the phones adopting would let in — what the question shows.
+    saved_phones: BTreeMap<String, SavedPhones>,
+    /// Tests: the next write of the key or the list tells the first and waits for the second right before the file is touched.
+    #[cfg(test)]
+    pub(crate) write_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
 impl PeerStore {
@@ -281,6 +339,9 @@ impl PeerStore {
             key: KeyState::Unavailable(String::new()),
             list: ListState::NotLoaded,
             lock: LockState::NotTaken,
+            saved_phones: BTreeMap::new(),
+            #[cfg(test)]
+            write_hold: None,
         };
         match files {
             Ok(files) => {
@@ -367,6 +428,35 @@ impl PeerStore {
         }
     }
 
+    /// The listed phones in memory, as [`PeerStore::peers`].
+    pub(crate) fn phones(&self) -> &[TrustedPhone] {
+        match &self.list {
+            ListState::Usable { list, .. } => &list.phones,
+            _ => &[],
+        }
+    }
+
+    /// The list that waits for a person's accept, while it does ([`PeerStatus::ListChangedOutside`], [`PeerStatus::ListCorrupt`]).
+    pub(crate) fn list_to_accept(&self) -> Option<ShownList> {
+        let corrupt = match self.status() {
+            PeerStatus::ListChangedOutside => false,
+            PeerStatus::ListCorrupt(_) => true,
+            _ => return None,
+        };
+        match &self.list {
+            ListState::Usable { list, .. } => Some(ShownList {
+                corrupt,
+                list: list.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Per machine id of an open adopt-or-fresh question: the phones adopting would let in.
+    pub(crate) fn saved_phones(&self) -> &BTreeMap<String, SavedPhones> {
+        &self.saved_phones
+    }
+
     /// The network settings in memory; `None` when the list is refused or not read.
     pub(crate) fn network(&self) -> Option<&NetworkSettings> {
         match &self.list {
@@ -383,21 +473,33 @@ impl PeerStore {
         }
     }
 
-    /// Tries again what may clear by itself: reads the files again while the key is transiently unreadable or the list file could not be
+    /// Whether [`PeerStore::retry`] has something to try in this state.
+    pub(crate) fn retries(&self) -> bool {
+        match self.status() {
+            PeerStatus::KeyTransient(_)
+            | PeerStatus::ListRefused(ListRefusal::ReadFailed(_))
+            | PeerStatus::IdentityInUse => true,
+            // A saved identity whose list could not be read is not offered until it can be.
+            PeerStatus::AdoptOrFresh { .. } => self
+                .saved_phones
+                .values()
+                .any(|saved| matches!(saved, SavedPhones::Unreadable(ListRefusal::ReadFailed(_)))),
+            _ => false,
+        }
+    }
+
+    /// Tries again what may clear by itself: reads the files again while the key is transiently unreadable or a list file could not be
     ///   read, and tries the identity lock again while another holder had it (the other copy may have ended). Returns whether it tried.
     ///   The caller owns the retry timing.
     pub(crate) fn retry(&mut self) -> bool {
-        match self.status() {
-            PeerStatus::KeyTransient(_) | PeerStatus::ListRefused(ListRefusal::ReadFailed(_)) => {
-                self.reload();
-                true
-            }
-            PeerStatus::IdentityInUse => {
-                self.take_lock();
-                true
-            }
-            _ => false,
+        if !self.retries() {
+            return false;
         }
+        match self.status() {
+            PeerStatus::IdentityInUse => self.take_lock(),
+            _ => self.reload(),
+        }
+        true
     }
 
     /// This PC's ID, creating the key if there is none yet (no prompt). Refused in any state other than a loaded key or no key yet.
@@ -411,23 +513,90 @@ impl PeerStore {
         }
     }
 
-    /// Adds a PC. Creates the key on first need. Our own ID, a listed ID and a listed name (ignoring case) are refused.
+    /// Adds a PC. Creates the key on first need. Our own ID, an ID listed as a PC or a phone and a listed name (ignoring case) are refused.
     pub(crate) fn add(&mut self, peer: TrustedPeer) -> Result<(), PeerError> {
+        self.insert(peer.id, |list| list.peers.push(peer))
+    }
+
+    /// Adds a phone, by the rules of [`PeerStore::add`].
+    pub(crate) fn add_phone(&mut self, phone: TrustedPhone) -> Result<(), PeerError> {
+        self.insert(phone.id, |list| list.phones.push(phone))
+    }
+
+    fn insert(&mut self, id: PeerId, push: impl FnOnce(&mut TrustedList)) -> Result<(), PeerError> {
         let own = self.ensure_identity()?;
         self.require_ready()?;
-        if peer.id == own {
+        if id == own {
             return Err(PeerError::Invalid("that is this PC's own ID".to_string()));
         }
         self.change(|list| {
-            if let Some(listed) = list.peers.iter().find(|p| p.id == peer.id) {
+            if let Some(listed) = list.peers.iter().find(|p| p.id == id) {
                 return Err(PeerError::Invalid(format!(
                     "that PC is already listed as \"{}\"",
                     listed.name
                 )));
             }
-            list.peers.push(peer);
+            if let Some(listed) = list.phones.iter().find(|p| p.id == id) {
+                return Err(PeerError::Invalid(format!(
+                    "that ID is already listed as the phone \"{}\"",
+                    listed.name
+                )));
+            }
+            push(list);
             Ok(())
         })
+    }
+
+    pub(crate) fn rename_phone(&mut self, id: &PeerId, name: String) -> Result<(), PeerError> {
+        self.require_ready()?;
+        self.change(|list| {
+            let phone = list
+                .phones
+                .iter_mut()
+                .find(|p| p.id == *id)
+                .ok_or(PeerError::PhoneNotFound(*id))?;
+            phone.name = name;
+            Ok(())
+        })
+    }
+
+    /// Removes a listed phone, as [`PeerStore::remove`] a PC.
+    pub(crate) fn remove_phone(&mut self, id: &PeerId) -> Result<PhoneRemoval, PeerError> {
+        let (removed, saved) = self.narrow(|list| {
+            let position = list
+                .phones
+                .iter()
+                .position(|p| p.id == *id)
+                .ok_or(PeerError::PhoneNotFound(*id))?;
+            Ok(list.phones.remove(position))
+        })?;
+        Ok(PhoneRemoval { removed, saved })
+    }
+
+    /// Switches phone access off — in memory first, then saved; the answer is the save's, and a refused one leaves access off for this run.
+    pub(crate) fn switch_phones_off(&mut self) -> Result<Result<(), PeerError>, PeerError> {
+        let ((), saved) = self.narrow(|list| {
+            list.network.phone_access = false;
+            Ok(())
+        })?;
+        Ok(saved)
+    }
+
+    /// Applies `take` to the list in memory, then saves it. ★Only for what narrows trust★: it stays also when the save is refused, which the
+    ///   second part of the answer says.
+    // ADR-0390 decision 4, ADR-0552 decision 6
+    fn narrow<T>(
+        &mut self,
+        take: impl FnOnce(&mut TrustedList) -> Result<T, PeerError>,
+    ) -> Result<(T, Result<(), PeerError>), PeerError> {
+        self.require_ready()?;
+        let ListState::Usable { list, .. } = &mut self.list else {
+            return Err(PeerError::Blocked(NOT_LOADED.to_string()));
+        };
+        let taken = take(list)?;
+        let next = list.clone();
+        let saved = self.save(next);
+        Ok((taken, saved))
     }
 
     /// Changes a listed PC's name and / or direct address in place.
@@ -452,39 +621,44 @@ impl PeerStore {
     /// Removes a listed PC — revoked in memory first, then saved; a refused or failed save is reported in [`Removal::saved`] and the
     ///   revocation stays for this run.
     pub(crate) fn remove(&mut self, id: &PeerId) -> Result<Removal, PeerError> {
-        self.require_ready()?;
-        let ListState::Usable { list, .. } = &mut self.list else {
-            return Err(PeerError::Blocked(NOT_LOADED.to_string()));
-        };
-        let position = list
-            .peers
-            .iter()
-            .position(|p| p.id == *id)
-            .ok_or(PeerError::NotFound(*id))?;
-        let removed = list.peers.remove(position);
-        let next = list.clone();
-        let saved = self.save(next);
+        let (removed, saved) = self.narrow(|list| {
+            let position = list
+                .peers
+                .iter()
+                .position(|p| p.id == *id)
+                .ok_or(PeerError::NotFound(*id))?;
+            Ok(list.peers.remove(position))
+        })?;
         Ok(Removal { removed, saved })
     }
 
-    /// Tests: replaces the network settings. Creates the key on first need.
+    /// Tests: replaces the network settings. Creates the key on first need. `before_save` as [`PeerStore::patch_network`]'s.
     #[cfg(test)]
-    pub(crate) fn set_network(&mut self, network: NetworkSettings) -> Result<(), PeerError> {
+    pub(crate) fn set_network(
+        &mut self,
+        network: NetworkSettings,
+        before_save: impl FnOnce(&NetworkSettings),
+    ) -> Result<(), PeerError> {
         self.ensure_identity()?;
         self.require_ready()?;
-        self.change(|list| {
-            list.network = network;
-            Ok(())
-        })
+        self.change_then(
+            |list| {
+                list.network = network;
+                Ok(())
+            },
+            |next| before_save(&next.network),
+        )
     }
 
     /// Applies `patch` to the settings of this moment — merged, checked and saved in this one call (the caller holds the store lock), so
     ///   a concurrent change to a field the patch does not name is kept. Returns the settings it found. Creates the key on first need.
+    ///   `before_save` sees the settings that passed every check, right before the file is written.
     pub(crate) fn patch_network(
         &mut self,
         patch: &NetworkPatch,
+        before_save: impl FnOnce(&NetworkSettings),
     ) -> Result<NetworkSettings, PeerError> {
-        self.patch_network_as_asked(patch, None, None)
+        self.patch_network_as_asked(patch, None, None, before_save)
     }
 
     /// [`PeerStore::patch_network`] for an approved request whose question was written from `asked` (the settings, and this PC's ID
@@ -495,25 +669,29 @@ impl PeerStore {
         patch: &NetworkPatch,
         asked: Option<(&NetworkSettings, Option<PeerId>)>,
         computer: Option<&str>,
+        before_save: impl FnOnce(&NetworkSettings),
     ) -> Result<NetworkSettings, PeerError> {
         self.ensure_identity()?;
         self.require_ready()?;
         let now_id = self.id();
         let mut before = NetworkSettings::default();
-        self.change(|list| {
-            if let Some((asked, asked_id)) = asked {
-                let names = NameBasis {
-                    computer,
-                    asked_id,
-                    now_id,
-                };
-                check_as_asked(patch, asked, &list.network, names)
-                    .map_err(PeerError::NotAsShown)?;
-            }
-            before = list.network.clone();
-            list.network = patch.applied_to(&list.network);
-            Ok(())
-        })?;
+        self.change_then(
+            |list| {
+                if let Some((asked, asked_id)) = asked {
+                    let names = NameBasis {
+                        computer,
+                        asked_id,
+                        now_id,
+                    };
+                    check_as_asked(patch, asked, &list.network, names)
+                        .map_err(PeerError::NotAsShown)?;
+                }
+                before = list.network.clone();
+                list.network = patch.applied_to(&list.network);
+                Ok(())
+            },
+            |next| before_save(&next.network),
+        )?;
         Ok(before)
     }
 
@@ -546,28 +724,29 @@ impl PeerStore {
     }
 
     /// Re-signs the list as it is now — only while it waits for that ([`PeerStatus::ListChangedOutside`], or [`PeerStatus::ListCorrupt`]
-    ///   where "as it is" is the empty list with default settings; that write sets the corrupt file aside).
-    pub(crate) fn accept_list(&mut self) -> Result<(), PeerError> {
-        if !matches!(
-            self.status(),
-            PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_)
-        ) {
+    ///   where "as it is" is the empty list with default settings; that write sets the corrupt file aside), and only while it is the one
+    ///   the question `shown`: otherwise `NotAsShown`, nothing written.
+    pub(crate) fn accept_list(&mut self, shown: &ShownList) -> Result<(), PeerError> {
+        let Some(waiting) = self.list_to_accept() else {
             return Err(PeerError::NotOffered(
                 "the trusted list has no outside change to accept".to_string(),
             ));
-        }
-        let ListState::Usable { list, .. } = &self.list else {
-            return Err(PeerError::Blocked(self.status().to_string()));
         };
-        let list = list.clone();
-        self.save(list)
+        // ADR-0552 decision 3: one yes never lets in a phone it did not show.
+        if waiting != *shown {
+            return Err(PeerError::NotAsShown("the trusted list is not the one the question showed any more, so accepting it could let in a PC or a phone the question did not show — nothing was changed; the question is asked again".to_string()));
+        }
+        self.save(waiting.list)
     }
 
-    /// Takes this account's key (and list, if any) from `machine` as this machine's — only while the adopt-or-fresh question is open.
+    /// Takes this account's key (and list, if any) from `machine` as this machine's — only while the adopt-or-fresh question is open, and
+    ///   only while its list file names the phones the question `shown`, with their switch: otherwise `NotAsShown`, nothing written,
+    ///   and the question is written anew from the file as it is now. A list that cannot be read now, or only by a newer Engram, refuses the adopt
+    ///   (`Conflict`): its phones could not be shown.
     ///   The other machine's files stay as they are. A list file already here is written over only under base `file`'s rules: one this run
     ///   may not overwrite (newer version, failed read) refuses the adopt before anything is written (`Conflict`); any other is set aside
     ///   as `.corrupt` first. Then loads again: a key this account cannot open becomes unreadable (the X5 flow).
-    pub(crate) fn adopt(&mut self, machine: &str) -> Result<(), PeerError> {
+    pub(crate) fn adopt(&mut self, machine: &str, shown: &SavedPhones) -> Result<(), PeerError> {
         let KeyState::AdoptOrFresh(machines) = &self.key else {
             return Err(PeerError::NotOffered(
                 "there is no identity from another machine id to adopt".to_string(),
@@ -580,6 +759,20 @@ impl PeerStore {
         }
         let files = self.files()?.clone();
         let theirs = files.list_path_for(machine);
+        let saved = SavedPhones::of(&read_list(&theirs));
+        if let SavedPhones::Unreadable(why) = &saved {
+            let refused = PeerError::Conflict(format!(
+                "the list saved with that identity cannot be used now, so nothing was adopted: {why}"
+            ));
+            // The question then says so.
+            self.reload();
+            return Err(refused);
+        }
+        // ADR-0552 decision 3: one yes never lets in a phone it did not show.
+        if saved != *shown {
+            self.reload();
+            return Err(PeerError::NotAsShown("the phones saved with that identity changed after the question was asked, so adopting it would let in a phone the question did not show — nothing was changed; the question is asked again".to_string()));
+        }
         let ours = files.list_path();
         let take_list = !matches!(
             std::fs::symlink_metadata(&theirs),
@@ -623,6 +816,12 @@ impl PeerStore {
             Ok(())
         };
         self.reload();
+        // The file was read once to compare and once to copy: what came along in between waits for the accept question.
+        if let ListState::Usable { list, check, .. } = &mut self.list {
+            if *check == Check::Verified && SavedPhones::of_list(list) != *shown {
+                *check = Check::ChangedOutside;
+            }
+        }
         copied
     }
 
@@ -659,7 +858,7 @@ impl PeerStore {
         let list_file = read_list(&files.list_path());
         let key = match load_key(&files.key_path(), &*self.os) {
             KeyLoad::Loaded(secret) => KeyState::Loaded(secret),
-            KeyLoad::Missing if list_file.names_peers() => {
+            KeyLoad::Missing if list_file.names_any() => {
                 KeyState::Unreadable(Unreadable::MissingUnderList)
             }
             // The list file is unknown or not ours to write: the status says so, and nothing may make or adopt a key meanwhile.
@@ -672,6 +871,16 @@ impl PeerStore {
             KeyLoad::Unreadable(why) => KeyState::Unreadable(why),
             KeyLoad::Transient(why) => KeyState::Transient(why),
             KeyLoad::Unavailable(why) => KeyState::Unavailable(why),
+        };
+        self.saved_phones = match &key {
+            KeyState::AdoptOrFresh(machines) => machines
+                .iter()
+                .map(|machine| {
+                    let saved = SavedPhones::of(&read_list(&files.list_path_for(machine)));
+                    (machine.clone(), saved)
+                })
+                .collect(),
+            _ => BTreeMap::new(),
         };
         self.key = key;
         self.list = match list_file {
@@ -745,6 +954,8 @@ impl PeerStore {
                 )))
             }
         };
+        #[cfg(test)]
+        self.hold_write();
         let backup = if replace {
             replace_key(&path, &blob, self.os.now())
         } else {
@@ -753,6 +964,7 @@ impl PeerStore {
         .map_err(|e| PeerError::Io(format!("the key file could not be written: {e}")))?;
         let id = secret.id();
         self.key = KeyState::Loaded(secret);
+        self.saved_phones.clear();
         self.after_key_change();
         Ok(Regenerated {
             old: None,
@@ -767,6 +979,15 @@ impl PeerStore {
         &mut self,
         edit: impl FnOnce(&mut TrustedList) -> Result<(), PeerError>,
     ) -> Result<(), PeerError> {
+        self.change_then(edit, |_| {})
+    }
+
+    /// [`PeerStore::change`] with `before_save` called on the changed copy once it passed every check, right before the file is written.
+    fn change_then(
+        &mut self,
+        edit: impl FnOnce(&mut TrustedList) -> Result<(), PeerError>,
+        before_save: impl FnOnce(&TrustedList),
+    ) -> Result<(), PeerError> {
         let ListState::Usable { list, .. } = &self.list else {
             return Err(PeerError::Blocked(self.status().to_string()));
         };
@@ -779,7 +1000,16 @@ impl PeerStore {
                 .check_for_endpoint(&list.network)
                 .map_err(PeerError::Invalid)?;
         }
+        before_save(&next);
         self.save(next)
+    }
+
+    #[cfg(test)]
+    fn hold_write(&mut self) {
+        if let Some((reached, release)) = self.write_hold.take() {
+            let _ = reached.send(());
+            let _ = release.recv();
+        }
     }
 
     /// Signs and writes `list`; on success it becomes the list in memory and on disk.
@@ -793,7 +1023,10 @@ impl PeerStore {
         let mac = mac::sign(secret, &body)
             .map_err(|_| PeerError::Io("the trusted list could not be signed".to_string()))?;
         let text = file_text(&body, &mac).map_err(PeerError::Io)?;
-        write_list(&path, &text, *claim).map_err(|e| match e {
+        let claim = *claim;
+        #[cfg(test)]
+        self.hold_write();
+        write_list(&path, &text, claim).map_err(|e| match e {
             WriteError::Refused(why) => PeerError::Conflict(why.to_string()),
             WriteError::TooLarge(why) => PeerError::Invalid(why),
             WriteError::Io(e) => {

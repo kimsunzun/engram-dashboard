@@ -8,7 +8,7 @@
 //!
 //! The status fanout (lease/profile broadcast) goes through `crate::conn_port::FrameFanout`, not the per-conn reply (ADR-0129).
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
@@ -22,9 +22,11 @@ use tokio::sync::watch;
 
 use crate::command_delivery::{CommandDeliveries, LocalCommands};
 use crate::command_roster::CommandRoster;
-use crate::conn_port::FrameFanout;
+use crate::conn_port::{ConnOrigin, FrameFanout};
 use crate::control::registry::ControlRegistry;
 use crate::peer_state::PeerStateHub;
+use crate::phone::rights::{self, FrameRight};
+use crate::phone::size_notice::PhoneSizeNotice;
 use crate::usage_service::UsageService;
 
 mod activation;
@@ -55,7 +57,8 @@ pub(crate) use lanes::{
 };
 pub(crate) use log_text::sanitize_for_log;
 pub use multiview::MultiViewState;
-use replies::reply;
+use replies::{reply, send_error};
+use session::may_start;
 pub use session::ConnectionSession;
 pub use stop::StopLatch;
 pub use wire::runtime_snapshot_to_wire;
@@ -142,6 +145,8 @@ pub struct ConnectionCore {
     usage: Arc<UsageService>,
     /// The peer-state subscriptions and the app route for questions (ADR-0394).
     peer_state: Arc<PeerStateHub>,
+    // ADR-0555
+    size_notice: Arc<PhoneSizeNotice>,
     shutdown_tx: watch::Sender<bool>,
     stop: Arc<StopLatch>,
     /// The harness registry the create arms check ids and read modes through — the manager's own port
@@ -164,6 +169,7 @@ impl ConnectionCore {
         locals: Arc<dyn LocalCommands>,
         usage: Arc<UsageService>,
         peer_state: Arc<PeerStateHub>,
+        size_notice: Arc<PhoneSizeNotice>,
         shutdown_tx: watch::Sender<bool>,
         stop: Arc<StopLatch>,
     ) -> Self {
@@ -179,6 +185,7 @@ impl ConnectionCore {
             locals,
             usage,
             peer_state,
+            size_notice,
             shutdown_tx,
             stop,
             harnesses,
@@ -197,6 +204,10 @@ impl ConnectionCore {
 
     pub fn peer_state(&self) -> &PeerStateHub {
         &self.peer_state
+    }
+
+    pub(crate) fn size_notice(&self) -> &PhoneSizeNotice {
+        &self.size_notice
     }
 
     pub fn multiview(&self) -> &MultiViewState {
@@ -219,14 +230,51 @@ impl ConnectionCore {
         &self.manager
     }
 
+    /// ★Every frame of every lane enters here★ — in arrival order, past a saturated lane or detached — so this is where a phone's rights are read
+    /// (`crate::phone`): a cut phone starts nothing, and the rights table decides before anything looks at the frame. A path that reaches the manager
+    /// for a connection without passing here goes around both.
+    ///
     /// sink.enqueue failure (SinkError) is ignored: the adapter's enqueue is non-blocking (try_send), so on a saturated queue it
     /// drops and signals close at once; the end point (connection close) is the same either way.
+    // ADR-0552, ADR-0553
     pub async fn dispatch(
         &self,
         cmd: AgentCommand,
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) -> DispatchFlow {
+        if let ConnOrigin::Phone(admission) = &session.origin {
+            if let Some(why) = admission.mark() {
+                // No answer: the link is being closed on the same mark (`link::server`).
+                tracing::debug!(
+                    conn = session.conn_id,
+                    ?why,
+                    "a cut phone's frame was dropped"
+                );
+                return DispatchFlow::Continue;
+            }
+            match rights::frame(&cmd) {
+                FrameRight::Allowed => {}
+                FrameRight::NoEffect => {
+                    if let Some(request_id) = command_request_id(&cmd) {
+                        let _ = sink.enqueue(Outbound::event(AgentEvent::Ack { request_id }));
+                    }
+                    return DispatchFlow::Continue;
+                }
+                FrameRight::Refused => {
+                    if !session.phone_refusal_warned.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            conn = session.conn_id,
+                            phone = %admission.phone(),
+                            "a phone sent a frame that is for the PC only — refused (logged once per connection)"
+                        );
+                    }
+                    send_error(sink, command_request_id(&cmd), rights::frame_refusal());
+                    return DispatchFlow::Continue;
+                }
+            }
+        }
+
         // ★No `_ =>`★: this exhaustive match gives a compile error per new variant, the only point asking "was the wiring forgotten".
         match cmd {
             AgentCommand::Spawn {
@@ -239,7 +287,7 @@ impl ConnectionCore {
             AgentCommand::Kill {
                 agent_id,
                 request_id,
-            } => self.handle_kill(agent_id, request_id, sink).await,
+            } => self.handle_kill(agent_id, request_id, session, sink).await,
             AgentCommand::Interrupt {
                 agent_id,
                 request_id,
@@ -418,14 +466,24 @@ impl ConnectionCore {
         DispatchFlow::Continue
     }
 
-    async fn handle_kill(&self, agent_id: AgentId, request_id: RequestId, sink: &dyn OutboundSink) {
+    async fn handle_kill(
+        &self,
+        agent_id: AgentId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
         // Off the async worker: `kill_agent` blocks until the transport shuts down, and a blocked worker starves tasks in its unstealable
         // LIFO slot, this connection's writer included (T-79). Awaited, so the reply still follows the kill.
         let mgr = self.manager.clone();
-        let result = tokio::task::spawn_blocking(move || mgr.kill_agent(agent_id))
-            .await
-            .map_err(|e| format!("kill task failed: {e}"))
-            .and_then(|killed| killed.map_err(|e| e.to_string()));
+        let origin = session.origin.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            may_start(&origin)?;
+            mgr.kill_agent(agent_id)
+        })
+        .await
+        .map_err(|e| format!("kill task failed: {e}"))
+        .and_then(|killed| killed.map_err(|e| e.to_string()));
         reply(sink, request_id, result);
     }
 
@@ -479,4 +537,4 @@ pub fn agent_list_event(manager: &Arc<AgentManager>) -> AgentEvent {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

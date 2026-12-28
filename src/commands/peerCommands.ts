@@ -1,5 +1,5 @@
 // Commands of the PC link UI (`slots/settings/pcLink/` — the PC connection tab, its dialogs and main's approval popup) — each one
-//   runs one daemon `peer.*` on this app's own daemon connection, which the daemon types as the human.
+//   runs one daemon `peer.*` or `phone.*` on this app's own daemon connection, which the daemon types as the human.
 //
 // ★Every action that changes trust is `humanOnly` and has no `help`★: `run` (the LLM surface — `window.__engramCmd.run`, the bus
 //   bridge) refuses them, the bus never lists them, and the shell command table declares none of them — so an agent cannot relay one and
@@ -148,3 +148,30 @@ registerHumanOnly('peers.ignore', () => t('pcLink.ignore'), 'peer.ignore', ['id'
 }))
 
 registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.regenerateKey', [], () => ({}))
+
+// The phones that may use this PC (ADR-0552). The daemon refuses an agent all but remove and switching off (ADR-0553), which it calls as
+//   `phone.remove` and `phone.setAccess` itself.
+registerHumanOnly('phones.setAccess', () => t('phones.access'), 'phone.setAccess', ['enabled'], args => {
+  const cmd = 'phones.setAccess'
+  const enabled = optBool(args, 'enabled', cmd)
+  if (enabled === undefined) throw new Error(`[${cmd}] enabled required`)
+  return { enabled }
+})
+
+registerHumanOnly('phones.add', () => t('phones.addTitle'), 'phone.add', ['id', 'name'], args => {
+  const cmd = 'phones.add'
+  return { id: str(args, 'id', cmd), name: str(args, 'name', cmd) }
+})
+
+registerHumanOnly('phones.rename', () => t('phones.rename'), 'phone.rename', ['id', 'name'], args => {
+  const cmd = 'phones.rename'
+  return { id: str(args, 'id', cmd), new_name: str(args, 'name', cmd) }
+})
+
+registerHumanOnly('phones.remove', () => t('peers.remove'), 'phone.remove', ['id'], args => ({
+  id: str(args, 'id', 'phones.remove'),
+}))
+
+registerHumanOnly('phones.ignore', () => t('pcLink.ignore'), 'phone.ignore', ['id'], args => ({
+  id: str(args, 'id', 'phones.ignore'),
+}))

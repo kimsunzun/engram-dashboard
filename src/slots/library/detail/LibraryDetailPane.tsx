@@ -21,6 +21,9 @@ import { showAgentLink } from '../../../commands/agentLinks'
 import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
 import { Button, TextLink } from '../../../components/ui/Button'
 import { SectionHead } from '../../../components/ui/SectionHead'
+import { isPhone } from '../../../device/phone'
+import { useRowHeight } from '../../../device/pointer'
+import { tapOpens } from '../../../device/tapOpen'
 import { t } from '../../../i18n'
 import { lastPart } from '../../../lib/libraryPath'
 import { EMPTY_TEXT } from '../emptyLook'
@@ -222,6 +225,7 @@ function ItemView({
   links: ItemDetailLinks
 }) {
   const collapse = useLibraryCollapse()
+  const rowPx = useRowHeight(TOGGLE_ROW_PX)
   const kind = read.row.kind ?? null
   const skillFolder = kind === 'Skill' ? read.row.path : kind === 'SkillFile' ? parentOf(read.row.path) : null
   const members = useLibrarySkillMembers(skillFolder)
@@ -235,13 +239,16 @@ function ItemView({
   const [note, setNote] = useState<string | null>(null)
   const listIds = useId()
 
-  const open = (file: LibraryFile) => {
-    setNote(null)
-    openPath(file).then(
-      outcome => setNote(outcome.outcome === 'revealed' ? t('libraryDetail.revealed') : null),
-      (e: unknown) => setNote(t('libraryDetail.openFailed', { why: failureWhy(e) })),
-    )
-  }
+  // A phone has no local copy of a PC's file to open.
+  const open = isPhone()
+    ? null
+    : (file: LibraryFile) => {
+        setNote(null)
+        openPath(file).then(
+          outcome => setNote(outcome.outcome === 'revealed' ? t('libraryDetail.revealed') : null),
+          (e: unknown) => setNote(t('libraryDetail.openFailed', { why: failureWhy(e) })),
+        )
+      }
   const goToPreset = (preset: string) => {
     setNote(null)
     links.revealPreset(preset).catch((e: unknown) => setNote(t('libraryDetail.revealFailed', { why: failureWhy(e) })))
@@ -312,7 +319,7 @@ function ItemView({
           partial={(members.data?.unlisted.length ?? 0) > 0}
           chosen={member}
           onChoose={setMember}
-          onOpen={row => open({ path: row.path, skill_folder: skillFolder })}
+          onOpen={row => open?.({ path: row.path, skill_folder: skillFolder })}
         />
       ),
     })
@@ -348,7 +355,7 @@ function ItemView({
             id={`${listIds}-${toggle.id}`}
             aria-label={toggle.label}
             className="shrink-0 overflow-y-auto border-t border-border"
-            style={{ maxHeight: TOGGLE_VISIBLE_ROWS * TOGGLE_ROW_PX }}
+            style={{ maxHeight: TOGGLE_VISIBLE_ROWS * rowPx }}
           >
             {toggle.list}
           </div>
@@ -376,10 +383,11 @@ interface LinkLine {
 
 /** One link per line (PRD R15 — no "show more"). */
 function LinkLines({ lines }: { lines: LinkLine[] }) {
+  const rowPx = useRowHeight(TOGGLE_ROW_PX)
   return (
     <ul className="m-0 list-none p-0">
       {lines.map((line, i) => (
-        <li key={i} className="flex" style={{ height: TOGGLE_ROW_PX }}>
+        <li key={i} className="flex" style={{ height: rowPx }}>
           {/* The focus ring is inside: the list around it cuts what goes past its edge. */}
           <TextLink className="px-1 focus-visible:-outline-offset-2" onClick={line.onPress}>
             <span className="truncate">{line.label}</span>
@@ -410,6 +418,7 @@ function FileLines({
   onChoose: (path: string) => void
   onOpen: (row: SkillMemberRow) => void
 }) {
+  const rowPx = useRowHeight(TOGGLE_ROW_PX)
   const [active, setActive] = useState(() => Math.max(0, rows.findIndex(row => row.path === chosen)))
   const activeIndex = Math.min(active, rows.length - 1)
   const optionRefs = useRef<(HTMLLIElement | null)[]>([])
@@ -442,12 +451,14 @@ function FileLines({
             tabIndex={i === activeIndex ? 0 : -1}
             aria-selected={row.path === chosen}
             className="library-detail-file cursor-default truncate rounded-[var(--radius-control)] px-1 hover:bg-[var(--row-hover-bg)]"
-            style={{ height: TOGGLE_ROW_PX, lineHeight: `${TOGGLE_ROW_PX}px` }}
-            onClick={() => {
-              setActive(i)
-              onChoose(row.path)
-            }}
-            onDoubleClick={() => onOpen(row)}
+            style={{ height: rowPx, lineHeight: `${rowPx}px` }}
+            {...tapOpens(
+              () => {
+                setActive(i)
+                onChoose(row.path)
+              },
+              () => onOpen(row),
+            )}
             onKeyDown={e => onKeyDown(e, i, row)}
           >
             {row.path.startsWith(`${folder}/`) ? row.path.slice(folder.length + 1) : row.name}
@@ -461,7 +472,7 @@ function FileLines({
 
 const MARKDOWN_KINDS = new Set(['Instruction', 'Skill', 'SkillFile'])
 
-function ItemBody({ path, read, onOpen }: { path: string; read: LibraryReadOk; onOpen: (file: LibraryFile) => void }) {
+function ItemBody({ path, read, onOpen }: { path: string; read: LibraryReadOk; onOpen: ((file: LibraryFile) => void) | null }) {
   const kind = read.row.kind ?? null
   const describes = kind === 'Settings' || kind === 'Preset'
   return (
@@ -486,14 +497,14 @@ function ItemBody({ path, read, onOpen }: { path: string; read: LibraryReadOk; o
         <FileBody
           text={read.text}
           markdown={kind !== null && MARKDOWN_KINDS.has(kind)}
-          onOpen={read.open ? () => onOpen({ path, skill_folder: null }) : null}
+          onOpen={read.open && onOpen !== null ? () => onOpen({ path, skill_folder: null }) : null}
         />
       ) : null}
     </div>
   )
 }
 
-function MemberBody({ folder, path, onOpen }: { folder: string; path: string; onOpen: (file: LibraryFile) => void }) {
+function MemberBody({ folder, path, onOpen }: { folder: string; path: string; onOpen: ((file: LibraryFile) => void) | null }) {
   const member = useLibrarySkillMember(folder, path)
   if (member.error) {
     return <p style={{ color: 'var(--cue-warning)' }}>{t('libraryDetail.fileFailed', { why: failureWhy(member.error) })}</p>
@@ -503,7 +514,7 @@ function MemberBody({ folder, path, onOpen }: { folder: string; path: string; on
     <FileBody
       text={member.data.text}
       markdown={/\.(md|markdown)$/i.test(path)}
-      onOpen={member.data.open ? () => onOpen({ path, skill_folder: folder }) : null}
+      onOpen={member.data.open && onOpen !== null ? () => onOpen({ path, skill_folder: folder }) : null}
     />
   )
 }

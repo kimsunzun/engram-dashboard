@@ -25,6 +25,9 @@ import { showLaunchBlocked, type BlockAnchor } from '../../api/launchBlocked'
 import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
 import { offerAgentRowSelect } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
+import MoveUnderPicker from '../../device/MoveUnderPicker'
+import { useCoarsePointer, useRowHeight } from '../../device/pointer'
+import { tapOpens } from '../../device/tapOpen'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { copyText } from '../../lib/copyText'
 import { handOverLaunch, loggable, onRefusedCreate } from '../../lib/launchFeedback'
@@ -34,6 +37,7 @@ import { onlineText } from '../../lib/peerWords'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { useAgentStore } from '../../store/agentStore'
 import { usePeerStore } from '../../store/peerStore'
+import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
 import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
@@ -48,6 +52,7 @@ import {
 } from './pcTree'
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
+import { showAgentHere } from './showAgentHere'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
@@ -182,6 +187,7 @@ type AgentRowContextValue = {
   inputRef: React.RefObject<HTMLInputElement | null>
   setSelectedAgent: (id: string | null) => void
   activateReserved: (agentId: string) => void
+  openByTap: (node: AgentTreeNode) => void
   commitEdit: (node: AgentTreeNode) => void
   cancelEdit: () => void
   openRowMenu: (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => void
@@ -243,7 +249,9 @@ const ROW_ERROR_STYLE: CSSProperties = {
 function PcRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: PcRow }) {
   const { node } = props
   const hasRows = data.children.length > 0
-  const name = data.name ?? t('pcLink.thisPc')
+  // On a phone the group without a name is the PC it uses.
+  const phonesPc = usePhoneLinkStore(s => s.link?.pc?.name)
+  const name = data.name ?? phonesPc ?? t('pcLink.thisPc')
   // The word both screens use (`lib/peerWords.ts`); a connected PC, this one included, says nothing.
   const state = data.online === 'online' ? null : onlineText(data.online)
   return (
@@ -366,6 +374,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
     inputRef,
     setSelectedAgent,
     activateReserved,
+    openByTap,
     commitEdit,
     cancelEdit,
     openRowMenu,
@@ -436,11 +445,14 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
         // The rename field shows the focus itself.
         ...(editing ? { outline: 'none' } : {}),
       }}
-      onClick={() => setSelectedAgent(data.id)}
-      // Running row → no-op (keeps AgentTree behavior).
-      onDoubleClick={() => {
-        if (data.kind === 'reserved') activateReserved(data.id)
-      }}
+      // A double click on a running row does nothing (keeps AgentTree behavior); a finger's tap opens it (ui-rules R43).
+      {...tapOpens(
+        () => setSelectedAgent(data.id),
+        () => {
+          if (data.kind === 'reserved') activateReserved(data.id)
+        },
+        () => openByTap(data),
+      )}
       // ★While editing, a key stops at this row div★: react-arborist's tree container (`default-container.tsx`) acts on Space, arrows, Home/End, PageUp/Down and type-ahead with `preventDefault` and
       //   `tree.focus`, moves focus on Tab/Shift+Tab, and opens siblings on `*`, eating typed keys and blurring the input — its `tree.isEditing` guard does not see our own `editingId`. On the row div, not the input: inside react-window virtualization a conditionally
       //   mounted <input>'s onKeyDown gets no synthetic keydown (React 19 delegation on the re-mounted root; seen in jsdom). The keymap's window capture listener runs before it, so Enter/Esc rows are unaffected.
@@ -570,6 +582,10 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
 
 export default function AgentList() {
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null)
+  const coarse = useCoarsePointer()
+  const rowHeight = useRowHeight(ROW_HEIGHT)
+  /** The agent whose new parent is being chosen (`MoveUnderPicker`). */
+  const [movingId, setMovingId] = useState<string | null>(null)
   /** The agent whose delete question is open. */
   const [deleting, setDeleting] = useState<string | null>(null)
   /** What had the focus when that question opened. */
@@ -694,6 +710,11 @@ export default function AgentList() {
   useLayoutEffect(() => {
     if (deleting !== null && deletingNode === undefined) setDeleting(null)
   })
+  // The same for the agent whose new parent is being chosen: the question does not come back with its row.
+  const moving = movingId === null ? undefined : flatRows.find(r => r.id === movingId)
+  useLayoutEffect(() => {
+    if (movingId !== null && moving === undefined) setMovingId(null)
+  })
   // Passive: the dialog has unmounted by then and the window takes the focus again.
   useEffect(() => {
     const opener = deleteOpener.current
@@ -747,7 +768,8 @@ export default function AgentList() {
 
   // Activate a reserved node (spawnProfile) — same restore UX as AgentTree.
   // ★Make the row say what the answer says★: double-click → `pending` (spinner) until the answer arrives → on refusal `rejected` (forbidden marker) at once, on success drop the marker and return to the usual status glyph. Green only after activation actually succeeded.
-  const activateReserved = (agentId: string) => {
+  // `started` runs once the start succeeded, with the row free again.
+  const activateReserved = (agentId: string, started?: () => void) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
     // Retry start = the last refusal is no longer the current fact (the launch cue takes its place).
@@ -762,6 +784,7 @@ export default function AgentList() {
     handOverLaunch(agentId, agentClient.spawnProfile(agentId, false)).then(
       () => {
         endLaunch()
+        started?.()
         refreshProfiles().catch(e => console.error(`[refreshProfiles] after spawnProfile agent=${agentId}`, e))
       },
       e => {
@@ -930,6 +953,38 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
 
+  /** What a finger's tap does (`showAgentHere`). A stopped agent is started first, and stays unopened when the person went to another row, tab or slot meanwhile. */
+  const openByTap = (node: AgentTreeNode) => {
+    const show = () => {
+      if (!beginInFlight(node.id)) return
+      clearError(node.id)
+      showAgentHere(node.id)
+        .then(
+          known => {
+            if (!known) setError(node.id, { key: 'agent.openFailedNoSlot' })
+          },
+          e => {
+            console.error('[showAgentHere]', e)
+            setError(node.id, { key: 'agent.openFailed', err: String(e), cause: causeOf(e) })
+          },
+        )
+        .finally(() => endInFlight(node.id))
+    }
+    if (node.kind === 'running') {
+      show()
+      return
+    }
+    const place = () => {
+      const viewId = currentViewId()
+      const focused = selectView(useViewStore.getState(), viewId)?.focusedSlotId
+      return JSON.stringify([useAgentStore.getState().selectedAgentId, viewId, focused])
+    }
+    const tappedAt = place()
+    activateReserved(node.id, () => {
+      if (place() === tappedAt) show()
+    })
+  }
+
   const killAgentGuarded = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
@@ -964,11 +1019,12 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
 
+  const parentOf = (childId: string): string | null => forest.find(root => root.children.some(c => c.id === childId))?.id ?? null
   // ★Drag reparent (ADR-0072 §5 — human drag and LLM calls share reparentProfile)★: react-arborist onMove gives dropParentId (null=root). No optimistic update — ReparentProfile → ProfileListUpdated redraws the forest. An invalid move (cycle/self/2-level/nonexistent parent)
   //   is rejected by the backend with Error → the tree keeps the old layout + inline error. A sync guard blocks duplicate fires from rapid clicks.
   const reparent = (childId: string, parentId: string | null) => {
     const node = flatRows.find(r => r.id === childId)
-    const currentParentId = forest.find(root => root.children.some(c => c.id === childId))?.id ?? null
+    const currentParentId = parentOf(childId)
     if (!node || currentParentId === parentId) return
     if (!beginInFlight(childId)) return
     clearError(childId)
@@ -1039,6 +1095,8 @@ export default function AgentList() {
       ...(hasProfile ? [{ id: 'duplicate', label: t('agentTree.duplicate'), disabled: busy, onSelect: () => duplicate(agentId) }] : []),
     ]
   }
+  /** The agents `agentId` can go under. */
+  const moveTargets = (agentId: string): AgentTreeNode[] => forest.filter(root => root.hasProfile && root.id !== agentId)
   // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the red item that ends or removes it — a separator between.
   const agentRowItems = (agentId: string, kind: 'running' | 'reserved'): ContextMenuItem[] => {
     const busy = busyIds.has(agentId)
@@ -1049,6 +1107,18 @@ export default function AgentList() {
       disabled: busy || !menuNode,
       onSelect: () => menuNode && beginEdit(menuNode),
     }
+    // What the drag does, for a finger, with the drag's own limits (`disableDrag`, `disableDrop`): one level, and both have a profile.
+    const moveUnder: ContextMenuItem[] =
+      coarse && menuNode !== undefined && menuNode.hasProfile && menuNode.children.length === 0
+        ? [
+            {
+              id: 'moveUnder',
+              label: t('touch.moveUnder'),
+              disabled: busy || (parentOf(agentId) === null && moveTargets(agentId).length === 0),
+              onSelect: () => setMovingId(agentId),
+            },
+          ]
+        : []
     const [firstPreset, ...otherPresets] = presetItems(agentId)
     const presets = [{ ...firstPreset, separatorBefore: true }, ...otherPresets]
     if (kind === 'reserved') {
@@ -1056,6 +1126,7 @@ export default function AgentList() {
         { id: 'activate', label: t('agent.rowActivate'), disabled: busy, onSelect: () => activateReserved(agentId) },
         ...presets,
         rename,
+        ...moveUnder,
         {
           id: 'cancelReserved',
           label: t('agent.rowCancelReserved'),
@@ -1070,6 +1141,7 @@ export default function AgentList() {
       { id: 'open', label: t('agent.rowOpen'), disabled: busy, onSelect: () => openInFocusedSlot(agentId) },
       ...presets,
       rename,
+      ...moveUnder,
       // ★Coming soon (no backend command)★: protocolClient has no dedicated restart command (only kill→re-spawn). Do not fabricate — wire it when a real command exists (ADR-0011).
       { id: 'restart', label: t('agent.rowRestart'), disabled: true },
       { id: 'kill', label: t('agent.rowKill'), danger: true, separatorBefore: true, disabled: busy, onSelect: () => killAgentGuarded(agentId) },
@@ -1101,6 +1173,7 @@ export default function AgentList() {
     inputRef,
     setSelectedAgent,
     activateReserved,
+    openByTap,
     commitEdit,
     cancelEdit,
     openRowMenu,
@@ -1203,7 +1276,7 @@ export default function AgentList() {
                   childrenAccessor="children"
                   width={dimensions.width}
                   height={dimensions.height}
-                  rowHeight={ROW_HEIGHT}
+                  rowHeight={rowHeight}
                   indent={INDENT}
                   openByDefault
                   // ★rename is our own right-click→inline input★: our draft state replaces react-arborist's built-in edit (onRename), so the built-in is off (no duplicate edit UI); multi-select is not needed → single select kept.
@@ -1252,6 +1325,15 @@ export default function AgentList() {
           items={rowMenuItems}
           markerPrefix="agent-row-menu"
           onClose={() => setRowMenu(null)}
+        />
+      )}
+      {moving !== undefined && (
+        <MoveUnderPicker
+          name={treeDisplayName(moving)}
+          current={parentOf(moving.id)}
+          targets={moveTargets(moving.id).map(root => ({ id: root.id, name: treeDisplayName(root), cwd: displayOsPath(root.cwd) }))}
+          onPick={parent => reparent(moving.id, parent)}
+          onClose={() => setMovingId(null)}
         />
       )}
       {deletingNode !== undefined && (

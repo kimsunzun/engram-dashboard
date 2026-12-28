@@ -35,7 +35,7 @@ struct State {
     file: KeybindingsFile,
     rows: Vec<Value>,
     writable: bool,
-    /// The load's log line, emitted by the first [`KeybindingsService::enable_writes`].
+    /// The load's log line, emitted by the first [`KeybindingsService::log_load`].
     load_note: Option<FileNote>,
 }
 
@@ -71,11 +71,16 @@ impl KeybindingsService {
         Self::load(Box::new(store::FsKeybindingsFiles::in_dir(config_dir)))
     }
 
-    /// After this, writes reach the disk; no way back. Call it after the logger is up — the load's file state is logged here once.
+    /// After this, writes reach the disk; no way back. Call it after the logger is up — it also does [`Self::log_load`].
     pub fn enable_writes(&self) {
+        self.lock_state().writable = true;
+        self.log_load();
+    }
+
+    /// Logs the load's file state, once; a later call has nothing left. For a run that never opens the writes.
+    pub fn log_load(&self) {
         let note = {
             let mut state = self.lock_state();
-            state.writable = true;
             state
                 .load_note
                 .take()
@@ -121,7 +126,7 @@ impl KeybindingsService {
         };
         // Logged after the state lock is released — the state lock is a leaf (module head).
         if !writable {
-            return Err(self.failed("keybindings writes are not open yet (before shell setup)"));
+            return Err(self.failed("keybindings writes are not open (before shell setup, or the data folder cannot be written)"));
         }
 
         let (now, disk) = store::classify(io.files.read());

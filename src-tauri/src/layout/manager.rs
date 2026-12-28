@@ -127,7 +127,7 @@ pub struct SlotPx {
     pub content: RectF64,
 }
 
-/// The window's last normal (neither minimized nor maximized) position. `x`·`y` = physical outer position (`outer_position` as is), `w`·`h` = logical inner size (`inner_size` divided by the window's scale); restore places it with the same pair (why the position is not logical: the `state::placement` head; TRD S21-storage §6-3).
+/// The window's last normal (neither minimized nor maximized) position. `x`·`y` = physical outer position (`outer_position` as is), `w`·`h` = logical inner size (`inner_size` divided by the window's scale); restore places it with the same pair (why the position is not logical: the `state::landing` head; TRD S21-storage §6-3).
 ///
 /// The four values are always finite and `w` · `h` > 0 — only [`Self::new`] creates it. Non-finite floats go out to JSON as `null`, and a window of size 0 is not visible even when restored.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1623,7 +1623,7 @@ impl ViewManager {
         })
     }
 
-    /// Puts a tombstone on window `label`: afterwards [`Self::dock`] (`NewWindow`) · [`Self::attach_view_as_new_window`] · [`Self::create_window`] attaching a new window with that label get `WindowClosed`, and `Seam` · `TabBar` into that window get "missing" (`TabNotFound` · `WindowNotFound`), with no change. The window entry and `version` are not touched (removing is the caller's job: `commands::popout::drop_window_in_model` calls it inside the same lock that removes the window, and `window_ctl::close` calls it for a window outside the model before the OS window is reaped).
+    /// Puts a tombstone on window `label`: afterwards [`Self::dock`] (`NewWindow`) · [`Self::attach_view_as_new_window`] · [`Self::create_window`] attaching a new window with that label get `WindowClosed`, and `Seam` · `TabBar` into that window get "missing" (`TabNotFound` · `WindowNotFound`), with no change. The window entry and `version` are not touched (removing is the caller's job: `pc::windows::popout::drop_window_in_model` calls it inside the same lock that removes the window, and `window_ctl::close` calls it for a window outside the model before the OS window is reaped).
     // ADR-0302 — window state commands
     pub(crate) fn mark_closed(&mut self, label: &str) {
         self.closed_labels.insert(label.to_string());
@@ -1904,12 +1904,12 @@ impl ViewManager {
     }
 }
 
-// The accepted value of a canvas report: `None` if either `w`·`h` is 0 (not recorded) — zero-size observations are real, and storing one would make all of that window's areas 0 px. Reports of windows outside the model (`spare::pool`) follow the same rule.
+// The accepted value of a canvas report: `None` if either `w`·`h` is 0 (not recorded) — zero-size observations are real, and storing one would make all of that window's areas 0 px. Reports of windows outside the model (`pc::spare::pool`) follow the same rule.
 pub(crate) fn reported_canvas(w: u32, h: u32) -> Option<CanvasPx> {
     (w != 0 && h != 0).then_some(CanvasPx { w, h })
 }
 
-// `RangeInclusive::contains` is false for NaN, so NaN · ±∞ are caught together by this one check (also used for reports of windows outside the model, `spare::pool`).
+// `RangeInclusive::contains` is false for NaN, so NaN · ±∞ are caught together by this one check (also used for reports of windows outside the model, `pc::spare::pool`).
 pub(crate) fn check_metrics(m: &UiMetrics) -> Result<(), LayoutError> {
     let i = &m.frame_insets;
     for (name, v) in [("t", i.t), ("r", i.r), ("b", i.b), ("l", i.l)] {
@@ -4706,7 +4706,7 @@ mod tests {
         assert_invariants(&mgr);
     }
 
-    // The `Destroyed` branch in `lib.rs` without the state to call the cleanup — only this one runs (TRD S26-window-chrome §4-1).
+    // The `Destroyed` branch in `pc/run.rs` without the state to call the cleanup — only this one runs (TRD S26-window-chrome §4-1).
     #[test]
     fn release_window_number_frees_a_closing_window_or_one_still_in_the_model() {
         let state = crate::layout::LayoutState::new();

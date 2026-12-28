@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react'
 import { agentClient } from '../../api/clientFactory'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
+import { TOUCH_SELECTS } from '../../device/presses'
 import { ScrollArea } from '../ui/scroll-area'
 import { SlotAbsenceCover } from './RuntimePanels'
 import { useAgentAbsence } from './useAgentAbsence'
@@ -106,6 +107,7 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
         style={{ width: '100%', height: '100%', background: 'var(--bg)' }}
       >
         <pre
+          {...TOUCH_SELECTS}
           data-dom-mode="1"
           data-agent-id={agentId}
           style={{

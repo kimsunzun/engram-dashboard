@@ -346,7 +346,7 @@ struct FakeFactory {
 }
 
 impl ConnectionHandlerFactory for FakeFactory {
-    fn handler_for(&self, _conn_id: ConnId) -> Arc<dyn ConnectionHandler> {
+    fn handler_for(&self, _: ConnId, _: ConnOrigin) -> Arc<dyn ConnectionHandler> {
         self.handler.clone()
     }
     fn handshake_error_frame(&self, message: &str) -> Option<String> {
@@ -414,8 +414,9 @@ async fn run_read_and_dispatch<S>(
         frames.clone(),
         handler.clone(),
         conn_id,
+        ConnOrigin::App,
     ));
-    dispatch_task(rx, rx_bytes, frames, handler, conn_id).await;
+    dispatch_task(rx, rx_bytes, frames, handler, conn_id, ConnOrigin::App).await;
     // Same disposition as the connection task's "dispatch finished first" branch.
     let _ = stop_tx.send(());
     let _ = read.await;
@@ -521,7 +522,14 @@ async fn the_read_loop_runs_ahead_while_a_handler_call_is_still_running() {
         5,
         std::future::pending::<()>(),
     ));
-    let dispatch = tokio::spawn(dispatch_task(rx, rx_bytes, frames, handler, 5));
+    let dispatch = tokio::spawn(dispatch_task(
+        rx,
+        rx_bytes,
+        frames,
+        handler,
+        5,
+        ConnOrigin::App,
+    ));
 
     tokio::time::timeout(Duration::from_secs(5), fake.text_seen.notified())
         .await
@@ -597,8 +605,21 @@ async fn a_cancel_still_gets_through_a_saturated_inbound_queue() {
         11,
         std::future::pending::<()>(),
     ));
-    let bypass = tokio::spawn(bypass_task(bypass_rx, frames.clone(), handler.clone(), 11));
-    let dispatch = tokio::spawn(dispatch_task(rx, rx_bytes, frames, handler, 11));
+    let bypass = tokio::spawn(bypass_task(
+        bypass_rx,
+        frames.clone(),
+        handler.clone(),
+        11,
+        ConnOrigin::App,
+    ));
+    let dispatch = tokio::spawn(dispatch_task(
+        rx,
+        rx_bytes,
+        frames,
+        handler,
+        11,
+        ConnOrigin::App,
+    ));
 
     let mut cancelled = false;
     for _ in 0..500 {
@@ -667,7 +688,14 @@ async fn the_inbound_row_is_bounded_by_bytes_not_only_by_slots() {
         21,
         std::future::pending::<()>(),
     ));
-    let dispatch = tokio::spawn(dispatch_task(rx, rx_bytes, frames, handler, 21));
+    let dispatch = tokio::spawn(dispatch_task(
+        rx,
+        rx_bytes,
+        frames,
+        handler,
+        21,
+        ConnOrigin::App,
+    ));
 
     // The read loop finishes after scanning all items (it does not stop on exceeding the budget).
     tokio::time::timeout(Duration::from_secs(10), read)
@@ -846,6 +874,7 @@ fn test_server_with_gate(
         version,
         keepalive,
         gate,
+        AdmissionBook::new(),
     );
     (listening, server, conns)
 }
@@ -1073,6 +1102,7 @@ async fn connect_comes_before_the_tasks_and_cleanup_before_unregister() {
         TEST_WIRE_VERSION,
         KeepaliveConfig::default(),
         own_account_gate(),
+        AdmissionBook::new(),
     );
     let port = listening.port();
     let Listening {
@@ -1666,4 +1696,666 @@ async fn the_listener_applies_the_net_origin_list() {
         "an Origin outside the list is refused"
     );
     accepting.abort();
+}
+
+// ── the phones' door (ADR-0552) — over the in-memory network ─────────────────────────────────────
+
+mod phones {
+    use super::*;
+
+    use engram_dashboard_transport::testing::{
+        settle, settle_until, ClientMsg, MemoryEndpoint, MemoryNetwork,
+    };
+    use engram_dashboard_transport::{
+        Close, Frame as LinkFrame, LinkInfo, LinkRefusal, PermitPool,
+    };
+
+    use crate::link::peer::id::PeerId as PhoneId;
+    use crate::phone::admission::PhoneCut;
+
+    const HANG_GUARD: Duration = Duration::from_secs(10);
+
+    fn phone_id() -> PhoneId {
+        PhoneId::from_bytes([9; 32])
+    }
+
+    /// Says yes, and optionally cuts the phone while it is asked.
+    #[derive(Default)]
+    struct Gate {
+        refuse: Option<PhoneCut>,
+        cut_while_asked: Option<AdmissionBook>,
+        /// Cuts the phone as "going away" once the door let it in, right before it is greeted.
+        cut_before_greeting: Option<AdmissionBook>,
+        asked: AtomicUsize,
+        /// Held once more by every phone that counts as connected.
+        linked: Arc<()>,
+    }
+
+    impl PhoneGate for Gate {
+        fn may_link(&self, phone: &PhoneId) -> Result<(), PhoneCut> {
+            assert_eq!(*phone, phone_id());
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if let Some(book) = &self.cut_while_asked {
+                book.cut(phone, PhoneCut::NotAdded);
+            }
+            self.refuse.map_or(Ok(()), Err)
+        }
+
+        fn linked(self: Arc<Self>, admission: &Admission) -> Box<dyn std::any::Any + Send> {
+            assert_eq!(*admission.phone(), phone_id());
+            Box::new(self.linked.clone())
+        }
+    }
+
+    /// Where [`Gate::cut_before_greeting`] bites: the handler is made after the door's last look.
+    struct CuttingFactory {
+        handler: FakeFactory,
+        book: Option<AdmissionBook>,
+    }
+
+    impl ConnectionHandlerFactory for CuttingFactory {
+        fn handler_for(&self, conn: ConnId, origin: ConnOrigin) -> Arc<dyn ConnectionHandler> {
+            if let Some(book) = &self.book {
+                assert_eq!(book.cut(&phone_id(), PhoneCut::GoingAway), 1);
+            }
+            self.handler.handler_for(conn, origin)
+        }
+        fn handshake_error_frame(&self, message: &str) -> Option<String> {
+            self.handler.handshake_error_frame(message)
+        }
+    }
+
+    struct Rig {
+        server: Arc<Server>,
+        listening: Option<Listening>,
+        conns: ConnRegistry,
+        book: AdmissionBook,
+        fake: Arc<FakeHandler>,
+        gate: Arc<Gate>,
+    }
+
+    fn rig(fake: FakeHandler) -> Rig {
+        rig_with_gate(fake, Gate::default())
+    }
+
+    fn rig_with_gate(fake: FakeHandler, gate: Gate) -> Rig {
+        rig_with(fake, gate, KeepaliveConfig::default())
+    }
+
+    fn rig_with(fake: FakeHandler, gate: Gate, keepalive: KeepaliveConfig) -> Rig {
+        let fake = Arc::new(fake);
+        let listening = Listening::bind_loopback().expect("bind");
+        let conns = ConnRegistry::new();
+        let cutting = gate.cut_before_greeting.clone();
+        let book = gate
+            .cut_while_asked
+            .clone()
+            .or(cutting.clone())
+            .unwrap_or_default();
+        let server = Server::new(
+            listening.clock(),
+            conns.clone(),
+            Arc::new(CuttingFactory {
+                handler: FakeFactory {
+                    handler: fake.clone(),
+                },
+                book: cutting,
+            }),
+            "tok",
+            TEST_WIRE_VERSION,
+            keepalive,
+            own_account_gate(),
+            book.clone(),
+        );
+        Rig {
+            server,
+            listening: Some(listening),
+            conns,
+            book,
+            fake,
+            gate: Arc::new(gate),
+        }
+    }
+
+    /// An accepted link without socket ends, as iroh's, and its far end.
+    async fn link() -> (Accepted, Arc<MemoryEndpoint>) {
+        let net = MemoryNetwork::new();
+        let (tx, rx) = net
+            .dialer()
+            .dial(&Address::new("memory"))
+            .await
+            .expect("dial");
+        let permit = PermitPool::new(1).try_take().expect("permit");
+        let accepted = Accepted::new(
+            tx,
+            rx,
+            LinkInfo::default(),
+            std::time::Instant::now(),
+            permit,
+        );
+        (accepted, net.latest().expect("the far end"))
+    }
+
+    struct Phone {
+        far: Arc<MemoryEndpoint>,
+        life: tokio::task::JoinHandle<()>,
+        seen: Vec<ClientMsg>,
+    }
+
+    impl Phone {
+        fn say(&self, text: &str) {
+            self.far.push(LinkFrame::Text(text.to_string()));
+        }
+
+        fn auth(&self, token: &str, version: u32) {
+            self.say(
+                &serde_json::to_string(&AuthFrame::Auth {
+                    token: Secret::new(token),
+                    protocol_version: version,
+                })
+                .unwrap(),
+            );
+        }
+
+        fn drain(&mut self) {
+            self.seen.extend(self.far.drain());
+        }
+
+        fn heard(&mut self, text: &str) -> bool {
+            self.drain();
+            self.seen
+                .contains(&ClientMsg::Frame(LinkFrame::Text(text.to_string())))
+        }
+
+        fn closed_with(&mut self) -> Option<Close> {
+            self.drain();
+            self.seen.iter().find_map(|msg| match msg {
+                ClientMsg::Close(close) => Some(close.clone()),
+                _ => None,
+            })
+        }
+
+        async fn close(&mut self) -> Close {
+            settle_until("the daemon closes the phone's link", || {
+                self.closed_with().is_some()
+            })
+            .await;
+            self.closed_with().unwrap()
+        }
+
+        async fn end(self) {
+            tokio::time::timeout(HANG_GUARD, self.life)
+                .await
+                .expect("the connection's life ends")
+                .unwrap();
+        }
+    }
+
+    impl Rig {
+        async fn dial_in(&self) -> Phone {
+            let (accepted, far) = link().await;
+            let admission = self.book.admit(phone_id());
+            Phone {
+                far,
+                life: tokio::spawn(
+                    self.server
+                        .serve_phone(accepted, admission, self.gate.clone()),
+                ),
+                seen: Vec::new(),
+            }
+        }
+
+        /// A phone that said its first frame (empty token) and was greeted.
+        async fn greeted(&self) -> Phone {
+            let mut phone = self.dial_in().await;
+            phone.auth("", TEST_WIRE_VERSION);
+            settle_until("the greeting", || phone.heard("greeting")).await;
+            phone
+        }
+    }
+
+    fn texts(fake: &FakeHandler) -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .filter(|call| call.starts_with("text:"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_phone_with_an_empty_token_is_asked_about_again_and_greeted() {
+        let rig = rig(FakeHandler::new(None));
+        let phone = rig.greeted().await;
+        assert_eq!(rig.gate.asked.load(Ordering::SeqCst), 1);
+        assert!(rig.conns.contains(1), "it is in the daemon's one registry");
+        assert_eq!(Arc::strong_count(&rig.gate.linked), 2, "connected");
+
+        phone.say("cmd");
+        settle_until("the command runs", || {
+            texts(&rig.fake) == ["text:1:cmd".to_string()]
+        })
+        .await;
+        phone.far.close();
+        phone.end().await;
+        assert_eq!(
+            rig.fake.calls(),
+            ["connect:1", "text:1:cmd", "disconnect:1"]
+        );
+        assert_eq!(
+            rig.book.open_of(&phone_id()),
+            0,
+            "nothing holds it any more"
+        );
+        assert_eq!(
+            Arc::strong_count(&rig.gate.linked),
+            1,
+            "not connected any more"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_phone_of_another_version_is_refused_before_the_gate() {
+        let rig = rig(FakeHandler::new(None));
+        let mut phone = rig.dial_in().await;
+        phone.auth("tok", TEST_WIRE_VERSION + 1);
+        assert_eq!(
+            phone.close().await,
+            LinkRefusal::Version {
+                number: Some(TEST_WIRE_VERSION)
+            }
+            .close()
+        );
+        assert!(phone.heard(&format!(
+            "protocol_version mismatch: client {} != server {TEST_WIRE_VERSION}",
+            TEST_WIRE_VERSION + 1
+        )));
+        phone.end().await;
+        assert_eq!(rig.gate.asked.load(Ordering::SeqCst), 0);
+        assert!(rig.fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_phone_the_gate_refuses_is_closed_with_its_reason_and_never_greeted() {
+        for (why, code, reason) in [
+            (PhoneCut::NotAdded, CloseCode::NOT_ADDED, "not added"),
+            (PhoneCut::AccessOff, CloseCode::ACCESS_OFF, "access off"),
+            (PhoneCut::GoingAway, CloseCode::GOING_AWAY, "going away"),
+        ] {
+            let rig = rig_with_gate(
+                FakeHandler::new(None),
+                Gate {
+                    refuse: Some(why),
+                    ..Gate::default()
+                },
+            );
+            let mut phone = rig.dial_in().await;
+            phone.auth("", TEST_WIRE_VERSION);
+            assert_eq!(phone.close().await, Close::new(code, reason));
+            assert!(!phone.heard("greeting"));
+            phone.end().await;
+            assert!(rig.fake.calls().is_empty(), "{why:?}");
+            assert!(!rig.conns.contains(1), "{why:?}");
+        }
+    }
+
+    /// A removal between entry and greeting: before the first frame, and while the gate is asked and still says yes.
+    #[tokio::test]
+    async fn a_cut_between_entry_and_greeting_closes_the_link_ungreeted() {
+        let early = rig(FakeHandler::new(None));
+        let mut phone = early.dial_in().await;
+        settle().await;
+        assert_eq!(early.book.cut(&phone_id(), PhoneCut::NotAdded), 1);
+        phone.end_ungreeted(&early).await;
+
+        let book = AdmissionBook::new();
+        let late = rig_with_gate(
+            FakeHandler::new(None),
+            Gate {
+                cut_while_asked: Some(book),
+                ..Gate::default()
+            },
+        );
+        let mut phone = late.dial_in().await;
+        phone.auth("", TEST_WIRE_VERSION);
+        assert_eq!(phone.close().await, LinkRefusal::NotAdded.close());
+        phone.end_ungreeted(&late).await;
+        assert_eq!(late.gate.asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// ADR-0554: a phone cut before its link got to the door is told why, also when the link's own task runs before the door goes on: the door's first
+    ///   poll has no budget left, so it stops at its first wait.
+    #[tokio::test]
+    async fn a_phone_cut_before_the_door_is_told_why() {
+        for why in [PhoneCut::NotAdded, PhoneCut::AccessOff, PhoneCut::GoingAway] {
+            let rig = rig(FakeHandler::new(None));
+            let (accepted, far) = link().await;
+            let admission = rig.book.admit(phone_id());
+            assert_eq!(rig.book.cut(&phone_id(), why), 1);
+            let door = rig
+                .server
+                .serve_phone(accepted, admission, rig.gate.clone());
+            let mut phone = Phone {
+                far,
+                life: tokio::spawn(async move {
+                    std::future::poll_fn(|cx| {
+                        while std::pin::pin!(tokio::task::consume_budget())
+                            .poll(cx)
+                            .is_ready()
+                        {}
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                    door.await
+                }),
+                seen: Vec::new(),
+            };
+            phone.end_ungreeted(&rig).await;
+            assert_eq!(
+                phone.closed_with(),
+                Some(crate::link::client::refusal::of(why).close())
+            );
+            assert_eq!(rig.gate.asked.load(Ordering::SeqCst), 0);
+            assert_eq!(rig.book.open_of(&phone_id()), 0);
+        }
+    }
+
+    /// A cut after the door's last look: the greeting is not queued any more, although "going away" lets what is queued go out first.
+    #[tokio::test]
+    async fn a_cut_after_the_last_look_is_not_followed_by_the_greeting() {
+        let rig = rig_with_gate(
+            FakeHandler::new(None),
+            Gate {
+                cut_before_greeting: Some(AdmissionBook::new()),
+                ..Gate::default()
+            },
+        );
+        let mut phone = rig.dial_in().await;
+        phone.auth("", TEST_WIRE_VERSION);
+        assert_eq!(phone.close().await, LinkRefusal::GoingAway.close());
+        assert!(!phone.heard("greeting"));
+        phone.end().await;
+        assert_eq!(rig.fake.calls(), ["connect:1", "disconnect:1"]);
+        assert!(!rig.conns.contains(1));
+    }
+
+    /// Whoever sends — the connection's own sink or the frame for everyone — queues nothing for a phone after its cut; the PC's app is not asked.
+    #[tokio::test]
+    async fn nothing_is_queued_for_a_phone_after_its_cut() {
+        let rig = rig(FakeHandler::new(None));
+        let mut phone = rig.greeted().await;
+        rig.conns.broadcast_text("before".to_string());
+        let outlet = rig.conns.outlet(1).expect("registered");
+        let sink = ConnFrameSink::new(outlet, Arc::new(Notify::new()));
+
+        assert_eq!(rig.book.cut(&phone_id(), PhoneCut::GoingAway), 1);
+        rig.conns.broadcast_text("after, to all".to_string());
+        assert!(sink.try_send(Frame::Text("after".to_string())).is_err());
+        // ADR-0562: a permit kept by a refused frame would leave the agent paused.
+        let permit = Arc::new(());
+        assert!(sink
+            .try_send_counted(vec![1], Box::new(permit.clone()))
+            .is_err());
+        assert_eq!(Arc::strong_count(&permit), 1);
+
+        assert_eq!(phone.close().await, LinkRefusal::GoingAway.close());
+        assert!(phone.heard("before"), "what was queued goes out first");
+        assert!(!phone.heard("after") && !phone.heard("after, to all"));
+        phone.end().await;
+    }
+
+    /// A cut while the greeting is under way: the link closes and the connection is cleaned up without the greeting coming to its end.
+    #[tokio::test]
+    async fn a_cut_during_the_greeting_closes_the_link_and_cleans_up() {
+        let rig = rig(FakeHandler {
+            connect_gate: Some(Arc::new(Notify::new())),
+            ..FakeHandler::new(None)
+        });
+        let mut phone = rig.greeted().await;
+        phone.say("start");
+        assert!(rig.conns.contains(1));
+
+        rig.book.cut(&phone_id(), PhoneCut::NotAdded);
+
+        assert_eq!(phone.close().await, LinkRefusal::NotAdded.close());
+        phone.end().await;
+        assert_eq!(rig.fake.calls(), ["disconnect:1"], "no frame was read");
+        assert!(!rig.conns.contains(1));
+        assert_eq!(rig.book.open_of(&phone_id()), 0);
+    }
+
+    /// The frame in progress never ends: the connection is cleaned up all the same, one ping interval after the cut.
+    #[tokio::test]
+    async fn a_cut_does_not_wait_forever_for_a_stuck_frame() {
+        let rig = rig_with(
+            FakeHandler::blocking_on("slow"),
+            Gate::default(),
+            KeepaliveConfig {
+                ping_interval: Duration::from_millis(500),
+                idle_timeout: Duration::from_secs(5),
+            },
+        );
+        let phone = rig.greeted().await;
+        phone.say("slow");
+        phone.say("start");
+        settle_until("the frame runs", || !texts(&rig.fake).is_empty()).await;
+
+        rig.book.cut(&phone_id(), PhoneCut::NotAdded);
+
+        phone.end().await;
+        assert_eq!(
+            rig.fake.calls(),
+            ["connect:1", "text:1:slow", "disconnect:1"]
+        );
+        assert!(
+            wait_released(&rig.fake).await,
+            "the stuck frame was not aborted"
+        );
+    }
+
+    impl Phone {
+        async fn end_ungreeted(&mut self, rig: &Rig) {
+            tokio::time::timeout(HANG_GUARD, &mut self.life)
+                .await
+                .expect("the connection's life ends")
+                .unwrap();
+            assert!(!self.heard("greeting"));
+            assert!(rig.fake.calls().is_empty(), "no handler for a cut phone");
+        }
+    }
+
+    /// The lane is full behind a frame in progress: the link closes at once, the frame in progress finishes, nothing queued runs.
+    #[tokio::test]
+    async fn a_cut_drops_the_queue_and_lets_the_frame_in_progress_finish() {
+        let rig = rig(FakeHandler::blocking_on("slow"));
+        let mut phone = rig.greeted().await;
+        phone.say("slow");
+        for i in 0..CONN_RX_CAP {
+            phone.say(&format!("start-{i}"));
+        }
+        settle_until("the lane is read", || phone.far.unread() == 0).await;
+        assert_eq!(texts(&rig.fake), ["text:1:slow"]);
+
+        rig.book.cut(&phone_id(), PhoneCut::NotAdded);
+
+        assert_eq!(
+            phone.close().await,
+            LinkRefusal::NotAdded.close(),
+            "the link does not wait for the frame in progress"
+        );
+        assert!(
+            !phone.life.is_finished(),
+            "the frame in progress is not aborted"
+        );
+        assert!(!rig.fake.calls().iter().any(|c| c.starts_with("disconnect")));
+        rig.fake.slow_gate.notify_one();
+        phone.end().await;
+        assert_eq!(
+            rig.fake.calls(),
+            ["connect:1", "text:1:slow", "disconnect:1"]
+        );
+    }
+
+    /// The phone fills the queue and hangs up; the daemon drains what it sent — until the phone is removed.
+    #[tokio::test]
+    async fn a_cut_after_the_phone_hung_up_still_stops_what_it_queued() {
+        for cut in [false, true] {
+            let rig = rig(FakeHandler::blocking_on("slow"));
+            let phone = rig.greeted().await;
+            phone.say("slow");
+            phone.say("start-1");
+            phone.say("start-2");
+            phone.far.close();
+            settle_until("the link is gone", || {
+                phone.far.drain();
+                phone.far.client_gone()
+            })
+            .await;
+            assert_eq!(texts(&rig.fake), ["text:1:slow"]);
+
+            if cut {
+                assert_eq!(
+                    rig.book.cut(&phone_id(), PhoneCut::NotAdded),
+                    1,
+                    "the admission outlives the link"
+                );
+            }
+            rig.fake.slow_gate.notify_one();
+            phone.end().await;
+            let ran = texts(&rig.fake).len();
+            assert_eq!(ran, if cut { 1 } else { 3 }, "cut: {cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_stops_the_priority_lane_too() {
+        let rig = rig(FakeHandler::blocking_on_both("slow", "bypass:first"));
+        let phone = rig.greeted().await;
+        phone.say("slow");
+        for i in 0..CONN_RX_CAP {
+            phone.say(&format!("filler-{i}"));
+        }
+        phone.say("bypass:first");
+        phone.say("bypass:second");
+        settle_until("the first priority frame runs", || {
+            texts(&rig.fake).contains(&"text:1:bypass:first".to_string()) && phone.far.unread() == 0
+        })
+        .await;
+
+        rig.book.cut(&phone_id(), PhoneCut::AccessOff);
+        settle().await;
+        rig.fake.bypass_gate.notify_one();
+        rig.fake.slow_gate.notify_one();
+        phone.end().await;
+        let ran = texts(&rig.fake);
+        assert!(
+            !ran.contains(&"text:1:bypass:second".to_string()),
+            "{ran:?}"
+        );
+        assert_eq!(ran.len(), 2, "{ran:?}");
+    }
+
+    /// Added again while the old link still finishes: the new link works, the old one's queue stays dead.
+    #[tokio::test]
+    async fn adding_the_phone_again_does_not_revive_the_old_link() {
+        let rig = rig(FakeHandler::blocking_on("slow"));
+        let old = rig.greeted().await;
+        old.say("slow");
+        old.say("old-start");
+        settle_until("the old frame runs", || !texts(&rig.fake).is_empty()).await;
+        rig.book.cut(&phone_id(), PhoneCut::NotAdded);
+
+        let new = rig.greeted().await;
+        new.say("new-start");
+        settle_until("the new link works", || {
+            texts(&rig.fake).contains(&"text:2:new-start".to_string())
+        })
+        .await;
+        rig.fake.slow_gate.notify_one();
+        old.end().await;
+        new.far.close();
+        new.end().await;
+        assert_eq!(texts(&rig.fake), ["text:1:slow", "text:2:new-start"]);
+    }
+
+    /// The server stops: a linked phone is told "going away" and its queue is dropped; one that arrives later is closed before any frame.
+    #[tokio::test]
+    async fn after_the_stop_a_phones_link_is_closed_with_going_away() {
+        let mut rig = rig(FakeHandler::blocking_on("slow"));
+        let mut linked = rig.greeted().await;
+        linked.say("slow");
+        linked.say("start");
+        settle_until("the frame runs", || !texts(&rig.fake).is_empty()).await;
+
+        let listening = rig.listening.take().unwrap();
+        rig.server.clone().run(listening, async {}).await;
+
+        assert_eq!(linked.close().await.code, CloseCode::GOING_AWAY);
+        rig.fake.slow_gate.notify_one();
+        linked.end().await;
+        assert_eq!(texts(&rig.fake), ["text:1:slow"]);
+
+        let mut late = rig.dial_in().await;
+        late.auth("", TEST_WIRE_VERSION);
+        assert_eq!(late.close().await.code, CloseCode::GOING_AWAY);
+        late.end().await;
+        assert!(!rig.conns.contains(2));
+        assert_eq!(rig.gate.asked.load(Ordering::SeqCst), 1, "only the first");
+    }
+
+    // ── neither door is reached through the other ──
+
+    /// A link without socket ends — every iroh link — does not pass the local account check, whatever token it says.
+    #[tokio::test]
+    async fn a_link_without_socket_ends_does_not_pass_the_local_door() {
+        let rig = rig(FakeHandler::new(None));
+        let (accepted, far) = link().await;
+        let mut stranger = Phone {
+            far,
+            life: tokio::spawn(rig.server.serve(accepted)),
+            seen: Vec::new(),
+        };
+        stranger.auth("tok", TEST_WIRE_VERSION);
+        assert_eq!(stranger.close().await.code, CloseCode::HANDSHAKE_REJECTED);
+        assert!(stranger.heard(crate::account_gate::UNVERIFIED));
+        stranger.end().await;
+        assert!(rig.fake.calls().is_empty());
+    }
+}
+
+/// The local door over the real socket: an empty token — a phone's first frame — is a wrong token (ADR-0552).
+#[tokio::test]
+async fn an_empty_token_is_refused_on_the_local_door() {
+    let fake = Arc::new(FakeHandler::new(None));
+    let (listening, server, conns) =
+        test_server(fake.clone(), TEST_WIRE_VERSION, KeepaliveConfig::default());
+    let port = listening.port();
+    let Listening {
+        mut listener,
+        refusals,
+        clock: _,
+    } = listening;
+    let task = tokio::spawn(async move {
+        let _refusals = refusals;
+        let accepted = listener.accept().await.expect("accept");
+        server.serve(accepted).await;
+    });
+    let mut client = connect(port).await;
+    let phones_first_frame = serde_json::to_string(&AuthFrame::Auth {
+        token: Secret::new(""),
+        protocol_version: TEST_WIRE_VERSION,
+    })
+    .unwrap();
+    client
+        .send(Message::Text(phones_first_frame.into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        text_of(next_data(&mut client, Duration::from_secs(5)).await),
+        "auth failed"
+    );
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the refused connection's life must end")
+        .unwrap();
+    assert!(!conns.contains(1));
+    assert!(fake.calls().is_empty());
 }

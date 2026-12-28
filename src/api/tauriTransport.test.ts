@@ -2,6 +2,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { Band } from '../../src-tauri/bindings/Band'
+
 // ★vi.hoisted★: the vi.mock factory is hoisted above ordinary top-level variables, so state shared by the mock (listeners/captured channel/forward reply) and FakeChannel live in the hoisted block.
 const h = vi.hoisted(() => {
   type Listener = (e: { payload: unknown }) => void
@@ -50,8 +52,8 @@ function status(state: string, band: unknown = null, cause: unknown = null): unk
   return { state, band, cause }
 }
 
-// ★Yield many microtasks★: doConnect chains registerListeners (7× await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
-async function flush(ticks = 12): Promise<void> {
+// ★Yield many microtasks★: doConnect chains registerListeners (one tick per await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
+async function flush(ticks = 16): Promise<void> {
   for (let i = 0; i < ticks; i++) await Promise.resolve()
 }
 
@@ -425,6 +427,8 @@ describe('TauriTransport connection status DTO', () => {
     expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: false })
     emit('daemon-connection-state', status('down', { kind: 'volume', unreadable: true }))
     expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: true })
+    emit('daemon-connection-state', status('down', { kind: 'no_pc_added' }))
+    expect(t.connectionBand).toEqual({ kind: 'no_pc_added' })
     emit('daemon-connection-state', status('connected'))
     expect(t.connectionState).toBe('connected')
     expect(t.connectionBand).toBeNull()
@@ -443,6 +447,47 @@ describe('TauriTransport connection status DTO', () => {
     expect(seen).toEqual(['reconnecting', 'reconnecting'])
     emit('daemon-connection-state', status('reconnecting', { kind: 'not_connected', refused: true }))
     expect(seen).toEqual(['reconnecting', 'reconnecting', 'reconnecting'])
+  })
+
+  it.each<Band>([
+    { kind: 'not_connected', refused: true },
+    { kind: 'version', can_stop: true },
+    { kind: 'account', unverified: true },
+    { kind: 'volume', unreadable: true },
+    { kind: 'no_pc_added' },
+    { kind: 'not_added', removed: true },
+    { kind: 'access_off' },
+    { kind: 'other_version', older: 'pc' },
+  ])('the same band again notifies nobody: $kind', async (band) => {
+    const t = new TauriTransport()
+    await t.start()
+    emit('daemon-connection-state', status('down', band))
+    const seen: string[] = []
+    t.onConnectionStateChange((s) => seen.push(s))
+    emit('daemon-connection-state', status('down', { ...band }))
+    expect(seen).toEqual(['down'])
+    emit('daemon-connection-state', status('down'))
+    expect(seen).toEqual(['down', 'down'])
+  })
+
+  it('reads the bands of a phone\'s PC, and tells one from the next', async () => {
+    const t = new TauriTransport()
+    await t.start()
+    let heard = 0
+    t.onConnectionStateChange(() => (heard += 1))
+    const bands: Band[] = [
+      { kind: 'not_added', removed: false },
+      { kind: 'not_added', removed: true },
+      { kind: 'access_off' },
+      { kind: 'other_version', older: 'app' },
+      { kind: 'other_version', older: 'pc' },
+      { kind: 'other_version', older: null },
+    ]
+    for (const [i, band] of bands.entries()) {
+      emit('daemon-connection-state', status('down', band))
+      expect(t.connectionBand).toEqual(band)
+      expect(heard).toBe(i + 2)
+    }
   })
 
   it('reads an unknown band kind as band ① without a cause, with a warning', async () => {
@@ -924,6 +969,16 @@ describe('TauriTransport control broadcast', () => {
 
 // The two broadcasts a reference-graph view re-asks on (ADR-0426): the shell's Tauri events up to the AgentClient subscriptions.
 describe('TauriTransport library and profile-list broadcasts', () => {
+  // ADR-0562
+  it('output-lost listen → control OutputLost{agent_id}', async () => {
+    const t = new TauriTransport()
+    const got: unknown[] = []
+    t.onMessage((m) => got.push(m))
+    await t.start()
+    emit('output-lost', 'a1')
+    expect(got).toContainEqual({ kind: 'control', event: { OutputLost: { agent_id: 'a1' } } })
+  })
+
   it('library-changed listen → control LibraryChanged{} → onLibraryChanged, whatever the payload', async () => {
     const t = new TauriTransport()
     const got: InboundMessage[] = []
@@ -936,6 +991,17 @@ describe('TauriTransport library and profile-list broadcasts', () => {
     let heard = 0
     c.onLibraryChanged(() => (heard += 1))
     emit('library-changed', null)
+    expect(heard).toBe(1)
+  })
+
+  // ADR-0554
+  it('daemon-replaced listen → control DaemonReplaced{} → onDaemonReplaced', async () => {
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    let heard = 0
+    c.onDaemonReplaced(() => (heard += 1))
+    await t.start()
+    emit('daemon-replaced', null)
     expect(heard).toBe(1)
   })
 

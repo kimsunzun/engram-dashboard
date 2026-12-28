@@ -17,7 +17,6 @@ use crate::settings::{
     SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot,
 };
 use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, UiTheme};
-use crate::tray::TauriTrayText;
 use crate::ui_language::LanguageHook;
 use crate::webview_env;
 
@@ -109,7 +108,7 @@ pub fn settings_schema(
         .map_err(|e| e.to_string())
 }
 
-/// A handle attaching the Tauri window side to the shell's single effective theme — held by the command table · settings notification · restore coordinator · boot. `themes` = the very instance `lib.rs` managed in the builder (a different one would diverge the two pushes' order locks).
+/// A handle attaching the Tauri window side to the shell's single effective theme — held by the command table · settings notification · restore coordinator · boot. `themes` = the very instance `Shell::manage` registered (a different one would diverge the two pushes' order locks).
 pub fn theme_control(app: AppHandle, themes: Arc<EffectiveThemes>) -> ThemeControl {
     ThemeControl::new(themes, Arc::new(TauriThemeWindows { app }))
 }
@@ -119,7 +118,7 @@ struct TauriThemeWindows {
 }
 
 impl ThemeWindows for TauriThemeWindows {
-    // The list comes from Tauri, not the layout registry — the two diverge both ways: a new window (slot pop-out `move_slot_to_window` · empty new window `create_window` · docking new window) and restore acceptance (TRD S21-storage §6-7 ②) make the webview first and the model later, while boot restore (`state::placement::open_restored_popouts`) makes the webview of a pop-out already in the model later. This counts the webviews alive now; why its label equals the label the webview subscribes with is in the same clause of `view_commands`.
+    // The list comes from Tauri, not the layout registry — the two diverge both ways: a new window (slot pop-out `move_slot_to_window` · empty new window `create_window` · docking new window) and restore acceptance (TRD S21-storage §6-7 ②) make the webview first and the model later, while boot restore (`pc::windows::placement::open_restored_popouts`) makes the webview of a pop-out already in the model later. This counts the webviews alive now; why its label equals the label the webview subscribes with is in the same clause of `view_commands`.
     fn labels(&self) -> Vec<String> {
         self.app.webview_windows().into_keys().collect()
     }
@@ -174,7 +173,7 @@ impl SettingsEvents for TauriSettingsEvents {
             self.app.try_state::<Arc<SettingsService>>(),
             self.app.try_state::<LayoutState>(),
         ) else {
-            // All three are managed in the builder (`lib.rs`) — reaching here means that registration is gone.
+            // All three are managed before any window (`Shell::manage`) — reaching here means that registration is gone.
             tracing::error!(
                 module = "settings",
                 "no language hook, settings or layout state — the new UI language was not applied to the shell text"
@@ -185,7 +184,7 @@ impl SettingsEvents for TauriSettingsEvents {
             &settings,
             &layout,
             &TauriEvents { app: &self.app },
-            &TauriTrayText(&self.app),
+            &*crate::shell_surface::of(&self.app),
         );
         // ADR-0372: the daemon's dialogs follow too. No client (its runtime failed) = no daemon to tell.
         if let Some(client) = self
@@ -198,6 +197,6 @@ impl SettingsEvents for TauriSettingsEvents {
 
     // ADR-0444 decision 6: the tray check follows every writer; the render reads the effective value itself.
     fn daemon_start_on_launch_changed(&self) {
-        crate::tray::post_render(&self.app);
+        crate::shell_surface::of(&self.app).status_changed();
     }
 }

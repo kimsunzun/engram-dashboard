@@ -1,0 +1,72 @@
+// A switch and a typed field of the connection pages, each over its own `SettingSend` (ADR-0548).
+
+import type { ReactNode } from 'react'
+
+import { TextField } from '../../../components/ui/Field'
+import { Spinner } from '../../../components/ui/Spinner'
+import { Switch } from '../../../components/ui/Switch'
+import type { SettingFields } from '../settingSender'
+import type { SettingSend } from '../useSettingSend'
+import { ProblemText } from './peerUi'
+
+/** The spinner of a switch that has waited a while, before it so that it does not move. */
+export function BusySwitch<F extends SettingFields>({
+  control,
+  checked,
+  labelledBy,
+  describedBy,
+  testId,
+  onChange,
+}: {
+  control: SettingSend<F>
+  checked: boolean
+  labelledBy: string
+  describedBy?: string
+  testId: string
+  onChange: (on: boolean) => void
+}) {
+  return (
+    <>
+      {control.showing && <Spinner />}
+      <Switch checked={checked} busy={control.waiting} aria-labelledby={labelledBy} aria-describedby={describedBy} testId={testId} onChange={onChange} />
+    </>
+  )
+}
+
+/** A typed setting: Enter or leaving it sends it (ADR-0548); its problem shows under it until it is typed in again. */
+export function SentField<F extends SettingFields>({
+  control,
+  field,
+  error,
+  noAnswer,
+  ...rest
+}: {
+  control: SettingSend<F>
+  field: keyof F & string
+  /** What the page itself finds wrong with the text. */
+  error?: ReactNode
+  noAnswer: 'pcLink.noAnswerName' | 'pcLink.noAnswerMethods'
+  testId: string
+  width?: number
+  placeholder?: string
+  inputMode?: 'numeric'
+  'aria-label'?: string
+  'aria-labelledby'?: string
+  'aria-describedby'?: string
+}) {
+  const problem = control.problem?.fields.includes(field) ? control.problem : null
+  return (
+    <TextField
+      {...rest}
+      spellCheck={false}
+      value={String(control.shown(field) ?? '')}
+      error={error ?? (problem && <ProblemText problem={problem} noAnswer={noAnswer} />)}
+      onChange={e => control.type(field, e.target.value)}
+      onBlur={() => control.commit()}
+      onKeyDown={e => {
+        // An Enter that confirms IME composition (isComposing, keyCode 229 in WebView2) is not a commit — as `RichSlot`'s input.
+        if (e.key === 'Enter' && !(e.nativeEvent.isComposing || e.keyCode === 229)) control.commit()
+      }}
+    />
+  )
+}

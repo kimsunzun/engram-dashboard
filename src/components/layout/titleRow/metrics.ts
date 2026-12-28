@@ -1,6 +1,6 @@
 // TRD S26-window-chrome §7-6: the source of truth for title row size values (CSS px = DIP · zoom 1). The shell receives them only through the minimum window width report (§7-7).
 
-import { MIN_PANE_PX } from '../splitPreview'
+import { minPanePx } from '../splitPreview'
 import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_MIN_ACTIVE_W } from '../tabStrip/layout'
 
 export const TAB_BAR_H = 28
@@ -38,10 +38,12 @@ export interface MinWindowSizeInput {
   markerW: number | null
   /** Whether the three window buttons are drawn. */
   buttons: boolean
+  /** The main pointer is a finger (`minPanePx`). */
+  coarse: boolean
 }
 
 /**
- * Minimum window size (TRD §7-7 · integer CSS px, rounded up). Width = left margin + one active tab + `+` box + empty draggable area + settings button and badge + three buttons · height = normal state row height + area minimum. Based on normal state — the shell applies it as the OS minimum size only to a normal-size window and widens once on opening (`src-tauri/src/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
+ * Minimum window size (TRD §7-7 · integer CSS px, rounded up). Width = left margin + one active tab + `+` box + empty draggable area + settings button and badge + three buttons · height = normal state row height + area minimum. Based on normal state — the shell applies it as the OS minimum size only to a normal-size window and widens once on opening (`src-tauri/src/pc/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
  */
 export function minWindowSize(input: MinWindowSizeInput): { width: number; height: number } {
   const marker = input.markerW === null ? 0 : SETTINGS_W + Math.max(MARKER_MIN_W, input.markerW)
@@ -53,5 +55,5 @@ export function minWindowSize(input: MinWindowSizeInput): { width: number; heigh
     GRAB_MIN_W +
     marker +
     (input.buttons ? 3 * CAPTION_BUTTON_W : 0)
-  return { width: Math.ceil(width), height: titleRowHeight(false) + MIN_PANE_PX }
+  return { width: Math.ceil(width), height: titleRowHeight(false) + minPanePx(input.coarse) }
 }

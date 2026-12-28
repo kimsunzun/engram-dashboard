@@ -1,6 +1,6 @@
 //! Window state service (TRD S26-window-chrome §5-2 · §5-4 · §5-5 · §6-2 · §6-3) — minimize · maximize · restore size · bring to front · close · close if empty · OS state of the window list. Bus verbs and the invoke shell land on the same function (ADR-0081).
 //! - Zero Tauri: the OS window is reached only through [`WindowControl`] (the service calls it; the real one runs one action as one main-thread job) and [`WindowOps`] (OS operations on one window inside that job). The decision is the pure [`plan`]; the job body is [`run_action`] · [`show_one_no_steal`], so it is measured without a window.
-//! - Reading · deciding · applying is one main-thread job (§5-2): the first-paint show reads and withdraws the deferred-maximize table on the main thread, so with another thread reading state while the main thread writes the deferral, the show could slip between and leave the deferral alone — meanwhile that window's placement recording (`state::placement::record`) stops.
+//! - Reading · deciding · applying is one main-thread job (§5-2): the first-paint show reads and withdraws the deferred-maximize table on the main thread, so with another thread reading state while the main thread writes the deferral, the show could slip between and leave the deferral alone — meanwhile that window's placement recording (`pc::windows::placement::record`) stops.
 //! - Do not call a port while holding the layout lock (`super::apply` header 「lock discipline」): the real job takes it again (non-reentrant mutex). The service resolves the window argument inside the lock, releases it, then calls the port; [`run_action`] takes the lock briefly only to write the model's maximize marker and calls no [`WindowOps`] under it.
 //! - Do not reveal a window waiting for first paint (§2-4 invariant 5): only the first-paint gate and a person's tray click show it.
 
@@ -21,7 +21,7 @@ pub enum WindowAction {
 /// Branches of show-all-windows (TRD §6-2) — both skip the prewarmed window.
 /// - `TrayClick` = only a person's hand (tray icon click · the single instance's second launch): also withdraws the wait of a window waiting for first paint, shows it and focuses per window (main last — the click grants foreground permission).
 /// - `NoSteal` = everything else (bus `window.showAll` · `window.raise` of a hidden window · invoke `show_main_ui`): skips windows waiting for first paint and runs [`show_one_no_steal`] per window — focus goes only to main, and only when our process already holds the foreground.
-/// - Exception for both: with no UI (a tray-only launch, or after Close windows), the show starts the UI build instead, and its windows are shown and activated at first paint like a launch (`ui_host::gate`).
+/// - Exception for both: with no UI (a tray-only launch, or after Close windows), the show starts the UI build instead, and its windows are shown and activated at first paint like a launch (`pc::windows::ui_host::gate`).
 // ADR-0302 · ADR-0443
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activation {
@@ -179,7 +179,7 @@ pub fn plan(action: WindowAction, s: OsWindowState) -> Plan {
     }
 }
 
-/// OS operations on one window used inside one main-thread job ([`run_action`] · [`show_one_no_steal`]). The real one (Tauri adapter) calls the Tauri window · platform `window` · the first-paint gate (`first_paint`) · the deferred maximize table (`state::placement::DeferredMaximize`, one desire per label) (TRD §6-2).
+/// OS operations on one window used inside one main-thread job ([`run_action`] · [`show_one_no_steal`]). The real one (Tauri adapter) calls the Tauri window · platform `window` · the first-paint gate (`first_paint`) · the deferred maximize table (`pc::windows::placement::DeferredMaximize`, one desire per label) (TRD §6-2).
 /// - All methods run inside that job (main thread) without the layout lock; the real one may take it briefly (never calling the OS while holding it — placement recording is like that).
 /// - With no OS window for the label, `Result` methods give `Err` and the rest do nothing.
 pub trait WindowOps {
@@ -202,7 +202,7 @@ pub trait WindowOps {
     fn show_all_no_steal(&self);
 }
 
-/// Window state port the service calls. The real one (`commands::window_ctl`) runs `apply` · `hide_all` each as one main-thread job (`run_on_main_thread`) and waits for the answer (TRD §5-2 · §6-2); `show_all` does so only once the UI is built — while it builds, the show is posted without waiting, and with no UI (or while quitting) no job runs. With no UI `apply` refuses before any job. The bus runs the verbs calling it in the blocking pool (`offloaded_handler` of `layout/commands/handlers.rs`).
+/// Window state port the service calls. The real one (`pc::windows::window_ctl`) runs `apply` · `hide_all` each as one main-thread job (`run_on_main_thread`) and waits for the answer (TRD §5-2 · §6-2); `show_all` does so only once the UI is built — while it builds, the show is posted without waiting, and with no UI (or while quitting) no job runs. With no UI `apply` refuses before any job. The bus runs the verbs calling it in the blocking pool (`offloaded_handler` of `layout/commands/handlers.rs`).
 /// - Do not call it while holding the layout lock: the job takes the same lock again (non-reentrant — from the main thread the same thread locks twice; from another thread the caller waits for the job while the job waits for the lock).
 /// - Calling from the main thread is not a deadlock: tauri-runtime-wry 2.11.3 `send_user_message` runs a job passed from the main thread on the spot. So the real one receives the answer through a buffered channel (`mpsc::channel()` · `sync_channel(1)`) — with a zero-capacity channel the send of a job running on that spot waits forever for a receive not yet issued.
 /// - The real one waits with `recv_timeout` so a stalled main thread does not hold the calling thread; after the deadline `apply` = `Err` · `show_all` = [`ShowAll::NoAnswer`] · `hide_all` = no-op.
@@ -212,7 +212,7 @@ pub trait WindowControl: Send + Sync {
     fn show_all(&self, how: Activation) -> ShowAll;
     /// `origin` = who started it (the first-hide notice reads it). ADR-0229
     fn hide_all(&self, origin: HideOrigin);
-    /// Close windows — destroys every window and keeps the layout model, so the next show rebuilds them. The real one decides and posts the destroys in one main-thread job and answers without waiting for the windows to go (`ui_host::unload_ui`).
+    /// Close windows — destroys every window and keeps the layout model, so the next show rebuilds them. The real one decides and posts the destroys in one main-thread job and answers without waiting for the windows to go (`pc::windows::ui_host::unload_ui`).
     // ADR-0460
     fn unload_all(&self) -> UnloadAll;
     fn state(&self, label: &str) -> Option<OsWindowState>;
@@ -466,7 +466,7 @@ pub fn close(
     Ok(CloseOutcome::Closed)
 }
 
-// Closing a window outside the model (TRD S26-window-chrome §6-2): the model decision is redone inside one layout lock (the port was asked outside it, so a new-window move's commit may have put this window into the model meanwhile). In the model → the model part of closing a model window; not → tombstone the label (`ViewManager::mark_closed`, as `commands::popout::drop_window_in_model` does on a popout close request), release the lock and withdraw the OS window (`host.close` — inside the lock it would deadlock, `WindowHost` header).
+// Closing a window outside the model (TRD S26-window-chrome §6-2): the model decision is redone inside one layout lock (the port was asked outside it, so a new-window move's commit may have put this window into the model meanwhile). In the model → the model part of closing a model window; not → tombstone the label (`ViewManager::mark_closed`, as `pc::windows::popout::drop_window_in_model` does on a popout close request), release the lock and withdraw the OS window (`host.close` — inside the lock it would deadlock, `WindowHost` header).
 // Do not defer the tombstone until after `host.close` or leave it to the `Destroyed` cleanup: destroy waits in the event loop, so a slot detach · new-window drop commit (`attach_view_as_new_window` · `dock`) attaching with this label in between would have the later `Destroyed` cleanup delete the window with the moved tab. With the tombstone first, that commit is rejected with `WindowClosed` and rolls back, leaving the tab at the source.
 // ADR-0302
 fn close_unmodeled(
@@ -713,7 +713,7 @@ mod tests {
             edit(window);
         }
 
-        // First-paint show (`state::placement::show_placed`) — releases the wait, shows, then applies and withdraws the desire written down.
+        // First-paint show (`pc::windows::placement::show_placed`) — releases the wait, shows, then applies and withdraws the desire written down.
         fn first_paint_show(&self, label: &str) {
             self.note("first_paint", label);
             let mut windows = self.windows.borrow_mut();
@@ -1495,6 +1495,10 @@ mod tests {
     }
 
     impl WindowHost for Host {
+        fn can_open(&self) -> bool {
+            true
+        }
+
         fn open(&self, _label: &str) -> Result<(), String> {
             unreachable!("this test does not open windows")
         }
@@ -1681,6 +1685,10 @@ mod tests {
     }
 
     impl WindowHost for ClosesOnOpen<'_> {
+        fn can_open(&self) -> bool {
+            true
+        }
+
         fn open(&self, label: &str) -> Result<(), String> {
             self.host.open_os(label);
             assert_eq!(

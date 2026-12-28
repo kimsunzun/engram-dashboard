@@ -17,11 +17,12 @@
 //!
 //! What keeps it is the **seat of the correlation table**, and the rules are two lines:
 //! 1. **Open the seat first** ([`CommandDeliveries::open`]) and only then do anything — [`deliver`] opens it **before** `route`, so whichever
-//!    stage makes the answer, that answer sits on one seat.
+//!    stage makes the answer, that answer sits on one seat. ★One thing comes earlier: what a phone may not run is refused without a seat★ (ADR-0553)
+//!    — nothing runs, and a refusal on the shared table would hold the number, or a place among the retained ones, that the PC app needs.
 //! 2. **Release the seat only after the frame has gone out** ([`CommandDeliveries::release`]) — the end of the seat is the moment the frame **went out**, not the
 //!    moment the outcome attaches; releasing in between lets a re-query of the same id see an empty table and send the envelope once more.
 //!
-//! ★Do not make a reply without going through the seat★ — **every** frame leaving this module rests on one decision of the table: a reply that won a seat, or a
+//! ★Do not make a reply without going through the seat★ — every other frame leaving this module rests on one decision of the table: a reply that won a seat, or a
 //! refusal carrying the very decision that no seat was won. A late outcome gets nothing in [`CommandDeliveries::complete`] and is discarded.
 //! (Stage 1 (own table) and stage 3 (owner absent) of `route` once bypassed the table and emitted a second frame under the key of a round trip in progress.)
 //!
@@ -79,6 +80,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::conn_port::{ConnId, Frame, FrameError, FrameSink};
+use crate::phone::admission::Admission;
+use crate::phone::rights;
 use engram_dashboard_agent::commands::{resolve_in, AgentRosterRow};
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_base::sync;
@@ -207,6 +210,9 @@ struct Pending {
     /// deadline would hand another's reply to **another peer that newly got the same number**. What is needed then is attaching a generation number to this
     /// field, and the reason it is not attached ahead of time is that it is a cost for an unreachable risk.
     origin: ConnId,
+    /// The connection the envelope was sent to — the only one whose outcome is taken ([`CommandDeliveries::complete`]). `None` = not sent (yet).
+    // ADR-0553
+    sent_to: Option<ConnId>,
     deadline: Instant,
     /// This seat's own duration ([`CommandDeliveries::seat_span`]) — `deadline` is its open time + this, and an applied
     /// stage-1 seat is retained for this long ([`SeatState::Retained`]).
@@ -262,7 +268,7 @@ enum SeatState {
     ///
     /// If this seat is overturned and a request of **different content** with the same number opens a new seat, the **late outcome of the old attempt**
     /// arriving afterwards settles into that new seat — what the outcome frame carries is only the request number so this table has no means
-    /// to tell which attempt's reply it is (the same reason [`CommandDeliveries::complete`] does not even look at the sending connection). To tell apart the outcome
+    /// to tell which attempt's reply it is ([`CommandDeliveries::complete`] tells connections apart, and both attempts usually went to the same one). To tell apart the outcome
     /// would also have to carry a ticket, and that means growing the wire contract.
     /// ★The basis for tolerating this today★: this path lowers every retry instruction to `Never` ([`no_retry`]) so it **does not recommend
     /// reusing numbers.** Even so it still happens to a caller who breaks the convention — it is not a risk removed but
@@ -297,6 +303,8 @@ pub enum OutcomeLanding {
     Attached,
     /// No place to attach — it was reaped after the deadline, or nobody asked with that number.
     NoSeat,
+    /// ★The envelope of that number did not go to the connection that answers★ — it went to another one, or has not gone out.
+    NotAsked,
     /// ★The round trip of that number was **never delegated to anyone**★ — a place the daemon answers by itself.
     NotDelegated,
 }
@@ -669,6 +677,7 @@ impl CommandDeliveries {
             request_id,
             Pending {
                 origin,
+                sent_to: None,
                 deadline,
                 span,
                 token,
@@ -843,13 +852,12 @@ impl CommandDeliveries {
     /// Attaches the outcome the owner returned to that round trip. **False = there was no place to attach** (it came late, or nobody asked).
     /// ★The seat is **not erased** — the outcome attaches and it is only left as `Fulfilled`★: erasing would, in the instant before the frame goes out, let the same caller's re-query see an empty table and **send the envelope once more** (the same operation is applied twice and the frames of the same key
     /// become two). The seat is released by [`CommandDeliveries::release`] after the frame has gone out. A re-query that comes in between is folded as [`Seat::Coalesced`] and **shares that one frame going out**.
-    /// ★It does not look at which connection sent it★: the door this outcome arrives at is **one socket only** (the production caller = the dispatch of `connection_core`) and that door is already inside the auth boundary by the daemon token, so knowing the correlation key
-    /// string is enough to trust it (ADR-0153). Checking the sending connection too would need the table to hold the owner connection as well, and then a round trip where the owner reconnected could not attach its own answer.
-    /// ★Do not read it as "safe because it is an unguessable random number" — that leg is gone now★: the key can be carried by the caller (ADR-0161 decision 1) and the daemon requires only **UUID syntax** (`parse_str` in `control::catalog`)
-    /// so nil or a non-v4 value passes too. That is, a predictable key can sit in this table. What makes that not a problem today is **the single fact that the door reaching this function is not the control route** — that route's caller has no means to send an outcome.
-    /// If even one such door is added, look at this place again.
+    /// ★Only the connection the envelope went to answers★ (`from` = the connection the outcome came on): more than this PC's app is connected now — a phone is refused at the frame already (`phone::rights`), and this check holds whatever connects next.
+    /// The key alone proves nothing: it can be carried by the caller (ADR-0161 decision 1) and the daemon requires only **UUID syntax** (`parse_str` in `control::catalog`), so a predictable one can sit in this table.
+    /// An owner that reconnected mid round trip cannot answer on its new connection; the shell never tries — it sends an outcome only on the connection the request came on (its `daemon_client/link/route.rs` `send_command_outcome`).
     /// ★But **a round trip whose envelope went to no one** is the exception★ — that seat has no reason to receive an outcome so it is refused ([`OutcomeLanding::NotDelegated`] · basis = [`Pending::local`]).
-    pub fn complete(&self, reply: CommandReply) -> OutcomeLanding {
+    // ADR-0553
+    pub fn complete(&self, from: ConnId, reply: CommandReply) -> OutcomeLanding {
         // Answer outside the lock (ADR-0006) — only the ticket is drawn inside.
         let waiter = {
             let mut table = self.lock();
@@ -857,6 +865,7 @@ impl CommandDeliveries {
                 // ★This seat is answered by the daemon itself — an outcome another sent is **by definition not a legitimate reply**★: since the envelope went to no one there is no owner to answer. Accepting it would let that payload push out the handler's real
                 // result and go out as the reply (the caller reads a value another made up as its own command's result), and the real result would be quietly discarded.
                 Some(pending) if pending.local => return OutcomeLanding::NotDelegated,
+                Some(pending) if pending.sent_to != Some(from) => return OutcomeLanding::NotAsked,
                 Some(pending) => {
                     match std::mem::replace(&mut pending.state, SeatState::Fulfilled) {
                         SeatState::Awaiting(waiter) => Some(waiter),
@@ -876,6 +885,19 @@ impl CommandDeliveries {
         // If the receiving side has already vanished (the delivery task ended) there is nowhere to send — that too is the result of keeping to one reply.
         let _ = waiter.send(reply);
         OutcomeLanding::Attached
+    }
+
+    /// Notes which connection the envelope of this round trip goes to — ★before it is written★, or a quick owner's outcome finds no name to match.
+    // ADR-0553
+    fn note_sent_to(&self, request_id: RequestId, token: SeatToken, owner: ConnId) {
+        let mut table = self.lock();
+        if let Some(pending) = table
+            .open
+            .get_mut(&request_id)
+            .filter(|pending| pending.token == token)
+        {
+            pending.sent_to = Some(owner);
+        }
     }
 
     /// Reaps every round trip past the deadline and answers `TIMEOUT`. Return = the number reaped.
@@ -986,6 +1008,9 @@ impl Default for CommandDeliveries {
 /// ★The future does not borrow this struct★: the roster lookup and envelope write finish **synchronously** inside `send`, and only one reply seat goes outside. That is how a handed-out outlet copy does not outlive the round trip (module header).
 struct OwnerLink<'a> {
     roster: &'a CommandRoster,
+    deliveries: &'a CommandDeliveries,
+    /// This round trip's seat.
+    token: SeatToken,
     origin: ConnId,
     /// The receiving end of the seat **opened beforehand** by [`deliver`] — `send` takes it out once.
     /// ★The seat is not opened here★: if opening and closing were in here each failure branch would need an undo, and that undo picks the seat by key and erases **another's round trip** (a seat can change between preemptions even without `.await`).
@@ -1049,7 +1074,8 @@ impl CommandLink for OwnerLink<'_> {
                 ErrorCode::OutcomeUnknown,
                 format!("the owner of '{name}' went away while the envelope was being handed over"),
             )),
-            Some(sink) => {
+            Some((owner, sink)) => {
+                self.deliveries.note_sent_to(request_id, self.token, owner);
                 // ADR-0272: re-wrap into the raw field — the arguments the relay fixed (ADR-0308) are carried in these bytes.
                 let packet = envelope_to_wire(&env)
                     .ok()
@@ -1102,18 +1128,22 @@ fn settled_later(
 }
 
 /// Who calls a command of the daemon's own table — ★typed, never an argument and never the `entrance` label★ (a log label; tests pass
-///   `"test"`). The approval gate decides human vs agent from this alone (`peer.*`), and the input lease reads the connection from it.
+///   `"test"`). The approval gate decides human vs agent from this alone (`peer.*`), the rights table a phone from the person at the PC
+///   (`phone::rights`), and the input lease reads the connection from it.
 ///
-/// - [`Caller::Shell`] = a socket-delivered call from a live shell connection (`ConnRegistry` numbers count up from 1) — the human path.
-///   Only the socket entrance makes it ([`deliver`]). [`CommandBus::invoke`] delivers as the agent whose token asked ([`deliver_as`]),
+/// - [`Caller::Shell`] = a call from a live connection of this PC's app (`ConnRegistry` numbers count up from 1) — the human path.
+///   Only `ConnectionSession::caller` makes it, from the connection's origin ([`deliver`]). [`CommandBus::invoke`] delivers as the agent whose token asked ([`deliver`]),
 ///   so its synthetic relay connection number (counting down from `u64::MAX`) is never typed human — and it refuses the daemon's own
 ///   names before delivering anyway.
 /// - [`Caller::Agent`] = a control-route call carrying an agent token (`/control/call`, `/control/agent` — the agent-injected
 ///   `ENGRAM_TOKEN`): the token's identity, so a request names the agent.
-// ADR-0394
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// - [`Caller::Phone`] = a phone's connection with its admission. ★A phone is not `Shell`★: a door that types it so opens every command that is
+///   for the PC only. Holding the admission is also what keeps it in the book while the body waits (`phone::admission`).
+// ADR-0394, ADR-0553
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
     Shell(ConnId),
+    Phone(ConnId, Admission),
     Agent(crate::control::registry::BoundIdentity),
 }
 
@@ -1121,8 +1151,17 @@ impl Caller {
     /// The connection the input lease is checked against — `None` for a connectionless caller, not a lease holder (ADR-0231).
     pub fn lease_holder(&self) -> Option<ConnId> {
         match self {
-            Self::Shell(conn) => Some(*conn),
+            Self::Shell(conn) | Self::Phone(conn, _) => Some(*conn),
             Self::Agent(_) => None,
+        }
+    }
+
+    /// Nothing may start for this caller any more — a phone whose rights were taken away.
+    // ADR-0552
+    pub(crate) fn is_cut(&self) -> bool {
+        match self {
+            Self::Phone(_, admission) => admission.mark().is_some(),
+            Self::Shell(_) | Self::Agent(_) => false,
         }
     }
 }
@@ -1348,13 +1387,14 @@ fn spawn_local(
         // ★Use a predicate that **does not take an outlet copy**★ (ADR-0154): taking a copy here with `sink_for_conn` would keep that strong reference alive through a body of several seconds and the disconnected connection's writer could not end itself.
         //   The copy for giving the reply is looked up again then and used and dropped (`send_reply`).
         // ★Why comparing only the `ConnId` is enough★: connection ids are not reused (monotonic — the canonical measurement is [`Pending::origin`]). If reuse appears this predicate would answer "alive" for **another peer**, and then this place too must look at a generation number.
-        if !roster.is_attached(origin) {
+        // A cut phone is treated as one that left (its last look is right before the body — `control::commands::call_daemon_command`).
+        if !roster.is_attached(origin) || caller.is_cut() {
             return (
                 envelope,
                 Some(Err(no_retry(ErrorCode::Conflict, CALLER_ALREADY_GONE))),
             );
         }
-        // ADR-0394: the caller the entrance named — the socket's shell connection, or the agent behind a relay.
+        // ADR-0394: the caller the entrance named — the socket's connection (this PC's app, or a phone), or the agent behind a relay.
         let outcome = locals.run(&envelope.name, &mut envelope.args, entrance, caller);
         (envelope, outcome)
     })
@@ -1502,30 +1542,12 @@ fn agent_id_of(field: Option<&serde_json::Value>) -> Option<AgentId> {
 ///
 /// ★For another's name, the agent-reference fields are turned into ids before handing to `route`★ ([`resolve_agent_args`] · ADR-0308)
 /// — both entrances pass this function so the conversion place is one here. If unresolved the envelope is not handed over and it answers with that error.
-pub async fn deliver(
-    roster: CommandRoster,
-    deliveries: CommandDeliveries,
-    locals: Arc<dyn LocalCommands>,
-    origin: ConnId,
-    envelope: CommandEnvelope,
-    entrance: &'static str,
-) {
-    deliver_as(
-        roster,
-        deliveries,
-        locals,
-        origin,
-        Caller::Shell(origin),
-        envelope,
-        entrance,
-    )
-    .await
-}
-
-/// [`deliver`] with the caller named — the relay door ([`CommandBus::invoke`]) delivers as the agent whose token asked, never as the
-///   shell. `origin` stays the connection number the seat and the reply are keyed by.
-// ADR-0394
-pub(crate) async fn deliver_as(
+///
+/// `caller` = who asks: the socket's frame handler passes the caller its connection is (`ConnectionSession::caller` — this PC's app, or a phone with its
+/// admission), the relay door ([`CommandBus::invoke`]) the agent whose token asked, never the shell. `origin` is the connection number the seat and
+/// the reply are keyed by.
+// ADR-0394, ADR-0553
+pub(crate) async fn deliver(
     roster: CommandRoster,
     deliveries: CommandDeliveries,
     locals: Arc<dyn LocalCommands>,
@@ -1537,10 +1559,24 @@ pub(crate) async fn deliver_as(
     let request_id = envelope.request_id;
     let name = sanitize_for_log(&envelope.name);
 
-    // ★Open the seat before anything★ (module header rule 1) — so that **whichever of the 3 stages makes the answer** (stage 1 is `spawn_local` below) that answer sits on one seat it must be here. It used to be that only stage 2 (delivery) opened a seat,
-    //   so the replies of stage 1 (own table) and stage 3 (owner absent) went out without going through the table at all — a deterministic path emitting a second frame under the key of a round trip in progress (it happens even without a race).
     // ★Decide whether this name is mine **before opening the seat**★: that fact must be born with the seat so there is no gap for an outcome another sent to slip in ([`Pending::local`]). This question is pure — no execution, no lock.
     let claim = locals.claim(&envelope.name);
+    // ADR-0553: before the seat (module header rule 1). A name that is not mine is another shell's, or nobody's — a phone runs neither. The runner asks
+    //   again at execution (`control::commands::call_daemon_command`).
+    if let Caller::Phone(..) = &caller {
+        if let Err(refusal) = rights::may_send(&envelope.name, &name, claim.is_some()) {
+            send_reply(
+                &roster,
+                origin,
+                &name,
+                CommandReply::err(request_id, refusal),
+            );
+            return;
+        }
+    }
+
+    // ★Open the seat before anything★ (module header rule 1) — so that **whichever of the 3 stages makes the answer** (stage 1 is `spawn_local` below) that answer sits on one seat it must be here. It used to be that only stage 2 (delivery) opened a seat,
+    //   so the replies of stage 1 (own table) and stage 3 (owner absent) went out without going through the table at all — a deterministic path emitting a second frame under the key of a round trip in progress (it happens even without a race).
     // The seat is sized when it opens, so a relayed name's class is read before `open` — the roster lock is taken and
     //   released inside `class_of`, then `open` takes the seat table's: never nested. Accepted: a re-registration
     //   between this read and `route`'s own lookup can mis-size one seat.
@@ -1678,7 +1714,7 @@ pub(crate) async fn deliver_as(
         //   The **late** check actually just before the side effect is inside the body ([`spawn_local`]) — that closure can queue in the pool so the sample here goes stale. With only one of the two: with only the early one an exit during queue wait is missed, and with only the late one
         //   a seat · pool job · one cap permit is spent for a caller who has already left.
         // ★Here too no outlet copy is taken★ — the reason is the same check inside `spawn_local`.
-        if !roster.is_attached(origin) {
+        if !roster.is_attached(origin) || caller.is_cut() {
             send_reply(
                 &roster,
                 origin,
@@ -1775,6 +1811,8 @@ pub(crate) async fn deliver_as(
 
     let link = OwnerLink {
         roster: &roster,
+        deliveries: &deliveries,
+        token,
         origin,
         waiter: Mutex::new(Some(rx)),
     };
@@ -2158,7 +2196,7 @@ impl CommandBus {
             catcher,
         );
 
-        deliver_as(
+        deliver(
             self.roster.clone(),
             self.deliveries.clone(),
             Arc::clone(&self.locals),
@@ -2434,20 +2472,40 @@ pub(crate) mod tests {
     }
 
     /// The default wiring measuring the delivery rules — **a daemon with no commands of its own** (stage 1 is always a miss).
-    /// ★That it is a name that shadows [`super::deliver`] is intended★: most of the tests below measure stages 2·3 (delivery · owner absent) so if stage 1 gets in what is measured blurs. A test that rides stage 1 calls `super::deliver` directly.
+    /// ★That it is a name that shadows [`super::deliver`] is intended★: most of the tests below measure stages 2·3 (delivery · owner absent) so if stage 1 gets in what is measured blurs. A test that rides stage 1 calls [`deliver_from_the_app`].
     fn deliver(
         roster: CommandRoster,
         deliveries: CommandDeliveries,
         origin: ConnId,
         envelope: CommandEnvelope,
     ) -> impl Future<Output = ()> {
-        super::deliver(
+        deliver_from_the_app(
             roster,
             deliveries,
             Arc::new(NoLocalCommands),
             origin,
             envelope,
             ENTRANCE_SOCKET,
+        )
+    }
+
+    /// One round trip asked for by this PC's app on connection `origin`.
+    fn deliver_from_the_app(
+        roster: CommandRoster,
+        deliveries: CommandDeliveries,
+        locals: Arc<dyn LocalCommands>,
+        origin: ConnId,
+        envelope: CommandEnvelope,
+        entrance: &'static str,
+    ) -> impl Future<Output = ()> {
+        super::deliver(
+            roster,
+            deliveries,
+            locals,
+            origin,
+            Caller::Shell(origin),
+            envelope,
+            entrance,
         )
     }
 
@@ -2533,6 +2591,153 @@ pub(crate) mod tests {
         inbox
     }
 
+    // ── a phone's refused command touches nothing shared (ADR-0553) ──────────────
+
+    fn phone_caller(conn: ConnId) -> Caller {
+        let book = crate::phone::admission::AdmissionBook::new();
+        Caller::Phone(conn, book.admit(crate::link::peer::testing::pc(0x77)))
+    }
+
+    /// One command of the phone on connection `conn`, delivered to its end; returns the refusal.
+    async fn refused_to_the_phone(
+        roster: &CommandRoster,
+        deliveries: &CommandDeliveries,
+        locals: &Arc<FakeLocal>,
+        (conn, inbox): (ConnId, &mut FrameRx),
+        env: CommandEnvelope,
+    ) -> CommandError {
+        super::deliver(
+            roster.clone(),
+            deliveries.clone(),
+            Arc::new(Arc::clone(locals)),
+            conn,
+            phone_caller(conn),
+            env,
+            ENTRANCE_SOCKET,
+        )
+        .await;
+        match next_event(inbox).await {
+            AgentEvent::CommandReply { reply } => opened_reply(&reply)
+                .outcome
+                .expect_err("a phone is refused"),
+            other => panic!("a reply must come: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_phones_refused_command_holds_no_number_and_leaves_it_to_the_pc_app() {
+        const APP: ConnId = 2;
+        const PHONE: ConnId = 3;
+        let roster = CommandRoster::new();
+        let mut app_inbox = attach_caller(&roster, APP);
+        let mut phone_inbox = attach_caller(&roster, PHONE);
+        let deliveries = deliveries_with(Arc::new(ManualClock::new()));
+        let locals = Arc::new(FakeLocal::answering("peer.add", Ok(json!({ "ok": true }))));
+        let env = envelope("peer.add", &OwnerToken::new(""));
+
+        let app_runs = |env: CommandEnvelope| {
+            deliver_from_the_app(
+                roster.clone(),
+                deliveries.clone(),
+                Arc::new(Arc::clone(&locals)),
+                APP,
+                env,
+                ENTRANCE_SOCKET,
+            )
+        };
+        for _ in 0..2 {
+            let refused = refused_to_the_phone(
+                &roster,
+                &deliveries,
+                &locals,
+                (PHONE, &mut phone_inbox),
+                env.clone(),
+            )
+            .await;
+            assert_eq!(refused.code(), ErrorCode::Unsupported);
+            assert_eq!(deliveries.in_flight(), 0);
+        }
+        app_runs(env.clone()).await;
+        match next_event(&mut app_inbox).await {
+            AgentEvent::CommandReply { reply } => {
+                assert_eq!(opened_reply(&reply).outcome, Ok(json!({ "ok": true })))
+            }
+            other => panic!("a reply must come: {other:?}"),
+        }
+
+        // The number is the app's now, and stays protected however often the phone is refused.
+        for _ in 0..(MAX_RETAINED_LOCAL + 1) {
+            let refused = refused_to_the_phone(
+                &roster,
+                &deliveries,
+                &locals,
+                (PHONE, &mut phone_inbox),
+                envelope("peer.add", &OwnerToken::new("")),
+            )
+            .await;
+            assert_eq!(refused.code(), ErrorCode::Unsupported);
+        }
+        let refused = refused_to_the_phone(
+            &roster,
+            &deliveries,
+            &locals,
+            (PHONE, &mut phone_inbox),
+            env.clone(),
+        )
+        .await;
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Unsupported,
+            "a number that is taken makes no difference to the refusal"
+        );
+        app_runs(env).await;
+        match next_event(&mut app_inbox).await {
+            AgentEvent::CommandReply { reply } => assert_eq!(
+                opened_reply(&reply)
+                    .outcome
+                    .expect_err("not run twice")
+                    .code(),
+                ErrorCode::AlreadyApplied
+            ),
+            other => panic!("a reply must come: {other:?}"),
+        }
+        assert_eq!(locals.runs(), 1);
+    }
+
+    /// A name of the PC app: refused without a look at its owner, and also while the app's own request runs under that number.
+    #[tokio::test]
+    async fn a_phones_command_for_the_pc_app_is_refused_beside_the_apps_own_request() {
+        const APP: ConnId = 1;
+        const PHONE: ConnId = 3;
+        let (roster, mut app_inbox) = roster_with_owner(APP, "tab.create");
+        let mut phone_inbox = attach_caller(&roster, PHONE);
+        let deliveries = deliveries_with(Arc::new(ManualClock::new()));
+        let env = envelope("tab.create", &OwnerToken::new(""));
+        let round_trip = tokio::spawn(deliver(
+            roster.clone(),
+            deliveries.clone(),
+            APP,
+            env.clone(),
+        ));
+        assert!(matches!(
+            next_event(&mut app_inbox).await,
+            AgentEvent::CommandRequest { .. }
+        ));
+
+        let locals = Arc::new(FakeLocal::answering("peer.add", Ok(json!({}))));
+        let refused = refused_to_the_phone(
+            &roster,
+            &deliveries,
+            &locals,
+            (PHONE, &mut phone_inbox),
+            env,
+        )
+        .await;
+        assert_eq!(refused.code(), ErrorCode::Unsupported);
+        assert_eq!(deliveries.in_flight(), 1, "the app's own seat only");
+        round_trip.abort();
+    }
+
     // ── branch ⓪ my own table (stage 1) ──────────────────────────────────────────
 
     /// A fake stage 1 table — ★with neither a manager nor a real table★ so this branch can be measured (the reason the port exists = [`LocalCommands`]).
@@ -2597,7 +2802,7 @@ pub(crate) mod tests {
         }
 
         fn caller(&self) -> Option<Caller> {
-            *self.saw_caller.lock().expect("fake local poisoned")
+            self.saw_caller.lock().expect("fake local poisoned").clone()
         }
     }
 
@@ -2690,7 +2895,7 @@ pub(crate) mod tests {
         let env = envelope("agent.list", &OwnerToken::new("whatever-the-caller-thinks"));
         let request_id = env.request_id;
 
-        finished(tokio::spawn(super::deliver(
+        finished(tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&local)),
@@ -2734,7 +2939,7 @@ pub(crate) mod tests {
         let mut caller_inbox = attach_caller(&roster, 2);
         let local = Arc::new(FakeLocal::answering("agent.list", Ok(json!({}))));
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries_with(Arc::new(ManualClock::new())),
             Arc::new(Arc::clone(&local)),
@@ -2768,7 +2973,7 @@ pub(crate) mod tests {
         let empty_handed = Arc::new(FakeLocal::empty_handed("agent.list"));
 
         let logged = capture_loud(async {
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&empty_handed)),
@@ -2809,7 +3014,7 @@ pub(crate) mod tests {
             Err(CommandError::not_found("no agent called 'ghost'")),
         ));
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries_with(Arc::new(ManualClock::new())),
             Arc::new(Arc::clone(&local)),
@@ -2848,7 +3053,7 @@ pub(crate) mod tests {
             let deliveries = deliveries_with(clock.clone());
             let (local, open, mut entered) = parked_local("agent.new");
 
-            let round_trip = tokio::spawn(super::deliver(
+            let round_trip = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -2904,7 +3109,7 @@ pub(crate) mod tests {
         let env = envelope("agent.new", &OwnerToken::new("whatever"));
         let request_id = env.request_id;
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&local)),
@@ -2915,10 +3120,13 @@ pub(crate) mod tests {
         entered.recv().await.expect("the body entered");
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(
-                request_id,
-                json!({ "agent_id": "forged", "state": "sleeping" })
-            )),
+            deliveries.complete(
+                1,
+                CommandReply::ok(
+                    request_id,
+                    json!({ "agent_id": "forged", "state": "sleeping" })
+                )
+            ),
             OutcomeLanding::NotDelegated,
             "the outcome of a round trip that was never delegated is refused"
         );
@@ -2956,7 +3164,7 @@ pub(crate) mod tests {
             let request_id = env.request_id;
             let args = env.args.clone();
 
-            let round_trip = tokio::spawn(super::deliver(
+            let round_trip = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -2974,7 +3182,7 @@ pub(crate) mod tests {
             );
 
             // Re-query with the same number per the convention — the body is still running.
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3038,7 +3246,7 @@ pub(crate) mod tests {
                 args: args.clone(),
             };
 
-            let round_trip = tokio::spawn(super::deliver(
+            let round_trip = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3060,7 +3268,7 @@ pub(crate) mod tests {
                 "premise: an applied number is still held by the seat"
             );
 
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3107,7 +3315,7 @@ pub(crate) mod tests {
         let deliveries = deliveries_with(clock.clone());
         let local = Arc::new(FakeLocal::answering("agent.new", Ok(json!({ "ok": true }))));
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&local)),
@@ -3201,7 +3409,7 @@ pub(crate) mod tests {
         let env = envelope("agent.spawn", &OwnerToken::new("whatever"));
         let request_id = env.request_id;
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&local)),
@@ -3250,7 +3458,7 @@ pub(crate) mod tests {
             ..env.clone()
         };
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&local)),
@@ -3265,7 +3473,7 @@ pub(crate) mod tests {
         assert!(later < LAUNCH_REPLY_BOUND);
         clock.advance(later);
         assert_eq!(deliveries.expire(), 0);
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&local)),
@@ -3390,7 +3598,7 @@ pub(crate) mod tests {
         ));
 
         for _ in 0..(MAX_RETAINED_LOCAL + 8) {
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3424,7 +3632,7 @@ pub(crate) mod tests {
         let request_id = env.request_id;
         let args = env.args.clone();
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&rejecting)),
@@ -3446,7 +3654,7 @@ pub(crate) mod tests {
 
         // Fix the field and resend **with the same number** — this time it is a table that runs.
         let fixed = Arc::new(FakeLocal::answering("agent.new", Ok(json!({ "ok": true }))));
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&fixed)),
@@ -3492,7 +3700,7 @@ pub(crate) mod tests {
             )),
         ));
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&unsure)),
@@ -3522,7 +3730,7 @@ pub(crate) mod tests {
         });
 
         for _ in 0..2 {
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&reading)),
@@ -3549,7 +3757,7 @@ pub(crate) mod tests {
         let (local, open, mut entered) = parked_local("agent.new");
 
         let logged = capture_loud(async {
-            let round_trip = tokio::spawn(super::deliver(
+            let round_trip = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3584,7 +3792,7 @@ pub(crate) mod tests {
 
         let logged = engram_dashboard_command::testing::with_quiet_panic_hook(|| {
             capture_loud(async {
-                let round_trip = tokio::spawn(super::deliver(
+                let round_trip = tokio::spawn(deliver_from_the_app(
                     roster.clone(),
                     deliveries.clone(),
                     Arc::new(Arc::clone(&local)),
@@ -3626,7 +3834,7 @@ pub(crate) mod tests {
         let (local, open, mut entered) = parked_local("agent.new");
 
         let logged = capture_loud(async {
-            let first = tokio::spawn(super::deliver(
+            let first = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3637,7 +3845,7 @@ pub(crate) mod tests {
             entered.recv().await.expect("the body entered");
 
             // The second is blocked by the cap though it is a **different number** — the cap counts the number of running jobs, not numbers.
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3722,7 +3930,7 @@ pub(crate) mod tests {
 
         let logged = engram_dashboard_command::testing::with_quiet_panic_hook(|| {
             capture_loud(async {
-                super::deliver(
+                deliver_from_the_app(
                     roster.clone(),
                     deliveries.clone(),
                     Arc::new(PanickingLocal),
@@ -3766,7 +3974,7 @@ pub(crate) mod tests {
         let (local, open, mut entered) = parked_local("agent.new");
 
         let logged = capture_loud(async {
-            let first = tokio::spawn(super::deliver(
+            let first = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3778,7 +3986,7 @@ pub(crate) mod tests {
 
             // It hits the cap back to back — the line grows only once.
             for _ in 0..3 {
-                super::deliver(
+                deliver_from_the_app(
                     roster.clone(),
                     deliveries.clone(),
                     Arc::new(Arc::clone(&local)),
@@ -3791,7 +3999,7 @@ pub(crate) mod tests {
             }
             // After the interval one more line — the signal does not stop even while bitten.
             clock.advance(CEILING_WARN_INTERVAL + Duration::from_secs(1));
-            super::deliver(
+            deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3840,7 +4048,7 @@ pub(crate) mod tests {
         });
 
         let logged = capture_loud(async {
-            let round_trip = tokio::spawn(super::deliver(
+            let round_trip = tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::new(Arc::clone(&local)),
@@ -3873,7 +4081,7 @@ pub(crate) mod tests {
         let roster = CommandRoster::new();
         let local = Arc::new(FakeLocal::answering("agent.new", Ok(json!({ "ok": true }))));
 
-        super::deliver(
+        deliver_from_the_app(
             roster.clone(),
             deliveries_with(Arc::new(ManualClock::new())),
             Arc::new(Arc::clone(&local)),
@@ -3933,7 +4141,7 @@ pub(crate) mod tests {
         );
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::Attached,
             "it attaches to the round trip in progress"
         );
@@ -4081,7 +4289,7 @@ pub(crate) mod tests {
         }
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::NoSeat,
             "there is no place to attach"
         );
@@ -4264,7 +4472,7 @@ pub(crate) mod tests {
         );
         let request_id = env.request_id;
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&agents)),
@@ -4301,7 +4509,7 @@ pub(crate) mod tests {
             "the roster is read outside the delivery task"
         );
 
-        deliveries.complete(CommandReply::ok(request_id, json!({})));
+        deliveries.complete(1, CommandReply::ok(request_id, json!({})));
         finished(round_trip).await;
         assert!(matches!(
             next_event(&mut caller_inbox).await,
@@ -4322,7 +4530,7 @@ pub(crate) mod tests {
         let env = marked_envelope("slot.focus", json!({ "agent": "lea" }));
         let request_id = env.request_id;
 
-        super::deliver(
+        deliver_from_the_app(
             roster,
             deliveries.clone(),
             Arc::new(agents),
@@ -4356,7 +4564,7 @@ pub(crate) mod tests {
         let env = marked_envelope("slot.focus", json!({ "agent": "twin" }));
         let request_id = env.request_id;
 
-        super::deliver(
+        deliver_from_the_app(
             roster,
             deliveries.clone(),
             Arc::new(agents),
@@ -4415,7 +4623,7 @@ pub(crate) mod tests {
         let env = marked_envelope("tab.move", json!({ "agent": "ghost", "after": "phantom" }));
         let request_id = env.request_id;
 
-        super::deliver(
+        deliver_from_the_app(
             roster,
             deliveries.clone(),
             Arc::new(agents),
@@ -4449,7 +4657,7 @@ pub(crate) mod tests {
         let env = marked_envelope("slot.focus", args.clone());
         let request_id = env.request_id;
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&agents)),
@@ -4469,7 +4677,7 @@ pub(crate) mod tests {
             agents.read_on.lock().unwrap().is_none(),
             "with no field to resolve the roster is not read"
         );
-        deliveries.complete(CommandReply::ok(request_id, json!({})));
+        deliveries.complete(1, CommandReply::ok(request_id, json!({})));
         finished(round_trip).await;
     }
 
@@ -4484,7 +4692,7 @@ pub(crate) mod tests {
         let env = marked_envelope("slot.focus", json!({ "agent": "lead" }));
         let request_id = env.request_id;
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&agents)),
@@ -4550,7 +4758,7 @@ pub(crate) mod tests {
         let deliveries = deliveries_with(Arc::new(ManualClock::new()));
         let env = marked_envelope("slot.focus", json!({ "agent": "lead" }));
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&agents)),
@@ -4592,7 +4800,7 @@ pub(crate) mod tests {
         let (roster, mut owner_inbox) = roster_with_marked_owner(1, "slot.focus", &["agent"]);
         let deliveries = deliveries_with(Arc::new(ManualClock::new()));
 
-        super::deliver(
+        deliver_from_the_app(
             roster,
             deliveries.clone(),
             Arc::new(Arc::clone(&agents)),
@@ -4629,7 +4837,7 @@ pub(crate) mod tests {
         let env = marked_envelope("slot.focus", json!({ "agent": "lead" }));
         let request_id = env.request_id;
 
-        let round_trip = tokio::spawn(super::deliver(
+        let round_trip = tokio::spawn(deliver_from_the_app(
             roster.clone(),
             deliveries.clone(),
             Arc::new(Arc::clone(&agents)),
@@ -4672,7 +4880,7 @@ pub(crate) mod tests {
         let env = marked_envelope("slot.focus", json!({ "agent": "lead" }));
         let request_id = env.request_id;
 
-        super::deliver(
+        deliver_from_the_app(
             roster,
             deliveries.clone(),
             Arc::new(agents),
@@ -4701,7 +4909,7 @@ pub(crate) mod tests {
         let locals: Arc<dyn LocalCommands> = Arc::new(Arc::clone(&agents));
         let marked = || marked_envelope("slot.focus", json!({ "agent": "lead" }));
         let round_trip = |env: CommandEnvelope| {
-            tokio::spawn(super::deliver(
+            tokio::spawn(deliver_from_the_app(
                 roster.clone(),
                 deliveries.clone(),
                 Arc::clone(&locals),
@@ -4776,7 +4984,7 @@ pub(crate) mod tests {
             other => panic!("the owner receives a CommandRequest: {other:?}"),
         };
         assert_eq!(envelope.args["agent"], json!(lead.to_string()));
-        deliveries.complete(CommandReply::ok(envelope.request_id, json!({})));
+        deliveries.complete(1, CommandReply::ok(envelope.request_id, json!({})));
         finished(after).await;
     }
 
@@ -4829,7 +5037,7 @@ pub(crate) mod tests {
         assert_eq!(deliveries.in_flight(), 1, "my round trip stays as is");
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({}))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({}))),
             OutcomeLanding::Attached
         );
         finished(round_trip).await;
@@ -4883,7 +5091,7 @@ pub(crate) mod tests {
 
         // The round trip is still reaped by the deadline — releasing the copy does not make the reply vanish.
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({}))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({}))),
             OutcomeLanding::Attached
         );
         finished(round_trip).await;
@@ -4928,7 +5136,7 @@ pub(crate) mod tests {
         );
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::Attached
         );
         finished(a).await;
@@ -4996,7 +5204,7 @@ pub(crate) mod tests {
         );
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({}))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({}))),
             OutcomeLanding::Attached
         );
         finished(a).await;
@@ -5048,7 +5256,7 @@ pub(crate) mod tests {
         assert_eq!(deliveries.in_flight(), 1, "the seat stays as the first one");
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::Attached
         );
         finished(a).await;
@@ -5092,7 +5300,7 @@ pub(crate) mod tests {
 
         // The outcome has attached but the frame has not gone out — that task has not yet been able to wake.
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::Attached
         );
         // Put a cap — if this regression revives the second delivery opens its own seat and waits forever for an answer that will not come.
@@ -5170,7 +5378,7 @@ pub(crate) mod tests {
         );
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::Attached
         );
         finished(a).await;
@@ -5240,7 +5448,7 @@ pub(crate) mod tests {
         }
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({ "tab": 4 }))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({ "tab": 4 }))),
             OutcomeLanding::Attached
         );
         finished(b).await;
@@ -5307,7 +5515,7 @@ pub(crate) mod tests {
         }
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({}))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({}))),
             OutcomeLanding::Attached
         );
         finished(a).await;
@@ -5386,7 +5594,7 @@ pub(crate) mod tests {
                 AgentEvent::CommandRequest { .. }
             ));
             assert_eq!(
-                deliveries.complete(CommandReply::ok(request_id, json!({}))),
+                deliveries.complete(1, CommandReply::ok(request_id, json!({}))),
                 OutcomeLanding::Attached
             );
             finished(round_trip).await;
@@ -5649,8 +5857,9 @@ pub(crate) mod tests {
             panic!("must get a seat");
         };
 
+        deliveries.note_sent_to(request_id, token, 1);
         assert_eq!(
-            deliveries.complete(CommandReply::ok(request_id, json!({}))),
+            deliveries.complete(1, CommandReply::ok(request_id, json!({}))),
             OutcomeLanding::Attached
         );
         assert!(
@@ -5757,7 +5966,7 @@ pub(crate) mod tests {
             r#"{{"request_id":"{request_id}","outcome":{{"Err":{{"code":"RATE_LIMITED","message":"slow down","retry":"same-request-id","hint":"5s"}}}}}}"#
         ))
         .expect("decode the owner's reply");
-        assert_eq!(deliveries.complete(from_owner), OutcomeLanding::Attached);
+        assert_eq!(deliveries.complete(1, from_owner), OutcomeLanding::Attached);
         finished(round_trip).await;
 
         let frame = tokio::time::timeout(Duration::from_secs(10), caller_inbox.recv())
@@ -5831,7 +6040,7 @@ pub(crate) mod tests {
         let deliveries = deliveries_with(Arc::new(ManualClock::new()));
 
         assert_eq!(
-            deliveries.complete(CommandReply::ok(RequestId::new(), json!({}))),
+            deliveries.complete(1, CommandReply::ok(RequestId::new(), json!({}))),
             OutcomeLanding::NoSeat
         );
     }
@@ -5911,7 +6120,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             bus.deliveries()
-                .complete(CommandReply::ok(request_id, json!({ "tab": "t-1" }))),
+                .complete(1, CommandReply::ok(request_id, json!({ "tab": "t-1" }))),
             OutcomeLanding::Attached
         );
 
@@ -5956,7 +6165,7 @@ pub(crate) mod tests {
             "only marked fields become ids"
         );
         bus.deliveries()
-            .complete(CommandReply::ok(request_id, json!({ "ok": true })));
+            .complete(1, CommandReply::ok(request_id, json!({ "ok": true })));
 
         let reply = answered(call).await;
         assert_eq!(reply.outcome.expect("the owner's success")["ok"], true);
@@ -6024,7 +6233,7 @@ pub(crate) mod tests {
         );
 
         bus.deliveries()
-            .complete(CommandReply::ok(request_id, json!({ "tab": "t-1" })));
+            .complete(1, CommandReply::ok(request_id, json!({ "tab": "t-1" })));
         assert!(
             answered(first).await.outcome.is_ok(),
             "the round trip opened first gets its own answer"
@@ -6078,7 +6287,7 @@ pub(crate) mod tests {
         let local = Arc::new(FakeLocal::answering("agent.new", Ok(json!({}))));
 
         let (roster, _inbox) = roster_with_owner(9, "someone.else");
-        super::deliver(
+        deliver_from_the_app(
             roster,
             CommandDeliveries::new(),
             Arc::new(Arc::clone(&local)),
@@ -6210,7 +6419,7 @@ pub(crate) mod tests {
         );
 
         bus.deliveries()
-            .complete(CommandReply::ok(request_id, json!({ "tab": "t-1" })));
+            .complete(1, CommandReply::ok(request_id, json!({ "tab": "t-1" })));
         assert!(answered(call).await.outcome.is_ok());
 
         assert_eq!(

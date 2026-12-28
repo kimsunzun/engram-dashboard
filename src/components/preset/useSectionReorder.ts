@@ -3,7 +3,7 @@
 //   — an agent target's goes to its `MoveSink` instead (one bus command each).
 // The LLM orders a preset file with the bus `preset.reorder` (or one `preset.save`); this module only edits a person's draft.
 
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { DraftEdit, DraftLists, DraftSection } from './presetDraft'
 
@@ -13,7 +13,7 @@ export const REORDER_SECTIONS: ReadonlySet<DraftSection> = new Set(['presets', '
 /** The react-dnd item type of a dragged editor row. */
 export const ROW_DRAG_TYPE = 'preset-editor-row'
 
-/** What a dragged row carries: its place in the draft and its row key, both as at the drag's start. */
+/** What a dragged row carries: its place in the draft and its row key, both as at the drag's start (a row menu's: at its opening). */
 export interface RowDragItem {
   section: DraftSection
   index: number
@@ -23,6 +23,21 @@ export interface RowDragItem {
 /** The ⋮⋮ handle carries its row's place in these, so a key press on the row finds it. */
 export const HANDLE_SECTION_ATTR = 'data-reorder-section'
 export const HANDLE_INDEX_ATTR = 'data-reorder-index'
+
+/**
+ * Where `item`'s row is drawn now among the rows in `root`; `null` = it is not. The place nearest `item.index` when its key is drawn twice
+ * (a preset attached twice).
+ */
+export function drawnAt(root: ParentNode | null | undefined, item: RowDragItem): number | null {
+  let best: number | null = null
+  for (const el of root?.querySelectorAll(`[${HANDLE_INDEX_ATTR}]`) ?? []) {
+    if (el.getAttribute(HANDLE_SECTION_ATTR) !== item.section) continue
+    if (el.closest('[data-row-key]')?.getAttribute('data-row-key') !== item.rowKey) continue
+    const at = Number(el.getAttribute(HANDLE_INDEX_ATTR))
+    if (best === null || Math.abs(at - item.index) < Math.abs(best - item.index)) best = at
+  }
+  return best
+}
 
 /** Where the row at `from` of a list of `length` goes one step up (`-1`) or down (`+1`); `null` = it is already at that end. */
 export function stepTarget(from: number, step: -1 | 1, length: number): number | null {
@@ -46,6 +61,12 @@ export type MoveSink = (section: DraftSection, from: number, to: number, rowKey:
 export interface SectionReorder {
   /** One `move` edit (or `onMove`); nothing when `from` = `to`. */
   move(section: DraftSection, from: number, to: number, rowKey: string, drop?: DropAt): void
+  /** Moves the row at `from` one place; nothing at the list's end. The focus follows the row. */
+  step(section: DraftSection, from: number, by: -1 | 1, rowKey: string): void
+  /** `step` for the row `item` names, wherever it is drawn by now — an open menu's items outlive a change of the list. Nothing when the row is gone. */
+  stepRow(item: RowDragItem, by: -1 | 1): void
+  /** Whether the drawn list has a place one step further. */
+  canStep(section: DraftSection, from: number, by: -1 | 1): boolean
   /** Alt+↑ / Alt+↓ on a focused row (or anything inside it) of an orderable section moves that row one place (VS Code's Move Line). */
   onKeyDown(e: KeyboardEvent<HTMLElement>): void
 }
@@ -80,24 +101,36 @@ export function useSectionReorder(
     setRefocus(null)
   }, [refocus, scope])
 
+  const step = (section: DraftSection, from: number, by: -1 | 1, rowKey: string) => {
+    if (lists === null) return
+    // A move sink's list may be behind a move still in flight, so its end is judged when the move's turn comes (the sink clamps —
+    //   `useAgentPresetEdits` `reorder`); a draft's list is the one drawn.
+    const to = onMove ? from + by : stepTarget(from, by, lists[section].length)
+    if (to === null) return
+    move(section, from, to, rowKey)
+    setRefocus({ section, rowKey })
+  }
+  // Through a ref: the menu that asks holds the function of the render it opened in, and that one's lists.
+  const stepNow = useRef(step)
+  stepNow.current = step
+  const stepRow = (item: RowDragItem, by: -1 | 1) => {
+    const from = drawnAt(scope, item)
+    if (from !== null) stepNow.current(item.section, from, by, item.rowKey)
+  }
+  const canStep = (section: DraftSection, from: number, by: -1 | 1) => lists !== null && stepTarget(from, by, lists[section].length) !== null
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return
-    const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : null
-    if (step === null || lists === null) return
+    const by = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : null
+    if (by === null || lists === null) return
     const row = (e.target as Element).closest('[data-row-key]')
     const handle = row?.querySelector(`[${HANDLE_INDEX_ATTR}]`)
     if (!row || !handle) return
     const section = handle.getAttribute(HANDLE_SECTION_ATTR) as DraftSection
     const from = Number(handle.getAttribute(HANDLE_INDEX_ATTR))
     e.preventDefault()
-    // A move sink's list may be behind a move still in flight, so its end is judged when the move's turn comes (the sink clamps —
-    //   `useAgentPresetEdits` `reorder`); a draft's list is the one drawn.
-    const to = onMove ? from + step : stepTarget(from, step, lists[section].length)
-    if (to === null) return
-    const rowKey = row.getAttribute('data-row-key') ?? ''
-    move(section, from, to, rowKey)
-    setRefocus({ section, rowKey })
+    step(section, from, by, row.getAttribute('data-row-key') ?? '')
   }
 
-  return { move, onKeyDown }
+  return { move, step, stepRow, canStep, onKeyDown }
 }

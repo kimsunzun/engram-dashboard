@@ -12,7 +12,7 @@ use engram_dashboard_protocol::{
 
 use super::fanout::{broadcast_profile_list, RosterFanout};
 use super::replies::{error_event, profile_error_text, reply, unknown_harness_text};
-use super::session::ConnectionSession;
+use super::session::{may_start, ConnectionSession};
 use super::wire::{agent_info_to_wire, notices_to_wire, output_format_from_wire};
 use super::{ConnectionCore, Outbound, OutboundSink};
 use crate::conn_port::ConnId;
@@ -96,7 +96,9 @@ impl ConnectionCore {
                 // tying up an async worker (N stuck activations take N workers and stall other connections). `Kill` and `StopDaemon` do the same;
                 // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
                 let mgr = self.manager.clone();
+                let origin = session.origin.clone();
                 let started = tokio::task::spawn_blocking(move || {
+                    may_start(&origin)?;
                     mgr.activate_profile_reporting(
                         &profile,
                         SpawnMode::Fresh,
@@ -194,8 +196,10 @@ impl ConnectionCore {
         //   process creation synchronously with no yield. The canonical reason is the same comment on the `Spawn` arm above.
         // TRD S25 §5-2 4
         let mgr = self.manager.clone();
+        let origin = session.origin.clone();
         // ADR-0348
         let joined = tokio::task::spawn_blocking(move || {
+            may_start(&origin).map_err(CreateRefused::NotCreated)?;
             create_and_start(
                 mgr.as_ref(),
                 &roster,
@@ -286,9 +290,11 @@ impl ConnectionCore {
                 //   harness fails this wake with its reason (recorded — ADR-0082).
                 let mgr = self.manager.clone();
                 let profile_for_task = profile.clone();
+                let origin = session.origin.clone();
                 // ADR-0441: one launch budget for this wake — the mode decision and the activation answer within
                 //   the same deadline.
                 let started = tokio::task::spawn_blocking(move || {
+                    may_start(&origin)?;
                     let call = launch_budget();
                     let mode = mgr.activation_mode(&profile_for_task, resume, &call)?;
                     mgr.activate_profile_within(

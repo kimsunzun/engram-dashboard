@@ -1,6 +1,6 @@
-//! The shell side of the daemon handshake as a transport [`Handshake`] (TRD S21 trd-3 §6-2 U2 · §3-0 ⑤ · D20 ①). Two steps: `start` sends the Auth frame, the daemon's `Hello` ends the handshake. An `Error` frame before `Hello` ends the handshake as a terminal refusal (`HANDSHAKE_REJECTED` — no retry, no budget): a net-era daemon closed without a close code after it (the current one sends a code), which the transport would read as "could not connect" and retry without limit — the Error frame ends the handshake either way, and no refusal is retried on the local path (ADR-0346). Which refusal it was (token · version · other) is never read from the daemon's text — the text is only logged, masked. Anything else arriving before `Hello` is dropped.
+//! The shell side of the daemon handshake as a transport [`Handshake`] (TRD S21 trd-3 §6-2 U2 · §3-0 ⑤ · D20 ①). Two steps: `start` sends the Auth frame, the daemon's `Hello` ends the handshake. An `Error` frame before `Hello` is a refusal, and the runner's rule says what follows (`RefusalRule::asks_again`): ★where no refusal is asked again it ends the handshake as a terminal one★ (`HANDSHAKE_REJECTED`), whether a close code follows, none does, or nothing at all — the transport would read an end without a code as "could not connect" and retry without limit; ★where some are, it ends nothing★: the daemon closes right after with a code, and that code says which refusal it was (`TransportEvent::refusal`); an end without one then reads as "could not connect". The frame's text is only logged, masked, and never read for a decision (ADR-0342). Anything else arriving before `Hello` is dropped.
 //! The credential comes from a [`CredentialSlot`] that the same registration's dialer fills on every dial (`link::dialer`) — one attempt's dial and handshake run in that order on one supervisor task, so the credential read for an attempt reaches its Auth frame. The slot also carries the daemon that attempt dialed; the handshake's `Hello` queues it as connected — the transport turns that `Done` into the next `Connected` in the same step, so the queue is in the order of the registration's `Connected` events (ADR-0445).
-// ADR-0310 · ADR-0346
+// ADR-0310 · ADR-0346 · ADR-0554
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -64,11 +64,16 @@ impl CredentialSlot {
 #[derive(Debug)]
 pub struct ShellHandshake {
     slot: Arc<CredentialSlot>,
+    /// An `Error` frame leaves the refusal to the close code after it (module doc).
+    waits_for_code: bool,
 }
 
 impl ShellHandshake {
-    pub(super) fn new(slot: Arc<CredentialSlot>) -> Self {
-        Self { slot }
+    pub(super) fn new(slot: Arc<CredentialSlot>, waits_for_code: bool) -> Self {
+        Self {
+            slot,
+            waits_for_code,
+        }
     }
 
     fn loggable(&self, message: &str) -> Option<String> {
@@ -76,8 +81,8 @@ impl ShellHandshake {
     }
 }
 
-/// The daemon's text as it may be logged — masked (`mask_reason`), or `None` when it carries `token` (the one we sent), as it is or once the hidden characters masking drops are gone (they can split a token that masking then joins). Both checks run before masking truncates — a token past the cut would survive in part. The stop handshake (`link::stop`) logs its refusals through this too.
-pub(super) fn loggable(token: Option<&Secret>, message: &str) -> Option<String> {
+/// The daemon's text as it may be logged — masked (`mask_reason`), or `None` when it carries `token` (the one we sent), as it is or once the hidden characters masking drops are gone (they can split a token that masking then joins). Both checks run before masking truncates — a token past the cut would survive in part. The stop handshake (`pc::daemon::link_stop`) logs its refusals through this too.
+pub(crate) fn loggable(token: Option<&Secret>, message: &str) -> Option<String> {
     if let Some(token) = token.filter(|t| !t.expose().is_empty()) {
         let token = token.expose();
         if message.contains(token) || without_hidden(message).contains(token) {
@@ -134,19 +139,22 @@ impl Handshake for ShellHandshake {
             }
             Ok(AgentEvent::Error { message, .. }) => {
                 match self.loggable(&message) {
-                    Some(detail) => tracing::warn!(
-                        %detail,
-                        "the daemon refused the handshake — not retrying"
-                    ),
+                    Some(detail) => {
+                        tracing::warn!(%detail, "the daemon refused the handshake")
+                    }
                     None => tracing::warn!(
                         detail_bytes = message.len(),
-                        "the daemon refused the handshake — not retrying (its text carries the token and is not logged)"
+                        "the daemon refused the handshake (its text carries the token and is not logged)"
                     ),
                 }
-                HandshakeStep::Reject {
-                    kind: RejectKind::Terminal,
-                    last: None,
-                    reason: "the shell gives up after the daemon's refusal".into(),
+                if self.waits_for_code {
+                    HandshakeStep::Await
+                } else {
+                    HandshakeStep::Reject {
+                        kind: RejectKind::Terminal,
+                        last: None,
+                        reason: "the shell gives up after the daemon's refusal".into(),
+                    }
                 }
             }
             Ok(_) | Err(_) => HandshakeStep::Await,
@@ -165,7 +173,7 @@ mod tests {
     fn handshake_with(token: &str) -> ShellHandshake {
         let slot = Arc::new(CredentialSlot::default());
         slot.set(Some(Secret::new(token)));
-        ShellHandshake::new(slot)
+        ShellHandshake::new(slot, false)
     }
 
     fn text(ev: &AgentEvent) -> Frame {
@@ -192,7 +200,7 @@ mod tests {
 
     #[test]
     fn start_without_a_credential_is_a_terminal_refusal() {
-        let handshake = ShellHandshake::new(Arc::new(CredentialSlot::default()));
+        let handshake = ShellHandshake::new(Arc::new(CredentialSlot::default()), false);
         assert!(matches!(
             handshake.start(),
             HandshakeStep::Reject {
@@ -206,7 +214,7 @@ mod tests {
     fn start_reads_the_slot_at_call_time() {
         let slot = Arc::new(CredentialSlot::default());
         slot.set(Some(Secret::new("first")));
-        let handshake = ShellHandshake::new(slot.clone());
+        let handshake = ShellHandshake::new(slot.clone(), false);
         slot.set(Some(Secret::new("second")));
         match handshake.start() {
             HandshakeStep::Send(Frame::Text(sent)) => {
@@ -225,14 +233,15 @@ mod tests {
     }
 
     #[test]
-    fn an_error_frame_is_a_terminal_refusal_whose_reason_quotes_nothing_the_daemon_sent() {
+    fn an_error_frame_is_a_terminal_refusal_or_is_left_to_the_close_code_as_the_rule_says() {
         let error = text(&AgentEvent::Error {
             request_id: None,
             message: "auth failed".into(),
             launch_blocked: None,
             created_agent_id: None,
         });
-        match handshake_with(TOKEN).on_frame(&error) {
+        let mut handshake = handshake_with(TOKEN);
+        match handshake.on_frame(&error) {
             HandshakeStep::Reject {
                 kind: RejectKind::Terminal,
                 last: None,
@@ -240,6 +249,8 @@ mod tests {
             } => assert!(!reason.contains("auth failed"), "{reason}"),
             other => panic!("expected a terminal refusal, got {other:?}"),
         }
+        handshake.waits_for_code = true;
+        assert!(matches!(handshake.on_frame(&error), HandshakeStep::Await));
     }
 
     #[test]

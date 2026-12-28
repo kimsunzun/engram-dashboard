@@ -47,6 +47,7 @@ const agentStoreState = vi.hoisted(() => ({
   agentsLoaded: false,
   profiles: [] as unknown[],
   profilesLoaded: false,
+  daemon: 0,
 }))
 vi.mock('../../store/agentStore', () => ({
   useAgentStore: Object.assign(
@@ -118,6 +119,9 @@ class FakeTransport implements Transport {
   }
   roster(agents: Array<{ id: string; epoch?: number }>): void {
     act(() => this.msgCb?.({ kind: 'control', event: { AgentListUpdated: { agents } } }))
+  }
+  replaced(): void {
+    act(() => this.msgCb?.({ kind: 'control', event: { DaemonReplaced: {} } }))
   }
   output(epoch: number, seq: number, text: string): void {
     act(() =>
@@ -211,6 +215,7 @@ beforeEach(() => {
   agentStoreState.agentsLoaded = true
   agentStoreState.profiles = [profile()]
   agentStoreState.profilesLoaded = true
+  agentStoreState.daemon = 0
   // Pinned to the observable renderer (DomSlot) — draws the same stream as plain text (§5 observation means).
   useViewStore.setState({ renderModeOverride: { [SLOT]: 'dom' } })
 })
@@ -316,5 +321,40 @@ describe('daemon restart — the slot is not erased before the replacement repla
     t.marker(9, t.lastGen)
 
     expect(domText()).toBe('respawned output')
+  })
+})
+
+// ADR-0554: a phone was given another PC. A restart keeps the screen; another daemon does not, since what is on it is not that daemon's.
+describe('another daemon — nothing of the first one stays in the slot, and the slot stays its', () => {
+  const show = (rerender: (ui: React.ReactElement) => void, over: Partial<typeof agentStoreState>) => {
+    Object.assign(agentStoreState, over)
+    // The store stand-in tells nobody of a change; a new node object passes the leaf's memo.
+    act(() => rerender(<ViewLayoutRenderer node={{ ...node }} focusedSlotId={null} />))
+  }
+  const text = () => document.querySelector('[data-slot-border]')?.textContent
+
+  it('the chat goes at once, the other PC does not have the agent, and the first PC fills the slot again', async () => {
+    const { rerender } = await mountWithHistory()
+    t.setState('down')
+    t.replaced()
+    show(rerender, { agents: [], agentsLoaded: false, profiles: [], profilesLoaded: false, daemon: 1 })
+    expect(document.querySelector('[data-dom-mode="1"]')).toBeNull()
+    expect(text()).toBe('Connecting to agent…')
+
+    t.setState('connected')
+    t.roster([])
+    show(rerender, { agentsLoaded: true, profilesLoaded: true })
+    expect(text()).toBe('No target')
+
+    t.setState('down')
+    t.replaced()
+    show(rerender, { agentsLoaded: false, profilesLoaded: false, daemon: 2 })
+    t.setState('connected')
+    t.roster([{ id: AGENT, epoch: 7 }])
+    show(rerender, { agents: [agentInfo(7)], agentsLoaded: true, profiles: [profile()], profilesLoaded: true })
+    await flush()
+    t.output(7, 0, 'run-one output')
+    t.marker(7, t.lastGen)
+    expect(domText()).toBe('run-one output')
   })
 })

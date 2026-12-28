@@ -13,10 +13,15 @@ use tauri::Emitter;
 use super::ConnectionStatus;
 
 /// Notification port from the daemon connection to the frontend. Called only while no lock is held (ADR-0006). The implementation swallows failures: a window that does not exist yet or a closed channel is no reason to roll back the connection; the frontend recovers on the next broadcast or re-query (same contract as `crate::layout::LayoutEvents`).
-/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] and [`Self::harnesses_changed`] are; so are [`Self::peer_state_updated`], ADR-0394, and [`Self::peer_agents_updated`], ADR-0550). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
+/// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only for what the driver itself does to the link ([`Self::connection_status`], [`Self::daemon_replaced`]) or as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] and [`Self::harnesses_changed`] are; so are [`Self::peer_state_updated`], ADR-0394, and [`Self::peer_agents_updated`], ADR-0550). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
 pub(crate) trait DaemonEvents: Send + Sync {
     /// The link's connection status changed — `(state, band, cause)`, any part. The payload is the frontend contract: the serialized [`ConnectionStatus`] (`src/api/tauriTransport.ts` parses it; the `daemon_connection_state` pull returns the same value).
     fn connection_status(&self, status: &ConnectionStatus);
+
+    /// The link stands for another daemon from now on, with the old one's end already shown: every copy of the old daemon's agents, output, library and settings goes, and
+    /// with it every mark that they were loaded. Nothing of the old daemon follows, nothing of the new one came before.
+    // ADR-0554
+    fn daemon_replaced(&self);
 
     /// The full agent list was updated. The frontend's terminal decision stands on this alone (not status_changed — ADR-0005 「status notification split」).
     fn agent_list_updated(&self, agents: &[AgentInfo]);
@@ -25,6 +30,10 @@ pub(crate) trait DaemonEvents: Send + Sync {
     fn status_changed(&self, agent_id: &AgentId, status: &AgentStatus, epoch: u32);
 
     fn restore_result(&self, report: &RestoreReport);
+
+    /// The daemon ended this agent's output because this link fell too far behind — every view of the agent asks for the replay again.
+    // ADR-0563
+    fn output_lost(&self, agent_id: &AgentId);
 
     fn profile_list_updated(&self, profiles: &[AgentProfile]);
 
@@ -77,12 +86,16 @@ struct RuntimeChangedPayload<'a> {
     snapshot: &'a RuntimeSnapshot,
 }
 
-/// Production adapter — pushes to all webviews through the real `AppHandle`. Every `Err` from `emit` is swallowed (trait contract above). It owns the handle because the connection task is `'static` and lives across reconnects. The field is deliberately not `pub`: the only assembler is the production constructor (`super::DaemonClient::new_real_with_owned_runtime`, same parent module) — opened outward, a path would appear taking the `AppHandle` back out of this type and it would stop being a seam and become an `AppHandle` carrier.
+/// Production adapter — pushes to all webviews through the real `AppHandle`. Every `Err` from `emit` is swallowed (trait contract above). It owns the handle because the connection task is `'static` and lives across reconnects. The field is deliberately not `pub`: the only assembler is the production constructor (`super::DaemonClient::new_real_with_owned_runtime`, in the parent module) — opened outward, a path would appear taking the `AppHandle` back out of this type and it would stop being a seam and become an `AppHandle` carrier.
 pub(crate) struct TauriEmitter(pub(super) tauri::AppHandle);
 
 impl DaemonEvents for TauriEmitter {
     fn connection_status(&self, status: &ConnectionStatus) {
         let _ = self.0.emit("daemon-connection-state", status);
+    }
+
+    fn daemon_replaced(&self) {
+        let _ = self.0.emit("daemon-replaced", ());
     }
 
     fn agent_list_updated(&self, agents: &[AgentInfo]) {
@@ -107,6 +120,10 @@ impl DaemonEvents for TauriEmitter {
                 "result": report,
             }),
         );
+    }
+
+    fn output_lost(&self, agent_id: &AgentId) {
+        let _ = self.0.emit("output-lost", agent_id);
     }
 
     fn profile_list_updated(&self, profiles: &[AgentProfile]) {
@@ -166,9 +183,11 @@ pub(crate) struct NoDaemonEvents;
 #[cfg(test)]
 impl DaemonEvents for NoDaemonEvents {
     fn connection_status(&self, _status: &ConnectionStatus) {}
+    fn daemon_replaced(&self) {}
     fn agent_list_updated(&self, _agents: &[AgentInfo]) {}
     fn status_changed(&self, _agent_id: &AgentId, _status: &AgentStatus, _epoch: u32) {}
     fn restore_result(&self, _report: &RestoreReport) {}
+    fn output_lost(&self, _agent_id: &AgentId) {}
     fn profile_list_updated(&self, _profiles: &[AgentProfile]) {}
     fn library_changed(&self) {}
     fn harnesses_changed(&self, _revision: u64) {}
@@ -320,6 +339,32 @@ mod tests {
                     cause: None,
                 },
                 r#"{"state":"down","band":{"kind":"volume","unreadable":true},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::NotAdded { removed: true }),
+                    cause: None,
+                },
+                r#"{"state":"down","band":{"kind":"not_added","removed":true},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::AccessOff),
+                    cause: None,
+                },
+                r#"{"state":"down","band":{"kind":"access_off"},"cause":null}"#,
+            ),
+            (
+                ConnectionStatus {
+                    state: ConnectionState::Down,
+                    band: Some(Band::OtherVersion {
+                        older: Some(crate::daemon_client::OlderSide::Pc),
+                    }),
+                    cause: None,
+                },
+                r#"{"state":"down","band":{"kind":"other_version","older":"pc"},"cause":null}"#,
             ),
         ];
         for (status, wire) in golden {

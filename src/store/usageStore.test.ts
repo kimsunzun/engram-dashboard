@@ -306,6 +306,7 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       onProfileListUpdated: off,
       onHarnessesChanged: off,
       onRuntimeChanged: off,
+      onDaemonReplaced: off,
       onPeerStateUpdated: off,
       onPeerAgentsUpdated: off,
       onConnectionStateChange: (cb: (s: ConnectionState) => void) => {

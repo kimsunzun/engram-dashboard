@@ -161,6 +161,24 @@ async fn output_before_a_disconnect_is_out_before_the_page_hears_of_it() {
     );
 }
 
+// The page drops what it holds of the daemon it left; output of that daemon must not come behind it.
+#[tokio::test]
+async fn output_of_a_daemon_that_is_left_is_out_before_the_page_hears_of_the_change() {
+    let s = Stage::new().await;
+    s.print(0..=3);
+    s.taken().await;
+    let changed =
+        s.h.client
+            .replace_link(LinkChange::AnotherDaemon, Box::new(|| ()));
+    changed.await.unwrap();
+    let mut record = s.record();
+    record.retain(|line| line.starts_with("output:") || line == "daemon_replaced");
+    assert_eq!(
+        record,
+        ["output:main:0", "output:main:1,2,3", "daemon_replaced"]
+    );
+}
+
 #[tokio::test]
 async fn a_replay_marker_stands_behind_the_replay_and_before_the_live_output_after_it() {
     let s = Stage::new().await;
@@ -201,12 +219,13 @@ async fn what_waits_when_the_client_goes_is_still_sent() {
     // The link stays up: only the driver's end can send.
     let Harness {
         client,
+        daemon,
         events,
         net,
         clock,
         ..
     } = h;
-    drop(client);
+    drop((client, daemon));
     wait_for("the tail", || {
         record_of(&events) == ["output:main:0", "output:main:1,2"]
     })

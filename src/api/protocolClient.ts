@@ -50,6 +50,7 @@ import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindin
 import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import { pcOnlyRefusal } from './pcOnly'
 import type { InboundMessage, Transport } from './transport'
 import type {
   AgentBackendKind,
@@ -112,6 +113,8 @@ interface SubState {
   bufferBytes: number
   /** **Unsettled (undefined)**: before the invoke response (the Channel may come first). gen fence: flush only on a success marker at or above its own myGen (blocks an early flush on someone else's/a previous replay). */
   myGen: bigint | undefined
+  /** The number of the latest replay request, one per request. A reply settles `myGen` only for this one: an older request's gen would let a replay flush whose frames were discarded. */
+  replayAsk: number
   /** A marker that arrived while myGen was unsettled is kept (the 1 highest gen) and re-evaluated when myGen is settled (§2). */
   heldMarker: HeldMarker | undefined
   lastDeliveredSeq: number
@@ -158,7 +161,7 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === 'object' && raw !== null
 }
 
-/** Band ②, the account band (ADR-0395), the volume band (ADR-0399) or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
+/** Band ②, the account band (ADR-0395), the volume band (ADR-0399), the no-PC band or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
 function refusesCause(band: Band | null): boolean {
   return band !== null && (band.kind !== 'not_connected' || band.refused)
 }
@@ -218,6 +221,10 @@ export class ProtocolClient implements AgentClient {
   private libraryCbs = new Set<() => void>()
   private harnessCbs = new Set<(revision: number) => void>()
   private runtimeCbs = new Set<(reading: RuntimeReading) => void>()
+  private replacedCbs = new Set<() => void>()
+
+  /** Goes up when the shell's link stands for another daemon ([`daemonReplaced`]). */
+  private daemon = 0
 
   private offMessage: (() => void) | null = null
   private offState: (() => void) | null = null
@@ -266,7 +273,7 @@ export class ProtocolClient implements AgentClient {
 
   // ADR-0442: the shell is the one writer of the cause (its `ConnectionStatus`); it is read through, never kept here.
   get connectionError(): string | null {
-    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band or under ① `refused`.
+    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band, the no-PC band or under ① `refused`.
     if (this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)) return null
     return this.transport.connectionCause ?? null
   }
@@ -361,8 +368,9 @@ export class ProtocolClient implements AgentClient {
       st.bufferBytes = 0
       // ★FIX-A: overflow also invalidates the gen fence★ (unlike the failure/watchdog paths, which keep the buffer so a late old-gen success marker may flush it — zombie recovery).
       //   Overflow discarded the whole buffer: an old-gen success marker arriving before the re-request backoff fires would flush an *empty* buffer to live (content lost) and cancel the scheduled re-request.
-      //   So no marker may flush until the re-requested replay's new gen is settled.
+      //   So no marker may flush until the re-requested replay's new gen is settled — a reply still out for the old request settles nothing either.
       st.myGen = undefined
+      st.replayAsk += 1
       st.heldMarker = undefined
       this.ladderRerequest(st)
     }
@@ -381,6 +389,19 @@ export class ProtocolClient implements AgentClient {
     st.heldBytes += f.bytes.length
     if (st.heldBytes > HELD_MAX_BYTES || st.heldFrames.size > HELD_MAX_FRAMES) {
       console.warn(`[ProtocolClient] live hold cap exceeded (agent=${st.agentId}) — back to the buffer phase, re-requesting`)
+      this.startBuffering(st, st.epoch, /*resetLadder*/ false, /*newSession*/ false)
+    }
+  }
+
+  /**
+   * The daemon cut this agent's output off because this device fell too far behind; without a new replay the views stand still for good.
+   * As at the hold cap, the same incarnation goes on: what the ring still has is drawn, what it lost is skipped. A buffering view asks again too —
+   * the cut may have hit the subscription its replay is on. Output from before the cut may still arrive after this; it waits in the buffer.
+   */
+  // ADR-0563
+  private outputLost(agentId: string): void {
+    for (const st of this.viewsForAgent(agentId)) {
+      if (st.phase !== 'live' && st.phase !== 'buffering') continue
       this.startBuffering(st, st.epoch, /*resetLadder*/ false, /*newSession*/ false)
     }
   }
@@ -564,12 +585,14 @@ export class ProtocolClient implements AgentClient {
     st.heldMarker = undefined
     this.armWatchdog(st)
     const token = st.token
+    const ask = ++st.replayAsk
     const viewId = this.findViewId(st)
     this.transport
       .requestReplay(st.agentId)
       .then((gen) => {
         // Token/liveness guard: if this SubState was replaced by unsubscribe/resubscribe between round trips, plant nothing.
         if (viewId === null || this.subs.get(viewId)?.token !== token) return
+        if (ask !== st.replayAsk) return // a newer request is out, and the buffer starts with it.
         if (st.phase !== 'buffering') return // already transitioned to live/error (late return) — ignored.
         st.myGen = gen
         // Re-evaluate the held marker now that myGen is settled (a marker may have come before the invoke response).
@@ -778,6 +801,10 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.profileListCbs) cb(profiles)
       return
     }
+    if ('OutputLost' in msg) {
+      this.outputLost((msg.OutputLost as { agent_id: string }).agent_id)
+      return
+    }
     // ADR-0426: bare — nothing to read.
     if ('LibraryChanged' in msg) {
       for (const cb of this.libraryCbs) cb()
@@ -812,6 +839,10 @@ export class ProtocolClient implements AgentClient {
     if ('PeerStateUpdated' in msg) {
       const p = msg.PeerStateUpdated as { state: PeerState }
       for (const cb of this.peerStateCbs) cb(p.state)
+      return
+    }
+    if ('DaemonReplaced' in msg) {
+      this.daemonReplaced()
       return
     }
     if ('PeerAgentsUpdated' in msg) {
@@ -885,6 +916,23 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
+  /**
+   * The link stands for another daemon from now on; its `down` came before this, so nothing of the old one is under way on it. What the views
+   * hold of the old one goes, screen included: the same agent id read from the new daemon would otherwise continue the old one's sequence.
+   */
+  // ADR-0554
+  private daemonReplaced(): void {
+    this.daemon += 1
+    this.detachAllViews()
+    for (const st of this.subs.values()) {
+      st.epoch = undefined
+      st.restartPending = false
+      st.lastDeliveredSeq = -1
+      st.onReset?.()
+    }
+    for (const cb of this.replacedCbs) cb()
+  }
+
   // ── request_id pending helpers ──────────────────────────────────────────────────────
   private resolvePending(requestId: string, value: unknown): void {
     const p = this.pending.get(requestId)
@@ -909,7 +957,10 @@ export class ProtocolClient implements AgentClient {
     build: (requestId: string) => unknown,
     opts: { withSocket?: boolean; waitForSend?: boolean } = {},
   ): Promise<T> {
+    const daemon = this.daemon
     await this.transport.ensureReady()
+    // Asked of the daemon the link stood for then: the same path or name can mean another thing on the next one.
+    if (daemon !== this.daemon) throw new Error('not sent: the connection now goes to another daemon')
     const requestId = crypto.randomUUID()
     return new Promise<T>((resolve, reject) => {
       const entry: Pending = { resolve: resolve as (v: unknown) => void, reject, withSocket: opts.withSocket }
@@ -963,6 +1014,7 @@ export class ProtocolClient implements AgentClient {
       buffer: [],
       bufferBytes: 0,
       myGen: undefined,
+      replayAsk: 0,
       heldMarker: undefined,
       lastDeliveredSeq: -1,
       heldFrames: new Map(),
@@ -1015,6 +1067,13 @@ export class ProtocolClient implements AgentClient {
         // BLOCK-1 (ADR-0046): wire Subscribe/Unsubscribe is not sent by any path; daemon subscription cleanup is the router Unsubscribe (prune) alone. Here only the JS callback is detached.
       },
     }
+  }
+
+  replayView(viewId: string): void {
+    const st = this.subs.get(viewId)
+    if (st === undefined || st.phase === 'detached') return
+    // The same incarnation, but the cursor goes too: every frame of it has to be drawn again.
+    this.startBuffering(st, st.epoch, /*resetLadder*/ true, /*newSession*/ true)
   }
 
   /** LLM control surface (§5) — per-view replay state query, to observe error exhaustion (3 failed re-requests) etc. and decide on restarting. */
@@ -1167,7 +1226,9 @@ export class ProtocolClient implements AgentClient {
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
   // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
   peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown> {
-    if (!name.startsWith('peer.')) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
+    if (!/^(peer|phone)\./.test(name)) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
+    const refusal = pcOnlyRefusal(name)
+    if (refusal !== null) return Promise.reject(refusal)
     // ★The deadline is elapsed time, not the timer having run★: a connection or a reply settled in the same turn as the overdue timer, but
     //   before its callback, must already see the deadline as passed.
     const deadlineAt = performance.now() + PEER_COMMAND_DEADLINE_MS
@@ -1261,6 +1322,12 @@ export class ProtocolClient implements AgentClient {
     this.runtimeCbs.add(cb)
     return () => {
       this.runtimeCbs.delete(cb)
+    }
+  }
+  onDaemonReplaced(cb: () => void): () => void {
+    this.replacedCbs.add(cb)
+    return () => {
+      this.replacedCbs.delete(cb)
     }
   }
 

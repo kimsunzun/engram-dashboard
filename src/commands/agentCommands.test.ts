@@ -341,6 +341,28 @@ describe('agent_list creation-family routing', () => {
     expect(createFailures()).toEqual([])
   })
 
+  it.each([
+    ['a lost answer', new OutcomeUnknownError('connection lost')],
+    ['a refusal', new LaunchRefusedError('refused', null, 'asleep-1')],
+  ])('%s that ends after the phone was given another PC is told nowhere', async (_what, error) => {
+    const told = vi.fn(() => true)
+    const off = onRefusedCreate(told)
+    try {
+      pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
+      clientMock.spawnAgent.mockRejectedValueOnce(error)
+      // The list is read again whichever way the start went; that read ends on the next PC.
+      clientMock.listProfiles.mockImplementationOnce(async () => {
+        useAgentStore.getState().daemonReplaced()
+        return []
+      })
+      await expect(run('agentlist.createJson', {})).rejects.toBe(error)
+      expect(createFailures()).toEqual([])
+      expect(told).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
+  })
+
   it('a lost answer keeps its band until a new agent appears in that folder; one that is there already gets none', async () => {
     const at = (id: string, cwd: string) => ({ ...createdProfile, id, cwd }) as never
     const old = at('old', 'C:/work/engram')

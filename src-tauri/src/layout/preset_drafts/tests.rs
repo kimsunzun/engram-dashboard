@@ -1548,6 +1548,23 @@ fn quit_writes_every_pending_draft_at_once() {
     assert_eq!(r.drafts.quit_held(), None);
 }
 
+// ADR-0557: what a phone does when its app is suspended.
+#[test]
+fn a_checkpoint_of_everything_writes_before_the_delay_and_the_store_stays_open() {
+    let r = rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+
+    assert!(r.drafts.checkpoint(true).is_empty(), "nothing is left over");
+
+    assert_eq!(r.disk.file(D, P).unwrap().current, skills(&["lib/s2"]));
+    assert_eq!(r.drafts.quit_held(), None);
+    r.drafts.write(MAIN, D, P, skills(&["lib/s3"])).unwrap();
+    r.advance(CHECKPOINT_DELAY);
+    r.drafts.checkpoint(false);
+    assert_eq!(r.disk.file(D, P).unwrap().current, skills(&["lib/s3"]));
+}
+
 #[test]
 fn a_failed_write_keeps_the_draft_and_raises_unwritten_until_a_write_succeeds() {
     let r = rig();

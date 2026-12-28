@@ -96,7 +96,11 @@ fn known_help_dir(tag: &str) -> std::path::PathBuf {
 }
 
 /// The owner that actually answers the names it put up — the job the dashboard does for window · tab · slot commands.
-struct AnsweringSink(engram_dashboard_daemon::command_delivery::CommandDeliveries);
+struct AnsweringSink {
+    /// The connection it stands on — only that one's outcome is taken.
+    conn: engram_dashboard_daemon::conn_port::ConnId,
+    deliveries: engram_dashboard_daemon::command_delivery::CommandDeliveries,
+}
 
 impl engram_dashboard_daemon::conn_port::FrameSink for AnsweringSink {
     fn try_send(
@@ -113,10 +117,13 @@ impl engram_dashboard_daemon::conn_port::FrameSink for AnsweringSink {
             let envelope: engram_dashboard_command::CommandEnvelope =
                 serde_json::from_str(envelope.get())
                     .expect("an envelope the daemon wrapped unpacks");
-            self.0.complete(engram_dashboard_command::CommandReply::ok(
-                envelope.request_id,
-                serde_json::json!({ "ran": envelope.name }),
-            ));
+            self.deliveries.complete(
+                self.conn,
+                engram_dashboard_command::CommandReply::ok(
+                    envelope.request_id,
+                    serde_json::json!({ "ran": envelope.name }),
+                ),
+            );
         }
         Ok(())
     }
@@ -149,7 +156,10 @@ impl Fixture {
         name: &str,
     ) {
         let sink: Arc<dyn engram_dashboard_daemon::conn_port::FrameSink> =
-            Arc::new(AnsweringSink(self.bus.deliveries().clone()));
+            Arc::new(AnsweringSink {
+                conn: conn_id,
+                deliveries: self.bus.deliveries().clone(),
+            });
         self.bus.roster().attach(conn_id, &sink);
         self.bus
             .roster()

@@ -98,7 +98,7 @@ describe('the top layer and the modal stack', () => {
     screen.getByTestId('caption').focus()
     await ask({ kind: 'add' })
     render(
-      <Modal testId="above" labelledBy="above-title">
+      <Modal onBack="must-answer" testId="above" labelledBy="above-title">
         <p id="above-title">above</p>
       </Modal>,
     )

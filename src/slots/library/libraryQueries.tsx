@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider, useQueries, useQuery, type UseQueryRe
 import { agentClient } from '../../api/clientFactory'
 import type { BusCommands } from '../../api/agentClient'
 import { rereadDrafts } from '../../components/preset/draftSummary'
+import { useAgentStore } from '../../store/agentStore'
 import type {
   AgentLaunchBlocksOk,
   AgentPresetsOk,
@@ -38,7 +39,13 @@ const libraryQueryClient = new QueryClient({
 
 /** Wraps a library screen — every hook below reads the one cache it provides. */
 export function LibraryQueryProvider({ children }: { children: ReactNode }) {
-  return <QueryClientProvider client={libraryQueryClient}>{children}</QueryClientProvider>
+  // ADR-0554: a hook holds on to the read it began with, also one [`dropLibraryReads`] took out of the cache — what is below starts anew with the daemon.
+  const daemon = useAgentStore(s => s.daemon)
+  return (
+    <QueryClientProvider key={daemon} client={libraryQueryClient}>
+      {children}
+    </QueryClientProvider>
+  )
 }
 
 /** One read's state. `error` = the bus refusal (`BusCommandError`) or the transport failure; the last data stays while it re-fetches. */
@@ -49,6 +56,11 @@ export interface LibraryQuery<T> {
   isPending: boolean
   /** A fetch is running — the first or a re-fetch. */
   isFetching: boolean
+}
+
+/** What a pane shows of a failed read — the shell rejects a command it could not send with bare text, which reaches `error` as it is. */
+export function readErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 const ROOT = 'library'
@@ -395,9 +407,16 @@ export function refreshAgentPresets(agentId: string): Promise<void> {
   return libraryQueryClient.invalidateQueries({ queryKey: [ROOT], predicate }, { cancelRefetch: false })
 }
 
-/** Tests only: drop every cached read. */
-export function clearLibraryQueriesForTest(): void {
+/**
+ * Forgets every read: the link stands for another daemon (`store/daemonReplaced.ts`). A read still out is given up, so its answer lands
+ * nowhere. What shows a read starts anew with the daemon's number ([`LibraryQueryProvider`]), so raise that after this.
+ */
+// ADR-0554
+export function dropLibraryReads(): void {
   followUps.clear()
   agentCommittedAt.clear()
   libraryQueryClient.clear()
 }
+
+/** Tests only: drop every cached read. */
+export const clearLibraryQueriesForTest = dropLibraryReads

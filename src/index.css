@@ -2,6 +2,7 @@
 @import './styles/theme.css';
 @import './styles/rowStates.css';
 @import './styles/font.css';
+@import './device/touch.css';
 
 /* ADR-0047: mapping of Tailwind v4 color tokens ↔ the existing data-theme CSS variables.
    `inline` is the key — Tailwind does not freeze values at build time and emits var(--*) into utilities as is.

@@ -23,10 +23,11 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
   }
 })
 
+const daemon = vi.hoisted(() => ({ newAgentPreset: async (): Promise<unknown> => ({ set: false }) }))
 vi.mock('../../../api/clientFactory', () => ({
   agentClient: {
     busCommand: async (name: string) => {
-      if (name === 'agent.newAgentPreset') return { set: false }
+      if (name === 'agent.newAgentPreset') return daemon.newAgentPreset()
       throw new Error(`unexpected ${name}`)
     },
     onLibraryChanged: () => () => {},
@@ -35,6 +36,7 @@ vi.mock('../../../api/clientFactory', () => ({
 
 import { settingsClient } from '../../../api/settingsClient'
 import { t } from '../../../i18n'
+import { useAgentStore } from '../../../store/agentStore'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
 import { SettingsPanelHost } from '../SettingsPanelHost'
@@ -80,6 +82,22 @@ describe('AgentsTab', () => {
     await waitFor(() => expect(picker.textContent).toContain(t('presetEditorC.pickerDefault')))
     expect(button().textContent).toBe(t('settings.reset'))
     expect(screen.getByTestId('settings-reset').textContent).toContain(t('settings.resetHidden'))
+  })
+
+  // ADR-0554
+  it('with another daemon the preset of the first one is gone until the new one answers', async () => {
+    const first = daemon.newAgentPreset
+    daemon.newAgentPreset = async () => ({ set: true, preset: 'team/mine.yaml' })
+    try {
+      render(<AgentsTab />)
+      const shown = () => screen.getByTestId('new-agent-preset-button').textContent
+      await waitFor(() => expect(shown()).toContain('mine'))
+      daemon.newAgentPreset = () => new Promise(() => {})
+      act(() => useAgentStore.getState().daemonReplaced())
+      expect(shown()).toContain(t('presetEditorC.pickerLoading'))
+    } finally {
+      daemon.newAgentPreset = first
+    }
   })
 
   it('with none hidden the button is disabled and says "None hidden"', () => {

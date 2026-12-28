@@ -135,7 +135,8 @@
 //!   comments inside a predicate, `windows_subsystem = "windows"`. rg on Windows prints `\` paths; they are normalized to `/` and sorted
 //!   before comparing with the list.
 //! - **The list holds** files with only test branches (`#[cfg(test)]` modules, `#[cfg(all(test, …))]` items), `tests/`, test harness bins,
-//!   `examples/`. **Two-way decision** — red if a file outside the list is caught (move a production
+//!   `examples/` — and one production file, transport's `iroh.rs`, whose Android function needs iroh (its comment; this crate takes no iroh).
+//!   **Two-way decision** — red if a file outside the list is caught (move a production
 //!   branch here; list a test/harness) and red if a listed file is not caught (the branch moved — delist it, keeping the list from going stale).
 //! - **Pair** — the same matcher must bite 1+ files inside this crate; otherwise a broken regex would read as "both lists empty".
 //! - ★**Limits — a rough gate for common shapes, not a guarantee** (decided: string level is enough)★: only new files outside the list are

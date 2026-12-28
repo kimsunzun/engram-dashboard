@@ -26,17 +26,17 @@ use engram_dashboard_command::ErrorCode;
 use engram_dashboard_lib::layout::SpawnChoice;
 use uuid::Uuid;
 
-use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
 use engram_dashboard_lib::commands::reference_graph::open_refusal;
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
     MoveStep, NewWindow, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync, TabBarSpot,
     TargetDest, TargetDockError, TargetDockRequest, TargetError, WindowHost, WindowPlace,
-    WindowTabsPayload,
+    WindowTabsPayload, ONE_WINDOW,
 };
 use engram_dashboard_lib::layout::bands::{attach_share, PointCss, SizeCss};
 use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
 use engram_dashboard_lib::layout::geometry::{Insets, PxRect};
+use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
 use engram_dashboard_lib::layout::rows::{rows_of_views, LayoutRow, RowFilter, SlotKind};
 use engram_dashboard_lib::layout::target::{
@@ -205,6 +205,8 @@ struct Host {
     close_does_nothing: AtomicBool,
     /// No UI exists — as the real port: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool. Each refusal is journaled as `refused:<method>`.
     no_ui: AtomicBool,
+    /// As a phone's port: `can_open` is false and `open` · `open_at` refuse with [`ONE_WINDOW`], journaled as `refused:<method>`.
+    one_window: AtomicBool,
 }
 
 /// The refusal text this fake port answers with no UI.
@@ -234,6 +236,7 @@ impl Host {
             vanished: Mutex::new(Vec::new()),
             close_does_nothing: AtomicBool::new(false),
             no_ui: AtomicBool::new(false),
+            one_window: AtomicBool::new(false),
         }
     }
 
@@ -243,6 +246,14 @@ impl Host {
         }
         self.journal.note(format!("refused:{method}"));
         Err(NO_UI.to_string())
+    }
+
+    fn windows(&self, method: &str) -> Result<(), String> {
+        if !self.one_window.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.journal.note(format!("refused:{method}"));
+        Err(ONE_WINDOW.to_string())
     }
 
     // Blows up if the same claim ticket or a different one is received.
@@ -297,16 +308,23 @@ impl Host {
 }
 
 impl WindowHost for Host {
+    fn can_open(&self) -> bool {
+        self.probe.assert_outside("WindowHost::can_open");
+        !self.one_window.load(Ordering::Relaxed)
+    }
+
     // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
     fn open(&self, label: &str) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open");
         self.ui("open")?;
+        self.windows("open")?;
         self.opening("open", label)
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open_at");
         self.ui("open_at")?;
+        self.windows("open_at")?;
         self.opened_at
             .lock()
             .unwrap()
@@ -737,7 +755,7 @@ fn create_window_registers_model_and_opens_os_window() {
     assert!(notified.version > version, "notified with a new version");
 }
 
-// TRD S21-slot-docking §8-1 ⑬ — fresh-build order: `open` → into the model → tab notification → `record_placement`. Opening before entering the model is measured by the fake `open`; the rejected-put branch (tombstone) is measured by the `commands::popout` unit test (the tombstone setter is not reachable from this crate).
+// TRD S21-slot-docking §8-1 ⑬ — fresh-build order: `open` → into the model → tab notification → `record_placement`. Opening before entering the model is measured by the fake `open`; the rejected-put branch (tombstone) is measured by the `pc::windows::popout` unit test (the tombstone setter is not reachable from this crate).
 #[test]
 fn create_window_opens_then_inserts_then_records_the_placement() {
     let w = World::new();
@@ -899,7 +917,7 @@ fn create_window_on_a_poisoned_lock_withdraws_the_window_it_opened() {
     }
 }
 
-// Passes through the real `PopupCounter`: the prefix pairs with the capabilities/popup.json glob (another label skips the Destroyed cleanup gate and leaks routing · subscriptions · Channels), and monotonicity prevents a closed-label re-build error. `popout.rs` has its own unit test of this contract; this one measures a different layer (through the service).
+// Passes through the real `PopupCounter`: the prefix pairs with the capabilities/popup.json glob (another label skips the Destroyed cleanup gate and leaks routing · subscriptions · Channels), and monotonicity prevents a closed-label re-build error. `layout/labels.rs` has its own unit test of this contract; this one measures a different layer (through the service).
 #[test]
 fn create_window_issues_monotonic_popup_labels_from_real_counter() {
     let w = World::new();
@@ -4067,7 +4085,7 @@ fn reads_observe_writes_immediately() {
 
 // ── dock_tab (TRD S21-slot-docking §3-3) ──────────────────────
 //
-// Not measured here: a new window's place straddling no monitor going to the default place (Tauri window port → `lib_unit` test of `resolve_place` in `state::placement`); the new window closed before attaching with a tombstone, and a window closing during the reuse move (model part of the close request → `commands::popout` tests in `lib_unit`).
+// Not measured here: a new window's place straddling no monitor going to the default place (Tauri window port → `lib_unit` test of `resolve_place` in `state::landing`); the new window closed before attaching with a tombstone, and a window closing during the reuse move (model part of the close request → `pc::windows::popout` tests in `lib_unit`).
 
 // ADR-0057 ①–④ — the ownership pair matches on both sides · one owner window per View · the active one is a tab of that window · main tabs ≥ 1.
 fn assert_invariants(w: &World) {
@@ -7302,6 +7320,170 @@ fn with_no_ui_a_reuse_dock_is_refused_before_the_window_moves() {
     assert!(w.host.placed.lock().unwrap().is_empty());
     assert_eq!(w.version(), version);
     assert_eq!(w.owner(view).as_deref(), Some(label.as_str()));
+    assert_invariants(&w);
+}
+
+// ── A host that opens no window (ADR-0558) — settings becomes a tab of main, the rest is refused before the model changes ──
+
+impl World {
+    fn with_one_window(&self) {
+        self.host.one_window.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn with_one_window_open_settings_makes_a_tab_in_main_and_the_next_call_shows_it_again() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let first = w.main_active();
+    w.with_one_window();
+    w.forget();
+
+    let opened = w.open_settings(&raises, None).unwrap();
+
+    assert_eq!(opened.window.window, MAIN_WINDOW_LABEL);
+    assert!(!opened.reused);
+    assert_ne!(opened.view, first, "a tab of its own");
+    assert_eq!(w.main_active(), opened.view, "the visible one");
+    assert_eq!(w.slots(opened.view), vec![opened.slot]);
+    assert_eq!(
+        tree::find_slot(&w.snapshot(opened.view).layout, opened.slot),
+        Some(&settings("pc_connection"))
+    );
+    assert_eq!(
+        opened
+            .rows
+            .iter()
+            .map(|row| row.content)
+            .collect::<Vec<_>>(),
+        vec![SlotKind::Settings]
+    );
+    assert_eq!(
+        w.journal.take(),
+        vec!["layout".to_string(), format!("tabs:{MAIN_WINDOW_LABEL}")],
+        "no window is asked for"
+    );
+    assert_eq!(apply::list_windows(&w.state).unwrap(), [MAIN_WINDOW_LABEL]);
+
+    apply::switch_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, first).unwrap();
+    let again = w.open_settings(&raises, None).unwrap();
+
+    assert!(again.reused);
+    assert_eq!((again.view, again.slot), (opened.view, opened.slot));
+    assert_eq!(w.main_active(), opened.view);
+    assert_eq!(
+        apply::list_tabs(&w.state, MAIN_WINDOW_LABEL)
+            .unwrap()
+            .tabs
+            .len(),
+        2,
+        "no second settings tab"
+    );
+    assert_invariants(&w);
+}
+
+#[test]
+fn with_one_window_an_unknown_settings_tab_or_no_ui_still_changes_nothing() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    w.with_one_window();
+    let version = w.version();
+
+    let unknown = w.open_settings(&raises, Some("shortcuts")).unwrap_err();
+    assert!(
+        matches!(unknown, apply::OpenSettingsError::UnknownTab(_)),
+        "{unknown:?}"
+    );
+    w.without_ui();
+    assert_eq!(
+        w.open_settings(&raises, None).unwrap_err(),
+        apply::OpenSettingsError::NotApplied(NO_UI.to_string())
+    );
+    assert_eq!(w.version(), version);
+}
+
+#[test]
+fn with_one_window_create_window_is_refused_before_a_window_is_asked_for() {
+    let w = World::new();
+    w.with_one_window();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+
+    let err = apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels).unwrap_err();
+
+    assert_eq!(err, ONE_WINDOW);
+    assert!(w.journal.take().is_empty(), "no claim, no open");
+    assert_eq!((w.version(), w.resyncs()), (version, resyncs));
+    assert_eq!(apply::list_windows(&w.state).unwrap(), [MAIN_WINDOW_LABEL]);
+}
+
+// Phase A writes the temporary View into the model; a refusal after it would show in the resync count.
+#[test]
+fn with_one_window_a_slot_move_without_a_target_is_refused_before_phase_a() {
+    let w = World::new();
+    let (view, slot, content) = w.view_with_filled_slot();
+    w.with_one_window();
+    let (version, views, resyncs) = (w.version(), w.view_count(), w.resyncs());
+    w.forget();
+
+    let err = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap_err();
+
+    assert_eq!(err, ONE_WINDOW);
+    assert!(w.journal.take().is_empty(), "no claim, no open");
+    assert_eq!(w.resyncs(), resyncs, "phase A did not run");
+    assert_eq!((w.version(), w.view_count()), (version, views));
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&content)
+    );
+
+    let moved = apply::move_slot_to_window(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &w.host,
+        &w.labels,
+        view,
+        slot,
+        Some(MAIN_WINDOW_LABEL.to_string()),
+    )
+    .expect("into the window there is");
+    assert_eq!(moved.window, MAIN_WINDOW_LABEL);
+    assert_invariants(&w);
+}
+
+#[test]
+fn with_one_window_a_docking_new_window_is_refused_and_docking_in_main_is_not() {
+    let w = World::new();
+    let source = apply::create_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, None).unwrap();
+    w.with_one_window();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+
+    let out = w.dock(source, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e == ONE_WINDOW),
+        "{out:?}"
+    );
+    assert!(w.journal.take().is_empty(), "no claim, no open");
+    assert_eq!((w.version(), w.resyncs()), (version, resyncs));
+
+    let in_main = w
+        .dock(
+            source,
+            DockDest::TabBar {
+                window: MAIN_WINDOW_LABEL.to_string(),
+                index: Some(0),
+                after: None,
+            },
+            FocusPolicy::Reveal,
+        )
+        .expect("a place in main");
+    assert!(in_main.changed);
     assert_invariants(&w);
 }
 

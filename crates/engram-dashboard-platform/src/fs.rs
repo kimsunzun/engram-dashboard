@@ -438,6 +438,62 @@ pub fn forward_slash_text(path: &Path) -> String {
     }
 }
 
+/// Whether a folder entry is hidden from a person: a name with a leading dot, or — Windows — the hidden attribute (of the entry itself, not of
+/// what a link leads to; an attribute that cannot be read counts as not hidden).
+pub fn is_hidden_entry(entry: &std::fs::DirEntry) -> bool {
+    entry
+        .file_name()
+        .as_encoded_bytes()
+        .first()
+        .is_some_and(|first| *first == b'.')
+        || has_hidden_attribute(entry)
+}
+#[cfg(windows)]
+fn has_hidden_attribute(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+    entry
+        .metadata()
+        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0)
+}
+#[cfg(not(windows))]
+fn has_hidden_attribute(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
+/// Whether a folder entry is a folder, or a link to one. Windows: a link carries its own kind, so what it leads to is not asked — a link to a
+/// disconnected share must not hold the reader up — and a folder link that leads nowhere counts. Other systems: a link says nothing about its
+/// target, so it is followed (which can wait) and one that leads nowhere does not count.
+#[cfg(windows)]
+pub fn leads_to_folder(entry: &std::fs::DirEntry) -> io::Result<bool> {
+    use std::os::windows::fs::FileTypeExt;
+    let kind = entry.file_type()?;
+    Ok(kind.is_dir() || kind.is_symlink_dir())
+}
+#[cfg(not(windows))]
+pub fn leads_to_folder(entry: &std::fs::DirEntry) -> io::Result<bool> {
+    let kind = entry.file_type()?;
+    Ok(if kind.is_symlink() {
+        std::fs::metadata(entry.path()).is_ok_and(|to| to.is_dir())
+    } else {
+        kind.is_dir()
+    })
+}
+
+/// The roots a path on this PC can start from — Windows: each drive letter with a volume behind it, and each network drive, connected or only
+/// remembered (the rules and the unconfirmed wait of [`root_kind`]); other systems: `/`. No root is opened, so one listed may not answer.
+#[cfg(windows)]
+pub fn drive_roots() -> Vec<std::path::PathBuf> {
+    ('A'..='Z')
+        .map(|letter| std::path::PathBuf::from(format!(r"{letter}:\")))
+        .filter(|root| matches!(root_kind(root), RootKind::LocalPresent | RootKind::Network))
+        .collect()
+}
+#[cfg(not(windows))]
+pub fn drive_roots() -> Vec<std::path::PathBuf> {
+    vec!["/".into()]
+}
+
 /// Whether `meta` (a file's, not followed through a link) carries an executable bit: any of the unix `x` bits. Windows
 /// has no such bit, so there it is always false.
 // ADR-0516: the runtime bundle's tree digest and its tar entries record this bit.
@@ -654,6 +710,72 @@ mod tests {
         };
         assert_eq!(forward_slash_text(Path::new(share)), expected);
         assert_eq!(forward_slash_text(Path::new("/srv/a b/x")), "/srv/a b/x");
+    }
+
+    #[test]
+    fn a_leading_dot_hides_an_entry_and_so_does_the_windows_attribute() {
+        let folder = Scratch::new("hidden");
+        for name in [".dot", "plain", "marked"] {
+            std::fs::create_dir(folder.0.join(name)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use windows::core::PCWSTR;
+            use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+            let wide: Vec<u16> = wide_nul(&folder.0.join("marked").to_string_lossy());
+            // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call; the call only reads it.
+            unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_ATTRIBUTE_HIDDEN) }.unwrap();
+        }
+        let mut hidden: Vec<String> = std::fs::read_dir(&folder.0)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(is_hidden_entry)
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        hidden.sort();
+        let want: &[&str] = if cfg!(windows) {
+            &[".dot", "marked"]
+        } else {
+            &[".dot"]
+        };
+        assert_eq!(hidden, want);
+    }
+
+    #[test]
+    fn the_drive_roots_hold_the_drive_this_runs_from() {
+        let roots = drive_roots();
+        assert!(roots.iter().all(|root| root.parent().is_none()));
+        let exe = std::env::current_exe().unwrap();
+        let here = exe.ancestors().last().unwrap();
+        assert!(
+            roots.iter().any(|root| root == here),
+            "{here:?} in {roots:?}"
+        );
+    }
+
+    /// Windows does not follow the link: it still counts once its target is gone.
+    #[test]
+    fn a_link_to_a_folder_counts_as_one_and_a_file_does_not() {
+        let scratch = Scratch::new("leads-to-folder");
+        std::fs::create_dir(scratch.0.join("target")).unwrap();
+        std::fs::write(scratch.0.join("file"), b"x").unwrap();
+        link_dir(&scratch.0.join("target"), &scratch.0.join("link")).unwrap();
+        let folders = || {
+            let mut names: Vec<String> = std::fs::read_dir(&scratch.0)
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| leads_to_folder(entry).unwrap())
+                .map(|entry| entry.file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(folders(), ["link", "target"]);
+
+        std::fs::remove_dir(scratch.0.join("target")).unwrap();
+        let want: &[&str] = if cfg!(windows) { &["link"] } else { &[] };
+        assert_eq!(folders(), want);
+        unlink_dir(&scratch.0.join("link")).unwrap();
     }
 
     // ADR-0516

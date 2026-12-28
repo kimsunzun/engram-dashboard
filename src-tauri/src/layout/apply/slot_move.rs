@@ -98,7 +98,7 @@ fn move_slot<T>(
     let is_new_window = to_window.is_none();
     let (target_label, claim) = match to_window {
         Some(label) => (label, None),
-        None => new_window_label(host, labels),
+        None => new_window_label(host, labels).map_err(TargetError::Apply)?,
     };
 
     // ── phase A (lock): source content → temporary View (not yet in any window's tabs — prevents an orphan) ──────────

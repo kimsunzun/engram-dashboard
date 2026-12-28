@@ -11,6 +11,8 @@ use engram_dashboard_platform::secret::UnsealError;
 use super::*;
 use crate::link::peer::trusted::{Helper, Permission};
 
+mod phones;
+
 const ACCOUNT_X: &str = "S-1-5-21-10-20-30-1001";
 const ACCOUNT_Y: &str = "S-1-5-21-10-20-30-1002";
 const MACHINE_1: &str = "aaaa-1111";
@@ -153,6 +155,21 @@ fn list_path(dir: &Path, account: &str, machine: &str) -> PathBuf {
     dir.join(format!("peers.{account}.{machine}.json"))
 }
 
+/// Accepts the list that waits (or tries to, when none does), as the question about it showed it.
+fn accept_as_shown(store: &mut PeerStore) -> Result<(), PeerError> {
+    let shown = store.list_to_accept().unwrap_or(ShownList {
+        corrupt: false,
+        list: TrustedList::default(),
+    });
+    store.accept_list(&shown)
+}
+
+/// Adopts `machine`'s identity, as the question about it showed its phones.
+fn adopt_as_shown(store: &mut PeerStore, machine: &str) -> Result<(), PeerError> {
+    let shown = store.saved_phones().get(machine).cloned();
+    store.adopt(machine, &shown.unwrap_or(SavedPhones::Damaged))
+}
+
 fn names(store: &PeerStore) -> Vec<String> {
     store.peers().iter().map(|p| p.name.clone()).collect()
 }
@@ -211,7 +228,7 @@ fn a_set_network_also_makes_the_key_on_first_need() {
         relay: Helper::Url("https://relay.example.net".to_string()),
         ..NetworkSettings::default()
     };
-    store.set_network(network.clone()).unwrap();
+    store.set_network(network.clone(), |_| {}).unwrap();
     assert!(store.id().is_some());
     drop(store);
     let again = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
@@ -274,10 +291,10 @@ fn this_accounts_key_under_another_machine_id_asks_adopt_or_fresh_and_is_never_a
     let mut moved = open(dir.path(), ACCOUNT_X, MACHINE_2, &os);
     assert!(matches!(moved.status(), PeerStatus::AdoptOrFresh { .. }));
     assert!(matches!(
-        moved.adopt("cccc-3333"),
+        adopt_as_shown(&mut moved, "cccc-3333"),
         Err(PeerError::Invalid(_))
     ));
-    moved.adopt(MACHINE_1).unwrap();
+    adopt_as_shown(&mut moved, MACHINE_1).unwrap();
     assert_eq!(moved.status(), PeerStatus::Ready);
     assert_eq!(moved.id(), Some(old_id));
     assert_eq!(
@@ -323,7 +340,7 @@ fn adopting_a_key_this_account_cannot_open_lands_in_unreadable() {
     // Same SID, another master key — a roaming copy or a forced password reset.
     let other_master = FakeOs::alone(9);
     let mut moved = open(dir.path(), ACCOUNT_X, MACHINE_2, &other_master);
-    moved.adopt(MACHINE_1).unwrap();
+    adopt_as_shown(&mut moved, MACHINE_1).unwrap();
     assert!(matches!(
         moved.status(),
         PeerStatus::KeyUnreadable(Unreadable::NotThisAccount(_))
@@ -349,7 +366,7 @@ fn files_of_other_names_are_left_untouched() {
     let mut store = paired(dir.path(), &os);
     store.add(peer(2, "office")).unwrap();
     store.regenerate().unwrap();
-    store.accept_list().unwrap();
+    accept_as_shown(&mut store).unwrap();
     for (name, text) in others {
         assert_eq!(
             std::fs::read_to_string(dir.path().join(name)).unwrap(),
@@ -520,7 +537,7 @@ fn a_restart_between_regenerate_and_accept_brings_the_accept_state_back() {
         "every start until accepted"
     );
 
-    store.accept_list().unwrap();
+    accept_as_shown(&mut store).unwrap();
     assert_eq!(store.status(), PeerStatus::Ready);
     drop(store);
     let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
@@ -567,9 +584,12 @@ fn an_edited_list_turns_the_feature_off_until_accepted_and_accept_re_signs() {
         Err(PeerError::Blocked(_))
     ));
 
-    store.accept_list().unwrap();
+    accept_as_shown(&mut store).unwrap();
     assert_eq!(store.status(), PeerStatus::Ready);
-    assert!(matches!(store.accept_list(), Err(PeerError::NotOffered(_))));
+    assert!(matches!(
+        accept_as_shown(&mut store),
+        Err(PeerError::NotOffered(_))
+    ));
     drop(store);
     let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
     assert_eq!(store.status(), PeerStatus::Ready);
@@ -616,7 +636,7 @@ fn a_newer_list_file_is_refused_and_writes_answer_conflict() {
         Err(PeerError::Conflict(_))
     ));
     assert!(matches!(
-        store.set_network(NetworkSettings::default()),
+        store.set_network(NetworkSettings::default(), |_| {}),
         Err(PeerError::Conflict(_))
     ));
     assert!(!store.retry(), "a newer file is not retried");
@@ -683,10 +703,13 @@ fn a_corrupt_list_file_with_a_key_keeps_the_feature_off_until_accepted() {
         let _ = std::fs::remove_file(&path);
         let mut store = paired(dir.path(), &os);
         store
-            .set_network(NetworkSettings {
-                port: Some(5000),
-                ..NetworkSettings::default()
-            })
+            .set_network(
+                NetworkSettings {
+                    port: Some(5000),
+                    ..NetworkSettings::default()
+                },
+                |_| {},
+            )
             .unwrap();
         drop(store);
         std::fs::write(&path, &corrupt).unwrap();
@@ -703,7 +726,7 @@ fn a_corrupt_list_file_with_a_key_keeps_the_feature_off_until_accepted() {
             Err(PeerError::Blocked(_))
         ));
         assert!(matches!(
-            store.set_network(NetworkSettings::default()),
+            store.set_network(NetworkSettings::default(), |_| {}),
             Err(PeerError::Blocked(_))
         ));
         assert_eq!(
@@ -712,7 +735,7 @@ fn a_corrupt_list_file_with_a_key_keeps_the_feature_off_until_accepted() {
             "nothing written before the accept"
         );
 
-        store.accept_list().unwrap();
+        accept_as_shown(&mut store).unwrap();
         assert_eq!(store.status(), PeerStatus::Ready);
         let aside = dir
             .path()
@@ -744,7 +767,10 @@ fn a_missing_list_file_is_an_empty_list_without_a_question() {
     assert_eq!(store.status(), PeerStatus::Ready);
     assert!(store.peers().is_empty());
     assert_eq!(store.network(), Some(&NetworkSettings::default()));
-    assert!(matches!(store.accept_list(), Err(PeerError::NotOffered(_))));
+    assert!(matches!(
+        accept_as_shown(&mut store),
+        Err(PeerError::NotOffered(_))
+    ));
     store.add(peer(1, "home")).unwrap();
 }
 
@@ -765,7 +791,7 @@ fn a_corrupt_list_file_without_a_key_asks_once_the_key_is_made() {
     ));
     assert!(store.id().is_some(), "the key was made on first need");
     assert!(matches!(store.status(), PeerStatus::ListCorrupt(_)));
-    store.accept_list().unwrap();
+    accept_as_shown(&mut store).unwrap();
     store.add(peer(1, "home")).unwrap();
     assert_eq!(names(&store), ["home"]);
 }
@@ -1014,7 +1040,10 @@ fn a_local_list_that_must_not_be_written_over_wins_over_the_adopt_or_fresh_quest
             moved.status()
         );
         assert!(
-            matches!(moved.adopt(MACHINE_1), Err(PeerError::NotOffered(_))),
+            matches!(
+                adopt_as_shown(&mut moved, MACHINE_1),
+                Err(PeerError::NotOffered(_))
+            ),
             "{what}"
         );
         assert!(
@@ -1053,7 +1082,7 @@ fn adopt_refuses_a_local_list_that_turned_newer_after_the_question_and_writes_no
     assert!(matches!(moved.status(), PeerStatus::AdoptOrFresh { .. }));
     std::fs::write(&ours, r#"{"version":5}"#).unwrap();
     assert!(matches!(
-        moved.adopt(MACHINE_1),
+        adopt_as_shown(&mut moved, MACHINE_1),
         Err(PeerError::Conflict(_))
     ));
     assert!(!key_path(dir.path(), ACCOUNT_X, MACHINE_2).exists());
@@ -1079,7 +1108,7 @@ fn adopt_sets_a_corrupt_or_settings_only_local_list_aside_before_taking_the_othe
             matches!(moved.status(), PeerStatus::AdoptOrFresh { .. }),
             "{what}"
         );
-        moved.adopt(MACHINE_1).unwrap();
+        adopt_as_shown(&mut moved, MACHINE_1).unwrap();
         assert_eq!(moved.status(), PeerStatus::Ready, "{what}");
         assert_eq!(names(&moved), ["home"], "{what}");
         let aside = dir
@@ -1101,7 +1130,7 @@ fn adopt_keeps_a_local_list_when_the_other_machine_has_none() {
     std::fs::remove_file(list_path(dir.path(), ACCOUNT_X, MACHINE_1)).unwrap();
     std::fs::write(&ours, "not json").unwrap();
     let mut moved = open(dir.path(), ACCOUNT_X, MACHINE_2, &os);
-    moved.adopt(MACHINE_1).unwrap();
+    adopt_as_shown(&mut moved, MACHINE_1).unwrap();
     assert_eq!(std::fs::read_to_string(&ours).unwrap(), "not json");
     assert!(
         matches!(moved.status(), PeerStatus::ListCorrupt(_)),
@@ -1137,7 +1166,7 @@ fn a_new_list_has_the_switch_and_every_method_off() {
     let network = store.network().unwrap();
     assert!(!network.enabled);
     assert!(!network.lan && !network.relay_on && !network.direct && !network.lookup_on);
-    assert!(!network.runs());
+    assert!(!network.endpoint_runs());
 }
 
 #[test]
@@ -1179,20 +1208,23 @@ fn an_approved_turn_on_is_refused_when_what_it_starts_moved_since_it_was_asked()
         ..NetworkPatch::default()
     };
     store
-        .patch_network(&NetworkPatch {
-            lookup_on: Some(true),
-            ..NetworkPatch::default()
-        })
+        .patch_network(
+            &NetworkPatch {
+                lookup_on: Some(true),
+                ..NetworkPatch::default()
+            },
+            |_| {},
+        )
         .unwrap();
     assert!(matches!(
-        store.patch_network_as_asked(&enable, Some((&asked, store.id())), None),
+        store.patch_network_as_asked(&enable, Some((&asked, store.id())), None, |_| {}),
         Err(PeerError::NotAsShown(_))
     ));
     assert!(!store.network().unwrap().enabled, "nothing written");
     let asked = store.network().unwrap().clone();
     let id = store.id();
     store
-        .patch_network_as_asked(&enable, Some((&asked, id)), None)
+        .patch_network_as_asked(&enable, Some((&asked, id)), None, |_| {})
         .unwrap();
     assert!(store.network().unwrap().enabled);
 }
@@ -1235,7 +1267,7 @@ fn a_stored_setting_the_adapter_refuses_still_loads_but_setting_it_is_refused() 
         ..store.network().unwrap().clone()
     };
     assert!(matches!(
-        store.set_network(network),
+        store.set_network(network, |_| {}),
         Err(PeerError::Invalid(_))
     ));
     assert_eq!(store.network().unwrap().address_lookup, Helper::Default);

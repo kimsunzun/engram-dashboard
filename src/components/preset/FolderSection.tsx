@@ -13,11 +13,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import type { PresetPreviewFolderOk } from '../../api/busTypes'
 import { pickFolder } from '../../api/localOs'
 import { OWN_ESCAPE_ATTR } from '../../commands/focusScope'
+import { useBackLayer } from '../../device/backLayers'
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { fetchPresetPreviewFolder } from '../../slots/library/libraryQueries'
 import { Button } from '../ui/Button'
 import { TextField } from '../ui/Field'
+import { useTabShown } from '../ui/tabShown'
 import EditorSection, { FIELD_ROW_BUTTONS, FIELD_ROW_FAILURE } from './EditorSection'
 import type { DraftEdit, DraftEntry } from './presetDraft'
 import { folderItem } from './presetProblems'
@@ -95,6 +97,8 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
     setText('')
     setState({ status: 'idle' })
   }, [title])
+  const tabShown = useTabShown()
+  useBackLayer(open && tabShown ? closeForm : null)
 
   useEffect(() => {
     if (state.status === 'refused' || state.status === 'duplicate' || state.status === 'failed') {

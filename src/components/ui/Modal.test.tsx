@@ -16,6 +16,7 @@ vi.mock('../../commands/keybindings', async importOriginal => ({
   },
 }))
 
+import { letGoOfHandle, longPress, mainPointer, rightClick } from '../../device/testing/finger'
 import { Modal } from './Modal'
 import { useModalLayer } from './modalStack'
 
@@ -33,7 +34,7 @@ function Dialog({
   children?: ReactNode
 }) {
   return (
-    <Modal
+    <Modal onBack="must-answer"
       testId="overlay"
       labelledBy="title"
       maxWidth={420}
@@ -150,6 +151,29 @@ describe('the top layer, the stack and the shortcut pause', () => {
   })
 })
 
+describe('a long press on a field', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps the system's paste menu, and still goes no further than the overlay; elsewhere in the dialog, and by touch beside a mouse, none opens", () => {
+    const around = vi.fn()
+    mainPointer('finger')
+    render(
+      <div onContextMenu={around}>
+        <Dialog />
+      </div>,
+    )
+    expect(longPress(screen.getByTestId('field')).defaultPrevented).toBe(false)
+    expect(letGoOfHandle(screen.getByTestId('field')).defaultPrevented).toBe(false)
+    expect(longPress(screen.getByTestId('text')).defaultPrevented).toBe(true)
+    expect(rightClick(screen.getByTestId('field'))).toBe(false)
+    mainPointer('mouse')
+    expect(longPress(screen.getByTestId('field')).defaultPrevented).toBe(true)
+    expect(around).not.toHaveBeenCalled()
+  })
+})
+
 describe("the caller's policy", () => {
   it('the focus starts on the box by default, so Enter presses no button', () => {
     render(<Dialog />)
@@ -202,7 +226,7 @@ describe("the caller's policy", () => {
   it('with lightDismiss a primary press on the backdrop calls it once; a right press and a press inside the box do not', () => {
     const dismiss = vi.fn()
     render(
-      <Modal testId="overlay" labelledBy="title" lightDismiss={dismiss}>
+      <Modal onBack="must-answer" testId="overlay" labelledBy="title" lightDismiss={dismiss}>
         <h2 id="title">Title</h2>
       </Modal>,
     )
@@ -223,7 +247,7 @@ describe("the caller's policy", () => {
 
   it('Tab stays inside the box and skips disabled, hidden and tabIndex -1 controls — from the box itself too', () => {
     render(
-      <Modal testId="overlay" labelledBy="title">
+      <Modal onBack="must-answer" testId="overlay" labelledBy="title">
         <h2 id="title">Title</h2>
         <button type="button" data-testid="first">
           First

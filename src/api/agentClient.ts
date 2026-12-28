@@ -10,6 +10,7 @@ import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
+import type { HostFoldersArgs, HostFoldersOk } from './hostFolders'
 import type {
   HarnessListArgs,
   HarnessListOk,
@@ -138,8 +139,8 @@ export const INPUT_LOCKED_REFUSAL = 'input locked by another viewer; acquire fir
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 
-/** A daemon `peer.*` command name — the PC link UI's only daemon commands (ADR-0394). */
-export type PeerCommandName = `peer.${string}`
+/** A daemon `peer.*` or `phone.*` command name — the PC link UI's only daemon commands (ADR-0394, ADR-0553). */
+export type PeerCommandName = `peer.${string}` | `phone.${string}`
 
 /**
  * How long [`AgentClient.peerCommand`] waits for one reply before it rejects with [`CommandDeadlineError`] — per call, so an action of
@@ -210,6 +211,8 @@ export interface BusCommands {
   'agent.setWorkspace': { args: AgentSetWorkspaceArgs; ok: AgentSetWorkspaceOk }
   // ADR-0491: `agent.spawn` is not here — its bus answer records the launch notices as shown, and the shell link gives its
   //   envelope only the shared wait (`reply_deadline_of`).
+  // The folders of the daemon's PC, for the phone's folder picker (ADR-0553).
+  'host.folders': { args: HostFoldersArgs; ok: HostFoldersOk }
   // ADR-0441: the harness rows (`store/harnessStore.ts`).
   'harness.list': { args: HarnessListArgs; ok: HarnessListOk }
   // ADR-0469: the runtime store's progress — read through [`AgentClient.runtimeStatus`], which keeps the reply's socket marker.
@@ -498,7 +501,7 @@ export interface AgentClient {
    * the app's launch start, the tray item or an explicit request (ADR-0442). Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
    * It rides the connection state surface because a daemon that cannot start (data folder not writable) is otherwise indistinguishable from a causeless timeout (ADR-0134; §5 one control surface).
    * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`),
-   * the account band (ADR-0395), the volume band (ADR-0399) and under band ① `refused`.
+   * the account band (ADR-0395), the volume band (ADR-0399), the no-PC band and under band ① `refused`.
    */
   readonly connectionError: string | null
   /**
@@ -531,6 +534,13 @@ export interface AgentClient {
     onReset?: ViewResetFn,
   ): Promise<OutputSubscription>
 
+  /**
+   * Asks for the whole output of a view again, as if nothing of it had been drawn: `onReset` comes right before it. For a view that draws the same bytes differently now (a
+   * terminal of another size). An unknown or detached view does nothing — a detached one gets everything when it attaches.
+   */
+  // ADR-0555
+  replayView(viewId: string): void
+
   /** Per-view replay state query (§5 LLM control surface — ADR-0046), to observe error exhaustion (3 failed re-requests), stuck buffering etc. null for an unknown viewId. */
   getViewOutputState(viewId: string): ViewOutputState | null
 
@@ -559,6 +569,12 @@ export interface AgentClient {
   onHarnessesChanged(cb: (revision: number) => void): () => void
   /** The runtime store changed (the daemon's `RuntimeChanged`, relayed by the shell to every window) — the whole snapshot with the shell's socket marker ([`RuntimeReading`]). */
   onRuntimeChanged(cb: (reading: RuntimeReading) => void): () => void
+  /**
+   * The connection stands for another daemon from now on (a phone was given another PC): every copy of the old one's agents, output, library and
+   * settings goes, with every mark that they were loaded. It comes after the old connection's end and before anything of the new daemon.
+   */
+  // ADR-0554
+  onDaemonReplaced(cb: () => void): () => void
   /**
    * Peer-state broadcast (ADR-0394) — the daemon sends it while the app's UI is built (ADR-0468), on every change; the copies of one
    * connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.

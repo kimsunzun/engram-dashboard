@@ -33,6 +33,9 @@ interface RuntimeState {
   watch(): () => void
   /** The link came up: asks again when a panel watches — a push dropped while disconnected would otherwise leave the panel stale. */
   connected(): void
+  /** The link stands for another daemon: its snapshot goes. The marker stays — the shell's never rewinds. */
+  // ADR-0554
+  daemonReplaced(): void
 }
 
 export const useRuntimeStore = create<RuntimeState>((set, get) => {
@@ -90,6 +93,11 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => {
 
     connected: () => {
       if (watchers > 0) askAfresh()
+    },
+
+    daemonReplaced: () => {
+      askRound += 1
+      set({ snapshot: null, revision: null, answered: false })
     },
   }
 })

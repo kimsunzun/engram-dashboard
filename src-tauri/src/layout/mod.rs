@@ -9,6 +9,7 @@ pub mod drag_size;
 // Find-and-focus: the per-slot recency record and the shared chooser (Reference Graph · Library · Agent Presets · `slot.focusLast`).
 pub mod find_focus;
 pub mod geometry;
+pub mod labels;
 // The library screens' view state (per number · shared toggles · agent preset headers) — in `ViewManager`, saved in `state.json`.
 pub mod library_view;
 pub mod manager;
@@ -55,9 +56,9 @@ impl LayoutState {
     }
 }
 
-/// Releasing the number for the `Destroyed` part of a popout OS window `label` — a stand-in for when there is no state to call the destroy cleanup (`commands::popout::cleanup_popup_window`) (TRD S26-window-chrome §4-1). A closing window releases that number; a window still in the model has its whole entry removed and the number released at once — unless `unloading` (the UI phase is `Unloading`, asked only for a window still in the model), which keeps it whole for the rebuild like the cleanup does. It does not recompute the routing table, clean up subscriptions or leave a tombstone — so when the cleanup can be called, do not call this (the cleanup releases the number in the same lock as those three). For main · an unknown label · a second call it does nothing, and a poisoned lock does nothing at all.
+/// Releasing the number for the `Destroyed` part of a popout OS window `label` — a stand-in for when there is no state to call the destroy cleanup (`pc::windows::popout::cleanup_popup_window`) (TRD S26-window-chrome §4-1). A closing window releases that number; a window still in the model has its whole entry removed and the number released at once — unless `unloading` (the UI phase is `Unloading`, asked only for a window still in the model), which keeps it whole for the rebuild like the cleanup does. It does not recompute the routing table, clean up subscriptions or leave a tombstone — so when the cleanup can be called, do not call this (the cleanup releases the number in the same lock as those three). For main · an unknown label · a second call it does nothing, and a poisoned lock does nothing at all.
 // ADR-0300
-// ADR-0460 decision 3: the keep is decided inside this lock, as in `commands::popout::drop_window_in_model` (order layout → UiHost).
+// ADR-0460 decision 3: the keep is decided inside this lock, as in `pc::windows::popout::drop_window_in_model` (order layout → UiHost).
 pub fn release_window_number(state: &LayoutState, label: &str, unloading: impl FnOnce() -> bool) {
     if label == MAIN_WINDOW_LABEL {
         return;

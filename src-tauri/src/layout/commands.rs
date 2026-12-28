@@ -90,13 +90,14 @@ pub(crate) use window_verbs::show_all_reply;
 //   generation. (Numbered 24 on the S52 branch; renumbered at the merge with master's 24–39.)
 // Generation 41: the `mode` of `agent.spawnInto` also takes `Chat`, `harness.list`'s word for `StreamJson` (T-290).
 // Generation 42: the settings tab `general` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
+// Generation 43: the `restore.status` summary names the `state_file` value `folder_unwritable` (a phone only).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 42;
+    catalog_version: 43;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -903,7 +904,7 @@ declare_commands! {
     /// screen — neither copied aside nor overwritten, and saves is false too) · corrupt_copied_aside · corrupt_not_copied (an unusable file (corrupt ·
     /// over the cap · not UTF-8), so it started with the default screen — corrupt_copied_aside copied it aside to state.json.corrupt and
     /// corrupt_not_copied could not copy it aside, so the original is overwritten without a backup. An existing state.json.corrupt was copied aside by an earlier start
-    /// and is not a backup of this original).
+    /// and is not a backup of this original) · folder_unwritable (a phone only: the data folder cannot be written, so this run saves no screen state, settings or keybindings).
     #[effect(Read)]
     #[since(11)]
     "restore.status" => args RestoreStatusArgs {} -> ok RestoreStatusOk {

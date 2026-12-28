@@ -26,7 +26,6 @@ use engram_dashboard_transport::testing::{
 };
 use engram_dashboard_transport::{Address, Frame, Peer, PeerId, PeerState, Policy, Registry};
 
-use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
     ViewCommandPort,
@@ -51,6 +50,7 @@ use engram_dashboard_lib::layout::commands::{
     CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
+use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::library_view::{
     AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibraryViewNotice,
     ViewStateEvents, SCREEN_COMMANDS,
@@ -72,7 +72,7 @@ use engram_dashboard_lib::settings::{
 };
 use engram_dashboard_lib::state::boot_plugin::StateSession;
 use engram_dashboard_lib::state::convert::to_persisted;
-use engram_dashboard_lib::state::placement::{Landing, MonitorArea};
+use engram_dashboard_lib::state::landing::{Landing, MonitorArea};
 use engram_dashboard_lib::state::restore::{
     CrashCopy, CrashCopyStatus, RestoreCoordinator, RestorePorts, RestoreService, RestoreWindows,
     StateFileStatus, SubscriptionSource,
@@ -146,7 +146,7 @@ struct Windows {
     no_ui: AtomicBool,
 }
 
-/// The refusal text this fake port answers with no UI (the real one is the shell's `ui_host::UI_NOT_OPEN`).
+/// The refusal text this fake port answers with no UI (the real one is the shell's `pc::windows::ui_host::UI_NOT_OPEN`).
 const NO_UI: &str =
     "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
@@ -174,6 +174,10 @@ impl Windows {
 }
 
 impl WindowHost for Windows {
+    fn can_open(&self) -> bool {
+        true
+    }
+
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
     fn open(&self, label: &str) -> Result<(), String> {
         self.ui()?;
@@ -1067,7 +1071,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     //   `runtime` (ADR-0475).
     // 41: `agent.spawnInto`'s `mode` also takes `Chat` (T-290).
     // 42: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
-    assert_eq!(CATALOG_VERSION, 42);
+    // 43: `folder_unwritable` in the `restore.status` summary.
+    assert_eq!(CATALOG_VERSION, 43);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -4075,7 +4080,7 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
 //
 // The coordinator is real (only ports are fake) and the test holds the same instance as the table. Measured: the envelope reaches it, answer shape, error kinds → `CONFLICT` · `INTERNAL`, and the blocking acceptance body runs off the runtime thread. Screen-swap order · rollback are measured beside the coordinator (`--test lib_unit`).
 
-/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread. `not_built` = the UI is not built (the real port's `ui_host::built_gate` refusal).
+/// Window port stand-in of the restore acceptance — every window is visible and creation always succeeds; records hidden windows and the body's thread. `not_built` = the UI is not built (the real port's `pc::windows::ui_host::built_gate` refusal).
 #[derive(Default)]
 struct RestoreScreen {
     opened: Mutex<Vec<String>>,
@@ -4244,6 +4249,7 @@ async fn restore_status_carries_the_state_file_status_in_its_wire_spelling() {
         (StateFileStatus::Newer, "newer"),
         (StateFileStatus::CorruptCopiedAside, "corrupt_copied_aside"),
         (StateFileStatus::CorruptNotCopied, "corrupt_not_copied"),
+        (StateFileStatus::FolderUnwritable, "folder_unwritable"),
     ] {
         world.crash_copy_awaits_with(0, true, state_file);
         world.mail.clear();
@@ -9191,7 +9197,7 @@ async fn with_no_ui_tab_detach_is_refused_whether_it_creates_a_window_or_reuses_
     );
 }
 
-/// The real window-state port refuses with the UI text before its main-thread job (`commands::window_ctl`); the verb carries that text, not "no OS window".
+/// The real window-state port refuses with the UI text before its main-thread job (`pc::windows::window_ctl`); the verb carries that text, not "no OS window".
 #[tokio::test]
 async fn with_no_ui_a_window_action_answers_the_ports_text() {
     let (world, queue, receiver) = queued();

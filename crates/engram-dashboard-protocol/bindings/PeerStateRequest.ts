@@ -76,4 +76,9 @@ put_off?: boolean,
  * is refused (reason `question_changed`). A new one is drawn when the question is put off and when it is asked again. Absent from a
  * daemon built before it — then it must not be sent either.
  */
-presentation?: number | null, };
+presentation?: number | null, 
+/**
+ * A yes can be given now. False = the daemon would refuse it, and `notes` say why; the other answers stand. Absent from a daemon built
+ * before it (read as true).
+ */
+takes_yes?: boolean, };

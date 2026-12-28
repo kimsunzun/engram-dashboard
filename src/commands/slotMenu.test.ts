@@ -127,6 +127,23 @@ describe('commandId dedupe — \'*\' ∩ contentType (FIX-2)', () => {
   })
 })
 
+describe('pcOnly (ADR-0551)', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.device
+  })
+  it('an item that needs a PC is left out on a phone only', () => {
+    reg('s.popout')
+    reg('s.close')
+    registerSlotMenu('*', [
+      { commandId: 's.popout', group: 'slot-ops', order: 30, pcOnly: true },
+      { commandId: 's.close', group: 'slot-ops', order: 99 },
+    ])
+    expect(buildSlotMenu('empty').map(i => i.id)).toEqual(['s.popout', 's.close'])
+    document.documentElement.dataset.device = 'phone'
+    expect(buildSlotMenu('empty').map(i => i.id)).toEqual(['s.close'])
+  })
+})
+
 describe('hideOn exclusion condition (ADR-0065)', () => {
   it("an item with hideOn:['empty'] drops out of contentType 'empty' and stays on other types", () => {
     reg('s.split'); reg('s.empty'); reg('s.popout')

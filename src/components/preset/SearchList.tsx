@@ -11,6 +11,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { Check } from 'lucide-react'
 
 import type { LibraryKind, LibraryListOk } from '../../api/busTypes'
+import { useRowHeight } from '../../device/pointer'
 import { t } from '../../i18n'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { useLibraryList } from '../../slots/library/libraryQueries'
@@ -62,12 +63,14 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
   const [active, setActive] = useState(0)
   useEffect(() => setActive(0), [term])
   const scrollRef = useRef<HTMLDivElement>(null)
+  const rowHeight = useRowHeight(SEARCH_ROW_HEIGHT)
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => SEARCH_ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 4,
   })
+  useEffect(() => virtualizer.measure(), [rowHeight, virtualizer])
   useEffect(() => {
     if (rows.length > 0) virtualizer.scrollToIndex(Math.min(active, rows.length - 1), { align: 'auto' })
   }, [active, rows.length, virtualizer])
@@ -122,7 +125,7 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
           aria-multiselectable={checked ? true : undefined}
           aria-busy={pending ? true : undefined}
           className="overflow-auto"
-          style={{ maxHeight: SEARCH_VISIBLE_ROWS * SEARCH_ROW_HEIGHT, ...(pending ? DIMMED : {}) }}
+          style={{ maxHeight: SEARCH_VISIBLE_ROWS * rowHeight, ...(pending ? DIMMED : {}) }}
         >
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map(v => {
@@ -144,7 +147,7 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
                     top: v.start,
                     left: 0,
                     right: 0,
-                    height: SEARCH_ROW_HEIGHT,
+                    height: rowHeight,
                     ...(blocked !== null ? DIMMED : {}),
                   }}
                   onMouseEnter={() => setActive(v.index)}

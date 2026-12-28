@@ -20,8 +20,10 @@
 //!   adopt question (this account's identity under another machine id — one machine id at a time, so planted files cannot open a dialog
 //!   each). They stand while the state needs them. The accept question: "later" puts it off for [`NOT_NOW_HOLD`] — ★it stays listed★,
 //!   marked, and can still be answered there, but the seam does not have it, so neither the popup nor the dialog shows or counts it
-//!   until the hold ends and it is asked again (ADR-0549 decision 6); `--stop_asking` = not again until the daemon restarts. The
-//!   list cannot change while its question waits: every edit needs the ready state (`PeerStore::accept_list`). The adopt question: deny = "not this run" for the
+//!   until the hold ends and it is asked again (ADR-0549 decision 6); `--stop_asking` = not again until the daemon restarts.
+//!   ★A yes binds to what that question showed★ (ADR-0552 decision 3): both questions keep the list they were written from ([`SystemKey`]) and
+//!   hand it back with the yes; the store takes that list or none. When the state shows another one, the question is replaced by a new one, a
+//!   question put off included. The adopt question: deny = "not this run" for the
 //!   question as a whole, its third answer = "start fresh" (a new identity instead of the saved one).
 //! - ★A PC that tried to connect raises no question★ (ADR-0506 decision 2): it is a knock row only — [Add] opens the add dialog,
 //!   [Ignore] is `peer.ignore` — so nothing here derives a request from the knocks.
@@ -52,11 +54,14 @@ use engram_dashboard_base::sync::{lock, read};
 use engram_dashboard_transport::Clock;
 use tokio::sync::watch;
 
+use super::gate::Visitor;
 use super::id::PeerId;
 use super::runtime::{PeerLink, PeerSnapshot, Redialed};
-use super::store::{PeerEdit, PeerError, PeerStatus, Regenerated, Removal};
+use super::store::{
+    PeerEdit, PeerError, PeerStatus, PhoneRemoval, Regenerated, Removal, SavedPhones, ShownList,
+};
 pub(crate) use super::trusted::NetworkPatch;
-use super::trusted::{lan_name, NetworkSettings, TrustedPeer};
+use super::trusted::{lan_name, NetworkSettings, TrustedPeer, TrustedPhone};
 use crate::ask_user::{
     Answer, AppRoute, AskUser, Dialogs, LanguageSource, QuestionId, QuestionText,
 };
@@ -74,11 +79,14 @@ const STOP_WAIT: Duration = Duration::from_secs(3);
 /// A system question put off ("later") is asked again after this. Agent requests have no such hold (ADR-0467).
 const NOT_NOW_HOLD: Duration = Duration::from_secs(10 * 60);
 
-/// Who calls a `peer.*` command — the typed caller as the peer module sees it (no agent-crate types here).
+/// Who calls a `peer.*` or `phone.*` command — the typed caller as the peer module sees it (no agent-crate types here).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PeerCaller {
-    /// A live shell connection — a human.
+    /// The PC app's live connection — the person at this PC.
     Human,
+    /// A phone's connection: a person too, but what of these commands a phone may call was decided before (`phone::rights`), and it never sees
+    ///   the open questions (ADR-0553 decision 4).
+    Phone,
     Agent(Requester),
 }
 
@@ -164,11 +172,20 @@ pub(crate) trait TrustOps: Send + Sync {
         asked: &NetworkSettings,
         asked_id: Option<PeerId>,
     ) -> Result<NetworkSettings, PeerError>;
-    /// Ignores a PC that tried to connect until the daemon restarts — it narrows, never a trust change ([`PeerLink::ignore`]).
-    fn ignore(&self, id: &PeerId) -> Result<(), PeerError>;
+    /// Ignores a PC or a phone that tried to connect until the daemon restarts — it narrows, never a trust change ([`PeerLink::ignore`]).
+    fn ignore(&self, visitor: Visitor, id: &PeerId) -> Result<(), PeerError>;
+    fn add_phone(&self, phone: TrustedPhone) -> Result<(), PeerError>;
+    fn rename_phone(&self, id: &PeerId, name: String) -> Result<(), PeerError>;
+    fn remove_phone(&self, id: &PeerId) -> Result<PhoneRemoval, PeerError>;
+    /// Returns the settings it found ([`PeerLink::switch_phones_on`]).
+    fn switch_phones_on(&self) -> Result<NetworkSettings, PeerError>;
+    /// The inner answer is the save's; access is off either way ([`PeerLink::switch_phones_off`]).
+    fn switch_phones_off(&self) -> Result<Result<(), PeerError>, PeerError>;
     fn regenerate(&self) -> Result<Regenerated, PeerError>;
-    fn accept_list(&self) -> Result<(), PeerError>;
-    fn adopt(&self, machine: &str) -> Result<(), PeerError>;
+    /// `shown` = the list the answered question showed — another one is refused (`NotAsShown`), nothing written.
+    fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError>;
+    /// `shown` = the phones the answered question showed — as [`TrustOps::accept_list`].
+    fn adopt(&self, machine: &str, shown: &SavedPhones) -> Result<(), PeerError>;
     fn start_fresh(&self) -> Result<PeerId, PeerError>;
     /// Asks a listed PC's dialing to try now — not a trust change ([`PeerLink::redial`]).
     fn redial(&self, id: &PeerId) -> Result<Redialed, PeerError>;
@@ -204,17 +221,32 @@ impl TrustOps for PeerLink {
     ) -> Result<NetworkSettings, PeerError> {
         PeerLink::patch_network_as_asked(self, patch, asked, asked_id)
     }
-    fn ignore(&self, id: &PeerId) -> Result<(), PeerError> {
-        PeerLink::ignore(self, id)
+    fn ignore(&self, visitor: Visitor, id: &PeerId) -> Result<(), PeerError> {
+        PeerLink::ignore(self, visitor, id)
+    }
+    fn add_phone(&self, phone: TrustedPhone) -> Result<(), PeerError> {
+        PeerLink::add_phone(self, phone)
+    }
+    fn rename_phone(&self, id: &PeerId, name: String) -> Result<(), PeerError> {
+        PeerLink::rename_phone(self, id, name)
+    }
+    fn remove_phone(&self, id: &PeerId) -> Result<PhoneRemoval, PeerError> {
+        PeerLink::remove_phone(self, id)
+    }
+    fn switch_phones_on(&self) -> Result<NetworkSettings, PeerError> {
+        PeerLink::switch_phones_on(self)
+    }
+    fn switch_phones_off(&self) -> Result<Result<(), PeerError>, PeerError> {
+        PeerLink::switch_phones_off(self)
     }
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         PeerLink::regenerate(self)
     }
-    fn accept_list(&self) -> Result<(), PeerError> {
-        PeerLink::accept_list(self)
+    fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError> {
+        PeerLink::accept_list(self, shown)
     }
-    fn adopt(&self, machine: &str) -> Result<(), PeerError> {
-        PeerLink::adopt(self, machine)
+    fn adopt(&self, machine: &str, shown: &SavedPhones) -> Result<(), PeerError> {
+        PeerLink::adopt(self, machine, shown)
     }
     fn start_fresh(&self) -> Result<PeerId, PeerError> {
         PeerLink::start_fresh(self)
@@ -385,10 +417,12 @@ pub(crate) struct PendingRow {
     pub(crate) popup: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A question the peer state raises, with what it showed of the list a yes puts to use. Two are the same question only when they show the same.
+// ADR-0552 decision 3
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum SystemKey {
-    AcceptList,
-    Adopt(String),
+    AcceptList(ShownList),
+    Adopt { machine: String, saved: SavedPhones },
 }
 
 #[derive(Debug, Clone)]
@@ -417,8 +451,15 @@ enum Hold {
 impl SystemKey {
     fn hold(&self) -> Hold {
         match self {
-            SystemKey::AcceptList => Hold::AcceptList,
-            SystemKey::Adopt(_) => Hold::Adopt,
+            SystemKey::AcceptList(_) => Hold::AcceptList,
+            SystemKey::Adopt { .. } => Hold::Adopt,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            SystemKey::AcceptList(_) => Kind::AcceptList,
+            SystemKey::Adopt { .. } => Kind::Adopt,
         }
     }
 }
@@ -768,7 +809,10 @@ impl Approvals {
                 return Err(NoRequest::Changed);
             }
             if decision == Decision::StartFresh
-                && !matches!(inner.pending[at].asked, Asked::System(SystemKey::Adopt(_)))
+                && !matches!(
+                    inner.pending[at].asked,
+                    Asked::System(SystemKey::Adopt { .. })
+                )
             {
                 return Err(NoRequest::NotAdopt);
             }
@@ -802,7 +846,7 @@ impl Approvals {
             let decision = match (answer, &inner.pending[at].asked) {
                 (Answer::Approve, _) => Decision::Approve,
                 (Answer::Deny, _) => Decision::Deny,
-                (Answer::Third, Asked::System(SystemKey::Adopt(_))) => Decision::StartFresh,
+                (Answer::Third, Asked::System(SystemKey::Adopt { .. })) => Decision::StartFresh,
                 // No other question has a third choice; one would do the least.
                 (Answer::Third, _) => Decision::Deny,
             };
@@ -833,7 +877,7 @@ impl Approvals {
         if decision == Decision::Deny
             && matches!(
                 inner.pending[at].asked,
-                Asked::System(SystemKey::AcceptList)
+                Asked::System(SystemKey::AcceptList(_))
             )
         {
             let question = next_question(inner);
@@ -875,7 +919,7 @@ impl Approvals {
     /// Applies an approved request (outside the lock).
     fn carry_out(&self, request: &Request, decision: Decision) -> Answered {
         if decision == Decision::Deny
-            && matches!(request.asked, Asked::System(SystemKey::AcceptList))
+            && matches!(request.asked, Asked::System(SystemKey::AcceptList(_)))
         {
             tracing::info!(request = %request.id, "the user put a question off");
             return Answered::PutOff;
@@ -918,7 +962,7 @@ impl Approvals {
             };
         }
         let applied = match (&request.asked, decision) {
-            (Asked::System(SystemKey::Adopt(_)), Decision::StartFresh) => {
+            (Asked::System(SystemKey::Adopt { .. }), Decision::StartFresh) => {
                 ops.start_fresh().map(Applied::Fresh)
             }
             (
@@ -947,9 +991,11 @@ impl Approvals {
                 }
             }),
             (Asked::Change { change, .. }, _) => apply(ops, change),
-            (Asked::System(SystemKey::AcceptList), _) => ops.accept_list().map(|()| Applied::Done),
-            (Asked::System(SystemKey::Adopt(machine)), _) => {
-                ops.adopt(machine).map(|()| Applied::Done)
+            (Asked::System(SystemKey::AcceptList(shown)), _) => {
+                ops.accept_list(shown).map(|()| Applied::Done)
+            }
+            (Asked::System(SystemKey::Adopt { machine, saved }), _) => {
+                ops.adopt(machine, saved).map(|()| Applied::Done)
             }
         };
         match (applied, &request.asked) {
@@ -1002,8 +1048,7 @@ impl Approvals {
                         origin.clone(),
                         Some((r.at + REQUEST_TTL).saturating_duration_since(now)),
                     ),
-                    Asked::System(SystemKey::AcceptList) => (Kind::AcceptList, None, None, None),
-                    Asked::System(SystemKey::Adopt(_)) => (Kind::Adopt, None, None, None),
+                    Asked::System(key) => (key.kind(), None, None, None),
                 };
                 PendingRow {
                     id: r.id.clone(),
@@ -1050,22 +1095,41 @@ impl Approvals {
 
     /// Asks or withdraws the system questions the peer state needs now: accept the trusted list while it was changed outside Engram or
     ///   is damaged; adopt while this account's identity is found under another machine id — one question, the first machine id
-    ///   (sorted), unless the user put the adopt question off for this run. A question put off is asked again once its hold ended. The
-    ///   daemon calls it on every peer-state change and on its timer.
+    ///   (sorted) whose identity can be adopted, else the first, unless the user put the adopt question off for this run. A pending one whose
+    ///   list is not the one the state has now goes, and a new one is asked. A question put off is asked again once its hold ended. The daemon
+    ///   calls it on every peer-state change and on its timer.
     pub(crate) fn sync_state(&self, snapshot: &PeerSnapshot) {
         let now = self.clock.now();
         let mut inner = lock(&self.inner);
         inner.see(snapshot);
         let wanted: Vec<(SystemKey, usize)> = match &snapshot.status {
-            PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_) => {
-                vec![(SystemKey::AcceptList, 0)]
-            }
+            PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_) => snapshot
+                .list_to_accept
+                .clone()
+                .map(|shown| (SystemKey::AcceptList(shown), 0))
+                .into_iter()
+                .collect(),
             PeerStatus::AdoptOrFresh { machines } => {
                 let mut machines = machines.clone();
                 machines.sort();
+                let others = machines.len().saturating_sub(1);
+                // One that cannot be adopted now must not hide one that can: no other answer of its question gets to that one.
+                let adoptable = |machine: &String| {
+                    !matches!(
+                        snapshot.saved_phones.get(machine),
+                        Some(SavedPhones::Unreadable(_))
+                    )
+                };
+                if machines.iter().any(adoptable) {
+                    machines.retain(adoptable);
+                }
                 // A pending adopt question stays the one asked while its machine is still offered.
                 let asked = inner.pending.iter().find_map(|r| match &r.asked {
-                    Asked::System(SystemKey::Adopt(m)) if machines.contains(m) => Some(m.clone()),
+                    Asked::System(SystemKey::Adopt { machine, .. })
+                        if machines.contains(machine) =>
+                    {
+                        Some(machine.clone())
+                    }
                     _ => None,
                 });
                 let pick = asked.or_else(|| {
@@ -1073,9 +1137,16 @@ impl Approvals {
                         .then(|| machines.first().cloned())
                         .flatten()
                 });
-                pick.map(|m| (SystemKey::Adopt(m), machines.len() - 1))
-                    .into_iter()
-                    .collect()
+                pick.map(|machine| {
+                    let saved = snapshot
+                        .saved_phones
+                        .get(&machine)
+                        .cloned()
+                        .unwrap_or(SavedPhones::Damaged);
+                    (SystemKey::Adopt { machine, saved }, others)
+                })
+                .into_iter()
+                .collect()
             }
             _ => Vec::new(),
         };
@@ -1117,8 +1188,8 @@ impl Approvals {
             }
             let id = request_id(&inner);
             let question = next_question(&mut inner);
-            let (text, summary) = system_question(&key, snapshot, others, &id);
-            tracing::info!(request = %id, kind = ?key, "the peer state needs a human's answer — asking");
+            let (text, summary) = system_question(&key, others, &id);
+            tracing::info!(request = %id, kind = key.kind().word(), "the peer state needs a human's answer — asking");
             inner.pending.push(Request {
                 id,
                 question,
@@ -1261,6 +1332,7 @@ fn change_question(
         },
         Change::RegenerateKey => text::Asked::RegenerateKey {
             instead_of_adopting: key_shown(snapshot) == KeyChange::Fresh,
+            phones: snapshot.is_some_and(|s| !s.phones.is_empty()),
         },
         Change::Edit { id, edit } => {
             let row = snapshot.and_then(|s| s.peers.iter().find(|row| row.peer.id == *id));
@@ -1276,28 +1348,21 @@ fn change_question(
     text::change_question(&asked, &agent.id, agent.name.as_deref(), origin, request)
 }
 
-fn system_question(
-    key: &SystemKey,
-    snapshot: &PeerSnapshot,
-    others: usize,
-    request: &str,
-) -> (text::Worded, String) {
+/// ★Written from `key` alone★ — what it shows is what a yes hands back.
+fn system_question(key: &SystemKey, others: usize, request: &str) -> (text::Worded, String) {
     match key {
-        SystemKey::AcceptList => {
-            let peers: Vec<TrustedPeer> =
-                snapshot.peers.iter().map(|row| row.peer.clone()).collect();
-            (
-                text::accept_list_question(
-                    matches!(snapshot.status, PeerStatus::ListCorrupt(_)),
-                    &peers,
-                    snapshot.network.as_ref(),
-                    request,
-                ),
-                "accept the trusted list as it is now".to_string(),
-            )
-        }
-        SystemKey::Adopt(machine) => (
-            text::adopt_question(machine, others, request),
+        SystemKey::AcceptList(shown) => (
+            text::accept_list_question(
+                shown.corrupt,
+                &shown.list.peers,
+                &shown.list.phones,
+                Some(&shown.list.network),
+                request,
+            ),
+            "accept the trusted list as it is now".to_string(),
+        ),
+        SystemKey::Adopt { machine, saved } => (
+            text::adopt_question(machine, others, saved, request),
             format!(
                 "adopt the identity saved under machine id {} (or start fresh)",
                 quote(machine)

@@ -1088,6 +1088,63 @@ describe('roster attach — continuing the same incarnation vs rebuilding for a 
     expect(got).toEqual([0, 1, 2, 0, 1, 2])
   })
 
+  // ADR-0555: the terminal of a phone took another size.
+  it('replayView draws the whole output of the same incarnation again, cleared only when it is here', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const order: string[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => order.push(`chunk:${chunk.seq}`), undefined, () => order.push('reset'))
+    t.output(AGENT, 1, 0)
+    t.output(AGENT, 1, 1)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(order).toEqual(['chunk:0', 'chunk:1'])
+
+    c.replayView(V1)
+    expect(t.replayCalls.length).toBe(2)
+    await Promise.resolve()
+    expect(order).toEqual(['chunk:0', 'chunk:1'])
+    for (const seq of [0, 1, 2]) t.output(AGENT, 1, seq)
+    t.marker(AGENT, 1, t.replayCalls[1].gen)
+    expect(order).toEqual(['chunk:0', 'chunk:1', 'reset', 'chunk:0', 'chunk:1', 'chunk:2'])
+    t.output(AGENT, 1, 3)
+    expect(order[order.length - 1]).toBe('chunk:3')
+  })
+
+  it('a reply to an older replay request settles nothing: the view waits for the output of the latest one', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const answers: Array<() => void> = []
+    t.replayGenImpl = (_agent, gen) => new Promise(resolve => answers.push(() => resolve(gen)))
+    const got: number[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))
+    // The first replay is in, its reply is still out — and the next request drops what came.
+    t.output(AGENT, 1, 0)
+    t.output(AGENT, 1, 1)
+    c.replayView(V1)
+    answers[0]()
+    await Promise.resolve()
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+
+    answers[1]()
+    await Promise.resolve()
+    for (const seq of [0, 1, 2]) t.output(AGENT, 1, seq)
+    t.marker(AGENT, 1, t.replayCalls[1].gen)
+    expect(got).toEqual([0, 1, 2])
+  })
+
+  it('replayView asks nothing for an unknown view or one that is detached', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    await c.subscribeOutput(V1, AGENT, () => {})
+    t.setState('reconnecting')
+    const asked = t.replayCalls.length
+    c.replayView(V1)
+    c.replayView('no-such-view')
+    expect(t.replayCalls.length).toBe(asked)
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+  })
+
   // ★Why clearing must not happen at request time★: right after a daemon restart the attach goes out but the replay is refused; had the screen been cleared then, the slot would stay empty forever.
   it('when the attached replay fails, it does not ask to clear the screen (the previous incarnation\'s screen stays)', async () => {
     vi.useFakeTimers()
@@ -1699,6 +1756,27 @@ describe('old-gen success marker after a buffer overflow (arriving before the ba
       vi.useRealTimers()
     }
   })
+
+  it('nor does the reply of the overflowed request when it comes only now', async () => {
+    vi.useFakeTimers()
+    try {
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const answers: Array<() => void> = []
+      t.replayGenImpl = (_agent, gen) => new Promise(resolve => answers.push(() => resolve(gen)))
+      await c.subscribeOutput(V1, AGENT, () => {})
+      const big = new Uint8Array(1024 * 1024)
+      for (let seq = 0; seq < 5; seq++) t.output(AGENT, 1, seq, big)
+      answers[0]()
+      await vi.advanceTimersByTimeAsync(0)
+      t.marker(AGENT, 1, t.replayCalls[0].gen)
+      expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(t.replayCalls.length).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 // ── FIX-6: after myGen settles, failure(G)→success(G) arriving before the backoff → flush + backoff cleaned up ──────────
@@ -2183,6 +2261,67 @@ describe('peer state and peer commands', () => {
 })
 
 // ── close ───────────────────────────────────────────────────────────────────────────
+// ADR-0554: a phone was given another PC. The shell sends `down` first, then this, then the new link.
+describe('the link stands for another daemon', () => {
+  it('takes the screen and the place in the output of every view, so the same agent id is read from its start', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const got: number[] = []
+    const onReset = vi.fn()
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7 }] } })
+    await c.subscribeOutput(V1, AGENT, chunk => got.push(chunk.seq), undefined, onReset)
+    await Promise.resolve()
+    t.output(AGENT, 7, 0)
+    t.output(AGENT, 7, 1)
+    t.marker(AGENT, 7, 1n)
+    expect(got).toEqual([0, 1])
+
+    t.setState('down')
+    expect(onReset).not.toHaveBeenCalled()
+    t.control({ DaemonReplaced: {} })
+    expect(onReset).toHaveBeenCalledTimes(1)
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+
+    // The other daemon happens to use the same marker: without the reset its first two frames would be taken for seen ones.
+    t.setState('connected')
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7 }] } })
+    await Promise.resolve()
+    t.output(AGENT, 7, 0)
+    t.output(AGENT, 7, 1)
+    t.marker(AGENT, 7, 2n)
+    expect(got).toEqual([0, 1, 0, 1])
+  })
+
+  it('tells its listeners, until they are released', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const heard = vi.fn()
+    const release = c.onDaemonReplaced(heard)
+    t.control({ DaemonReplaced: {} })
+    release()
+    t.control({ DaemonReplaced: {} })
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it('a command that waited for the connection is not sent to the other daemon', async () => {
+    const t = new MockTransport('down')
+    const c = new ProtocolClient(t)
+    let connect = () => {}
+    t.ensureReadyImpl = () => new Promise<void>(resolve => (connect = resolve))
+    const refused = expect(c.busCommand('library.delete', { path: 'notes' } as never)).rejects.toThrow(/not sent/)
+    t.control({ DaemonReplaced: {} })
+    connect()
+    await refused
+    expect(t.sent).toEqual([])
+    // One asked afterwards goes out.
+    t.ensureReadyImpl = null
+    void c.busCommand('library.delete', { path: 'notes' } as never).catch(() => {})
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(t.sent).toHaveLength(1)
+  })
+})
+
 describe('close', () => {
   it('close() → pending reject + transport.close called + timers cleaned up', async () => {
     vi.useFakeTimers()
@@ -2442,6 +2581,45 @@ describe('seq continuity (ADR-0231) — live hold · flush starting point = max(
       warn.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  // ADR-0562
+  it('OutputLost → the live view asks for the replay again and goes on from what the ring still has; other agents are left alone', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const got: number[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    t.control({ OutputLost: { agent_id: 'another-agent' } })
+    expect(t.replayCalls.length).toBe(1)
+
+    t.control({ OutputLost: { agent_id: AGENT } })
+    expect(t.replayCalls.length).toBe(2)
+    expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+    await Promise.resolve() // the new gen settles
+    t.output(AGENT, 1, 1) // sent before the cut, here after the notice
+    for (const seq of [40, 41]) t.output(AGENT, 1, seq)
+    t.marker(AGENT, 1, t.replayCalls[1].gen, { replayFrom: 40 })
+    expect(c.getViewOutputState(V1)?.phase).toBe('live')
+    expect(got).toEqual([0, 40, 41])
+    t.output(AGENT, 1, 42)
+    expect(got).toEqual([0, 40, 41, 42])
+  })
+
+  it('OutputLost while a view buffers → it waits for a replay asked for after the notice', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const got: number[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))
+    t.control({ OutputLost: { agent_id: AGENT } })
+    expect(t.replayCalls.length).toBe(2)
+    await Promise.resolve()
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(got).toEqual([])
+    t.marker(AGENT, 1, t.replayCalls[1].gen)
+    expect(got).toEqual([0])
   })
 
   it('the same disposal when the held bytes exceed the cap (1 MiB — smaller than the ring\'s 2 MiB)', async () => {

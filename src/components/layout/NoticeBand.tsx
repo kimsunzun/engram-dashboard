@@ -40,6 +40,7 @@ export default function NoticeBand({ severity, role, action, dismissLabel, onDis
   return (
     <div
       {...data}
+      data-notice-band=""
       role={role}
       className={`flex shrink-0 items-start gap-3 border-b px-3 py-1.5 text-[13px] leading-5 text-foreground first:border-t ${band}`}
     >

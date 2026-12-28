@@ -192,6 +192,7 @@ impl ConnectionCore {
             self.deliveries.clone(),
             Arc::clone(&self.locals),
             conn_id,
+            session.caller(),
             envelope,
             crate::command_delivery::ENTRANCE_SOCKET,
         ));
@@ -226,12 +227,13 @@ impl ConnectionCore {
         let request_id = reply.request_id;
         // The two causes differ in weight: "no place to attach" is a normal race (deadline passed first); "never delegated" is an impossible
         //   frame that would drown in the former's noise.
-        let refusal = match self.deliveries.complete(reply) {
+        let refusal = match self.deliveries.complete(conn_id, reply) {
             OutcomeLanding::Attached => {
                 tracing::debug!(conn = conn_id, %request_id, "attached the command outcome to its round trip");
                 return;
             }
             OutcomeLanding::NoSeat => "no round trip is waiting for this outcome — it may have passed its deadline, or nothing asked for it",
+            OutcomeLanding::NotAsked => "this command was not sent to this connection, and only the connection it was sent to answers it",
             OutcomeLanding::NotDelegated => "this daemon answers that command itself, so it never handed it to anyone and takes no outcome for it",
         };
         // Only the first is a warn, the rest debug (latch: `stray_outcome_warned` doc).

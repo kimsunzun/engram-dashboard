@@ -73,8 +73,8 @@ fn emit_resource_link_arg_for_tests() {
                  {n} candidates: [{listed}] (filtered out as non-resources by the content check: [{skipped}]). \
                  0 means tauri_build failed to produce the resource, so `[[bin]]` is also linked without a manifest \
                  (= even the release binary has no manifest). 2 or more means stale + new are linked \
-                 together, CVT1100 (duplicate resource type:VERSION) → LNK1123, and all 5 test targets of this package \
-                 break. Either way this build must not silently succeed. \
+                 together, CVT1100 (duplicate resource type:VERSION) → LNK1123, and every test target of this package \
+                 breaks. Either way this build must not silently succeed. \
                  ★If 0 appeared on a gnu target, that is the place to widen the `.rsrc` branch of `carries_resource_data`, \
                  not the place to strip the content check★ — stripping it makes the msvcrt stub a candidate \
                  again and the release build stops again."

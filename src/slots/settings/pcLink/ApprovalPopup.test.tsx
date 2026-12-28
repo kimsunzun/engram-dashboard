@@ -666,6 +666,12 @@ describe('buttons per kind (the tab\'s, in their dialog form)', () => {
     expect((document.activeElement as HTMLElement).textContent).toBe(plainNo)
   })
 
+  it('the adopt question offers no yes the daemon would refuse — its other answers stand', () => {
+    render(<ApprovalPopup />)
+    push([system('adopt', { popup: true, takes_yes: false })])
+    expect(answers()).toEqual([t('peers.startFresh'), t('peers.notThisRun')])
+  })
+
   it('none of them is filled or takes the accent — nothing invites an unread press (ADR-0549 decision 3)', () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
@@ -777,7 +783,7 @@ describe('the window', () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     render(
-      <Modal testId="above" labelledBy="above-title">
+      <Modal onBack="must-answer" testId="above" labelledBy="above-title">
         <p id="above-title">above</p>
       </Modal>,
     )

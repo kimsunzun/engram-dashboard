@@ -165,6 +165,9 @@ import type { AgentInfo, Capabilities } from '../../api/types'
 import { useViewStore } from '../../store/viewStore'
 import { rectsFor } from './testing/rects'
 import { __resetUiMetricsReportForTest } from './uiMetricsReport'
+import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import { phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkState'
+import { letGoOfHandle, longPress, mainPointer, rightClick } from '../../device/testing/finger'
 
 // When a leaf mounts it sends the area frame metrics once per webview (module state) — cleared every time so test order does not decide whether it was reported.
 beforeEach(() => {
@@ -1466,5 +1469,115 @@ describe('ViewLayoutRenderer — language switch', () => {
     expect(document.querySelector('[data-slot-menu-flyout="container:slot.newContent"]')).toBe(flyout)
     expect(screen.getByText('에이전트 트리 열기')).toBeTruthy() // hangul-ok
     expect(screen.queryByText('New content')).toBeNull()
+  })
+})
+
+describe('the slot menu by finger', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  const more = () => screen.queryByRole('button', { name: 'More actions' })
+  const usage = contentSlotNode('s1', { type: 'usage', show_claude: true, show_codex: true })
+
+  it('a filled slot shows ⋮, which opens the slot menu and closes it again; an empty slot and a mouse have none', () => {
+    mainPointer('mouse')
+    const { unmount } = render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    expect(more()).toBeNull()
+    unmount()
+    mainPointer('finger')
+    render(<ViewLayoutRenderer node={slotNode('s0', null)} focusedSlotId={null} viewIdOverride="v1" />)
+    expect(more()).toBeNull()
+    cleanup()
+    render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    const press = () => {
+      fireEvent.pointerDown(more()!)
+      fireEvent.mouseDown(more()!)
+      fireEvent.click(more()!, { detail: 1 })
+    }
+    press()
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    press()
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it.each<SlotContent>([
+    { type: 'agent', agent_id: 'gone' },
+    { type: 'agent_list' },
+    { type: 'usage', show_claude: true, show_codex: true },
+    { type: 'reference_graph' },
+    { type: 'settings', tab: 'pc_connection' },
+    { type: 'library', number: 1 },
+    { type: 'agent_presets', agent_id: 'gone' },
+    { type: 'of a later version' } as unknown as SlotContent,
+  ])('⋮ stands above the slot, outside all it draws: $type', content => {
+    mainPointer('finger')
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', content)} focusedSlotId={null} viewIdOverride="v1" />)
+    // Its size is the shared icon button's under a finger (`touch.css`).
+    expect(borderOf('s1').style.inset).toBe('48px 0 0')
+    expect(more()!.parentElement).toBe(frameOf('s1'))
+    cleanup()
+    mainPointer('mouse')
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', content)} focusedSlotId={null} viewIdOverride="v1" />)
+    expect(borderOf('s1').style.inset).toBe('0px')
+  })
+
+  it('with no PC added, an agent slot has [Add PC] under its ⋮ and an empty slot has it alone', () => {
+    mainPointer('finger')
+    usePhoneLinkStore.setState({ link: phoneState({ pc: null }) })
+    try {
+      render(<ViewLayoutRenderer node={slotNode('s1', 'a1')} focusedSlotId={null} viewIdOverride="v1" />)
+      expect(borderOf('s1').contains(screen.getByTestId('no-pc-add'))).toBe(true)
+      expect(borderOf('s1').style.inset).toBe('48px 0 0')
+      expect(more()).not.toBeNull()
+      cleanup()
+      render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId={null} viewIdOverride="v1" />)
+      expect(screen.getByTestId('no-pc-add')).toBeTruthy()
+      expect(more()).toBeNull()
+    } finally {
+      cleanup()
+      usePhoneLinkStore.setState({ link: null })
+    }
+  })
+
+  it.each<SlotContent>([{ type: 'library', number: 1 }, { type: 'reference_graph' }, { type: 'agent_presets', agent_id: 'gone' }])(
+    'a slot that only reads the PC says so when there is none: $type',
+    content => {
+      const node = contentSlotNode('s1', content)
+      usePhoneLinkStore.setState({ link: phoneState({ pc: null }) })
+      try {
+        const { rerender } = render(<ViewLayoutRenderer node={node} focusedSlotId={null} viewIdOverride="v1" />)
+        expect(borderOf('s1').contains(screen.getByTestId('no-pc-add'))).toBe(true)
+        act(() => usePhoneLinkStore.setState({ link: phoneState() }))
+        rerender(<ViewLayoutRenderer node={node} focusedSlotId={null} viewIdOverride="v1" />)
+        expect(screen.queryByTestId('no-pc-added')).toBeNull()
+      } finally {
+        cleanup()
+        usePhoneLinkStore.setState({ link: null })
+      }
+    },
+  )
+
+  it('a long press on text to read or a field keeps the selection of the system; elsewhere, with a mouse, and by touch beside a mouse, the menu opens', () => {
+    mainPointer('finger')
+    render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    const text = frameOf('s1').appendChild(document.createElement('p'))
+    text.setAttribute('data-touch-selects', '')
+    expect(longPress(text).defaultPrevented).toBe(false)
+    expect(letGoOfHandle(text).defaultPrevented).toBe(false)
+    expect(longPress(frameOf('s1').appendChild(document.createElement('textarea'))).defaultPrevented).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(longPress(screen.getByTestId('usage-slot')).defaultPrevented).toBe(true)
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    cleanup()
+    render(<ViewLayoutRenderer node={usage} focusedSlotId={null} viewIdOverride="v1" />)
+    const again = frameOf('s1').appendChild(document.createElement('p'))
+    again.setAttribute('data-touch-selects', '')
+    expect(rightClick(again)).toBe(false)
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).toBeNull()
+    mainPointer('mouse')
+    expect(longPress(again).defaultPrevented).toBe(true)
+    expect(screen.queryByRole('menu')).not.toBeNull()
   })
 })

@@ -11,7 +11,7 @@
 //!   startup failure.**
 //!
 //! ★The caller passes the log folder — this module does not find it itself★: the data folder layout belongs to the daemon `data_dir` and
-//!   the shell `discovery` (copy)'s `DataLayout`, both depend on this crate, so calling it from here would make a cycle
+//!   the shell `data_layout` (copy)'s `DataLayout`, both depend on this crate, so calling it from here would make a cycle
 //! (leaf crate invariant — lib.rs header, tenancy condition ②). This module owns only the file name convention inside the received folder
 //!   (`<kind>-<UTC>-<pid>.log`) and the `%TEMP%` fallback location.
 //!

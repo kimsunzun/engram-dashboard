@@ -1,21 +1,18 @@
 //! Webview environment — the data folder and browser arguments ([`WebviewEnv`]) the WebView windows of this shell process use (TRD S21-storage §4).
-//! - Windows with the same data folder must have the same environment options — a violating window gets `Ok` from `build()` but no OS window appears (the ghost window of ADR-0054). So all window-creating code passes through [`WebviewEnv::finish`], whose value comes from the one-per-shell instance. The config-declared window (main) is no exception: Tauri is left not to create it (`"create": false` in `tauri.conf.json`) and boot step 8 creates it with `from_config` and hands it to this finishing step (`state::placement`).
+//! - Windows with the same data folder must have the same environment options — a violating window gets `Ok` from `build()` but no OS window appears (the ghost window of ADR-0054). So all window-creating code passes through [`WebviewEnv::finish`], whose value comes from the one-per-shell instance. The config-declared window (main) is no exception: Tauri is left not to create it (`"create": false` in `tauri.conf.json`) and boot step 8 creates it with `from_config` and hands it to this finishing step (`pc::windows::placement`).
 //! - The finishing step decides the four environment options (folder · browser arguments · extensions · scrollbar style) — the four wry 0.55.1 `webview2` `create_environment` puts into the environment. Three are always pinned to the same values; only the folder cannot be cleared by the builder, so on fallback to the default folder the config window declaration's `dataDirectory` would remain — hence this module's test looks at the config.
 //! - The folder is decided once per process: `<data root>\webview` if writable, else no folder is passed and Tauri's default (`LocalData/<identifier>`) is used with a warn (not a stop — TRD §6 D8). It is not asked per window — a changed answer between windows would give one process different folders. When the whole data root is unusable the reason shows inside the window after it comes up, as a daemon connection failure (ADR-0134 decision 4 · ADR-0135).
 //! - The checked folder and the passed folder are the same absolute path: the data root may be relative (`ENGRAM_DATA_DIR` is used as is), and what WebView2 resolves a relative path against was not checked — a relative path could diverge the checked and used folders.
 //! - The window background, first theme and first UI language ([`Backdrop`]) are attached by the finishing step too — not an environment option but a per-window value (that window's effective theme); since all window-creating code passes here, it is taken as an argument and attached without omission.
-//! - The OS frame (title bar · buttons) is lifted by the finishing step too: on an OS where the app draws the title bar · window buttons (platform `drawn_buttons` of `window::caption_style`) it is `decorations(false)` · `shadow(true)` (TRD S26-window-chrome §8-1) — in one place, not per window, and not in the window declaration of `tauri.conf.json` (this module's test looks at the config).
 // ADR-0054
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use engram_dashboard_platform::window::{self as os, CaptionStyle};
 use tauri::webview::ScrollBarStyle;
 use tauri::window::Color;
 use tauri::{Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
 
-use crate::discovery::DataLayout;
 use crate::theme::{EffectiveThemes, UiTheme, DEFAULT_THEME};
 use crate::ui_text::Lang;
 
@@ -24,9 +21,10 @@ use crate::ui_text::Lang;
 pub(crate) const WEBVIEW2_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
 
-type WriteCheck = fn(&Path) -> Result<(), String>;
+/// The write check of the data folder — gets an absolute path; `Err` = why it cannot be used. A folder that does not exist yet must pass if it can be made (a fresh install has none).
+pub(crate) type WriteCheck = fn(&Path) -> Result<(), String>;
 
-/// The window · webview background and the page's first theme painted when creating a window — what is seen before the shell's decided theme arrives over IPC. The window background is a color erased when the window is shown (`crate::first_paint` — shown after first paint, but possibly earlier by the time limit), and if the webview background is not painted WebView2's default white shows through before the page paints. Without the embedded first theme, the page draws once with the dark default (`src/theme/bootTheme.ts`).
+/// The window · webview background and the page's first theme painted when creating a window — what is seen before the shell's decided theme arrives over IPC. The window background is a color erased when the window is shown (`crate::pc::windows::first_paint` — shown after first paint, but possibly earlier by the time limit), and if the webview background is not painted WebView2's default white shows through before the page paints. Without the embedded first theme, the page draws once with the dark default (`src/theme/bootTheme.ts`).
 /// When newly building a transparent window, revive the branch that does not paint: painted, tauri-runtime-wry 2.11.3 fills the bottom of a transparent window with that color (`draw_surface` in `window/windows.rs` — it discards alpha) and the window becomes opaque (source reading).
 pub(crate) enum Backdrop {
     /// Paint that theme's page background color ([`UiTheme::page_background`]) and embed `data-theme` with an initialization script running before the page script — using the theme window `label` last painted in this webview ([`THEME_MEMORY_PREFIX`]) if present, else `theme`. Likewise `<html lang>` — the language that window last applied ([`LANG_MEMORY_PREFIX`]) if `en` or `ko`, else `lang`.
@@ -52,14 +50,14 @@ impl Backdrop {
 }
 
 /// Head of the key under which the theme a window last painted is written into that webview's `sessionStorage` (window label appended). The frontend writes it whenever it attaches a theme (`src/theme/themeMemory.ts`) and the initialization script reads it first on a reload (F5 · HMR full reload) — that script is frozen to the theme at window creation, so reloading a window whose theme changed afterward would draw once with the old theme.
-/// Must have the same spelling as `THEME_KEY_PREFIX` of `src/theme/themeMemory.ts` — if they diverge memory is silently not found (this module's test reads that file and compares). Do not change it to `localStorage`: it persists across runs, but popout labels are new each run (run marker · in-run sequence number not reused — `commands::popout::popup_label`), so one key per popout would pile up forever; the ≈2⁻³² chance of the next run reusing a label is no reason to inherit someone else's theme. `sessionStorage` is separate per top-level browsing context by the HTML standard and survives reloads — [unverified — GUI] whether a new WebView2 window starts with empty storage (even if not, labels are not reused within a run, so a new window does not read someone else's key).
+/// Must have the same spelling as `THEME_KEY_PREFIX` of `src/theme/themeMemory.ts` — if they diverge memory is silently not found (this module's test reads that file and compares). Do not change it to `localStorage`: it persists across runs, but popout labels are new each run (run marker · in-run sequence number not reused — `layout::labels::popup_label`), so one key per popout would pile up forever; the ≈2⁻³² chance of the next run reusing a label is no reason to inherit someone else's theme. `sessionStorage` is separate per top-level browsing context by the HTML standard and survives reloads — [unverified — GUI] whether a new WebView2 window starts with empty storage (even if not, labels are not reused within a run, so a new window does not read someone else's key).
 pub(crate) const THEME_MEMORY_PREFIX: &str = "engram.theme.";
 
 /// Head of the key under which the UI language a window last applied is written into that webview's `sessionStorage` (window label appended). The frontend writes it after applying a language (`src/i18n/langMemory.ts`) and the initialization script reads it first, so a reload does not paint once in the creation-time language. Same storage choice and reasons as [`THEME_MEMORY_PREFIX`]; must have the same spelling as `LANG_KEY_PREFIX` of `src/i18n/langMemory.ts` (this module's test compares them).
 // ADR-0373
 pub(crate) const LANG_MEMORY_PREFIX: &str = "engram.lang.";
 
-/// Repaint the background of a window that is up with that theme — called per window when pushing the theme (`commands::settings`). Painting on the tao 0.35.3 side only writes the color and redraws (`InvalidateRect` + `UpdateWindow`) without touching window flags, so calling it on a window waiting hidden (a spare window — `commands::spare`) does not make it visible (source reading).
+/// Repaint the background of a window that is up with that theme — called per window when pushing the theme (`commands::settings`). Painting on the tao 0.35.3 side only writes the color and redraws (`InvalidateRect` + `UpdateWindow`) without touching window flags, so calling it on a window waiting hidden (a spare window — `pc::commands::spare`) does not make it visible (source reading).
 pub(crate) fn repaint<R: Runtime>(window: &WebviewWindow<R>, theme: UiTheme) {
     // The background is a color seen only before the page covers it, so it is no reason to make delivery (the theme notification) a failure — it is only left in the log.
     if let Err(e) = window.set_background_color(Some(color(theme))) {
@@ -111,11 +109,7 @@ pub(crate) struct WebviewEnv {
 }
 
 impl WebviewEnv {
-    pub(crate) fn resolve() -> Self {
-        Self::new(DataLayout::resolve().webview_dir(), fs_check)
-    }
-
-    fn new(dir: PathBuf, check: WriteCheck) -> Self {
+    pub(crate) fn new(dir: PathBuf, check: WriteCheck) -> Self {
         Self {
             dir,
             check,
@@ -130,7 +124,7 @@ impl WebviewEnv {
             .as_deref()
     }
 
-    /// Attach the webview environment options (folder · browser arguments · extensions · scrollbar style) and the background · first theme (`backdrop`) to the window builder and turn off the drop handler — all window-creating code passes before `build()`. Where the app draws window buttons it lifts the OS frame and keeps the shadow (module header). Values attached earlier to the builder (including what the config window got via `from_config`) are overwritten — except the folder (not attached on fallback). The initialization script is not overwritten but added after earlier ones.
+    /// Attach the webview environment options (folder · browser arguments · extensions · scrollbar style) and the background · first theme (`backdrop`) to the window builder and turn off the drop handler — all window-creating code passes before `build()`; a PC window comes through `pc::windows::caption_style::finish`, which wraps this and also takes the OS frame off. Values attached earlier to the builder (including what the config window got via `from_config`) are overwritten — except the folder (not attached on fallback). The initialization script is not overwritten but added after earlier ones.
     // hangul-ok-begin
     /// The folder is passed regardless of OS — whether that value is used is up to Tauri's platform implementation (CLAUDE.md 「플랫폼 중립」).
     // hangul-ok-end
@@ -139,7 +133,7 @@ impl WebviewEnv {
         builder: WebviewWindowBuilder<'a, R, M>,
         backdrop: Backdrop,
     ) -> WebviewWindowBuilder<'a, R, M> {
-        attach(builder, self.chosen_dir(), backdrop, os::caption_style())
+        attach(builder, self.chosen_dir(), backdrop)
     }
 }
 
@@ -152,8 +146,6 @@ trait EnvOptions: Sized {
     fn data_dir(self, dir: PathBuf) -> Self;
     fn background(self, color: Color) -> Self;
     fn init_script(self, script: String) -> Self;
-    fn decorated(self, on: bool) -> Self;
-    fn shadowed(self, on: bool) -> Self;
 }
 
 impl<'a, R: Runtime, M: Manager<R>> EnvOptions for WebviewWindowBuilder<'a, R, M> {
@@ -186,23 +178,9 @@ impl<'a, R: Runtime, M: Manager<R>> EnvOptions for WebviewWindowBuilder<'a, R, M
     fn init_script(self, script: String) -> Self {
         self.initialization_script(script)
     }
-
-    fn decorated(self, on: bool) -> Self {
-        self.decorations(on)
-    }
-
-    // Keep the shadow · rounded corners · 1 px border on a borderless window (Windows 11 — the look is QA S10). tao puts an invisible resize border around it (tao 0.35.3 `WM_NCCALCSIZE` · `calculate_insets_for_dpi`).
-    fn shadowed(self, on: bool) -> Self {
-        self.shadow(on)
-    }
 }
 
-fn attach<B: EnvOptions>(
-    builder: B,
-    dir: Option<&Path>,
-    backdrop: Backdrop,
-    caption: CaptionStyle,
-) -> B {
+fn attach<B: EnvOptions>(builder: B, dir: Option<&Path>, backdrop: Backdrop) -> B {
     let builder = builder
         .browser_args(WEBVIEW2_BROWSER_ARGS)
         .extensions(false)
@@ -215,17 +193,10 @@ fn attach<B: EnvOptions>(
         None => builder,
     };
     let Backdrop::Theme { label, theme, lang } = backdrop;
-    let builder = builder
+    builder
         .background(color(theme))
         .init_script(theme_script(&label, theme))
-        .init_script(lang_script(&label, lang));
-    // An OS where the app does not draw buttons (macOS's share — none for now) leaves the OS frame as is (TRD S26-window-chrome §7-11).
-    // ADR-0303
-    if caption.drawn_buttons {
-        builder.decorated(false).shadowed(true)
-    } else {
-        builder
-    }
+        .init_script(lang_script(&label, lang))
 }
 
 // Check after converting to an absolute path (module header) — if it cannot be converted, it falls back the same as an unusable folder.
@@ -258,19 +229,6 @@ fn choose(dir: &Path, check: impl FnOnce(&Path) -> Result<(), String>) -> Option
     }
 }
 
-/// Does not create the folder (if it was created to try, it is undone) — the folder is created by Tauri when it creates the window.
-fn fs_check(dir: &Path) -> Result<(), String> {
-    crate::discovery::check_data_dir_writable(dir).map_err(webview_reason)
-}
-
-// Take out only the failure reason — that error's text (「extract to a writable location」) is a remedy for the data root and does not suit the webview folder. The path is carried by the log's `dir` field.
-fn webview_reason(e: crate::discovery::DiscoveryError) -> String {
-    match e {
-        crate::discovery::DiscoveryError::DataDirUnwritable { reason, .. } => reason,
-        other => other.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -278,17 +236,6 @@ mod tests {
     use tauri::utils::config::{ScrollBarStyle, WindowConfig};
 
     use super::*;
-
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "engram-webview-env-{tag}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     // ── Decision ──
 
@@ -365,38 +312,6 @@ mod tests {
         assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
     }
 
-    // ── Production check (discovery) as is ──
-
-    #[test]
-    fn real_check_chooses_an_existing_dir() {
-        let root = scratch("ok");
-        let dir = root.join("webview");
-        std::fs::create_dir(&dir).unwrap();
-        assert_eq!(
-            WebviewEnv::new(dir.clone(), fs_check).chosen_dir(),
-            Some(dir.as_path())
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_fallback_reason_is_the_cause_without_the_data_root_advice() {
-        let reason = webview_reason(crate::discovery::DiscoveryError::DataDirUnwritable {
-            path: "R/webview".into(),
-            reason: "access denied (test)".into(),
-        });
-        assert_eq!(reason, "access denied (test)");
-    }
-
-    #[test]
-    fn real_check_falls_back_when_a_file_sits_in_the_folder_spot() {
-        let root = scratch("file");
-        let dir = root.join("webview");
-        std::fs::write(&dir, b"not a folder").unwrap();
-        assert_eq!(WebviewEnv::new(dir, fs_check).chosen_dir(), None);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     // ── What the finishing step attaches ──
 
     #[derive(Debug, PartialEq)]
@@ -409,8 +324,6 @@ mod tests {
         DataDir(PathBuf),
         Background(Color),
         InitScript(String),
-        Decorations(bool),
-        Shadow(bool),
     }
 
     #[derive(Default)]
@@ -451,27 +364,6 @@ mod tests {
             self.0.push(Attached::InitScript(script));
             self
         }
-
-        fn decorated(mut self, on: bool) -> Self {
-            self.0.push(Attached::Decorations(on));
-            self
-        }
-
-        fn shadowed(mut self, on: bool) -> Self {
-            self.0.push(Attached::Shadow(on));
-            self
-        }
-    }
-
-    /// An OS where the app draws window buttons (every OS for now — platform `caption_style`).
-    const DRAWN: CaptionStyle = CaptionStyle {
-        drawn_buttons: true,
-        leading_inset: 0.0,
-    };
-
-    /// Lift the OS frame and keep the shadow (TRD S26-window-chrome §8-1).
-    fn frameless() -> [Attached; 2] {
-        [Attached::Decorations(false), Attached::Shadow(true)]
     }
 
     fn common() -> Vec<Attached> {
@@ -505,57 +397,17 @@ mod tests {
         let mut with_dir = common();
         with_dir.push(Attached::DataDir(dir.clone()));
         with_dir.extend(painted_dark("main"));
-        with_dir.extend(frameless());
         assert_eq!(
-            attach(Recorder::default(), Some(&dir), dark("main"), DRAWN).0,
+            attach(Recorder::default(), Some(&dir), dark("main")).0,
             with_dir
         );
         let mut fallback = common();
         fallback.extend(painted_dark("main"));
-        fallback.extend(frameless());
         assert_eq!(
-            attach(Recorder::default(), None, dark("main"), DRAWN).0,
+            attach(Recorder::default(), None, dark("main")).0,
             fallback,
             "even when falling back to the default folder, the drop handler is turned off"
         );
-    }
-
-    /// If the app draws window buttons, lift the OS frame and keep the shadow; an OS that does not (macOS's share — none for now) leaves it as is (TRD S26-window-chrome §7-11 · §8-1).
-    #[test]
-    fn the_os_frame_is_dropped_only_where_the_app_draws_the_caption_buttons() {
-        let drawn = attach(Recorder::default(), None, dark("slot-popup-3"), DRAWN).0;
-        assert!(
-            drawn.ends_with(&frameless()),
-            "the shadow is left after the frame is removed: {drawn:?}"
-        );
-
-        let native = CaptionStyle {
-            drawn_buttons: false,
-            leading_inset: 72.0,
-        };
-        let kept = attach(Recorder::default(), None, dark("slot-popup-3"), native).0;
-        assert!(
-            !kept
-                .iter()
-                .any(|a| matches!(a, Attached::Decorations(_) | Attached::Shadow(_))),
-            "{kept:?}"
-        );
-    }
-
-    /// The OS frame is decided in one place, the finishing step — a config window declaration writing `decorations` · `shadow` would make two sources (TRD S26-window-chrome §8-1). Config JSON cannot carry comments, so the reason is here.
-    #[test]
-    fn config_windows_leave_the_os_frame_to_finish() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        for value in conf["app"]["windows"].as_array().unwrap() {
-            for key in ["decorations", "shadow"] {
-                assert!(
-                    value.get(key).is_none(),
-                    "window {} key {key}",
-                    value["label"]
-                );
-            }
-        }
     }
 
     #[test]
@@ -569,14 +421,13 @@ mod tests {
             painted.push(Attached::Background(expected));
             painted.push(Attached::InitScript(theme_script("slot-popup-3", theme)));
             painted.push(Attached::InitScript(lang_script("slot-popup-3", Lang::Ko)));
-            painted.extend(frameless());
             let backdrop = Backdrop::Theme {
                 label: "slot-popup-3".to_owned(),
                 theme,
                 lang: Lang::Ko,
             };
             assert_eq!(
-                attach(Recorder::default(), None, backdrop, DRAWN).0,
+                attach(Recorder::default(), None, backdrop).0,
                 painted,
                 "{theme:?}"
             );

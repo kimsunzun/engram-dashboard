@@ -1,5 +1,7 @@
-//! Refused knocks — PCs that tried to link without being on the trusted list. The accept gate records each refusal here: the list is
-//!   state for `peer.list` and the app (rows a human adds or ignores), and the refusal log is throttled.
+//! Refused knocks — PCs and phones that tried to link without being on the trusted list. The accept gate records each refusal here: the
+//!   list is state for `peer.list` and the app (rows a human adds or ignores), and the refusal log is throttled. ★What asked ([`Visitor`])
+//!   comes from the protocol the link came in on★, never from anything the other side says, and a row is one key on one protocol: a key that
+//!   tried both has two, and ignoring one leaves the other.
 //!
 //! ★One time-window budget for every refusal line, not one per PC★ (ADR-0310 D9 per-kind batches, ADR-0346 d5 repeated identical failures):
 //!   the first refusal in a [`LOG_WINDOW`] is logged, the rest of that window are counted and folded into the next line with how many
@@ -11,7 +13,7 @@
 //! ★Ignored PCs★ ([`Knocks::ignore`], ADR-0506): kept until the daemon restarts (memory only). Their refusals are still logged by the
 //!   budget but record no row and ask no ring; only a `peer.ignore` call adds to the set, never the network, and adding the PC drops it.
 
-// ADR-0390, ADR-0506
+// ADR-0390, ADR-0506, ADR-0552
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -20,18 +22,36 @@ use super::id::PeerId;
 
 /// Refusals within this after a logged one are folded into the next line.
 pub(crate) const LOG_WINDOW: Duration = Duration::from_secs(60);
-/// PCs remembered in the list.
+/// PCs and phones remembered in the list.
 pub(crate) const MAX_KNOCKS: usize = 32;
 /// Distinct PCs counted per window — past it the count stops growing, so the logged number is a lower bound.
 pub(crate) const MAX_FOLDED_PCS: usize = 1024;
-/// PCs ignored per daemon run.
+/// PCs and phones ignored per daemon run.
 pub(crate) const MAX_IGNORED: usize = 256;
 /// The network rings the change signal at most this often ([`NetRing`]).
 pub(crate) const NET_RING_MIN: Duration = Duration::from_secs(2);
 
-/// One refused PC.
+/// What asked to link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Visitor {
+    Pc,
+    Phone,
+}
+
+impl Visitor {
+    /// Its word in `peer.list` and in the log.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Pc => "pc",
+            Self::Phone => "phone",
+        }
+    }
+}
+
+/// One refused PC or phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Knock {
+    pub(crate) visitor: Visitor,
     pub(crate) id: PeerId,
     /// Refusals this run.
     pub(crate) count: u64,
@@ -45,7 +65,7 @@ pub(crate) struct Knock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) line: LogLine,
-    /// A row was added or refreshed — false for an ignored or a listed PC.
+    /// A row was added or refreshed — false for an ignored one and where the caller wanted none.
     pub(crate) recorded: bool,
 }
 
@@ -63,7 +83,7 @@ pub(crate) enum LogLine {
 pub(crate) enum NotIgnored {
     /// No row has that ID.
     NoRow,
-    /// The PC is on the trusted list (a row left by a refusal that raced its add).
+    /// It is on the trusted list (a row left by a refusal that raced its add).
     Listed,
     /// [`MAX_IGNORED`] PCs are ignored already.
     Full,
@@ -78,25 +98,26 @@ struct Window {
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Knocks {
-    by_id: HashMap<PeerId, Knock>,
+    rows: HashMap<(Visitor, PeerId), Knock>,
     window: Option<Window>,
-    ignored: HashSet<PeerId>,
+    ignored: HashSet<(Visitor, PeerId)>,
 }
 
 impl Knocks {
-    /// Records a refusal of `id` — logged by the one budget; a row unless that PC is ignored or `listed` (on the trusted list, read
-    ///   by the caller under this list's lock).
+    /// Records a refusal of `id` — logged by the one budget; a row unless it is ignored or gets none (`no_row`: it is on the trusted list,
+    ///   read by the caller under this list's lock, or its kind may not link at all now).
     pub(crate) fn knock(
         &mut self,
+        visitor: Visitor,
         id: PeerId,
         now: Instant,
         wall: SystemTime,
-        listed: bool,
+        no_row: bool,
     ) -> Refusal {
         // ADR-0506 decision 4: an ignored PC's refusal is still logged, but it records no row (and so asks no ring).
-        let recorded = !listed && !self.ignored.contains(&id);
+        let recorded = !no_row && !self.ignored.contains(&(visitor, id));
         if recorded {
-            self.remember(id, now, wall);
+            self.remember(visitor, id, now, wall);
         }
         let line = match &mut self.window {
             Some(window) if now.saturating_duration_since(window.start) < LOG_WINDOW => {
@@ -122,26 +143,27 @@ impl Knocks {
         Refusal { line, recorded }
     }
 
-    fn remember(&mut self, id: PeerId, now: Instant, wall: SystemTime) {
-        if let Some(knock) = self.by_id.get_mut(&id) {
+    fn remember(&mut self, visitor: Visitor, id: PeerId, now: Instant, wall: SystemTime) {
+        if let Some(knock) = self.rows.get_mut(&(visitor, id)) {
             knock.count += 1;
             knock.last_at = wall;
             knock.last = now;
             return;
         }
-        if self.by_id.len() >= MAX_KNOCKS {
+        if self.rows.len() >= MAX_KNOCKS {
             let oldest = self
-                .by_id
+                .rows
                 .iter()
                 .min_by_key(|(_, k)| k.last)
-                .map(|(id, _)| *id);
+                .map(|(row, _)| *row);
             if let Some(oldest) = oldest {
-                self.by_id.remove(&oldest);
+                self.rows.remove(&oldest);
             }
         }
-        self.by_id.insert(
-            id,
+        self.rows.insert(
+            (visitor, id),
             Knock {
+                visitor,
                 id,
                 count: 1,
                 first_at: wall,
@@ -151,17 +173,23 @@ impl Knocks {
         );
     }
 
-    /// The remembered PCs, most recent first.
+    /// The remembered ones, most recent first.
     pub(crate) fn list(&self) -> Vec<Knock> {
-        let mut knocks: Vec<Knock> = self.by_id.values().cloned().collect();
+        let mut knocks: Vec<Knock> = self.rows.values().cloned().collect();
         knocks.sort_by(|a, b| b.last.cmp(&a.last));
         knocks
     }
 
-    /// Ignores the PC of a row until the daemon restarts: its row goes and its later refusals record none. Nothing changes when no row
-    ///   has that ID, the PC is `listed` (read by the caller under this list's lock) or the set is full.
-    pub(crate) fn ignore(&mut self, id: &PeerId, listed: bool) -> Result<(), NotIgnored> {
-        if !self.by_id.contains_key(id) {
+    /// Ignores the PC or phone of a row until the daemon restarts: its row goes and its later refusals record none. Nothing changes when no
+    ///   such row has that ID, it is `listed` (read by the caller under this list's lock) or the set is full.
+    pub(crate) fn ignore(
+        &mut self,
+        visitor: Visitor,
+        id: &PeerId,
+        listed: bool,
+    ) -> Result<(), NotIgnored> {
+        let row = (visitor, *id);
+        if !self.rows.contains_key(&row) {
             return Err(NotIgnored::NoRow);
         }
         if listed {
@@ -171,25 +199,64 @@ impl Knocks {
         if self.ignored.len() >= MAX_IGNORED {
             return Err(NotIgnored::Full);
         }
-        self.by_id.remove(id);
-        self.ignored.insert(*id);
+        self.rows.remove(&row);
+        self.ignored.insert(row);
         Ok(())
     }
 
-    /// Forgets a PC — it was added to the list: its row goes and an ignore of it ends.
+    /// Forgets a key — it was added to one of the lists: its rows go and an ignore of it ends, on both protocols.
     pub(crate) fn forget(&mut self, id: &PeerId) {
-        self.by_id.remove(id);
-        self.ignored.remove(id);
+        self.rows.retain(|(_, row), _| row != id);
+        self.end_ignore(id);
     }
 
     /// Ends an ignore of `id` — a row it has stays.
     pub(crate) fn end_ignore(&mut self, id: &PeerId) {
-        self.ignored.remove(id);
+        self.ignored.retain(|(_, ignored)| ignored != id);
     }
 
-    /// The PCs ignored this run.
-    pub(crate) fn ignored(&self) -> Vec<PeerId> {
+    /// What is ignored this run.
+    pub(crate) fn ignored(&self) -> Vec<(Visitor, PeerId)> {
         self.ignored.iter().copied().collect()
+    }
+}
+
+/// When the links with other PCs lost their rights this run, on a counter of its own: "Connect with other PCs" going off ends all of them, a removal
+///   that PC's. ★A link stands only while nothing ended it since it was let in★ — what the list and the switch say at the moment someone looks is
+///   not enough: off and on again, or removed and added again, may both have passed before the look.
+/// The caller publishes the narrowed state first and records the end after; a link's number is drawn before the state is asked.
+// ADR-0390 d4, ADR-0552 decision 5
+#[derive(Debug, Default)]
+pub(crate) struct PcCuts {
+    now: u64,
+    off: u64,
+    removed: HashMap<PeerId, u64>,
+}
+
+impl PcCuts {
+    /// The number of a link let in now.
+    pub(crate) fn now(&self) -> u64 {
+        self.now
+    }
+
+    pub(crate) fn switched_off(&mut self) {
+        self.now += 1;
+        self.off = self.now;
+    }
+
+    pub(crate) fn removed(&mut self, id: PeerId) {
+        self.now += 1;
+        self.removed.insert(id, self.now);
+    }
+
+    /// The switch has not been off since `since`.
+    pub(crate) fn on_since(&self, since: u64) -> bool {
+        self.off <= since
+    }
+
+    /// Nothing ended a link of `id` that was let in at `since`.
+    pub(crate) fn stands(&self, id: &PeerId, since: u64) -> bool {
+        self.on_since(since) && self.removed.get(id).map_or(true, |at| *at <= since)
     }
 }
 
@@ -269,24 +336,26 @@ mod tests {
         let t = Instant::now();
         let wall = SystemTime::now();
         assert_eq!(
-            knocks.knock(id(1), t, wall, false).line,
+            knocks.knock(Visitor::Pc, id(1), t, wall, false).line,
             LogLine::Now { folded: 0, pcs: 0 }
         );
         assert_eq!(
             knocks
-                .knock(id(1), t + Duration::from_secs(1), wall, false)
+                .knock(Visitor::Pc, id(1), t + Duration::from_secs(1), wall, false)
                 .line,
             LogLine::Fold
         );
         assert_eq!(
             knocks
-                .knock(id(2), t + Duration::from_secs(30), wall, false)
+                .knock(Visitor::Pc, id(2), t + Duration::from_secs(30), wall, false)
                 .line,
             LogLine::Fold,
             "another PC shares the window"
         );
         assert_eq!(
-            knocks.knock(id(1), t + LOG_WINDOW, wall, false).line,
+            knocks
+                .knock(Visitor::Pc, id(1), t + LOG_WINDOW, wall, false)
+                .line,
             LogLine::Now { folded: 2, pcs: 2 }
         );
         let list = knocks.list();
@@ -304,6 +373,7 @@ mod tests {
         let lines = (0..100u8)
             .filter(|n| {
                 logged(knocks.knock(
+                    Visitor::Pc,
                     id(*n),
                     t + Duration::from_millis(u64::from(*n)),
                     wall,
@@ -313,7 +383,9 @@ mod tests {
             .count();
         assert_eq!(lines, 1);
         assert_eq!(
-            knocks.knock(id(200), t + LOG_WINDOW, wall, false).line,
+            knocks
+                .knock(Visitor::Pc, id(200), t + LOG_WINDOW, wall, false)
+                .line,
             LogLine::Now {
                 folded: 99,
                 pcs: 99
@@ -328,11 +400,29 @@ mod tests {
         let t = Instant::now();
         let wall = SystemTime::now();
         for n in 0..MAX_KNOCKS as u8 {
-            knocks.knock(id(n), t + Duration::from_secs(u64::from(n)), wall, false);
+            knocks.knock(
+                Visitor::Pc,
+                id(n),
+                t + Duration::from_secs(u64::from(n)),
+                wall,
+                false,
+            );
         }
         // PC 0 knocks again — now PC 1 is the least recent.
-        knocks.knock(id(0), t + Duration::from_secs(100), wall, false);
-        knocks.knock(id(200), t + Duration::from_secs(101), wall, false);
+        knocks.knock(
+            Visitor::Pc,
+            id(0),
+            t + Duration::from_secs(100),
+            wall,
+            false,
+        );
+        knocks.knock(
+            Visitor::Pc,
+            id(200),
+            t + Duration::from_secs(101),
+            wall,
+            false,
+        );
         let list = knocks.list();
         assert_eq!(list.len(), MAX_KNOCKS);
         assert!(list.iter().any(|k| k.id == id(0)));
@@ -347,9 +437,9 @@ mod tests {
         let mut knocks = Knocks::default();
         let t = Instant::now();
         let wall = SystemTime::now();
-        let first = knocks.knock(id(1), t, wall, false);
+        let first = knocks.knock(Visitor::Pc, id(1), t, wall, false);
         assert!(logged(first) && first.recorded);
-        let folded = knocks.knock(id(2), t + Duration::from_secs(1), wall, false);
+        let folded = knocks.knock(Visitor::Pc, id(2), t + Duration::from_secs(1), wall, false);
         assert_eq!(
             folded,
             Refusal {
@@ -357,7 +447,7 @@ mod tests {
                 recorded: true
             }
         );
-        let again = knocks.knock(id(2), t + Duration::from_secs(2), wall, false);
+        let again = knocks.knock(Visitor::Pc, id(2), t + Duration::from_secs(2), wall, false);
         assert!(again.recorded, "a refreshed row is a change too");
         assert_eq!(
             knocks
@@ -376,11 +466,11 @@ mod tests {
         let mut knocks = Knocks::default();
         let t = Instant::now();
         let wall = SystemTime::now();
-        knocks.knock(id(1), t, wall, false);
-        knocks.knock(id(2), t, wall, false);
-        assert_eq!(knocks.ignore(&id(1), false), Ok(()));
+        knocks.knock(Visitor::Pc, id(1), t, wall, false);
+        knocks.knock(Visitor::Pc, id(2), t, wall, false);
+        assert_eq!(knocks.ignore(Visitor::Pc, &id(1), false), Ok(()));
         assert!(knocks.list().iter().all(|k| k.id != id(1)), "its row went");
-        let later = knocks.knock(id(1), t + LOG_WINDOW, wall, false);
+        let later = knocks.knock(Visitor::Pc, id(1), t + LOG_WINDOW, wall, false);
         assert_eq!(
             later,
             Refusal {
@@ -391,13 +481,15 @@ mod tests {
         );
         assert!(knocks.list().iter().all(|k| k.id != id(1)));
         assert_eq!(
-            knocks.ignore(&id(1), false),
+            knocks.ignore(Visitor::Pc, &id(1), false),
             Err(NotIgnored::NoRow),
             "no row to ignore"
         );
         knocks.forget(&id(1));
         assert!(
-            knocks.knock(id(1), t + LOG_WINDOW, wall, false).recorded,
+            knocks
+                .knock(Visitor::Pc, id(1), t + LOG_WINDOW, wall, false)
+                .recorded,
             "added (then removed): rows again"
         );
     }
@@ -408,17 +500,46 @@ mod tests {
         let mut knocks = Knocks::default();
         let t = Instant::now();
         let wall = SystemTime::now();
-        assert!(!knocks.knock(id(1), t, wall, true).recorded);
+        assert!(!knocks.knock(Visitor::Pc, id(1), t, wall, true).recorded);
         assert!(knocks.list().is_empty());
         assert_eq!(
-            knocks.ignore(&id(1), true),
+            knocks.ignore(Visitor::Pc, &id(1), true),
             Err(NotIgnored::NoRow),
             "no row first"
         );
-        knocks.knock(id(1), t, wall, false);
-        assert_eq!(knocks.ignore(&id(1), true), Err(NotIgnored::Listed));
+        knocks.knock(Visitor::Pc, id(1), t, wall, false);
+        assert_eq!(
+            knocks.ignore(Visitor::Pc, &id(1), true),
+            Err(NotIgnored::Listed)
+        );
         assert_eq!(knocks.list().len(), 1, "its row stays");
         assert!(knocks.ignored().is_empty());
+    }
+
+    /// ADR-0552: a row is one key on one protocol — an agent may ignore PCs, never a phone, and a PC's row must not hide the phone's.
+    #[test]
+    fn a_key_that_knocked_on_both_protocols_has_two_rows_and_adding_it_ends_both() {
+        let mut knocks = Knocks::default();
+        let t = Instant::now();
+        let wall = SystemTime::now();
+        knocks.knock(Visitor::Pc, id(1), t, wall, false);
+        knocks.knock(Visitor::Phone, id(1), t, wall, false);
+        assert_eq!(knocks.ignore(Visitor::Pc, &id(1), false), Ok(()));
+        assert_eq!(
+            knocks.list().iter().map(|k| k.visitor).collect::<Vec<_>>(),
+            [Visitor::Phone]
+        );
+        assert!(
+            knocks.knock(Visitor::Phone, id(1), t, wall, false).recorded,
+            "only the PC is ignored"
+        );
+        assert_eq!(
+            knocks.ignore(Visitor::Pc, &id(1), false),
+            Err(NotIgnored::NoRow),
+            "a phone's row is not a PC's"
+        );
+        knocks.forget(&id(1));
+        assert!(knocks.list().is_empty() && knocks.ignored().is_empty());
     }
 
     /// ADR-0506 decision 4: the 256th ignore is taken, the 257th refused with nothing changed — no eviction.
@@ -435,23 +556,41 @@ mod tests {
             })
             .collect();
         for pc in &pcs[..MAX_IGNORED] {
-            knocks.knock(*pc, t, wall, false);
-            assert_eq!(knocks.ignore(pc, false), Ok(()));
+            knocks.knock(Visitor::Pc, *pc, t, wall, false);
+            assert_eq!(knocks.ignore(Visitor::Pc, pc, false), Ok(()));
         }
         let last = pcs[MAX_IGNORED];
-        knocks.knock(last, t, wall, false);
-        assert_eq!(knocks.ignore(&last, false), Err(NotIgnored::Full));
+        knocks.knock(Visitor::Pc, last, t, wall, false);
+        assert_eq!(
+            knocks.ignore(Visitor::Pc, &last, false),
+            Err(NotIgnored::Full)
+        );
         assert!(knocks.list().iter().any(|k| k.id == last), "its row stays");
-        let ignored: HashSet<PeerId> = knocks.ignored().into_iter().collect();
+        let ignored: HashSet<PeerId> = knocks.ignored().into_iter().map(|(_, id)| id).collect();
         assert_eq!(
             ignored,
             pcs[..MAX_IGNORED].iter().copied().collect::<HashSet<_>>(),
             "all 256 still ignored — none evicted"
         );
         assert!(
-            !knocks.knock(pcs[0], t, wall, false).recorded,
+            !knocks.knock(Visitor::Pc, pcs[0], t, wall, false).recorded,
             "the first one is still ignored"
         );
+    }
+
+    #[test]
+    fn a_pcs_link_stands_until_its_removal_or_the_switch_going_off() {
+        let mut cuts = PcCuts::default();
+        let first = cuts.now();
+        assert!(cuts.stands(&id(1), first));
+        cuts.removed(id(1));
+        assert!(!cuts.stands(&id(1), first), "added again or not");
+        assert!(cuts.stands(&id(2), first), "another PC's stays");
+        let second = cuts.now();
+        assert!(cuts.stands(&id(1), second), "let in after the removal");
+        cuts.switched_off();
+        assert!(!cuts.stands(&id(1), second) && !cuts.stands(&id(2), first));
+        assert!(!cuts.on_since(second) && cuts.on_since(cuts.now()));
     }
 
     #[test]

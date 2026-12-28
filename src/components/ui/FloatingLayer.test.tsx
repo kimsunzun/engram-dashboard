@@ -47,7 +47,7 @@ const px = (v: string) => parseInt(v, 10)
 describe('FloatingLayer — goes with its tab', () => {
   const inTab = (shown: boolean, onTabHidden?: () => void) => (
     <TabShownContext value={shown}>
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" onTabHidden={onTabHidden}>
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" onTabHidden={onTabHidden}>
         item
       </FloatingLayer>
     </TabShownContext>
@@ -77,7 +77,7 @@ describe('FloatingLayer — goes with its tab', () => {
 describe('FloatingLayer — where it renders', () => {
   it('renders in the document body, outside the caller\'s DOM, by default', () => {
     const { container } = render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
         item
       </FloatingLayer>,
     )
@@ -87,7 +87,7 @@ describe('FloatingLayer — where it renders', () => {
 
   it('portal={false} renders in the caller\'s DOM', () => {
     const { container } = render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} portal={false} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} portal={false} role="menu">
         item
       </FloatingLayer>,
     )
@@ -97,7 +97,7 @@ describe('FloatingLayer — where it renders', () => {
   it('passes attributes through and hands the element to the caller\'s ref', () => {
     const ref = createRef<HTMLDivElement>()
     render(
-      <FloatingLayer ref={ref} anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" data-engram-overlay="1" className="look">
+      <FloatingLayer onBack="not-a-layer" ref={ref} anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" data-engram-overlay="1" className="look">
         item
       </FloatingLayer>,
     )
@@ -110,7 +110,7 @@ describe('FloatingLayer — where it renders', () => {
 describe('FloatingLayer — placement and cap', () => {
   it('is fixed at the placement computed from its measured size (flipped above a point near the bottom)', () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 780 }} role="menu" style={{ position: 'static' }}>
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 780 }} role="menu" style={{ position: 'static' }}>
         item
       </FloatingLayer>,
     )
@@ -123,7 +123,7 @@ describe('FloatingLayer — placement and cap', () => {
   it('a full-height anchor gives the box the area\'s top and height', () => {
     const area = { left: 600, top: 40, right: 1000, bottom: 760 }
     render(
-      <FloatingLayer anchor={{ kind: 'fullHeight', rect: area, side: 'left', area }} gap={0} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'fullHeight', rect: area, side: 'left', area }} gap={0} role="menu">
         card
       </FloatingLayer>,
     )
@@ -136,7 +136,7 @@ describe('FloatingLayer — placement and cap', () => {
     const slot = { left: 100, top: 300, right: 500, bottom: 500 }
     const area = { left: 0, top: 0, right: 1000, bottom: 800 }
     render(
-      <FloatingLayer anchor={{ kind: 'fullHeight', rect: slot, side: 'right', area }} gap={0} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'fullHeight', rect: slot, side: 'right', area }} gap={0} role="menu">
         card
       </FloatingLayer>,
     )
@@ -146,7 +146,7 @@ describe('FloatingLayer — placement and cap', () => {
 
   it('is capped at the boundary less the margin on each side, and scrolls inside', () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} boundary={{ left: 100, top: 50, right: 500, bottom: 350 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} boundary={{ left: 100, top: 50, right: 500, bottom: 350 }} role="menu">
         item
       </FloatingLayer>,
     )
@@ -158,7 +158,7 @@ describe('FloatingLayer — placement and cap', () => {
 
   it('a tooltip takes no pointer and is clipped at the cap', () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} tooltip role="tooltip">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} tooltip role="tooltip">
         tip
       </FloatingLayer>,
     )
@@ -172,12 +172,12 @@ describe('FloatingLayer — placement and cap', () => {
 describe('FloatingLayer — placing again', () => {
   it('when the anchor moves', () => {
     const { rerender } = render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
         item
       </FloatingLayer>,
     )
     rerender(
-      <FloatingLayer anchor={{ kind: 'point', x: 300, y: 10 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 300, y: 10 }} role="menu">
         item
       </FloatingLayer>,
     )
@@ -186,7 +186,7 @@ describe('FloatingLayer — placing again', () => {
 
   it('when its own size changes without a render (the size observer)', () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
         item
       </FloatingLayer>,
     )
@@ -199,7 +199,7 @@ describe('FloatingLayer — placing again', () => {
 
   it('when the window is resized (the default boundary and the cap follow)', () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
         item
       </FloatingLayer>,
     )
@@ -217,7 +217,7 @@ describe('FloatingLayer — first focus', () => {
   it('focuses the element marked data-autofocus once the box is shown, not while it is still hidden for measuring', () => {
     const seen: string[] = []
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
         <input aria-label="field" data-autofocus="" onFocus={() => seen.push(box().style.visibility)} />
       </FloatingLayer>,
     )
@@ -229,7 +229,7 @@ describe('FloatingLayer — first focus', () => {
     render(
       <>
         <button type="button">outside</button>
-        <FloatingLayer anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
+        <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
           <input aria-label="field" data-autofocus="" />
         </FloatingLayer>
       </>,
@@ -247,7 +247,7 @@ describe('FloatingLayer — default look', () => {
   // It renders under the document body, which sets no font or color: without this the box shows the browser's 16px black text.
   it('sets the UI font, 12px and the theme text color', () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
         item
       </FloatingLayer>,
     )
@@ -258,7 +258,7 @@ describe('FloatingLayer — default look', () => {
 
   it("the caller's style wins over the default look", () => {
     render(
-      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
+      <FloatingLayer onBack="not-a-layer" anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
         item
       </FloatingLayer>,
     )

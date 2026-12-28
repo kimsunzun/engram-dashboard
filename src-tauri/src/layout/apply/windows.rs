@@ -1,6 +1,7 @@
 use super::notices::{announce, tabs_payload};
 use super::ports::{
     LabelSource, LayoutEvents, SpareClaim, SubscriptionSync, WindowHost, WindowTabsPayload,
+    ONE_WINDOW,
 };
 use crate::layout::manager::{ViewManager, WindowLabel};
 use crate::layout::types::ViewSnapshot;
@@ -8,18 +9,22 @@ use crate::layout::LayoutState;
 
 // ── The handover part of the four new-window places ─────────────
 //
-// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_settings_popout`) ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
+// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_settings_popout`) take the label here before they change the model, so a host that opens no window refuses them with nothing changed (ADR-0558). They ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
 // ADR-0299
 
-// The new window's label: the handed-over prewarm window's if any, otherwise a new one from the issuer. (TRD S21-slot-docking §3-9)
+// The new window's label: the handed-over prewarm window's if any, otherwise a new one from the issuer (TRD S21-slot-docking §3-9). `Err` = this host opens no window.
 pub(super) fn new_window_label(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
-) -> (WindowLabel, Option<SpareClaim>) {
-    match host.claim_spare() {
+) -> Result<(WindowLabel, Option<SpareClaim>), String> {
+    // ADR-0558
+    if !host.can_open() {
+        return Err(ONE_WINDOW.to_owned());
+    }
+    Ok(match host.claim_spare() {
         Some(claim) => (claim.label.clone(), Some(claim)),
         None => (labels.next_label(), None),
-    }
+    })
 }
 
 // The opened window could not be put into the model: a handed-over prewarm window is taken back and a newly built window is closed. ★Do not reap the handed-over window with `close`★: it always closes, discarding a sound prewarm window and forcing a rebuild (take back only with the claim ticket). (TRD §3-9 I27)
@@ -104,7 +109,7 @@ pub fn create_window(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
 ) -> Result<NewWindow, String> {
-    let (label, claim) = new_window_label(host, labels);
+    let (label, claim) = new_window_label(host, labels)?;
     host.open(&label)?;
 
     let inserted = state

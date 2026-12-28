@@ -33,6 +33,21 @@ pub(crate) const MARKS: Marks = Marks {
     low_frames: 256,
 };
 
+/// Where a phone's subscription ends while the PC's app views the same agent and so sets its speed: a whole replay (the agent ring's 4,096
+///   events, 2 MiB) and a live share. Alone, a phone pauses its agent long before.
+// ADR-0563
+pub(crate) const PHONE_ENDS_AT: Backlogged = Backlogged {
+    bytes: 2 * 1024 * 1024 + MARKS.high_bytes,
+    frames: 4_096 + MARKS.high_frames,
+};
+
+/// An amount counted and not yet written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Backlogged {
+    pub(crate) bytes: usize,
+    pub(crate) frames: usize,
+}
+
 /// Takes a transition: its step number, which grows with each, and whether the subscription is now behind.
 type Report = Arc<dyn Fn(u64, bool) + Send + Sync>;
 
@@ -76,6 +91,12 @@ impl OutputBacklog {
             backlog: self.clone(),
             bytes,
         }
+    }
+
+    /// Whether ★either★ measure is at `limit` or above it.
+    pub(crate) fn reaches(&self, limit: Backlogged) -> bool {
+        let state = sync::lock(&self.state);
+        state.bytes >= limit.bytes || state.frames >= limit.frames
     }
 
     fn change(&self, change: impl FnOnce(&mut State)) {
@@ -129,4 +150,4 @@ impl Drop for BacklogPermit {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
