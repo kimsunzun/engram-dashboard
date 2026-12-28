@@ -4,9 +4,9 @@ Items from `../../refactoring/shell-survey-2026-12-28/` that change nothing on t
 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
-| 1 | One body per layout write: a click and an LLM command run the same code (`layout/apply/slots.rs`, `tabs.rs`) | modules A2 | `v0.5.0/refactor/layout-one-write` | under way |
-| 2 | A forgotten slot kind fails the compiler or a test: one table on the page, one test in the shell | extensibility F1, F2, F4 | - | - |
-| 3 | The bus command table leaves `layout/`; a test holds what `layout/` may import | modules A1 | - | needs a sentence in ADR-0155 |
+| 1 | One body per layout write: a click and an LLM command run the same code (`layout/apply/slots.rs`, `tabs.rs`) | modules A2 | `v0.5.0/refactor/layout-one-write` | merged 2026-12-28 (8ccee9476) |
+| 2 | A forgotten slot kind fails the compiler or a test: one table on the page, one test in the shell | extensibility F1, F2, F4 | `v0.5.0/refactor/slot-kind-table`, merged into the branch of item 7 | with item 7 |
+| 3 | The bus command table leaves `layout/`; a test holds what `layout/` may import | modules A1 | `v0.5.0/refactor/shell-bus-module` | under way |
 | 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | - | - |
 | 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | - | - |
 | 6 | Agent `manager.rs`: creation and activation in files of their own | `refactor-survey-2026-12-27.md` L1 (T-334) | - | - |
@@ -15,7 +15,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
-| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F2, F3 | `v0.5.0/refactor/popup-behaviour` | under way |
+| 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | built and reviewed (ADR-0566); full CI and the look in the app follow |
 | 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | after item 1 |
 | 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | - | - |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
