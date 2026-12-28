@@ -19,6 +19,29 @@ const TERMINAL_FOREGROUND = '#ececec'
 /** Rows kept in view under the cursor: an input box has a border and a status line below it. */
 const ROWS_UNDER_CURSOR = 3
 
+/** The size of the slot is taken after it rested this long, so a drag changes neither side. */
+// ADR-0564 · ADR-0562
+const RESIZE_REST_MS = 50
+
+/**
+ * What xterm is told of a Windows console: grown rows are added empty at the bottom instead of pulled out of the scrollback, as the console itself does. The build number is fixed, not
+ * the real one: below 21376 xterm turns reflow off and guesses which lines are wrapped.
+ */
+// ADR-0564
+const WINDOWS_CONSOLE = { backend: 'conpty', buildNumber: 21376 } as const
+
+/** Runs `change` once xterm has parsed the bytes it already has. A throw inside a write callback stops xterm's parser for good, so none leaves it. */
+// ADR-0564
+function whenParsed(terminal: Terminal, change: () => void): void {
+  terminal.write('', () => {
+    try {
+      change()
+    } catch (e) {
+      console.error('[TerminalSlot] terminal size not changed:', e)
+    }
+  })
+}
+
 interface TerminalSlotProps {
   /** Subscription key (ADR-0046) = slot id; two slots with the same agentId get independent subscriptions and progress. */
   viewId: string
@@ -42,12 +65,18 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The phase the subscription last announced — the basis of the overlay below; taken as the subscription decided it, not re-derived from registry·connection state (one control surface — ADR-0046 §5).
   const [phase, setPhase] = useState<ViewPhase | null>(null)
+  // The same phase for `changeSize`, which runs outside a render.
+  const phaseRef = useRef<ViewPhase | null>(null)
+  /** Counts the replays that started; a size step of before one is void after it (`changeSize`). */
+  const replayRoundRef = useRef(0)
+  /** `gone` below, for `changeSize` too. */
+  const goneRef = useRef(false)
 
   useEffect(() => {
     agentIdRef.current = agentId
   }, [agentId])
 
-  const { agent, connected, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
+  const { agent, gone, connected, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
   // 0 = not known yet.
   const listedCols = phone ? (agent?.cols ?? 0) : 0
   const listedRows = phone ? (agent?.rows ?? 0) : 0
@@ -56,11 +85,45 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
 
   // ★Input-blocking condition = curtain-raising condition★: the curtain (SlotUnavailableVeil) is pointer-events-none, so an xterm that kept focus keeps eating keys even with it up; blocking on exit alone lets input keep going out from a disconnected or subscription-dead slot behind a "gone" screen, and the failure is swallowed and seen as no response.
   useEffect(() => { unavailableRef.current = agentUnavailable }, [agentUnavailable])
+  useEffect(() => { goneRef.current = gone }, [gone])
 
-  const sendSize = (aid: string, terminal: Terminal) => {
-    if (phone) return
-    // Rejection sink — resize is fire-and-forget (Resize has no request_id), and a dead or disconnected slot stays mounted with its observers alive (ADR-0148).
-    void agentClient.resizePty(aid, terminal.cols, terminal.rows).catch(() => {})
+  // ★There are two unmeasurable branches★ — display:none (caught via offsetParent; ADR-0056 keep-alive) and a shown box with **even one axis** of width·height collapsed to 0. FitAddon divides the parent's computed width·height by the cell size xterm measured from the font,
+  //   so a collapsed axis is pressed to the floor (2 columns · 1 row), and computed values under display:none are not real layout (measured, WebView2: a cell mounted hidden has computed width·height "100%", so fit() read 100px and produced 11×6;
+  //   a cell visible then hidden keeps its previous grid because nobody calls fit() while hidden).
+  // ★So the dimensions themselves are not inspected★: that grid cannot be told from a normal one by value, and after fit() cols/rows are neither 0 nor NaN (`@xterm/addon-fit` contract) — no outlier marker; so both branches drop out before fit().
+  // An unmeasurable slot keeps its size and the PTY its own — a rule common to the xterm-based peers surveyed (docs/research/hidden-tab-terminal-subscription-survey-2026-09-25.md).
+  // ☐ Not caught: a visible slot with a sound box whose cell size is still 0 — fit() is a no-op so the previous dimensions go out; no retry, the next layout or visibility event fixes it.
+  const measurable = () => {
+    const container = containerRef.current
+    if (!container || container.offsetParent === null) return false
+    const box = container.getBoundingClientRect()
+    return box.width > 0 && box.height > 0
+  }
+
+  // ADR-0564 ── The one step that gives the terminal the slot's size ─────────────────────────────
+  // ★Promise: the slot's size reaches xterm and the PTY here, together, and nowhere else★ (T-149) — a Windows console redraws its whole screen after a size change, and a `fit()` or a `resizePty` beside this step puts that redraw over old lines.
+  //   When one side cannot change, neither does; the next event that lifts the obstacle runs the step again. Only a terminal whose agent is gone is fitted alone: no console is left to redraw.
+  // ★The one exception is the `fit()` at mount★: nothing is drawn yet, so no line can be lost, and without facts from an older daemon it is what sizes the terminal.
+  // Every guard is read when the bytes of before are parsed, not when the step is asked for: until then the slot can be hidden, cut off, or show another agent.
+  // A size sent while a replay is awaited would change the PTY under bytes made for the old size, so the step after that replay does it. A replay that failed for good ('error') is not awaited: the living agent still has to learn the size.
+  // If two visible slots view the same agent, the last sender wins.
+  const changeSize = () => {
+    const terminal = terminalRef.current
+    const fitAddon = fitAddonRef.current
+    if (!terminal || !fitAddon) return
+    const round = replayRoundRef.current
+    whenParsed(terminal, () => {
+      const aid = agentIdRef.current
+      if (terminalRef.current !== terminal || round !== replayRoundRef.current || !aid) return
+      if (agentClient.connectionState !== 'connected' || !measurable()) return
+      const agentGone = goneRef.current
+      const now = phaseRef.current
+      if (now === null || now === 'buffering' || (now === 'detached' && !agentGone)) return
+      fitAddon.fit()
+      if (agentGone) return
+      // Rejection sink — resize is fire-and-forget (Resize has no request_id): an agent killed just before refuses it, and its slot stays mounted (ADR-0148).
+      void agentClient.resizePty(aid, terminal.cols, terminal.rows).catch(() => {})
+    })
   }
 
   const rowHeight = () => (containerRef.current?.offsetHeight ?? 0) / (terminalRef.current?.rows || 1)
@@ -101,12 +164,13 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       return !handleKeydown(e)
     })
     // ADR-0056: the WebGL renderer is not attached at mount — it moved to the visibility-linked effect (keep-alive hidden tabs keep their Terminal instance, but WebGL seats (browser hard cap 16) go only to visible slots).
+    // ADR-0564: the one exception to `changeSize`. Nothing is drawn yet, so no line can be lost; without facts from an older daemon this is what sizes the terminal its replay is drawn in.
     fitAddon?.fit()
     terminalRef.current = term
     fitAddonRef.current = fitAddon
 
     const ro = new ResizeObserver(entries => {
-      // ADR-0056: when hidden (tab keep-alive = display:none) the container collapses to size 0 and RO fires; fit() then computes minimum/garbage cols/rows and resizePty would propagate them to the PTY and break the agent layout.
+      // ADR-0056: when hidden (tab keep-alive = display:none) the container collapses to size 0 and RO fires; there is no size to take (`measurable`).
       //   Return early on the hidden signal and clear the pending timer. The signal is offsetParent===null (null with display:none on itself or any ancestor) — more robust than a collapsed contentRect 0 (no false positives from 1px · overflow residual size).
       const hidden =
         containerRef.current?.offsetParent === null ||
@@ -122,15 +186,12 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
         showCursor()
         return
       }
-      fitAddon.fit()
-      const aid = agentIdRef.current
-      if (!aid) return
-      // debounce 50ms — prevents firing IPC every frame during a drag
+      // ADR-0564: only the timer is started here — the terminal keeps its layout until the size rests.
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
       resizeTimerRef.current = setTimeout(() => {
         resizeTimerRef.current = null
-        sendSize(aid, term)
-      }, 50)
+        changeSize()
+      }, RESIZE_REST_MS)
     })
     ro.observe(containerRef.current)
     const scroller = scrollerRef.current
@@ -208,10 +269,8 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
             }
           }
         }
-        // So the newly attached GPU renderer draws the current buffer at once: visible, so fit()→PTY size propagation→refresh (no fit() while hidden — garbage dimensions).
-        fitAddonRef.current?.fit()
-        const aid = agentIdRef.current
-        if (aid) sendSize(aid, term)
+        // Visible again: the size this slot could not take while it was hidden. The refresh lets the newly attached GPU renderer draw the current buffer at once.
+        changeSize()
         // If rows===0 (before measurement etc.), refresh(0, -1) results and is meaningless/misbehaves → refresh only when rows>0.
         if (term.rows > 0) term.refresh(0, term.rows - 1)
       } catch (e) {
@@ -233,22 +292,6 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     return () => io.disconnect()
   }, [])
 
-  // Send the current dimensions to the PTY only when they can be measured; otherwise send nothing and the PTY keeps its last dimensions — a rule common to the xterm-based peers surveyed (docs/research/hidden-tab-terminal-subscription-survey-2026-09-25.md).
-  // ★There are two unmeasurable branches★ — display:none (caught via offsetParent) and a shown box with **even one axis** of width·height collapsed to 0. FitAddon divides the parent's computed width·height by the cell size xterm measured from the font,
-  //   so a collapsed axis is pressed to the floor (2 columns · 1 row), and computed values under display:none are not real layout (measured, WebView2: a cell mounted hidden has computed width·height "100%", so fit() read 100px and produced 11×6;
-  //   a cell visible then hidden keeps its previous grid because nobody calls fit() while hidden).
-  // ★So the dimensions themselves are not inspected★: that grid cannot be told from a normal one by value, and after fit() cols/rows are neither 0 nor NaN (`@xterm/addon-fit` contract) — no outlier marker; so it is split by **when to send** — both branches drop out before reaching fit().
-  // ★The RO callback and onReset are still looser than this decision★ (RO = only when both axes are 0 · onReset = offsetParent only) — a known gap for a one-axis-collapsed box, to be matched when the four send points are folded together (docs/tracking.md T-149). Do not loosen this decision back to match theirs.
-  // ☐ Not caught: a visible slot with a sound box whose cell size is still 0 — fit() is a no-op so the previous dimensions go out; no retry, the next layout or visibility event fixes it.
-  const sendSizeIfMeasurable = (aid: string, terminal: Terminal) => {
-    const container = containerRef.current
-    if (!container || container.offsetParent === null) return
-    const box = container.getBoundingClientRect()
-    if (box.width === 0 || box.height === 0) return
-    fitAddonRef.current?.fit()
-    sendSize(aid, terminal)
-  }
-
   useEffect(() => {
     const terminal = terminalRef.current
     if (!agentId || !terminal) return
@@ -257,6 +300,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     let cancelled = false
 
     terminal.reset() // C2: StrictMode duplicate prevention
+    phaseRef.current = null
     setPhase(null) // The phase of a new subscription is set again by that subscription's notification.
     const lastSeq = { current: -1 } // T-2/G-2: seq dedup (component defense — the client also dedups internally)
 
@@ -273,10 +317,13 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           if (chunk.tag !== FRAME_TAG_TERMINAL_BYTES) return
           terminal.write(chunk.bytes) // Decoding ends inside the client (transport encapsulation)
         },
-        // The screen is not touched on a phase — 'buffering' includes same-incarnation resume, so clearing there would flicker a briefly disconnected slot every time. The value is used only for the absent curtain decision.
+        // The screen is not touched on a phase — 'buffering' includes same-incarnation resume, so clearing there would flicker a briefly disconnected slot every time. The value is used only for the absent curtain and the size step.
         state => {
           if (cancelled) return
+          phaseRef.current = state
           setPhase(state)
+          // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect.
+          if (state === 'live' || state === 'error') changeSize()
           // The replay is written by now but not parsed: only after that the cursor is where the program left it.
           if (phone && state === 'live') terminal.write('', showCursor)
         },
@@ -286,12 +333,17 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           if (cancelled) return
           terminal.reset()
           lastSeq.current = -1
-          // ★A reattach is a different PTY★: the restored agent's PTY starts at the daemon spawn default (80×24) while this slot's xterm keeps its stretched dimensions (measured 137×25); going live out of step, the TUI (Ink) computes erase rows and column positions from the size it believes, and every update misses by a row and dozens of columns.
-          //   ★Do not move this propagation back into the subscription trigger above (the incarnation)★ — the failure mode is in the trigger comment below. Skipped while hidden (fit() on a collapsed container = minimum dimensions — RO comment); when visible again the visibility effect issues the same propagation.
-          if (containerRef.current?.offsetParent != null) {
-            fitAddonRef.current?.fit()
-            sendSize(agentId, terminal)
-          }
+        },
+        // ADR-0564: the bytes that follow were made for this size, so they are drawn at it; the slot's size comes after them ('live' above). `resize` acts at once, so it waits for the bytes of before.
+        // ADR-0555: a phone draws at the listed size.
+        pty => {
+          if (cancelled) return
+          replayRoundRef.current += 1
+          terminal.options.windowsPty = pty.conpty ? WINDOWS_CONSOLE : {}
+          if (phone) return
+          whenParsed(terminal, () => {
+            if (!cancelled) terminal.resize(pty.cols, pty.rows)
+          })
         },
       )
       .then(handle => {
@@ -300,12 +352,6 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           return
         }
         sub = handle
-        // Task1 (ADR-0036 carry-forward): propagate the initial size once right after subscribing. ResizeObserver rings once at observation start (for a rendered non-0 box) and afterwards only on size *change*, so an agent attaching to a slot whose size is already set
-        // never rings and the PTY stays at the spawn default (80×24) → the claude welcome box is drawn for 80 columns and breaks in a narrow slot. This fills that "initial once" gap (the gotty pattern; client-first (ttyd) is impossible because the ADR-0035 structure has the daemon not know the View).
-        // The fit() just before sending measures the box synchronously, so the latest cols/rows go out even if RO has not rung yet (RO fires at the next rendering step). resizePty is fire-and-forget (Resize has no request_id); a failure from a just-before kill is absorbed.
-        // ★Skip when it cannot be measured (ADR-0056 keep-alive)★: a subscription released in a hidden tab would send an untrustworthy fit() grid and overwrite the PTY dimensions a visible slot viewing the same agent had set.
-        //   When a hidden tab becomes visible the dimensions come from the visibility effect (fit()+resizePty in attachWebgl) and RO (a collapsed box growing to its real size). If WebGL attach fails the former drops out but RO remains — leaving the skipped conditions (display:none · a box with even one axis 0) is itself a box size change.
-        sendSizeIfMeasurable(agentId, terminal)
       })
       // A subscription failure (e.g. NotFound from a just-before kill) is absorbed to prevent an unhandled rejection.
       .catch(() => {})
@@ -316,7 +362,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       sub?.unsubscribe()
     }
     // ★The incarnation (epoch) is not in this trigger★: clearing the screen is onReset alone. Mixed in here, every span where the value wavers (re-spawn, daemon restart) would replace the whole subscription, so **before the replay arrives** the terminal.reset() above erases the screen (the daemon ring is already gone — no recovery),
-    //   and the replacement loses the incarnation marker so the rotation decision (protocolClient.observeRoster) cannot stand.
+    //   and the replacement loses the incarnation marker so the rotation decision (protocolClient.observeRoster, ADR-0164) cannot stand.
     // viewId included — it is the subscription key (ADR-0046) so a change resubscribes (in practice key=viewId so a slot swap is a remount).
   }, [viewId, agentId])
 
@@ -331,23 +377,12 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     agentClient.replayView(viewId)
   }, [viewId, agentId, listedCols, listedRows])
 
-  // Dimension re-propagation after reconnect ──────────────────────────────────────────────────────────────
-  // ADR-0195: a command that comes in while there is no socket is not queued and fails on the spot. resize is fire-and-forget, so that failure is swallowed with nowhere to resend: a divider drag in the reconnect window (measured 500ms~10s) never reaches the agent.
-  //   Instead of queueing, once the socket is up the dimensions are sent here once.
-  // ★Do not build this recovery by mixing connection state into the subscription trigger above★ — its failure mode is in the trigger comment above. This effect does not touch the subscription and only sends dimensions.
-  // ★It fires on a transition, not on a state★: connected can stay true for a whole session; only looking at the value goes wrong at **mount** and **agentId swap** (deps are just those two, and a repeat notification of the same value is filtered by setState).
-  //   The baseline is the value at mount, so a slot that came up attached sends nothing here.
-  // If the daemon restarted and the agent is gone, the refusal is one console warning line — noise touching neither state nor the re-request ladder (a reattach is issued by registry observation alone — ADR-0164).
-  // If two visible slots view the same agentId both fire — which remains on the PTY is undetermined (separate async round trips); the arbitration already exists in RO firing, and this effect adds one more trigger and no new class.
-  const wasConnectedRef = useRef(connected)
+  // A gone agent gets no replay, so nothing else fits its terminal: on mount, on a swap, when it ends, and after a reconnect (ADR-0564). Its phase is a trigger too: before the first one the step does nothing.
+  // ★A reconnect has no step of its own★: a living agent's reconnect ends in a replay, and the step after it sends the size that was lost without a socket (ADR-0195). Connection state must not enter the subscription trigger above for it either.
+  const detached = phase === 'detached'
   useEffect(() => {
-    const wasConnected = wasConnectedRef.current
-    wasConnectedRef.current = connected
-    if (!connected || wasConnected) return
-    const terminal = terminalRef.current
-    if (!agentId || !terminal) return
-    sendSizeIfMeasurable(agentId, terminal)
-  }, [connected, agentId])
+    if (connected && gone) changeSize()
+  }, [connected, gone, detached, agentId])
 
   useEffect(() => {
     const terminal = terminalRef.current

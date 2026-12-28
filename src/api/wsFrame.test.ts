@@ -89,10 +89,10 @@ describe('decodeOutputFrame', () => {
   })
 
   it('tag=255 (ADR-0046 replay boundary marker) is silently skipped (null) — does not throw, forward compatible (M0)', () => {
-    // Marker frame spec src-tauri sends: [tag=255][agentId:16][epoch:4][gen:8 BE][flags:1][replay_from:8 BE]
-    //   = 38 bytes. decodeOutputFrame does not consume markers (M2), so it must drop an unknown tag as null without an exception.
+    // Marker frame spec src-tauri sends: [tag=255][agentId:16][epoch:4][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE]
+    //   = 42 bytes. decodeOutputFrame does not consume markers (M2), so it must drop an unknown tag as null without an exception.
     //   Even if the length is at least the header (29), it is filtered at the tag gate (do not mistake it for a payload).
-    const marker = new ArrayBuffer(1 + 16 + 4 + 8 + 1 + 8)
+    const marker = new ArrayBuffer(1 + 16 + 4 + 8 + 1 + 8 + 2 + 2)
     const view = new DataView(marker)
     view.setUint8(0, 255)
     const idBytes = uuidToBytes(AGENT)
@@ -129,13 +129,15 @@ describe('peekFrameHeader · placeholder', () => {
   })
 })
 
-// ── replay boundary marker (the 38 bytes src-tauri replay_flight synthesizes — ADR-0046 · ADR-0226 bit2 · ADR-0231 head) ──
-const MARKER_LEN = 38
+// ── replay boundary marker (the 42 bytes src-tauri replay_flight synthesizes — ADR-0046 · ADR-0226 bit2 · ADR-0231 head · ADR-0564 terminal) ──
+const MARKER_LEN = 42
 function buildMarker(opts: {
   epoch: number
   gen: bigint
   flags: number
   replayFrom?: bigint
+  cols?: number
+  rows?: number
   length?: number
 }): ArrayBuffer {
   const buf = new ArrayBuffer(MARKER_LEN)
@@ -147,6 +149,8 @@ function buildMarker(opts: {
   view.setBigUint64(21, opts.gen, false)
   view.setUint8(29, opts.flags)
   view.setBigUint64(30, opts.replayFrom ?? 0n, false)
+  view.setUint16(38, opts.cols ?? 0, false)
+  view.setUint16(40, opts.rows ?? 0, false)
   return opts.length === undefined ? buf : buf.slice(0, opts.length)
 }
 
@@ -161,6 +165,7 @@ describe('decodeReplayMarker', () => {
       failed: false,
       continuesConversation: true,
       replayFrom: 0,
+      pty: null,
     })
     expect(decodeReplayMarker(buildMarker({ epoch: 7, gen: 42n, flags: 0x05 }))).toMatchObject({
       truncated: true,
@@ -176,10 +181,10 @@ describe('decodeReplayMarker', () => {
     )
   })
 
-  it('the length is 38 — 37-byte and old 30-byte markers are not markers', () => {
+  it('the length is 42 — a shorter marker is not a marker', () => {
     expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04 }))).not.toBeNull()
-    expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04, length: 37 }))).toBeNull()
-    expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04, length: 30 }))).toBeNull()
+    expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04, length: 41 }))).toBeNull()
+    expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04, length: 38 }))).toBeNull()
   })
 
   // ADR-0231: flush start point = max(last+1, replay head). If the field position (30..38 BE) is off, the head becomes a wrong value and
@@ -193,5 +198,14 @@ describe('decodeReplayMarker', () => {
       decodeReplayMarker(buildMarker({ epoch: 9, gen: 3n, flags: 0, replayFrom: 0x1_0000_0002n }))
         ?.replayFrom,
     ).toBe(0x1_0000_0002)
+  })
+
+  // ADR-0564
+  it('reads the terminal the replay was drawn on (cols 38..40, rows 40..42 BE, bit3 = a Windows console), and none for size zero', () => {
+    const at = (flags: number, cols: number, rows: number) =>
+      decodeReplayMarker(buildMarker({ epoch: 9, gen: 3n, flags, cols, rows }))?.pty
+    expect(at(0x08, 300, 36)).toEqual({ cols: 300, rows: 36, conpty: true })
+    expect(at(0x07, 300, 36)).toEqual({ cols: 300, rows: 36, conpty: false })
+    expect(at(0x02, 0, 0)).toBeNull()
   })
 })

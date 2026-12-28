@@ -283,8 +283,14 @@ describe('TerminalSlot — WebGL seat visibility coupling (ADR-0056)', () => {
   it('visible transition → WebglAddon created + loadAddon + fit() + refresh()', async () => {
     render(<TerminalSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
+    act(() => captured.onState!('live'))
+    vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 400))
+    // Not the one of the mount.
+    fitState.fit.mockClear()
 
     fireVisibility(true)
+    vi.restoreAllMocks()
 
     expect(webglState.instances).toHaveLength(1)
     expect(termState.loadAddon).toHaveBeenCalledWith(webglState.instances[0])

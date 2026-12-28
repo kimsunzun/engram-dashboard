@@ -1,5 +1,5 @@
-//! Pseudo-terminal rules that differ by OS — whether closing waits for unread output ([`CLOSE_NEEDS_DRAIN`]) — and a
-//! pseudo console whose one child starts from a command line given as is ([`spawn_console_line`]; Windows ConPTY).
+//! Pseudo-terminal rules that differ by OS — whether closing waits for unread output ([`CLOSE_NEEDS_DRAIN`]), whether it is a
+//! Windows console ([`IS_CONPTY`]) — and a pseudo console whose one child starts from a command line given as is ([`spawn_console_line`]; Windows ConPTY).
 //! Outside Windows that spawn answers `Unsupported`: [`crate::shell::launch_command`] makes a console line only for a
 //! Windows script shim, so no caller there has one to start.
 
@@ -27,6 +27,11 @@ mod windows;
 /// within 8–20 s (measured, S87) — end the writers first ([`crate::group::LeaderExitSweep`]). `false` elsewhere — closing a pty master does not wait on its reader (not measured
 /// here; development and CI run Windows only). [`PseudoConsole`]'s drop is such a close.
 pub const CLOSE_NEEDS_DRAIN: bool = cfg!(windows);
+
+/// Whether a pseudo-terminal here is a Windows console (ConPTY). After a size change such a console redraws its whole screen from
+/// the top row, and it pulls no line back out of the scrollback when the rows grow; the drawing side has to do the same.
+// ADR-0564
+pub const IS_CONPTY: bool = cfg!(windows);
 
 /// What [`spawn_console_line`] hands over — the console, its one child and the two pipe ends that talk to it.
 ///

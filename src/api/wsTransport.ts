@@ -11,6 +11,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
@@ -43,6 +44,7 @@ interface WsReplayEntry {
     epoch: number | undefined
     continuesConversation: boolean
     replayFrom: number
+    pty: PtyFacts | null
   }
   pending?: {
     gen: bigint
@@ -96,7 +98,7 @@ export class WsTransport implements Transport {
   //   ★There are two close triggers★ — `ReplayComplete` (success) · `SubscribeFailed` (failure boundary); both converge on `settleReplay`.
   //
   //   State (agentId →):
-  //    - inflight: the current unfinished (sent, awaiting boundary) request {gen, truncated(Ack), epoch(Ack), continuesConversation(Ack)}; undefined if none.
+  //    - inflight: the current unfinished (sent, awaiting boundary) request {gen, truncated(Ack), epoch(Ack), continuesConversation(Ack), replayFrom(Ack), pty(Ack)}; undefined if none.
   //    - pending: the next request merged during inflight {gen, waiters[]}, promoted at boundary close to send the Subscribe. A waiter is a resolve/reject pair — woken with a reject if the socket closes before ReplayComplete (handleClose, FIX-B).
   private wsReplay = new Map<string, WsReplayEntry>()
   private wsGenCounter = 0n
@@ -414,7 +416,7 @@ export class WsTransport implements Transport {
       if (!entry.pending) this.wsReplay.delete(agentId)
       return Promise.reject(e instanceof Error ? e : new Error(String(e)))
     }
-    entry.inflight = { gen, truncated: false, epoch: undefined, continuesConversation: false, replayFrom: 0 }
+    entry.inflight = { gen, truncated: false, epoch: undefined, continuesConversation: false, replayFrom: 0, pty: null }
     return Promise.resolve(gen)
   }
 
@@ -442,6 +444,7 @@ export class WsTransport implements Transport {
         replay_from?: number
         truncated: boolean
         continues_conversation?: boolean
+        pty?: PtyFacts | null
       }
       const entry = this.wsReplay.get(a.agent_id)
       if (entry?.inflight) {
@@ -450,6 +453,7 @@ export class WsTransport implements Transport {
         entry.inflight.continuesConversation = a.continues_conversation === true
         // ADR-0231: the replay head of the direct path (on the Tauri path the shell carries it on the marker). 0 if the field is absent — left undefined, the `Math.max` in flush would become NaN.
         entry.inflight.replayFrom = typeof a.replay_from === 'number' ? a.replay_from : 0
+        entry.inflight.pty = a.pty ?? null
       }
       return
     }
@@ -469,6 +473,7 @@ export class WsTransport implements Transport {
         failed: true,
         continuesConversation: false,
         replayFrom: entry.inflight.replayFrom,
+        pty: null,
       })
       return
     }
@@ -486,6 +491,7 @@ export class WsTransport implements Transport {
         failed: false,
         continuesConversation: done.continuesConversation,
         replayFrom: done.replayFrom,
+        pty: done.pty,
       })
     }
   }
@@ -501,6 +507,7 @@ export class WsTransport implements Transport {
       failed: boolean
       continuesConversation: boolean
       replayFrom: number
+      pty: PtyFacts | null
     },
   ): void {
     entry.inflight = undefined
@@ -516,6 +523,7 @@ export class WsTransport implements Transport {
           epoch: undefined,
           continuesConversation: false,
           replayFrom: 0,
+          pty: null,
         }
       } catch {
         // Send failure (disconnect) — cannot set up an in-flight. Waiters get the gen (the contract returns one) but the marker comes from the re-request the reconnect transition drives. The entry is reused on the next request.

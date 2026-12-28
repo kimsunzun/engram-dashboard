@@ -35,6 +35,7 @@ import type {
   OutputSubscription,
   QueuedInputListing,
   ReplayLiveInfo,
+  ReplayStartFn,
   RuntimeReading,
   PeerCommandName,
   SpawnAnswer,
@@ -50,6 +51,7 @@ import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindin
 import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import { pcOnlyRefusal } from './pcOnly'
 import type { InboundMessage, Transport } from './transport'
 import type {
@@ -100,6 +102,8 @@ interface HeldMarker {
   continuesConversation: boolean
   /** The head of this replay (the same field of the `InboundMessage` replayBoundary) — used as the flush starting point. */
   replayFrom: number
+  /** The terminal this replay was drawn on (the same field of the `InboundMessage` replayBoundary). */
+  pty: PtyFacts | null
 }
 
 // ── internal subscription state (per view, ADR-0046 F1) ──────────────────────────────────────────────
@@ -108,6 +112,7 @@ interface SubState {
   onChunk: (chunk: OutputChunk) => void
   onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void
   onReset?: ViewResetFn
+  onReplayStart?: ReplayStartFn
   phase: ViewPhase
   buffer: BufferedFrame[]
   bufferBytes: number
@@ -432,6 +437,7 @@ export class ProtocolClient implements AgentClient {
     failed: boolean
     continuesConversation: boolean
     replayFrom: number
+    pty: PtyFacts | null
   }): void {
     for (const st of this.viewsForAgent(m.agentId)) {
       this.evalMarker(st, m)
@@ -457,6 +463,7 @@ export class ProtocolClient implements AgentClient {
           failed: m.failed,
           continuesConversation: m.continuesConversation,
           replayFrom: m.replayFrom,
+          pty: m.pty,
         }
       }
       return
@@ -474,7 +481,7 @@ export class ProtocolClient implements AgentClient {
     }
     // A success marker adopts the epoch (flushToLive), so filter here — taking an old-generation/old-epoch replay's boundary as its own would flush an incomplete buffer.
     if (st.epoch !== undefined && m.epoch !== st.epoch) return
-    this.flushToLive(st, m.epoch, m.truncated, m.continuesConversation, m.replayFrom)
+    this.flushToLive(st, m.epoch, m.truncated, m.continuesConversation, m.replayFrom, m.pty)
   }
 
   private flushToLive(
@@ -483,6 +490,7 @@ export class ProtocolClient implements AgentClient {
     truncated: boolean,
     continuesConversation: boolean,
     replayFrom: number,
+    pty: PtyFacts | null,
   ): void {
     // Epoch adoption: settled with the success marker's epoch (passed the src-tauri decide_epoch filter — ADR-0046 amends ADR-0007 "epoch authority = SubscribeAck alone").
     st.epoch = epoch
@@ -492,6 +500,8 @@ export class ProtocolClient implements AgentClient {
       st.lastDeliveredSeq = -1
       st.onReset?.()
     }
+    // ADR-0564: before the first chunk, also for an empty replay.
+    if (pty) st.onReplayStart?.(pty)
     // Frames of other incarnations are dropped here: a buffer of a view attached with an unknown marker may hold late frames of the previous incarnation whose seq space overlaps (both from 0), so dedup cannot tell them apart.
     // Sort by seq ascending before flush (out-of-order defence): array order delivering a large seq first would raise the high-water and dedup would drop a small one.
     const ordered = st.buffer.filter((f) => f.epoch === epoch).sort((a, b) => a.seq - b.seq)
@@ -614,7 +624,7 @@ export class ProtocolClient implements AgentClient {
       return
     }
     if (st.epoch !== undefined && held.epoch !== st.epoch) return
-    this.flushToLive(st, held.epoch, held.truncated, held.continuesConversation, held.replayFrom)
+    this.flushToLive(st, held.epoch, held.truncated, held.continuesConversation, held.replayFrom, held.pty)
   }
 
   private armWatchdog(st: SubState): void {
@@ -1003,6 +1013,7 @@ export class ProtocolClient implements AgentClient {
     onChunk: (chunk: OutputChunk) => void,
     onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void,
     onReset?: ViewResetFn,
+    onReplayStart?: ReplayStartFn,
   ): Promise<OutputSubscription> {
     const token = ++this.subSeq
     const st: SubState = {
@@ -1010,6 +1021,7 @@ export class ProtocolClient implements AgentClient {
       onChunk,
       onState,
       onReset,
+      onReplayStart,
       phase: 'buffering',
       buffer: [],
       bufferBytes: 0,

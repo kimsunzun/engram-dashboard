@@ -2337,6 +2337,7 @@ mod tests {
                 replay_from: 0,
                 truncated: false,
                 continues_conversation: false,
+                pty: None,
             },
             AgentEvent::ReplayComplete {
                 agent_id: agent,

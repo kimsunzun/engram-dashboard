@@ -5,7 +5,7 @@
   2. Agent tree: T-344 (menu of another row, focus after a delete) · T-315 (the "may still finish" line stays) · T-277 (a rename loses or takes the focus)
   3. T-316 — a refused close of a tab is not shown
   4. Chat: T-339 (wide tables and formulas are cut) · T-340 (1) and (5)
-  5. T-286 (1) — three popovers do not register as open popups · T-340 (9)
+  5. T-340 (9) — the library list names a problem by its code (T-286 (1) went to the popup work of S90)
   6. T-338 (1) — a rename question shows an old name
 - Not in scope: the phone's screens (T-351, T-352, T-354; one rework of their own) · T-193 (cause not known, needs the live app).
 

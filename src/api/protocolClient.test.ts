@@ -25,6 +25,7 @@ import {
 } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
 import type { Band } from '../../src-tauri/bindings/Band'
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import type { AgentInfo, AgentProfile, RestoreReport } from './types'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 
@@ -124,6 +125,7 @@ class MockTransport implements Transport {
       truncated?: boolean
       continuesConversation?: boolean
       replayFrom?: number
+      pty?: PtyFacts
     } = {},
   ): void {
     this.deliver({
@@ -136,6 +138,7 @@ class MockTransport implements Transport {
       continuesConversation: opts.continuesConversation ?? false,
       // Default 0 = an intact replay from 0 in the ring (no head jump — the starting point is `last+1`).
       replayFrom: opts.replayFrom ?? 0,
+      pty: opts.pty ?? null,
     })
   }
   setState(s: ConnectionState): void {
@@ -1682,6 +1685,71 @@ describe("resume incarnation marker — carried as info only on 'live' (ADR-0226
     await Promise.resolve() // myGen settled
     t.marker(AGENT, 2, t.replayCalls[1].gen, { continuesConversation: true })
     expect(order).toEqual(['chunk:0', 'live:false', 'buffering', 'reset', 'live:true'])
+  })
+})
+
+// ── ADR-0564: the terminal a replay was drawn on ─────────────────────────────────────
+describe('onReplayStart (ADR-0564)', () => {
+  const PTY = { cols: 120, rows: 36, conpty: true }
+
+  /** One view whose callbacks write down their order. */
+  async function watched(): Promise<{ t: MockTransport; c: ProtocolClient; order: string[] }> {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const order: string[] = []
+    await c.subscribeOutput(
+      V1,
+      AGENT,
+      (chunk) => order.push(`chunk:${chunk.seq}`),
+      (s) => order.push(s),
+      () => order.push('reset'),
+      (pty) => order.push(`start:${pty.cols}x${pty.rows}:${pty.conpty}`),
+    )
+    return { t, c, order }
+  }
+
+  it('comes after the reset and before the first chunk', async () => {
+    const { t, order } = await watched()
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY })
+    expect(order).toEqual(['start:120x36:true', 'chunk:0', 'live'])
+
+    order.length = 0
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 2 }] } }) // a different incarnation
+    await Promise.resolve() // myGen settled
+    t.output(AGENT, 2, 0)
+    t.marker(AGENT, 2, t.replayCalls[1].gen, { pty: { cols: 80, rows: 24, conpty: false } })
+    expect(order).toEqual(['buffering', 'reset', 'start:80x24:false', 'chunk:0', 'live'])
+  })
+
+  it('comes for an empty replay too', async () => {
+    const { t, order } = await watched()
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY })
+    expect(order).toEqual(['start:120x36:true', 'live'])
+  })
+
+  it('does not come without facts, for a failed replay, or for a view that is live', async () => {
+    const { t, order } = await watched()
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { failed: true, pty: PTY })
+    expect(order).toEqual([])
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(order).toEqual(['live'])
+    t.marker(AGENT, 1, t.replayCalls[0].gen + 1n, { pty: PTY })
+    expect(order).toEqual(['live'])
+  })
+
+  it('a marker held until the request is numbered keeps the facts', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    let answer = (): void => {}
+    t.replayGenImpl = (_agent, gen) => new Promise((resolve) => (answer = () => resolve(gen)))
+    const starts: PtyFacts[] = []
+    await c.subscribeOutput(V1, AGENT, () => {}, undefined, undefined, (pty) => starts.push(pty))
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY })
+    expect(starts).toEqual([])
+    answer()
+    await Promise.resolve()
+    expect(starts).toEqual([PTY])
   })
 })
 

@@ -1149,15 +1149,27 @@ pub struct Incarnation {
     pub continues_conversation: bool,
 }
 
+/// The size a terminal's replay was drawn for, as the session keeps it, and whether that terminal is a Windows console.
+// ADR-0564
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtyFacts {
+    pub cols: u16,
+    pub rows: u16,
+    pub conpty: bool,
+}
+
 /// The result of `subscribe_from` — the replay result and the facts of **the incarnation that did that replay**.
 ///
-/// ★The two fields come from one session lookup★: separate lookups could change the incarnation in between and the marker would speak of a
+/// ★All fields come from one session lookup★: separate lookups could change the incarnation in between and the marker would speak of a
 ///   different incarnation than the one that replayed.
 // ADR-0226
 #[derive(Debug, Clone, Copy)]
 pub struct SubscribeReply {
     pub outcome: SubscribeOutcome,
     pub incarnation: Incarnation,
+    /// `None` for an agent whose output is not terminal bytes.
+    // ADR-0564
+    pub pty: Option<PtyFacts>,
 }
 
 /// Delivery-boundary measurement output of an input write (ADR-0088 Stage 0).

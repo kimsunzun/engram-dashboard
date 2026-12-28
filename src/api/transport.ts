@@ -3,6 +3,7 @@
 
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
 
@@ -16,6 +17,7 @@ export type InboundMessage =
   // ★Replay boundary marker (ADR-0046)★: normalization of the tag=255 frame src-tauri sends down the same output Channel at the end of each replay; not exposed on the public agentClient surface — only for the frontend's internal state machine. failed=true = this replay ended without completing (deadline/disconnect).
   //   continuesConversation = this incarnation came up to resume a saved conversation (ADR-0226 — not whether it succeeded); always false at a failure boundary.
   //   replayFrom = head of this replay — the daemon SubscribeAck's `replay_from` (the seq actually sent first · the next seq to issue if the ring is empty). ★Do not substitute the buffer's minimum seq★ — wrong when the replay is empty (ADR-0231). Meaningless at a failure boundary (no flush).
+  //   pty = the terminal this replay was drawn on (ADR-0564); null = nothing known (a chat agent · an older daemon) and at every failure boundary.
   | {
       kind: 'replayBoundary'
       agentId: string
@@ -25,6 +27,7 @@ export type InboundMessage =
       failed: boolean
       continuesConversation: boolean
       replayFrom: number
+      pty: PtyFacts | null
     }
 
 /** The carrier abstraction — the only transport surface ProtocolClient depends on (daemon connection only, ADR-0029). */

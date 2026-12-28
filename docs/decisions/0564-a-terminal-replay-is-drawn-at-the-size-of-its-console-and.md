@@ -26,6 +26,6 @@ xterm and the Windows console (ConPTY) disagree about what the screen holds afte
 The numbers stand in the TRD §1. VS Code replays at the recorded size and changes both sides in one callback; Superset runs its resize only when the parser is idle.
 
 ## Consequences / invariants
-- Every place that fits a terminal or sends its size goes through the one step in `TerminalSlot.tsx`; a `fit()` beside it brings the lost lines back.
+- Every place that fits a terminal or sends its size goes through the one step in `TerminalSlot.tsx`; a `fit()` beside it brings the lost lines back. The one exception is the `fit()` at mount, on the empty terminal: it sizes the terminal when an older daemon sends no facts.
 - The step catches its own errors: a throw inside a write callback stops xterm's parser for good.
 - Not covered: columns that grow over wrapped lines (about 12 of 120 lines, as before), sizes that changed inside the history, and old-size bytes still on their way.

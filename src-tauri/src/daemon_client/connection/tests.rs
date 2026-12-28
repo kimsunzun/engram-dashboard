@@ -1347,6 +1347,7 @@ fn ack(agent_id: AgentId, epoch: u32) -> AgentEvent {
         replay_from: 0,
         truncated: false,
         continues_conversation: false,
+        pty: None,
     }
 }
 

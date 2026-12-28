@@ -146,6 +146,7 @@ class FakeTransport implements Transport {
         failed,
         continuesConversation: false,
         replayFrom: 0,
+        pty: null,
       }),
     )
   }
