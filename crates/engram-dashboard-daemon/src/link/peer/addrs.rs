@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, Spec, WritePolicy};
+use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, SaveError, Spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -149,20 +149,14 @@ impl AddrBook {
     }
 }
 
-/// Writes `text` to `path` under base `file`'s rules: the current file is read again and decided right before the write; a usable file
-///   this run has not claimed and a corrupt one are set aside first; a newer or unreadable file is left alone (the error says so).
+/// Saves `text` at `path` (base `file::save`); the error says why the file was left as it is.
 // ADR-0291 R6 · R8 · R16
 pub(crate) fn write(path: &Path, text: &str, claim: Claim) -> Result<(), String> {
-    file::check_cap(text.len(), &SPEC).map_err(|e| e.to_string())?;
-    match file::load(path, &SPEC, OS_HOOKS).write_policy(claim) {
-        WritePolicy::Write => {}
-        WritePolicy::CopyAsideFirst => {
-            file::copy_aside(path, OS_HOOKS)
-                .map_err(|e| format!("could not set the old file aside: {e}"))?;
-        }
-        WritePolicy::Refuse(why) => return Err(format!("left as it is ({why:?})")),
-    }
-    file::write_atomic(path, text.as_bytes(), OS_HOOKS).map_err(|e| e.to_string())
+    file::save(path, &SPEC, claim, text.as_bytes(), OS_HOOKS, |_| {}).map_err(|e| match e {
+        SaveError::TooLarge(e) | SaveError::Write(e) => e.to_string(),
+        SaveError::CopyAside(e) => format!("could not set the old file aside: {e}"),
+        SaveError::Refused { why, .. } => format!("left as it is ({why:?})"),
+    })
 }
 
 // ADR-0291 R7: the top level must be an object of PCs; a single entry that does not read is dropped at load, not the file.

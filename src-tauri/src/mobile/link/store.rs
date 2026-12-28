@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, Spec, WritePolicy};
+use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, SaveError, Spec};
 use engram_dashboard_base::sync;
 use engram_dashboard_base::text::hex_lower;
 use engram_dashboard_platform::process::pid_alive;
@@ -451,16 +451,11 @@ impl Store {
         };
         doc.insert(VERSION_KEY.to_owned(), Value::from(VERSION));
         let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        file::check_cap(text.len(), &SPEC).map_err(|e| e.to_string())?;
-        match file::load(&path, &SPEC, OS_HOOKS).write_policy(claim) {
-            WritePolicy::Write => {}
-            WritePolicy::CopyAsideFirst => {
-                file::copy_aside(&path, OS_HOOKS)
-                    .map_err(|e| format!("could not set the old file aside: {e}"))?;
-            }
-            WritePolicy::Refuse(why) => return Err(format!("{LINK_FILE} left as it is ({why:?})")),
-        }
-        file::write_atomic(&path, text.as_bytes(), OS_HOOKS).map_err(|e| e.to_string())
+        file::save(&path, &SPEC, claim, text.as_bytes(), OS_HOOKS, |_| {}).map_err(|e| match e {
+            SaveError::TooLarge(e) | SaveError::Write(e) => e.to_string(),
+            SaveError::CopyAside(e) => format!("could not set the old file aside: {e}"),
+            SaveError::Refused { why, .. } => format!("{LINK_FILE} left as it is ({why:?})"),
+        })
     }
 }
 

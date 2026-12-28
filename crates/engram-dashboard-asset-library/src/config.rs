@@ -33,9 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use engram_dashboard_agent::persistence::LOAD_HOOKS;
-use engram_dashboard_base::file::{
-    self, copy_aside, write_atomic, Claim, Loaded, Parsed, Refused, Spec, WritePolicy,
-};
+use engram_dashboard_base::file::{self, Claim, Loaded, Parsed, Refused, SaveError, Spec};
 use engram_dashboard_base::sync::lock;
 use engram_dashboard_platform::fs::normalize_folder;
 use engram_dashboard_platform::process::pid_alive;
@@ -224,7 +222,7 @@ fn settings_of(doc: &Map<String, Value>) -> Result<Vec<MountSetting>, String> {
 pub(crate) struct ConfigFile {
     path: PathBuf,
     state: Mutex<FileState>,
-    /// The failure-injection seam of the tests: `Some(why)` makes every atomic write fail with `why`.
+    /// The failure-injection seam of the tests: `Some(why)` makes every save fail as an atomic write failing with `why` does.
     #[cfg(test)]
     fail_writes: Mutex<Option<String>>,
 }
@@ -338,8 +336,8 @@ impl ConfigFile {
             .map(|saved| saved.place.clone())
     }
 
-    /// Records `mounts`, the setting of the mounts just published: judges the current file (base `judge` rules — a
-    /// corrupt file, or one that appeared after a missing load, is copied aside first), then writes it atomically.
+    /// Records `mounts`, the setting of the mounts just published: saves them (base `file::save` — a corrupt
+    /// file, or one that appeared after a missing load, is copied aside first).
     /// `Ok` = the file holds `mounts` and is ours (ADR-0291 R8); `Err(why)` = the file is as it was (a copy aside may
     /// have been made) and the state is `unsaved`. Either way the state names `mounts`, the live ones. A read-only
     /// file is never written and its state is kept. Call only after the mount change succeeded, holding the
@@ -384,43 +382,39 @@ impl ConfigFile {
             &json!({ "schema_version": SPEC.current, "mounts": entries }),
         )
         .map_err(|e| e.to_string())?;
-        file::check_cap(bytes.len(), &SPEC).map_err(|e| e.to_string())?;
+        // Nothing is read or copied aside then — those steps have their tests in base `file`.
+        #[cfg(test)]
+        if let Some(why) = lock(&self.fail_writes).clone() {
+            return Err(format!("library.json write failed: {why}"));
+        }
         let claim = lock(&self.state).claim;
-        let current = file::load(&self.path, &SPEC, OS_HOOKS);
-        match current.write_policy(claim) {
-            WritePolicy::Refuse(Refused::Newer { found }) => {
-                return Err(format!(
-                    "library.json was written by a newer version (schema_version {found})"
-                ))
-            }
-            WritePolicy::Refuse(Refused::ReadFailed) => {
-                let why = match &current {
+        file::save(&self.path, &SPEC, claim, &bytes, OS_HOOKS, |aside| {
+            tracing::warn!(to = %aside.display(), "library.json copied aside before overwrite")
+        })
+        .map_err(|e| match e {
+            SaveError::TooLarge(e) => e.to_string(),
+            SaveError::Refused {
+                why: Refused::Newer { found },
+                ..
+            } => format!(
+                "library.json was written by a newer version (schema_version {found})"
+            ),
+            SaveError::Refused {
+                why: Refused::ReadFailed,
+                current,
+            } => {
+                let why = match current {
                     Loaded::Failed(e) => e.to_string(),
                     _ => "unreadable".to_owned(),
                 };
-                return Err(format!("library.json cannot be read: {why}"));
+                format!("library.json cannot be read: {why}")
             }
-            WritePolicy::CopyAsideFirst => {
-                let aside = copy_aside(&self.path, OS_HOOKS)
-                    .map_err(|e| format!("library.json copy aside failed: {e}"))?;
-                tracing::warn!(to = %aside.display(), "library.json copied aside before overwrite");
-            }
-            WritePolicy::Write => {}
-        }
-        self.write_file(&bytes)
-            .map_err(|e| format!("library.json write failed: {e}"))
+            SaveError::CopyAside(e) => format!("library.json copy aside failed: {e}"),
+            SaveError::Write(e) => format!("library.json write failed: {e}"),
+        })
     }
 
-    /// The atomic write — the one place the tests make a write fail ([`ConfigFile::fail_writes`]).
-    fn write_file(&self, bytes: &[u8]) -> std::io::Result<()> {
-        #[cfg(test)]
-        if let Some(why) = lock(&self.fail_writes).clone() {
-            return Err(std::io::Error::other(why));
-        }
-        write_atomic(&self.path, bytes, OS_HOOKS)
-    }
-
-    /// Makes every following atomic write fail with `why` (`None` = write again).
+    /// Makes every following save fail as a write failing with `why` does (`None` = write again).
     #[cfg(test)]
     pub(crate) fn fail_writes(&self, why: Option<&str>) {
         *lock(&self.fail_writes) = why.map(str::to_owned);

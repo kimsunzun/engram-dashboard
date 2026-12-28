@@ -60,9 +60,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use engram_dashboard_agent::launch::{escape_controls, Reason};
-use engram_dashboard_base::file::{
-    self, check_cap, copy_aside, write_atomic, Claim, Loaded, Parsed, Spec, WritePolicy,
-};
+use engram_dashboard_base::file::{self, write_atomic, Claim, Loaded, Parsed, SaveError, Spec};
 use engram_dashboard_base::sync::lock;
 use engram_dashboard_platform::fs::{path_key, PathKey};
 use serde_json::{json, Map, Value};
@@ -290,8 +288,7 @@ fn sync_one(file: &Shipped, copy: &Path, entries: &mut Entries) {
     }
 }
 
-/// Writes the record by the base data-file rules: a corrupt or foreign file is copied aside first; a newer or
-/// unreadable one is left alone, as is a record past the read cap (ADR-0291 R6: read cap = write cap). `true` = written.
+/// Saves the record by the base data-file rules (base `file::save`), logging why when it does not. `true` = written.
 fn save(record: &Path, entries: &Entries, claim: Claim) -> bool {
     let files: Map<String, Value> = entries
         .iter()
@@ -305,31 +302,30 @@ fn save(record: &Path, entries: &Entries, claim: Claim) -> bool {
     let bytes =
         serde_json::to_vec_pretty(&json!({ "schema_version": SPEC.current, "files": files }))
             .expect("a JSON object serializes");
-    if let Err(e) = check_cap(bytes.len(), &SPEC) {
-        tracing::warn!(path = ?record, "built-in digest record not saved: {e}");
-        return false;
-    }
-    match file::load(record, &SPEC, OS_HOOKS).write_policy(claim) {
-        WritePolicy::Write => {}
-        WritePolicy::CopyAsideFirst => match copy_aside(record, OS_HOOKS) {
-            Ok(to) => tracing::warn!(to = ?to, "built-in digest record copied aside"),
-            Err(e) => {
-                tracing::warn!(path = ?record, "built-in digest record not saved; copy aside failed: {e}");
-                return false;
-            }
-        },
-        WritePolicy::Refuse(why) => {
+    let saved = file::save(
+        record,
+        &SPEC,
+        claim,
+        &bytes,
+        OS_HOOKS,
+        |to| tracing::warn!(to = ?to, "built-in digest record copied aside"),
+    );
+    match &saved {
+        Ok(()) => {}
+        Err(SaveError::TooLarge(e)) => {
+            tracing::warn!(path = ?record, "built-in digest record not saved: {e}");
+        }
+        Err(SaveError::Refused { why, .. }) => {
             tracing::warn!(path = ?record, ?why, "built-in digest record not saved");
-            return false;
         }
-    }
-    match write_atomic(record, &bytes, OS_HOOKS) {
-        Ok(()) => true,
-        Err(e) => {
+        Err(SaveError::CopyAside(e)) => {
+            tracing::warn!(path = ?record, "built-in digest record not saved; copy aside failed: {e}");
+        }
+        Err(SaveError::Write(e)) => {
             tracing::warn!(path = ?record, "built-in digest record write failed: {e}");
-            false
         }
     }
+    saved.is_ok()
 }
 
 /// What [`shipped_files`] read below the shipped folder, in path order: the files it read, and the ones it could not read
