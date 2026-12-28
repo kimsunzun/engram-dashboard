@@ -1,7 +1,7 @@
 # ADR-0536: Default keymap rows list every key variant they accept
 
-- Status: Accepted (2026-12-22, basis: S68 TRD B13, main's default, built in S68 U2 to U8; the user is asked to confirm at the S68 closing report)
-- Related: ADR-0505 (one keymap; decision 2, exactly one command per key) · ADR-0526 (areas) · ADR-0527 (unbind rows) · `docs/process/S68-keybindings/trd.md` §4-7, §9, B13
+- Status: Accepted (2026-12-22, basis: S68 TRD B13, main's default, built in S68 U2 to U8; the user is asked to confirm at the S68 closing report) · partly replaced by ADR-0574 (decision 3, Ctrl+Shift+Enter in the chat box)
+- Related: ADR-0505 (one keymap; decision 2, exactly one command per key) · ADR-0526 (areas) · ADR-0527 (unbind rows) · `docs/process/S68-keybindings/trd.md` §4-7, §9, B13 · Amended by ADR-0574 (decision 3, Ctrl+Shift+Enter in the chat box)
 
 ## Context
 Before S68 each widget had its own key handler, and most of them looked only at the key and ignored modifiers: the chat sent on any Enter without Shift, a rename field committed on any Enter, popups closed on any Esc, a graph node reacted to Enter and Space with any modifier but Shift. In the keymap a row is one exact combination, so "any modifier" has no spelling, and every such handler had to be turned into rows.

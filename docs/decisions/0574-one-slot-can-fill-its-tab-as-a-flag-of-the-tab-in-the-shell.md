@@ -1,7 +1,7 @@
 # ADR-0574: One slot can fill its tab, as a flag of the tab in the shell; showing anything else in the tab ends it
 
 - Status: Accepted (2026-12-29, basis: TRD trd-view-keys.md, passed in review; decision pending: offered to the user with a recommendation, who said to go on without naming it)
-- Related: ADR-0568 (the key and its bar) · ADR-0035 (the shell owns the layout) · ADR-0066 (the focused slot) · ADR-0564 (one resize step) · ADR-0569 (where the focus goes) · `docs/process/S90-shell-refactor/trd-view-keys.md` B
+- Related: ADR-0568 (the key and its bar) · ADR-0035 (the shell owns the layout) · ADR-0066 (the focused slot) · ADR-0564 (one resize step) · ADR-0569 (where the focus goes) · `docs/process/S90-shell-refactor/trd-view-keys.md` B · Amends ADR-0536 (decision 3, Ctrl+Shift+Enter in the chat box)
 
 ## Context
 With several slots in a tab there was no way to read one of them large and come back. Orca and herdr, the two apps of the same kind the user named, both have it beside full screen. What must be settled is where the state lives and what ends it, because many writes change a tab and content must not land where nobody sees it.
