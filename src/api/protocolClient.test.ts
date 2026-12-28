@@ -1110,6 +1110,29 @@ describe('roster attach — continuing the same incarnation vs rebuilding for a 
     expect(order[order.length - 1]).toBe('chunk:3')
   })
 
+  it('a reply to an older replay request settles nothing: the view waits for the output of the latest one', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const answers: Array<() => void> = []
+    t.replayGenImpl = (_agent, gen) => new Promise(resolve => answers.push(() => resolve(gen)))
+    const got: number[] = []
+    await c.subscribeOutput(V1, AGENT, (chunk) => got.push(chunk.seq))
+    // The first replay is in, its reply is still out — and the next request drops what came.
+    t.output(AGENT, 1, 0)
+    t.output(AGENT, 1, 1)
+    c.replayView(V1)
+    answers[0]()
+    await Promise.resolve()
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+
+    answers[1]()
+    await Promise.resolve()
+    for (const seq of [0, 1, 2]) t.output(AGENT, 1, seq)
+    t.marker(AGENT, 1, t.replayCalls[1].gen)
+    expect(got).toEqual([0, 1, 2])
+  })
+
   it('replayView asks nothing for an unknown view or one that is detached', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
@@ -1729,6 +1752,27 @@ describe('old-gen success marker after a buffer overflow (arriving before the ba
       t.marker(AGENT, 1, gen2)
       expect(got).toEqual([0, 1, 2])
       expect(c.getViewOutputState(V1)?.phase).toBe('live')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('nor does the reply of the overflowed request when it comes only now', async () => {
+    vi.useFakeTimers()
+    try {
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const answers: Array<() => void> = []
+      t.replayGenImpl = (_agent, gen) => new Promise(resolve => answers.push(() => resolve(gen)))
+      await c.subscribeOutput(V1, AGENT, () => {})
+      const big = new Uint8Array(1024 * 1024)
+      for (let seq = 0; seq < 5; seq++) t.output(AGENT, 1, seq, big)
+      answers[0]()
+      await vi.advanceTimersByTimeAsync(0)
+      t.marker(AGENT, 1, t.replayCalls[0].gen)
+      expect(c.getViewOutputState(V1)?.phase).toBe('buffering')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(t.replayCalls.length).toBe(2)
     } finally {
       vi.useRealTimers()
     }

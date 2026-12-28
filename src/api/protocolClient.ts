@@ -113,6 +113,8 @@ interface SubState {
   bufferBytes: number
   /** **Unsettled (undefined)**: before the invoke response (the Channel may come first). gen fence: flush only on a success marker at or above its own myGen (blocks an early flush on someone else's/a previous replay). */
   myGen: bigint | undefined
+  /** The number of the latest replay request, one per request. A reply settles `myGen` only for this one: an older request's gen would let a replay flush whose frames were discarded. */
+  replayAsk: number
   /** A marker that arrived while myGen was unsettled is kept (the 1 highest gen) and re-evaluated when myGen is settled (§2). */
   heldMarker: HeldMarker | undefined
   lastDeliveredSeq: number
@@ -366,8 +368,9 @@ export class ProtocolClient implements AgentClient {
       st.bufferBytes = 0
       // ★FIX-A: overflow also invalidates the gen fence★ (unlike the failure/watchdog paths, which keep the buffer so a late old-gen success marker may flush it — zombie recovery).
       //   Overflow discarded the whole buffer: an old-gen success marker arriving before the re-request backoff fires would flush an *empty* buffer to live (content lost) and cancel the scheduled re-request.
-      //   So no marker may flush until the re-requested replay's new gen is settled.
+      //   So no marker may flush until the re-requested replay's new gen is settled — a reply still out for the old request settles nothing either.
       st.myGen = undefined
+      st.replayAsk += 1
       st.heldMarker = undefined
       this.ladderRerequest(st)
     }
@@ -569,12 +572,14 @@ export class ProtocolClient implements AgentClient {
     st.heldMarker = undefined
     this.armWatchdog(st)
     const token = st.token
+    const ask = ++st.replayAsk
     const viewId = this.findViewId(st)
     this.transport
       .requestReplay(st.agentId)
       .then((gen) => {
         // Token/liveness guard: if this SubState was replaced by unsubscribe/resubscribe between round trips, plant nothing.
         if (viewId === null || this.subs.get(viewId)?.token !== token) return
+        if (ask !== st.replayAsk) return // a newer request is out, and the buffer starts with it.
         if (st.phase !== 'buffering') return // already transitioned to live/error (late return) — ignored.
         st.myGen = gen
         // Re-evaluate the held marker now that myGen is settled (a marker may have come before the invoke response).
@@ -992,6 +997,7 @@ export class ProtocolClient implements AgentClient {
       buffer: [],
       bufferBytes: 0,
       myGen: undefined,
+      replayAsk: 0,
       heldMarker: undefined,
       lastDeliveredSeq: -1,
       heldFrames: new Map(),

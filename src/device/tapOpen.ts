@@ -7,10 +7,11 @@ import type { MouseEvent } from 'react'
 
 import { byFinger, fingerPress, pressDismissed, secondTap } from './presses'
 
-/** The click and double-click handlers of such a row. */
+/** The click and double-click handlers of such a row. `openByTap` = what a tap does instead of `open`, where a tap does more than the double click. */
 export function tapOpens<E extends HTMLElement>(
   select: (e: MouseEvent<E>) => void,
   open: () => void,
+  openByTap: () => void = open,
 ): { onClick: (e: MouseEvent<E>) => void; onDoubleClick: () => void } {
   return {
     onClick: e => {
@@ -20,7 +21,7 @@ export function tapOpens<E extends HTMLElement>(
       }
       if (secondTap()) return
       select(e)
-      if (!pressDismissed()) open()
+      if (!pressDismissed()) openByTap()
     },
     // A control inside the row stops its click, not the dblclick after it.
     onDoubleClick: () => {

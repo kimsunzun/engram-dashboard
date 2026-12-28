@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const daemon = vi.hoisted(() => ({
@@ -19,6 +19,13 @@ vi.mock('../api/clientFactory', () => ({
     onProfileListUpdated: () => () => {},
   },
 }))
+const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => undefined) }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
+const showInGraph = vi.hoisted(() => vi.fn(async (_target: unknown): Promise<void> => undefined))
+vi.mock('../commands/referenceGraphCommands', async importOriginal => ({
+  ...(await importOriginal<typeof import('../commands/referenceGraphCommands')>()),
+  showInReferenceGraph: (target: unknown) => showInGraph(target),
+}))
 globalThis.IntersectionObserver = class {
   observe() {}
   disconnect() {}
@@ -26,6 +33,7 @@ globalThis.IntersectionObserver = class {
 
 import { BusCommandError } from '../api/agentClient'
 import type { HostFoldersOk } from '../api/hostFolders'
+import { clearLibraryQueriesForTest } from '../slots/library/libraryQueries'
 import { closeBlockedLaunch, showBlockedLaunch, useBlockedLaunch } from './blockedLaunch'
 import { closeFolderPicker, pickPcFolder, useFolderPicker } from './folderPicker'
 import { PhoneDialogs } from './PhoneDialogs'
@@ -164,6 +172,25 @@ describe('the folder picker of a phone (ADR-0553)', () => {
     expect(field().value).toBe('C:\\Users\\me')
   })
 
+  it('a path typed while a folder opens stays when it is there; one typed before is replaced', async () => {
+    let answer!: (ok: HostFoldersOk) => void
+    levels['C:/'] = () => new Promise(resolve => (answer = resolve))
+    await ask()
+    fireEvent.change(field(), { target: { value: 'typed before' } })
+    await pressFolder('C:/')
+    fireEvent.change(field(), { target: { value: 'C:/Users/me' } })
+    await act(async () => answer(level('C:/', null, [row('C:/x')])))
+    expect(drawn()).toEqual(['C:/x'])
+    expect(field().value).toBe('C:/Users/me')
+    // The typed one is opened first, as ever.
+    expect(select().getAttribute('aria-disabled')).toBe('true')
+
+    await pressFolder('C:/x')
+    levels['C:/x'] = level('C:/x', 'C:/', [])
+    await pressFolder('C:/x')
+    expect(field().value).toBe('C:\\x')
+  })
+
   it('says after a second that it waits', async () => {
     levels['C:/'] = () => new Promise(() => {})
     await ask()
@@ -217,6 +244,74 @@ describe('a refused start on a phone (ADR-0497, ADR-0551)', () => {
     } finally {
       opener.remove()
     }
+  })
+
+  describe('a press that shows its target behind the dialog', () => {
+    const PRESET = 'team/review.yaml'
+    const nothing = { presets: [], instructions: [], skills: [], hooks: [], settings: [], folders: [], conflicts: [], problems: [], notices: [] }
+    const answers: Record<string, unknown> = {
+      'agent.presets': { ...nothing, agent_id: AGENT, name: 'reviewer', default_preset: false, presets: [PRESET], cwd: 'D:/work', workspace_lock: null, harness: 'claude', mode: 'StreamJson', base_rev: 'r', takes_presets: true },
+      'agent.launchBlocks': { agent_id: AGENT, name: 'reviewer', reasons: [] },
+      'library.status': { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 1 },
+      'preset.get': { ...nothing, path: PRESET, rev: 'r', agents: 1, instructions: [{ path: 'team/rules.md', line: 2 }] },
+    }
+    const shown = () => screen.queryByTestId('blocked-launch') !== null
+    const item = (name: string) => screen.getByRole('listitem', { name })
+    const blocked = async () => {
+      daemon.busCommand.mockImplementation(async name => answers[name] ?? new Promise(() => {}))
+      render(<PhoneDialogs />)
+      act(() => showBlockedLaunch(AGENT, reasons))
+      await settle()
+      await waitFor(() => item('review.yaml'))
+      fireEvent.click(item('review.yaml'))
+      await waitFor(() => item('rules.md'))
+    }
+    const failsOnce = async () => {
+      throw new Error('refused')
+    }
+    beforeEach(() => {
+      clearLibraryQueriesForTest()
+      showInGraph.mockReset().mockImplementation(async () => undefined)
+      shell.invoke.mockReset().mockImplementation(async () => undefined)
+    })
+
+    it.each<[string, () => void, () => void]>([
+      ['[Graph]', () => fireEvent.click(screen.getByRole('button', { name: /Graph/ })), () => showInGraph.mockImplementationOnce(failsOnce)],
+      [
+        "an item's \"Show in reference graph\"",
+        () => {
+          fireEvent.contextMenu(item('rules.md'))
+          fireEvent.click(document.querySelector('[data-preset-row-menu-item="show-in-graph"]')!)
+        },
+        () => showInGraph.mockImplementationOnce(failsOnce),
+      ],
+      [
+        'going to an item',
+        () => fireEvent.doubleClick(item('rules.md')),
+        () => shell.invoke.mockImplementation(async cmd => (cmd === 'library_screen_command' ? failsOnce() : undefined)),
+      ],
+    ])('%s closes it, but not when it failed', async (_what, press, fail) => {
+      await blocked()
+      fail()
+      press()
+      await settle()
+      expect(shown()).toBe(true)
+      expect(screen.getAllByRole('alert').some(line => line.textContent?.includes('refused'))).toBe(true)
+      shell.invoke.mockImplementation(async () => undefined)
+      press()
+      await settle()
+      expect(shown()).toBe(false)
+    })
+
+    it('an answer that comes when the next refused start is shown leaves that one', async () => {
+      await blocked()
+      let answer!: () => void
+      showInGraph.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+      fireEvent.click(screen.getByRole('button', { name: /Graph/ }))
+      act(() => showBlockedLaunch('another', reasons))
+      await act(async () => answer())
+      expect(useBlockedLaunch.getState().blocked?.agentId).toBe('another')
+    })
   })
 
   it('both dialogs close when the phone goes to another PC (ADR-0554)', async () => {

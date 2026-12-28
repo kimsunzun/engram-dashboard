@@ -62,6 +62,20 @@ it('a tap selects and opens', () => {
   expect(open.mock.calls).toEqual([['a']])
 })
 
+it('a tap does more than the double click where the row says so', () => {
+  const more = vi.fn()
+  render(<div data-testid="c" {...tapOpens(() => select('c'), () => open('c'), more)} />)
+  tap(at('c'), 1000)
+  expect(more).toHaveBeenCalledTimes(1)
+  expect(open).not.toHaveBeenCalled()
+  cleanup()
+  mainPointer('mouse')
+  render(<div data-testid="c" {...tapOpens(() => select('c'), () => open('c'), more)} />)
+  fireEvent.doubleClick(at('c'))
+  expect(open.mock.calls).toEqual([['c']])
+  expect(more).toHaveBeenCalledTimes(1)
+})
+
 it('the second half of a double tap does nothing, also on the row that came under the finger, and neither does its dblclick', () => {
   tap(at('a'), 1000)
   tap(at('b'), 1000 + DOUBLE_TAP_MS - 1)

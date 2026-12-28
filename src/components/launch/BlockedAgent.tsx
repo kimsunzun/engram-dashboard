@@ -34,12 +34,15 @@ export function BlockedAgent({
   since,
   reasons,
   rootRef,
+  onShownElsewhere,
 }: {
   agentId: string
   /** When the shown view arrived (`Date.now()` ms). */
   since: number
   reasons: BlockView['reasons']
   rootRef: RefObject<HTMLDivElement | null>
+  /** `PresetEditorProps.onShownElsewhere` — a phone's dialog lies over what was shown; the PC's window stays open beside it. */
+  onShownElsewhere?: () => void
 }) {
   // The editor's root takes the focus when nothing in the window holds it — the page's root only stands in until the editor shows.
   //   A layout effect, so it runs before `useLibraryTriggers` registers its focus-entry trigger (a passive effect) — this first
@@ -56,7 +59,13 @@ export function BlockedAgent({
       {answered ? null : <ShellReasons reasons={reasons} />}
       {/* The window is the host: a press on its empty space clears the selected row (PRD L186). */}
       <div style={{ flex: 1, minHeight: 0 }}>
-        <PresetEditor target={{ kind: 'agent', agentId }} noCard hostRef={rootRef} agentEdits={{ detach: true, relink: true }} />
+        <PresetEditor
+          target={{ kind: 'agent', agentId }}
+          noCard
+          hostRef={rootRef}
+          agentEdits={{ detach: true, relink: true }}
+          onShownElsewhere={onShownElsewhere}
+        />
       </div>
     </div>
   )

@@ -3,7 +3,7 @@
 //! The wire protocol between UI ↔ daemon (daemon-only single path — ADR-0029; ADR-0036 src-tauri relays as the single daemon client). Two
 //!   segments carry these types:
 //!   - frontend ↔ src-tauri (local IPC): Tauri invoke (commands) · events (broadcast) · Channel (output frames, raw bytes).
-//!   - src-tauri(DaemonClient) ↔ daemon: 127.0.0.1 WS.
+//!   - src-tauri(DaemonClient) ↔ daemon: 127.0.0.1 WS on the PC, iroh from a phone ([`PHONE_LINK_PROTOCOL`]).
 //!
 //! ## Design (daemon-design.md)
 //! - §1-1 single WS connection·single receive loop (no lane split).

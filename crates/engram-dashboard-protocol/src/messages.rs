@@ -235,7 +235,7 @@ pub enum AgentCommand {
     /// came on** and does not use this field (the contract that identity is the connection, not the envelope — TRD §4-⑧).
     /// So even if the sender prepares a fixed `owner` string, nothing is taken over through that value.
     /// The handover happens **last-wins per name** — when the new reconnected connection puts the same name again,
-    /// that name's owner moves to the new connection (TRD §3-7 clauses 1·4).
+    /// that name's owner moves to the new connection (TRD §3-7 clauses 1·4). A phone's frame is acknowledged and registers nothing (ADR-0553).
     ///
     /// ★`decls` is a raw JSON field (ADR-0272 decision 3)★ — the bytes are the command bus tool crate's registration item list
     /// (an array of `CommandDecl` — shape in the TS field below) serialized as is, and this crate does not know that structure. The whole
@@ -375,7 +375,8 @@ pub enum AgentCommand {
 
     // ── UI language (ADR-0372 · ADR-0394) ──────────────────────────────────────────────────────
     /// The user's `ui.language` (a shell setting — `"en"` | `"ko"`), so the daemon's own user-facing text (its native approval
-    /// dialogs) follows it. The shell sends it on every connection it opens and again when the setting changes; the last one wins.
+    /// dialogs) follows it. The shell sends it on every connection it opens and again when the setting changes; the last one wins, but a phone's
+    /// changes nothing (ADR-0553).
     /// No answer (no `request_id`). A word the daemon does not know means English — the field is a plain string so a later language
     /// does not make an older daemon refuse the frame. ★The daemon does not read the shell's settings file★ — this is the only way it learns the language.
     SetUiLanguage { language: String },
@@ -385,8 +386,8 @@ pub enum AgentCommand {
     /// `{subscribed: false}`. No answer (no `request_id`).
     /// `subscribed` = the app's UI is built (its windows shown, minimized or hidden to the tray alike): the daemon sends
     ///   [`AgentEvent::PeerStateUpdated`] to this connection now and whenever the peer state or the waiting requests change, and its
-    ///   "ask the user" seam routes questions to the app (its in-app popup) instead of the OS dialog while any connection holds it
-    ///   (ADR-0468).
+    ///   "ask the user" seam routes questions to the app (its in-app popup) instead of the OS dialog while any connection of the PC's app
+    ///   holds it (ADR-0468); a phone's does not count (ADR-0553).
     /// `agents` = the daemon also sends [`AgentEvent::PeerAgentsUpdated`] to this connection, now and whenever the other PCs' agent rows
     ///   change (ADR-0550). It does not take part in routing the questions. Absent = false (a shell built before it).
     /// ★The shell sends it, never the webview★ — it is the shell's UI phase (the shell's `forward_daemon_command` drops a webview

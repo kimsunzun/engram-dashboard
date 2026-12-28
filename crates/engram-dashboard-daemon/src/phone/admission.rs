@@ -4,7 +4,7 @@
 //!
 //! ★No body starts after the mark; one that has started finishes★. The mark is read before each queued frame (`link::server`), at the
 //!   top of the frame handler (`ConnectionCore::dispatch`, which the lane, the bypass lane and the detached tasks all pass), in every
-//!   body that waited for a blocking-pool thread, and in the command runner right before the body
+//!   body that waited for a blocking-pool thread or for a lock before the manager (`connection_core::session::may_start`), and in the command runner right before the body
 //!   (`control::commands::call_daemon_command`). A new place that starts work for a connection reads it too.
 //!
 //! What was handed on by a body that ran is not taken back: an agent the phone started goes on running, and so does ★a launch that still

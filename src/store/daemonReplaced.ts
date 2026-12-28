@@ -5,6 +5,7 @@
 //   `protocolClient`'s. Unsaved preset drafts are the shell's, each under the id of its daemon, so they stay and are not offered on another one.
 // ADR-0554
 
+import { clearKeyFailures } from '../keymap/keyFailures'
 import { clearCreateFailures } from '../lib/createFailures'
 import { dropLaunchNotices } from '../lib/launchNoticeQueue'
 import { dropLibraryReads } from '../slots/library/libraryQueries'
@@ -18,6 +19,7 @@ import { useUsageStore } from './usageStore'
 export function dropDaemonCopies(): void {
   for (const store of [useHarnessStore, useInterruptStore, usePeerStore, useRuntimeStore, useUsageStore]) store.getState().daemonReplaced()
   clearCreateFailures()
+  clearKeyFailures()
   dropLaunchNotices()
   dropLibraryReads()
   // Last: its number remounts the views, which read the stores above.

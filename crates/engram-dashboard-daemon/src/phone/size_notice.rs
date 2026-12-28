@@ -1,6 +1,5 @@
 //! The size notice (ADR-0555): after a terminal's size changed, the agent list goes out again to the phone connections, because a phone draws
-//!   a terminal at the size the list gives. The PC app is not sent one: it sets the size itself, and it reads any list push as "the library
-//!   may have changed" (`libraryTriggers.ts`).
+//!   a terminal at the size the list gives. The PC app is not sent one: it sets the size itself.
 //!
 //! Gathered: the first change arms one send, [`GATHER`] later; changes until then ride in it. The list is read when it is sent, so the last
 //!   size is always in it.

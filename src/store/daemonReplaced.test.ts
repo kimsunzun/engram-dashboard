@@ -38,10 +38,14 @@ vi.mock('./viewStore', () => ({
   initMainWindowFromBackend: async () => {},
 }))
 
+import { keyFailures, reportKeyFailure } from '../keymap/keyFailures'
+import { createFailures, reportCreateFailure } from '../lib/createFailures'
 import { queueLaunchNotices, useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
+import { fetchPresetPreviewFolder } from '../slots/library/libraryQueries'
 import { useAgentStore } from './agentStore'
 import { initEventBus } from './eventBus'
 import { useHarnessStore } from './harnessStore'
+import { useInterruptStore } from './interruptStore'
 import { usePeerStore } from './peerStore'
 import { useRuntimeStore } from './runtimeStore'
 import { useUsageStore } from './usageStore'
@@ -69,6 +73,15 @@ describe('dropDaemonCopies', () => {
     usePeerStore.getState().receive(pc('A'))
     usePeerStore.getState().receiveAgents({ pcs: [{ id: 'A' }] } as never)
     queueLaunchNotices('a', [{}] as never, null)
+    useInterruptStore.getState().watch('a')
+    useInterruptStore.getState().begin('a', Promise.resolve())
+    reportCreateFailure(new Error('no reply'))
+    reportKeyFailure({ key: null, commandId: 'agent.kill', message: null })
+    expect([useInterruptStore.getState().pending, createFailures(), keyFailures()].map(held => Object.keys(held).length)).toEqual([1, 1, 1])
+    // A library read that is still out: a second one of the same key would wait for it.
+    h.answers.bus = () => new Promise(() => {})
+    void fetchPresetPreviewFolder('C:/x').catch(() => {})
+    await settle()
     const before = useAgentStore.getState().daemon
 
     h.replaced!()
@@ -81,6 +94,14 @@ describe('dropDaemonCopies', () => {
     expect(usePeerStore.getState()).toMatchObject({ state: null, readFailed: false, listedPcs: [] })
     expect(usePeerStore.getState().agentsByPc.size).toBe(0)
     expect(useLaunchNoticeQueue.getState()).toMatchObject({ pending: [], entries: [] })
+    expect(useInterruptStore.getState().pending).toEqual({})
+    expect(createFailures()).toEqual([])
+    expect(keyFailures()).toEqual([])
+    let read: unknown
+    h.answers.bus = async () => 'new'
+    void fetchPresetPreviewFolder('C:/x').then(answer => (read = answer))
+    await settle()
+    expect(read).toBe('new')
   })
 
   it('an answer about the old daemon that comes afterwards is dropped', async () => {

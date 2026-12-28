@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use engram_dashboard_protocol::PHONE_LINK_MAX_MESSAGE_BYTES;
 use engram_dashboard_transport::ws::{AcceptPolicy, AcceptRefusal, AcceptRefusals, WsListener};
 use engram_dashboard_transport::{
     Accepted, Address, Clock, CloseCode, DialFailure, Dialer, DisconnectCause, Generation,
@@ -95,6 +96,8 @@ const WRITE_DEADLINE_MARGIN: Duration = Duration::from_millis(1);
 
 /// The byte cap of one WS message and one frame, both directions — the shell dialer's value (`DAEMON_MESSAGE_MAX_BYTES`). Tighter than tungstenite's defaults (64 MiB message · 16 MiB frame) only for fragmented messages; a non-fragmenting client like the shell is bounded by the 16 MiB frame cap either way.
 const MAX_MESSAGE_BYTES: usize = 16 << 20;
+// Nothing may pass on the app's link and not on a phone's, or the other way round.
+const _: () = assert!(MAX_MESSAGE_BYTES == PHONE_LINK_MAX_MESSAGE_BYTES);
 
 /// Upgrade permits — links from TCP accept until live (upgrade · ready queue · auth wait). Set far above any legitimate client count so it never refuses one.
 const MAX_PENDING_UPGRADES: usize = 1024;

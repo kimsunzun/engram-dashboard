@@ -310,6 +310,8 @@ export interface DetailCardOptions {
   mode?: 'library' | 'agent'
   /** `PresetEditorProps.hostRef`; absent = the editor's root. */
   hostRef?: RefObject<HTMLElement | null>
+  /** `PresetEditorProps.onShownElsewhere`. */
+  onShownElsewhere?: () => void
 }
 
 export interface DetailCard {
@@ -338,6 +340,7 @@ export function useDetailCard({
   cardSlot,
   mode = 'library',
   hostRef,
+  onShownElsewhere,
 }: DetailCardOptions): DetailCard {
   const agentMode = mode === 'agent'
   const [open, setOpen] = useState<SelectedRow | null>(null)
@@ -463,14 +466,14 @@ export function useDetailCard({
     // The command the LLM calls (`referenceGraph.show {item}`), on the human path.
     Promise.resolve()
       .then(() => showInReferenceGraph({ item: path }))
-      .catch((e: unknown) =>
+      .then(onShownElsewhere, (e: unknown) =>
         setNote(graphFailureText({ item: path }, lastPart(path), e, error => escapeControls(failureWhy(error)))),
       )
   }
   const revealPath = (path: string) => (agentMode ? revealAnywhere(path) : revealInLibrary(rootRef.current, path))
   const reveal = (path: string) => {
     setNote(null)
-    revealPath(path).catch((e: unknown) =>
+    revealPath(path).then(onShownElsewhere, (e: unknown) =>
       setNote(t('presetEditorB.revealFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })),
     )
   }

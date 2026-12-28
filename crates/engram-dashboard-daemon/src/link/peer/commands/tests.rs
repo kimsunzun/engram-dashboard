@@ -1679,6 +1679,41 @@ fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
     }
 }
 
+/// Phones that could connect without Same network are cut when it goes on with the switch for PCs, and the answer says so — only then.
+#[test]
+fn turning_the_switch_on_says_when_the_phones_connections_restart() {
+    for (args, phone_access, relay_on, lan, told) in [
+        (json!({ "enabled": true }), true, true, false, true),
+        (json!({ "enabled": true }), true, true, true, false),
+        (json!({ "enabled": true }), true, false, false, false),
+        (json!({ "enabled": true }), false, true, false, false),
+        (
+            json!({ "enabled": true, "lan": false }),
+            true,
+            true,
+            false,
+            false,
+        ),
+        (json!({ "lan_name": "office" }), true, true, false, false),
+    ] {
+        let rig = rig();
+        let before = NetworkSettings {
+            phone_access,
+            relay_on,
+            lan,
+            ..NetworkSettings::default()
+        };
+        rig.ops.with(|state| state.network = before.clone());
+        let answer = run(&rig, SET_NETWORK, args.clone(), &human()).unwrap();
+        let said = answer["message"].as_str().unwrap();
+        assert_eq!(
+            said.contains("the connections to phones restart"),
+            told,
+            "{args} over {before:?}: {said}"
+        );
+    }
+}
+
 /// How a PC's link runs: direct with the address in use, over a relay without one, and nothing at all while it is not known.
 #[test]
 fn peer_list_says_how_a_link_runs_only_when_it_is_known() {

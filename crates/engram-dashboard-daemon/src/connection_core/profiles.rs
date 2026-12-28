@@ -162,6 +162,12 @@ impl ConnectionCore {
             .manager
             .agent_snapshot(profile_id)
             .map(|p| p.canonical_name_when_live());
+        // Again: the read above waits for the profile lock, which is held over a save to disk.
+        // ADR-0552
+        if let Err(cut) = may_start(&session.origin) {
+            reply(sink, request_id, Err(cut.to_string()));
+            return;
+        }
         // ★If the store does not accept it nothing was deleted★: answer an error with no `Ack` · broadcast · cleanup hook, or a live profile's
         // parked mail · contracts would be cleaned.
         // ADR-0291 R17 (D3)

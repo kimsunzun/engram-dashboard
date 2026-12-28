@@ -186,6 +186,7 @@ type AgentRowContextValue = {
   inputRef: React.RefObject<HTMLInputElement | null>
   setSelectedAgent: (id: string | null) => void
   activateReserved: (agentId: string) => void
+  openByTap: (node: AgentTreeNode) => void
   commitEdit: (node: AgentTreeNode) => void
   cancelEdit: () => void
   openRowMenu: (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => void
@@ -372,6 +373,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
     inputRef,
     setSelectedAgent,
     activateReserved,
+    openByTap,
     commitEdit,
     cancelEdit,
     openRowMenu,
@@ -442,12 +444,13 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
         // The rename field shows the focus itself.
         ...(editing ? { outline: 'none' } : {}),
       }}
-      // A double click on a running row does nothing (keeps AgentTree behavior).
+      // A double click on a running row does nothing (keeps AgentTree behavior); a finger's tap opens it (ui-rules R43).
       {...tapOpens(
         () => setSelectedAgent(data.id),
         () => {
           if (data.kind === 'reserved') activateReserved(data.id)
         },
+        () => openByTap(data),
       )}
       // ★While editing, a key stops at this row div★: react-arborist's tree container (`default-container.tsx`) acts on Space, arrows, Home/End, PageUp/Down and type-ahead with `preventDefault` and
       //   `tree.focus`, moves focus on Tab/Shift+Tab, and opens siblings on `*`, eating typed keys and blurring the input — its `tree.isEditing` guard does not see our own `editingId`. On the row div, not the input: inside react-window virtualization a conditionally
@@ -706,6 +709,11 @@ export default function AgentList() {
   useLayoutEffect(() => {
     if (deleting !== null && deletingNode === undefined) setDeleting(null)
   })
+  // The same for the agent whose new parent is being chosen: the question does not come back with its row.
+  const moving = movingId === null ? undefined : flatRows.find(r => r.id === movingId)
+  useLayoutEffect(() => {
+    if (movingId !== null && moving === undefined) setMovingId(null)
+  })
   // Passive: the dialog has unmounted by then and the window takes the focus again.
   useEffect(() => {
     const opener = deleteOpener.current
@@ -759,7 +767,8 @@ export default function AgentList() {
 
   // Activate a reserved node (spawnProfile) — same restore UX as AgentTree.
   // ★Make the row say what the answer says★: double-click → `pending` (spinner) until the answer arrives → on refusal `rejected` (forbidden marker) at once, on success drop the marker and return to the usual status glyph. Green only after activation actually succeeded.
-  const activateReserved = (agentId: string) => {
+  // `started` runs once the start succeeded, with the row free again.
+  const activateReserved = (agentId: string, started?: () => void) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
     // Retry start = the last refusal is no longer the current fact (the launch cue takes its place).
@@ -774,6 +783,7 @@ export default function AgentList() {
     handOverLaunch(agentId, agentClient.spawnProfile(agentId, false)).then(
       () => {
         endLaunch()
+        started?.()
         refreshProfiles().catch(e => console.error(`[refreshProfiles] after spawnProfile agent=${agentId}`, e))
       },
       e => {
@@ -942,6 +952,23 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
 
+  /** What a finger's tap does: "Open" of the row menu. A stopped agent is started first, and stays unopened when the person went to another row, tab or slot meanwhile. */
+  const openByTap = (node: AgentTreeNode) => {
+    if (node.kind === 'running') {
+      openInFocusedSlot(node.id)
+      return
+    }
+    const place = () => {
+      const viewId = currentViewId()
+      const focused = selectView(useViewStore.getState(), viewId)?.focusedSlotId
+      return JSON.stringify([useAgentStore.getState().selectedAgentId, viewId, focused])
+    }
+    const tappedAt = place()
+    activateReserved(node.id, () => {
+      if (place() === tappedAt) openInFocusedSlot(node.id)
+    })
+  }
+
   const killAgentGuarded = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
@@ -1054,7 +1081,6 @@ export default function AgentList() {
   }
   /** The agents `agentId` can go under. */
   const moveTargets = (agentId: string): AgentTreeNode[] => forest.filter(root => root.hasProfile && root.id !== agentId)
-  const moving = movingId === null ? undefined : flatRows.find(r => r.id === movingId)
   // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the red item that ends or removes it — a separator between.
   const agentRowItems = (agentId: string, kind: 'running' | 'reserved'): ContextMenuItem[] => {
     const busy = busyIds.has(agentId)
@@ -1131,6 +1157,7 @@ export default function AgentList() {
     inputRef,
     setSelectedAgent,
     activateReserved,
+    openByTap,
     commitEdit,
     cancelEdit,
     openRowMenu,

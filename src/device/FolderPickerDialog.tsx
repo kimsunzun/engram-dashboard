@@ -51,17 +51,21 @@ export function FolderPickerDialog({ question }: { question: FolderQuestion }) {
   const [slow, setSlow] = useState(false)
   const [withHidden, setWithHidden] = useState(false)
   const latest = useRef(0)
+  /** Goes up with every change of the path field. */
+  const edits = useRef(0)
   const list = useRef<HTMLDivElement>(null)
 
   const open = useCallback((path: string | null) => {
     const mine = ++latest.current
+    const editsThen = edits.current
     setWaiting(true)
     setRefused(null)
     listFolders(path).then(
       next => {
         if (mine !== latest.current) return
         setWaiting(false)
-        setTyped(null)
+        // A path typed while this one was out stays.
+        if (edits.current === editsThen) setTyped(null)
         setLevel(next)
         list.current?.scrollIntoView?.({ block: 'start' })
       },
@@ -122,7 +126,10 @@ export function FolderPickerDialog({ question }: { question: FolderQuestion }) {
           spellCheck={false}
           autoCapitalize="none"
           autoCorrect="off"
-          onChange={e => setTyped(e.target.value)}
+          onChange={e => {
+            edits.current++
+            setTyped(e.target.value)
+          }}
           onKeyDown={e => {
             if (e.key !== 'Enter' || !changed) return
             e.preventDefault()

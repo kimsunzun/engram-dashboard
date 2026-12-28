@@ -262,7 +262,23 @@ fn the_answers_say_what_keeps_the_phones_from_connecting() {
         });
         let said = on();
         assert_eq!(said.contains("Same network was turned on"), told, "{said}");
+        assert!(!said.contains("restart"), "no PC was linked: {said}");
     }
+    // One endpoint: what ran for the PCs is built anew when Same network goes on, and only then.
+    for (lan, told) in [(false, true), (true, false)] {
+        rig.ops.with(|state| {
+            state.network.enabled = true;
+            state.network.phone_access = false;
+            state.network.lan = lan;
+        });
+        let said = on();
+        assert_eq!(
+            said.contains("the links to other PCs restart"),
+            told,
+            "{said}"
+        );
+    }
+    rig.ops.with(|state| state.network.enabled = false);
     rig.ops.with(|state| state.network.relay_on = false);
     // On already, and every method was switched off since: it turns nothing on.
     rig.ops.with(|state| state.network.lan = false);

@@ -295,7 +295,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` over a
-    /// switch that is off turns Same network on too unless `--lan` is given. An agent's call only requests it.
+    /// switch that is off turns Same network on too unless `--lan` is given; if phones could connect without it, their connections restart.
+    /// An agent's call only requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {
@@ -474,8 +475,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Allows phones to connect, or not. Off closes every phone's connection at once and keeps the list; an agent may switch it off, only a
-    /// human on. On turns Same network on too, whatever connection methods are on. A refused save of off is reported (`saved` false)
-    /// and access stays off for this run.
+    /// human on. On turns Same network on too, whatever connection methods are on; if it was off, the links to other
+    /// PCs restart. A refused save of off is reported (`saved` false) and access stays off for this run.
     #[effect(Write)]
     #[since(6)]
     "phone.setAccess" => args PhoneSetAccessArgs {
@@ -658,8 +659,16 @@ impl PeerCommands {
                 blocking_handler(move |args: PeerSetNetworkArgs| {
                     let ops = running(&a)?;
                     let patch = patch_of(args, &ops.snapshot())?;
-                    let message =
-                        applied_message(&apply(ops, &Change::SetNetwork(patch)).map_err(refused)?);
+                    let before = ops.patch_network(&patch).map_err(refused)?;
+                    let mut message = applied_message(&Applied::Done);
+                    // As an agent's question says it (`approvals/text.rs`): with PCs off, an endpoint that ran ran for the phones.
+                    if patch.turns_on(&before)
+                        && before.endpoint_runs()
+                        && !before.lan
+                        && patch.applied_to(&before).lan
+                    {
+                        message.push_str("; the connections to phones restart, because Same network was turned on with it");
+                    }
                     Ok(PeerSetNetworkOk {
                         outcome: "applied".to_string(),
                         request: None,

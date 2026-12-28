@@ -20,11 +20,11 @@
 //! listens to (ADR-0390, ADR-0391).
 //!
 //! Trust changes need a human (ADR-0394): the daemon's own `peer.*` table joins the command table behind its one entrance
-//! (`control::commands::call_daemon_command`), which takes a typed caller — a live shell connection is a human, an agent token an agent —
-//! and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
+//! (`control::commands::call_daemon_command`), which takes a typed caller — the PC app's connection is a human, an agent token an agent, a phone a
+//! third kind with a rights table of its own (`phone::rights`, ADR-0553) — and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
 //! of the shared "ask the user" seam (`ask_user`), whose thread the approvals own; questions the peer state raises (accept a changed
 //! trusted list, adopt an identity) go the same way. The app's side of that seam is `peer_state`: the shell says per connection whether its
-//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection is
+//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection of the PC's app is
 //! subscribed, its windows on screen or not (ADR-0468).
 
 mod account_gate;
@@ -1013,7 +1013,7 @@ pub async fn run() -> Result<(), i32> {
     //   `MultiViewState::new()` is wrong — an empty table would make bus · CLI cancels silently ignore the viewer's input lease.
     // The peer link (8.7) starts after this table, so the `peer.*` table reads it from `peer_slot` at call time; until it lands those
     //   commands answer that it is not running. Approvals own the "ask the user" seam (its dialog thread, and its app picker on this
-    //   runtime); its app route is the connection layer's peer-state hub (any connection subscribed — ADR-0468), which then gets the
+    //   runtime); its app route is the connection layer's peer-state hub (any connection of the PC's app subscribed — ADR-0468), which then gets the
     //   approvals as its state source.
     // ADR-0394
     let peer_slot: Arc<std::sync::OnceLock<link::peer::runtime::PeerLink>> =

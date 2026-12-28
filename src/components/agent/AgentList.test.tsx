@@ -558,6 +558,48 @@ describe('AgentList tree render', () => {
       expect(clientMock.spawnProfile).toHaveBeenCalledWith('p1', false)
     })
 
+    const answered = () => act(async () => {})
+    it('opens it once it runs, as "Open" of the menu does', async () => {
+      setup('finger')
+      let started!: () => void
+      clientMock.spawnProfile.mockImplementationOnce(() => new Promise(resolve => (started = () => resolve({ agent: { id: 'p3' }, notices: [] }))))
+      tap(rowOf('p3'), 1000)
+      await answered()
+      expect(assignAgentMock).not.toHaveBeenCalled()
+      started()
+      await answered()
+      expect(assignAgentMock.mock.calls).toEqual([['main-view', 'slot-1', 'p3']])
+    })
+
+    it.each<[string, () => void]>([
+      ['another row', () => useAgentStore.getState().setSelectedAgent('p1')],
+      ['another tab', () => currentViewIdMock.mockReturnValue('other-view')],
+      ['another slot', () => selectViewMock.mockReturnValue({ layout: { type: 'slot', id: 'slot-2', content: { type: 'empty' } }, focusedSlotId: 'slot-2', foreignSlots: [] })],
+    ])('opens nothing when the person went to %s while it started', async (_where, go) => {
+      setup('finger')
+      tap(rowOf('p3'), 1000)
+      act(go)
+      await answered()
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('opens nothing when the start is refused', async () => {
+      setup('finger')
+      clientMock.spawnProfile.mockRejectedValueOnce(new Error('refused'))
+      tap(rowOf('p3'), 1000)
+      await answered()
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('a double click, with a mouse, starts it and opens nothing', async () => {
+      setup('mouse')
+      fireEvent.doubleClick(rowOf('p3'))
+      await answered()
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
     it('that closes the menu of another row only selects; the next one starts it', () => {
       setup('finger')
       longPress(rowOf('p1'))
@@ -589,6 +631,45 @@ describe('AgentList tree render', () => {
       expect(clientMock.spawnProfile).not.toHaveBeenCalled()
       tapAgain(rowOf('p3'), 1000)
       expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('a tap on a running row', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+    const setup = (pointer: 'finger' | 'mouse') => {
+      mainPointer(pointer)
+      useAgentStore.setState({ agents: [agent('a1', 'C:/a'), agent('a2', 'C:/b')] })
+      render(<AgentList />)
+    }
+
+    it('selects and opens it, once for a double tap', async () => {
+      setup('finger')
+      tap(rowOf('a1'), 1000)
+      tapAgain(rowOf('a1'), 1000)
+      await act(async () => {})
+      expect(useAgentStore.getState().selectedAgentId).toBe('a1')
+      expect(assignAgentMock.mock.calls).toEqual([['main-view', 'slot-1', 'a1']])
+      expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+    })
+
+    it('that closes the menu of another row only selects', () => {
+      setup('finger')
+      longPress(rowOf('a1'))
+      tap(rowOf('a2'), 1000)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(useAgentStore.getState().selectedAgentId).toBe('a2')
+      expect(assignAgentMock).not.toHaveBeenCalled()
+    })
+
+    it('with a mouse a click selects and a double click does nothing more', () => {
+      setup('mouse')
+      tap(rowOf('a1'), 1000)
+      fireEvent.doubleClick(rowOf('a1'))
+      expect(useAgentStore.getState().selectedAgentId).toBe('a1')
+      expect(assignAgentMock).not.toHaveBeenCalled()
     })
   })
 
@@ -641,6 +722,19 @@ describe('AgentList tree render', () => {
       fireEvent.click(moveItem('p2')!)
       fireEvent.click(targets()[0], { detail: 0 })
       expect(clientMock.reparentProfile).toHaveBeenLastCalledWith('p2', null)
+    })
+
+    it('is gone for good when the agent goes: a row that comes back does not bring it back', () => {
+      mainPointer('finger')
+      setup()
+      const { profiles } = useAgentStore.getState()
+      fireEvent.click(moveItem('p3')!)
+      expect(targets()).not.toEqual([])
+      act(() => useAgentStore.setState({ profiles: profiles.filter(p => p.id !== 'p3') }))
+      expect(targets()).toEqual([])
+      act(() => useAgentStore.setState({ profiles }))
+      expect(document.querySelector('[data-agent-row="p3"]')).not.toBeNull()
+      expect(targets()).toEqual([])
     })
 
     it('the place it has already changes nothing', () => {

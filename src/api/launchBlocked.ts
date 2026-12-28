@@ -10,6 +10,7 @@ import type { BlockAnchor } from '../../src-tauri/bindings/BlockAnchor'
 import type { ShowBlockedAnswer } from '../../src-tauri/bindings/ShowBlockedAnswer'
 import { showBlockedLaunch } from '../device/blockedLaunch'
 import { isPhone } from '../device/phone'
+import { useAgentStore } from '../store/agentStore'
 import { BusCommandError } from './agentClient'
 
 export type { BlockAnchor, ShowBlockedAnswer }
@@ -20,9 +21,12 @@ export type { BlockAnchor, ShowBlockedAnswer }
  * (`ShowBlockedRefusal`) rejects as a `BusCommandError`; an invoke that never reached the command, as an `Error`.
  */
 export async function showLaunchBlocked(agentId: string, anchor: BlockAnchor | null): Promise<ShowBlockedAnswer> {
+  const { daemon } = useAgentStore.getState()
   try {
     const answer = await invoke<ShowBlockedAnswer>('show_launch_blocked', { agentId, anchor })
-    if (isPhone() && answer.shown === 'Opened') showBlockedLaunch(agentId, answer.reasons)
+    // ADR-0554: the agent of a PC the phone has left meanwhile is none of the next one's.
+    const samePc = useAgentStore.getState().daemon === daemon
+    if (isPhone() && samePc && answer.shown === 'Opened') showBlockedLaunch(agentId, answer.reasons)
     return answer
   } catch (e) {
     if (e !== null && typeof e === 'object' && 'code' in e) throw new BusCommandError(e as Record<string, unknown>)

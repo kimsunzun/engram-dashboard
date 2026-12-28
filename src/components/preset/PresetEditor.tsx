@@ -99,6 +99,8 @@ export interface PresetEditorProps {
   hostRef?: RefObject<HTMLElement | null>
   /** Which edits of an agent target's Presets area are on; absent or off = that control is not drawn. Ignored for a preset target. */
   agentEdits?: AgentTargetEdits
+  /** Called when a press here has shown its target elsewhere: the reference graph, or an item's place in the library. Ignored for a preset target. */
+  onShownElsewhere?: () => void
   /** A library slot's lock (ADR-0524); absent = no lock (the agent preset slot, the block window). Ignored for an agent target. */
   lock?: EditorLock
   /** The keybindings whose keys the head's tooltips show — a test plugs in a fake here (ADR-0012). Ignored for an agent target. */
@@ -119,9 +121,9 @@ export interface EditorLock {
 }
 
 /** The editor: a preset target or an agent target, each with its own state. */
-export default function PresetEditor({ target, readOnly, agentEdits, hostRef, lock, keybindings, ...shared }: PresetEditorProps) {
+export default function PresetEditor({ target, readOnly, agentEdits, hostRef, onShownElsewhere, lock, keybindings, ...shared }: PresetEditorProps) {
   return target.kind === 'agent' ? (
-    <AgentTargetEditor agentId={target.agentId} agentEdits={agentEdits} hostRef={hostRef} {...shared} />
+    <AgentTargetEditor agentId={target.agentId} agentEdits={agentEdits} hostRef={hostRef} onShownElsewhere={onShownElsewhere} {...shared} />
   ) : (
     <PresetTargetEditor path={target.path} readOnly={readOnly} lock={lock} keybindings={keybindings} {...shared} />
   )
@@ -180,7 +182,7 @@ function PresetTargetEditor({
   cardSlot,
   lock,
   keybindings,
-}: Omit<PresetEditorProps, 'target' | 'agentEdits' | 'hostRef'> & { path: string }) {
+}: Omit<PresetEditorProps, 'target' | 'agentEdits' | 'hostRef' | 'onShownElsewhere'> & { path: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const get = usePresetGet(path)
   const daemonId = useLibraryStatus().data?.daemon_id ?? null

@@ -70,7 +70,8 @@ export default function MoveUnderPicker({ name, current, targets, onPick, onClos
           {t('touch.moveUnderTitle', { name })}
         </h2>
         <SearchField label={t('agent.monitoringSearch')} value={query} onChange={setQuery} />
-        <ScrollArea style={{ flex: 1, minHeight: 0, marginTop: '4px' }}>
+        {/* `flex flex-col` is what makes it scroll — why is told at the same line of `AgentMonitoringPicker.tsx`. */}
+        <ScrollArea className="flex flex-col" style={{ flex: 1, minHeight: 0, marginTop: '4px' }}>
           {q === '' && row(null, t('touch.topLevel'), t('touch.topLevelHint'))}
           {shown.map(target => row(target.id, target.name, target.cwd))}
           {q !== '' && shown.length === 0 && <p className="m-0 p-3 text-muted">{t('agent.noCandidates')}</p>}

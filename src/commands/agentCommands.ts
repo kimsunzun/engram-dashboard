@@ -29,6 +29,7 @@ import { registerSlotMenu } from './slotMenu'
 //   (`createFailures.ts`), as does one whose row no tree here shows.
 async function createAndStart(harness: string, outputFormat: AgentOutputFormat) {
   let made: (() => boolean) | undefined
+  const { daemon } = useAgentStore.getState()
   try {
     const cwd = await pickFolder(t('dialog.pickAgentCwd'))
     if (!cwd) return // cancelled — no-op
@@ -36,8 +37,11 @@ async function createAndStart(harness: string, outputFormat: AgentOutputFormat) 
     made = newAgentIn(cwd)
     return await startNew(cwd, harness, outputFormat)
   } catch (e) {
-    const atRow = e instanceof LaunchRefusedError && e.createdAgentId !== null && reportRefusedCreate(e.createdAgentId, e)
-    if (!atRow) reportCreateFailure(e, isNoAnswer(e) ? made : undefined)
+    // ADR-0554: the phone was given another PC meanwhile — a failure of the old one says nothing about it.
+    if (useAgentStore.getState().daemon === daemon) {
+      const atRow = e instanceof LaunchRefusedError && e.createdAgentId !== null && reportRefusedCreate(e.createdAgentId, e)
+      if (!atRow) reportCreateFailure(e, isNoAnswer(e) ? made : undefined)
+    }
     throw e
   }
 }

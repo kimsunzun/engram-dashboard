@@ -320,7 +320,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     // viewId included — it is the subscription key (ADR-0046) so a change resubscribes (in practice key=viewId so a slot swap is a remount).
   }, [viewId, agentId])
 
-  // ADR-0555: the size on the PC changed. The program has repainted by the time the list says so, but what this terminal holds was drawn for the old size — so all of it is asked for
+  // ADR-0555: the size on the PC changed. What this terminal holds was drawn for the old size — so all of it is asked for
   //   again and drawn once more at the new one. The old picture stays until the output is here (`replayView`).
   // Below the subscription effect: with another agent in the slot, the subscription it asks for is already the new one.
   useEffect(() => {

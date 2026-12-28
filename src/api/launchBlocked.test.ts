@@ -5,6 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
 }))
 
+import { useAgentStore } from '../store/agentStore'
 import { closeBlockedLaunch, useBlockedLaunch } from '../device/blockedLaunch'
 import { BusCommandError } from './agentClient'
 import { showLaunchBlocked } from './launchBlocked'
@@ -41,6 +42,22 @@ describe('showLaunchBlocked (ADR-0497)', () => {
     invokeMock.mockResolvedValueOnce({ shown: 'Opened', reasons })
     await showLaunchBlocked('a1', null)
     expect(useBlockedLaunch.getState().blocked).toBeNull()
+  })
+
+  it('on a phone that was given another PC meanwhile the answer shows nothing', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      let answer!: (value: unknown) => void
+      invokeMock.mockReturnValueOnce(new Promise(resolve => (answer = resolve)))
+      const asked = showLaunchBlocked('a1', null)
+      useAgentStore.getState().daemonReplaced()
+      answer({ shown: 'Opened', reasons: [] })
+      await expect(asked).resolves.toMatchObject({ shown: 'Opened' })
+      expect(useBlockedLaunch.getState().blocked).toBeNull()
+    } finally {
+      closeBlockedLaunch()
+      delete document.documentElement.dataset.device
+    }
   })
 
   it('sends a null anchor as is (not anchored)', async () => {

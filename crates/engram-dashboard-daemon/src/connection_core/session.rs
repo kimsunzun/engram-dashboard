@@ -89,8 +89,9 @@ impl ConnectionSession {
     }
 }
 
-/// The last look before a body that waited for a blocking-pool thread starts: `Err` = the phone was cut meanwhile and nothing may start.
-/// ★The first line of every `spawn_blocking` closure of a `dispatch` arm★ that starts work for the connection.
+/// The last look before a body that waited starts: `Err` = the phone was cut meanwhile and nothing may start.
+/// ★The first line of every `spawn_blocking` closure of a `dispatch` arm★ that starts work for the connection, and right before the manager in
+/// an arm that takes a lock first (the input lease, the profile read of a delete).
 // ADR-0552
 pub(super) fn may_start(origin: &ConnOrigin) -> Result<(), PtyError> {
     match origin.mark() {
