@@ -1,7 +1,7 @@
 # ADR-0476: What S52.5 U1 coding settled in the ACP schema, framing and mapper
 
-- Status: Accepted (2026-12-09, basis: S52.5 unit U1 code review — full, Claude lead + Codex cross-family, 4 fix rounds, both PASS; QA full regression PASS)
-- Related: ADR-0475 (the ACP bridge — these settle details under its decisions 1 and 10) · ADR-0241 (Refused attribution, amended in U7)
+- Status: Accepted (2026-12-09, basis: S52.5 unit U1 code review — full, Claude lead + Codex cross-family, 4 fix rounds, both PASS; QA full regression PASS) · partly replaced by ADR-0565 (decision 10 the replay end)
+- Related: ADR-0475 (the ACP bridge — these settle details under its decisions 1 and 10) · ADR-0241 (Refused attribution, amended in U7) · Amended by ADR-0565 (decision 10 the replay end)
 
 ## Context
 Unit U1 added `acp/{schema,rpc,map}.rs` in the agent crate (ADR-0475 decisions 1 and 10). The TRD left several details open, and code review raised others: the adapter is a peer whose strings reach our ring, logs and Debug prints, and the bearer we issue can come back inside its payloads. Later units (the link in U2, the frontend in U5) must keep the rules below, and some of them cannot be read off the code alone.

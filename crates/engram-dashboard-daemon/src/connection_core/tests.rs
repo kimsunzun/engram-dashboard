@@ -30,7 +30,7 @@ use engram_dashboard_command::{CommandError, CommandReply, OwnerToken};
 use engram_dashboard_protocol::{
     AgentBackendKind as WireBackendKind, AgentOutputFormat as WireAgentOutputFormat,
     AgentSpawnCommand as WireSpawnCommand, CommandListEntry, DeliveredCopy as WireDeliveredCopy,
-    DropCause as WireDropCause, OwnerToken as WireOwnerToken,
+    DropCause as WireDropCause, OwnerToken as WireOwnerToken, PtyFacts,
     QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
     QueuedInputRow as WireQueuedInputRow, RequestId, SpawnDelivery, SubscribeAction,
     ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
@@ -1125,6 +1125,11 @@ fn handle_subscribe_takes_the_incarnation_only_from_the_subscribe_reply() {
         1,
         "the Ack's resume marker must also come from the response: {body}"
     );
+    assert_eq!(
+        body.matches("pty: reply.pty.map(").count(),
+        1,
+        "the Ack's terminal facts too: {body}"
+    );
 }
 
 /// The Ack's resume marker carries as is whether the spawn carried a handle to resume with. Measured with a shell: on Resume, spawn
@@ -1250,6 +1255,62 @@ async fn subscribe_ack_carries_whether_the_incarnation_continues_a_conversation(
 
     let _ = core.manager.kill_agent(fresh.id);
     let _ = core.manager.kill_agent(resumed.id);
+}
+
+/// The Ack names the size the terminal has now, and nothing for an agent that has no terminal.
+// ADR-0564
+#[tokio::test]
+async fn subscribe_ack_carries_the_terminal_facts() {
+    async fn ack_facts(core: &ConnectionCore, agent_id: AgentId) -> Option<PtyFacts> {
+        let (tx, _conn_rx) = crate::test_doubles::frame_channel(REPLAY_ROOM);
+        let mock = MockOutboundSink::new(tx);
+        core.dispatch(
+            AgentCommand::Subscribe {
+                agent_id,
+                epoch: None,
+                after_seq: None,
+            },
+            &ConnectionSession::new(1),
+            &mock,
+        )
+        .await;
+        match mock.events().first() {
+            Some(AgentEvent::SubscribeAck { pty, .. }) => *pty,
+            other => panic!("the first event must be SubscribeAck: {other:?}"),
+        }
+    }
+
+    let (core, _rx) = test_core();
+    let profile = engram_dashboard_agent::profile::AgentProfile::new(
+        "t".into(),
+        engram_dashboard_agent::profile::AgentLaunch::Program {
+            program: default_shell().to_string(),
+            args: vec![],
+        },
+        std::env::temp_dir(),
+        vec![],
+        false,
+    );
+    let terminal = core
+        .manager
+        .spawn_agent(&profile, SpawnMode::Fresh)
+        .expect("spawn")
+        .into_started()
+        .expect("this call really launches (not a duplicate request)")
+        .id;
+    core.manager.resize(terminal, 101, 37).expect("resize");
+    assert_eq!(
+        ack_facts(&core, terminal).await,
+        Some(PtyFacts {
+            cols: 101,
+            rows: 37,
+            conpty: engram_dashboard_platform::pty::IS_CONPTY,
+        })
+    );
+    let _ = core.manager.kill_agent(terminal);
+
+    let chat = queued_seam::insert(&core.manager, 1, Vec::new(), &[]);
+    assert_eq!(ack_facts(&core, chat).await, None);
 }
 
 // ── Spawn: a nonexistent profile ──────────────────────────────────────────────────────
@@ -6111,6 +6172,7 @@ async fn subscribe_control_order_ack_then_complete() {
         replay_from: 0,
         truncated: false,
         continues_conversation: false,
+        pty: None,
     })
     .unwrap();
     tx.send(Frame::Text(ack)).await.unwrap();

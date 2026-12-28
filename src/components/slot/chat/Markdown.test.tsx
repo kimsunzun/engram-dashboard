@@ -112,6 +112,21 @@ describe('Markdown element identity', () => {
   })
 })
 
+// T-339: what the box does is `chat.css` (`chatCss.test.ts`).
+describe('Markdown table box', () => {
+  it.each([false, true])('a table stands alone in its scroll box (untrusted: %s), and both keep their DOM nodes when the text after it grows', untrusted => {
+    const { container, rerender } = render(<Markdown markdown={MULTIBLOCK} untrusted={untrusted} />)
+    const box = container.querySelector('.chat-table')
+    const table = container.querySelector('table')
+    expect(table).not.toBeNull()
+    expect([...box!.children]).toEqual([table])
+
+    rerender(<Markdown markdown={`${MULTIBLOCK}\nmore text`} untrusted={untrusted} />)
+    expect(container.querySelector('.chat-table')).toBe(box)
+    expect(container.querySelector('table')).toBe(table)
+  })
+})
+
 describe('Markdown trusted · untrusted split', () => {
   const LINKED = 'See [the site](https://example.invalid/x)\n\n![a diagram](https://img.invalid/d.png)\n\n```js\n1\n```\n'
 

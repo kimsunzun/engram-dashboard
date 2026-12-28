@@ -54,6 +54,15 @@ function PreBlock({ children, ...preProps }: HTMLAttributes<HTMLPreElement>) {
   )
 }
 
+/** A table in a box of its own that scrolls sideways (`chat.css`): the chat's message row cuts off what is wider than the slot. */
+function TableBlock({ children }: ComponentProps<'table'>) {
+  return (
+    <div className="chat-table">
+      <table>{children}</table>
+    </div>
+  )
+}
+
 interface MarkdownProps {
   markdown?: string
   /** Content not from the assistant (a library file): links drawn as plain text, images as their alt text. */
@@ -63,9 +72,10 @@ interface MarkdownProps {
 const REMARK_PLUGINS: MarkdownOptions['remarkPlugins'] = [[remarkGfm, { singleTilde: false }], remarkMath, normalizeCodeLang]
 const REHYPE_PLUGINS: MarkdownOptions['rehypePlugins'] = [rehypeKatex, [rehypeHighlight as any, {} as Options]]
 
-/** Module level on purpose: each function is an element type, so one made during render would remount every code block on each parse. */
+/** Module level on purpose: each function is an element type, so one made during render would remount every code block and table on each parse. */
 const TRUSTED_COMPONENTS: Components = {
   pre: PreBlock,
+  table: TableBlock,
   code: (props: ComponentProps<'code'>) => <code {...props} />,
 }
 
@@ -79,7 +89,7 @@ const UNTRUSTED_COMPONENTS: Components = {
 /**
  * Renders the whole markdown document as one <ReactMarkdown> (no block splitting — a split would collapse a uniformly indented document into a single code token).
  * Memoized: a render parses the whole document, so a conversation update must not parse the answers whose text stayed the same.
- * A code block keeps its DOM node and state (scroll, copied mark) when the text changes, so a caller that can draw another document at the same position keys it by document.
+ * A code block or table keeps its DOM node and state (scroll, copied mark) when the text changes, so a caller that can draw another document at the same position keys it by document.
  */
 export const Markdown = memo(function Markdown({ markdown, untrusted = false }: MarkdownProps) {
   const clean = markdown ? stripZeroWidth(markdown) : ''

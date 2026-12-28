@@ -1,4 +1,4 @@
-// The copy button of a code block: hidden at rest, shown by the pointer and by the keyboard (ADR-0546). jsdom paints no state, so the two are asserted by class.
+// The copy button of a code block: hidden at rest, shown by the pointer, by the keyboard (ADR-0546) and by a failed copy. jsdom paints no state, so these are asserted by class.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -32,5 +32,38 @@ describe('CopyButton', () => {
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: t('common.codeCopy') })))
     expect(writeText).toHaveBeenCalledWith('const a = 1\n')
     expect(screen.getByRole('button', { name: t('common.copied') })).toBeTruthy()
+  })
+
+  // T-340 (5)
+  it('says that a copy failed, also without the pointer on the block, each time for the whole time, then rests again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: async () => Promise.reject(new Error('refused (test)')) } })
+      mount()
+      const button = screen.getByRole('button', { name: t('common.codeCopy') })
+      const press = () => act(async () => void fireEvent.click(button))
+      const classes = () => button.className.split(' ')
+      const failed = () => {
+        expect(button.getAttribute('aria-label')).toBe(t('common.copyFailed'))
+        expect(button.title).toBe(t('common.copyFailed'))
+        expect(button.hasAttribute('data-danger')).toBe(true)
+        expect(classes()).toContain('opacity-100')
+        expect(classes()).not.toContain('opacity-0')
+      }
+      await press()
+      failed()
+      act(() => void vi.advanceTimersByTime(1000))
+      await press()
+      act(() => void vi.advanceTimersByTime(1499))
+      failed()
+      act(() => void vi.advanceTimersByTime(1))
+      expect(button.getAttribute('aria-label')).toBe(t('common.codeCopy'))
+      expect(button.hasAttribute('data-danger')).toBe(false)
+      expect(classes()).toContain('opacity-0')
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

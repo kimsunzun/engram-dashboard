@@ -7,6 +7,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { setLanguage } from '../../../i18n'
+import { en } from '../../../i18n/en'
+import { ko } from '../../../i18n/ko'
 import { ThoughtRow } from './ThoughtRow'
 
 // jsdom does not provide ResizeObserver — the Radix ScrollArea internals refer to it, so a no-op stub.
@@ -16,9 +19,23 @@ globalThis.ResizeObserver ||= class {
   disconnect() {}
 } as unknown as typeof ResizeObserver
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  setLanguage('en')
+})
 
 describe('ThoughtRow', () => {
+  // T-340 (1)
+  it('its head is in the UI language', () => {
+    const { unmount } = render(<ThoughtRow content="x" />)
+    expect(screen.getByRole('button').textContent).toBe(en.chat.thought)
+    unmount()
+    setLanguage('ko')
+    render(<ThoughtRow content="x" />)
+    expect(screen.getByRole('button').textContent).toBe(ko.chat.thought)
+    expect(ko.chat.thought).not.toBe(en.chat.thought)
+  })
+
   it('with content it is interactive — clicking to expand shows the reasoning text', () => {
     render(<ThoughtRow content="line-a\nline-b" />)
     expect(screen.queryByText(/line-a/)).toBeNull()

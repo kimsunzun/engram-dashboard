@@ -132,7 +132,7 @@ mod tests {
     use engram_dashboard_protocol::{encode_structured_frame, encode_terminal_frame, AgentId};
 
     use super::*;
-    use crate::daemon_client::replay_flight::{encode_marker_frame, Marker};
+    use crate::daemon_client::replay_flight::{encode_marker_frame, Marker, PtyFacts};
 
     /// The batch with its own time and what it sent: `(window, frames of the message)` per message.
     struct Bench {
@@ -377,6 +377,11 @@ mod tests {
                     failed: false,
                     continues_conversation: false,
                     replay_from: 5,
+                    pty: Some(PtyFacts {
+                        cols: 120,
+                        rows: 36,
+                        conpty: true,
+                    }),
                 },
             ),
             encode_structured_frame(golden.agent_id, 3, 6, b"{}"),

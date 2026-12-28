@@ -1,7 +1,8 @@
 // How a daemon restart treats the slot screen — a regression running **through the real ProtocolClient** to the real slot.
 // ★Why onReset is not fired by hand★: a hand-fired clear signal measures only "does the slot react to the signal", not **does the signal arrive**. That is how the defect hid — the slot reacted well, but the parent passed the epoch down as a prop, so **before the signal came** the subscription was swapped wholesale and the screen erased (that swap also lost the incarnation marker so the rotation verdict could not stand), and the signal never came. Measuring that span needs the chain parent renderer → subscription → transport as one line.
 // Pinned: ① a daemon restart does not erase the slot **before the replacement replay arrives**. ② If that replay ends in failure the previous incarnation's screen **stays** (only the absence mark is laid on it).
-// Observation slot = DomSlot — draws the same stream as plain <pre>, read via textContent (the terminal is a canvas).
+// ③ A slot opened while the daemon is away comes alive after the reconnect — all three kinds.
+// Observation slot = DomSlot — draws the same stream as plain <pre>, read via textContent (the terminal is a canvas). For ③ xterm is a stand-in that writes into the DOM.
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,6 +57,29 @@ vi.mock('../../store/agentStore', () => ({
   ),
 }))
 
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    cols = 80
+    rows = 24
+    options = {}
+    private screen = document.createElement('div')
+    open = (parent: HTMLElement) => parent.appendChild(this.screen)
+    write = (data: Uint8Array | string, parsed?: () => void) => {
+      // ESC c (RIS) empties the screen.
+      if (String(data) === '27,99') this.screen.textContent = ''
+      else if (typeof data !== 'string') this.screen.textContent += new TextDecoder().decode(data)
+      parsed?.()
+    }
+    loadAddon = vi.fn()
+    attachCustomKeyEventHandler = vi.fn()
+    resize = vi.fn()
+    onData = vi.fn(() => ({ dispose: vi.fn() }))
+    dispose = vi.fn()
+  },
+}))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit = vi.fn() } }))
+vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
+
 // Heavy siblings unrelated to the slot branch (the tree) are not stood up — this test's node is a single agent slot.
 vi.mock('../agent/AgentList', () => ({ default: () => <div /> }))
 
@@ -89,7 +113,7 @@ class FakeTransport implements Transport {
   }
   send(): void {}
   ensureReady(): Promise<void> {
-    return Promise.resolve()
+    return this._state === 'connected' ? Promise.resolve() : Promise.reject(new Error('daemon down'))
   }
   start(): Promise<void> {
     return Promise.resolve()
@@ -123,11 +147,11 @@ class FakeTransport implements Transport {
   replaced(): void {
     act(() => this.msgCb?.({ kind: 'control', event: { DaemonReplaced: {} } }))
   }
-  output(epoch: number, seq: number, text: string): void {
+  output(epoch: number, seq: number, text: string, tag = 0): void {
     act(() =>
       this.msgCb?.({
         kind: 'output',
-        tag: 0,
+        tag,
         agentId: AGENT,
         epoch,
         seq,
@@ -146,6 +170,7 @@ class FakeTransport implements Transport {
         failed,
         continuesConversation: false,
         replayFrom: 0,
+        pty: null,
       }),
     )
   }
@@ -321,6 +346,40 @@ describe('daemon restart — the slot is not erased before the replacement repla
     t.marker(9, t.lastGen)
 
     expect(domText()).toBe('respawned output')
+  })
+})
+
+describe('a slot opened while the daemon is away', () => {
+  it.each([
+    ['terminal', 0, 'first output'],
+    ['dom', 0, 'first output'],
+    ['rich', 1, JSON.stringify({ type: 'TextDelta', text: 'first output' })],
+  ] as const)('%s: it is covered until its replay comes, and then shows the output', async (mode, tag, payload) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    try {
+      useViewStore.setState({ renderModeOverride: { [SLOT]: mode } })
+      const text = () => document.querySelector('[data-slot-border]')?.textContent
+      t.setState('reconnecting')
+      render(<ViewLayoutRenderer node={node} focusedSlotId={null} />)
+      await flush()
+      expect(client.getViewOutputState(SLOT)?.phase).toBe('detached')
+
+      // The link alone brings nothing yet, so the cover stays.
+      t.setState('connected')
+      expect(veil()?.getAttribute('data-slot-detached')).toBe('1')
+
+      t.roster([{ id: AGENT, epoch: 7 }])
+      await flush()
+      t.output(7, 0, payload, tag)
+      t.marker(7, t.lastGen)
+      expect(text()).toContain('first output')
+      expect(veil()).toBeNull()
+      cleanup()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

@@ -586,6 +586,34 @@ describe('WsTransport requestReplay single-flight(FIX-4)', () => {
     t.close()
   })
 
+  // ADR-0564
+  it("SubscribeAck's pty goes to that request's success boundary and does not leak into the next request or a refusal", async () => {
+    const t = new WsTransport({ authToken: TEST_TOKEN })
+    const ws = await connect(t)
+    const got: InboundMessage[] = []
+    t.onMessage((m) => got.push(m))
+    const boundary = () => got.find((m) => m.kind === 'replayBoundary')
+
+    await t.requestReplay(AGENT)
+    const p2 = t.requestReplay(AGENT) // Merge during in-flight — promoted after the first boundary
+    const pty = { cols: 120, rows: 36, conpty: true }
+    ws.fireText({ SubscribeAck: { agent_id: AGENT, current_epoch: 4, replay_from: 0, truncated: false, pty } })
+    ws.fireText({ ReplayComplete: { agent_id: AGENT, epoch: 4 } })
+    expect(boundary()).toMatchObject({ gen: 1n, pty })
+
+    await p2
+    got.length = 0
+    ws.fireText({ SubscribeAck: { agent_id: AGENT, current_epoch: 4, replay_from: 0, truncated: false } }) // an older daemon
+    ws.fireText({ ReplayComplete: { agent_id: AGENT, epoch: 4 } })
+    expect(boundary()).toMatchObject({ gen: 2n, pty: null })
+
+    got.length = 0
+    await t.requestReplay(AGENT)
+    ws.fireText({ SubscribeFailed: { agent_id: AGENT, reason: 'no such agent' } })
+    expect(boundary()).toMatchObject({ failed: true, pty: null })
+    t.close()
+  })
+
   it('a SubscribeAck without replay_from has head 0 — NaN does not leak into the boundary', async () => {
     const t = new WsTransport({ authToken: TEST_TOKEN })
     const ws = await connect(t)

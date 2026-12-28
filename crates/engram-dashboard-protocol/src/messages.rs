@@ -511,6 +511,16 @@ impl AgentCommand {
     }
 }
 
+/// The size a terminal's replay was drawn for, and whether that terminal is a Windows console (ConPTY).
+// ADR-0564
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PtyFacts {
+    pub cols: u16,
+    pub rows: u16,
+    pub conpty: bool,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub enum AgentEvent {
@@ -553,6 +563,11 @@ pub enum AgentEvent {
         ///   ship in one build. (ADR-0226)
         #[serde(default)]
         continues_conversation: bool,
+        /// The terminal this replay was drawn on; `None` for a chat agent. From the same subscribe response as `current_epoch`. An ack
+        /// without the field reads `None` and the page keeps its own size, so [`crate::PROTOCOL_VERSION`] is not bumped (ADR-0226).
+        // ADR-0564
+        #[serde(default)]
+        pty: Option<PtyFacts>,
     },
     /// [`AgentCommand::Subscribe`] was **refused** — the failure pair of [`AgentEvent::SubscribeAck`].
     ///
@@ -972,7 +987,8 @@ pub enum StructuredEvent {
         turn_id: Option<String>,
         message_id: Option<String>,
     },
-    /// Turn boundary + **how it ended** (mirror of agent `OutputEvent::TurnEnd`).
+    /// Turn boundary + **how it ended** (mirror of agent `OutputEvent::TurnEnd`). A loaded history also ends with one (`Completed`), which
+    ///   means only that nothing is running now.
     ///
     /// ★Being a separate type from `MessageDone` is the contract★ — that one is "one message closed", this one is "one turn closed with this
     ///   outcome". In backends with several completed items per turn, the two are not the same event.
@@ -1600,9 +1616,9 @@ mod tests {
         assert!(fed > 0);
     }
 
-    // ── Resume marker of the subscribe response (ADR-0226) ──────────────────────────────────────────
+    // ── Resume marker (ADR-0226) and terminal facts (ADR-0564) of the subscribe response ──────────────────────────────────────────
     #[test]
-    fn subscribe_ack_json_golden_carries_continues_conversation() {
+    fn subscribe_ack_json_golden_carries_continues_conversation_and_pty() {
         let agent_id = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         let json = serde_json::to_string(&AgentEvent::SubscribeAck {
             agent_id,
@@ -1613,17 +1629,22 @@ mod tests {
             replay_from: 0,
             truncated: false,
             continues_conversation: true,
+            pty: Some(PtyFacts {
+                cols: 120,
+                rows: 36,
+                conpty: true,
+            }),
         })
         .unwrap();
         assert_eq!(
             json,
-            r#"{"SubscribeAck":{"agent_id":"11111111-1111-1111-1111-111111111111","action":"Reset","current_epoch":7,"oldest_seq":1,"latest_seq":2,"replay_from":0,"truncated":false,"continues_conversation":true}}"#
+            r#"{"SubscribeAck":{"agent_id":"11111111-1111-1111-1111-111111111111","action":"Reset","current_epoch":7,"oldest_seq":1,"latest_seq":2,"replay_from":0,"truncated":false,"continues_conversation":true,"pty":{"cols":120,"rows":36,"conpty":true}}}"#
         );
     }
 
-    /// An old daemon does not know this field — an ack missing the field must not be refused but read as `false` for a new shell to attach to an old daemon.
+    /// An old daemon knows neither field — its ack must not be refused, so that a new shell attaches to it.
     #[test]
-    fn a_subscribe_ack_from_an_older_daemon_reads_as_not_continuing() {
+    fn a_subscribe_ack_from_an_older_daemon_reads_as_not_continuing_and_without_pty() {
         let old = r#"{"SubscribeAck":{"agent_id":"11111111-1111-1111-1111-111111111111","action":"Resume","current_epoch":7,"oldest_seq":1,"latest_seq":2,"replay_from":1,"truncated":true}}"#;
         match serde_json::from_str::<AgentEvent>(old)
             .expect("an old ack without the field reads too")
@@ -1632,9 +1653,11 @@ mod tests {
                 continues_conversation,
                 truncated,
                 current_epoch,
+                pty,
                 ..
             } => {
                 assert!(!continues_conversation, "missing field = not resuming");
+                assert_eq!(pty, None, "missing field = nothing known of the terminal");
                 assert!(truncated, "the remaining fields read as is");
                 assert_eq!(current_epoch, 7);
             }

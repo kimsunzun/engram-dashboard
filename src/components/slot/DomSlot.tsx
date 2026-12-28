@@ -16,7 +16,7 @@ import { SlotAbsenceCover } from './RuntimePanels'
 import { useAgentAbsence } from './useAgentAbsence'
 import { useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
-import { takePlainText } from './terminalPlainText'
+import { PLAIN_TEXT_START, takePlainText } from './terminalPlainText'
 
 interface DomSlotProps {
   /** Subscription key (ADR-0046) = slot id. Two slots with the same agentId also get independent subscriptions and independent progress (bug B resolved). */
@@ -41,8 +41,8 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
     // stream=true keeps multibyte UTF-8 straddling chunk boundaries; swapped on another incarnation (onReset) so the previous incarnation's incomplete bytes do not stick a broken char onto the new replay.
     let decoder = new TextDecoder()
     const lastSeq = { current: -1 } // T-2/G-2: seq dedup (component defense — the client also dedups internally)
-    // FIX-3: the sequence the last chunk ended inside of (same lifecycle as the text accumulator, reset on every resubscribe).
-    let pending = ''
+    // FIX-3: what the last chunk leaves for the next (same lifecycle as the text accumulator, reset on every resubscribe).
+    let plainText = PLAIN_TEXT_START
 
     let sub: OutputSubscription | null = null
     let cancelled = false
@@ -57,8 +57,8 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
           lastSeq.current = chunk.seq
           // ★tag gate (S15/ADR-0045)★: DOM mode draws raw terminal bytes (tag0) only; tag1 (StructuredEvent JSON) is ignored like TerminalSlot — otherwise its JSON would go through ANSI strip and pollute the <pre>. seq is already advanced above, so dedup stays consistent.
           if (chunk.tag !== FRAME_TAG_TERMINAL_BYTES) return
-          const { text: piece, held } = takePlainText(pending, decoder.decode(chunk.bytes, { stream: true }))
-          pending = held
+          const { text: piece, state } = takePlainText(plainText, decoder.decode(chunk.bytes, { stream: true }))
+          plainText = state
           setText(prev => {
             const next = prev + piece
             return next.length > MAX_TEXT_LEN ? next.slice(next.length - MAX_TEXT_LEN) : next
@@ -68,13 +68,13 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
           if (cancelled) return
           setPhase(state)
         },
-        // Clearing duty and mandatory onReset pass-through as in TerminalSlot (an empty <pre> reads as "nothing happened"). Own addition: chunk-boundary state belongs to the previous incarnation too — a held incomplete multibyte puts a replacement char before the new replay, and an incomplete ESC tail would swallow its first bytes.
+        // Clearing duty and mandatory onReset pass-through as in TerminalSlot (an empty <pre> reads as "nothing happened"). Own addition: chunk-boundary state belongs to the previous incarnation too — a held incomplete multibyte puts a replacement char before the new replay, an incomplete ESC tail would swallow its first bytes, and the old cursor row would add blank lines.
         () => {
           if (cancelled) return
           setText('')
           follow.pin() // ADR-0242: the new incarnation's history lands at the bottom.
           lastSeq.current = -1
-          pending = ''
+          plainText = PLAIN_TEXT_START
           decoder = new TextDecoder()
         },
       )
@@ -85,7 +85,7 @@ export default function DomSlot({ viewId, agentId }: DomSlotProps) {
         }
         sub = handle
       })
-      .catch(() => {})
+      .catch((e: unknown) => console.error('[DomSlot] subscribe failed:', e)) // as TerminalSlot
 
     return () => {
       cancelled = true

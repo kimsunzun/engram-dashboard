@@ -9,6 +9,7 @@ import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bind
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { HostFoldersArgs, HostFoldersOk } from './hostFolders'
 import type {
@@ -442,7 +443,7 @@ export interface OutputSubscription {
 /**
  * View output phase — the `onState` notification value and the value set of [`ViewOutputState.phase`].
  *
- * - `detached` — **no agent to attach to**: the connection dropped, or the known roster does not have that id. Waits without sending requests; drawn content is **not erased**
+ * - `detached` — **no agent to attach to**: there is no connection, or the known roster does not have that id. Waits without sending requests; drawn content is **not erased**
  *   (the intent "this slot watches this agent" outlives the connection). "The roster itself is not known yet" (boot · webview reload · roster query failure) is not this value —
  *   there it just sends requests without a notification (unknown ≠ absent; merging them blocks output on one failed query).
  *   So receiving this while connected means the roster said that agent does not exist.
@@ -475,6 +476,13 @@ export interface ReplayLiveInfo {
  * previous incarnation's screen stays (intended — right after a daemon restart).
  */
 export type ViewResetFn = () => void
+
+/**
+ * The terminal the replay that follows was drawn on. It comes after a clear signal and before the first replayed chunk, on the same tick; for an empty replay too. It does not come when
+ * nothing is known of the terminal (a chat agent · an older daemon).
+ */
+// ADR-0564
+export type ReplayStartFn = (pty: PtyFacts) => void
 
 /**
  * Per-view replay state snapshot (§5 LLM control surface — ADR-0046): lets the LLM/automation find error (ladder exhausted), detached etc. by type and decide on restarting. Minimal exposure.
@@ -524,7 +532,8 @@ export interface AgentClient {
   /**
    * Per-view (slot) output subscription (ADR-0046). viewId = slot id — N views on the same agentId each have independent progress. Decoded bytes go to onChunk.
    * onState (optional) = phase notification ([`ViewPhase`]), with [`ReplayLiveInfo`] as the second argument only for `'live'`. onReset (optional) = clear signal ([`ViewResetFn`]).
-   * Released with the returned handle's unsubscribe.
+   * onReplayStart (optional) = the terminal a replay was drawn on ([`ReplayStartFn`]).
+   * Released with the returned handle's unsubscribe. A missing connection does not reject: the view starts as `detached` and attaches when the agent list comes.
    */
   subscribeOutput(
     viewId: string,
@@ -532,6 +541,7 @@ export interface AgentClient {
     onChunk: (chunk: OutputChunk) => void,
     onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void,
     onReset?: ViewResetFn,
+    onReplayStart?: ReplayStartFn,
   ): Promise<OutputSubscription>
 
   /**

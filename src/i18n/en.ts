@@ -22,6 +22,7 @@ export const en = {
     closeCmd: 'Close tab', // Palette/menu label without interpolation — a key separate from `close`.
     next: 'Next tab (cycle)',
     rename: 'Rename tab',
+    movedAway: 'the tab is in another window now', // Reason clause of `commandFailure.failed`. "another window" = Chrome's tab menu.
   },
   slot: {
     setContent: 'Set slot content',
@@ -287,6 +288,7 @@ export const en = {
     queuedMore: '+{count} more',
     queuedListLabel: 'Inputs waiting to be sent', // Off-screen name (aria-label) — the list has no header line.
     sendCommand: 'Send message', // Title of chat.send — a key in the chat input.
+    thought: 'Thought', // Head of a collapsed reasoning row.
     toolGroupSetExpanded: 'Expand or collapse tool group',
     toolGroupSearch: 'Search {count}',
     toolGroupRead: 'Read {count}',
@@ -442,6 +444,7 @@ export const en = {
     copied: 'Copied',
     copy: 'Copy',
     codeCopy: 'Copy code',
+    copyFailed: 'Could not copy', // In place of `copied`, worded like `pcLink.copyFailed`.
     contentPrivate: 'Content hidden',
     noPath: '(no path)', // Name of a path-derived label when the path is blank (`basename` in `src/util/basename.ts`).
   },
@@ -882,7 +885,7 @@ export const en = {
     kindPreset: 'Preset',
     kindUnknown: 'Unknown',
     noDescription: 'No description',
-    problem: 'Cannot be read: {code}',
+    problem: 'Cannot be read: {reason}',
     top: 'Library',
     empty: 'This folder is empty.',
     emptyFiltered: 'Nothing here matches the filter.',

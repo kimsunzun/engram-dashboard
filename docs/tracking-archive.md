@@ -2,6 +2,15 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-348** A terminal showed old lines overwritten after a resize — resolved 2026-12-28 by S91 (ADR-0564), what it leaves = T-358 · ADR-0564, its TRD and the S89 README point to this number
+- **T-344** Agent tree: Shift+F10 opened another row's menu, the focus was lost after a delete — resolved 2026-12-28 by S91 · the S91 README points to this number
+- **T-339** A wide table or formula in the chat was cut — resolved 2026-12-28 by S91 · the S91 README points to this number
+- **T-316** A refused close of a tab was only logged — resolved 2026-12-28 by S91 · the S91 README points to this number
+- **T-315** The "may still finish" line stayed in the agent tree — resolved 2026-12-28 by S91 · the S91 README points to this number
+- **T-277** An agent rename took the focus back or was saved half typed when its row was drawn again — resolved 2026-12-28 by S91, what is left = T-359 · the S91 README points to this number
+- **T-341** Chat: the "Wait … Ns" row counted on after an agent was ended and resumed — resolved 2026-12-28 by S89: a loaded history ends with a turn end, and the row stays off while it loads · the S88 and S89 READMEs point to this number
+- **T-342** The DOM-drawn terminal joined lines after a blank line — resolved 2026-12-28 by S89 · the S88 and S89 READMEs point to this number
+- **T-320** Two weak daemon tests (a directory baseline read too early, a dead agent taken for a ready one) — resolved 2026-12-28 by S89 · the S78, S88 and S89 READMEs point to this number
 - **T-80** A spewing agent shown in a slot made the daemon close the app's link, again and again — resolved 2026-12-28 by S87 (`993fb6f38`, `5268e1636`): the agent is paused, the link stays; release builds side by side, 60 s of endless output: 4 and 16 link drops before, 0 in four runs after · ADR-0562, the S87 folder, the backpressure research report, the S21 stage 3-2 TRD and step-log point to this number
 - **T-83** Flaky: `ws_e2e case09_slow_consumer_closed_others_unaffected` — closed 2026-12-28 by S87: the test expected the close that ADR-0562 removes and was replaced by four tests; the cause of the old flake was never found · step-log and handoff history point to this number
 - **T-302** The first press of a button was lost after coming back to the window — closed 2026-12-27 by S79: nothing holds a button because the window got the focus, the page scrolled or changed; the only hold is one second in `Modal`, once per question that came up by itself or right after another (ADR-0547) · ADR-0547 and a comment in `PcConnectionTab.test.tsx` point to this number

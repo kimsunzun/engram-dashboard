@@ -1575,6 +1575,50 @@ describe('StructuredEventAccumulator — tool output (ADR-0475 decision 10 · AD
   })
 })
 
+describe('StructuredEventAccumulator — a history that has not ended (ADR-0226)', () => {
+  /** Rows of a loaded history: no uuid, no boundary. */
+  const loaded = (acc: StructuredEventAccumulator): void => {
+    acc.feed(encode(userEcho('earlier', null)), 0)
+    acc.feed(encode(textDelta('answer')), 1)
+  }
+
+  it('true from the reset on, while only rows without a uuid and without a boundary come', () => {
+    const acc = new StructuredEventAccumulator()
+    expect(acc.isUnendedHistory()).toBe(true)
+    loaded(acc)
+    expect(acc.isUnendedHistory()).toBe(true)
+  })
+
+  // `next` = the seq after the last one fed — a skipped seq would end it by itself.
+  it.each<[string, (acc: StructuredEventAccumulator) => void, number]>([
+    ['a turn boundary', (acc) => acc.feed(encode(turnEnd({ kind: 'Completed' })), 2), 3],
+    ['a live bubble', (acc) => acc.feed(encode(userEcho('next', 'q-1')), 2), 3],
+    ['a bubble placed by its receipt', (acc) => {
+      acc.feed(encode({ type: 'QueuedInput', op: { kind: 'Queued', id: 'q-1', text: 'next' } } as StructuredEvent), 2)
+      expect(acc.isUnendedHistory()).toBe(true)
+      acc.feed(encode({ type: 'QueuedInput', op: { kind: 'Delivered', id: 'q-1' } } as StructuredEvent), 3)
+    }, 4],
+    ['a lost seq', (acc) => acc.feed(encode(textDelta('later')), 9), 10],
+    ['a lost seq before a frame this slot does not draw', (acc) => acc.observeSeq(9), 10],
+  ])('%s ends it for good, and a reset starts it anew', (_name, ends, next) => {
+    const acc = new StructuredEventAccumulator()
+    loaded(acc)
+    ends(acc)
+    expect(acc.isUnendedHistory()).toBe(false)
+    acc.feed(encode(textDelta('more')), next)
+    expect(acc.isUnendedHistory()).toBe(false)
+    acc.reset()
+    loaded(acc)
+    expect(acc.isUnendedHistory()).toBe(true)
+  })
+
+  it('a history whose head is already lost is none', () => {
+    const acc = new StructuredEventAccumulator()
+    acc.feed(encode(textDelta('tail')), 4100)
+    expect(acc.isUnendedHistory()).toBe(false)
+  })
+})
+
 // ── Item identity: the conversation view skips the render of a row whose item is the same object ──
 describe('StructuredEventAccumulator — item identity', () => {
   /**
