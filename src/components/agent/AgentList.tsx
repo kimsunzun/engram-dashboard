@@ -201,7 +201,8 @@ type AgentRowContextValue = {
   setSelectedAgent: (id: string | null) => void
   activateReserved: (agentId: string) => void
   openByTap: (node: AgentTreeNode) => void
-  commitEdit: (node: AgentTreeNode) => void
+  /** `byKey`: ended in the field, by Enter — the focus then goes to the row. */
+  commitEdit: (agentId: string, byKey?: boolean) => void
   cancelEdit: () => void
   openRowMenu: (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => void
 }
@@ -435,13 +436,13 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
   useLayoutEffect(() => {
     const input = inputRef.current
     if (!editing || input === null) return
-    const releaseCommit = provideWidgetHandler(input, 'rename.commit', () => commitEdit(data))
+    const releaseCommit = provideWidgetHandler(input, 'rename.commit', () => commitEdit(data.id, true))
     const releaseCancel = provideWidgetHandler(input, 'rename.cancel', cancelEdit)
     return () => {
       releaseCommit()
       releaseCancel()
     }
-  }, [editing, inputRef, commitEdit, cancelEdit, data])
+  }, [editing, inputRef, commitEdit, cancelEdit, data.id])
   return (
     <div
       ref={dragHandle}
@@ -554,7 +555,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
           ref={attachField}
           onChange={e => setDraft(e.target.value)}
           // Enter/Esc are keymap rows (handlers provided by this row, above); only the blur commit is the input's own.
-          onBlur={() => commitEdit(data)}
+          onBlur={() => commitEdit(data.id)}
           onClick={e => e.stopPropagation()}
           onDoubleClick={e => e.stopPropagation()}
           style={{
@@ -653,30 +654,50 @@ export default function AgentList() {
   }, [])
   /** The edit whose field has had the focus. */
   const focusedEdit = useRef<typeof edit>(null)
-  // The field takes the focus when the edit opens; drawn again, only from the page body or its own row — not from a field the person went to.
+  // The field takes the focus when the edit opens, and again when it is drawn again: an edit the person left for another field has ended
+  //   (the `focusin` below), so the focus is on the page body or on the field's own row then.
   // ★Here, not in the row★: react-arborist focuses the element of its focused row as that is drawn, and the blur would end the edit. A
   //   parent's effect runs after the row's, and `editField` changes only after the commit that drew the row.
   useEffect(() => {
     if (edit === null || !editField?.isConnected) return
     const opened = focusedEdit.current !== edit
     focusedEdit.current = edit
-    const active = document.activeElement
-    if (opened) {
-      editField.focus()
-      editField.select()
-    } else if (active === document.body || active === editField.closest('[role="treeitem"]')) {
-      editField.focus({ preventScroll: true })
-    }
+    editField.focus({ preventScroll: !opened })
+    if (opened) editField.select()
   }, [edit, editField])
-  // An element that goes with the focus in it tells React of no blur, so react-arborist would go on holding the focus and take it to its
-  //   focused row when that is drawn again.
+  /** The agent whose rename a key in its field has just ended. */
+  const endedByKey = useRef<string | null>(null)
+  // The focus went with that field: to its row, so the arrow keys go on from there. Once the field is gone, not as the edit ends — focusing
+  //   while it is drawn fires its blur, which would save what Esc drops.
+  useEffect(() => {
+    const id = endedByKey.current
+    endedByKey.current = null
+    const row = edit === null && id !== null ? rowElementOf(id)?.closest('[role="treeitem"]') : null
+    if (document.activeElement !== document.body || !mayTakeFocus(row)) return
+    row.focus({ preventScroll: true })
+    if (id !== null && document.activeElement === row) treeRef.current?.focus(id, { scroll: false })
+  }, [edit]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** What the listeners below read: the edit as last rendered. */
+  const latestEdit = useRef<{ edit: typeof edit; commitEdit: AgentRowContextValue['commitEdit'] } | null>(null)
+  // An element that goes with the focus in it tells React of no blur. So where the focus lands next says that it was left:
+  //   react-arborist would go on holding the focus and take it to its focused row when that is drawn again;
+  //   a rename field scrolled out of the drawn window saves then, as leaving a drawn one does. One not focused yet (a rename opened on a row
+  //   out of view) was not left. `inputRef`, not `editField`: on a redraw the row takes the focus before that state is set.
   useEffect(() => {
     const left = (e: FocusEvent) => {
       const tree = treeRef.current
       if (tree?.hasFocus && !treeHostRef.current?.contains(e.target as Node)) tree.onBlur()
+      const now = latestEdit.current
+      if (now?.edit && inputRef.current === null && focusedEdit.current === now.edit) now.commitEdit(now.edit.id)
     }
-    document.addEventListener('focusin', left)
-    return () => document.removeEventListener('focusin', left)
+    // Capture phase: a row stops its focus event (`AgentTreeRow`).
+    document.addEventListener('focusin', left, true)
+    return () => {
+      document.removeEventListener('focusin', left, true)
+      // The tree itself goes: no blur either.
+      const now = latestEdit.current
+      if (now?.edit) now.commitEdit(now.edit.id)
+    }
   }, [])
   // Pressing the window-drag area (title row) also ends the edit — commit stays on onBlur.
   useBlurOnDragRegionPress(editingId !== null, inputRef)
@@ -782,7 +803,8 @@ export default function AgentList() {
     const tree = treeRef.current
     const treeEl = treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]')
     const active = document.activeElement
-    if (!tree || !mayTakeFocus(treeEl)) return
+    // A rename open on a row out of the drawn window leaves the focus on the body: the tree taking it would save a half-typed name.
+    if (!tree || edit !== null || !mayTakeFocus(treeEl)) return
     if (active !== document.body && !(active === treeEl && tree.focusedNode === null)) return
     const at = was.order.indexOf(was.id)
     const heir = [...was.order.slice(at + 1), ...was.order.slice(0, at).reverse()].find(id => tree.get(id) !== null)
@@ -859,6 +881,7 @@ export default function AgentList() {
     // Retry start = the last refusal is no longer the current fact (the launch cue takes its place).
     clearActivationRejected(agentId)
     beginLaunchCue(agentId)
+    const shown = activateShown(agentId)
     // The cue and the lock end with the launch reply; the profile re-read after a start runs on its own.
     const endLaunch = () => {
       endLaunchCue(agentId)
@@ -874,7 +897,7 @@ export default function AgentList() {
       e => {
         endLaunch()
         console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
-        if (answerLost(agentId, 'spawnProfile', e, 'agent.activateMayFinish', activateShown(agentId))) return
+        if (answerLost(agentId, 'spawnProfile', e, 'agent.activateMayFinish', shown)) return
         launchRefused(agentId, e, true)
       },
     )
@@ -1095,13 +1118,15 @@ export default function AgentList() {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
     deleted.current = { id: agentId, order: treeRef.current?.visibleNodes.map(node => node.id) ?? [] }
+    const shown = deleteShown(agentId)
     agentClient
       .deleteProfile(agentId)
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[deleteProfile]', e)
-        if (answerLost(agentId, 'deleteProfile', e, 'agent.cancelReservedMayFinish', deleteShown(agentId))) return
-        deleted.current = null
+        if (answerLost(agentId, 'deleteProfile', e, 'agent.cancelReservedMayFinish', shown)) return
+        // Another delete may have been confirmed since.
+        if (deleted.current?.id === agentId) deleted.current = null
         setError(agentId, { key: 'agent.cancelReservedFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
@@ -1116,12 +1141,13 @@ export default function AgentList() {
     if (!node || currentParentId === parentId) return
     if (!beginInFlight(childId)) return
     clearError(childId)
+    const shown = moveShown(childId, parentId)
     agentClient
       .reparentProfile(childId, parentId)
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[reparentProfile]', e)
-        if (answerLost(childId, 'reparentProfile', e, 'agent.reparentMayFinish', moveShown(childId, parentId))) return
+        if (answerLost(childId, 'reparentProfile', e, 'agent.reparentMayFinish', shown)) return
         setError(childId, { key: 'agent.reparentFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(childId))
@@ -1130,38 +1156,46 @@ export default function AgentList() {
   // Starting a rename seeds the draft with the shown name. The row menu is closed by the caller.
   const beginEdit = (node: AgentTreeNode) => {
     if (edit?.id === node.id) {
-      // Still open, left without the focus (`editField`): a new object gives its field the focus again, with what was typed.
+      // Still open (a window that is not the active one tells of no blur): a new object gives its field the focus again, with what was typed.
       setEdit({ ...edit })
     } else {
+      // Another one still open is saved, as by leaving its field.
+      if (edit !== null) commitEdit(edit.id)
       const name = treeDisplayName(node)
       setEdit({ id: node.id, start: name })
       setDraft(name)
     }
-    // A row out of the drawn window has no field to end the edit in.
-    void treeRef.current?.scrollTo(node.id)
+    // Scrolls to the row, which out of the drawn window has no field to end the edit in, and makes it react-arborist's focused row:
+    //   another one would take the focus from the field whenever scrolling draws it again.
+    treeRef.current?.focus(node.id)
   }
-  const cancelEdit = () => setEdit(null)
+  const cancelEdit = () => {
+    endedByKey.current = editingId
+    setEdit(null)
+  }
   // ★Idempotent★: if editingId is not this row, return at once — stops Enter from re-firing commitEdit via unmount→blur (same as TabBar). Sync duplicate-fire blocking is beginInFlight(busyRef).
   // ★refreshProfiles() on success — symmetric with spawnProfile/deleteProfile★: the display name normally arrives via RenameProfile → ProfileListUpdated (no optimistic update), but a missed broadcast (reconnect window, lost event) would leave only this window stale;
   //   activateReserved/cancelReserved already re-pull the authoritative list on success. A normal broadcast re-applies the same full list — harmless and idempotent.
-  const commitEdit = (node: AgentTreeNode) => {
-    if (edit?.id !== node.id) return
+  const commitEdit = (agentId: string, byKey = false) => {
+    if (edit?.id !== agentId) return
     const trimmed = draft.trim()
+    if (byKey) endedByKey.current = agentId
     setEdit(null)
     if (trimmed.length === 0 || trimmed === edit.start) return
-    if (!beginInFlight(node.id)) return
-    clearError(node.id)
-    const shown = renameShown(node.id, trimmed, listsNow())
+    if (!beginInFlight(agentId)) return
+    clearError(agentId)
+    const shown = renameShown(agentId, trimmed, listsNow())
     agentClient
-      .renameProfile(node.id, trimmed)
+      .renameProfile(agentId, trimmed)
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[renameProfile]', e)
-        if (answerLost(node.id, 'renameProfile', e, 'agent.renameMayFinish', shown)) return
-        setError(node.id, { key: 'agent.renameFailed', err: String(e), cause: causeOf(e) })
+        if (answerLost(agentId, 'renameProfile', e, 'agent.renameMayFinish', shown)) return
+        setError(agentId, { key: 'agent.renameFailed', err: String(e), cause: causeOf(e) })
       })
-      .finally(() => endInFlight(node.id))
+      .finally(() => endInFlight(agentId))
   }
+  latestEdit.current = { edit, commitEdit }
 
   const openRowMenu = (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => {
     setSelectedAgent(row.id)

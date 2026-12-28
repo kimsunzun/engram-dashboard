@@ -2980,6 +2980,17 @@ function rightPress(el: HTMLElement): void {
 }
 
 describe('agent tree focus: right press, delete, rename under scrolling', () => {
+  /** Runs `steps` as in a window that is not the active one: elements take the focus, and no event tells of it. */
+  const inInactiveWindow = (steps: () => void) => {
+    const mute = (e: Event) => e.stopImmediatePropagation()
+    const events = ['focus', 'blur', 'focusin', 'focusout']
+    for (const name of events) window.addEventListener(name, mute, true)
+    try {
+      steps()
+    } finally {
+      for (const name of events) window.removeEventListener(name, mute, true)
+    }
+  }
   const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
   const treeitemOf = (id: string) => rowOf(id).closest('[role="treeitem"]') as HTMLElement
   const fieldOf = (id: string) => document.querySelector(`[data-agent-rename-input="${id}"]`) as HTMLInputElement | null
@@ -3071,6 +3082,29 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       expect(document.activeElement).toBe(screen.getByTestId('elsewhere'))
     })
 
+    it('one refused while another is on its way: the focus still goes on when that one\'s row leaves', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let refuse = () => {}
+      clientMock.deleteProfile.mockImplementationOnce(() => new Promise<never>((_, reject) => (refuse = () => reject(new Error('disk full')))))
+      useAgentStore.setState({ profiles: three() })
+      // The second question does not follow the first at once (ADR-0547).
+      vi.useFakeTimers({ toFake: ['performance'] })
+      try {
+        render(<AgentList />)
+        await deleteRow('p1')
+        vi.advanceTimersByTime(MODAL_GUARD_MS)
+        await deleteRow('p2')
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(clientMock.deleteProfile.mock.calls).toEqual([['p1'], ['p2']])
+      refuse()
+      await flush()
+      drop('p2')
+      expect(document.activeElement).toBe(treeitemOf('p3'))
+      error.mockRestore()
+    })
+
     it('a refused one moves nothing when the agent goes later', async () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => {})
       clientMock.deleteProfile.mockRejectedValueOnce(new Error('disk full'))
@@ -3138,7 +3172,7 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
     })
 
-    it('its rename field leaves the focus in a field the person went to; Rename again goes on with the draft', () => {
+    it('going to another field while its rename field is out of view saves the name, and leaves the focus there', () => {
       openTree()
       rename('p1', 'draft')
       away('p1')
@@ -3146,19 +3180,71 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       const left = vi.fn()
       elsewhere.addEventListener('blur', left)
       act(() => elsewhere.focus())
+      expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
       scrollTree(0)
+      expect(rowOf('p1')).not.toBeNull()
+      expect(fieldOf('p1')).toBeNull()
       expect(left).not.toHaveBeenCalled()
       expect(document.activeElement).toBe(elsewhere)
-      expect(fieldOf('p1')!.value).toBe('draft')
-      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    })
 
-      rightPress(rowOf('p1'))
+    it('so does a press on another row', () => {
+      openTree()
+      rename('p1', 'draft')
+      away('p1')
+      act(() => treeitemOf('p40').focus())
+      fireEvent.click(rowOf('p40'))
+      expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
+      expect(document.activeElement).toBe(treeitemOf('p40'))
+    })
+
+    it('Rename on another row saves the one still open', () => {
+      openTree()
+      rename('p1', 'draft')
+      away('p1')
+      inInactiveWindow(() => {
+        rightPress(rowOf('p40'))
+        expect(clientMock.renameProfile).not.toHaveBeenCalled()
+        choose('Rename')
+      })
+      expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
+      expect(fieldOf('p40')!.value).toBe('p40')
+    })
+
+    it('another row that had the focus, drawn again by the scrolling, neither ends the rename nor takes its focus', () => {
+      openTree()
+      fireEvent.click(rowOf('p13'))
+      // A long press: the menu comes with no right press before it.
+      fireEvent.contextMenu(rowOf('p1'))
       choose('Rename')
-      expect(document.activeElement).toBe(fieldOf('p1'))
-      expect(fieldOf('p1')!.value).toBe('draft')
-      fireEvent.keyDown(fieldOf('p1')!, { key: 'Escape' })
-      expect(fieldOf('p1')).toBeNull()
+      fireEvent.change(fieldOf('p1')!, { target: { value: 'half' } })
+      away('p1')
+      expect(rowOf('p13')).toBeNull()
+      // Its row is drawn first, then the renamed one.
+      scrollTree(5 * 28)
+      expect(rowOf('p13')).not.toBeNull()
+      expect(rowOf('p1')).toBeNull()
       expect(clientMock.renameProfile).not.toHaveBeenCalled()
+      scrollTree(0)
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(fieldOf('p1'))
+      expect(fieldOf('p1')!.value).toBe('half')
+    })
+
+    it('a deleted agent leaving the tree meanwhile does not save the half-typed name', async () => {
+      openTree()
+      rightPress(rowOf('p3'))
+      choose('Delete')
+      fireEvent.click(screen.getByTestId('agent-delete-confirm'))
+      await flush()
+      rename('p1', 'half')
+      await flush()
+      away('p1')
+      act(() => useAgentStore.setState(s => ({ profiles: s.profiles.filter(p => p.id !== 'p3') })))
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(document.body)
+      scrollTree(0)
+      expect(fieldOf('p1')!.value).toBe('half')
     })
 
     it('a focused row that is not renamed takes no focus from a field the person went to', () => {
@@ -3184,6 +3270,81 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       await waitFor(() => expect(fieldOf('p1')).not.toBeNull())
       expect(document.activeElement).toBe(fieldOf('p1'))
     })
+  })
+
+  it('a rename opened on a row out of view does not end by a focus move before its field is drawn', async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `p${i}`)
+    useAgentStore.setState({ profiles: ids.map((id, i) => profile(id, `C:/${id}`, i)) })
+    render(<AgentList />)
+    // The keyboard's row, one the tree has not drawn.
+    act(() => useAgentStore.setState(s => ({ profiles: [...s.profiles].reverse().map((p, i) => ({ ...p, created_at: i })) })))
+    fireEvent.click(rowOf('p59'))
+    await flush()
+    act(() => useAgentStore.setState(s => ({ profiles: [...s.profiles].reverse().map((p, i) => ({ ...p, created_at: i })) })))
+    expect(rowOf('p59')).toBeNull()
+    act(() => document.querySelector<HTMLElement>('[role="tree"]')!.focus())
+    menuKey()
+    choose('Rename')
+    expect(fieldOf('p59')).toBeNull()
+    act(() => treeitemOf('p1').focus())
+    await waitFor(() => expect(fieldOf('p59')).not.toBeNull())
+    expect(document.activeElement).toBe(fieldOf('p59'))
+  })
+
+  it.each([
+    ['Enter', [['p1', 'draft']]],
+    ['Escape', []],
+  ])('%s in the rename field gives the focus to its row, and the arrow keys go on from there', async (key, saved) => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 1), profile('p2', 'C:/s', 2)] })
+    render(<AgentList />)
+    rightPress(rowOf('p1'))
+    choose('Rename')
+    fireEvent.change(fieldOf('p1')!, { target: { value: 'draft' } })
+    fireEvent.keyDown(fieldOf('p1')!, { key })
+    await flush()
+    expect(fieldOf('p1')).toBeNull()
+    expect(document.activeElement).toBe(treeitemOf('p1'))
+    expect(clientMock.renameProfile.mock.calls).toEqual(saved)
+    act(() => {
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowDown' })
+    })
+    expect(document.activeElement).toBe(treeitemOf('p2'))
+  })
+
+  it('Rename on the row being renamed goes on with what was typed', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    rightPress(rowOf('p1'))
+    choose('Rename')
+    fireEvent.change(fieldOf('p1')!, { target: { value: 'draft' } })
+    inInactiveWindow(() => {
+      fireEvent.contextMenu(rowOf('p1'))
+      choose('Rename')
+    })
+    expect(document.activeElement).toBe(fieldOf('p1'))
+    expect(fieldOf('p1')!.value).toBe('draft')
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+  })
+
+  it('leaving the rename field saves and takes no focus back', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    rightPress(rowOf('p1'))
+    choose('Rename')
+    fireEvent.change(fieldOf('p1')!, { target: { value: 'draft' } })
+    act(() => fieldOf('p1')!.blur())
+    expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('a tree that goes while an agent is renamed saves the name', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    const { unmount } = render(<AgentList />)
+    rightPress(rowOf('p1'))
+    choose('Rename')
+    fireEvent.change(fieldOf('p1')!, { target: { value: 'draft' } })
+    unmount()
+    expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
   })
 
   it('Rename from the keyboard on the focused row keeps its field open, with the name selected', () => {
