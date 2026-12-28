@@ -28,7 +28,7 @@
    Fallback #1f1f1f = the dark --bg value. A shell-created window gets data-theme set to that window's theme before the page script
    (Backdrop::Theme in src-tauri/src/webview_env.rs), and for other windows main.tsx sets dark before createRoot,
    so this fallback applies only in the span before that module runs in a window the shell did not set (HTML parsing to script evaluation).
-   ★Do not remove that early setter★ — the color tokens live only inside :root[data-theme='…'] in styles/theme.css with no fallback,
+   ★Do not remove that early setter★ — the palettes that every color token points at live only inside :root[data-theme='…'] in styles/theme.css with no fallback,
    so while the attribute is absent --text and --border are entirely undefined (only the background is dark and the text is the UA default black = a black
    screen). The shell-chosen theme (`src/theme/uiSettings.ts`) arrives after an IPC round trip so that span is not short.
    If var(--bg) already exists the fallback is ignored and the current theme background is used (all three themes define --bg). */

@@ -532,7 +532,7 @@ pub const LAUNCH_REQUIRED_FOLDER_WAIT_SECS: u64 = 60;
 pub const LAUNCH_ADVISORY_FOLDER_WAIT_SECS: u64 = 2;
 
 /// The longest one launch may take to reply: the two folder waits + the resume early-exit window + the link
-/// backstop (both in `manager.rs`, after the folder checks — summed as an upper bound; a launch takes at most
+/// backstop (both in `manager/activation_verdict.rs`, after the folder checks — summed as an upper bound; a launch takes at most
 /// one of the two), plus a 5 s slack for parsing, locks, spawning and the reply (a failed link's 5 s teardown join
 /// falls inside it) = 103.
 // ADR-0360

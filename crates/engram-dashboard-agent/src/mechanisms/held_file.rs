@@ -293,7 +293,7 @@ pub(crate) struct CapturePlan {
 ///   actually go out as argv」★ — a handle whose value the guest's codex `resume_argument` refuses makes codex come up as a
 ///   **new conversation** and nobody would write that incarnation's id (the old form deciding on 「there is one」 was that hole). Both
 ///   decisions look at the **same predicate** (ADR-0218 decision 5; source of record: the built-in plugin's codex `resume_argument`).
-///   ★Fresh with a handle coming along is blocked by the assembly point★ (`manager::resume_handle_for`), so this entry holds without
+///   ★Fresh with a handle coming along is blocked by the assembly point★ (`manager::session_handle::resume_handle_for`), so this entry holds without
 ///   taking the mode.
 /// - There is somewhere to record (`sink`).
 /// - Both the child's PID and **start time** are known — otherwise the decision sinks to PID-only, forbidden by ADR-0218 decision 2.
@@ -945,7 +945,7 @@ mod tests {
     ///
     /// The fake has the shape of a dead incarnation's record verb (receives, leaves nothing in the profile). That the production verb
     ///   carries the incarnation guard is measured on the assembly side by
-    /// `manager::tests::a_dead_incarnations_sink_cannot_overwrite_a_live_value` (ADR-0004: `ProfileRegistry` does not enter the backend),
+    /// `manager::session_handle::tests::a_dead_incarnations_sink_cannot_overwrite_a_live_value` (ADR-0004: `ProfileRegistry` does not enter the backend),
     ///   so this spot uses a **refusing verb**.
     #[test]
     fn a_sink_that_drops_the_value_does_not_make_the_loop_look_elsewhere() {
@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     /// ★The plan carries the **handed-over** record verb as is★ — inventing another here would lose the incarnation guard bound at the
-    ///   assembly point (`manager::session_id_sink`).
+    ///   assembly point (`manager::session_handle::session_id_sink`).
     #[test]
     fn the_plan_carries_the_sink_it_was_handed() {
         let (sink, seen) = recording_sink();
