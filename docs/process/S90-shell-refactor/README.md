@@ -43,7 +43,10 @@ Open: the colour of a failed action (red or amber, colour F4); the page's librar
 The user (2026-12-28): all by convention, all agreed keys registered. Source: `../../research/default-shortcuts-2026-12-28.md`.
 
 - Everywhere but the terminal: Ctrl+T new tab, Ctrl+W close tab, Ctrl+Shift+Tab previous tab (Ctrl+Tab exists), Ctrl+1 to 8 and Ctrl+9 = last tab, F2 rename, Del delete, Ctrl+, settings, Shift+F10 and the Menu key context menu, Ctrl+Plus / Minus / 0 zoom, F11 full screen, F6 / Shift+F6 next / previous slot.
-- In the terminal (area `terminal`): Ctrl+W and Ctrl+T go to the program (unbind rows); Ctrl+Shift+W and Ctrl+Shift+T do the app's action there; Ctrl+C copies with a selection and interrupts without; Ctrl+V pastes; Ctrl+Tab stays the app's.
+- In the terminal (area `terminal`): Ctrl+W and Ctrl+T go to the program (unbind rows); Ctrl+Shift+T opens a tab there and Ctrl+Shift+W closes the focused slot, or the tab when it is its only slot (Windows Terminal `closePane`, Konsole; first written here as "closes the tab", which no known product does with several panes); Ctrl+C copies with a selection and interrupts without; Ctrl+V pastes; Ctrl+Tab stays the app's.
+- Also with a terminal focused the app takes Ctrl+Tab, Ctrl+1 to 9, F6, F11, Ctrl+, and zoom (VS Code `DEFAULT_COMMANDS_TO_SKIP_SHELL`; Windows Terminal for F11, Ctrl+, and zoom). F2 and Del go to the program.
+- The bar (user 2026-12-28): 「뭐든것은 오픈소스나 어디 대형 소프트웨어 사례가 있어야 진행하고 없으면 물어봐야될듯. 어디 구석에 있는 이름도 모르는 그런게 있다고 진행하지 말고」 Each key against it: `../../research/shortcut-precedents-2026-12-28.md`.
+- Order: (1) tabs, settings and the terminal's Ctrl+T / W; (2) F2 and Del in the agent tree, after S92 (AgentList.tsx); (3) terminal copy and paste, after S93 (TerminalSlot.tsx), with the multi-line paste question of Windows Terminal and VS Code; (4) F6, zoom and full screen, which need a TRD. Not in this item: rename and delete in the library list, which have no screen yet.
 - No default key: split, close and pop out a slot, stop an agent (the apps differ).
 - Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
 - No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
