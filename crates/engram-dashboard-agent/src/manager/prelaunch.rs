@@ -1,5 +1,5 @@
 //! Launch preprocessing — after the spawn reservation · the 「already running」 check, and before the incarnation marker · session
-//! derivation, checks launch materials with the **roster's** profile (called only from `spawn_agent_watching_link`). An id not in the
+//! derivation, checks launch materials with the **roster's** profile (called only from `open_reserved`). An id not in the
 //! roster is also checked with the caller's copy before it is inserted (called only from `ensure_registered`). Mapping a material
 //! preparation failure to a spawn failure (`prepare_failed`) lives here too — preparation is called after the spawn path's incarnation marker.
 //!
@@ -234,7 +234,10 @@ mod tests {
     use uuid::Uuid;
 
     use super::super::spawn::{ReservationHolder, SpawnReservation};
-    use super::super::tests::{manager_sources, put_live_session, put_live_session_leased};
+    use super::super::tests::{
+        manager_sources, manager_sources_without, production_sources, put_live_session,
+        put_live_session_leased,
+    };
     use super::super::{AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
     use super::PlanNotices;
     use crate::backend;
@@ -2301,8 +2304,9 @@ mod tests {
             .next()
             .expect("production section");
         assert!(!production.contains(".kits.check("));
-        assert!(!production.contains(".kits.check_in("));
-        assert_eq!(production.matches(".begin_launch()").count(), 1);
+        assert!(!manager_sources_without("manager/prelaunch.rs").contains(".kits.check_in("));
+        let opens_a_scope = manager_sources_without("manager/preparing.rs");
+        assert_eq!(opens_a_scope.matches(".begin_launch()").count(), 1);
         // ADR-0475: a pending entry opens its own scope for its pre-create check — one per launch attempt, as the launch body.
         let preparing = include_str!("preparing.rs")
             .split("mod tests {")
@@ -2450,51 +2454,5 @@ mod tests {
                 "lease.release();",
             ],
         );
-    }
-
-    /// This crate's production sources — (path under `src/`, body up to the test module with comment lines dropped and whitespace removed).
-    /// Files that are entirely tests (`tests.rs` · under `tests/`) are left out.
-    fn production_sources() -> Vec<(String, String)> {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).expect("read the source folder") {
-                let path = entry.expect("source folder entry").path();
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if path.is_dir() {
-                    if name != "tests" {
-                        walk(&path, out);
-                    }
-                } else if name.ends_with(".rs") && name != "tests.rs" {
-                    out.push(path);
-                }
-            }
-        }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&src, &mut files);
-        assert!(
-            files.iter().any(|f| f.ends_with("reaper.rs")),
-            "could not scan the source folder: {}",
-            src.display()
-        );
-        files
-            .into_iter()
-            .map(|file| {
-                let text = std::fs::read_to_string(&file).expect("read the source");
-                let production = text.split("mod tests {").next().unwrap_or_default();
-                let body = production
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.starts_with("//"))
-                    .collect::<String>()
-                    .split_whitespace()
-                    .collect::<String>();
-                let rel = file
-                    .strip_prefix(&src)
-                    .expect("under src")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                (rel, body)
-            })
-            .collect()
     }
 }

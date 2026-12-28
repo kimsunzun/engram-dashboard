@@ -496,7 +496,7 @@ fn a_dead_sessions_diagnostic_stream_counts_as_evidence_too() {
 fn early_verdict_captures_the_dead_sessions_output_tail() {
     use crate::failure::AgentFailureKind;
 
-    // ★A batch file★: portable-pty `CommandBuilder` quotes `&`·`>` individually and breaks them through ConPTY (activation.rs fixture); cmd parses a batch directly.
+    // ★A batch file★: portable-pty `CommandBuilder` quotes `&`·`>` individually and breaks them through ConPTY (`tests/activation.rs` fixture); cmd parses a batch directly.
     // ★It lives briefly before dying (ping)★: the subject is reading the ring **after** the reaper removed it; dying at once could lose the first `get_session` race and go red for an unrelated reason.
     let uniq = uuid::Uuid::new_v4();
     let batch = std::env::temp_dir().join(format!("engram-tail-probe-{uniq}.cmd"));

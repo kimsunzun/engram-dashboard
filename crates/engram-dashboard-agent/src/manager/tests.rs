@@ -945,23 +945,132 @@ fn a_dormant_agent_with_a_display_name_does_not_depend_on_the_filesystem() {
     );
 }
 
-/// The manager's own sources as one text — for the source scans, which count over all of them or cut a body between two function
-/// names. The end name must be the function that follows in the same file, or the cut runs on into the next file.
-pub(super) fn manager_sources() -> &'static str {
-    let sources = concat!(
-        include_str!("../manager.rs"),
-        include_str!("activation.rs"),
+/// The manager's production files — `manager.rs` and every file under `manager/` ([`manager_production`] fails on one that is not here).
+const MANAGER_FILES: [(&str, &str); 12] = [
+    ("manager.rs", include_str!("../manager.rs")),
+    ("manager/acp_launch.rs", include_str!("acp_launch.rs")),
+    ("manager/activation.rs", include_str!("activation.rs")),
+    (
+        "manager/activation_verdict.rs",
         include_str!("activation_verdict.rs"),
-        include_str!("creation.rs"),
+    ),
+    ("manager/creation.rs", include_str!("creation.rs")),
+    (
+        "manager/launch_notices.rs",
         include_str!("launch_notices.rs"),
+    ),
+    ("manager/prelaunch.rs", include_str!("prelaunch.rs")),
+    ("manager/preparing.rs", include_str!("preparing.rs")),
+    ("manager/profile_edit.rs", include_str!("profile_edit.rs")),
+    ("manager/roster_edit.rs", include_str!("roster_edit.rs")),
+    (
+        "manager/session_handle.rs",
         include_str!("session_handle.rs"),
-        include_str!("spawn.rs"),
+    ),
+    ("manager/spawn.rs", include_str!("spawn.rs")),
+];
+
+/// [`MANAGER_FILES`] with each file cut before its inline test module.
+fn manager_production() -> &'static [(&'static str, &'static str)] {
+    static PRODUCTION: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    PRODUCTION.get_or_init(|| {
+        let mut on_disk: Vec<String> = production_sources()
+            .into_iter()
+            .map(|(file, _)| file)
+            .filter(|file| file == "manager.rs" || file.starts_with("manager/"))
+            .collect();
+        on_disk.sort();
+        assert_eq!(
+            on_disk,
+            MANAGER_FILES.map(|(file, _)| file.to_string()),
+            "the source scans do not read every production file of the manager — add the file to `MANAGER_FILES`"
+        );
+        MANAGER_FILES
+            .iter()
+            .map(|(file, text)| {
+                let (production, tests) = text.split_once("mod tests {").unwrap_or((text, "}"));
+                assert!(
+                    tests
+                        .lines()
+                        .filter(|l| !l.is_empty() && !l.starts_with(char::is_whitespace))
+                        .eq(["}"]),
+                    "{file} has code after its inline test module — the scans do not read it"
+                );
+                (*file, production)
+            })
+            .collect()
+    })
+}
+
+/// The manager's production sources as one text — for the source scans, which count over all of them or cut a body between two
+/// function names. The end name must be the function that follows in the same file, or the cut runs on into the next file.
+pub(super) fn manager_sources() -> &'static str {
+    static JOINED: OnceLock<String> = OnceLock::new();
+    JOINED.get_or_init(|| manager_production().iter().map(|(_, text)| *text).collect())
+}
+
+/// [`manager_sources`] without one file — for a count of a call that file makes by its own rule:
+/// - `manager/preparing.rs`: a pending launch opens its own scope at its entry, and its open starts a budget and delivers its notices
+///   itself, with no caller — `.begin_launch()`, `launch_budget()`, `self.deliver_notices(`.
+/// - `manager/prelaunch.rs`: the one place that calls the launch check — `.kits.check_in(`.
+pub(super) fn manager_sources_without(left_out: &str) -> String {
+    let kept: Vec<&str> = manager_production()
+        .iter()
+        .filter(|(file, _)| *file != left_out)
+        .map(|(_, text)| *text)
+        .collect();
+    assert_eq!(
+        kept.len() + 1,
+        MANAGER_FILES.len(),
+        "`{left_out}` is not a file of the manager"
     );
+    kept.concat()
+}
+
+/// This crate's production sources — (path under `src/`, body up to the test module with comment lines dropped and whitespace removed).
+/// Files that are entirely tests (`tests.rs` · under `tests/`) are left out.
+pub(super) fn production_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the source folder") {
+            let path = entry.expect("source folder entry").path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.is_dir() {
+                if name != "tests" {
+                    walk(&path, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                out.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
     assert!(
-        !sources.contains("mod tests {"),
-        "an inline test module cuts the scans short — keep the tests in a file of their own"
+        files.iter().any(|f| f.ends_with("reaper.rs")),
+        "could not scan the source folder: {}",
+        src.display()
     );
-    sources
+    files
+        .into_iter()
+        .map(|file| {
+            let text = std::fs::read_to_string(&file).expect("read the source");
+            let production = text.split("mod tests {").next().unwrap_or_default();
+            let body = production
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with("//"))
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<String>();
+            let rel = file
+                .strip_prefix(&src)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            (rel, body)
+        })
+        .collect()
 }
 
 /// Gives the function body between `start` and `end` in the production section **with comment lines removed and all whitespace erased** — rustfmt line splits give the same string; trailing commas

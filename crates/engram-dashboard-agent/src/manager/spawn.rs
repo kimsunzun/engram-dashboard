@@ -1,5 +1,6 @@
 //! Opening an agent's process: the reservation, the one launch body every entry shares and the publication of its session. A launch
-//!   that opened is not yet an activation that held — that verdict and its record are `activation.rs`'s.
+//!   that opened is not yet an activation that held: `activation_verdict.rs` reads whether it did, and `activation.rs` — for a pending
+//!   launch also `preparing.rs` — records it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};

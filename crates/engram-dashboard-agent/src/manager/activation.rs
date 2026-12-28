@@ -1,6 +1,7 @@
-//! Waking an agent: the activation entries (a caller's wake, boot restore), the Fresh and resume verbs under them, and the one place
-//!   an activation's outcome is recorded. The process is opened by `spawn.rs`; whether it came up is read by `activation_verdict.rs`;
-//!   what the reply shows of its notices is `launch_notices.rs`.
+//! Waking an agent: the activation entries (a caller's wake, boot restore), the Fresh and resume verbs under them, and the record of
+//!   how each ended. A pending launch's verdict is recorded here too; its failure before the publication, and its start without a link,
+//!   are recorded by `preparing.rs`. The process is opened by `spawn.rs`; whether it came up is read by `activation_verdict.rs`; what
+//!   the reply shows of its notices is `launch_notices.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -431,8 +432,9 @@ impl AgentManager {
         }
     }
 
-    /// ★**The only point** writing 「the last failure」 of an activation that reached a launch (ADR-0172 decision 4 — amended)★ — a preparing
-    /// launch's failure is written by its settlement instead, inside the pending section with its reason (`manager/preparing.rs`, ADR-0475).
+    /// ★**The only point** writing 「the last failure」 of an activation that reached a launch (ADR-0172 decision 4 — amended)★, outside a
+    /// preparing launch: its failure is written by its settlement, inside the pending section with its reason, and its start without a link
+    /// clears the record itself (`manager/preparing.rs` `settle_pending_refusal` · `open_pending`, ADR-0475).
     /// `None` = the activation held → clear. `Some(kind)` = record now.
     ///
     /// ★The clearing condition is 「activation success」, not 「a conversation round trip held」 — do not revert★: a round trip is observed only by the turn-end

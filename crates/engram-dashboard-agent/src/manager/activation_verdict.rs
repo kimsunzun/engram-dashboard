@@ -31,8 +31,8 @@ pub(crate) const EARLY_EXIT_WINDOW: Duration = Duration::from_secs(3);
 /// moment the outcome exists. Do not bring back the old 15-second connection decision window.
 /// ★The one reason this value remains★: the link's handshake budget (`acp/`) bounds waiting for **responses**, not
 /// **writes** — a peer that does not read our stdin hangs `write_all` and leaves the link in `Connecting`, so `activate_profile` would block
-/// **forever** (one daemon dispatch worker). So this is 「giving up」, not 「deciding」: reaching it is a failure and **triggers the teardown
-/// below** (that kill also releases the hung write).
+/// **forever** (one daemon dispatch worker). So this is 「giving up」, not 「deciding」: reaching it is a failure and **triggers the
+/// teardown** [`AgentManager::tear_down_failed_activation`] (that kill also releases the hung write).
 /// ★It must be larger than the link's handshake cap★ — else a reasonless give-up covers a refusal with a reason (measured by the test rig);
 /// so it is that cap plus 3 s.
 pub(crate) const LINK_RESOLUTION_BACKSTOP: Duration =

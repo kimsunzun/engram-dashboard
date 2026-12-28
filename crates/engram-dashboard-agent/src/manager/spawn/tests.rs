@@ -58,7 +58,8 @@ fn terminal_backend_hands_over_pty() {
     parts.transport.shutdown();
 }
 
-/// ★In the same interval `spawn_agent` also does not answer 「it is up」★ — the order of looking at the reservation **before** the roster lookup
+/// ★While an activation has no outcome yet, `spawn_agent` too does not answer 「it is up」★ (its `activate_profile` pair:
+/// `activation::tests::an_unresolved_activation_is_not_reported_to_a_second_caller_as_running`) — the order of looking at the reservation **before** the roster lookup
 /// is caught here.
 #[test]
 fn a_spawn_request_during_an_unresolved_activation_does_not_hand_back_the_live_session() {
@@ -91,7 +92,8 @@ fn a_spawn_request_during_an_unresolved_activation_does_not_hand_back_the_live_s
     );
 }
 
-/// ★Measures **the half the two entries above cannot**★ — that the interval lasts **until the connection outcome**: they hold the reservation by hand and stay green even if production releases it where spawn
+/// ★Measures **the half that `a_spawn_request_during_an_unresolved_activation_does_not_hand_back_the_live_session` and
+/// `activation::tests::an_unresolved_activation_is_not_reported_to_a_second_caller_as_running` cannot**★ — that the interval lasts **until the connection outcome**: they hold the reservation by hand and stay green even if production releases it where spawn
 /// ends. ★Measured in the source★ (needs a real agent process holding the handshake). ★Cannot catch★ a waiter taking only the mailbox from the value (e.g. `watch.map(|w| w.rx)`), silently releasing the
 /// reservation — only both callers holding `watch` whole prevents that.
 #[test]

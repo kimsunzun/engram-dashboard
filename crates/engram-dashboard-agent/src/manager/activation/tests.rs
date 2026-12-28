@@ -5,8 +5,8 @@ use uuid::Uuid;
 use super::super::spawn::SpawnReservation;
 use super::super::tests::{
     bare_manager, bare_manager_with_control, claude_profile_that_cannot_launch, create,
-    manager_sources, put_retire_probe, put_session_with_link, scripted_manager,
-    squashed_production_body, CallLog, LoggingControl, Unavailable,
+    manager_sources, manager_sources_without, put_retire_probe, put_session_with_link,
+    scripted_manager, squashed_production_body, CallLog, LoggingControl, Unavailable,
 };
 use super::*;
 use crate::profile::scripted_store::{Outcome, FAILURES};
@@ -615,7 +615,9 @@ fn a_post_start_failure_drops_the_launch_notices_in_source() {
         "a second door records the fingerprint"
     );
     assert_eq!(
-        production.matches("self.deliver_notices(").count(),
+        manager_sources_without("manager/preparing.rs")
+            .matches("self.deliver_notices(")
+            .count(),
         2,
         "the record is reached from other than the two `activate_profile_reporting` successes"
     );
@@ -672,7 +674,7 @@ fn an_optimistic_success_does_not_clear_the_failure_record() {
 
 /// TRD 11a (7): a started process clears the kept refusal **before** the link verdict, in the Fresh and the Resume
 /// verb — so the codex ready branches (where ADR-0202 keeps the last failure) clear it too. Measured in the source:
-/// those branches need a real codex; `activation.rs` runs the same lines with a script.
+/// those branches need a real codex; `tests/activation.rs` runs the same lines with a script.
 // ADR-0202
 #[test]
 fn a_started_process_clears_the_refusal_before_the_link_verdict() {
@@ -933,7 +935,9 @@ fn one_activation_runs_its_harness_calls_on_one_launch_budget() {
         );
     }
     assert_eq!(
-        production.matches("launch_budget()").count(),
+        manager_sources_without("manager/preparing.rs")
+            .matches("launch_budget()")
+            .count(),
         5,
         "a launch budget is started somewhere other than the definition and the four entries"
     );

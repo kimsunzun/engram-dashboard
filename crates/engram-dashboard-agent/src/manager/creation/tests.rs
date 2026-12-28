@@ -1004,7 +1004,7 @@ fn concurrent_creates_of_one_name_never_both_take_it() {
     );
 }
 
-/// Confirms with a real process that the real spawn path really takes `ensure_registered` (the unit test above is not looking at dead code). Two `cmd.exe` are launched briefly and killed.
+/// Confirms with a real process that the real spawn path really takes `ensure_registered` (the unit tests that go through `register_like_spawn` are not looking at dead code). Two `cmd.exe` are launched briefly and killed.
 #[cfg(windows)]
 #[test]
 fn spawning_a_brand_new_agent_with_a_taken_name_gets_a_suffix() {
