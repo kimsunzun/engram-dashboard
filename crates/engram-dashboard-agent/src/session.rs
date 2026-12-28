@@ -33,7 +33,9 @@ pub struct AgentSession {
     pub epoch: u32,
     pub cols: AtomicU16,
     pub rows: AtomicU16,
-    /// Held over one whole [`Self::resize`] — readers of the size do not take it.
+    /// Held over one whole [`Self::resize`] — readers of the size do not take it. Order: this one, then the replay lock for a moment
+    ///   (`OutputCore::record_pty_size`), never the other way round.
+    // ADR-0006
     resizing: Mutex<()>,
     /// User exit intent. Why `Arc`: the finalize hook closure captures the same value shared.
     intent: Arc<AtomicU8>,
@@ -92,9 +94,15 @@ fn blocking_sleep(d: Duration) {
     std::thread::sleep(d);
 }
 
+/// Whether the agent's output is terminal bytes, written for the size of a terminal.
+// ADR-0564 · ADR-0567
+fn draws_terminal(transport: &dyn AgentTransport) -> bool {
+    transport.capabilities().output.terminal_bytes
+}
+
 impl AgentSession {
-    /// Composite session creation. **start is not called here** — the manager calls
-    /// `transport.start(core.clone())` directly before new (impl-spec: test visibility · explicit spawn flow).
+    /// Composite session creation. **The pump is not started here** — the manager starts it once the session stands (`start_pump`), and never before: the terminal's first size, recorded below, must stand in front of its first byte.
+    // ADR-0567
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: AgentId,
@@ -109,6 +117,10 @@ impl AgentSession {
         core: Arc<OutputCore>,
         transport: Box<dyn AgentTransport>,
     ) -> Self {
+        // ADR-0567: the size the terminal was created with is the first of its list.
+        if draws_terminal(&*transport) {
+            core.record_pty_size(cols, rows);
+        }
         Self {
             id,
             cwd,
@@ -492,12 +504,25 @@ impl AgentSession {
     }
 
     /// `true` = the size is another one now. ★One resize at a time★, the terminal's own included: of two that overlap, the size kept here would
-    ///   otherwise not have to be the terminal's, and neither might see a change.
+    ///   otherwise not have to be the terminal's, and neither might see a change. ★The only way to a new size★ — one that goes past it leaves the
+    ///   replay's list of sizes wrong (`OutputCore::record_pty_size`).
     // ADR-0555
+    // ADR-0567
     pub fn resize(&self, cols: u16, rows: u16) -> Result<bool, PtyError> {
         let _one_at_a_time = self.resizing.lock().expect("resizing poisoned");
-        self.transport.resize(cols, rows)?;
         let before = (self.cols(), self.rows());
+        // ADR-0567: noted before the terminal is told, or its redraw could stand in front of the note. ★No replay lock over the call★ — a
+        //   resize can block while the terminal is paused, and the pump needs that lock to read on (ADR-0562).
+        let draws_terminal = draws_terminal(&*self.transport);
+        if draws_terminal {
+            self.core.record_pty_size(cols, rows);
+        }
+        if let Err(refused) = self.transport.resize(cols, rows) {
+            if draws_terminal {
+                self.core.record_pty_size(before.0, before.1);
+            }
+            return Err(refused);
+        }
         self.cols.store(cols, Ordering::Relaxed);
         self.rows.store(rows, Ordering::Relaxed);
         Ok(before != (cols, rows))
@@ -564,7 +589,7 @@ impl AgentSession {
             continues_conversation: self.continues_conversation,
         };
         let epoch_matches = requested_epoch == Some(self.epoch);
-        let draws_terminal = self.transport.capabilities().output.terminal_bytes;
+        let draws_terminal = draws_terminal(&*self.transport);
         let mut pty = None;
         let outcome = self
             .core
@@ -577,7 +602,7 @@ impl AgentSession {
                     conpty: IS_CONPTY,
                 });
                 on_ready(&SubscribeReply {
-                    outcome: *outcome,
+                    outcome: outcome.clone(),
                     incarnation,
                     pty,
                 })
@@ -714,6 +739,57 @@ mod tests {
         }
     }
 
+    /// What the terminal does with a new size: the output it goes into, columns, rows.
+    type OnResize = dyn Fn(&OutputCore, u16, u16) -> Result<(), PtyError> + Send + Sync;
+
+    /// Runs `on_resize` where a real one tells the console the new size.
+    struct ResizingTransport {
+        /// Its output is terminal bytes.
+        terminal: bool,
+        core: std::sync::OnceLock<Arc<OutputCore>>,
+        on_resize: Box<OnResize>,
+    }
+    impl AgentTransport for ResizingTransport {
+        fn start(&self, core: Arc<OutputCore>) {
+            let _ = self.core.set(core);
+        }
+        fn send_input(&self, _input: InputEvent) -> Result<(), PtyError> {
+            Ok(())
+        }
+        fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+            (self.on_resize)(self.core.get().expect("started"), cols, rows)
+        }
+        fn interrupt(&self) -> Result<(), PtyError> {
+            Ok(())
+        }
+        fn shutdown(&self) {}
+        fn capabilities(&self) -> TransportCaps {
+            let mut caps = harness_caps();
+            caps.output.terminal_bytes = self.terminal;
+            caps
+        }
+    }
+
+    fn session_resizing(
+        terminal: bool,
+        on_resize: impl Fn(&OutputCore, u16, u16) -> Result<(), PtyError> + Send + Sync + 'static,
+    ) -> AgentSession {
+        let session = session_over(
+            InputEncoder::Raw,
+            Box::new(ResizingTransport {
+                terminal,
+                core: std::sync::OnceLock::new(),
+                on_resize: Box::new(on_resize),
+            }),
+        );
+        session.start_pump();
+        session
+    }
+
+    fn print(core: &OutputCore, text: &str) {
+        core.emit(OutputEvent::TerminalBytes(text.as_bytes().to_vec()));
+    }
+
     struct NoopStatusSink;
     impl crate::types::StatusSink for NoopStatusSink {
         fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
@@ -821,6 +897,129 @@ mod tests {
         assert!(!session.resize(100, 30).unwrap());
         assert_eq!((session.cols(), session.rows()), (100, 30));
         assert_eq!(*held.lock().unwrap(), [true; 4]);
+    }
+
+    // ── ADR-0567: the sizes a replay carries ──
+
+    /// The sizes a full replay carries now, as (from_seq, cols, rows).
+    fn replay_sizes(core: &OutputCore) -> Vec<(u64, u16, u16)> {
+        let sink = Arc::new(EmitCapturingSink {
+            id: uuid::Uuid::new_v4(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let sizes = core.subscribe_from(sink, None, true, |_| {}).pty_sizes;
+        sizes.iter().map(|s| (s.from_seq, s.cols, s.rows)).collect()
+    }
+
+    /// Both while the console still holds the call: the size stands already, and output goes on — a paused console waits for the pump, which
+    ///   needs the replay lock (ADR-0562).
+    #[test]
+    fn a_size_stands_before_the_console_is_told_and_a_console_that_blocks_stops_no_output() {
+        const GUARD: Duration = Duration::from_secs(60);
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (let_on, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let session = Arc::new(session_resizing(true, move |_core, _cols, _rows| {
+            let _ = entered_tx.send(());
+            let _ = held.lock().unwrap().recv_timeout(3 * GUARD);
+            Ok(())
+        }));
+        print(&session.core, "before");
+        let resizing = std::thread::spawn({
+            let session = session.clone();
+            move || session.resize(100, 30)
+        });
+        entered
+            .recv_timeout(GUARD)
+            .expect("the console was never told");
+
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let printing = std::thread::spawn({
+            let core = session.core.clone();
+            move || {
+                print(&core, "meanwhile");
+                let _ = seen_tx.send(replay_sizes(&core));
+            }
+        });
+        let sizes = seen.recv_timeout(GUARD);
+        let _ = let_on.send(());
+        assert!(resizing.join().unwrap().unwrap());
+        printing.join().unwrap();
+        assert_eq!(
+            sizes.expect("the resize holds the replay lock over the call"),
+            [(0, 80, 24), (1, 100, 30)]
+        );
+    }
+
+    /// The console's redraw is addressed for the new size, so that size has to stand in front of it, whatever the program prints meanwhile.
+    #[test]
+    fn a_redraw_never_stands_in_front_of_its_size_while_a_program_prints() {
+        const PRINTED: usize = 2_000;
+        let session = session_resizing(true, |core, cols, rows| {
+            print(core, &format!("redraw {cols} {rows}"));
+            Ok(())
+        });
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let program = std::thread::spawn({
+            let (core, start) = (session.core.clone(), start.clone());
+            move || {
+                start.wait();
+                for _ in 0..PRINTED {
+                    print(&core, "line");
+                }
+            }
+        });
+        start.wait();
+        for rows in 30..80 {
+            session.resize(100, rows).unwrap();
+        }
+        program.join().unwrap();
+
+        let sizes = replay_sizes(&session.core);
+        let mut redraws = 0;
+        for chunk in session.snapshot() {
+            let text = String::from_utf8(chunk.data).unwrap();
+            let Some(size) = text.strip_prefix("redraw ") else {
+                continue;
+            };
+            let in_force = sizes.iter().rfind(|(from, ..)| *from <= chunk.seq);
+            let (_, cols, rows) = in_force.expect("a size from the start");
+            assert_eq!(size, format!("{cols} {rows}"), "frame {}", chunk.seq);
+            redraws += 1;
+        }
+        assert_eq!(redraws, 50);
+    }
+
+    #[test]
+    fn a_refused_resize_puts_the_old_size_back() {
+        let prints = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let session = session_resizing(true, {
+            let prints = prints.clone();
+            move |core, _cols, _rows| {
+                if prints.load(Ordering::SeqCst) {
+                    print(core, "meanwhile");
+                }
+                Err(PtyError::SpawnFailed("resize: refused".into()))
+            }
+        });
+        print(&session.core, "before");
+        assert!(session.resize(100, 30).is_err());
+        assert_eq!(replay_sizes(&session.core), [(0, 80, 24)]);
+
+        prints.store(true, Ordering::SeqCst);
+        assert!(session.resize(100, 30).is_err());
+        assert_eq!(
+            replay_sizes(&session.core),
+            [(0, 80, 24), (1, 100, 30), (2, 80, 24)]
+        );
+        assert_eq!((session.cols(), session.rows()), (80, 24));
+    }
+
+    #[test]
+    fn an_agent_without_a_terminal_has_no_sizes() {
+        let session = session_resizing(false, |_core, _cols, _rows| Ok(()));
+        session.resize(100, 30).unwrap();
+        assert_eq!(replay_sizes(&session.core), []);
     }
 
     // ── Raw encoder (terminal path regression invariant) ──

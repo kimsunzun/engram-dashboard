@@ -22,8 +22,8 @@ use crate::queued_input::QueuedInputs;
 use crate::turn::{TurnEndKind, TurnObservations, TurnSignal};
 use crate::types::{
     AgentId, AgentStatus, DropCause, OutputChunk, OutputEvent, OutputFrame, OutputPayload,
-    OutputSink, QueuedInputEvent, ReplayKind, SinkId, StatusSink, SubscribeOutcome, TerminalReason,
-    TurnOutcome,
+    OutputSink, PtySizeFrom, QueuedInputEvent, ReplayKind, SinkId, StatusSink, SubscribeOutcome,
+    TerminalReason, TurnOutcome,
 };
 
 type OnTerminalHook = Box<dyn Fn(TerminalReason) + Send + Sync>;
@@ -813,11 +813,16 @@ impl OutputCore {
         let sink_id = sink.sink_id();
         let mut subscribers_guard = self.subscribers.lock().expect("subscribers poisoned");
         self.add_subscriber(&mut subscribers_guard, &sink);
-        // ★Read the next issue seq under the same replay lock as the snapshot★ — all issuing is inside that lock (emit ·
-        //   seed · batch · list event · terminal synthesis), so this value is the first seq that will come right after the snapshot.
-        let (snapshot, next_seq) = {
+        // ★Read the next issue seq and the sizes under the same replay lock as the snapshot★ — all issuing is inside that lock (emit ·
+        //   seed · batch · list event · terminal synthesis), so this value is the first seq that will come right after the snapshot, and
+        //   no size stands at a later one (ADR-0567).
+        let (snapshot, next_seq, mut pty_sizes) = {
             let replay_guard = self.replay.lock().expect("replay poisoned");
-            (replay_guard.snapshot(), self.seq.load(Ordering::Relaxed))
+            (
+                replay_guard.snapshot(),
+                self.seq.load(Ordering::Relaxed),
+                replay_guard.sizes(),
+            )
         };
 
         let oldest = snapshot.first().map(|c| c.seq).unwrap_or(0);
@@ -855,6 +860,12 @@ impl OutputCore {
             }
         });
 
+        // ADR-0567: the sizes of before the replay's head stay out, except the one in force there.
+        let in_force = pty_sizes
+            .partition_point(|size| size.from_seq <= replay_from)
+            .saturating_sub(1);
+        pty_sizes.drain(..in_force);
+
         let outcome = SubscribeOutcome {
             kind,
             sink_id,
@@ -862,6 +873,7 @@ impl OutputCore {
             latest_seq: latest,
             replay_from,
             replayed: to_send.len(),
+            pty_sizes,
         };
 
         on_ready(&outcome);
@@ -893,6 +905,19 @@ impl OutputCore {
 
     pub fn unsubscribe(&self, sink_id: SinkId) {
         self.remove_subscribers(&[sink_id]);
+    }
+
+    /// Notes that everything put out from now on is written at this size. The one caller is the session (`AgentSession::new` · `resize`); it
+    ///   decides which agents have a size.
+    // ADR-0567
+    pub(crate) fn record_pty_size(&self, cols: u16, rows: u16) {
+        let mut replay = self.replay.lock().expect("replay poisoned");
+        let from_seq = self.seq.load(Ordering::Relaxed);
+        replay.record_size(PtySizeFrom {
+            from_seq,
+            cols,
+            rows,
+        });
     }
 
     /// Registers `sink` at the pause gate and hands it its reporter ★before the caller sends it anything★ — a sink that counts what
@@ -1194,6 +1219,10 @@ fn opt_len(s: &Option<String>) -> usize {
 ///   If either is exceeded, evict from the front.
 pub struct Ring {
     items: VecDeque<StoredOutput>,
+    /// The terminal's sizes, `from_seq` ascending: the one in force at the oldest item, then every later one — so never more entries than
+    ///   items, plus one. Empty for an agent without a terminal.
+    // ADR-0567
+    sizes: VecDeque<PtySizeFrom>,
     total_bytes: usize,
     max_bytes: usize,
     max_events: usize,
@@ -1211,6 +1240,7 @@ impl Ring {
     pub fn new() -> Self {
         Self {
             items: VecDeque::new(),
+            sizes: VecDeque::new(),
             total_bytes: 0,
             max_bytes: REPLAY_MAX_BYTES,
             // One replay must fit the daemon's outgoing queue of a link (`CONN_TX_CAP`) with room for control frames — a replay is
@@ -1239,6 +1269,39 @@ impl Ring {
                 break;
             }
         }
+        if let Some(oldest) = self.items.front() {
+            while self
+                .sizes
+                .get(1)
+                .is_some_and(|next| next.from_seq <= oldest.seq)
+            {
+                self.sizes.pop_front();
+            }
+        }
+    }
+
+    /// `size.from_seq` = the next seq to issue. A size nothing was written at gives way, and one that changes nothing is not added.
+    // ADR-0567
+    fn record_size(&mut self, size: PtySizeFrom) {
+        if self
+            .sizes
+            .back()
+            .is_some_and(|last| last.from_seq == size.from_seq)
+        {
+            self.sizes.pop_back();
+        }
+        let unchanged = self
+            .sizes
+            .back()
+            .is_some_and(|last| (last.cols, last.rows) == (size.cols, size.rows));
+        if !unchanged {
+            self.sizes.push_back(size);
+        }
+    }
+
+    // ADR-0567
+    fn sizes(&self) -> Vec<PtySizeFrom> {
+        self.sizes.iter().copied().collect()
     }
 
     /// From the back, collect only `TerminalBytes` up to `max_bytes` and return them in **chronological** order.
@@ -2053,6 +2116,107 @@ mod tests {
         }
     }
 
+    // ── ADR-0567: the sizes beside the items ────────────────────────────────────────
+
+    fn size(from_seq: u64, cols: u16, rows: u16) -> PtySizeFrom {
+        PtySizeFrom {
+            from_seq,
+            cols,
+            rows,
+        }
+    }
+
+    #[test]
+    fn a_size_stands_at_the_next_seq_and_one_that_changes_nothing_is_not_kept() {
+        let core = new_core(MockStatusSink::new());
+        let sizes = || core.replay.lock().unwrap().sizes();
+        let print = || core.emit(OutputEvent::TerminalBytes(b"x".to_vec()));
+        assert_eq!(sizes(), [], "an agent whose session notes no size");
+
+        core.record_pty_size(80, 24);
+        assert_eq!(sizes(), [size(0, 80, 24)]);
+        core.record_pty_size(100, 30);
+        assert_eq!(
+            sizes(),
+            [size(0, 100, 30)],
+            "nothing was written at the first one"
+        );
+        print();
+        print();
+        core.record_pty_size(100, 30);
+        assert_eq!(sizes(), [size(0, 100, 30)], "the size it has");
+        core.record_pty_size(100, 40);
+        core.record_pty_size(100, 50);
+        assert_eq!(sizes(), [size(0, 100, 30), size(2, 100, 50)]);
+        core.record_pty_size(100, 30);
+        assert_eq!(
+            sizes(),
+            [size(0, 100, 30)],
+            "back to the one before with nothing in between"
+        );
+    }
+
+    #[test]
+    fn eviction_keeps_the_size_in_force_at_the_oldest_item() {
+        let mut ring = Ring::new();
+        ring.max_events = 3;
+        let mut print = {
+            let mut seq = 0;
+            move |ring: &mut Ring| {
+                ring.push(stored(seq, OutputEvent::TerminalBytes(b"x".to_vec())));
+                seq += 1;
+            }
+        };
+        ring.record_size(size(0, 80, 24));
+        for _ in 0..4 {
+            print(&mut ring);
+        }
+        assert_eq!(ring.sizes(), [size(0, 80, 24)], "the only one stays");
+        ring.record_size(size(4, 100, 30));
+        ring.record_size(size(4, 100, 31));
+        print(&mut ring);
+        print(&mut ring);
+        // The items are 3, 4 and 5: number 3 was written at the first size.
+        assert_eq!(ring.sizes(), [size(0, 80, 24), size(4, 100, 31)]);
+        print(&mut ring);
+        assert_eq!(ring.sizes(), [size(4, 100, 31)]);
+        print(&mut ring);
+        assert_eq!(ring.sizes(), [size(4, 100, 31)]);
+
+        for rows in 0..50 {
+            ring.record_size(size(8 + u64::from(rows), 100, 40 + rows));
+            print(&mut ring);
+            assert!(ring.sizes().len() <= ring.items.len() + 1);
+        }
+    }
+
+    #[test]
+    fn a_subscriber_gets_the_size_in_force_at_its_replay_and_every_later_one() {
+        let core = new_core(MockStatusSink::new());
+        let print = || core.emit(OutputEvent::TerminalBytes(b"x".to_vec()));
+        core.record_pty_size(80, 24);
+        print();
+        print();
+        core.record_pty_size(100, 30);
+        print();
+        print();
+        core.record_pty_size(100, 40);
+        let sizes = |after_seq| {
+            let mut at_ready = Vec::new();
+            let outcome = core.subscribe_from(MockSink::new(), after_seq, true, |ready| {
+                at_ready = ready.pty_sizes.clone()
+            });
+            assert_eq!(at_ready, outcome.pty_sizes);
+            outcome.pty_sizes
+        };
+        let (first, second, last) = (size(0, 80, 24), size(2, 100, 30), size(4, 100, 40));
+        assert_eq!(sizes(None), [first, second, last]);
+        assert_eq!(sizes(Some(0)), [first, second, last], "from 1 on");
+        assert_eq!(sizes(Some(1)), [second, last], "from 2 on");
+        assert_eq!(sizes(Some(2)), [second, last], "from 3 on");
+        assert_eq!(sizes(Some(3)), [last], "nothing to replay");
+    }
+
     // ── ADR-0172: the tail that failure classification reads (is the cap hard · is it console bytes only) ────────────────
 
     #[test]
@@ -2763,7 +2927,7 @@ mod tests {
         });
 
         let call_count = Arc::new(AtomicU64::new(0));
-        // Capture the outcome the callback saw and compare it with the returned outcome (SubscribeOutcome is Copy).
+        // Capture the outcome the callback saw and compare it with the returned outcome.
         let seen: Arc<Mutex<Option<SubscribeOutcome>>> = Arc::new(Mutex::new(None));
 
         let cc = call_count.clone();
@@ -2775,13 +2939,17 @@ mod tests {
                 "on_ready must be called before the replay is sent"
             );
             cc.fetch_add(1, Ordering::SeqCst);
-            *seen_cb.lock().unwrap() = Some(*outcome);
+            *seen_cb.lock().unwrap() = Some(outcome.clone());
         });
 
         assert_eq!(call_count.load(Ordering::SeqCst), 1);
         // Whether the replay was really sent (after_seq=1 → seq 2 sent) → started true.
         assert!(replay_started.load(Ordering::SeqCst));
-        let seen = seen.lock().unwrap().expect("the callback was called");
+        let seen = seen
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the callback was called");
         assert_eq!(seen.kind, out.kind);
         assert_eq!(seen.oldest_seq, out.oldest_seq);
         assert_eq!(seen.latest_seq, out.latest_seq);

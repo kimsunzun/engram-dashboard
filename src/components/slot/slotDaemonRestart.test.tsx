@@ -171,6 +171,7 @@ class FakeTransport implements Transport {
         continuesConversation: false,
         replayFrom: 0,
         pty: null,
+        ptySizes: [],
       }),
     )
   }

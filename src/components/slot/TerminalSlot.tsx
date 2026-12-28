@@ -65,7 +65,7 @@ interface TerminalSlotProps {
 }
 
 export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
-  // ADR-0555: a phone draws the terminal at the size it has on the PC and sends none; no fit addon exists there. The slot scrolls over what is wider or higher.
+  // ADR-0555: a phone shows the terminal at the size it has on the PC and sends none; no fit addon exists there. The slot scrolls over what is wider or higher.
   const phone = isPhone()
   const scrollerRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -100,6 +100,9 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   const listedRows = phone ? (agent?.rows ?? 0) : 0
   const listedSizeRef = useRef({ cols: listedCols, rows: listedRows })
   listedSizeRef.current = { cols: listedCols, rows: listedRows }
+  /** The listed size the phone's terminal was last told to take. Its own size can be another one: a replay passes through the sizes of the past. */
+  // ADR-0567
+  const takenSizeRef = useRef(listedSizeRef.current)
 
   // ★Input-blocking condition = curtain-raising condition★: the curtain (SlotUnavailableVeil) is pointer-events-none, so an xterm that kept focus keeps eating keys even with it up; blocking on exit alone lets input keep going out from a disconnected or subscription-dead slot behind a "gone" screen, and the failure is swallowed and seen as no response.
   useEffect(() => { unavailableRef.current = agentUnavailable }, [agentUnavailable])
@@ -148,6 +151,14 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     })
   }
 
+  /** A phone's terminal takes the size the list has when the bytes of before are parsed. Not known (0): it keeps the one it has. */
+  // ADR-0555 · ADR-0567
+  const takeListedSize = (terminal: Terminal) =>
+    whenParsed(terminal, () => {
+      const { cols, rows } = listedSizeRef.current
+      if (terminalRef.current === terminal && cols > 0 && rows > 0) terminal.resize(cols, rows)
+    })
+
   const rowHeight = () => (containerRef.current?.offsetHeight ?? 0) / (terminalRef.current?.rows || 1)
   /** A phone's slot is often lower than the terminal, by the keyboard above all: as far up as the cursor stays in view. */
   const showCursor = () => {
@@ -173,6 +184,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       theme: { background: TERMINAL_BACKGROUND, foreground: TERMINAL_FOREGROUND, cursor: '#ffffff' },
       ...(listedSizeRef.current.cols > 0 && listedSizeRef.current.rows > 0 ? listedSizeRef.current : {}),
     })
+    takenSizeRef.current = listedSizeRef.current
     const fitAddon = phone ? null : new FitAddon()
     if (fitAddon) term.loadAddon(fitAddon)
     term.open(containerRef.current)
@@ -350,8 +362,11 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           setPhase(state)
           // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect — but a slot not seen yet takes its size at the end of `attachWebgl`.
           if (state === 'live' || state === 'error') changeSize()
-          // The replay is written by now but not parsed: only after that the cursor is where the program left it.
-          if (phone && state === 'live') whenParsed(terminal, showCursor)
+          // The replay is written by now but not parsed: only after that the terminal can leave its last size, and the cursor is where the program left it.
+          if (phone && state === 'live') {
+            takeListedSize(terminal)
+            whenParsed(terminal, showCursor)
+          }
         },
         // ★The clearing callback must be passed in all three slots (canonical statement — DomSlot·RichSlot mirror this place)★: right after calling it the router delivers another incarnation's full replay in the same tick and drops the progress cursor.
         //   Without it only the cursor goes back to 0 while the screen holds the previous incarnation, so the replay is drawn over it with no error anywhere. The screen and this local guard are cleared **together** — guard only: content piles up; screen only: frames renumbered from 0 are all dropped and it stays blank.
@@ -361,14 +376,20 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
           writeTerminal(terminal, TERMINAL_RESET)
           lastSeq.current = -1
         },
-        // ADR-0564: the bytes that follow were made for this size, so they are drawn at it; the slot's size comes after them ('live' above). The option and `resize` act at once, so both wait for the bytes of before.
-        // ADR-0555: a phone draws at the listed size.
+        // ADR-0564: the bytes that follow were made for this size, so they are drawn at it; the slot's size, a phone's listed one (ADR-0555), comes after them ('live' above). The option and `resize` act at once, so both wait for the bytes of before.
         pty => {
           if (cancelled) return
           whenParsed(terminal, () => {
             if (cancelled) return
             terminal.options.windowsPty = pty.conpty ? WINDOWS_CONSOLE : {}
-            if (!phone) terminal.resize(pty.cols, pty.rows)
+            terminal.resize(pty.cols, pty.rows)
+          })
+        },
+        // ADR-0567: the console's size changed here. The bytes of before are still to be parsed at the old one, so the change waits for them too. Not a step of `changeSize`: nothing is sent.
+        (cols, rows) => {
+          if (cancelled) return
+          whenParsed(terminal, () => {
+            if (!cancelled) terminal.resize(cols, rows)
           })
         },
       )
@@ -393,13 +414,16 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   }, [viewId, agentId])
 
   // ADR-0555: the size on the PC changed. What this terminal holds was drawn for the old size — so all of it is asked for
-  //   again and drawn once more at the new one. The old picture stays until the output is here (`replayView`).
+  //   again and drawn once more. The old picture stays until the output is here (`replayView`).
+  // ADR-0567: compared with the listed size taken last, not with the terminal's: while a replay is parsed that is one of the past, which can equal the new one.
   // Below the subscription effect: with another agent in the slot, the subscription it asks for is already the new one.
   useEffect(() => {
     const terminal = terminalRef.current
     if (!terminal || listedCols <= 0 || listedRows <= 0) return
-    if (terminal.cols === listedCols && terminal.rows === listedRows) return
-    terminal.resize(listedCols, listedRows)
+    const taken = takenSizeRef.current
+    if (taken.cols === listedCols && taken.rows === listedRows) return
+    takenSizeRef.current = { cols: listedCols, rows: listedRows }
+    takeListedSize(terminal)
     agentClient.replayView(viewId)
   }, [viewId, agentId, listedCols, listedRows])
 

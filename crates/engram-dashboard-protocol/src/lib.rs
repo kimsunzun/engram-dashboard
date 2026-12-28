@@ -52,7 +52,7 @@ pub use domain::{
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk, PtyFacts,
-    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, RequestIdAt, SpawnDelivery,
+    PtySizeFrom, QueuedInputCancel, QueuedInputEvent, QueuedInputRow, RequestIdAt, SpawnDelivery,
     StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{

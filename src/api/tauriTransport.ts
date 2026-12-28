@@ -446,7 +446,7 @@ export class TauriTransport implements Transport {
 
   // Two kinds share the Channel (ADR-0046 — markers take the same path, so order after the replay tail is preserved):
   //   - daemon output frame: [tag0/1][agentId:16][epoch:4][seq:8][payload]
-  //   - replay boundary marker: [tag255][agentId:16][epoch:4][gen:8][flags:1][replay_from:8][cols:2][rows:2]
+  //   - replay boundary marker: [tag255][agentId:16][epoch:4][gen:8][flags:1][replay_from:8][cols:2][rows:2] + the list of sizes (`wsFrame.ts`)
   // Check for the marker first; a marker (tag=255) is normalized into a replayBoundary (not exposed on the public surface).
   private raiseOutputFrame(raw: ArrayBuffer): void {
     const marker = decodeReplayMarker(raw)
@@ -461,6 +461,7 @@ export class TauriTransport implements Transport {
         continuesConversation: marker.continuesConversation,
         replayFrom: marker.replayFrom,
         pty: marker.pty,
+        ptySizes: marker.ptySizes,
       })
       return
     }

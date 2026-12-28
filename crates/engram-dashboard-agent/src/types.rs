@@ -1123,8 +1123,17 @@ pub enum ReplayKind {
     Resumed,
 }
 
+/// The terminal has this size from output `from_seq` on, until the next entry of the list.
+// ADR-0567
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySizeFrom {
+    pub from_seq: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 /// subscribe_from result metadata (the daemon uses it to build the SubscribeAck).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SubscribeOutcome {
     pub kind: ReplayKind,
     pub sink_id: SinkId,
@@ -1136,6 +1145,10 @@ pub struct SubscribeOutcome {
     pub replay_from: u64,
     /// Number of chunks selected for the replay (can be 0) — a sink that refused a frame received fewer.
     pub replayed: usize,
+    /// The sizes the replay was written at, read under the lock its chunks were: the one in force at `replay_from` first, then every later
+    ///   one. Empty for an agent whose output is not terminal bytes.
+    // ADR-0567
+    pub pty_sizes: Vec<PtySizeFrom>,
 }
 
 /// The **incarnation facts** a subscription response carries — a value type, not a session field.
@@ -1151,7 +1164,8 @@ pub struct Incarnation {
     pub continues_conversation: bool,
 }
 
-/// The size a terminal's replay was drawn for, as the session keeps it, and whether that terminal is a Windows console.
+/// The size a terminal has now, as the session keeps it, and whether that terminal is a Windows console. The sizes its replay was written
+///   at = `SubscribeOutcome::pty_sizes`.
 // ADR-0564
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtyFacts {
@@ -1165,7 +1179,7 @@ pub struct PtyFacts {
 /// ★All fields come from one session lookup★: separate lookups could change the incarnation in between and the marker would speak of a
 ///   different incarnation than the one that replayed.
 // ADR-0226
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SubscribeReply {
     pub outcome: SubscribeOutcome,
     pub incarnation: Incarnation,
