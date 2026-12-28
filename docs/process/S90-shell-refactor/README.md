@@ -7,8 +7,8 @@ Items from `../../refactoring/shell-survey-2026-12-28/` that change nothing on t
 | 1 | One body per layout write: a click and an LLM command run the same code (`layout/apply/slots.rs`, `tabs.rs`) | modules A2 | `v0.5.0/refactor/layout-one-write` | merged 2026-12-28 (8ccee9476) |
 | 2 | A forgotten slot kind fails the compiler or a test: one table on the page, one test in the shell | extensibility F1, F2, F4 | `v0.5.0/refactor/slot-kind-table`, merged into the branch of item 7 | with item 7 |
 | 3 | The bus command table leaves `layout/` (now `src-tauri/src/bus/`); a test holds what `layout/` may import and that no modules import each other in a circle | modules A1 | `v0.5.0/refactor/shell-bus-module` | merged 2026-12-28 (729361af5) |
-| 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | `v0.5.0/refactor/preset-drafts-split` | under way |
-| 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | - | - |
+| 4 | `preset_drafts` leaves `layout/` and is split by subject | modules A3 | `v0.5.0/refactor/preset-drafts-split` | merged 2026-12-28 (0bd80e99e) |
+| 5 | After the PC / phone split: shared answer types of the invokes both define, one window host, PC-only texts | pc-phone-split 2, 4, 7 | `v0.5.0/refactor/pc-phone-tidy`, merged into the branch of item 7 | with item 7 |
 | 6 | Agent `manager.rs`: creation and activation in files of their own | `refactor-survey-2026-12-27.md` L1 (T-334) | - | - |
 
 Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, colours, mechanisms shared by page, shell and daemon):
@@ -19,7 +19,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 | 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | - | after item 1 |
 | 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | - | - |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
-| 11 | One versioned save; a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | - | - |
+| 11 | One versioned save; a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | under way |
 | 12 | One palette block per theme, same colours | colour F1, F3 | - | - |
 
 ## Decided by the user
