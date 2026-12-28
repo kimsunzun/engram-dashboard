@@ -4,29 +4,15 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
+import type { DaemonStatusDto } from '../../src-tauri/bindings/DaemonStatusDto'
 import type { StartFailure } from '../../src-tauri/bindings/StartFailure'
 import type { VolumeRefusal } from '../../src-tauri/bindings/VolumeRefusal'
 import type { AgentClient } from './agentClient'
 
-/** daemon_status Tauri command return (mirror of DaemonStatusDto). */
-export interface DaemonStatus {
-  alive: boolean
-  pid: number | null
-  port: number | null
-}
-
-/** discover_daemon/daemon_start result (mirrors DaemonInfoDto). Carries no daemon token — the WebView never receives it. */
-export interface DaemonInfo {
-  pid: number
-  host: string
-  port: number
-  protocol_version: number
-}
-
 export interface DaemonControl {
-  /** Explicit start (ensure). Attach if already alive, spawn if not. With console=true it comes with a console window (debug). */
-  start(opts?: { console?: boolean; timeoutMs?: number }): Promise<DaemonInfo>
-  status(): Promise<DaemonStatus>
+  /** Explicit start (ensure). Attach if already alive, spawn if not. With console=true it comes with a console window (debug). Answers nothing: what `daemon_start` sends back differs between a PC (the daemon's address) and a phone (nothing). */
+  start(opts?: { console?: boolean; timeoutMs?: number }): Promise<void>
+  status(): Promise<DaemonStatusDto>
 }
 
 /**
@@ -57,11 +43,10 @@ export class DaemonDaemonControl implements DaemonControl {
   }
 
   // ADR-0442: the shell runs the start (its one serialized start) and is the one writer of a failed start's cause — it reaches every window with the connection status (`connectionError`), not from here.
-  async start(opts?: { console?: boolean; timeoutMs?: number }): Promise<DaemonInfo> {
+  async start(opts?: { console?: boolean; timeoutMs?: number }): Promise<void> {
     // 1) The shell's one start: attach if a daemon runs, else spawn it. console is a spawn-time parameter (runtime toggle not implemented — M-2).
-    let info: DaemonInfo
     try {
-      info = await invoke<DaemonInfo>('daemon_start', {
+      await invoke('daemon_start', {
         console: opts?.console ?? false,
         timeoutMs: opts?.timeoutMs ?? null,
       })
@@ -71,10 +56,9 @@ export class DaemonDaemonControl implements DaemonControl {
     }
     // 2) ★Explicit connect★ (ADR-0021 §1): client.connect → transport.start (closedByUser/attempt reset) — undoes a user close of this window's transport.
     await this.client.connect()
-    return info
   }
 
-  status(): Promise<DaemonStatus> {
-    return invoke<DaemonStatus>('daemon_status')
+  status(): Promise<DaemonStatusDto> {
+    return invoke<DaemonStatusDto>('daemon_status')
   }
 }

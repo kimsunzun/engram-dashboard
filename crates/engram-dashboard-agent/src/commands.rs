@@ -2346,7 +2346,7 @@ declare_commands! {
     /// `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
-    // A non-list argument added here must be added to the shell's `RESERVED_FIELDS` too (`src-tauri/src/layout/preset_drafts`),
+    // A non-list argument added here must be added to the shell's `RESERVED_FIELDS` too (`src-tauri/src/preset_drafts/admission.rs`),
     //   or a draft field could carry it into the save.
     "preset.save" => args PresetSaveArgs {
         path: String,

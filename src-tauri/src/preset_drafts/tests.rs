@@ -2,13 +2,19 @@
 //! disk that can fail (and run a step in the middle of a write) and a manual clock.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 
+use super::admission::{MAX_FILE_REV_CHARS, MAX_LIST_ITEMS, MAX_MAP_PATHS, MAX_REV};
+use super::entry::{key_for, name_of};
+use super::quit::QUIT_SAVE_WAIT;
+use super::rewrite::key as path_key;
 use super::*;
 
 const D: &str = "daemon-1";

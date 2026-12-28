@@ -15,6 +15,8 @@ pub mod keybindings;
 // The launch-block window — the reasons of the last refused screen launch per agent, the show decision and the window ledger.
 pub mod launch_block;
 pub mod layout;
+// How the shell reads a library path — one rule for the library screens' state and the preset drafts.
+mod library_path;
 // The parts only a phone has (ADR-0551).
 #[cfg(mobile)]
 mod mobile;
@@ -27,6 +29,8 @@ pub mod output_router;
 // The parts only a PC has; shared code never names a path into it (ADR-0551).
 #[cfg(desktop)]
 pub mod pc;
+// ADR-0525: the preset edit drafts — one per preset, shared by every library view; the shell saves them and keeps them on disk.
+pub mod preset_drafts;
 pub mod settings;
 // The start-up a PC and a phone share, as phases (ADR-0551).
 mod shell;

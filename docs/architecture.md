@@ -70,7 +70,7 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 | Output, status, replay | the agent crate's `output_core.rs` |
 | claude and codex specifics | `plugins/builtin-agent-harnesses/` · loader = `crates/engram-dashboard-plugin-host/` · dispatch = the agent crate's `backend/` |
 | Node and adapter install | the agent crate's `runtime/` · daemon `runtime_wiring.rs` · release bundle = `scripts/build-release.ps1` |
-| Presets and library | `crates/engram-dashboard-asset-library/` · screens = `src/slots/library/` · `src/slots/agent-presets/` · `src/slots/reference-graph/` |
+| Presets and library | `crates/engram-dashboard-asset-library/` · unsaved edits of presets = `src-tauri/src/preset_drafts/` · screens = `src/slots/library/` · `src/slots/agent-presets/` · `src/slots/reference-graph/` |
 | Daemon boot and shutdown order | `crates/engram-dashboard-daemon/src/lib.rs` `run` |
 | Shell start-up · what only a PC or only a phone has | phases both share = `src-tauri/src/shell.rs` · the PC's run = `src-tauri/src/pc/run.rs` · PC-only code = `src-tauri/src/pc/` · the phone's run = `src-tauri/src/mobile/run.rs` · phone-only code = `src-tauri/src/mobile/` — shared code names neither folder (ADR-0551) |
 | Fingers, a phone's Back | `src/device/` — menus and sizes by the pointer (`pointer.ts` · `touch.css`), what the latest press was (`presses.ts`), what Back closes (`backLayers.ts`), what only a phone's app cannot do (`phone.ts`) |

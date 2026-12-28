@@ -231,7 +231,7 @@ describe('presetDraft — one view of the shared draft', () => {
   })
 })
 
-// The fixtures of the shell's own tests (`src-tauri/src/layout/preset_drafts/tests.rs` — Structural replies), so the two rules stay one.
+// The fixtures of the shell's own tests (`src-tauri/src/preset_drafts/tests.rs` — Structural replies), so the two rules stay one.
 describe('presetDraft — mapLists follows the shell\'s rewrite rule (rewrite.rs rewrite_lists)', () => {
   const row = (from: string, to: string, exact: boolean) => ({ from, to, exact })
   const skills = (...p: string[]) => lists({ presets: [], instructions: [], skills: p.map(x => e(x)), settings: [], folders: [] })

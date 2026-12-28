@@ -215,7 +215,7 @@ pub(crate) fn run() {
                         local_link = Some(local);
                         link
                     },
-                    windows: std::sync::Arc::new(crate::pc::windows::popout::OwnedWindowHost {
+                    windows: std::sync::Arc::new(crate::pc::windows::popout::TauriWindowHost {
                         app: app.handle().clone(),
                     }),
                     window_control: std::sync::Arc::new(
@@ -365,7 +365,7 @@ pub(crate) fn run() {
                         window.app_handle(),
                         &label,
                     );
-                    // A gone window's preset draft views go with it (`crate::layout::preset_drafts`) — main's too, after Close windows.
+                    // A gone window's preset draft views go with it (`crate::preset_drafts`) — main's too, after Close windows.
                     crate::commands::preset_drafts::on_window_destroyed(
                         window.app_handle(),
                         &label,

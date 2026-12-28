@@ -1,18 +1,11 @@
 //! What the phone's invokes answer, apart from Tauri (`invokes.rs`).
 
+use crate::commands::daemon_link::DaemonStatusDto;
 use crate::daemon_client::{ConnectionState, DaemonClient};
 use crate::tab_drop::plan::{InputNow, TopAt};
 use crate::window_facts::{CaptionChrome, WindowFrame, WindowRole, WindowRoleReply, NO_INSETS};
 
 use super::link::PhoneLink;
-
-/// The fields of the PC's answer (`src/api/daemonControl.ts` `DaemonStatus`).
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-pub(super) struct DaemonStatusDto {
-    alive: bool,
-    pid: Option<u32>,
-    port: Option<u16>,
-}
 
 pub(super) fn status_of(state: ConnectionState) -> DaemonStatusDto {
     DaemonStatusDto {
