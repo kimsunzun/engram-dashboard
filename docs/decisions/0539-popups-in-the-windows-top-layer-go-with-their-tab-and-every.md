@@ -1,7 +1,7 @@
 # ADR-0539: Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour
 
-- Status: Accepted (2026-12-23, basis: review of the S68 × master merge)
-- Related: Amends ADR-0533 (the menu on a hidden tab, and where useMenuFocus lives) · ADR-0493, ADR-0498 (`FloatingLayer`, `ContextMenu`) · ADR-0530 (open popups and Esc) · ADR-0535 (key labels) · ADR-0056 (hidden tabs stay mounted) · `docs/reference/architecture.md` (frontend rules) · `docs/tracking.md` T-286
+- Status: Accepted (2026-12-23, basis: review of the S68 × master merge) · partly replaced by ADR-0566 (decision 3 where the hook lives and decision 4 who answers Esc)
+- Related: Amends ADR-0533 (the menu on a hidden tab, and where useMenuFocus lives) · ADR-0493, ADR-0498 (`FloatingLayer`, `ContextMenu`) · ADR-0530 (open popups and Esc) · ADR-0535 (key labels) · ADR-0056 (hidden tabs stay mounted) · `docs/reference/architecture.md` (frontend rules) · `docs/tracking.md` T-286 · Amended by ADR-0566 (decision 3 where the hook lives and decision 4 who answers Esc)
 
 ## Context
 ADR-0533 registered two menus, the slot menu and the agent-tree row menu, and left a menu on a hidden tab mounted: both were inside their slot's DOM, so they vanished with the tab, and no shared signal said that a tab was hidden. S25 then moved every menu into one component drawn in the window's top layer (`src/components/ui/ContextMenu.tsx`), outside the tab's DOM. With the keymap taking Ctrl+Tab before the menu sees it, a menu or search popover stayed on screen over the next tab with the focus, and Enter acted on a row no longer shown.
