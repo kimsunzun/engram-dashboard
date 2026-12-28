@@ -16,7 +16,7 @@ use crate::output_router::OutputRouter;
 
 /// The invoke face of [`ShowAll`] (invoke `show_main_ui` · invoke `window_control` `show_all`): bus `window.showAll`'s answer as `(focused, ui)`, and its error's text as `Err`.
 pub(crate) fn show_all_invoke(shown: ShowAll) -> Result<(bool, String), String> {
-    crate::layout::commands::show_all_reply(shown)
+    crate::bus::show_all_reply(shown)
         .map(|ok| (ok.focused, ok.ui))
         .map_err(|error| error.message().to_owned())
 }

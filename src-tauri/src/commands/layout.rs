@@ -237,7 +237,7 @@ impl AgentSpawner for OwnedSpawner {
     }
 }
 
-/// The bundle of ports the layout command table holds — made once by `shell::Shell::connect`. It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance `Shell::manage` registered (else the two paths see different values · push orders · in-progress markers), and `windows` · `control` are the two window ports it manages.
+/// The bundle of ports the shell's command table holds — made once by `shell::Shell::connect`. It receives the same state · router · issuer as the human click path: a different instance would leave an LLM-made window out of the list the human sees and collide labels (the concrete form of the single ADR-0035 layout authority). The settings service and the effective theme · restore coordinator likewise take the very instance `Shell::manage` registered (else the two paths see different values · push orders · in-progress markers), and `windows` · `control` are the two window ports it manages.
 #[allow(clippy::too_many_arguments)]
 pub fn command_ports(
     app: AppHandle,
@@ -251,8 +251,8 @@ pub fn command_ports(
     launch_blocks: Arc<crate::launch_block::LaunchBlocks>,
     windows: Arc<dyn WindowHost>,
     control: Arc<dyn WindowControl>,
-) -> crate::layout::commands::LayoutPorts {
-    crate::layout::commands::LayoutPorts {
+) -> crate::bus::ShellPorts {
+    crate::bus::ShellPorts {
         state,
         subs: Arc::new(OwnedSubs {
             router: Arc::clone(&router),

@@ -182,7 +182,7 @@ impl ViewDispatch for TauriViewDispatch {
 /// Taken from the declarations, not a hand list, so it grows with the shell-table vocabulary. It counts declarations (not what is plugged in) — the safe direction: a webview taking a declared-but-unplugged name would silently lose delivery to the shell once it is plugged (`route` looks at the table first). It excludes names the daemon answers (that wall is the daemon's bounce; the shell does not depend on the agent crate — ADR-0270 decision 1). Do not remove it: the daemon bounce sees only daemon-answered names and the roster folds a same name within one packet without error (`register` in command `roster.rs`).
 // ADR-0270
 pub fn reserved_names() -> BTreeSet<String> {
-    crate::layout::commands::COMMAND_SPECS
+    crate::bus::COMMAND_SPECS
         .iter()
         .map(|spec| spec.name.to_string())
         .collect()

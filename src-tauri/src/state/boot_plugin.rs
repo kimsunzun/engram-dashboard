@@ -28,7 +28,6 @@ use super::schema::Screen;
 use crate::data_layout::DataLayout;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
-use crate::ui_text::Lang;
 
 /// What the boot stage fills — the same instances `Shell::manage` registers, so they exist before the first invoke (ADR-0102).
 pub struct Boot {
@@ -121,7 +120,7 @@ impl Boot {
         };
         // Before the run marker (it saves the names) and the swap — so a restart in Korean shows Korean names and titles from the first frame. Nobody has seen this model, so the windows it reports need no notification.
         // ADR-0373
-        model.set_language(Lang::from_settings(&self.settings));
+        model.set_language(crate::ui_language::effective(&self.settings));
         let marker = boot::write_run_marker(
             &files,
             &mut plan,
@@ -484,7 +483,9 @@ mod tests {
     };
     use crate::state::saver::SnapshotSource;
     use crate::state::schema::{StateFile, STATE_VERSION};
-    use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, UiTheme};
+    use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload};
+    use crate::ui_text::Lang;
+    use crate::ui_theme::UiTheme;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

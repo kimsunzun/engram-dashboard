@@ -1402,7 +1402,8 @@ mod tests {
     use crate::layout::{tree, TabName, WindowPlacement};
     use crate::settings::SettingsService;
     use crate::state::convert::to_persisted;
-    use crate::theme::{EffectiveThemes, ThemeWindows, UiSettingsPayload, UiTheme};
+    use crate::theme::{EffectiveThemes, ThemeWindows, UiSettingsPayload};
+    use crate::ui_theme::UiTheme;
 
     const PRIMARY: MonitorArea = MonitorArea {
         x: 0,

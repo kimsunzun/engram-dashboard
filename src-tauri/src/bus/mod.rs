@@ -1,8 +1,10 @@
-//! The shell-owned command table: `window`/`tab`/`slot` declarations and bodies live next to the apply service (ADR-0155 decision 1).
+//! The shell's command table: the declarations of every command the shell owns, in one block, and the thin bodies behind them (ADR-0155 decision 1).
 //!
-//! Human clicks (`#[tauri::command]` in `commands/layout.rs`) and relayed LLM calls (the inbound receiver) land on **the same apply service** (`super::apply`); this file is the second thin wrapper onto it, not a second control surface (ADR-0081 decision 3).
+//! It stands above the modules whose services it calls (`crate::layout` · `crate::theme` · `crate::settings` · `crate::state` · `crate::launch_block`); none of them names it, held by `tests/pc_boundary.rs`.
 //!
-//! ★Shell commands outside the layout also live here★ — `window.setTheme` · `window.getTheme` · `settings.*` · `restore.*` skip the apply service but are shell-owned names (except `settings.open`, which opens the settings slot through the apply service — ADR-0462). A second declaration block would split the registration packet, generation number and duplicate check per table (the macro also allows one block per module), so the ports carry their own services ([`LayoutPorts::themes`] · [`LayoutPorts::settings`] · [`LayoutPorts::settings_events`] · [`LayoutPorts::restore`]).
+//! Human clicks (`#[tauri::command]` in `commands/layout.rs`) and relayed LLM calls (the inbound receiver) land on **the same apply service** (`crate::layout::apply`); this module is the second thin wrapper onto it, not a second control surface (ADR-0081 decision 3).
+//!
+//! ★The commands outside the layout share the block★ — `window.setTheme` · `window.getTheme` · `settings.*` · `restore.*` skip the apply service but are shell-owned names (except `settings.open`, which opens the settings slot through the apply service — ADR-0462). A second declaration block would split the registration packet, generation number and duplicate check per table (the macro also allows one block per module), so the ports carry their own services ([`ShellPorts::themes`] · [`ShellPorts::settings`] · [`ShellPorts::settings_events`] · [`ShellPorts::restore`]).
 //!
 //! ## ★Where the declaration diverges from the service★
 //! The declaration macro's type alphabet has no `Uuid`, nested enums or recursive types:
@@ -24,10 +26,12 @@ use std::sync::Arc;
 
 use engram_dashboard_command::declare_commands;
 
-use super::library_view::ViewStateEvents;
-use super::window_ctl::WindowControl;
-use super::{AgentSpawner, LabelSource, LayoutEvents, LayoutState, SubscriptionSync, WindowHost};
 use crate::launch_block::LaunchBlocks;
+use crate::layout::library_view::ViewStateEvents;
+use crate::layout::window_ctl::WindowControl;
+use crate::layout::{
+    AgentSpawner, LabelSource, LayoutEvents, LayoutState, SubscriptionSync, WindowHost,
+};
 use crate::settings::{SettingsEvents, SettingsService};
 use crate::state::restore::RestoreCoordinator;
 use crate::theme::ThemeControl;
@@ -134,7 +138,7 @@ declare_commands! {
     /// `TooSmall` = untouched (the split is not big enough to give both sides the minimum area size, or with that value some area's
     /// width · height becomes 0).
     ///
-    /// The twin inside the shell is `super::types::SplitRatioOutcome` (the answer of Tauri `set_split_ratio`) — the type names
+    /// The twin inside the shell is `crate::layout::types::SplitRatioOutcome` (the answer of Tauri `set_split_ratio`) — the type names
     /// differ and the variant spellings are the same (the same relation as `SplitDirection`↔`SplitDir` · a test holding them against each other guards it). The handler
     /// does the conversion.
     // ADR-0227
@@ -1354,17 +1358,17 @@ declare_commands! {
 
 /// Every real object the handlers of this table hold — ★injected at assembly★ (ADR-0155 decision 5 / rule T-1).
 ///
-/// The lock contract of the first five is owned by the apply service, and that of `control` by `super::window_ctl`; this struct only holds them in owned form (table handlers must be `'static`).
+/// The lock contract of the first five is owned by the apply service, and that of `control` by `crate::layout::window_ctl`; this struct only holds them in owned form (table handlers must be `'static`).
 /// ★Four ports are outside the apply service★ (`themes` · `settings` · `settings_events` · `restore`): one table, one port bundle (see the module header). They call only their own modules (`crate::theme` · `crate::settings` · `crate::state::restore`), which carry their own lock discipline.
 // ADR-0451: no daemon stop port — the bus does not stop the daemon.
-pub struct LayoutPorts {
+pub struct ShellPorts {
     pub state: LayoutState,
     pub subs: Arc<dyn SubscriptionSync>,
     pub events: Arc<dyn LayoutEvents>,
     pub windows: Arc<dyn WindowHost>,
     pub labels: Arc<dyn LabelSource>,
     pub spawner: Arc<dyn AgentSpawner>,
-    /// Window state (minimize · maximize · show · hide · reading OS state) — the contract is owned by `super::window_ctl`. The real object waits on main
+    /// Window state (minimize · maximize · show · hide · reading OS state) — the contract is owned by `crate::layout::window_ctl`. The real object waits on main
     /// thread work, so verbs calling this port are plugged in with [`offloaded_handler`].
     pub control: Arc<dyn WindowControl>,
     /// Window theme read · write · push — **the same effective theme instance** as the settings notice · restore coordinator.

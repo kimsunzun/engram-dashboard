@@ -8,8 +8,8 @@ use engram_dashboard_protocol::{AgentCommand, RequestId};
 use tauri::{AppHandle, Manager, State, Window};
 
 use crate::daemon_client::protocol_state::{self, CommandFailure};
-use crate::daemon_client::refusal::RefusalSite;
 use crate::daemon_client::DaemonClient;
+use crate::ui_text::RefusalSite;
 use crate::view_commands::{webview_failure, ViewCommandBridge, ViewCommandDecl};
 
 /// One window announces its own command list at boot — once per window (`src/commands/viewCommandBridge.ts`). It does not take the window label as an argument: a webview stating it itself could, with one mistyped label, send an envelope to someone else's window; the injected [`Window`] is the sole authority. It is the window label, not the webview label — it must equal what the webview subscribes with (`getCurrentWindow().label`) for `emit_to` to hit that listener; the two are the same string today (one webview per window), but the one that points at the same thing is chosen. Always `Ok` — a dropped reserved name is the shell's policy, not a failure of the reporter (reason = the `view_commands` module header), and the log carries it.

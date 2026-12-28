@@ -4,7 +4,7 @@ use uuid::Uuid;
 use super::layout_rows::layout_of;
 use super::pick::{Choice, ChoiceBy};
 use super::refusals::{locate_error, said_head};
-use super::{LayoutPorts, LayoutRow};
+use super::{LayoutRow, ShellPorts};
 use crate::layout::apply::{self, DockOutcome, TargetDest, TargetDockError, TargetDockRequest};
 use crate::layout::manager::{DockError, DockMove, FocusPolicy};
 use crate::layout::target::Target;
@@ -40,7 +40,7 @@ pub(super) struct Moved {
 
 // LLM commands do not change the window's active tab · visible tab · focus (`Keep`; the exception is the apply service's `dock` succession).
 pub(super) fn dock_by_target(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     tab: Target,
     to: TargetDest,
     said: &DockSaid,

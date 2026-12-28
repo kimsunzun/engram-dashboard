@@ -60,7 +60,7 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 
 // ★Success responses are flat (user decision 2026-08-13)★: each command declares its return, so there is no reason to wrap one more
 //   layer `{"agent":{…}}`.
-// A new name must not be spelled like one a shell or webview registers (`src-tauri/src/layout/commands.rs`, webview `help` ids): the
+// A new name must not be spelled like one a shell or webview registers (`src-tauri/src/bus/mod.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
     // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for

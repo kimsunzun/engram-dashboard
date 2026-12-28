@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 
 use engram_dashboard_command::{CommandDecl, CommandTable, OwnerLookup, OwnerToken};
 
+use crate::bus::CATALOG_VERSION;
 use crate::commands::layout::RouterSubs;
 use crate::daemon_client::inbound::{BoxedTask, InboundReceiver, TaskSpawner, ViewCommandPort};
 use crate::daemon_client::link::after_refusal::{AfterRefusal, NextTry, RefusalRule};
@@ -38,7 +39,6 @@ use crate::daemon_client::test_support::{
 };
 use crate::daemon_client::usage_interest::{InterestAction, USAGE_INTEREST_SHRINK_DELAY};
 use crate::daemon_client::{Band, ConnectionState, ConnectionStatus, DaemonClient, NoAttachedSink};
-use crate::layout::commands::CATALOG_VERSION;
 use crate::layout::labels::PopupCounter;
 use crate::layout::{apply, LayoutState, MAIN_WINDOW_LABEL};
 use crate::output_channel::register_window;

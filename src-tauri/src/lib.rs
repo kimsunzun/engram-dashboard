@@ -3,10 +3,13 @@
 //! - `desktop` and `mobile` are named in this file only: the two `mod` lines, the body of [`run`] and Tauri's entry attribute on it. Nothing here re-exports from the two folders. Held by `tests/pc_boundary.rs`.
 // ADR-0551 · ADR-0029
 
+// The declarations and thin bodies of every command the shell owns; it stands above the modules it calls (ADR-0155 decision 1).
+pub mod bus;
 pub mod commands;
 pub mod daemon_client;
 pub mod data_layout;
 mod file_hooks;
+mod fnv1a;
 // The user's keybindings file — stored, checked against the disk and broadcast; rows are the frontend's (ADR-0528).
 pub mod keybindings;
 // The launch-block window — the reasons of the last refused screen launch per agent, the show decision and the window ledger.
@@ -35,9 +38,11 @@ pub mod tab_drop;
 pub mod theme;
 // The parts of a UI build that do not make a window — usage marks, titles, subscription resync, restore ports.
 mod ui_build;
-// The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
-mod ui_language;
+// The effective `ui.language`, and applying a change of it to the shell-made text (ADR-0373).
+pub mod ui_language;
+// The shell-made UI text in both UI languages (ADR-0373).
 pub mod ui_text;
+pub mod ui_theme;
 // ADR-0155: the shell-side leg of commands owned by the webview (registration proxy + the last hop of the two-stage delivery).
 pub mod view_commands;
 mod webview_env;

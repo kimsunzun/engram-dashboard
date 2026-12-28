@@ -1,14 +1,14 @@
 use engram_dashboard_command::CommandError;
 
 use super::args::{agent_arg, optional_text, optional_window_arg, window_label};
-use super::{LayoutGetArgs, LayoutGetOk, LayoutPorts, LayoutRow, SlotKind};
+use super::{LayoutGetArgs, LayoutGetOk, LayoutRow, ShellPorts, SlotKind};
 use crate::layout::apply;
 use crate::layout::rows::{self, RowFilter};
 
 // ADR-0307: the rows an answer carries are read in the lock that builds the outcome (rule: `pick.rs` head).
 
 pub(super) fn verb_layout_get(
-    ports: &LayoutPorts,
+    ports: &ShellPorts,
     args: LayoutGetArgs,
 ) -> Result<LayoutGetOk, CommandError> {
     let window = optional_window_arg("window", args.window.as_deref())?;

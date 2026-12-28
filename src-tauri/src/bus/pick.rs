@@ -5,7 +5,7 @@ use super::args::{
     agent_arg, optional_text, optional_window_arg, spatial_token, uuid_arg_from, window_label,
     LAYOUT_IDS,
 };
-use super::LayoutPorts;
+use super::ShellPorts;
 use crate::layout::spatial::SpatialToken;
 use crate::layout::target::Target;
 
@@ -249,7 +249,7 @@ impl SlotPick {
         })
     }
 
-    pub(super) fn target(&self, ports: &LayoutPorts) -> Result<Target, CommandError> {
+    pub(super) fn target(&self, ports: &ShellPorts) -> Result<Target, CommandError> {
         if let ChoiceBy::Id(slot) = self.said.by {
             return Ok(Target::Slot {
                 view: self.view,

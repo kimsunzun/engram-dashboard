@@ -13,8 +13,9 @@ use tauri::webview::ScrollBarStyle;
 use tauri::window::Color;
 use tauri::{Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
 
-use crate::theme::{EffectiveThemes, UiTheme, DEFAULT_THEME};
+use crate::theme::{EffectiveThemes, DEFAULT_THEME};
 use crate::ui_text::Lang;
+use crate::ui_theme::UiTheme;
 
 /// The WebView2 browser arguments — the only source. The config window receives this value too, so it is not written in `tauri.conf.json` (if written, this module's test catches it; config JSON cannot carry comments, so the reason is here).
 /// Do not change it to the wry default (which even turns off `msSmartScreenProtection`): the invariant is not "the standard value" but "the same among themselves within the same folder" (the alternative ADR-0054 rejected).

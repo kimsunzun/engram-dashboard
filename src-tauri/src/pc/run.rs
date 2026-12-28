@@ -236,9 +236,7 @@ pub(crate) fn run() {
                 let local = crate::pc::daemon::local::LocalDaemon::on_link(client.clone(), local);
                 // ADR-0372: the daemon's own dialogs speak the user's language — sent on every connection, again on each change
                 //   (`ui_language_changed`).
-                client.set_ui_language(
-                    crate::ui_text::Lang::from_settings(&setup_shell.settings).code(),
-                );
+                client.set_ui_language(crate::ui_language::effective(&setup_shell.settings).code());
                 app.manage(std::sync::Arc::new(local));
             }
 

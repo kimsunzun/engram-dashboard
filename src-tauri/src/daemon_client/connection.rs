@@ -67,7 +67,7 @@ use super::output_batch::OutputBatch;
 use super::peer_cache::PeerStateCache;
 use super::peer_watch::PeerWant;
 use super::protocol_state::{self, CommandFailure, SubState};
-use super::refusal::{RefusalAlerts, RefusalSite};
+use super::refusal::RefusalAlerts;
 use super::replay_events::{
     apply_replay_event, known_epoch, ReplayFollowUp, REPLAY_DEADLINE, REPLAY_DEADLINE_TICK,
 };
@@ -78,6 +78,7 @@ use super::{
 };
 use crate::output_channel::{send_to_windows, WindowChannelRegistry};
 use crate::output_router::{OutputRouter, WindowLabel};
+use crate::ui_text::RefusalSite;
 
 /// Why a `connect` / `ensure` failed — its `Display` is the text callers get.
 #[derive(Debug, Clone, PartialEq, Eq)]
