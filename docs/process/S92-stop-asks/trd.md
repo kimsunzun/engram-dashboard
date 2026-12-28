@@ -1,6 +1,6 @@
 # TRD - stopping an agent asks while it works (S92)
 
-**Status:** version 3, 2026-12-29. Reviewed. Canonical ADRs: written after the review (the question and where it is decided; amends ui-rules R42).
+**Status:** version 3, 2026-12-29. Reviewed. Canonical ADR: 0576. Changes ui-rules R42.
 
 What to build comes from the user (README of this folder): ask only while the agent really works; chat first; for terminals "see what others do and handle it"; Stop is not red and keeps its place. No PRD of its own. RS = `docs/research/stop-confirmation-and-working-signal-2026-12-28.md`, RO = `docs/research/osc-7501-through-conpty-2026-12-28.md`.
 
