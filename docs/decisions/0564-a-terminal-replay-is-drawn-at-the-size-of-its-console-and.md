@@ -21,7 +21,6 @@ xterm and the Windows console (ConPTY) disagree about what the screen holds afte
 - **The real build number** — below 21376 xterm turns reflow off and guesses wrapped lines: 30 to 73 lines were joined wrongly with 19045 before any resize. Grounds: measured.
 - **Rows at once, columns later (VS Code)** — a size per frame, against the ground of ADR-0562. Superset waits 75 ms for both. Grounds: code.
 - **Moving the pulled lines out again after the columns grew** — it lost nothing in the measurement, but writes into the terminal behind the program's back and was not tried with full-screen programs. Left open, tracked. Grounds: measured.
-
 - **`terminal.reset()` at the replay's start** (as before) — old output still waiting is drawn into the cleared screen; inside a write callback it leaves the parser in the middle of a sequence. Grounds: code, shown with the real xterm.
 
 ## Rationale

@@ -11,4 +11,5 @@
 
 ## Documents
 
-- TRD for T-348: written once its measurements are in. The rest are bug fixes without a TRD.
+- `trd-resize.md` — T-348: Implemented (ADR-0564). The rest are bug fixes without a TRD.
+- `docs/research/open-ui-choices-other-products-2026-12-28.md` — what other products do about ten open choices.
