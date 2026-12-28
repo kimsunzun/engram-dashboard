@@ -1,6 +1,6 @@
 # TRD - stage 2: the PC screens run on Android (S75)
 
-**Status:** reviewed · 2026-12-27 · builds on `trd-structure.md` (stage 1, ADR-0551). ADRs to write after the review: how the Android project is kept and built (amends 0137 for the debug identifier) · a phone restores its screen without asking (the restore question of S21-storage) · settings without a second window (amends 0462 d3 and 0508 d3 for a host with one window).
+**Status:** Implemented · 2026-12-28 · builds on `trd-structure.md` (stage 1, ADR-0551). ADRs to write after the review: how the Android project is kept and built (amends 0137 for the debug identifier) · a phone restores its screen without asking (the restore question of S21-storage) · settings without a second window (amends 0462 d3 and 0508 d3 for a host with one window).
 
 What to build is settled in `README.md`: the PC screens as they are; long press = right click, one tap = double click; changes to screens beyond that belong to stage 4. The link comes in stage 3; until then the app starts, keeps tabs and settings, and says that no PC is added. Conventions: `docs/research/mobile-port-and-link-conventions-2026-12-27.md` (called MC with its question number), `docs/conventions/ui-conventions.md` C32 - C53. Facts about Android: `android-spike.md` (called SP).
 

@@ -27,6 +27,8 @@ The phone app was built in one go so that every basic function works (user 2026-
 - The title row keeps the PC's height. The band's warning triangle stands on "Connecting…" too. With several empty slots each says "No PC added yet".
 - The folder picker starts at home and the drives, not at the present folder. A finger scrolls a terminal without momentum, and a program with a screen of its own gets no wheel.
 - [Graph] and going to an item close the dialog of a refused start.
+- A tap on the large + of an empty slot does nothing, only a long press opens the menu; the empty agent tree says "right-click to create one" (T-354).
+- A slow drive answers the folder picker's first tap with "The folder did not answer"; the next tap works.
 - The two switches of the PC connection page name only that the PC becomes visible; that the links of the other kind restart is said by the commands' answers alone.
 - Texts that say "right-click" or "double-click" are unchanged on a phone. Many texts are the coder's own wording; the reports name them.
 - Back on a phone passes the preset detail card by and then leaves the app; Back with text selected leaves it too.

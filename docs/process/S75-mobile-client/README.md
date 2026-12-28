@@ -42,8 +42,8 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 | Design | Status |
 |---|---|
 | `trd-structure.md` - stage 1: PC-only shell code moves to `pc/` | Implemented |
-| `trd-port.md` - stage 2: the PC screens on Android | built (Q1, Q2, Q3), reviewed; QA of the whole runs last |
-| `trd-phone-link.md` - stage 3: the phone's link to the PC | built (L1, L2a, L3, L4, L5a, L5b), reviewed; QA of the whole runs last |
+| `trd-port.md` - stage 2: the PC screens on Android | Implemented |
+| `trd-phone-link.md` - stage 3: the phone's link to the PC | Implemented; registering is provisional |
 
 - `rework-notes.md` — what is provisional, open or known, for the rework that follows (2026-12-28).
 - `android-spike.md` — what stopped the shell on Android and what works (2026-12-27).
