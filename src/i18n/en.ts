@@ -21,6 +21,8 @@ export const en = {
     close: 'Close tab: {name}', // Interpolation seed (ADR-0069).
     closeCmd: 'Close tab', // Palette/menu label without interpolation — a key separate from `close`.
     next: 'Next tab (cycle)',
+    previous: 'Previous tab (cycle)',
+    switchByIndex: 'Switch to tab by number',
     rename: 'Rename tab',
     movedAway: 'the tab is in another window now', // Reason clause of `commandFailure.failed`. "another window" = Chrome's tab menu.
   },
@@ -34,6 +36,7 @@ export const en = {
     popout: 'Pop out',
     empty: 'Clear',
     close: 'Close',
+    closeOrTab: 'Close slot', // Windows Terminal: "Close pane", which also closes the tab with its last pane.
     resolveSpatial: 'Resolve spatial target',
     fillAgentList: 'Open agent tree',
     fillUsage: 'Open usage limits',

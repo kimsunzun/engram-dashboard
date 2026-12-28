@@ -151,6 +151,22 @@ describe('RestoreModal — covers and blocks', () => {
     expect(earlier.hasAttribute('inert')).toBe(false)
   })
 
+  it('what had the focus before the question came has it again after the answer', async () => {
+    const { f } = mount(view('none'))
+    await settle()
+    const under = screen.getByTestId('under-input')
+    act(() => under.focus())
+    f.server.view = view('awaiting')
+    f.push('awaiting')
+    await settle()
+    expect(document.activeElement).toBe(dialog())
+    pastGuard()
+    fireEvent.click(rejectBtn())
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(under)
+  })
+
   it('when a modal above it closes, the focus comes back to the dialog box, not to a button (ADR-0547)', async () => {
     mount(view('awaiting'))
     await settle()

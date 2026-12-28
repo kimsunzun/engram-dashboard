@@ -10,7 +10,7 @@ vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
-import { CommandFailure, run, runAsHuman } from './registry'
+import { CommandFailure, getCommand, run, runAsHuman } from './registry'
 import { LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { SHELL_SENT_OUTCOME_UNKNOWN } from '../api/tauriTransport'
 import { useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
@@ -21,6 +21,8 @@ import { fireAndForget } from './dispatch'
 import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
 import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from '../slots/settings/settingsTabs'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
+import { t } from '../i18n'
+import managerSource from '../../src-tauri/src/layout/manager.rs?raw'
 
 const POPUP = 'slot-popup-0a1b2c3d-1'
 const POPUP_ID = '7d2f0b8e-1c3a-4f5e-9b6d-2a4c6e8f0a1b'
@@ -561,6 +563,112 @@ describe('tab.next (Ctrl+Tab cycling)', () => {
     await expect(run('tab.next', { window: 'slot-popup-9' })).rejects.toThrow(/window not found: slot-popup-9/)
     expect(switchTabSpy).not.toHaveBeenCalled()
   })
+})
+
+describe('tab.close by a person, refused by the shell', () => {
+  /** The shell refuses the close; `view` = its answer about the tab, `tabs` = this window's then. */
+  function refuse(refusal: string, view: 'known' | string, tabs: string[]): void {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_view' && view !== 'known') throw view
+      return cmd === 'list_tabs' ? payload('main', 'main', 1, tabs, tabs[0]) : undefined
+    })
+    closeTabSpy.mockRejectedValueOnce(refusal)
+  }
+  const outcome = async (args: Record<string, unknown>) => {
+    const err = await (runAsHuman('tab.close', args) as Promise<unknown>).then(
+      () => 'it went through',
+      (e: unknown) => e,
+    )
+    return { message: err instanceof Error ? err.message : err, quiet: getCommand('tab.close')!.quietKeyFailures!(err) }
+  }
+
+  it.each([
+    ['closed already: only the log says so', 'view not found: v1', 'view not found: v1', ['v2'], { message: 'view not found: v1', quiet: true }],
+    ['moved to another window: told in plain words', 'view not found: v1', 'known', ['v2'], { message: t('tab.movedAway'), quiet: false }],
+    ['still here: the refusal', 'view not found: v1', 'known', ['v1'], { message: 'view not found: v1', quiet: false }],
+    ['the shell does not say where it is: the refusal', 'view not found: v1', 'poisoned lock (test)', ['v2'], { message: 'view not found: v1', quiet: false }],
+    ['refused for another reason: the refusal', 'refused (test)', 'view not found: v1', ['v2'], { message: 'refused (test)', quiet: false }],
+  ])('%s', async (_what, refusal, view, tabs, expected) => {
+    refuse(refusal, view, tabs)
+    expect(await outcome({ view: 'v1' })).toEqual(expected)
+  })
+
+  it('with no tab named: a pop-out gone with its last tab is closed already; a window that never was is told', async () => {
+    window.location.hash = `#/popup?window=${POPUP}`
+    shellWith(payload('main', 'main', 1, ['mv'], 'mv'))
+    expect(await outcome({})).toEqual({ message: `[tab.close] window not found: ${POPUP}`, quiet: true })
+    expect(await outcome({ window: 'slot-popup-9' })).toEqual({ message: '[tab.close] window not found: slot-popup-9', quiet: false })
+  })
+
+  it("the shell's words for what is not found are the ones read here", () => {
+    for (const what of ['view', 'slot', 'window']) expect(managerSource).toContain(`#[error("${what} not found: {0}")]`)
+  })
+})
+
+describe('tab.previous (Ctrl+Shift+Tab cycling)', () => {
+  it('several tabs → switches to the tab before the active one', async () => {
+    shellWith(payload('main', 'main', 1, ['a', 'b', 'c'], 'c'))
+    await run('tab.previous')
+    expect(switchTabSpy).toHaveBeenCalledWith('main', 'b')
+  })
+
+  it('first tab active → wraps to the last tab', async () => {
+    shellWith(payload('main', 'main', 1, ['a', 'b', 'c'], 'a'))
+    await run('tab.previous')
+    expect(switchTabSpy).toHaveBeenCalledWith('main', 'c')
+  })
+
+  it('1 tab → no-op (switch not called)', async () => {
+    shellWith(payload('main', 'main', 1, ['a'], 'a'))
+    await run('tab.previous')
+    expect(switchTabSpy).not.toHaveBeenCalled()
+  })
+
+  it('window_id → moves in that window by the label the shell resolved', async () => {
+    shellWith(payload('main', 'main', 1, ['a', 'b'], 'a'), payload(POPUP, POPUP_ID, 2, ['p', 'q', 'r'], 'p'))
+    await run('tab.previous', { window: POPUP_ID })
+    expect(switchTabSpy).toHaveBeenCalledWith(POPUP, 'r')
+  })
+})
+
+describe('tab.switchByIndex (Ctrl+1 to Ctrl+9)', () => {
+  const ids = (count: number) => Array.from({ length: count }, (_, i) => `t${i + 1}`)
+
+  it('index counts from 1 in the shell tab order', async () => {
+    shellWith(payload('main', 'main', 1, ['x', 'a', 'm'], 'x'))
+    await expect(run('tab.switchByIndex', { index: 1 })).resolves.toEqual({ switched: true })
+    expect(switchTabSpy).toHaveBeenLastCalledWith('main', 'x')
+    await run('tab.switchByIndex', { index: 3 })
+    expect(switchTabSpy).toHaveBeenLastCalledWith('main', 'm')
+  })
+
+  it('no tab at that index → nothing happens, and the answer says so', async () => {
+    shellWith(payload('main', 'main', 1, ids(3), 't1'))
+    await expect(run('tab.switchByIndex', { index: 4 })).resolves.toEqual({ switched: false })
+    expect(switchTabSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([3, 12])('last = the last of %i tabs', async count => {
+    shellWith(payload('main', 'main', 1, ids(count), 't1'))
+    await expect(run('tab.switchByIndex', { last: true })).resolves.toEqual({ switched: true })
+    expect(switchTabSpy).toHaveBeenCalledWith('main', `t${count}`)
+  })
+
+  it('window given → that window', async () => {
+    shellWith(payload('main', 'main', 1, ids(3), 't1'), payload(POPUP, POPUP_ID, 2, ['p', 'q'], 'p'))
+    await run('tab.switchByIndex', { index: 2, window: POPUP })
+    expect(switchTabSpy).toHaveBeenCalledWith(POPUP, 'q')
+  })
+
+  it.each([{}, { last: false }, { index: 0 }, { index: 1.5 }, { index: '2' }, { last: 'true' }, { index: 1, last: true }])(
+    'refuses %j as INVALID_ARGUMENT before asking the shell',
+    async args => {
+      const err = await Promise.resolve(run('tab.switchByIndex', args)).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(CommandFailure)
+      expect((err as CommandFailure).code).toBe('INVALID_ARGUMENT')
+      expect(invoke).not.toHaveBeenCalled()
+    },
+  )
 })
 
 // ADR-0348 · ADR-0491: `agent.spawnInto` reads the widened `spawn_into` answer — it answers `{agent_id, notices}`, the launch
