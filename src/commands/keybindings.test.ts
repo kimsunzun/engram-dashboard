@@ -330,9 +330,45 @@ describe('a held key whose press was for something else', () => {
   it('pressed in another window: a terminal gets none of its repeats', () => {
     install()
     const { input, got } = terminal()
-    fire(input, { key: 'F2', code: 'F2' })
-    expect(fire(input, held(ENTER)).defaultPrevented).toBe(true)
-    expect(got).toEqual(['F2'])
+    // The same key in the same terminal before: that press ended with the window's focus.
+    fire(input, ENTER)
+    window.dispatchEvent(new Event('blur'))
+    fire(input, held(ENTER))
+    fire(input, held(ENTER))
+    expect(got).toEqual(['Enter'])
+    fire(input, ENTER)
+    fire(input, held(ENTER))
+    expect(got).toEqual(['Enter', 'Enter', 'Enter'])
+  })
+
+  it('an element that loses the focus inside the window ends no press', () => {
+    install()
+    const { input, got } = terminal()
+    const from = add('input')
+    fire(from, ENTER)
+    from.dispatchEvent(new FocusEvent('blur'))
+    fire(input, held(ENTER))
+    expect(got).toEqual([])
+  })
+
+  // The Korean IME can send Enter again once it ended a syllable; not measured whether it is marked as a repeat then.
+  it.each([
+    ['229', { key: 'Process', code: 'Enter', keyCode: 229 }],
+    ['229 without a code', { key: 'Process', code: '', keyCode: 229 }],
+    ['isComposing', { ...ENTER, isComposing: true }],
+  ])('an Enter that ended a syllable (%s), then a repeat of Enter on the same element: both the terminal and a command get it', (_how, composing) => {
+    const send = vi.fn()
+    register({ id: 'send', title: () => 'send', run: send })
+    registerDefaultKeybindings([{ key: 'enter', area: 'textInput', command: 'send' }])
+    install()
+    const { input, got } = terminal()
+    fire(input, composing)
+    fire(input, held(ENTER))
+    expect(got).toEqual([composing.key, 'Enter'])
+    const field = add('input')
+    fire(field, composing)
+    fire(field, held(ENTER))
+    expect(send).toHaveBeenCalledTimes(1)
   })
 
   it('a command the press did not run is not run by a repeat elsewhere; the one it ran goes on', () => {

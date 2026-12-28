@@ -2365,6 +2365,17 @@ describe('RichSlot(live) — Enter through the keymap', () => {
     expect(sent()).toEqual(['hello'])
   })
 
+  // The Korean IME can send Enter again once it ended a syllable; not measured whether it is marked as a repeat then.
+  it.each([
+    ['229', { key: 'Process', code: 'Enter', keyCode: 229 }],
+    ['isComposing', { key: 'Enter', code: 'Enter', isComposing: true }],
+  ])('an Enter that ended a syllable (%s), then one marked as a repeat, sends', async (_how, composing) => {
+    await mountWithDraft()
+    fireEvent.keyDown(input(), composing)
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', keyCode: 13, repeat: true })).toBe(false)
+    expect(sent()).toEqual(['hello'])
+  })
+
   it('an Enter on an empty box is consumed and sends nothing (no stray newline)', async () => {
     await mountWithDraft('  ')
     expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })).toBe(false)

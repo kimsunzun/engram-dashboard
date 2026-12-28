@@ -1,8 +1,8 @@
 // ADR-0505: one keymap per webview — the window's capture-phase keydown listener and the resolver entry it shares with the terminal
-//   pre-key hook. Both entry points run the same order: the Modal pause first, then the IME and key-shape checks (`keymap/keyEvent.ts`),
+//   pre-key hook. Both entry points run the same order: the Modal pause first, then the repeats of a spent press, then the IME and key-shape checks (`keymap/keyEvent.ts`),
 //   then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`). A consumed key has its default
-//   prevented and its propagation stopped and runs exactly one command (a repeat of one that runs once per press: none); any other key
-//   reaches the element untouched.
+//   prevented and its propagation stopped and runs exactly one command, or none when it is a repeat that has no business where it arrives
+//   (`handleKeydown`); any other key reaches the element untouched.
 // Rows = default rows (code) + the user rows of the shell's keybindings file (`api/keybindingsClient.ts`).
 
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../api/keybindingsClient'
@@ -42,7 +42,7 @@ const focusedSlot: FocusedSlot = () => {
 
 let client: KeybindingsClient = keybindingsClient
 
-/** The first keydown of the key held now. A new one replaces it, so a release the window never saw leaves nothing behind. */
+/** The first keydown of the key held now. A new one replaces it and the window losing the focus ends it, so a release the window never saw leaves nothing behind. */
 interface Press {
   key: string
   target: EventTarget | null
@@ -71,7 +71,8 @@ function notePress(e: KeyboardEvent): void {
  * The resolver entry of both entry points — the window listener below and the terminal pre-key hook. Returns `true` when the key was
  * consumed (a command ran, or the key is a repeat that has no business here; default prevented, propagation stopped); `false` = the key goes on to its element.
  * ★A repeat only goes on with what its press did★: on another element than the press it runs no other command, and a terminal or a text field does not
- * get it — the press sent the focus there. Tab still goes on through the fields.
+ * get it — the press sent the focus there. Tab still goes on through the fields. On the element of the last press nothing is held back but what is
+ * spent: an IME can end a syllable by one Enter and send another.
  */
 export function handleKeydown(e: KeyboardEvent): boolean {
   noteKeydown(composition, e)
@@ -82,7 +83,7 @@ export function handleKeydown(e: KeyboardEvent): boolean {
   const target = e.target instanceof Element ? e.target : null
   const inTerminal = target !== null && target.closest('.xterm') !== null
   // Without its press the key went down in another window.
-  const strayed = e.repeat && !isEscape(e) && (began === null ? inTerminal : began.target !== e.target)
+  const strayed = e.repeat && !isEscape(e) && press?.target !== e.target && (began !== null || inTerminal)
   const verdict = classifyKeydown(e, composition)
   const decision =
     verdict.kind === 'key'
@@ -152,12 +153,18 @@ export function installKeybindings(source: KeybindingsClient = keybindingsClient
   }
   // Capture phase on the window: before React's delegated handlers and xterm's textarea listener (paseo, orca — ADR-0505).
   window.addEventListener('keydown', onKeyDown, true)
+  // Not in the capture phase: that would hear every element's blur.
+  const onBlur = (): void => {
+    press = null
+  }
+  window.addEventListener('blur', onBlur)
   let live = true
   installed++
   const stopTracking = trackComposition(window, composition)
   const unsubscribe = source.subscribe(warnProblems)
   return () => {
     window.removeEventListener('keydown', onKeyDown, true)
+    window.removeEventListener('blur', onBlur)
     if (live) installed--
     live = false
     stopTracking()

@@ -40,7 +40,6 @@ export function findWidgetHandler(commandId: string, ctx: Pick<KeyContext, 'targ
 export function registerWidgetCommand(def: {
   id: string
   title: () => string
-  oncePerPress?: true
   fallback?: (ctx: KeyContext) => WidgetHandler | undefined
 }): void {
   const pick = (ctx: KeyContext): WidgetHandler | undefined => findWidgetHandler(def.id, ctx) ?? def.fallback?.(ctx)
@@ -48,7 +47,6 @@ export function registerWidgetCommand(def: {
     id: def.id,
     title: def.title,
     category: 'keymap',
-    oncePerPress: def.oncePerPress,
     when: ctx => pick(ctx) !== undefined,
     run: (_args, context) => {
       const ctx = context?.key

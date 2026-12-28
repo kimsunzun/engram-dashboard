@@ -272,6 +272,17 @@ describe('announceCreate', () => {
     expect(starting()).toEqual([])
   })
 
+  it('a create refused without having made an agent gives back the one it was taken for', async () => {
+    const first = create('C:/work')
+    const second = create('C:/work')
+    lists([inFolder('old', 'C:/work'), inFolder('b', 'C:/work')])
+    await first.failed(new LaunchRefusedError('refused', null, null))
+    // The second create's all along.
+    expect(starting()).toEqual(['b'])
+    await second.started('b')
+    expect(starting()).toEqual([])
+  })
+
   it('no row is taken while the lists have not come, nor from the lists of another daemon', async () => {
     useAgentStore.getState().daemonReplaced()
     const early = create('C:/work')

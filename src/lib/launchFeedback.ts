@@ -173,23 +173,23 @@ function matchCreates(): void {
 
 /**
  * Announces `create` (`undefined` = nothing to announce) until `start` settles, whose outcome it hands on unchanged. With several in one folder at
- * once the new agents are taken in the order they appear; an answer then ends the agent it names, and one that names none (a lost answer) ends the
- * agent taken.
+ * once the new agents are taken in the order they appear; an answer then ends the agent it names, a lost one the agent taken, and a refusal
+ * that made none gives that back.
  */
 export async function announceCreate<T extends { agent: { id: string } }>(create: Create | undefined, start: Promise<T>): Promise<T> {
   if (create === undefined) return start
   setPendingCreates([...pendingCreates, create])
-  const named = (id: string | null) => {
-    if (id === null) return
+  /** The answer tells its agent; `null` = it made none. */
+  const settled = (id: string | null) => {
     for (const [other, maker] of makers) if (maker === create) makers.delete(other)
-    makers.set(id, create)
+    if (id !== null) makers.set(id, create)
   }
   try {
     const answer = await start
-    named(answer.agent.id)
+    settled(answer.agent.id)
     return answer
   } catch (e) {
-    if (e instanceof LaunchRefusedError) named(e.createdAgentId)
+    if (e instanceof LaunchRefusedError) settled(e.createdAgentId)
     throw e
   } finally {
     setPendingCreates(pendingCreates.filter(other => other !== create))
