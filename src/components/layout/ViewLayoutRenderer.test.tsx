@@ -1175,14 +1175,17 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     })
   }
 
-  // ★Do not re-attach interaction (ADR-0143 §Impact)★: an empty slot must have no role, tabindex or button —
+  // ★Do not re-attach interaction (ADR-0143 §Impact)★: an empty slot must have no role or button, and nothing Tab reaches —
   //   re-attaching would overlap the container handler and open twice, and revive a path to a menu that cannot be left by keyboard.
+  //   Its root takes the focus from code only (ADR-0571) and no pointer, so a press falls through to the slot as before.
   //   ★Limit★: React delegates handlers to the root, so whether an onClick was re-attached to the icon cannot be seen in the DOM
   //   (with both using the same coordinates they cannot be told apart by behavior either). That clause is left to review.
-  it('an empty slot has no interactive element (no role · tabindex · button)', () => {
+  it('an empty slot has no interactive element (no role · Tab stop · button), and its root takes no pointer', () => {
     render(<ViewLayoutRenderer node={slotNode('slot-inert', null)} focusedSlotId={null} />)
     const wrapper = document.querySelector('[data-slot-id="slot-inert"]') as HTMLElement
-    expect(wrapper.querySelector('button, [role], [tabindex]')).toBeNull()
+    expect(wrapper.querySelector('button, [role]')).toBeNull()
+    const focusable = [...wrapper.querySelectorAll<HTMLElement>('[tabindex]')]
+    expect(focusable.map(el => [el.dataset.slotRoot, el.tabIndex, getComputedStyle(el).pointerEvents])).toEqual([['empty', -1, 'none']])
     const icon = emptyIcons()[0]
     expect(icon.hasAttribute('tabindex')).toBe(false)
     expect(icon.hasAttribute('role')).toBe(false)

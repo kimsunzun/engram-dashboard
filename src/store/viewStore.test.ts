@@ -46,7 +46,7 @@ function snap(overrides: Partial<ViewSnapshot> = {}): ViewSnapshot {
     layout: { type: 'slot', id: 's1', content: { type: 'empty' } }, // ADR-0060
     focused_slot_id: 's1',
     foreign_slots: [],
-    slot_spatial: [], // ADR-0068: space derivation (not used in this test — fills the type with an empty array)
+    slot_spatial: [],
     slot_rects: [{ slot_id: 's1', x0: 0, y0: 0, x1: 1, y1: 1 }], // ADR-0227
     split_rects: [],
     ratio_min: 0.1,
@@ -260,7 +260,7 @@ describe('viewStore emit receipt → state update', () => {
     expect(cached.layout).toEqual({ type: 'slot', id: 's1', content: { type: 'empty' } })
   })
 
-  it('layout:updated → keeps the shell geometry (slot_rects/split_rects) and the ratio limits in the cache entry as is (ADR-0227)', async () => {
+  it('layout:updated → keeps the shell geometry (slot_rects/split_rects), the screen order (slot_spatial) and the ratio limits in the cache entry as is (ADR-0227)', async () => {
     {
       const { ready } = subscribeViewEvents()
       await ready
@@ -286,12 +286,14 @@ describe('viewStore emit receipt → state update', () => {
       focused_slot_id: 'a',
       slot_rects: slotRects,
       split_rects: splitRects,
+      slot_spatial: ['b', 'a'].map((slot_id, ordinal) => ({ slot_id, ordinal, neighbors: { left: null, right: null, up: null, down: null } })),
       ratio_min: 0.15,
       ratio_max: 0.85,
     }))
     const cached = useViewStore.getState().layouts['v1']
     expect(cached.slotRects).toEqual(slotRects)
     expect(cached.splitRects).toEqual(splitRects)
+    expect(cached.screenOrder).toEqual(['b', 'a'])
     expect(cached.ratioMin).toBe(0.15)
     expect(cached.ratioMax).toBe(0.85)
   })

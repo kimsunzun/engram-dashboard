@@ -33,6 +33,8 @@ export const en = {
     splitTopBottom: 'Split horizontally',
     splitLeftRight: 'Split vertically',
     focus: 'Focus',
+    focusNext: 'Focus next slot', // VS Code: "Focus Next Part", "Focus Previous Part".
+    focusPrevious: 'Focus previous slot',
     popout: 'Pop out',
     empty: 'Clear',
     close: 'Close',

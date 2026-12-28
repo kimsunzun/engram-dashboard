@@ -31,6 +31,8 @@ const ON_THE_BUS = [
   'referenceGraph.show',
   'slot.closeOrTab',
   'slot.empty',
+  'slot.focusNext',
+  'slot.focusPrevious',
   'tab.next',
   'tab.previous',
   'tab.switchByIndex',

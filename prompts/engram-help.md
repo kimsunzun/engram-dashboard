@@ -272,12 +272,16 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The seven below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The nine below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
   {tool} slot.closeOrTab --viewId <id> --slotId <id>
       Closes the area as slot.close does, but when it is the tab's only area closes the tab (slot.close leaves an empty area there). Its agent keeps running. Reply = target (slot · tab — which one was closed)
+  {tool} slot.focusNext
+      Moves the keyboard focus to the next area of the visible tab, by the screen from the top down and around at the end, in the dashboard window the call reaches. An area with an agent and an empty one also become the focused area. Reply = moved (false = the tab has no other area, or a dialog is open there; nothing changed). To focus an area you name, slot.focus <area>
+  {tool} slot.focusPrevious
+      As slot.focusNext, to the previous area
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
   {tool} tab.previous [--window <window>]

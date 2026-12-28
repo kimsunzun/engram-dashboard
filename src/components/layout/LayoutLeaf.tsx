@@ -34,6 +34,8 @@ import { longPressSelects } from '../../device/presses'
 import SlotMoreButton from '../../device/SlotMoreButton'
 import { POPUP_SELECTOR } from '../../keymap/areas'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
+import { OwnerSlotContext } from '../ui/ownerSlot'
+import { SLOT_ROOT_ATTR } from '../ui/returnFocus'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { FAILED_START, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
@@ -118,15 +120,17 @@ function LayoutLeaf({
       }}
     >
       {moreAbove && <SlotMoreButton open={contextMenu !== null} onOpen={setContextMenu} />}
-      <SlotBody
-        node={node}
-        isFocused={node.id === focusedSlotId}
-        isForeign={isForeign}
-        targetViewId={targetViewId}
-        contextMenu={contextMenu}
-        belowMore={moreAbove}
-        onCloseMenu={closeMenu}
-      />
+      <OwnerSlotContext value={node.id}>
+        <SlotBody
+          node={node}
+          isFocused={node.id === focusedSlotId}
+          isForeign={isForeign}
+          targetViewId={targetViewId}
+          contextMenu={contextMenu}
+          belowMore={moreAbove}
+          onCloseMenu={closeMenu}
+        />
+      </OwnerSlotContext>
     </div>
   )
 }
@@ -356,6 +360,21 @@ const SlotBody = memo(function SlotBody({
           <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 0.5 }} />
         )}
       </SlotErrorBoundary>
+      {/* ADR-0571 decision 4: the slot's own root, F6's last resort (`enterSlot`) — whatever the slot shows, or fails to show, the focus can be here.
+          ADR-0143: not on the empty slot's icon, and it takes no pointer, so a press falls through to the slot and puts the focus nowhere.
+          The key: other content is another root, so an agent put into an empty slot gets no focus (ADR-0531 decision 5). */}
+      <div
+        key={node.content.type}
+        tabIndex={-1}
+        {...{ [SLOT_ROOT_ATTR]: node.content.type }}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          // The ring marks a content slot; a control slot has none, so there the browser's own outline shows, inside the slot's clipped edge.
+          ...(isContentSlot(node.content) ? { outline: 'none' } : { outlineOffset: '-2px' }),
+        }}
+      />
       {contextMenu && (
         // ADR-0064: unified slot menu — buildSlotMenu(content.type) deterministically sorts and resolves command references (content-specific ∪ common '*') into items and passes ctx (viewId/slotId/agentId/content);
         //   command.run flows through those to the backend-authoritative path (viewStore/agentClient) (§5). The content kind is the visibility gate.

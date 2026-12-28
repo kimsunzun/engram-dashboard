@@ -74,6 +74,8 @@ export interface CachedView {
   /** Area and split rectangles the shell computed (as in the snapshot — tree pre-order). The contract is `ViewSnapshot.slot_rects`·`split_rects`. */
   slotRects: SlotRect[]
   splitRects: SplitRect[]
+  /** Every slot id in the shell's screen order — `ViewSnapshot.slot_spatial`, held by ordinal; not the tree's pre-order. */
+  screenOrder: string[]
   /** The shell's split ratio limits (`ViewSnapshot.ratio_min`/`ratio_max`) — taken from the snapshot so the screen does not keep its own constants. */
   ratioMin: number
   ratioMax: number
@@ -309,6 +311,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
           focusedSlotId: snap.focused_slot_id,
           slotRects: snap.slot_rects,
           splitRects: snap.split_rects,
+          screenOrder: snap.slot_spatial.map(slot => slot.slot_id),
           ratioMin: snap.ratio_min,
           ratioMax: snap.ratio_max,
           foreignSlots: snap.foreign_slots,

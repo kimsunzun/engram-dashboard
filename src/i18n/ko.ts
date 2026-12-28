@@ -24,6 +24,8 @@ export const ko = {
     splitTopBottom: '가로 분할',
     splitLeftRight: '세로 분할',
     focus: '포커스',
+    focusNext: '다음 슬롯에 포커스',
+    focusPrevious: '이전 슬롯에 포커스',
     popout: '팝업으로 분리',
     empty: '비우기',
     close: '닫기',
