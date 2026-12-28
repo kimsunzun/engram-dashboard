@@ -31,6 +31,6 @@ The phone app (Android first, iOS later) shows the PC app's screens and speaks i
 ## Consequences / invariants
 
 - **Invariant:** nothing outside `pc/`, `mobile/` and `lib.rs` names a path into `pc` or `mobile`, and `lib.rs` re-exports nothing from them. Held by the boundary test of the shell and, from stage 2, by the Android build in CI.
-- An invoke both sides define has the same name, arguments, answer and refusal; `src/device/phoneInvokes.test.ts` compares the sources and holds the accepted differences (2026-12-28, S90).
+- An invoke both sides define has the same name, arguments and answer, and a phone refuses in the PC's form or not at all; `src/device/phoneInvokes.test.ts` compares the sources and holds the accepted differences (2026-12-28, S90).
 - A new shell feature is shared unless it needs a window beyond the first, the tray, or this machine's daemon and files.
 - An invoke that exists on the PC only is absent on the phone; the page has to treat that.

@@ -135,27 +135,46 @@ interface Command {
   refusal?: string
 }
 
-/** The commands a Rust source declares (as rustfmt writes them), without the parameters Tauri fills in. */
+/** Splits at the commas that stand in no bracket. */
+function parts(list: string): string[] {
+  const found = ['']
+  let depth = 0
+  for (const [piece] of list.matchAll(/->|[^]/g)) {
+    if ('<([{'.includes(piece)) depth++
+    if ('>)]}'.includes(piece)) depth--
+    if (piece === ',' && depth === 0) found.push('')
+    else found[found.length - 1] += piece
+  }
+  return found.map(part => part.trim()).filter(part => part !== '')
+}
+
+/** The commands a Rust source declares (as rustfmt writes them), without the parameters Tauri fills in. Throws at one it cannot read whole: a part left out would pass as no difference. */
 function commands(source: string): Map<string, Command> {
   const found = new Map<string, Command>()
-  const declared = /^#\[tauri::command\]\n(?:(?:#\[|\/\/).*\n)*(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)\(([^]*?)\)(?: -> ([^{]+?))? \{/gm
+  const code = source.replace(/\/\/.*$/gm, '')
+  const declared = /^#\[tauri::command\]\n(?:(?:#\[.*| *)\n)*(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)\(([^]*?)\)(?: -> ([^{]+?))? \{/gm
   const plain = (type: string) => type.replace(/\s+/g, ' ').replace(/< /g, '<').replace(/,? >/g, '>').replace(/\b\w+::/g, '').trim()
-  for (const [, name, params, returns] of source.matchAll(declared)) {
-    const args = plain(params).split(/,(?= ?\w+: |$)/).map(arg => arg.trim())
+  for (const [, name, params, returns] of code.matchAll(declared)) {
+    // Two forms of one command, each under its own cfg.
+    if (found.has(name)) throw new Error(`${name} is declared twice`)
+    const args = parts(plain(params.replace(/#\[[^\]]*\]/g, ''))).map(arg => arg.replace(/^mut /, ''))
+    for (const arg of args) if (!/^\w+: ./.test(arg)) throw new Error(`${name} has a parameter that is not "name: Type": ${arg}`)
     const answer = plain(returns ?? '()')
     const result = /^Result<(.*), (\w+)>$/.exec(answer)
     found.set(name, {
-      args: args.filter(arg => arg !== '' && !/: (?:State<.*|AppHandle|Window|WebviewWindow)$/.test(arg)),
+      args: args.filter(arg => !/: (?:State<.*|AppHandle|Window|WebviewWindow)$/.test(arg)),
       answer: result?.[1] ?? answer,
       refusal: result?.[2],
     })
   }
+  const marked = code.split('#[tauri::command').length - 1
+  if (marked !== found.size) throw new Error(`${marked} commands are marked, ${found.size} can be read`)
   return found
 }
 
 const typesOf = ({ args, answer, refusal }: Command): string[] => [...args, answer, refusal ?? ''].join(' ').match(/\b[A-Z]\w+/g) ?? []
 
-/** For each command both sources declare, what the page would see differently. A type that both name and one of them declares counts too: two types of one name can grow apart. */
+/** For each command both sources declare, what the page would see differently. A type that both name and one of them declares counts too: two types of one name can grow apart. A phone may refuse less than the PC (the page is ready for a refusal), never more or in another form. */
 function differences(pc: string, phone: string): Record<string, string[]> {
   const found: Record<string, string[]> = {}
   const onPhone = commands(phone)
@@ -167,7 +186,7 @@ function differences(pc: string, phone: string): Record<string, string[]> {
       ...b.args.filter(arg => !a.args.includes(arg)).map(arg => `phone only: ${arg}`),
     ]
     if (a.answer !== b.answer) lines.push(`answer: ${a.answer} | ${b.answer}`)
-    if (a.refusal !== undefined && b.refusal !== undefined && a.refusal !== b.refusal) lines.push(`refusal: ${a.refusal} | ${b.refusal}`)
+    if (b.refusal !== undefined && a.refusal !== b.refusal) lines.push(`refusal: ${a.refusal ?? 'none'} | ${b.refusal}`)
     const own = (type: string) => [pc, phone].some(source => new RegExp(`\\b(?:struct|enum|type) ${type}\\b`).test(source))
     lines.push(...new Set(typesOf(a).filter(type => typesOf(b).includes(type) && own(type)).map(type => `not one shared type: ${type}`)))
     if (lines.length > 0) found[name] = lines
@@ -224,7 +243,9 @@ it('every way in which two commands of one name differ is told', () => {
   const phone = (params: string, returns: string, rest = '') => `#[tauri::command]\npub(crate) fn drop_it(${params})${returns} {\n}\n${rest}`
   const same = 'app: AppHandle, at: Option<Place>, w: u32'
   expect(differences(pc, phone(same, ' -> Result<Reply, String>'))).toEqual({})
+  // Less refused on the phone is none, more is one.
   expect(differences(pc, phone(same, ' -> Reply'))).toEqual({})
+  expect(differences(phone(same, ' -> Reply'), pc)).toEqual({ drop_it: ['refusal: none | String'] })
   for (const [other, line] of [
     [phone('w: u32', ' -> Reply'), ['PC only: at: Option<Place>']],
     [phone(`${same}, h: u32`, ' -> Reply'), ['phone only: h: u32']],
@@ -235,4 +256,21 @@ it('every way in which two commands of one name differ is told', () => {
   ] as const) {
     expect(differences(pc, other)).toEqual({ drop_it: line })
   }
+})
+
+it.each([
+  ['a comment line', '// Where it was let go, if it was.\n    at: Place'],
+  ['a comment with a signature in it', '// once (at: Place) -> Reply {\n    at: Place'],
+  ['an attribute', '#[allow(unused_variables)]\n    at: Place'],
+  ['mut', 'mut at: Place'],
+])('%s in front of an argument does not hide it', (_, argument) => {
+  const source = `#[tauri::command]\npub fn drop_it(\n    book: State<'_, Arc<Book>>,\n    ${argument},\n    w: u32,\n) -> Reply {`
+  expect(commands(source).get('drop_it')?.args).toEqual(['at: Place', 'w: u32'])
+})
+
+it('a command that cannot be read whole is an error', () => {
+  const command = (params: string) => `#[tauri::command]\nfn drop_it(${params}) {\n}\n`
+  expect(() => commands(command("book: State<'_, Book>, Place { x, y }: Place"))).toThrow('drop_it has a parameter that is not "name: Type": Place { x, y }: Place')
+  expect(() => commands(`#[cfg(windows)]\n${command('w: u32')}#[cfg(unix)]\n${command('w: u64')}`)).toThrow('drop_it is declared twice')
+  expect(() => commands(command('w: u32').replace('command]', 'command(async)]'))).toThrow('1 commands are marked, 0 can be read')
 })
