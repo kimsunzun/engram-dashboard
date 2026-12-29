@@ -11,6 +11,8 @@ import { ChevronDown, OctagonAlert, Search, X } from 'lucide-react'
 import { t } from '../../i18n'
 import { cn } from '../../lib/utils'
 import { IconButton } from './Button'
+import { FieldErrorBox } from './FieldErrorBox'
+import type { Rect } from './floatingPlacement'
 import { hasContent } from './hasContent'
 import { PressHoldContext } from './pressHold'
 import { SoftDisabledButton, type SoftDisabledButtonProps } from './SoftDisabledButton'
@@ -23,6 +25,8 @@ interface FieldText {
   help?: ReactNode
   /** What is wrong with the value; set = the field is invalid. */
   error?: ReactNode
+  /** The error is a box over what is below the field, for a field with no room under it; answers where the field can be seen, in window coordinates. */
+  errorOver?: () => Rect
   /** Monospace, for an ID. */
   mono?: boolean
   /** Unavailable (head). */
@@ -46,12 +50,17 @@ export function FieldError({ className, children, ...rest }: ComponentPropsWitho
 }
 
 /** The label, help and error around a field, tied to it by id. */
-function useFieldFrame({ label, help, error, width, testId }: FieldText, own: { id?: string; describedBy?: string }) {
+function useFieldFrame({ label, help, error, errorOver, width, testId }: FieldText, own: { id?: string; describedBy?: string }) {
   const base = useId()
   const id = own.id ?? base
   const helpId = `${base}-help`
   const errorId = `${base}-error`
   const describedBy = [own.describedBy, hasContent(error) && errorId, hasContent(help) && helpId].filter(Boolean).join(' ') || undefined
+  const refusal = hasContent(error) && (
+    <FieldError role="alert" id={errorId} data-testid={testId && `${testId}-error`}>
+      {error}
+    </FieldError>
+  )
   const frame = (field: ReactNode) => (
     <div className="ui-field" data-labelled={hasContent(label) ? '' : undefined} style={width === undefined ? undefined : { width }}>
       {hasContent(label) && (
@@ -60,10 +69,12 @@ function useFieldFrame({ label, help, error, width, testId }: FieldText, own: { 
         </label>
       )}
       {field}
-      {hasContent(error) && (
-        <FieldError role="alert" id={errorId} data-testid={testId && `${testId}-error`}>
-          {error}
-        </FieldError>
+      {refusal && errorOver !== undefined ? (
+        <FieldErrorBox field={() => document.getElementById(id)} seenIn={errorOver}>
+          {refusal}
+        </FieldErrorBox>
+      ) : (
+        refusal
       )}
       {hasContent(help) && (
         <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>
@@ -79,8 +90,8 @@ export interface TextFieldProps extends FieldText, Omit<ComponentPropsWithoutRef
   ref?: Ref<HTMLInputElement>
 }
 
-export function TextField({ label, help, error, mono, disabled, width, testId, className, readOnly, ...rest }: TextFieldProps) {
-  const { id, describedBy, frame } = useFieldFrame({ label, help, error, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
+export function TextField({ label, help, error, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextFieldProps) {
+  const { id, describedBy, frame } = useFieldFrame({ label, help, error, errorOver, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
   return frame(
     <input
       type="text"
@@ -101,8 +112,8 @@ export interface TextAreaProps extends FieldText, Omit<ComponentPropsWithoutRef<
   ref?: Ref<HTMLTextAreaElement>
 }
 
-export function TextArea({ label, help, error, mono, disabled, width, testId, className, readOnly, ...rest }: TextAreaProps) {
-  const { id, describedBy, frame } = useFieldFrame({ label, help, error, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
+export function TextArea({ label, help, error, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextAreaProps) {
+  const { id, describedBy, frame } = useFieldFrame({ label, help, error, errorOver, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
   return frame(
     <textarea
       rows={2}

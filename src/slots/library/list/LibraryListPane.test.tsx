@@ -148,12 +148,28 @@ function renamedAs(args: unknown): LibraryRenameOk {
 const listCalls = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.list').map(([, a]) => a)
 const menuItem = (id: string) => document.querySelector(`[data-library-list-menu-item="${id}"]`) as HTMLElement
 const body = () => document.querySelector('[data-library-list-body]') as HTMLElement
-/** The person presses `el`: the press, then the focus it takes. */
-const pressOn = (el: HTMLElement) =>
-  act(() => {
-    fireEvent.pointerDown(el)
-    el.focus()
-  })
+/** The mouse button goes down on `el`, as a browser sends it: the focus then goes to what is focusable around it, else to nothing. */
+const holdOn = (el: HTMLElement, init: MouseEventInit = {}) => {
+  fireEvent.pointerDown(el, { pointerType: 'mouse', buttons: 1, ...init })
+  if (!fireEvent.mouseDown(el, { buttons: 1, ...init })) return
+  const takes = el.closest<HTMLElement>('[tabindex], button, input')
+  act(() => (takes === null ? (document.activeElement as HTMLElement).blur() : takes.focus()))
+}
+/** The button held on `el` goes up there; its click. */
+const letGo = (el: HTMLElement) => {
+  fireEvent.pointerUp(el, { pointerType: 'mouse' })
+  fireEvent.mouseUp(el)
+  fireEvent.click(el, { detail: 1 })
+}
+/** The person presses `el`; what waits for the end of a press runs later (`settled`). */
+const pressOn = (el: HTMLElement) => {
+  holdOn(el)
+  letGo(el)
+}
+/** The tasks an event left behind have run. */
+const settled = () => act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
+/** What a field says is wrong with it. */
+const refusalOf = (field: HTMLElement) => document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent ?? null
 
 beforeEach(() => {
   __resetRegistryForTest()
@@ -1791,7 +1807,8 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       fireEvent.change(field, { target: { value: 'bad:name' } })
       fireEvent.keyDown(field, { key: 'Enter' })
       await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
-      fireEvent.pointerDown(rowOf('m/b.md'))
+      pressOn(rowOf('m/b.md'))
+      await settled()
       await act(async () => renamed.settle.no(refused()))
       expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: the name bad:name is not valid as a file or folder name')
       expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
@@ -1907,7 +1924,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       const again = screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement
       expect(rowOf('m/New folder').contains(again)).toBe(true)
       expect(again.value).toBe('notes')
-      expect(again.title).toBe(text)
+      expect(refusalOf(again)).toBe(text)
       expect(document.activeElement).toBe(again)
       expect(screen.getAllByRole('alert').map(a => a.textContent)).toEqual([text])
       expect(actions.select).toHaveBeenCalledTimes(selects)
@@ -2390,7 +2407,7 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       fireEvent.pointerDown(screen.getByTestId('library-rename-extension-confirm'))
       await press('extension-confirm')
       expect(field()!.value).toBe('b.txt')
-      expect(field()!.title).toBe('Could not rename b.md: the name b.txt is already used')
+      expect(refusalOf(field()!)).toBe('Could not rename b.md: the name b.txt is already used')
       expect(document.activeElement).toBe(field())
     })
 
@@ -2401,7 +2418,10 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       // The press is another event than the F2 that opened the field.
       await act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
       fireEvent.change(field()!, { target: { value: 'b.txt' } })
-      pressOn(box)
+      holdOn(box)
+      await settled()
+      expect(dialog('extension')).toBeNull()
+      letGo(box)
       expect(dialog('extension')).toBeNull()
       await screen.findByTestId('library-rename-extension-overlay')
       await press('extension-cancel')
@@ -2548,7 +2568,7 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
     f2('m/b.md')
     await type('a:b.md')
     expect(field()!.value).toBe('a:b.md')
-    expect(field()!.title).toBe('Could not rename b.md: the name a:b.md is not valid as a file or folder name')
+    expect(refusalOf(field()!)).toBe('Could not rename b.md: the name a:b.md is not valid as a file or folder name')
   })
 
   it('a stale generation ends the edit with a notice, is not sent again, and the status is read anew', async () => {
@@ -2593,7 +2613,6 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
   })
 
   describe('what is typed is sent only by the person’s own act', () => {
-    const settled = () => act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
     const search = () => screen.getByRole('searchbox', { name: 'Search' })
     const half = (name = 'half') => fireEvent.change(field()!, { target: { value: name } })
     /** The renames wait for the test, in the order they were sent. */
@@ -2866,6 +2885,400 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       expect(() => runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/b.md' })).toThrow(/status is not read yet/)
       expect(notice()).toBeNull()
       expect(field()).toBeNull()
+    })
+  })
+
+  describe('with the events of a browser, in their order', () => {
+    const search = () => screen.getByRole('searchbox', { name: 'Search' })
+    const half = (name: string) => fireEvent.change(field()!, { target: { value: name } })
+    /** Enter as Chromium sends it: the keypress only after a keydown left alone, to what has the focus by then, and it clicks a button. */
+    async function enter() {
+      const goesOn = fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+      await settled()
+      const now = document.activeElement!
+      if (goesOn && fireEvent.keyPress(now, { key: 'Enter', charCode: 13 }) && now instanceof HTMLButtonElement) fireEvent.click(now, { detail: 0 })
+      fireEvent.keyUp(document.activeElement!, { key: 'Enter' })
+      await settled()
+    }
+    /** The field open on `path` with `typed` in it. */
+    async function naming(typed: string, path = 'm/b.md') {
+      const pane = await shown()
+      f2(path)
+      await settled()
+      half(typed)
+      return pane
+    }
+    const refuse = () => {
+      rename = async args => renameAnswer(args.path as string, args.name as string, { status: 'conflict', code: 'name-exists', args: {} })
+    }
+
+    describe('a key', () => {
+      it('Enter with a changed extension: its keypress does not answer the question it opened', async () => {
+        await naming('b.txt')
+        await enter()
+        expect(dialog('extension')).not.toBeNull()
+        await press('extension-confirm')
+        expect(sent()).toHaveLength(1)
+      })
+
+      it('the same after New', async () => {
+        await shown()
+        fireEvent.contextMenu(body())
+        fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+        fireEvent.click(menuItem('markdown'))
+        await screen.findByRole('textbox', { name: 'Name' })
+        half('notes.txt')
+        await enter()
+        expect(dialog('extension')).not.toBeNull()
+      })
+
+      it('Esc ends in the field; the repeats of an Enter or Esc held since before do not end it', async () => {
+        await naming('c.md')
+        for (const key of ['Enter', 'Escape']) expect(fireEvent.keyDown(field()!, { key, repeat: true })).toBe(false)
+        expect(field()!.value).toBe('c.md')
+        expect(fireEvent.keyDown(field()!, { key: 'Escape' })).toBe(false)
+        expect(field()).toBeNull()
+        await settled()
+        expect(sent()).toEqual([])
+      })
+
+      it.each([
+        ['a new name', 'v2', 1],
+        ['the name unchanged', 'v1.2', 0],
+      ])('Tab with nothing to go to, %s: the list has the focus', async (_what, typed, renames) => {
+        await naming(typed, 'm/v1.2')
+        fireEvent.keyDown(field()!, { key: 'Tab' })
+        act(() => field()!.blur())
+        await settled()
+        expect(field()).toBeNull()
+        expect(document.activeElement).toBe(body())
+        expect(sent()).toHaveLength(renames)
+      })
+
+      it('Tab to the location of a search hit: the list has the focus once the rename took that row away', async () => {
+        let name = 'b.md'
+        listAnswer = async () => answer([row(`m/sub/${name}`, 'Instruction')])
+        renderPane()
+        fireEvent.change(search(), { target: { value: 'm' } })
+        await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Location' })).toBeTruthy())
+        f2('m/sub/b.md')
+        await settled()
+        half('c.md')
+        rename = async args => {
+          name = 'c.md'
+          return renamedAs(args)
+        }
+        fireEvent.keyDown(field()!, { key: 'Tab' })
+        act(() => screen.getByRole('button', { name: 'm/sub' }).focus())
+        await waitFor(() => expect(rowPaths()).toEqual(['m/sub/c.md']))
+        await settled()
+        expect(document.activeElement).toBe(body())
+      })
+    })
+
+    describe('a press elsewhere, held', () => {
+      const more = (path: string) => rowOf(path).querySelector<HTMLElement>('[aria-haspopup="menu"]')!
+      const filter = () => screen.getByRole('button', { name: 'Filter' })
+
+      it.each([
+        ['a row', () => rowOf('m/a.yaml'), (pane: Awaited<ReturnType<typeof shown>>) => expect(pane.actions.select).toHaveBeenLastCalledWith(['m/a.yaml'], ['preset'])],
+        ['a column head', () => screen.getByRole('button', { name: /^Kind/ }), (pane: Awaited<ReturnType<typeof shown>>) => expect(pane.actions.setLayout).toHaveBeenCalled()],
+      ])('on %s: the click does what it says, and only then the question comes', async (_what, el, did) => {
+        const pane = await naming('b.txt')
+        const target = el()
+        holdOn(target)
+        await settled()
+        expect(dialog('extension')).toBeNull()
+        expect(target.isConnected).toBe(true)
+        letGo(target)
+        did(pane)
+        expect(dialog('extension')).toBeNull()
+        await waitFor(() => expect(dialog('extension')).not.toBeNull())
+        await press('extension-confirm')
+        expect(sent()).toHaveLength(1)
+      })
+
+      it.each([
+        ['the ⋮ of another row', () => more('m/a.yaml')],
+        ['Filter', filter],
+      ])('on %s: its menu stays until it is closed, then the question comes', async (_what, el) => {
+        await naming('b.txt')
+        holdOn(el())
+        await settled()
+        letGo(el())
+        await settled()
+        const menu = screen.getByRole('menu')
+        expect(dialog('extension')).toBeNull()
+        expect(sent()).toEqual([])
+        // Tab closes a menu as Esc does, whose key is the keymap's.
+        fireEvent.keyDown(menu, { key: 'Tab' })
+        expect(screen.queryByRole('menu')).toBeNull()
+        await waitFor(() => expect(dialog('extension')).not.toBeNull())
+      })
+
+      it('a menu closed by a press on a row: that press is over before the question comes', async () => {
+        const { actions } = await naming('b.txt')
+        pressOn(filter())
+        await settled()
+        const other = rowOf('m/a.yaml')
+        holdOn(other)
+        await settled()
+        await settled()
+        expect(screen.queryByRole('menu')).toBeNull()
+        expect(dialog('extension')).toBeNull()
+        letGo(other)
+        expect(actions.select).toHaveBeenLastCalledWith(['m/a.yaml'], ['preset'])
+        await waitFor(() => expect(dialog('extension')).not.toBeNull())
+      })
+
+      it("a right press: the row's menu comes, and the question once it is closed", async () => {
+        await naming('b.txt')
+        const target = rowOf('m/a.yaml')
+        holdOn(target, { button: 2, buttons: 2 })
+        await settled()
+        expect(dialog('extension')).toBeNull()
+        fireEvent.pointerUp(target, { pointerType: 'mouse', button: 2 })
+        fireEvent.contextMenu(target)
+        await settled()
+        expect(menuItem('rename')).not.toBeNull()
+        expect(dialog('extension')).toBeNull()
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Tab' })
+        await waitFor(() => expect(dialog('extension')).not.toBeNull())
+      })
+
+      it("Rename in the row's own menu goes back to the field with what was typed; on another row it is sent and that row's field opens", async () => {
+        await naming('c.md')
+        pressOn(more('m/b.md'))
+        await settled()
+        expect(field()).toBeNull()
+        await act(async () => void fireEvent.click(menuItem('rename')))
+        await settled()
+        await settled()
+        expect(field()!.value).toBe('c.md')
+        expect(document.activeElement).toBe(field())
+        expect(sent()).toEqual([])
+        pressOn(more('m/a.yaml'))
+        await settled()
+        await act(async () => void fireEvent.click(menuItem('rename')))
+        await settled()
+        await settled()
+        expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
+        expect(rowOf('m/a.yaml').contains(field())).toBe(true)
+      })
+
+      it('a refused name says so only after the click: no notice line moves the rows under the button', async () => {
+        refuse()
+        const { actions } = await naming('c.md')
+        const target = rowOf('m/a.yaml')
+        holdOn(target)
+        await settled()
+        expect(sent()).toEqual([])
+        expect(notice()).toBeNull()
+        letGo(target)
+        await settled()
+        await waitFor(() => expect(notice()).toBe('Could not rename b.md: the name c.md is already used'))
+        expect(actions.select).toHaveBeenLastCalledWith(['m/a.yaml'], ['preset'])
+      })
+
+      it("nor does the refusal of an Enter's rename that is answered while the button is held", async () => {
+        let no: () => void = () => {}
+        rename = args => new Promise(resolve => (no = () => resolve(renameAnswer(args.path as string, args.name as string, { status: 'conflict', code: 'name-exists', args: {} }))))
+        await naming('c.md')
+        await enter()
+        const target = rowOf('m/a.yaml')
+        holdOn(target)
+        await act(async () => no())
+        await settled()
+        expect(notice()).toBeNull()
+        letGo(target)
+        await waitFor(() => expect(notice()).toContain('Could not rename b.md'))
+      })
+
+      it('the selection of the click stays, and one of the renamed row goes with it', async () => {
+        const { actions } = await naming('c.md')
+        pressOn(rowOf('m/a.yaml'))
+        await settled()
+        await waitFor(() => expect(sent()).toHaveLength(1))
+        await settled()
+        expect(actions.select).toHaveBeenLastCalledWith(['m/a.yaml'], ['preset'])
+        f2('m/skill')
+        await settled()
+        half('skill2')
+        actions.select.mockClear()
+        pressOn(rowOf('m/skill'))
+        await waitFor(() => expect(actions.select).toHaveBeenLastCalledWith(['m/skill2'], ['skill']))
+      })
+
+      it.each([
+        ['let go elsewhere, without a click', (el: HTMLElement) => fireEvent.pointerUp(el, { pointerType: 'mouse' })],
+        ['cancelled', (el: HTMLElement) => fireEvent.pointerCancel(el)],
+        ['whose release the system took', (el: HTMLElement) => fireEvent.pointerMove(el, { pointerType: 'mouse', buttons: 0 })],
+      ])('a press %s ends too', async (_what, over) => {
+        await naming('c.md')
+        holdOn(rowOf('m/a.yaml'))
+        await settled()
+        fireEvent.pointerMove(rowOf('m/a.yaml'), { pointerType: 'mouse', buttons: 1 })
+        await settled()
+        expect(sent()).toEqual([])
+        over(document.body)
+        await settled()
+        expect(sent()).toHaveLength(1)
+      })
+
+      it('a drag ends with its drop, not with the cancel as it starts', async () => {
+        await naming('c.md')
+        const target = rowOf('m/a.yaml')
+        holdOn(target)
+        fireEvent.dragStart(target)
+        fireEvent.pointerCancel(target)
+        await settled()
+        expect(sent()).toEqual([])
+        fireEvent.dragEnd(target)
+        await settled()
+        expect(sent()).toHaveLength(1)
+      })
+
+      it('the pane goes with the press: what was typed is still sent', async () => {
+        const { unmount } = await naming('c.md')
+        pressOn(filter())
+        await settled()
+        expect(sent()).toEqual([])
+        unmount()
+        await settled()
+        expect(sent()).toHaveLength(1)
+      })
+
+      it('a finger: the tap selects the folder, does not enter it, and the question comes after it', async () => {
+        mainPointer('finger')
+        try {
+          const { actions } = await naming('b.txt')
+          tap(rowOf('m/v1.2'), 1000)
+          expect(actions.select).toHaveBeenLastCalledWith(['m/v1.2'], ['folder'])
+          expect(actions.navigate).not.toHaveBeenCalled()
+          expect(dialog('extension')).toBeNull()
+          await waitFor(() => expect(dialog('extension')).not.toBeNull())
+        } finally {
+          mainPointer('mouse')
+        }
+      })
+
+      it('a finger that scrolls the list, or is lifted before the mouse events of its tap, leaves the field alone', async () => {
+        await naming('c.md')
+        const target = rowOf('m/a.yaml')
+        for (const over of ['pointerCancel', 'pointerUp'] as const) {
+          fireEvent.pointerDown(target, { pointerType: 'touch', pointerId: 7 })
+          fireEvent[over](target, { pointerType: 'touch', pointerId: 7 })
+          await settled()
+          expect(document.activeElement).toBe(field())
+        }
+        expect(sent()).toEqual([])
+      })
+    })
+
+    describe("the list's scroll bar", () => {
+      /** The list's box 300 px wide with a scroll bar of 15 at its right; jsdom lays nothing out. */
+      function withScrollbar() {
+        body().style.overflowY = 'auto'
+        for (const [name, value] of [['offsetWidth', 300], ['clientWidth', 285]] as const) Object.defineProperty(body(), name, { configurable: true, value })
+      }
+
+      it('dragged with a half-typed name: the field keeps the focus and nothing is sent, also when a program takes the focus next', async () => {
+        await naming('half')
+        withScrollbar()
+        holdOn(body(), { clientX: 290 })
+        expect(document.activeElement).toBe(field())
+        fireEvent.scroll(body())
+        fireEvent.pointerUp(body(), { pointerType: 'mouse', clientX: 290 })
+        await settled()
+        expect(field()!.value).toBe('half')
+        act(() => search().focus())
+        await settled()
+        expect(sent()).toEqual([])
+        expect(field()!.value).toBe('half')
+      })
+
+      it('a press on the empty space beside it is elsewhere', async () => {
+        await naming('c.md')
+        withScrollbar()
+        holdOn(body(), { clientX: 100 })
+        letGo(body())
+        await settled()
+        expect(sent()).toHaveLength(1)
+      })
+    })
+
+    describe("a skill whose SKILL.md gives another name than its folder's", () => {
+      beforeEach(() => {
+        listAnswer = async () => answer([row('m/b.md', 'Instruction'), row('m/skilld2', 'Skill', { name: 'skilld' })])
+      })
+
+      it("the row shows its name, the field its folder's; that name back to the shown one is a rename", async () => {
+        await shown()
+        expect(rowOf('m/skilld2').textContent).toContain('skilld')
+        expect(rowOf('m/skilld2').textContent).not.toContain('skilld2')
+        f2('m/skilld2')
+        expect(field()!.value).toBe('skilld2')
+        expect([field()!.selectionStart, field()!.selectionEnd]).toEqual([0, 7])
+        await type('skilld')
+        expect(sent()).toEqual([{ path: 'm/skilld2', name: 'skilld', root_generation: 1n }])
+      })
+
+      it("the folder's name unchanged sends nothing, and a refusal names the folder", async () => {
+        await shown()
+        f2('m/skilld2')
+        await type('skilld2')
+        expect(sent()).toEqual([])
+        refuse()
+        f2('m/skilld2')
+        await type('b.md')
+        expect(refusalOf(field()!)).toBe('Could not rename skilld2: the name b.md is already used')
+      })
+
+      it('New counts past the folder names on disk', async () => {
+        listAnswer = async () => answer([row('m/b.md', 'Instruction'), row('m/New folder', 'Skill', { name: 'review' })])
+        await shown()
+        fireEvent.contextMenu(body())
+        fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+        await act(async () => void fireEvent.click(menuItem('folder')))
+        expect(daemon.busCommand).toHaveBeenCalledWith('library.newFolder', { parent: 'm', name: 'New folder (2)', root_generation: 1n })
+      })
+    })
+
+    describe('the reason a name was refused', () => {
+      const box = () => document.querySelector<HTMLElement>('[data-field-error-box]')
+      async function refused() {
+        refuse()
+        const pane = await naming('c.md')
+        await enter()
+        expect(refusalOf(field()!)).toBe('Could not rename b.md: the name c.md is already used')
+        return pane
+      }
+
+      it('is in a box over the page, not in the row, and goes with the next letter typed or the field', async () => {
+        await refused()
+        expect(box()!.textContent).toBe('Could not rename b.md: the name c.md is already used')
+        expect(rowOf('m/b.md').contains(box())).toBe(false)
+        half('d.md')
+        expect(box()).toBeNull()
+        expect(field()!.hasAttribute('aria-invalid')).toBe(false)
+        await enter()
+        expect(box()).not.toBeNull()
+        fireEvent.keyDown(field()!, { key: 'Escape' })
+        expect(box()).toBeNull()
+      })
+
+      it('a press on it leaves the field and the row as they are', async () => {
+        const { actions } = await refused()
+        actions.select.mockClear()
+        pressOn(box()!)
+        await settled()
+        fireEvent.doubleClick(box()!)
+        expect(fireEvent.contextMenu(box()!)).toBe(false)
+        expect(document.activeElement).toBe(field())
+        expect(sent()).toHaveLength(1)
+        expect(actions.select).not.toHaveBeenCalled()
+        expect(screen.queryByRole('menu')).toBeNull()
+      })
     })
   })
 

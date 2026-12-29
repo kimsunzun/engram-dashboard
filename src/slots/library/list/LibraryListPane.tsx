@@ -8,6 +8,7 @@
 // ADR-0428
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { ChevronDown, X } from 'lucide-react'
 
 import { agentClient } from '../../../api/clientFactory'
@@ -22,7 +23,9 @@ import { focusOnBody, returnFocus } from '../../../components/ui/returnFocus'
 import { useTabShown } from '../../../components/ui/tabShown'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { SearchField } from '../../../components/ui/Field'
+import { FIELD_ERROR_BOX_ATTR } from '../../../components/ui/FieldErrorBox'
 import { useOpenerPress } from '../../../components/ui/openerPress'
+import { openLayers, subscribeBackLayers, type Layer } from '../../../device/backLayers'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { fireAndForget } from '../../../commands/dispatch'
@@ -30,7 +33,7 @@ import { CommandFailure } from '../../../commands/registry'
 import { useKeyLabels, usePlaceChain } from '../../../keymap/labels'
 import { isMenuKey } from '../../../lib/contextMenuKey'
 import { problemReason } from '../../../lib/launchText'
-import { pathKey } from '../../../lib/libraryPath'
+import { lastPart, pathKey } from '../../../lib/libraryPath'
 import { isNoAnswer } from '../../../lib/refusalCode'
 import { useUnsavedKeys, watchDrafts } from '../../../components/preset/draftSummary'
 import type { LibrarySortColumn } from '../libraryActions'
@@ -45,6 +48,7 @@ import {
   FILTER_KINDS,
   filterWireKinds,
   listItems,
+  nameOnDisk,
   NEW_ITEM_KINDS,
   newItemRow,
   parentFolder,
@@ -58,6 +62,7 @@ import {
 } from './listRows'
 import ListTable from './ListTable'
 import { createNewItem, isStaleGeneration, renameFailureWhy, renameItem } from './newItem'
+import { onScrollbar, watchPresses, type PressWatch } from './pressWatch'
 import { extensionQuestion, referencesQuestion } from './renameQuestions'
 import { restoreDeletedDefaults, restoreDeletedNotice } from '../tree/mountActions'
 import './libraryList.css'
@@ -139,7 +144,8 @@ function revealInBox(box: HTMLElement, line: HTMLElement): void {
  * An open name field: its row, the mounts' generation as it opened (after New, the one the item was made under), and a refused rename to
  * show. `made` = New's: its row is drawn also while the list does not show it. `was` = the path its row had until a rename that went
  * through while the field was open: the row stands there until the list answers with the new one. `byPerson` = a person opened it or has
- * the focus in it; an agent's own takes no focus.
+ * the focus in it; an agent's own takes no focus. `left` = a press elsewhere left the field, which is gone; its row stands and what was typed
+ * waits until that press, and what it opened, is over — the value is the selection as the press began.
  */
 interface NameEdit {
   item: ListItem
@@ -149,6 +155,7 @@ interface NameEdit {
   generation: bigint
   draft: string
   error: string | null
+  left?: string[]
 }
 
 /**
@@ -207,7 +214,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
    * The one owner of the New or rename in progress, until its name is settled — `editing` is set only while it is.
    * ★What is typed is sent only by the person's own act★: Enter in the field, a key pressed in it that takes the focus elsewhere (Tab,
    * Ctrl+F), a press elsewhere. A focus taken by anything else (a dialog, a command of an agent, another window) leaves the field open as
-   * it is, and a field whose row is gone sends nothing.
+   * it is, and a field whose row is gone sends nothing. A press on a scroll bar is not elsewhere: it leaves the focus in the field.
+   * ★What a press starts waits for its end★ (`pressWatch.ts`): a question or a row that moves before its click would take the click away. When the
+   * click opened a menu or a dialog, until that is closed too (VS Code's `inlineEditInputBox.ts` waits for the field's menu): a question
+   * would close the menu, and the rename takes a row's own menu away with the row.
    * Ended by: a newer one, the list showing another folder than the flow's, leaving the name field (Esc, or those acts), a no to its
    * question, and any press or key in the window while the item is being made, while its field is not drawn, or while its Enter's rename
    * awaits the answer — none of them under a dialog. Once ended, an item made stays made but no name field opens or reopens for it,
@@ -219,8 +229,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const mounted = useRef(false)
   const tabShown = useRef(true)
   tabShown.current = useTabShown()
-  /** The person's own act that may take the focus out of the field is under way: a key in it, or a press elsewhere. */
-  const leaving = useRef(false)
+  const presses = useRef<PressWatch | null>(null)
+  /** The press under way that may leave the field, as it began: `hadFocus` = the field had the focus, `layers` = what was open. */
+  const leavingPress = useRef<{ hadFocus: boolean; touch: boolean; clicked: boolean; chosen: string[]; layers: readonly Layer[] } | null>(null)
+  /** A key pressed in the field is under way, which may move the focus out of it. */
+  const leavingKey = useRef(false)
   const setField = (edit: NameEdit | null) => {
     // For the rest of this event too: a key that ended one field may open the next before a render.
     editingNow.current = edit
@@ -232,43 +245,104 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   }
   const nameField = () => rootRef.current?.querySelector<HTMLInputElement>('[data-library-name-field]') ?? null
   const finishEditNow = useRef<(path: string, typedName: string | null, byEnter: boolean) => void>(() => {})
+  /** Sends the name a press left waiting, if there is one. */
+  const finishLeft = () => {
+    const edit = editingNow.current
+    if (edit?.left !== undefined) finishEditNow.current(edit.item.path, edit.draft, false)
+  }
   useEffect(() => {
     mounted.current = true
-    const onAction = (e: Event) => {
-      if (e instanceof KeyboardEvent && (e.repeat || NON_ACTION_KEYS.has(e.key))) return
+    /** The flow a press or key may end or leave now; `null` = none, or it is not touched by one. */
+    const flowInReach = () => {
       const flow = nameFlow.current
-      if (flow === null || flow.opening || modalOpen()) return
+      return flow === null || flow.opening || modalOpen() || editingNow.current?.left !== undefined ? null : flow
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || NON_ACTION_KEYS.has(e.key)) return
+      const flow = flowInReach()
+      if (flow === null) return
       const field = nameField()
-      const edit = editingNow.current
-      if (flow.phase !== 'editing' || field === null || edit === null) {
+      if (flow.phase !== 'editing' || field === null) {
         endNameFlow()
         return
       }
-      const inside = field.contains(e.target as Node)
-      if (e instanceof KeyboardEvent) {
-        leaving.current = inside
-        // The focus moves within the key's own event, if it does.
-        if (inside) setTimeout(stay, 0)
-      } else if (inside) stay()
-      // The focus moves later, for a finger once it is lifted: until the click, or the next act.
-      else if (field === document.activeElement) leaving.current = true
-      else finishEditNow.current(edit.item.path, edit.draft, false)
+      leavingKey.current = field.contains(e.target as Node)
+      if (!leavingKey.current) return
+      // The focus moves within the key's own event, if it does.
+      setTimeout(() => {
+        leavingKey.current = false
+        // ADR-0569: a Tab with nothing after the field to go to.
+        if (mounted.current && tabShown.current && focusOnBody()) returnFocus(null, null, listBody)
+      }, 0)
     }
-    const stay = () => {
-      leaving.current = false
+    /** Takes the field away if the focus has gone from it; its row stands. */
+    const closeLeft = (chosen: string[]) => {
+      const edit = editingNow.current
+      if (edit === null || edit.left !== undefined) return
+      const field = nameField()
+      if (field === null) endNameFlow()
+      else if (field !== document.activeElement) flushSync(() => setField({ ...edit, left: chosen }))
     }
-    const pressDone = () => setTimeout(stay, 0)
-    window.addEventListener('click', pressDone, true)
-    window.addEventListener('pointercancel', stay, true)
-    window.addEventListener('pointerdown', onAction, true)
-    window.addEventListener('keydown', onAction, true)
+    /** `before` = the layers that were open as the press began. */
+    const finishAfter = (before: readonly Layer[]) => {
+      const opened = () => openLayers().some(layer => !before.includes(layer) && layer.answer() !== 'not-a-layer')
+      if (!opened()) {
+        finishLeft()
+        return
+      }
+      const off = subscribeBackLayers(() => {
+        if (opened()) return
+        off()
+        // After the event that closed it: a menu's row acts first, and a press beside the menu is a press of its own.
+        setTimeout(() => void watch.idle().then(() => finishAfter(before)), 0)
+      })
+    }
+    const watch = watchPresses({
+      onStart: e => {
+        leavingPress.current = null
+        const flow = flowInReach()
+        if (flow === null) return
+        const field = nameField()
+        if (flow.phase !== 'editing' || field === null) {
+          endNameFlow()
+          return
+        }
+        const target = e.target as Element
+        if (field.contains(target) || target.closest?.(`[${FIELD_ERROR_BOX_ATTR}]`) || onScrollbar(e)) return
+        const touch = (e as Partial<PointerEvent>).pointerType === 'touch'
+        leavingPress.current = { hadFocus: field === document.activeElement, touch, clicked: false, chosen: selectionNow(), layers: openLayers() }
+      },
+      onClick: () => {
+        const press = leavingPress.current
+        if (press === null) return
+        press.clicked = true
+        // Before the click's own handlers: a finger's tap that ended a name edit opens nothing (`pressDismissed`, ui-rules R43).
+        closeLeft(press.chosen)
+      },
+      onEnd: () => {
+        const press = leavingPress.current
+        leavingPress.current = null
+        if (press === null) return
+        // A finger lifted from a field without the focus: whether that was a tap is told by the click still to come.
+        if (press.hadFocus || press.clicked || !press.touch) closeLeft(press.chosen)
+        if (editingNow.current?.left !== undefined) finishAfter(press.layers)
+      },
+    })
+    presses.current = watch
+    // The list's own box would take the focus: its scroll bar is used with the focus where it is, as an input keeps it in a browser.
+    const keepFocus = (e: MouseEvent) => {
+      const field = nameField()
+      if (field !== null && field === document.activeElement && !modalOpen() && onScrollbar(e)) e.preventDefault()
+    }
+    window.addEventListener('mousedown', keepFocus, true)
+    window.addEventListener('keydown', onKey, true)
     return () => {
       mounted.current = false
+      finishLeft()
       nameFlow.current = null
-      window.removeEventListener('click', pressDone, true)
-      window.removeEventListener('pointercancel', stay, true)
-      window.removeEventListener('pointerdown', onAction, true)
-      window.removeEventListener('keydown', onAction, true)
+      watch.stop()
+      window.removeEventListener('mousedown', keepFocus, true)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [])
 
@@ -277,7 +351,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   focusedNow.current = focused
   useEffect(() => {
     setQuery('')
-    if (nameFlow.current !== null && nameFlow.current.folder !== folder) endNameFlow()
+    if (nameFlow.current !== null && nameFlow.current.folder !== folder) {
+      finishLeft()
+      endNameFlow()
+    }
     if (focusedNow.current !== null && parentFolder(focusedNow.current) !== folder) {
       setFocused(null)
       anchor.current = null
@@ -452,7 +529,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const create = (kind: NewItemKind, target: string) => {
     const startedIn = folder
     const known = status.data?.root_generation
-    const taken = target === folder && list.data ? [...list.data.rows.map(r => r.name), ...list.data.folders.map(f => f.name)] : []
+    const taken = target === folder && list.data ? [...list.data.rows, ...list.data.folders].map(row => lastPart(row.path)) : []
+    finishLeft()
     endNameFlow()
     const flow: NameFlow = { folder: startedIn, phase: 'creating' }
     nameFlow.current = flow
@@ -496,7 +574,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
 
   /**
    * Opens the name field on the row at `path`, absent = the focused one, and leaves the selection as it is; `false` = the list shows no
-   * such row, or it keeps its name. A person's field that is still open gets the focus back instead: nothing typed is lost or sent.
+   * such row, or it keeps its name. A person's field that is still open gets the focus back instead: nothing typed is lost or sent. The same
+   * for the row whose name a press left waiting (its own menu, opened by that press).
    * `byPerson` false = an agent: neither the focus nor the focused row moves, and what the person has in progress is not touched — it is
    * refused with the reason.
    */
@@ -511,12 +590,20 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       field.focus()
       return true
     }
+    if (open?.left !== undefined) {
+      if (byPerson && open.item.path === item?.path) {
+        listBody()?.focus()
+        setField({ ...open, left: undefined })
+        return true
+      }
+      finishLeft()
+    }
     if (item === undefined || renameBlock(item) !== null) return false
     // ADR-0581: the rename goes under the generation the person sees now, or not at all.
     const generation = status.data?.root_generation
     if (generation === undefined) {
       if (!byPerson) throw refuse('the library status is not read yet; call again in a moment')
-      setNotice(t('libraryList.renameFailed', { name: item.name, err: t('libraryMount.unavailable') }))
+      setNotice(t('libraryList.renameFailed', { name: nameOnDisk(item), err: t('libraryMount.unavailable') }))
       return false
     }
     const flow: NameFlow = { folder, phase: 'editing', opening: true }
@@ -530,27 +617,23 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       // The field takes the focus from the list alone.
       listBody()?.focus()
     }
-    setField({ item, made: false, byPerson, generation, draft: item.name, error: null })
+    setField({ item, made: false, byPerson, generation, draft: nameOnDisk(item), error: null })
     return true
   }
 
   /** The focus left the field at `path`, which stays open unless the person left it (`nameFlow`). */
   const leaveEdit = (path: string, typedName: string) => {
-    if (leaving.current) {
+    // A press deals with it once it is over.
+    if (leavingPress.current !== null) return
+    if (leavingKey.current) {
       finishEdit(path, typedName, false)
       return
     }
     // A key's command may have moved the focus before this pane saw the key: the keymap listens first.
     setTimeout(() => {
-      if (leaving.current && nameField() !== document.activeElement) finishEditNow.current(path, typedName, false)
+      if (leavingKey.current && nameField() !== document.activeElement) finishEditNow.current(path, typedName, false)
     }, 0)
   }
-
-  /** ADR-0569: the field went with the focus in it, its row gone. Where the person went elsewhere the focus is not on the page's body. */
-  const fieldGone = () =>
-    queueMicrotask(() => {
-      if (mounted.current && tabShown.current && focusOnBody()) returnFocus(null, null, listBody)
-    })
 
   /** The renames under way by the path they started from; each answers the item as it is after it. */
   const moving = useRef(new Map<string, Promise<ListItem>>())
@@ -571,13 +654,14 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     if (byEnter || typedName === null) listBody()?.focus()
     const name = typedName?.trim() ?? ''
     // The name as it was, with spaces of its own at the ends too, is no new one.
-    const renaming = name !== '' && typedName !== edit.item.name && name !== edit.item.name
+    const old = nameOnDisk(edit.item)
+    const renaming = name !== '' && typedName !== old && name !== old
     if (flow !== null) {
       if (renaming && byEnter) flow.phase = 'renaming'
       else nameFlow.current = null
     }
     if (!renaming) return
-    const chosen = selectionNow()
+    const chosen = edit.left ?? selectionNow()
     const send = (item: ListItem) =>
       rename({ ...edit, item }, name, byEnter ? flow : null, chosen.map(at => (at === path ? item.path : at)))
     // The item's last rename is not answered yet: this one goes to where that one leaves it.
@@ -597,22 +681,28 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
    */
   const rename = async (edit: NameEdit, name: string, flow: NameFlow | null, chosen: string[]): Promise<ListItem> => {
     const path = edit.item.path
+    const from = nameOnDisk(edit.item)
     // A row only its field kept drawn (left out by the filter, or not listed yet) went with the field: opening it brings the row back.
     const pinned = edit.made && !listedNow.current.some(i => i.path === path)
     const settle = () => {
       if (flow !== null && nameFlow.current === flow) nameFlow.current = null
     }
-    // With the pane gone nobody is there to answer.
-    const question = (options: ConfirmOptions): Promise<ConfirmAnswer> => (mounted.current ? ask(options) : Promise.resolve('cancel'))
+    // Nothing comes up and no row moves under a press (`nameFlow`), also one that began while the answer was on its way.
+    const unpressed = () => presses.current?.idle()
+    const question = async (options: ConfirmOptions): Promise<ConfirmAnswer> => {
+      await unpressed()
+      // With the pane gone nobody is there to answer.
+      return mounted.current ? ask(options) : 'cancel'
+    }
     try {
-      if (name === edit.item.name) {
+      if (name === from) {
         settle()
         return edit.item
       }
       if (changesExtension(edit.item, name)) {
-        // The press that took the focus out of the field has yet to put it somewhere: a dialog opened now would find it nowhere.
+        // The key that took the focus out of the field has yet to put it somewhere: a dialog opened now would find it nowhere.
         if (flow === null) await new Promise(resolve => setTimeout(resolve, 0))
-        if ((await question(extensionQuestion(edit.item.name, name))) !== 'confirm') {
+        if ((await question(extensionQuestion(from, name))) !== 'confirm') {
           settle()
           return edit.item
         }
@@ -621,28 +711,34 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         const answer = await question(referencesQuestion(path, name, asked))
         return answer === 'cancel' ? null : answer === 'alternative' ? 'detach' : 'keep'
       })
+      await unpressed()
       settle()
       if (renamed === null) return edit.item
-      const item = { ...edit.item, path: renamed.path, name }
+      // A name of its own (a skill's) stays as it is until the list answers.
+      const item = { ...edit.item, path: renamed.path, name: edit.item.name === from ? name : edit.item.name }
       knownKinds.current.set(renamed.path, selectionKind(edit.item))
       if (mounted.current) {
         // The rename stands; the person who made it hears what did not follow it (ADR-0525 decision 3 for the drafts).
         if (renamed.left !== null) setNotice(renamed.left)
         // The field opened again on the item meanwhile goes on with what is typed in it.
         const open = editingNow.current
-        if (open?.item.path === path) setField({ ...open, item, was: path, draft: open.draft === open.item.name ? name : open.draft })
+        if (open?.item.path === path) setField({ ...open, item, was: path, draft: open.draft === nameOnDisk(open.item) ? name : open.draft })
         // Only where nothing newer took the focus or the selection — and not from a pane gone since (its refs are stale).
         if (focusedNow.current === path) {
           setFocused(renamed.path)
           anchor.current = renamed.path
         }
-        if (sameSet(selectionNow(), chosen)) select([renamed.path])
+        const selected = selectionNow()
+        if (sameSet(selected, chosen)) select([renamed.path])
+        // The press that left the field chose the renamed row itself.
+        else if (selected.includes(path)) select(selected.map(at => (at === path ? renamed.path : at)))
       }
       void invalidateLibrary()
       return item
     } catch (e) {
       console.error(`[LibraryListPane] library.rename failed: ${String(e)}`)
-      const text = isNoAnswer(e) ? t('pcLink.noAnswerName') : t('libraryList.renameFailed', { name: edit.item.name, err: renameFailureWhy(e, name) })
+      await unpressed()
+      const text = isNoAnswer(e) ? t('pcLink.noAnswerName') : t('libraryList.renameFailed', { name: from, err: renameFailureWhy(e, name) })
       const waiting = flow !== null && nameFlow.current === flow
       const shown = pinned
         ? termNow.current === null && folderNow.current === parentFolder(path)
@@ -954,12 +1050,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onSort={onSort}
         selection={selection}
         focused={focused}
-        editing={editing && { path: editing.item.path, draft: editing.draft, error: editing.error, takesFocus: editing.byPerson }}
+        editing={editing && editing.left === undefined ? { path: editing.item.path, draft: editing.draft, error: editing.error, takesFocus: editing.byPerson } : null}
         onEditDone={(path, name) => finishEdit(path, name, name !== null)}
         onEditLeft={leaveEdit}
-        onEditGone={fieldGone}
         onEditFocused={path => setEditing(e => (e !== null && e.item.path === path && !e.byPerson ? { ...e, byPerson: true } : e))}
-        onEditDraft={(path, draft) => setEditing(e => (e !== null && e.item.path === path ? { ...e, draft } : e))}
+        onEditDraft={(path, draft) => setEditing(e => (e !== null && e.item.path === path ? { ...e, draft, error: null } : e))}
         onRowClick={onRowClick}
         onRowDoubleClick={open}
         onRowContextMenu={(item, e) => openRowMenu(item, { x: e.clientX, y: e.clientY })}

@@ -27,6 +27,7 @@ import { tapOpens } from '../../../device/tapOpen'
 import { t } from '../../../i18n'
 import { lastPart } from '../../../lib/libraryPath'
 import { EMPTY_TEXT } from '../emptyLook'
+import { useFocusToList } from '../focusToList'
 import { kindIcon } from '../kindIcon'
 import {
   useLibraryList,
@@ -238,6 +239,8 @@ function ItemView({
   // The one status line: what the last open, link or toggle press came to when it did not simply work.
   const [note, setNote] = useState<string | null>(null)
   const listIds = useId()
+  const rootRef = useRef<HTMLDivElement>(null)
+  useFocusToList(rootRef)
 
   // A phone has no local copy of a PC's file to open.
   const open = isPhone()
@@ -326,7 +329,7 @@ function ItemView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       <Header icon={kindIcon(kind)} name={read.row.name} action={graphButton} />
       <Location path={read.row.path} status={status} absolute={read.absolute} />
       {/* PRD R15: one row, wrapping only in a pane too narrow for it. The margin puts the first chevron under the name's icon. */}

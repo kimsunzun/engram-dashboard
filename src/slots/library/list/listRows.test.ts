@@ -8,6 +8,7 @@ import {
   firstFreeNumber,
   listItems,
   matchParts,
+  nameOnDisk,
   NEW_ITEM_KINDS,
   newItemRow,
   numberedName,
@@ -180,8 +181,13 @@ describe('row helpers', () => {
     ['a.md', 'a.MD', false],
     ['LICENSE', 'LICENSE.md', false],
   ])('a file %s renamed to %s changes or drops its extension: %s; a folder never does', (from, to, changes) => {
-    expect(changesExtension(item('Instruction', { name: from }), to)).toBe(changes)
-    expect(changesExtension(item('Folder', { name: from }), to)).toBe(false)
+    expect(changesExtension(item('Instruction', { path: `m/${from}`, name: from }), to)).toBe(changes)
+    expect(changesExtension(item('Folder', { path: `m/${from}`, name: from }), to)).toBe(false)
+  })
+
+  it('the name on disk is the last part of the path, whatever name a skill gives itself', () => {
+    expect(nameOnDisk(item('Skill', { path: 'm/review-old', name: 'review' }))).toBe('review-old')
+    expect(nameOnDisk(item('Folder', { path: 'm', name: 'm' }))).toBe('m')
   })
 
   it('a double-click enters a folder, opens a file, does nothing on a preset or a folder behind a link', () => {

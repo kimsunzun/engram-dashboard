@@ -221,6 +221,46 @@ describe('LibraryDetailPane — what is selected (PRD R15)', () => {
   })
 })
 
+describe('LibraryDetailPane — the focus when it shows another path (a rename, ADR-0569)', () => {
+  async function graphFocused() {
+    readsFrom({ 'team/a.md': readOk('team/a.md'), 'team/b.md': readOk('team/b.md') })
+    const tree = (path: string) => (
+      <LibraryQueryProvider>
+        <div data-library-slot="1">
+          <div data-library-list-body="" data-testid="list" tabIndex={0} />
+          <input data-testid="search" />
+          <LibraryDetailPane number={1} view={view([path], ['instruction'])} status={statusOf()} actions={fakeActions()} />
+        </div>
+      </LibraryQueryProvider>
+    )
+    const { rerender } = render(tree('team/a.md'))
+    await advance(READ_SETTLE_MS)
+    const graph = screen.getByRole('button', { name: 'Graph' })
+    act(() => graph.focus())
+    return {
+      graph,
+      renamed: async () => {
+        rerender(tree('team/b.md'))
+        await advance(READ_SETTLE_MS)
+        expect(graph.isConnected).toBe(false)
+      },
+    }
+  }
+
+  it('that was on its button goes to the list with that button', async () => {
+    const { renamed } = await graphFocused()
+    await renamed()
+    expect(document.activeElement).toBe(screen.getByTestId('list'))
+  })
+
+  it('that has gone elsewhere meanwhile stays there', async () => {
+    const { renamed } = await graphFocused()
+    act(() => screen.getByTestId('search').focus())
+    await renamed()
+    expect(document.activeElement).toBe(screen.getByTestId('search'))
+  })
+})
+
 describe('LibraryDetailPane — counts it cannot know', () => {
   it('a mixed selection holding a path outside the folder listing (a search hit) shows only the total', async () => {
     daemon.busCommand.mockImplementation(async name =>

@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createRef, useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Checkbox, SearchField, SelectButton, TextArea, TextField } from './Field'
 import { PressHoldContext } from './pressHold'
@@ -63,6 +63,53 @@ describe.each([
     const field = screen.getByLabelText('Address') as HTMLInputElement
     expect(field.readOnly).toBe(true)
     expect(field.hasAttribute('aria-disabled')).toBe(false)
+  })
+})
+
+describe('a field whose error is a box over what is below it (errorOver)', () => {
+  const place = { left: 40, top: 100, right: 240, bottom: 130 }
+  const list = { left: 0, top: 50, right: 500, bottom: 400 }
+  const original = HTMLElement.prototype.getBoundingClientRect
+  beforeEach(() => {
+    Object.assign(place, { left: 40, top: 100, right: 240, bottom: 130 })
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const at = this instanceof HTMLInputElement ? place : { left: 0, top: 0, right: 200, bottom: 60 }
+      return { ...at, width: at.right - at.left, height: at.bottom - at.top } as DOMRect
+    }
+  })
+  afterEach(() => {
+    HTMLElement.prototype.getBoundingClientRect = original
+  })
+  const box = () => document.querySelector<HTMLElement>('[data-field-error-box]')
+  const draw = () => render(<TextField aria-label="Name" error="Taken." errorOver={() => list} />)
+  const moved = (to: Partial<typeof place>) =>
+    act(() => {
+      Object.assign(place, to)
+      window.dispatchEvent(new Event('scroll'))
+    })
+
+  it('describes the field, in the top layer right under it and as wide', () => {
+    const { container } = draw()
+    expect(describedBy(screen.getByRole('textbox', { name: 'Name' }))).toEqual(['Taken.'])
+    expect(screen.getByRole('alert').textContent).toBe('Taken.')
+    expect(container.contains(box())).toBe(false)
+    expect([box()!.style.left, box()!.style.top, box()!.style.width]).toEqual(['40px', '132px', '200px'])
+  })
+
+  it('follows the field on a scroll, and is not drawn while the field is out of sight', () => {
+    draw()
+    moved({ top: 200, bottom: 230 })
+    expect(box()!.style.top).toBe('232px')
+    moved({ top: 10, bottom: 40 })
+    expect(box()).toBeNull()
+    moved({ top: 60, bottom: 90 })
+    expect(box()!.style.top).toBe('92px')
+  })
+
+  it('keeps 170 px for the message of a field cut shorter', () => {
+    draw()
+    moved({ right: 60 })
+    expect(box()!.style.width).toBe('170px')
   })
 })
 

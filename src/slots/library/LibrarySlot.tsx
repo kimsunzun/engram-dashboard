@@ -6,7 +6,7 @@
 // The whole screen is keyed by its number: putting Library 2 where Library 1 was mounts it afresh, so it re-reads the view state.
 // ADR-0428
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 
 import { LIBRARY_SLOT_ATTR } from '../../commands/focusScope'
@@ -18,6 +18,7 @@ import { t } from '../../i18n'
 import { useViewStore } from '../../store/viewStore'
 import { reportSlotFocus } from '../focusReport'
 import LibraryDetailPane from './detail/LibraryDetailPane'
+import { useFocusToList } from './focusToList'
 import { libraryActions, type LibraryActions } from './libraryActions'
 import { LibraryQueryProvider, useLibraryStatus } from './libraryQueries'
 import {
@@ -383,7 +384,22 @@ function RightPane(props: LibraryPaneProps) {
         await runLibraryScreenCommand('libraryView.setLock', { number, locked: false, path })
       },
     }
-    return <PresetEditor key={shown} target={{ kind: 'preset', path: shown }} readOnly={!writable} lock={lock} />
+    return (
+      <EditorPlace key={shown}>
+        <PresetEditor target={{ kind: 'preset', path: shown }} readOnly={!writable} lock={lock} />
+      </EditorPlace>
+    )
   }
   return <LibraryDetailPane {...props} />
+}
+
+/** Around the editor of one preset: it goes when another one is shown, also the same one under a new name. */
+function EditorPlace({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useFocusToList(ref)
+  return (
+    <div ref={ref} className="contents">
+      {children}
+    </div>
+  )
 }

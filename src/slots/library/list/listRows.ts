@@ -5,6 +5,7 @@
 
 import type { LibraryKind, LibraryListOk, LibraryNewFileArgs, ReasonRow } from '../../../api/busTypes'
 import { isPhone } from '../../../device/phone'
+import { lastPart } from '../../../lib/libraryPath'
 import type { LibraryItemKind } from '../kindIcon'
 import type { LibrarySortColumn } from '../libraryActions'
 
@@ -17,6 +18,7 @@ export const BUILTIN_MOUNT = 'built-in'
 /** One drawn row — a plain folder (`ListFolderRow`, a mount at the top) or an item (`ListRow`). */
 export interface ListItem {
   path: string
+  /** As the row shows it: a skill's is the one its SKILL.md gives, not its folder's (`nameOnDisk`). */
   name: string
   /** `'Folder'` for a plain folder or a mount; `null` for a broken file or the row of a folder behind a link. */
   kind: LibraryItemKind
@@ -205,6 +207,11 @@ export function renameBlock(item: ListItem): 'mount' | 'builtin' | 'link' | null
   return item.problem?.code === 'path-through-link' ? 'link' : null
 }
 
+/** The name a rename changes, whatever name the row shows. */
+export function nameOnDisk(item: ListItem): string {
+  return lastPart(item.path)
+}
+
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.')
   return dot > 0 ? name.slice(dot).toLowerCase() : ''
@@ -212,7 +219,7 @@ function extensionOf(name: string): string {
 
 /** Whether the file `item` loses or changes its extension as `name`; a folder has none, whatever dots its name holds. */
 export function changesExtension(item: ListItem, name: string): boolean {
-  const extension = extensionOf(item.name)
+  const extension = extensionOf(nameOnDisk(item))
   return !item.folderish && extension !== '' && extension !== extensionOf(name)
 }
 
