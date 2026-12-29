@@ -1,4 +1,4 @@
-//! The Tauri adapter of shell settings · per-window theme — five settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports · the tray check's hook.
+//! The Tauri adapter of shell settings · per-window theme — five settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports · the tray check's hook · the default zoom's hook.
 //! No logic in this file: setting values · validation · storage belong to `crate::settings`, the per-window effective theme to `crate::theme`; what remains is translation into the Tauri world (query response · counting live webviews · `emit`/`emit_to`) (same division as `commands/layout.rs`). The five settings commands are a second shell calling the same service · write entry point as the bus `settings.*` (`crate::bus`) (ADR-0081 decision 3).
 //! Why two places read the per-window theme:
 //! - Boot = the frontend pulls (`get_ui_settings`): the shell does not know when a window has finished loading its scripts, so pushing would lose the first value — the race layout went through (ADR-0102).
@@ -11,10 +11,11 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::commands::layout::TauriEvents;
-use crate::layout::LayoutState;
+use crate::layout::window_ctl::WindowControl;
+use crate::layout::{zoom, LayoutState};
 use crate::settings::{
     hide_confirm_and_notify, reset_and_notify, set_and_notify, ResetOutcome, SetOutcome,
-    SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot,
+    SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot, ZOOM_DEFAULT,
 };
 use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload};
 use crate::ui_language::LanguageHook;
@@ -199,5 +200,28 @@ impl SettingsEvents for TauriSettingsEvents {
     // ADR-0444 decision 6: the tray check follows every writer; the render reads the effective value itself.
     fn daemon_start_on_launch_changed(&self) {
         crate::shell_surface::of(&self.app).status_changed();
+    }
+
+    // ADR-0589
+    fn zoom_default_changed(&self) {
+        let (Some(settings), Some(layout), Some(control)) = (
+            self.app.try_state::<Arc<SettingsService>>(),
+            self.app.try_state::<LayoutState>(),
+            self.app.try_state::<Arc<dyn WindowControl>>(),
+        ) else {
+            // All three are managed before any window (`Shell::manage`) — reaching here means that registration is gone.
+            tracing::error!(
+                module = "settings",
+                "no settings, layout state or window control — the new default zoom was not applied"
+            );
+            return;
+        };
+        let stored = || zoom::level_of_setting(settings.effective(ZOOM_DEFAULT));
+        if let Err(e) = zoom::change_default_zoom(&layout, &**control, stored) {
+            tracing::warn!(
+                module = "settings",
+                "could not apply the new default zoom: {e}"
+            );
+        }
     }
 }

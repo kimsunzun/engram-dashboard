@@ -440,6 +440,7 @@ impl SettingsEvents for NoSettingsEvents {
     fn theme_default_changed(&self) {}
     fn ui_language_changed(&self) {}
     fn daemon_start_on_launch_changed(&self) {}
+    fn zoom_default_changed(&self) {}
 }
 
 // The shell's command table with the same subscription-resync adapter as the production one (`OwnedSubs` — passed to the human path's `RouterSubs`).

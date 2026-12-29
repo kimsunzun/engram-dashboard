@@ -498,6 +498,10 @@ export const en = {
     // ADR-0548: the General tab (`slots/settings/general/GeneralTab.tsx`).
     language: 'Language',
     languageLine: 'Used for menus, settings and other text in Engram',
+    // ADR-0589: the name is Firefox's ("Default zoom"), in Korean too; no product says the line.
+    defaultZoom: 'Default zoom',
+    defaultZoomLine: 'Windows you zoomed yourself keep their zoom until you press {key}.',
+    defaultZoomLineNoKey: 'Windows you zoomed yourself keep their zoom.',
     // ADR-0493: the Agents tab (`slots/settings/agents/AgentsTab.tsx`).
     newAgents: 'New agents',
     newAgentPreset: 'Preset attached to new agents',

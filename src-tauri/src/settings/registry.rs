@@ -80,6 +80,15 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "dark",
         desc: "theme of windows without a per-window override",
     },
+    // ADR-0589 — the steps of `layout::zoom` as a person reads them; values and default are an LLM-facing contract once shipped
+    SettingDef {
+        key: "zoom.default",
+        kind: Kind::Choice(&[
+            "58", "69", "83", "100", "120", "144", "173", "207", "249", "299",
+        ]),
+        default: "100",
+        desc: "default zoom in percent: Ctrl+0 (window.zoomReset) goes to it and a new window starts at it, one made from a tab or area of another window excepted; a change moves every window that stands at the old default, a window with another zoom keeps it",
+    },
     // ADR-0372 — values and default are an LLM-facing contract once shipped
     SettingDef {
         key: "ui.language",
@@ -405,11 +414,11 @@ mod tests {
 
     #[test]
     fn the_table_has_fifteen_unique_keys() {
-        assert_eq!(SETTINGS.len(), 15);
+        assert_eq!(SETTINGS.len(), 16);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 15, "keys overlap");
+        assert_eq!(keys.len(), 16, "keys overlap");
     }
 
     #[test]

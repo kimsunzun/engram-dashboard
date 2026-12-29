@@ -132,6 +132,7 @@ describe('applyParticles', () => {
       'presetDrafts.openFailed',
       'presetDrafts.stillSavingTitle',
       'presetEditorB.revealFailed',
+      'settings.defaultZoomLine',
       'touch.moveUnderTitle',
     ])
   })

@@ -109,12 +109,8 @@ impl WindowControl for TauriWindowControl {
         }
     }
 
-    // ADR-0578: a minimized window's page is told when it comes back (`placement::record`).
     fn apply_zoom(&self, label: &str) {
-        placement::queue_model_zoom(&self.app, label, |window, attrs| {
-            let minimized = window.is_minimized().unwrap_or(false);
-            crate::pc::commands::tab_drop::push_window_frame(window, minimized, attrs);
-        });
+        placement::apply_model_zoom(&self.app, label);
     }
 
     // Read from any thread — window getters ask the main thread and get the answer, and the front-window · first-paint-wait decision is thread-independent.

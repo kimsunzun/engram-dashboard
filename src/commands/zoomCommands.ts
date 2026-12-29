@@ -1,6 +1,7 @@
-// `window.zoomIn` · `window.zoomOut` · `window.zoomReset` — Ctrl+=, Ctrl+-, Ctrl+0: this window's whole page larger, smaller, back to 100%. The level is the shell's; an LLM names
+// `window.zoomIn` · `window.zoomOut` · `window.zoomReset` — Ctrl+=, Ctrl+-, Ctrl+0: this window's whole page larger, smaller, back to the default zoom (setting `zoom.default`). The level is the shell's; an LLM names
 //   the one it wants with the bus's `window.setZoom`. A phone's shell refuses.
 // ADR-0578
+// ADR-0589
 
 import { invoke } from '@tauri-apps/api/core'
 
@@ -9,6 +10,7 @@ import type { ZoomStep } from '../../src-tauri/bindings/ZoomStep'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
+import { useZoomPercentStore } from '../store/zoomPercentStore'
 import { register } from './registry'
 import { tagShellRejection } from './tabCommands'
 
@@ -18,8 +20,13 @@ function registerZoom(id: string, title: () => string, step: ZoomStep, keys: rea
     title,
     category: 'window',
     oncePerPress: true,
-    help: { summary: `${summary} Reply = {level, percent} of the window now.`, effect: 'write', args: {} },
-    run: () => tagShellRejection(id, invoke<WindowZoom>('zoom_window', { step })),
+    help: { summary: `${summary} Reply = {level, percent} of the window now, default_level = the level of the default zoom, and changed: false when it had that zoom already.`, effect: 'write', args: {} },
+    run: async (_args, context) => {
+      const zoom = await tagShellRejection(id, invoke<WindowZoom>('zoom_window', { step }))
+      // ADR-0589: only for a person's own change.
+      if (zoom.changed && context?.human) useZoomPercentStore.getState().show(zoom.percent)
+      return zoom
+    },
   })
   registerDefaultKeybindings(keys.map(key => ({ key, area: AREA.global, command: id })))
 }
@@ -39,4 +46,4 @@ registerZoom(
   ['ctrl+-'],
   'As window.zoomIn, one step smaller, down to 58%.',
 )
-registerZoom('window.zoomReset', () => t('window.zoomReset'), 'reset', ['ctrl+0'], 'As window.zoomIn, back to 100%.')
+registerZoom('window.zoomReset', () => t('window.zoomReset'), 'reset', ['ctrl+0'], 'As window.zoomIn, back to the default zoom, the setting zoom.default.')

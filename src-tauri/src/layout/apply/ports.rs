@@ -107,7 +107,7 @@ pub trait WindowHost: Send + Sync {
     /// Whether this app can have another window at all — the same answer for the whole run. Where it is false, `open` · `open_at` always refuse and `claim_spare` is `None`. Code that needs a new window asks this before it changes the model ([`new_window_label`](super::windows::new_window_label)).
     // ADR-0558
     fn can_open(&self) -> bool;
-    /// `zoom_level` = the level the window's page starts with; the caller writes the same one into the model with the window's entry.
+    /// `zoom_level` = the level the window's page starts with. If the window's entry in the model gets another one, the caller calls [`Self::apply_zoom`].
     // ADR-0578
     fn open(&self, label: &str, zoom_level: i8) -> Result<(), String>;
     /// Like [`Self::open`] but picks position · activation. `at.pos` absent or overlapping no monitor → the label's default position; `at.size` absent → the default popout size. `activate = false` = create without taking focus. `Err` = the window could not be created, or its picked position could not be applied and the window was reaped; either way no window is up and the caller ends without changing the model.
@@ -124,6 +124,9 @@ pub trait WindowHost: Send + Sync {
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed>;
     /// Called once after a window opened with `open` · `open_at` enters the model; records its first position in the model (so even a never-dragged window opens there at the next boot). Also called once after reuse docking moves a window (`dock_tab`). Default = does nothing. (TRD S21-storage §6-3)
     fn record_placement(&self, _label: &str) {}
+    /// Gives the window the zoom level its entry in the model has, as `WindowControl::apply_zoom` — called before `record_placement` for a window whose entry got another level than it was opened with. Default = does nothing.
+    // ADR-0589
+    fn apply_zoom(&self, _label: &str) {}
     /// Asked before opening a window with a new label: a hidden prewarm window handed over to this caller, or `None` (build a new one). `open` · `open_at` of that label then place that window instead of building (same `Err` contract, after reaping it); the window stays hidden outside the model meanwhile. ★Do not call from the main thread★: it waits for a prewarm window being built, and that build runs on the main thread. (TRD S21-slot-docking §3-9)
     fn claim_spare(&self) -> Option<SpareClaim>;
     /// The handed-over window's entry entered the model and its notice was emitted, so it may now draw and show. Called before `record_placement`, and even if that label left the model meanwhile (closing it is the implementation's job). No-op for a stale ticket.

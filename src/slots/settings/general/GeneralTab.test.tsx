@@ -1,4 +1,4 @@
-// ADR-0548 decision 7: the General tab — the UI language over the real settings client (only the Tauri IPC is fake) and the real applier.
+// ADR-0548 decision 7, ADR-0589: the General tab — the UI language and the default zoom over the real settings client (only the Tauri IPC is fake) and the real applier.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -25,10 +25,12 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
 vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
 
 import { settingsClient } from '../../../api/settingsClient'
+import '../../../commands/zoomCommands'
 import { setLanguage } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
 import { installLanguageApplier } from '../../../i18n/languageSetting'
+import { __resetDefaultKeybindingsForTest } from '../../../keymap/rows'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
@@ -148,5 +150,79 @@ describe('GeneralTab', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('GeneralTab: the default zoom', () => {
+  const zoom = () => screen.getByTestId('settings-default-zoom-select')
+  const line = () => screen.getByTestId('settings-default-zoom').textContent
+  const chooseZoom = async (name: string) => {
+    fireEvent.click(zoom())
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('menuitemcheckbox', { name }))
+    })
+  }
+  const at = (value: string) => act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'zoom.default', value }] }))
+
+  it('lists the ten steps with the one in use, and writes the chosen one once', async () => {
+    at('100')
+    render(<GeneralTab />)
+    expect(zoom().textContent).toBe('100%')
+    fireEvent.click(zoom())
+    const items = screen.getAllByRole('menuitemcheckbox')
+    expect(items.map(item => item.textContent)).toEqual(['58%', '69%', '83%', '✓100%', '120%', '144%', '173%', '207%', '249%', '299%'])
+    expect(items.map(item => item.getAttribute('aria-checked')).indexOf('true')).toBe(3)
+    ipc.invoke.mockClear()
+    ipc.invoke.mockImplementationOnce(async () => ({ rev: ++rev, key: 'zoom.default', value: '120', changed: true }))
+    await act(async () => void fireEvent.click(items[4]))
+    expect(ipc.invoke.mock.calls).toEqual([['settings_set', { key: 'zoom.default', value: '120' }]])
+    expect(zoom().textContent).toBe('120%')
+    at('83')
+    expect(zoom().textContent).toBe('83%')
+  })
+
+  it('a refused change shows why at its own row and keeps the zoom in use', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      at('100')
+      render(<GeneralTab />)
+      ipc.invoke.mockImplementationOnce(async () => {
+        throw 'disk full'
+      })
+      await chooseZoom('144%')
+      expect(screen.getByTestId('settings-default-zoom-error').textContent).toBe(en.settings.setFailed.replace('{error}', 'disk full'))
+      expect(screen.queryByTestId('settings-language-error')).toBeNull()
+      expect(zoom().textContent).toBe('100%')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('names the key that goes back to it in both languages', () => {
+    render(<GeneralTab />)
+    expect(line()).toContain(en.settings.defaultZoom)
+    expect(line()).toContain('until you press Ctrl+0.')
+    act(() => setLanguage('ko'))
+    expect(line()).toContain(ko.settings.defaultZoom)
+    expect(line()).toContain('Ctrl+0을 누르면') // hangul-ok: the Korean UI table
+  })
+
+  it('is not there on a phone, whose window cannot be zoomed', () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      render(<GeneralTab />)
+      expect(select()).toBeTruthy()
+      expect(screen.queryByTestId('settings-default-zoom')).toBeNull()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
+  // The last one: it takes the default keys away.
+  it('names no key when none goes back to it', () => {
+    __resetDefaultKeybindingsForTest()
+    render(<GeneralTab />)
+    expect(line()).toContain(en.settings.defaultZoomLineNoKey)
+    expect(line()).not.toContain('Ctrl')
   })
 })
