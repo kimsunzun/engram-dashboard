@@ -711,8 +711,9 @@ declare_commands! {
         /// `skip` and `fail`: the code and args `library.delete` would answer this path with (a skip:
         /// `inside-given-folder`); `delete`: `null`.
         reason: Option<ReasonRow>,
-        /// Who refers to what this path takes away — a preset deleted by the same call is not named; `null` = nothing
-        /// does.
+        /// Who refers to what this path takes away — a preset deleted by the same call is not named; also on a `fail`
+        /// because the path is not there. `null` = nothing does, or it was not judged: a `skip` (the folder's row counts
+        /// it), or a path refused before (one no delete takes, a mount that cannot be read).
         plan: Option<DeletePlanRow>,
     }
 
@@ -2114,10 +2115,13 @@ declare_commands! {
     /// What `library.delete` of the same `paths` would do as things stand — changes nothing, asks nothing. One row per path
     /// in the order given (`items`): `would` = `delete`, `skip` or `fail`, with the `reason` the delete would answer and who
     /// refers to that path (`plan`). Then the `plan` of the whole call — it names nothing = `library.delete` runs without
-    /// `yes` — and the `plan_digest` that `library.delete` takes with `yes` and `detach_refs` for exactly these paths. The
-    /// plans also name who refers to a path that `fail`s because it is not there: the delete asks about it too. Nothing
-    /// is held for the delete: what changes after this answer, and a trash folder that cannot be used, only the delete
-    /// answers. CONFLICT `library-unavailable` · `root-generation-stale`.
+    /// `yes` — and the `plan_digest` that `library.delete` takes with `yes` and `detach_refs` for exactly these paths. A
+    /// row's `plan` is `null` when nothing refers to the path, but also when that was not judged: a `skip` (the folder's
+    /// row counts it) and a path refused before (one no delete takes, a mount that cannot be read). A path that is not
+    /// there `fail`s and still names who refers to it: the delete asks about it too. Who refers comes from what Engram
+    /// last read: after editing library files with your own tools, call `library.refresh` first. Only the delete tells
+    /// whether the move into the trash succeeds (a file in use, no permission, a trash that cannot be used), and nothing
+    /// is held for it: what changes after this answer is not in it. CONFLICT `library-unavailable` · `root-generation-stale`.
     // ADR-0581 decision 3
     #[effect(Read)]
     #[since(12)]

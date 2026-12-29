@@ -20,7 +20,8 @@ would: string,
  */
 reason?: ReasonRow | null, 
 /**
- * Who refers to what this path takes away — a preset deleted by the same call is not named; `null` = nothing
- * does.
+ * Who refers to what this path takes away — a preset deleted by the same call is not named; also on a `fail`
+ * because the path is not there. `null` = nothing does, or it was not judged: a `skip` (the folder's row counts
+ * it), or a path refused before (one no delete takes, a mount that cannot be read).
  */
 plan?: DeletePlanRow | null, };

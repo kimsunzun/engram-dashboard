@@ -328,9 +328,10 @@ impl LibraryStore for Disk {
 
 /// [`StdFolderOps`] that logs every path whose canonical path is asked — the overlap probes; `canonical_as` `(at,
 /// as)` answers the canonical path of `as` for `at` (an alias the spelling does not show), `no_identity` answers no
-/// identity and `fail_canonical` fails every canonical path.
+/// identity and `fail_canonical` fails every canonical path; `stats` logs every folder stat'ed.
 #[derive(Default)]
 struct Probes {
+    stats: Mutex<Vec<PathBuf>>,
     canonical: Mutex<Vec<PathBuf>>,
     canonical_as: Mutex<Option<(PathBuf, PathBuf)>>,
     /// No file identity (a volume that gives none): every identity answers `Unsupported`.
@@ -341,6 +342,7 @@ struct Probes {
 
 impl FolderOps for Probes {
     fn stat(&self, p: &Path) -> FolderStatus {
+        lock(&self.stats).push(p.to_path_buf());
         StdFolderOps.stat(p)
     }
     fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
@@ -2468,6 +2470,46 @@ fn a_delete_preview_with_a_stale_root_generation_is_refused_as_the_delete_is() {
         failed_code(&deleted.items[0].outcome),
         VIRTUAL_ROOT_READ_ONLY
     );
+}
+
+// ADR-0400 decision 6: a mount that cannot be read is looked at once per call, however many of the paths lie in it —
+//   each look can last a whole wait — and every one of them answers its refusal.
+#[test]
+fn a_delete_and_its_preview_look_at_an_unreadable_mount_once_whatever_the_number_of_paths() {
+    let (world, _) = referenced_world();
+    for (from, to) in [("lib", "lib-away"), ("lib2", "lib2-away")] {
+        fs::rename(world.at(from), world.at(to)).unwrap();
+    }
+    for mount in ["library", "team"] {
+        world.svc.refresh(Some(&lp(mount)));
+    }
+    let paths = [
+        "team/b.md",
+        "library/a.md",
+        "team/c.md",
+        "library/lone.md",
+        "team/d/e.md",
+    ];
+    let looks = || {
+        let stats = std::mem::take(&mut *lock(&world.probes.stats));
+        ["lib", "lib2"].map(|folder| stats.iter().filter(|at| **at == world.at(folder)).count())
+    };
+    looks();
+
+    let preview = world.svc.plan_delete(&paths, None).unwrap();
+    assert_eq!(looks(), [1, 1], "the preview");
+    let deleted = world.delete(&paths);
+    assert_eq!(looks(), [1, 1], "the delete");
+
+    for (i, path) in paths.iter().enumerate() {
+        let foreseen = failure(&preview.items[i].outcome);
+        assert_eq!(foreseen.code, LIBRARY_UNAVAILABLE, "{path}");
+        assert_eq!(
+            foreseen.args["mount"],
+            json!(path.split('/').next().unwrap())
+        );
+        assert_eq!(failure(&deleted.items[i].outcome), foreseen, "{path}");
+    }
 }
 
 // ADR-0409 decision 2: the preview's digest confirms a detach only while its plan stands — a preset that came to refer

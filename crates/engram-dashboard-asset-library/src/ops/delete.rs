@@ -328,12 +328,28 @@ impl LibraryService {
                 .map_err(LibraryRefusal::unavailable)?;
         }
         // ADR-0400 decision 6: nothing is moved in a mount that cannot be read — its disk is not touched under the lock.
-        targets.retain(|target| match self.refuse_unusable_mount(&target.path) {
-            Ok(()) => true,
-            Err(refusal) => {
-                outcomes[target.at] = Some(Outcome::Failed(reason_of(refusal)));
-                false
+        //   Each mount is looked at once, however many paths lie in it: a share that does not answer costs its whole wait
+        //   per look, and the preview's caller waits only the ordinary deadline.
+        let mut reached: Vec<MountName> = Vec::new();
+        self.gate.with_read(|state| {
+            for target in &targets {
+                if let Some((mount, _)) = state.mounts.locate(&target.path) {
+                    if !reached.iter().any(|name| name.key() == mount.name.key()) {
+                        reached.push(mount.name.clone());
+                    }
+                }
             }
+        });
+        self.rewalk_unusable(&reached);
+        self.gate.with_read(|state| {
+            let now = state.mounts_now();
+            targets.retain(|target| match refuse_unusable_now(&now, &target.path) {
+                Ok(()) => true,
+                Err(refusal) => {
+                    outcomes[target.at] = Some(Outcome::Failed(reason_of(refusal)));
+                    false
+                }
+            });
         });
         Ok(Entered { outcomes, targets })
     }
