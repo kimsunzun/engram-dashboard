@@ -328,6 +328,7 @@ export function createFakeDraftShell(): FakeDraftShell {
         const daemonId = String(args.daemonId)
         const mapping = args.mapping as MapRow[]
         const removed = args.removed as string[]
+        const removed_exact = args.removedExact as string[]
         const written = (args.written as string[]).map(pathKey)
         const displaced: FakeEntry[] = []
         for (const e of [...shell.entries.values()].filter(e => e.daemonId === daemonId)) {
@@ -340,7 +341,7 @@ export function createFakeDraftShell(): FakeDraftShell {
         }
         const moved: { from: string; to: string }[] = []
         for (const e of [...shell.entries.values()].filter(e => e.daemonId === daemonId)) {
-          const rewrite = (lists: WireLists) => entryArgs(mapLists(listsFromWire(lists), mapping, removed)) as unknown as WireLists
+          const rewrite = (lists: WireLists) => entryArgs(mapLists(listsFromWire(lists), mapping, removed, removed_exact)) as unknown as WireLists
           let to = e.path
           for (const row of mapping) {
             if (row.exact ? pathKey(to) === pathKey(row.from) : pathKey(to) === pathKey(row.from) || pathKey(to).startsWith(`${pathKey(row.from)}/`)) {
@@ -368,12 +369,10 @@ export function createFakeDraftShell(): FakeDraftShell {
             shell.entries.set(keyOf(daemonId, to), e)
           }
         }
-        const map: MapNotice = { op: ++lastOp, mapping, removed, moved, displaced: displaced.map(e => e.path) }
+        const map: MapNotice = { op: ++lastOp, mapping, removed, removed_exact, moved, displaced: displaced.map(e => e.path) }
         for (const e of shell.entries.values()) if (e.daemonId === daemonId) mirror(e, false, map)
         return { map, stranded: [] }
       }
-      case 'draft_forget':
-        return { forgotten: [] }
       case 'draft_list':
         return {
           drafts: [...shell.entries.values()]

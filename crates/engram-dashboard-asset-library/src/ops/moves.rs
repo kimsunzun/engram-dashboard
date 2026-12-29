@@ -82,6 +82,7 @@ pub(super) struct Relocated {
     items: Vec<(usize, Outcome<Moved>)>,
     mapping: Vec<(String, String, bool)>,
     pub(super) detached: Vec<String>,
+    pub(super) detached_exact: Vec<String>,
     pub(super) written: Vec<String>,
     pub(super) skipped: Vec<RelinkSkip>,
     pub(super) agents: Vec<AgentId>,
@@ -429,6 +430,7 @@ impl LibraryService {
             items: Vec::new(),
             mapping: Vec::new(),
             detached: Vec::new(),
+            detached_exact: Vec::new(),
             written: Vec::new(),
             skipped: Vec::new(),
             trees: Vec::new(),
@@ -446,6 +448,7 @@ impl LibraryService {
             }
             answer.mapping = done.mapping;
             answer.detached = done.detached;
+            answer.detached_exact = done.detached_exact;
             answer.written = done.written;
             answer.skipped = done.skipped;
             answer.agents = done.agents;
@@ -842,6 +845,7 @@ impl LibraryService {
                 })
                 .collect(),
             detached: Vec::new(),
+            detached_exact: Vec::new(),
             written: Vec::new(),
             skipped: Vec::new(),
             agents: Vec::new(),

@@ -4,6 +4,7 @@
 
 import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
+import { samePath } from '../../../lib/libraryPath'
 
 export interface ReferrerPlan {
   /** Library paths of the preset files. */
@@ -13,12 +14,12 @@ export interface ReferrerPlan {
   /** Names of the agents whose Default slot is on, when the default preset goes: they keep naming its path, whatever the answer. */
   defaultSlot: string[]
   /**
-   * "Preset attached to new agents" names a preset that goes: the preset it means once the references are removed. Only a delete tells it; a
-   * rename takes that reference along.
+   * "Preset attached to new agents" means a preset that goes: it names it ('set' — only a delete tells it, a rename takes that reference
+   * along), or it is not set and means the default preset ('unset').
    */
+  newAgentPreset: 'set' | 'unset' | null
+  /** What that setting means once the references are removed; `null` = it stays as it is, also where it names that very preset already. */
   newAgentPresetResetsTo: string | null
-  /** "Preset attached to new agents" is not set, so it means the default preset that goes. */
-  newAgentPresetUnset: boolean
   /** The built-in files that stop working until they are back. */
   roles: ('priming' | 'default-settings')[]
 }
@@ -33,13 +34,14 @@ function names(value: unknown): string[] {
 
 /** The answer's `plan` object. */
 export function readReferrerPlan(plan: Record<string, unknown>): ReferrerPlan {
-  const [newAgentPreset] = records([plan.new_agent_preset])
+  const [named] = records([plan.new_agent_preset])
+  const resetsTo = typeof named?.detach_resets_to === 'string' ? named.detach_resets_to : null
   return {
     presets: Array.isArray(plan.presets) ? plan.presets.filter((p): p is string => typeof p === 'string') : [],
     agents: names(plan.agents),
     defaultSlot: names(plan.default_slot),
-    newAgentPresetResetsTo: typeof newAgentPreset?.detach_resets_to === 'string' ? newAgentPreset.detach_resets_to : null,
-    newAgentPresetUnset: plan.new_agent_preset_unset === true,
+    newAgentPreset: named !== undefined ? 'set' : plan.new_agent_preset_unset === true ? 'unset' : null,
+    newAgentPresetResetsTo: resetsTo !== null && typeof named.path === 'string' && samePath(named.path, resetsTo) ? null : resetsTo,
     roles: records(plan.roles)
       .map(row => row.role)
       .filter((role): role is ReferrerPlan['roles'][number] => role === 'priming' || role === 'default-settings'),
@@ -48,7 +50,7 @@ export function readReferrerPlan(plan: Record<string, unknown>): ReferrerPlan {
 
 /** How many referrers [`ReferrerRows`] lists. */
 export function referrerCount(plan: ReferrerPlan): number {
-  return plan.presets.length + plan.agents.length + plan.defaultSlot.length + (plan.newAgentPresetUnset || plan.newAgentPresetResetsTo !== null ? 1 : 0)
+  return plan.presets.length + plan.agents.length + plan.defaultSlot.length + (plan.newAgentPreset !== null ? 1 : 0)
 }
 
 /** PRD R18: every referrer in a row of its own, under what it is. The roles are the caller's (`roleLine`). */
@@ -78,8 +80,9 @@ export function ReferrerRows({ plan }: { plan: ReferrerPlan }) {
           </ul>
         </div>
       ))}
-      {plan.newAgentPresetResetsTo !== null && <div style={{ fontWeight: 600 }}>{t('settings.newAgentPreset')}</div>}
-      {plan.newAgentPresetUnset && <div style={{ fontWeight: 600 }}>{t('libraryList.newAgentPresetUnset')}</div>}
+      {plan.newAgentPreset !== null && (
+        <div style={{ fontWeight: 600 }}>{t(plan.newAgentPreset === 'set' ? 'settings.newAgentPreset' : 'libraryList.newAgentPresetUnset')}</div>
+      )}
     </>
   )
 }

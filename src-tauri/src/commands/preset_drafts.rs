@@ -17,8 +17,8 @@ use crate::launch_block::SourceRefusal;
 use crate::layout::MAIN_WINDOW_LABEL;
 use crate::preset_drafts::{
     ApplyMapAnswer, DaemonFailure, DraftDaemon, DraftEvents, DraftList, DraftNotice, DraftRefusal,
-    DraftSnapshot, DraftsChanged, DraftsUnwritten, ForgetAnswer, MapRow, PresetDrafts, QuitHeld,
-    RefreshAnswer, RevertAnswer, SaveAnswer,
+    DraftSnapshot, DraftsChanged, DraftsUnwritten, MapRow, PresetDrafts, QuitHeld, RefreshAnswer,
+    RevertAnswer, SaveAnswer,
 };
 
 /// Shell → each window holding a view of the draft: the whole entry (and a structural rewrite's map).
@@ -364,19 +364,18 @@ pub async fn draft_apply_map(
     daemon_id: String,
     mapping: Vec<MapRow>,
     removed: Vec<String>,
+    removed_exact: Vec<String>,
     written: Vec<String>,
     trashed: Vec<String>,
 ) -> Result<ApplyMapAnswer, DraftRefusal> {
-    drafts.apply_map(&daemon_id, mapping, removed, written, trashed)
-}
-
-#[tauri::command]
-pub async fn draft_forget(
-    drafts: State<'_, Arc<PresetDrafts>>,
-    daemon_id: String,
-    paths: Vec<String>,
-) -> Result<ForgetAnswer, DraftRefusal> {
-    drafts.forget(&daemon_id, paths)
+    drafts.apply_map(
+        &daemon_id,
+        mapping,
+        removed,
+        removed_exact,
+        written,
+        trashed,
+    )
 }
 
 #[tauri::command]

@@ -63,7 +63,8 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 // A new name must not be spelled like one a shell or webview registers (`src-tauri/src/bus/mod.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
-    // v12: `library.deletePlan` added (ADR-0581).
+    // v12: `library.deletePlan` added (ADR-0581). The same unreleased generation: the answers of `library.move` · `rename` ·
+    //   `delete` gain `detached_exact`, and `detached` of a move or rename names the marker files, no longer their folders.
     // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for
     //   `StreamJson` (T-290).
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
@@ -1971,8 +1972,9 @@ declare_commands! {
     /// rewritten, so `yes` goes on (`forms` offers no `detach` when the call takes no such marker or merge). Answers one
     /// row per path in
     /// the order given (`items`), the old → new `mapping` the references followed (apply in order), the preset files
-    /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, `detached`
-    /// skill and hook folders, and `stopped` when the reference fix stopped part-way (the items stay moved;
+    /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, with `detach_refs`
+    /// what the removed references named — `detached` (the marker files, by the path they had) and `detached_exact` (the
+    /// folders they left: references to such a folder itself, not to what it still holds) —, and `stopped` when the reference fix stopped part-way (the items stay moved;
     /// `library.relink` the old path once it is cleared). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
     /// library path or holds a dot or temp name) · `detach-refs-invalid` (`detach_refs` with no such marker or merge);
     /// CONFLICT `library-unavailable` · `skill-unconfirmed` · `hook-unconfirmed` · `well-known-unconfirmed` ·
@@ -2002,6 +2004,7 @@ declare_commands! {
         items: Vec<MoveItemRow>,
         mapping: Vec<MovePairRow>,
         detached: Vec<String>,
+        detached_exact: Vec<String>,
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         trees: Vec<GitTreeRow>,
@@ -2040,6 +2043,7 @@ declare_commands! {
         items: Vec<MoveItemRow>,
         mapping: Vec<MovePairRow>,
         detached: Vec<String>,
+        detached_exact: Vec<String>,
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         trees: Vec<GitTreeRow>,
@@ -2082,7 +2086,9 @@ declare_commands! {
     /// is on), `new_agent_preset_unset` (the setting is not set, so it keeps meaning the default preset) and `roles`
     /// (`priming`, `default-settings` — they stop until restored) to the plan; these are never rewritten. A plan
     /// that changed before the repeat answers the same CONFLICT with the fresh plan, nothing applied. Answers one row per
-    /// path in the order given (`items`), and with `detach_refs` the paths `detached`, the preset files `written` and
+    /// path in the order given (`items`), and with `detach_refs` what the removed references named — `detached` (such a path
+    /// and all under it) and `detached_exact` (the folder of a `SKILL.md` or `hooks.json` deleted alone: references to that
+    /// folder itself, not to what it still holds) —, the preset files `written` and
     /// `skipped` with why, the `agents` changed and `stopped` when that fix stopped part-way (the items stay deleted).
     /// CONFLICT `library-unavailable` · `delete-unconfirmed` · `root-generation-stale`, or the agent store's refusal
     /// when it is read-only and agents would change. Emptying the trash is not a command of this list.
@@ -2103,6 +2109,7 @@ declare_commands! {
     } -> ok LibraryDeleteOk {
         items: Vec<DeleteItemRow>,
         detached: Vec<String>,
+        detached_exact: Vec<String>,
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         agents: Vec<AgentRefRow>,

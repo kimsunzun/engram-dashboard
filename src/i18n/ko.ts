@@ -863,6 +863,7 @@ export const ko = {
     rolePriming: '복원할 때까지 프라이밍을 불러오지 않습니다.',
     roleDefaultSettings: '복원할 때까지 기본 설정이 적용되지 않습니다.',
     referencesLeft: '아직 옛 경로를 가리키는 참조가 있습니다:',
+    referencesNotRemoved: '빼지 못한 참조가 있습니다:',
     renameFailed: '{name}의 이름을 바꾸지 못했습니다: {err}',
     nameInvalid: '{name}은(는) 파일이나 폴더 이름으로 쓸 수 없습니다',
     nameTaken: '{name} 이름은 이미 쓰고 있습니다',
@@ -871,6 +872,7 @@ export const ko = {
     delete: '삭제',
     deleteInTree: '이 폴더는 폴더 트리에서 제거하세요',
     deleteBuiltin: '기본 제공 폴더는 삭제할 수 없습니다',
+    deletePreparing: '삭제 준비 중…',
     deleteTitle: '「{name}」을(를) 삭제할까요?',
     deleteTitleMany: '항목 {n}개를 삭제할까요?',
     deleteAnyway: '그래도 삭제',
@@ -1021,6 +1023,7 @@ export const ko = {
     revertFailed: '변경을 버리지 못했습니다: {why}',
     cancelFailed: '종료를 취소하지 못했습니다: {why}',
     notFollowed: '저장하지 않은 초안은 아직 옛 경로를 가리킵니다: {why}',
+    notFollowedDelete: '저장하지 않은 초안이 아직 삭제한 항목을 가리킬 수 있습니다: {why}',
   },
   presetEditorB: {
     cardLabel: '{name} 세부 정보',

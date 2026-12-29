@@ -19,6 +19,8 @@
 //!   through `ProfileEditPort::rewrite_preset_paths` over the current roster. The answer carries the mapping (each row
 //!   marked whole-range or exact, to apply in order), the files written and skipped and the git working trees their
 //!   folders lie in (a folder behind a link: none).
+//! - **What the answers say was removed** ([`removed_references`]) must drop from an unsaved draft exactly the lines the
+//!   walk drops from a file ([`Target::takes`]): the page rewrites the drafts by it.
 // ADR-0335
 // ADR-0339
 // ADR-0358
@@ -204,6 +206,21 @@ fn agent_moves(attachments: &[(AgentId, Attachments)], pairs: &[Pair]) -> Vec<Pr
     renames
 }
 
+/// The references [`Target::takes`] matches, as an answer names them: the paths that count with all under them, and the
+/// ones that count alone — a lone marker's folder, whose other files stay and keep their references.
+fn removed_references(targets: &[Target]) -> (Vec<String>, Vec<String>) {
+    let with_all_under = targets
+        .iter()
+        .map(|target| target.path.as_str().to_owned())
+        .collect();
+    let alone = targets
+        .iter()
+        .filter_map(|target| target.marker_folder.as_ref())
+        .map(|(_, folder)| folder.as_str().to_owned())
+        .collect();
+    (with_all_under, alone)
+}
+
 /// The lists of `doc` without the library entries a target takes away (folder entries untouched).
 fn dropped(doc: &crate::format::PresetDoc, targets: &[Target]) -> crate::format::PresetLists {
     let mut lists = as_read(doc);
@@ -232,10 +249,7 @@ impl LibraryService {
         touched: &mut Vec<PathKey>,
         deleted: &mut Deleted,
     ) {
-        deleted.detached = gone
-            .iter()
-            .map(|target| target.path.as_str().to_owned())
-            .collect();
+        (deleted.detached, deleted.detached_exact) = removed_references(gone);
         // ADR-0409 decision 2: a preset inside a target that did not go was no referrer in the confirmed plan — it is not
         //   rewritten now. The ranges that went left the catalog already.
         let still = Referrers::of(catalog, &[], &NewAgentPreset::Unset, gone, &[]).presets;
@@ -453,11 +467,7 @@ impl LibraryService {
         let drop: &[Target] = if detach { gone } else { &[] };
         let mut dropping: Vec<LibPath> = Vec::new();
         if !drop.is_empty() {
-            out.detached = drop
-                .iter()
-                .filter_map(|target| target.marker_folder.as_ref())
-                .map(|(_, folder)| folder.as_str().to_owned())
-                .collect();
+            (out.detached, out.detached_exact) = removed_references(drop);
             // The confirmed plan's files by the path they have now; the catalog still lists their old references.
             let still = Referrers::of(catalog, &[], &NewAgentPreset::Unset, drop, &[]).presets;
             dropping = judged

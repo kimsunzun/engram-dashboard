@@ -141,7 +141,7 @@ const REFERS_TO_NOTHING: ReadonlySet<string> = new Set(['not-found', 'wrong-kind
  * ★A skipped row whose path is a mount's top is none of them★: every such answer has one for each mount that was never read, whether or
  * not anything there refers to the item (`walk_refs`, asset-library crate). A known referrer in such a mount has a row of its own.
  */
-function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>): string | null {
+function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, title: string): string | null {
   const line = (path: string | null | undefined, code: string, args: unknown) => {
     const why = reasonWhy(code, args)
     // A stop without a path is the agents' own file: its reason names it.
@@ -150,12 +150,14 @@ function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>): s
   const files = answer.skipped.filter(row => parentFolder(row.path) !== null && !REFERS_TO_NOTHING.has(row.code))
   const lines = files.map(row => line(row.path, row.code, row.args))
   if (answer.stopped) lines.push(line(answer.stopped.path, answer.stopped.code, answer.stopped.args))
-  return lines.length === 0 ? null : [t('libraryList.referencesLeft'), ...lines].join('\n')
+  return lines.length === 0 ? null : [title, ...lines].join('\n')
 }
 
-/** What did not follow a done rename or delete, for the person who did it; `drafts` = why the unsaved drafts did not (`followReply`). */
-export function leftBehind(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, drafts: string | null): string | null {
-  const left = [referencesLeft(answer), drafts === null ? null : t('presetDrafts.notFollowed', { why: drafts })].filter(line => line !== null)
+/** What did not follow the done `act`, for the person who did it; `drafts` = why the unsaved drafts did not (`followReply`). */
+export function leftBehind(act: 'rename' | 'delete', answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, drafts: string | null): string | null {
+  const references = referencesLeft(answer, t(act === 'rename' ? 'libraryList.referencesLeft' : 'libraryList.referencesNotRemoved'))
+  const unsaved = drafts === null ? null : t(act === 'rename' ? 'presetDrafts.notFollowed' : 'presetDrafts.notFollowedDelete', { why: drafts })
+  const left = [references, unsaved].filter(line => line !== null)
   return left.length === 0 ? null : left.join('\n')
 }
 
@@ -215,6 +217,6 @@ export async function renameItem(
     const drafts = await followReply(daemonId, () => moveReplyMap(answer))
     const parent = parentFolder(path)
     const to = parent === null ? name : `${parent}/${name}`
-    return { path: to, outside: !folderish && (await isOutside(to)), left: leftBehind(answer, drafts) }
+    return { path: to, outside: !folderish && (await isOutside(to)), left: leftBehind('rename', answer, drafts) }
   }
 }

@@ -19,7 +19,7 @@ function answering(row: { status: string; code: string | null; args: unknown; to
   daemon.busCommand.mockResolvedValue({
     items: [{ path: 'm/a.md', trashed: [], original: null, left: [], to: null, ...row }],
     mapping: row.status === 'done' ? [{ from: 'm/a.md', to: row.to, exact: false }] : [],
-    detached: [],
+    detached: [], detached_exact: [],
     written: [],
     skipped: [],
     trees: [],
@@ -107,7 +107,7 @@ describe("renameItem — the status of the answer's row", () => {
 })
 
 describe('renameItem — what did not follow', () => {
-  const done = { items: [], mapping: [], detached: [], written: [], skipped: [], trees: [], agents: [], stopped: null, new_agent_preset: null }
+  const done = { items: [], mapping: [], detached: [], detached_exact: [], written: [], skipped: [], trees: [], agents: [], stopped: null, new_agent_preset: null }
 
   it('a stop at the agents names no file: its reason does; the drafts that stayed come last', async () => {
     drafts.followReply.mockResolvedValueOnce('map refused')
@@ -125,7 +125,7 @@ describe('renameItem — what did not follow', () => {
 describe('renameItem — skipped rows that are no reference left behind', () => {
   const skipping = (...skipped: { path: string; code: string }[]) =>
     daemon.busCommand.mockResolvedValue({
-      items: [], mapping: [], detached: [], written: [], trees: [], agents: [], stopped: null, new_agent_preset: null,
+      items: [], mapping: [], detached: [], detached_exact: [], written: [], trees: [], agents: [], stopped: null, new_agent_preset: null,
       skipped: skipped.map(row => ({ ...row, args: {} })),
     })
 

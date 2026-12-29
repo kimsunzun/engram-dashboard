@@ -97,6 +97,7 @@ pub(super) fn verb_delete(
     let DeletePortAnswer {
         items,
         detached,
+        detached_exact,
         written,
         skipped,
         agents,
@@ -114,6 +115,7 @@ pub(super) fn verb_delete(
     Ok(LibraryDeleteOk {
         items,
         detached,
+        detached_exact,
         written,
         skipped,
         agents: agent_refs(&host.roster(), agents),

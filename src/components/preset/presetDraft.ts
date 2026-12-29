@@ -183,17 +183,18 @@ function mappedPath(rows: readonly MapRow[], path: string): string | null {
 
 /**
  * The lists after a structural reply, by exactly the shell's rule (`src-tauri/src/preset_drafts/rewrite.rs` `rewrite_lists`,
- * which follows the daemon's `moved_lists`): per list, an item equal to or under a `removed` path goes (judged on the path it had);
+ * which follows the daemon's `moved_lists`): per list, an item equal to or under a `removed` path, or equal to a `removedExact` one, goes
+ * (judged on the path it had);
  * every other item's path follows `rows` in order (`exact` maps only the path itself, else what lies under it too, by whole names);
  * a list that changed keeps only the first place of each path. `folders` (plain strings on the wire) is never touched. Paths
  * compare as the daemon's path identity (`pathKey`). The same object when nothing changed.
  */
-export function mapLists(lists: DraftLists, rows: readonly MapRow[], removed: readonly string[]): DraftLists {
+export function mapLists(lists: DraftLists, rows: readonly MapRow[], removed: readonly string[], removedExact: readonly string[]): DraftLists {
   let out: DraftLists | null = null
   for (const section of DRAFT_SECTIONS) {
     if (section === 'folders') continue
     const before = lists[section]
-    const kept = before.filter(e => !removed.some(gone => within(e.path, gone)))
+    const kept = before.filter(e => !removed.some(gone => within(e.path, gone)) && !removedExact.some(gone => pathKey(gone) === pathKey(e.path)))
     let changed = kept.length !== before.length
     const moved = kept.map(e => {
       const path = mappedPath(rows, e.path)
@@ -328,8 +329,8 @@ export function showEntry(view: ViewDraft, entry: DraftSnapshot): ViewDraft {
 }
 
 /** Every snapshot of the history rewritten by a structural reply, and the key it moved to. The baseline comes with the shell's notice. */
-export function applyMap(view: ViewDraft, map: Pick<MapNotice, 'mapping' | 'removed' | 'moved'>): ViewDraft {
-  const history = view.history.map(lists => mapLists(lists, map.mapping, map.removed))
+export function applyMap(view: ViewDraft, map: Pick<MapNotice, 'mapping' | 'removed' | 'removed_exact' | 'moved'>): ViewDraft {
+  const history = view.history.map(lists => mapLists(lists, map.mapping, map.removed, map.removed_exact))
   return { ...view, path: movedKey(view.path, map), history }
 }
 

@@ -76,9 +76,9 @@ pub use quit::QuitStep;
 pub use rewrite::MapRow;
 pub use types::{
     ApplyMapAnswer, DraftAddress, DraftList, DraftListRow, DraftNotice, DraftRefusal,
-    DraftSnapshot, DraftsChanged, DraftsUnwritten, ForgetAnswer, HeldDraft, MapNotice, MovedKey,
-    QuitHeld, RefreshAnswer, RevertAnswer, SaveAnswer, SaveOutcome, DRAFT_GONE, INVALID_ARGUMENT,
-    NOT_LOADED, QUITTING,
+    DraftSnapshot, DraftsChanged, DraftsUnwritten, HeldDraft, MapNotice, MovedKey, QuitHeld,
+    RefreshAnswer, RevertAnswer, SaveAnswer, SaveOutcome, DRAFT_GONE, INVALID_ARGUMENT, NOT_LOADED,
+    QUITTING,
 };
 
 use drafts::Drafts;

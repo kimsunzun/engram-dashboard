@@ -17,7 +17,6 @@ import type { DraftNotice } from '../../src-tauri/bindings/DraftNotice'
 import type { DraftsChanged } from '../../src-tauri/bindings/DraftsChanged'
 import type { DraftSnapshot } from '../../src-tauri/bindings/DraftSnapshot'
 import type { DraftsUnwritten } from '../../src-tauri/bindings/DraftsUnwritten'
-import type { ForgetAnswer } from '../../src-tauri/bindings/ForgetAnswer'
 import type { MapNotice } from '../../src-tauri/bindings/MapNotice'
 import type { MapRow } from '../../src-tauri/bindings/MapRow'
 import type { QuitHeld } from '../../src-tauri/bindings/QuitHeld'
@@ -56,8 +55,10 @@ export type WireLists = Record<string, unknown>
 /** A structural reply's rows for `draft_apply_map`. */
 export interface DraftMap {
   mapping: MapRow[]
-  /** The reply's `detached` paths. */
+  /** The reply's `detached` paths: each goes with all under it. */
   removed: string[]
+  /** The reply's `detached_exact` paths: each goes alone. */
+  removedExact: string[]
   /** The preset files the reply rewrote. */
   written: string[]
   /** What the reply's `done` items put into the trash: a deleted item, an overwrite's old destination. */
@@ -115,7 +116,6 @@ export const presetDrafts = {
   saveAll: (daemonId: string) => ipc.invoke<SaveAnswer[]>('draft_save_all', { daemonId }),
   discardAll: (daemonId: string) => ipc.invoke<RevertAnswer[]>('draft_discard_all', { daemonId }),
   applyMap: (daemonId: string, map: DraftMap) => ipc.invoke<ApplyMapAnswer>('draft_apply_map', { daemonId, ...map }),
-  forget: (daemonId: string, paths: string[]) => ipc.invoke<ForgetAnswer>('draft_forget', { daemonId, paths }),
   /** The dirty drafts of the daemon, by path. */
   list: (daemonId: string) => ipc.invoke<DraftList>('draft_list', { daemonId }),
   /** The quit hold in force — read when main mounts, since a window built by the hold misses its event. */

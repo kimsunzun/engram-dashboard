@@ -71,13 +71,14 @@ fn item_path(item: &Value) -> Option<&str> {
 }
 
 /// The lists of `doc` after a structural reply — `None` = nothing changed. In each list: an object item equal to or under a
-/// `removed` path goes (judged on the path it had), every other object item's `path` follows `rows`, and a list that changed keeps
-/// only the first place of each path. Plain strings stay as they are.
+/// `removed` path, or equal to a `removed_exact` one, goes (judged on the path it had), every other object item's `path` follows
+/// `rows`, and a list that changed keeps only the first place of each path. Plain strings stay as they are.
 // The daemon's rule (asset-library `ops/reference_fix.rs` `moved_lists`): drop first, then re-point, first place kept in a touched list only.
 pub(crate) fn rewrite_lists(
     doc: &Map<String, Value>,
     rows: &[MapRow],
     removed: &[String],
+    removed_exact: &[String],
 ) -> Option<Map<String, Value>> {
     let mut out = doc.clone();
     let mut any = false;
@@ -87,7 +88,10 @@ pub(crate) fn rewrite_lists(
         };
         let before = items.len();
         items.retain(|item| {
-            !item_path(item).is_some_and(|path| removed.iter().any(|gone| within(path, gone)))
+            !item_path(item).is_some_and(|path| {
+                removed.iter().any(|gone| within(path, gone))
+                    || removed_exact.iter().any(|gone| key(path) == key(gone))
+            })
         });
         let mut changed = items.len() != before;
         for item in items.iter_mut() {

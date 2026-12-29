@@ -1137,6 +1137,7 @@ fn a_delete_with_detach_refs_drops_every_deleted_path_and_hands_only_preset_path
 
     let bundle = done(&answer.items[0].outcome).bundle;
     assert_eq!(answer.detached, ["library/d"]);
+    assert!(answer.detached_exact.is_empty());
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert_eq!(answer.agents, [id]);
     assert!(answer.stopped.is_none() && answer.skipped.is_empty());
@@ -1248,6 +1249,67 @@ fn a_lone_skill_md_takes_its_folders_references_never_calls_the_port_and_the_fol
         ["library/P.yaml", "library/s/SKILL.md"],
         "an attached SKILL.md is no agent reference of the delete"
     );
+}
+
+// ADR-0339 · ADR-0525 decision 3: the answer names what it removed so that a reader who drops the paths of `detached` with
+//   all under them and those of `detached_exact` alone is left with the lines the file has — of a lone SKILL.md or
+//   hooks.json deleted, renamed or moved out, the folder's line and the file's own go, the other files' lines stay.
+#[test]
+fn an_answer_that_detached_a_lone_marker_names_exactly_the_lines_the_file_lost() {
+    let skill = "---\nname: s\ndescription: d\n---\n";
+    for (list, marker, text) in [("skills", "SKILL.md", skill), ("hooks", "hooks.json", HOOK)] {
+        for verb in ["delete", "rename", "move"] {
+            let world = World::new();
+            world.put(&format!("lib/s/{marker}"), text);
+            world.put("lib/s/ref.md", "r");
+            world.put("lib/keep.md", "k");
+            world.put("lib/to/x.md", "x");
+            let of_list = |list: &str, paths: &[&str]| {
+                let lines: Vec<String> = paths.iter().map(|path| format!("- {path}\n")).collect();
+                format!("{list}:\n{}", lines.concat())
+            };
+            let file = format!("library/s/{marker}");
+            let refs = ["library/s/ref.md", file.as_str(), "library/keep.md"];
+            world.put(
+                "lib/P.yaml",
+                &preset(&(of_list("instructions", &refs) + &of_list(list, &["library/s"]))),
+            );
+            world.scan();
+            let call = |detach: bool, digest: Option<&str>| {
+                let answered = match verb {
+                    "delete" => world
+                        .svc
+                        .delete(&[&file], detach, detach, digest, None)
+                        .map(|answer| (answer.detached, answer.detached_exact)),
+                    "rename" => world
+                        .svc
+                        .rename(&file, "other.txt", detach, detach, digest, None)
+                        .map(|answer| (answer.detached, answer.detached_exact)),
+                    _ => world
+                        .svc
+                        .move_items(&[&file], "library/to", None, detach, detach, digest, None)
+                        .map(|answer| (answer.detached, answer.detached_exact)),
+                };
+                answered
+            };
+
+            let (_, args) = refused(call(false, None));
+            let (detached, exact) = call(true, Some(&digest_of(&args))).unwrap();
+
+            assert_eq!(detached, [file.as_str()], "{verb} {marker}");
+            assert_eq!(exact, ["library/s"], "{verb} {marker}");
+            let p = world.text("lib/P.yaml");
+            let left: Vec<&str> = p
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect();
+            assert_eq!(
+                left,
+                ["library/s/ref.md", "library/keep.md"],
+                "{verb} {marker}: {p}"
+            );
+        }
+    }
 }
 
 // ADR-0420 decision 14 · ADR-0339: a lone hooks.json counts its hook folder's references as a lone SKILL.md does —
@@ -3242,7 +3304,8 @@ fn a_merged_hook_folder_takes_its_references_where_its_hooks_json_made_a_hook_an
     assert_eq!(world.kind("library/s/H"), Some(ItemKind::Skill));
     assert_eq!(world.kind("library/s/H/hooks.json"), None);
     assert!(!world.there("lib/b/H"));
-    assert_eq!(answer.detached, ["library/b/H"]);
+    assert_eq!(answer.detached, ["library/b/H/hooks.json"]);
+    assert_eq!(answer.detached_exact, ["library/b/H"]);
     let p = world.text("lib/P.yaml");
     assert!(!p.contains("library/b/H"), "{p}");
     assert!(p.lines().any(|line| line == "- library/t/H"), "{p}");
@@ -3410,7 +3473,8 @@ fn a_hooks_json_leaving_its_referenced_hook_asks_hook_unconfirmed_and_detaches_o
     let answer = to_sub(true, true, Some(&digest_of(&args))).unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/h"]);
+    assert_eq!(answer.detached, ["library/h/hooks.json"]);
+    assert_eq!(answer.detached_exact, ["library/h"]);
     assert!(!world.text("lib/P.yaml").contains("library/h"));
     assert!(lock(&world.port.renamed).is_empty(), "no agent step");
     assert_eq!(world.kind("library/h"), None);
@@ -3556,7 +3620,8 @@ fn a_merge_leaving_a_referenced_hook_without_its_hooks_json_asks_first() {
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/a/H"]);
+    assert_eq!(answer.detached, ["library/a/H/hooks.json"]);
+    assert_eq!(answer.detached_exact, ["library/a/H"]);
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert!(!world.text("lib/P.yaml").contains("library/a/H"));
 }
@@ -4130,7 +4195,8 @@ fn a_skill_md_leaving_its_referenced_skill_asks_first_and_detaches_only_with_the
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/s"]);
+    assert_eq!(answer.detached, ["library/s/SKILL.md"]);
+    assert_eq!(answer.detached_exact, ["library/s"]);
     assert!(!world.text("lib/P.yaml").contains("library/s"));
     assert!(lock(&world.port.renamed).is_empty(), "no agent step");
     assert_eq!(world.kind("library/s"), None);
@@ -4485,7 +4551,8 @@ fn a_skill_merged_into_a_skill_under_keep_both_asks_first_and_keeps_or_detaches_
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/src/s"]);
+    assert_eq!(answer.detached, ["library/src/s/SKILL.md"]);
+    assert_eq!(answer.detached_exact, ["library/src/s"]);
     assert!(!world.text("lib/P.yaml").contains("library/src/s"));
     assert_eq!(world.skill("library/t/s").0, "two");
 }
@@ -5021,7 +5088,8 @@ fn a_merge_leaving_a_referenced_skill_without_its_skill_md_asks_first() {
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/review"]);
+    assert_eq!(answer.detached, ["library/review/SKILL.md"]);
+    assert_eq!(answer.detached_exact, ["library/review"]);
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert!(!world.text("lib/P.yaml").contains("review"));
     assert!(lock(&world.port.renamed).is_empty(), "no agent step");

@@ -188,8 +188,12 @@ pub struct DeleteItem {
 pub struct DeleteAnswer {
     /// In the order given.
     pub items: Vec<DeleteItem>,
-    /// With `detach_refs`: the deleted paths whose references were removed (the items that went).
+    /// With `detach_refs`: the deleted paths whose references were removed (the items that went) — each path and all
+    /// under it.
     pub detached: Vec<String>,
+    /// With `detach_refs`: the folders whose references were removed with their lone `SKILL.md` or `hooks.json` — the
+    /// folder's own path alone, never what else it holds.
+    pub detached_exact: Vec<String>,
     /// The preset files written (lines dropped), in walk (path) order.
     pub written: Vec<String>,
     /// The preset files skipped, each with its refusal; a row whose path is a mount's name: that mount could not be read.
@@ -285,8 +289,11 @@ pub struct MoveAnswer {
     /// destination's. `(old, new, exact)`: `exact` =
     /// only `old` itself maps, nothing below it (such an emptied folder).
     pub mapping: Vec<(String, String, bool)>,
-    /// With `detach_refs`: the skill and hook folders whose references were removed.
+    /// With `detach_refs`: the old paths of the `SKILL.md` and `hooks.json` files whose references were removed.
     pub detached: Vec<String>,
+    /// With `detach_refs`: the skill and hook folders those files left, whose references were removed — the folder's own
+    /// path alone, never what else it holds.
+    pub detached_exact: Vec<String>,
     /// The preset files written, in walk (path) order.
     pub written: Vec<String>,
     /// The preset files skipped, each with its refusal; a row whose path is a mount's name: that mount could not be read.

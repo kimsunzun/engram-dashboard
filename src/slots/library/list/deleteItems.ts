@@ -131,15 +131,16 @@ export async function deleteItems(
     }
     if (paths.length === 0) return { gone: [], stayed, left: null }
     const { plan, plan_digest } = answer
-    const detachable = plan.presets.length > 0 || plan.agents.length > 0 || (plan.new_agent_preset ?? null) !== null
-    const referenced = detachable || plan.default_slot.length > 0 || plan.new_agent_preset_unset || plan.roles.length > 0
+    const read = readPlan(plan)
+    const detachable = plan.presets.length > 0 || plan.agents.length > 0 || read.newAgentPresetResetsTo !== null
+    const referenced = detachable || read.newAgentPreset !== null || plan.default_slot.length > 0 || plan.roles.length > 0
     const rows = new Map(answer.items.map(row => [row.path, row]))
     const said = await confirm({
       goes: items.flatMap(item => {
         const row = rows.get(item.path)
         return row?.would === 'delete' ? [{ item, plan: row.plan ? readPlan(row.plan) : null }] : []
       }),
-      plan: readPlan(plan),
+      plan: read,
       referenced,
       detachable,
       unsaved,
@@ -164,6 +165,6 @@ export async function deleteItems(
       const item = given.get(row.path)
       if (item !== undefined && row.status !== 'done' && row.status !== 'skipped') stayed.push({ item, why: stayedWhy(row.code, row.args) })
     }
-    return { gone: done.items.filter(row => row.status === 'done').map(row => row.path), stayed, left: leftBehind(done, drafts) }
+    return { gone: done.items.filter(row => row.status === 'done').map(row => row.path), stayed, left: leftBehind('delete', done, drafts) }
   }
 }

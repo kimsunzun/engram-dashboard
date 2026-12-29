@@ -949,6 +949,7 @@ export const en = {
     roleDefaultSettings: 'The default settings will not apply until restored.',
     // A rename that went through, as `presetDrafts.notFollowed` says it of the drafts; a line per file with why goes under it.
     referencesLeft: 'Some references still name the old path:',
+    referencesNotRemoved: 'Some references could not be removed:', // The same after `deleteDetach`, in the words of `whyAgentsNotChanged`.
     renameFailed: 'Could not rename {name}: {err}',
     nameInvalid: 'the name {name} is not valid as a file or folder name', // VS Code (`fileActions.ts`, from knowledge).
     nameTaken: 'the name {name} is already used',
@@ -959,6 +960,8 @@ export const en = {
     // Why the menu item is dimmed, after `renameInTree` and `renameBuiltin`.
     deleteInTree: 'Remove this folder in the folder tree',
     deleteBuiltin: 'The built-in folder cannot be deleted',
+    // While it is read what the delete would do. GNOME Files: "Preparing to delete %'d file" (`nautilus-file-operations.c`, read 2026-12-29).
+    deletePreparing: 'Preparing to delete…',
     // The question before a delete: `agent.deleteTitle`, PRD R18 and the S90 TRD (decision 11).
     deleteTitle: 'Delete “{name}”?',
     deleteTitleMany: 'Delete {n} items?',
@@ -1112,6 +1115,7 @@ export const en = {
     revertFailed: 'The changes could not be discarded: {why}',
     cancelFailed: 'The quit could not be cancelled: {why}',
     notFollowed: 'Unsaved drafts still name the old paths: {why}',
+    notFollowedDelete: 'Unsaved drafts may still name the deleted items: {why}', // Nothing says whether a draft names one.
   },
   presetEditorB: {
     cardLabel: 'Details of {name}',
@@ -1443,7 +1447,7 @@ export const en = {
   commandFailure: {
     failed: '{command} failed: {error}',
     mayFinish: '{command} may still finish — check before trying again.',
-    left: '{command} {item}: {left}', // It went through; {left} = `libraryList.referencesLeft` with its lines, or `presetDrafts.notFollowed`.
+    left: '{command} {item}: {left}', // It went through; {left} = `leftBehind` (`newItem.ts`).
     dismiss: 'Dismiss notice',
   },
 } as const

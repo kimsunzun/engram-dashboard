@@ -75,6 +75,7 @@ struct Entered<T> {
 pub(super) struct Deleted {
     items: Vec<(usize, Outcome<TrashAddress>)>,
     pub(super) detached: Vec<String>,
+    pub(super) detached_exact: Vec<String>,
     pub(super) written: Vec<String>,
     pub(super) skipped: Vec<RelinkSkip>,
     pub(super) agents: Vec<AgentId>,
@@ -177,6 +178,7 @@ impl LibraryService {
         let mut answer = DeleteAnswer {
             items: Vec::new(),
             detached: Vec::new(),
+            detached_exact: Vec::new(),
             written: Vec::new(),
             skipped: Vec::new(),
             agents: Vec::new(),
@@ -191,6 +193,7 @@ impl LibraryService {
                 outcomes[at] = Some(outcome);
             }
             answer.detached = deleted.detached;
+            answer.detached_exact = deleted.detached_exact;
             answer.written = deleted.written;
             answer.skipped = deleted.skipped;
             answer.agents = deleted.agents;
@@ -408,6 +411,7 @@ impl LibraryService {
         let mut deleted = Deleted {
             items: Vec::new(),
             detached: Vec::new(),
+            detached_exact: Vec::new(),
             written: Vec::new(),
             skipped: Vec::new(),
             agents: Vec::new(),

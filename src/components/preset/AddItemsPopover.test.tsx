@@ -707,7 +707,7 @@ describe('[Relink] — replace a not-found item', () => {
     expect(document.activeElement).toBe(screen.getByRole('listitem', { name: 'team/old/rules.md' }))
     // ADR-0525 decision 3: every draft of the daemon follows the reply's pairs (exact) through the shell, before the line shows.
     expect(drafts.callsOf('draft_apply_map')).toEqual([
-      { daemonId: 'd', mapping: [{ from: 'team/old/rules.md', to: 'team/new/rules.md', exact: true }], removed: [], written: [ROOT], trashed: [] },
+      { daemonId: 'd', mapping: [{ from: 'team/old/rules.md', to: 'team/new/rules.md', exact: true }], removed: [], removedExact: [], written: [ROOT], trashed: [] },
     ])
     expect(screen.getByRole('status').textContent).toBe('Relinked · found and relinked 2 more')
   })

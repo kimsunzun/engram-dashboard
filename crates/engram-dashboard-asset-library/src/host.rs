@@ -1099,6 +1099,7 @@ fn move_answer(command: &str, answer: MoveAnswer) -> MovePortAnswer {
             .map(|(from, to, exact)| MovePairRow { from, to, exact })
             .collect(),
         detached: answer.detached,
+        detached_exact: answer.detached_exact,
         written: answer.written,
         skipped: answer
             .skipped
@@ -1166,6 +1167,7 @@ fn delete_answer(answer: DeleteAnswer) -> DeletePortAnswer {
             })
             .collect(),
         detached: answer.detached,
+        detached_exact: answer.detached_exact,
         written: answer.written,
         skipped: answer
             .skipped
@@ -4259,7 +4261,8 @@ mod tests {
                 ("library/a".to_owned(), "team/a".to_owned(), false),
                 ("library/s".to_owned(), "team/s".to_owned(), true),
             ],
-            detached: vec!["library/s".to_owned()],
+            detached: vec!["library/s/SKILL.md".to_owned()],
+            detached_exact: vec!["library/s".to_owned()],
             written: vec!["library/p.yaml".to_owned()],
             skipped: vec![RelinkSkip {
                 path: "other".to_owned(),
@@ -4366,8 +4369,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            (out.detached.as_slice(), out.written.as_slice()),
             (
+                out.detached.as_slice(),
+                out.detached_exact.as_slice(),
+                out.written.as_slice()
+            ),
+            (
+                ["library/s/SKILL.md".to_owned()].as_slice(),
                 ["library/s".to_owned()].as_slice(),
                 ["library/p.yaml".to_owned()].as_slice()
             )
@@ -4490,6 +4498,7 @@ mod tests {
                 },
             ],
             detached: vec!["library/a.md".to_owned()],
+            detached_exact: vec!["library/h".to_owned()],
             written: vec!["library/p.yaml".to_owned()],
             skipped: Vec::new(),
             agents: vec![agent_id],
@@ -4529,11 +4538,13 @@ mod tests {
         assert_eq!(
             (
                 deleted.detached.as_slice(),
+                deleted.detached_exact.as_slice(),
                 deleted.written.as_slice(),
                 deleted.agents.as_slice()
             ),
             (
                 ["library/a.md".to_owned()].as_slice(),
+                ["library/h".to_owned()].as_slice(),
                 ["library/p.yaml".to_owned()].as_slice(),
                 [agent_id].as_slice()
             )

@@ -160,6 +160,7 @@ pub struct MovePortAnswer {
     pub items: Vec<MoveItemRow>,
     pub mapping: Vec<MovePairRow>,
     pub detached: Vec<String>,
+    pub detached_exact: Vec<String>,
     pub written: Vec<String>,
     pub skipped: Vec<PathReasonRow>,
     pub trees: Vec<GitTreeRow>,
@@ -177,6 +178,7 @@ pub struct MovePortAnswer {
 pub struct DeletePortAnswer {
     pub items: Vec<DeleteItemRow>,
     pub detached: Vec<String>,
+    pub detached_exact: Vec<String>,
     pub written: Vec<String>,
     pub skipped: Vec<PathReasonRow>,
     /// The agents whose attachments lost a deleted preset, in id order.

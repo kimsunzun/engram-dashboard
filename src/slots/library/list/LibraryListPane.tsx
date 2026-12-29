@@ -263,7 +263,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const leavingKey = useRef(false)
   /** The key under way ran a command of this pane that is over with it (F5). */
   const ownKey = useRef(false)
+  /** How many times a person came to name an item here (`personNames`): a delete that waits tells by it whether they did since. */
+  const namings = useRef(0)
   const setField = (edit: NameEdit | null) => {
+    if (edit?.byPerson && editingNow.current?.byPerson !== true) namings.current += 1
     // For the rest of this event too: a key that ended one field may open the next before a render.
     editingNow.current = edit
     setEditing(edit)
@@ -582,6 +585,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     endNameFlow()
     const flow: NameFlow = { folder: startedIn, phase: 'creating' }
     nameFlow.current = flow
+    namings.current += 1
     const pinned = known !== undefined ? Promise.resolve(known) : agentClient.busCommand('library.status', {}).then(s => s.root_generation)
     let sending = false
     pinned
@@ -852,6 +856,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
    * deleted here, or a delete is not over. ★What goes is fixed here★, before anything is awaited (`DeleteAct`).
    * A name half typed in a field still open gets the focus back instead, as with F2: nothing typed is lost or sent, and nothing is deleted. One
    * that a press left waiting is sent first.
+   * The list takes the focus, as for a rename: a menu opened by a long press had it in another slot, and the person is here now.
    */
   // ADR-0581
   const startDelete = (paths: string[] | undefined): boolean => {
@@ -873,9 +878,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     // ADR-0581: under the generation the person sees now, or not at all.
     const generation = status.data?.root_generation
     if (generation === undefined) {
-      setNotice(deleteFailedText(chosenItems, t('libraryMount.unavailable')))
+      setNotice(deleteFailedText(chosenItems, folder, t('libraryMount.unavailable')))
       return false
     }
+    listBody()?.focus()
     deleting.current = true
     void remove({ items: chosenItems, rows: shown.map(item => item.path), selection: selected, focused: focusedNow.current, folder, generation, daemonId }).finally(() => {
       deleting.current = false
@@ -883,18 +889,34 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     return true
   }
 
-  const deleteFailedText = (items: readonly ListItem[], err: string) =>
-    items.length === 1 ? t('libraryList.deleteFailed', { name: nameOnDisk(items[0]), err }) : t('libraryList.deleteFailedMany', { n: String(items.length), err })
+  /** `asked` = all the question was about, which decides how each is named (`namesLine`). */
+  const deleteFailedText = (items: readonly ListItem[], from: string | null, err: string, asked = items) =>
+    items.length === 1
+      ? t('libraryList.deleteFailed', { name: namesLine(items, from, asked), err })
+      : t('libraryList.deleteFailedMany', { n: String(items.length), err })
 
   /** Asks about the delete `act`, does it and tells what came of it; never rejects. */
   const remove = async (act: DeleteAct): Promise<void> => {
     // The person's last act for it: the press, then each answer.
     let actedAt = performance.now()
     let answered = false
-    /** The person is still where the delete was started: that folder, a shown tab, this slot, and not naming an item since. */
-    const stillHere = () => {
-      if (!mounted.current || !tabShown.current || folderNow.current !== act.folder || personNames()) return false
-      return focusOnBody() || rootRef.current?.closest(`[${LIBRARY_SLOT_ATTR}]`)?.contains(document.activeElement) === true
+    const named = namings.current
+    /** They pressed a mouse button, a finger or a key since that press. */
+    let acted = false
+    const onAct = (e: Event) => {
+      if (!(e instanceof KeyboardEvent && (e.repeat || NON_ACTION_KEYS.has(e.key)))) acted = true
+    }
+    const acts = ['pointerdown', 'keydown'] as const
+    for (const type of acts) window.addEventListener(type, onAct, true)
+    /**
+     * The person has gone on to something else by an act of their own: another folder, tab or slot, or naming an item, also one they are done
+     * with. ★What an agent or the program moved does not count★: they asked for this delete and wait for its question, which then comes over
+     * whatever is shown.
+     */
+    const wentOn = () => {
+      if (!acted) return false
+      if (!mounted.current || !tabShown.current || folderNow.current !== act.folder || namings.current !== named) return true
+      return !focusOnBody() && rootRef.current?.closest(`[${LIBRARY_SLOT_ATTR}]`)?.contains(document.activeElement) !== true
     }
     /** One dialog at a time (settings-ui rule 11), and none over a menu or popup, which it would close: it waits until none is open. */
     const alone = async () => {
@@ -911,7 +933,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     const confirm = async (about: DeleteAsk): Promise<DeleteAnswer> => {
       await alone()
       // Later on the person has said yes once and waits for what comes of it, wherever they are.
-      if (!answered && !stillHere()) return null
+      if (!answered && wentOn()) return null
       const late = performance.now() - actedAt > LATE_ANSWER_MS
       const answer = await question({ ...deleteQuestion(about, act.folder), appearedByItself: late })
       if (answer === null) throw new Error(t('libraryList.notAsked'))
@@ -934,12 +956,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       const stayed = [...away, ...done.stayed]
       for (const { item, why } of stayed) console.error(`[LibraryListPane] library.delete: ${JSON.stringify(item.path)} stayed: ${why}`)
       if (onScreen()) {
-        const lines = [...stayed.map(({ item, why }) => deleteFailedText([item], why)), ...(done.left === null ? [] : [done.left])]
+        const lines = [...stayed.map(({ item, why }) => deleteFailedText([item], act.folder, why, act.items)), ...(done.left === null ? [] : [done.left])]
         if (lines.length > 0) setNotice(lines.join('\n'))
       } else if (stayed.length > 0) {
-        const lines = [...stayed.map(({ item, why }) => `${namesLine([item], act.folder)}: ${why}`), ...(done.left === null ? [] : [done.left])]
+        const lines = [...stayed.map(({ item, why }) => `${namesLine([item], act.folder, act.items)}: ${why}`), ...(done.left === null ? [] : [done.left])]
         reportClickFailure(LIBRARY_COMMANDS.delete, new Error(`${stayed.length} stayed`), '', lines.join('\n'))
-      } else if (done.left !== null) reportClickLeft(LIBRARY_COMMANDS.delete, namesLine(items, act.folder), done.left)
+      } else if (done.left !== null) reportClickLeft(LIBRARY_COMMANDS.delete, namesLine(items, act.folder, act.items), done.left)
       if (mounted.current && done.gone.length > 0) leaveDeleted(act, done.gone, stayed.map(({ item }) => item.path))
       void invalidateLibrary()
     } catch (e) {
@@ -948,10 +970,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       if (isNoAnswer(e)) {
         if (onScreen()) setNotice(t('libraryList.deleteMayFinish'))
         else reportClickFailure(LIBRARY_COMMANDS.delete, e)
-      } else if (onScreen()) setNotice(deleteFailedText(act.items, deleteFailureWhy(e)))
+      } else if (onScreen()) setNotice(deleteFailedText(act.items, act.folder, deleteFailureWhy(e)))
       else reportClickFailure(LIBRARY_COMMANDS.delete, e, '', `${namesLine(act.items, act.folder)}: ${deleteFailureWhy(e)}`)
       // The mounts and the list are read anew, for the person's next try.
       void invalidateLibrary()
+    } finally {
+      for (const type of acts) window.removeEventListener(type, onAct, true)
     }
   }
 
@@ -1245,7 +1269,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         </div>
         {indexing && (
           <span role="status" className="shrink-0 text-muted">
-            {t('libraryList.indexing')}
+            {t(planning ? 'libraryList.deletePreparing' : 'libraryList.indexing')}
           </span>
         )}
       </div>
@@ -1289,7 +1313,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         editing={editing && editing.left === undefined ? { path: editing.item.path, draft: editing.draft, error: editing.error, takesFocus: editing.byPerson } : null}
         onEditDone={(path, name) => finishEdit(path, name, name !== null)}
         onEditLeft={leaveEdit}
-        onEditFocused={path => setEditing(e => (e !== null && e.item.path === path && !e.byPerson ? { ...e, byPerson: true } : e))}
+        onEditFocused={path => {
+          const edit = editingNow.current
+          if (edit !== null && edit.item.path === path && !edit.byPerson) setField({ ...edit, byPerson: true })
+        }}
         onEditDraft={(path, draft) => setEditing(e => (e !== null && e.item.path === path ? { ...e, draft, error: null } : e))}
         onRowClick={onRowClick}
         onRowDoubleClick={open}

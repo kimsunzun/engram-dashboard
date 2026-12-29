@@ -13,11 +13,12 @@ import { escapeControls } from '../../lib/launchText'
 import { sendDraftMap } from './draftViews'
 import { draftRefusalText } from './presetWords'
 
-/** A move or rename reply as `draft_apply_map` rows: its pairs in order, `detached` removed, the files it rewrote, what it trashed. */
-export function moveReplyMap(reply: Pick<LibraryMoveOk, 'items' | 'mapping' | 'detached' | 'written'>): DraftMap {
+/** A move or rename reply as `draft_apply_map` rows: its pairs in order, the references it removed, the files it rewrote, what it trashed. */
+export function moveReplyMap(reply: Pick<LibraryMoveOk, 'items' | 'mapping' | 'detached' | 'detached_exact' | 'written'>): DraftMap {
   return {
     mapping: reply.mapping.map(pair => ({ from: pair.from, to: pair.to, exact: pair.exact })),
     removed: reply.detached,
+    removedExact: reply.detached_exact,
     written: reply.written,
     trashed: reply.items.filter(item => item.status === 'done').flatMap(item => item.trashed.map(row => `${row.mount}/${row.path}`)),
   }
@@ -28,10 +29,11 @@ export function moveReplyMap(reply: Pick<LibraryMoveOk, 'items' | 'mapping' | 'd
  * the next save of one does not write them back.
  */
 // ADR-0581
-export function deleteReplyMap(reply: Pick<LibraryDeleteOk, 'items' | 'detached' | 'written'>): DraftMap {
+export function deleteReplyMap(reply: Pick<LibraryDeleteOk, 'items' | 'detached' | 'detached_exact' | 'written'>): DraftMap {
   return {
     mapping: [],
     removed: reply.detached,
+    removedExact: reply.detached_exact,
     written: reply.written,
     trashed: reply.items.filter(item => item.status === 'done').map(item => item.path),
   }
@@ -39,7 +41,7 @@ export function deleteReplyMap(reply: Pick<LibraryDeleteOk, 'items' | 'detached'
 
 /** A relink reply as `draft_apply_map` rows — its pairs are exact. */
 export function relinkReplyMap(reply: Pick<LibraryRelinkOk, 'fixed' | 'written'>): DraftMap {
-  return { mapping: reply.fixed.map(pair => ({ from: pair.from, to: pair.to, exact: true })), removed: [], written: reply.written, trashed: [] }
+  return { mapping: reply.fixed.map(pair => ({ from: pair.from, to: pair.to, exact: true })), removed: [], removedExact: [], written: reply.written, trashed: [] }
 }
 
 /**
@@ -50,7 +52,7 @@ export function relinkReplyMap(reply: Pick<LibraryRelinkOk, 'fixed' | 'written'>
 export async function followReply(daemonId: string | null, rows: () => DraftMap): Promise<string | null> {
   try {
     const map = rows()
-    if (map.mapping.length === 0 && map.removed.length === 0 && map.written.length === 0 && map.trashed.length === 0) return null
+    if ([map.mapping, map.removed, map.removedExact, map.written, map.trashed].every(rows => rows.length === 0)) return null
     const id = daemonId ?? (await agentClient.busCommand('library.status', {})).daemon_id
     await sendDraftMap(id, map)
     return null

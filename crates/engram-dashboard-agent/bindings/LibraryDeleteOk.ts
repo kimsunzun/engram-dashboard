@@ -5,7 +5,7 @@ import type { NewAgentPresetRow } from "./NewAgentPresetRow";
 import type { PathReasonRow } from "./PathReasonRow";
 import type { RelinkStopRow } from "./RelinkStopRow";
 
-export type LibraryDeleteOk = { items: Array<DeleteItemRow>, detached: Array<string>, written: Array<string>, skipped: Array<PathReasonRow>, agents: Array<AgentRefRow>, stopped?: RelinkStopRow | null, 
+export type LibraryDeleteOk = { items: Array<DeleteItemRow>, detached: Array<string>, detached_exact: Array<string>, written: Array<string>, skipped: Array<PathReasonRow>, agents: Array<AgentRefRow>, stopped?: RelinkStopRow | null, 
 /**
  * "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
  * preset, or reset to the default by a detach); `null` = unchanged.
