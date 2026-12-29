@@ -11,8 +11,11 @@ import {
   MIN_SIZE_ATTEMPT_TIMEOUT_MS,
   MIN_SIZE_WAIT_CAP_MS,
   minWindowSizeSettled,
-  reportMinWindowSize,
+  reportMinWindowSize as report,
+  type MinWindowSize,
 } from './minSizeReport'
+
+const reportMinWindowSize = (size: MinWindowSize) => report(size, 1)
 
 // The first backoff of the `retryAsync` default — after an attempt released at the deadline, the next turn goes out this much later.
 const FIRST_BACKOFF_MS = 150
@@ -269,6 +272,60 @@ describe('reportMinWindowSize', () => {
     reportMinWindowSize({ width: 286, height: 64 })
     await vi.runAllTimersAsync()
     expect(seqs()).toEqual([1, 2, 3, 4, 5])
+  })
+})
+
+// ADR-0578 — the shell takes window px.
+describe('the window zoom', () => {
+  it.each([
+    [-3, { width: 189, height: 41 }],
+    [-1, { width: 271, height: 59 }],
+    [0, { width: 325, height: 70 }],
+    [1, { width: 390, height: 84 }],
+    [6, { width: 971, height: 210 }],
+  ])('level %i: the size goes out times the factor, rounded up', async (level, want) => {
+    report({ width: 325, height: 70 }, 1.2 ** level)
+    await flush()
+    expect(sent()).toEqual([want])
+  })
+
+  it('the same page size goes out again after a zoom step', async () => {
+    for (const zoom of [1, 1.2, 1.2, 1]) {
+      report({ width: 300, height: 60 }, zoom)
+      await flush()
+    }
+    expect(sent()).toEqual([
+      { width: 300, height: 60 },
+      { width: 360, height: 72 },
+      { width: 300, height: 60 },
+    ])
+  })
+
+  it('not known yet: nothing goes out, and the first-screen notice waits for the size that comes with it', async () => {
+    report({ width: 300, height: 60 }, null)
+    report({ width: 310, height: 60 }, null)
+    let settled = false
+    void minWindowSizeSettled().then(() => (settled = true))
+    await flush()
+    expect([sent(), settled]).toEqual([[], false])
+    const answer = holdNext()
+    report({ width: 310, height: 60 }, 1.2)
+    await flush()
+    expect([sent(), settled]).toEqual([[{ width: 372, height: 72 }], false])
+    await answer()
+    expect(settled).toBe(true)
+  })
+
+  it('never known: the notice waits no longer than the cap', async () => {
+    vi.useFakeTimers()
+    report({ width: 300, height: 60 }, null)
+    let settled = false
+    void minWindowSizeSettled().then(() => (settled = true))
+    await vi.advanceTimersByTimeAsync(MIN_SIZE_WAIT_CAP_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBe(true)
+    expect(sent()).toEqual([])
   })
 })
 

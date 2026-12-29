@@ -39,17 +39,9 @@ import { useInputGate } from './inputGate'
 import { LAYER } from './layers'
 import { ModalBoxesContext, TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
 import { PressHoldContext } from './pressHold'
+import { tabbables } from './tabbable'
 
 export { MODAL_GUARD_MS } from './inputGate'
-
-/** What can take the focus inside a dialog — the Tab trap goes by it, through [`tabbable`]. */
-const FOCUSABLE = 'button, input, textarea, select, a[href], [tabindex]'
-
-/** Reached by Tab: not disabled, not taken out of the order (`tabIndex` -1), not hidden. */
-function tabbable(el: HTMLElement): boolean {
-  if (el.matches(':disabled') || el.tabIndex < 0 || el.closest('[hidden]') !== null) return false
-  return typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : true
-}
 
 const TITLE_ROW_HEIGHT = `var(${TITLE_ROW_HEIGHT_VAR}, 0px)`
 /** ADR-0546 decision 6: the dimming behind a dialog; e-ink has none, there the 2px border carries the edge. */
@@ -169,7 +161,7 @@ export function Modal({
     }
     if (e.key !== 'Tab') return
     // What was opened from the dialog comes before the box, as in the page's own order.
-    const items = [boxes, box].flatMap(el => [...el.querySelectorAll<HTMLElement>(FOCUSABLE)]).filter(tabbable)
+    const items = [boxes, box].flatMap(tabbables)
     const active = document.activeElement as HTMLElement
     const at = items.indexOf(active)
     // From the box itself (after a press on text) too — a Shift+Tab from it would leave the dialog.

@@ -14,7 +14,7 @@ export const TAB_MIME = 'application/x-engram-tab'
 const VALUE_VERSION = 1
 
 /**
- * Value of the drag data (JSON), read only at drop. Same-named fields as `TabDrop` · `DropTo.new_window` (`size` = new window inner size, `null` = single-tab popout; `grab` = where the cursor will be in the new window viewport).
+ * Value of the drag data (JSON), read only at drop. Same-named fields as `TabDrop` · `DropTo.new_window` (`size` = new window inner size, `null` = single-tab popout; `grab` = where the cursor will be in the new window viewport — both window px, ADR-0578).
  */
 export interface TabDragValue {
   v: typeof VALUE_VERSION
@@ -26,7 +26,7 @@ export interface TabDragValue {
   grab: PointCss
 }
 
-/** What the source carries in the type string. `original` = original size (R7 · CSS px — carried rounded to integers) · `shape` = the answer of `shapeOf`. */
+/** What the source carries in the type string. `original` = original size (R7 · window px, since the windows of a drag can have different zooms, ADR-0578 — carried rounded to integers) · `shape` = the answer of `shapeOf`. */
 export interface TabDragTypeInput {
   /** Tauri `getIdentifier()` — a key that does not accept drags of other builds (dev · release · spike). */
   app: string
@@ -42,6 +42,7 @@ export interface TabDragHead {
   /** The type string exactly as carried in `dataTransfer.types` — the key for `getData` at drop. */
   mime: string
   drag: string | null
+  /** Window px — the receiving page divides by its own zoom (`windowDrop.ts`). */
   original: SizeCss | null
   /** Layout shape of the dragged tab — the answer of `parseShape`. */
   shape: LayoutNode | null

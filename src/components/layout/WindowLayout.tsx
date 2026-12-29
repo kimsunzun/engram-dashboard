@@ -76,6 +76,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   const closeTab = useViewStore(s => s.closeTab)
   const unsavedTabs = useUnsavedTabs()
   const renameTab = useViewStore(s => s.renameTab)
+  const collapseSlot = useViewStore(s => s.collapseSlot)
 
   const closingRef = useRef(false)
   const windowIdRef = useRef<string | null>(null)
@@ -329,6 +330,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
                 })
             }
             onRename={renameTab}
+            onCollapse={viewId => void collapseSlot(viewId).catch(e => reportClickFailure('slot.toggleExpand', e))}
             canvas={canvasOf}
             unsaved={unsavedTabs}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
@@ -461,6 +463,7 @@ function TabCanvas({ viewId }: { viewId: string }) {
     <ViewLayoutRenderer
       node={cached.layout}
       focusedSlotId={cached.focusedSlotId}
+      expanded={cached.expanded}
       viewIdOverride={viewId}
       slotRects={cached.slotRects}
       splitRects={cached.splitRects}

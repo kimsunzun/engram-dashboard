@@ -1,4 +1,4 @@
-// TRD S21-slot-docking §4-2 "size": sizes carried by the source dragstart — new window inner size (R22 · Chrome `CalculateDraggedWindowSize`) · the dragged tab's original size (R7 — material for the target's attach share) · the point `grab` where the cursor will be in the new window. Unit = logical (DIP) px = CSS px. Pure.
+// TRD S21-slot-docking §4-2 "size": sizes carried by the source dragstart — new window inner size (R22 · Chrome `CalculateDraggedWindowSize`) · the dragged tab's original size (R7 — material for the target's attach share) · the point `grab` where the cursor will be in the new window. Unit of `dragSizes` = window px (logical), of `dragGrab` = px of the source's page; the caller converts (`useTabDragSource` `plan` · ADR-0578). Pure.
 // ★Mirror of the shell `src-tauri/src/layout/drag_size.rs`★ — the LLM command default (T-65) · the drop validation use the shell version; both read the `drag_size` table of the golden `bands_golden.json` (`dragSize.test.ts`). Margin numbers come from the generated `DOCK_CONSTANTS`.
 
 import type { Insets } from '../../../../src-tauri/bindings/Insets'

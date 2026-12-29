@@ -40,6 +40,7 @@ pub(super) const FRAME: WindowFrame = WindowFrame {
         leading_inset: 0.0,
         snap_overlay: false,
     },
+    zoom: 1.0,
 };
 
 /// Plants `data-device="phone"` on `<html>` before the page's own scripts run — for what the page cannot measure: that it cannot open a window and has invokes only a phone has. Same form as the theme's start script (`webview_env`).

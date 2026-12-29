@@ -52,6 +52,7 @@ const RECT_ERRORS = {
 export default function ViewLayoutRenderer({
   node,
   focusedSlotId,
+  expanded = false,
   viewIdOverride,
   slotRects,
   splitRects,
@@ -61,6 +62,8 @@ export default function ViewLayoutRenderer({
 }: {
   node: LayoutNode
   focusedSlotId: string | null
+  /** The focused slot is drawn over the whole canvas; the others stay mounted under `display: none` and no divider is drawn (ADR-0574). */
+  expanded?: boolean
   // ★View id override that this renderer draws (optional).★ WindowLayout (main · popup) passes each tab canvas that tab's view
   //   (ADR-0057), pinning the action coordinates of the inner SlotContextMenu to that tab view. Without it the menu falls back to
   //   useCurrentViewId (the active tab of this webview window).
@@ -125,9 +128,13 @@ export default function ViewLayoutRenderer({
   })
   // Leaves in slot id order, dividers in split id order (TRD §2e · D6) — following tree order would move DOM nodes on every rebuild
   //   (losing focus · scroll, losing the pointer capture of a divider being dragged). Surviving leaves keep their parent · key · relative order.
+  const filledId = expanded ? focusedSlotId : null
   const leafRects = useMemo(
-    () => [...drag.slotRects].sort((a, b) => byId(a.slot_id, b.slot_id)),
-    [drag.slotRects],
+    () =>
+      drag.slotRects
+        .map(r => (r.slot_id === filledId ? { slot_id: r.slot_id, x0: 0, y0: 0, x1: 1, y1: 1 } : r))
+        .sort((a, b) => byId(a.slot_id, b.slot_id)),
+    [drag.slotRects, filledId],
   )
   const dividerRects = useMemo(
     () => [...drag.splitRects].sort((a, b) => byId(a.split_id, b.split_id)),
@@ -147,13 +154,15 @@ export default function ViewLayoutRenderer({
             key={r.slot_id}
             node={leaf}
             rect={r}
+            hidden={filledId !== null && r.slot_id !== filledId}
             focusedSlotId={focusedSlotId}
             isForeign={foreign.has(r.slot_id)}
             viewIdOverride={viewIdOverride}
           />
         )
       })}
-      {dividerRects.map(s => {
+      {/* Not drawn rather than hidden: a divider that goes cancels its drag (`SplitterProps`). */}
+      {filledId === null && dividerRects.map(s => {
         const props = drag.splitterProps(s)
         return <Splitter key={s.split_id} {...props} range={locked ? null : props.range} />
       })}

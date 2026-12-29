@@ -35,14 +35,20 @@ impl WindowHost for TauriWindowHost {
         true
     }
 
-    fn open(&self, label: &str) -> Result<(), String> {
+    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String> {
         crate::pc::windows::ui_host::require_ui(&self.app)?;
-        open_new_window(&self.app, label, None, true)
+        open_new_window(&self.app, label, None, true, zoom_level)
     }
 
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        label: &str,
+        at: &WindowPlace,
+        activate: bool,
+        zoom_level: i8,
+    ) -> Result<(), String> {
         crate::pc::windows::ui_host::require_ui(&self.app)?;
-        open_new_window(&self.app, label, Some(at), activate)
+        open_new_window(&self.app, label, Some(at), activate, zoom_level)
     }
 
     // ADR-0299
@@ -104,11 +110,12 @@ fn open_new_window(
     label: &str,
     at: Option<&WindowPlace>,
     activate: bool,
+    zoom_level: i8,
 ) -> Result<(), String> {
     let started = Instant::now();
     match crate::pc::commands::spare::opening(app, label, activate) {
         Opening::Claimed => {
-            let placed = place_claimed(app, label, at)?;
+            let placed = place_claimed(app, label, at, zoom_level)?;
             tracing::info!(
                 module = "spare",
                 label,
@@ -137,9 +144,9 @@ fn open_new_window(
                 placement::foreground_is_ours(app),
             ) == NewWindowShow::RaiseAndActivate;
             match at {
-                Some(at) => open_runtime_window_at(app, label, at, focused, started)?,
+                Some(at) => open_runtime_window_at(app, label, at, focused, started, zoom_level)?,
                 None => {
-                    let window = build_window(app, label, None, focused)?;
+                    let window = build_window(app, label, None, focused, zoom_level)?;
                     crate::pc::windows::first_paint::hold_built(&window, focused, started);
                 }
             }
@@ -170,12 +177,15 @@ fn place_claimed(
     app: &AppHandle,
     label: &str,
     at: Option<&WindowPlace>,
+    zoom_level: i8,
 ) -> Result<SparePlaced, String> {
     let Some(window) = app.get_webview_window(label) else {
         return Err(format!(
             "handed-over prewarmed window {label} does not exist — not rebuilding under that label"
         ));
     };
+    // ADR-0578: set at 0 too — a prewarmed window given back keeps the zoom of the claim before.
+    placement::apply_zoom(&window, zoom_level);
     let window = window.as_ref().window();
     let placed = window
         .scale_factor()
@@ -263,14 +273,15 @@ pub(crate) fn build_runtime_window(
     app: &AppHandle,
     label: &str,
     at: Option<(LogicalPosition<f64>, LogicalSize<f64>)>,
+    zoom_level: i8,
 ) -> Result<WebviewWindow, String> {
-    build_window(app, label, at, true)
+    build_window(app, label, at, true, zoom_level)
 }
 
 /// Spare window (TRD S21-slot-docking §3-9) — built hidden and without focus with the same builder · URL as a normal pop-out (no spare marker), so tao's show does not activate it. Not put in the model and its place is not recorded — recording in the pool is the caller's job (`pc::commands::spare` spare window building).
 // ADR-0295
 pub(crate) fn build_spare_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
-    build_window(app, label, None, false)
+    build_window(app, label, None, false, 0)
 }
 
 pub(crate) const POPOUT_DEFAULT_SIZE: (f64, f64) = (720.0, 500.0);
@@ -283,6 +294,7 @@ fn open_runtime_window_at(
     at: &WindowPlace,
     activate: bool,
     opened: Instant,
+    zoom_level: i8,
 ) -> Result<(), String> {
     let monitors = match at.pos {
         Some(_) => placement::monitors(app),
@@ -296,7 +308,13 @@ fn open_runtime_window_at(
         Fallback::DefaultPlace,
     ) {
         Some(landed) => {
-            let window = build_window(app, label, Some(placement::first_place(landed)), activate)?;
+            let window = build_window(
+                app,
+                label,
+                Some(placement::first_place(landed)),
+                activate,
+                zoom_level,
+            )?;
             let (bounds, landing) = landed;
             // If the chosen place could not be applied, withdraw the window and answer failure — left, docking would attach the tab to a window at the wrong place (window port `open_at` contract).
             let placed = placement::move_steps(
@@ -324,6 +342,7 @@ fn open_runtime_window_at(
                 label,
                 Some((LogicalPosition::new(x, y), LogicalSize::new(w, h))),
                 activate,
+                zoom_level,
             )?;
             crate::pc::windows::first_paint::hold_built(&window, activate, opened);
         }
@@ -337,19 +356,23 @@ fn build_window(
     label: &str,
     at: Option<(LogicalPosition<f64>, LogicalSize<f64>)>,
     focused: bool,
+    zoom_level: i8,
 ) -> Result<WebviewWindow, String> {
     let ((x, y), (w, h)) = match at {
         Some((at, size)) => ((at.x, at.y), (size.width, size.height)),
         None => (cascade_position(label), POPOUT_DEFAULT_SIZE),
     };
-    build_runtime_webview(app, label, window_url(label), |builder| {
+    let window = build_runtime_webview(app, label, window_url(label), |builder| {
         Ok(builder
             // The title of an unnumbered window outside the model (including a hidden prewarmed window) — once it enters the model, the tab notification overwrites it (TRD S26-window-chrome §4-4).
             .title(window_title(None, None))
             .inner_size(w, h)
             .position(x, y)
             .focused(focused))
-    })
+    })?;
+    // ADR-0578: at once, while the window is hidden, so its page never draws at another size.
+    placement::apply_zoom(&window, zoom_level);
+    Ok(window)
 }
 
 /// Builds runtime window `label` on page `url` (an app path): the webview environment's finish first, then `configure`
@@ -897,7 +920,7 @@ mod close_request_tests {
             true
         }
         // Must come before entering the model: all four new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
-        fn open(&self, label: &str) -> Result<(), String> {
+        fn open(&self, label: &str, _zoom_level: i8) -> Result<(), String> {
             let mgr = self
                 .rig
                 .state
@@ -917,8 +940,14 @@ mod close_request_tests {
             }
             Ok(())
         }
-        fn open_at(&self, label: &str, _at: &WindowPlace, _activate: bool) -> Result<(), String> {
-            self.open(label)
+        fn open_at(
+            &self,
+            label: &str,
+            _at: &WindowPlace,
+            _activate: bool,
+            zoom_level: i8,
+        ) -> Result<(), String> {
+            self.open(label, zoom_level)
         }
         fn close(&self, label: &str) {
             assert!(

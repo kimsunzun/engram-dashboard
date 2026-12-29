@@ -4,14 +4,16 @@ use super::args::{text, window_arg_error, window_label};
 use super::refusals::not_applied;
 use super::{
     ShellPorts, WindowCloseArgs, WindowCloseOk, WindowCloseOutcome, WindowCreateOk,
-    WindowGetThemeArgs, WindowGetThemeOk, WindowListOk, WindowRow, WindowSetThemeArgs,
-    WindowSetThemeOk, WindowShowAllOk, WindowUnloadAllOk,
+    WindowGetThemeArgs, WindowGetThemeOk, WindowGetZoomArgs, WindowGetZoomOk, WindowListOk,
+    WindowRow, WindowSetThemeArgs, WindowSetThemeOk, WindowSetZoomArgs, WindowSetZoomOk,
+    WindowShowAllOk, WindowUnloadAllOk,
 };
 use crate::layout::apply;
 use crate::layout::window_ctl::{
     self, Applied, CloseOutcome, HideOrigin, ShowAll, UnloadAll, WindowAction, WindowCtlError,
     QUITTING,
 };
+use crate::layout::zoom::{self, WindowZoom, ZoomError};
 use crate::theme::{ThemeError, WindowTheme};
 use crate::ui_theme::UiTheme;
 
@@ -71,6 +73,7 @@ pub(super) fn verb_window_list(ports: &ShellPorts) -> Result<WindowListOk, Comma
                 minimized: row.os.minimized,
                 maximized: row.os.maximized,
                 focused: row.os.focused,
+                zoom_level: i32::from(row.zoom_level),
             })
             .collect(),
     })
@@ -143,6 +146,45 @@ fn theme_error(error: ThemeError) -> CommandError {
     match error {
         ThemeError::UnknownWindow(_) => CommandError::of(ErrorCode::Conflict, message),
         ThemeError::Poisoned | ThemeError::Undelivered { .. } => CommandError::internal(message),
+    }
+}
+
+pub(super) fn verb_window_get_zoom(
+    ports: &ShellPorts,
+    args: WindowGetZoomArgs,
+) -> Result<WindowGetZoomOk, CommandError> {
+    let window = window_label(ports, "window", &args.window)?;
+    let WindowZoom { level, percent } =
+        zoom::window_zoom(&ports.state, &window).map_err(zoom_error)?;
+    Ok(WindowGetZoomOk {
+        level: i32::from(level),
+        percent,
+    })
+}
+
+pub(super) fn verb_window_set_zoom(
+    ports: &ShellPorts,
+    args: WindowSetZoomArgs,
+) -> Result<WindowSetZoomOk, CommandError> {
+    let window = window_label(ports, "window", &args.window)?;
+    let WindowZoom { level, percent } = zoom::set_window_zoom(
+        &ports.state,
+        ports.control.as_ref(),
+        &window,
+        i64::from(args.level),
+    )
+    .map_err(zoom_error)?;
+    Ok(WindowSetZoomOk {
+        level: i32::from(level),
+        percent,
+    })
+}
+
+fn zoom_error(error: ZoomError) -> CommandError {
+    let message = error.to_string();
+    match error {
+        ZoomError::Window(_) => not_applied(message),
+        ZoomError::Poisoned => CommandError::internal(message),
     }
 }
 

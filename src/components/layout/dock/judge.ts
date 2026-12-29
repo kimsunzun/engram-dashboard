@@ -41,7 +41,7 @@ export interface JudgeWindow {
    * · `strip` = the tab bar that computes that position. `null` = tab bar unknown.
    */
   tabBar: { zone: RectCss; strip: JudgeStrip } | null
-  /** Bands of the visible tab — `null` = the canvas where the dragged tab itself is visible (a single-tab source window · `SelfTarget` — no bands). */
+  /** Bands of the visible tab — `null` = the canvas where the dragged tab itself is visible (a single-tab source window · `SelfTarget` — no bands) · a tab that one slot fills. */
   bands: WindowBands | null
 }
 

@@ -43,6 +43,9 @@ pub struct LayoutRow {
     /// Whose presets an `AgentPresets` area edits — the display name, else the agent id (not in the shell roster).
     pub presets_of: Option<String>,
     pub focused: bool,
+    /// This area fills the tab and the tab's others are hidden; `x` · `y` · `w` · `h` stay those of the real layout.
+    // ADR-0574
+    pub expanded: bool,
     pub x: f64,
     pub y: f64,
     pub w: f64,
@@ -120,6 +123,7 @@ fn all_rows(mgr: &ViewManager, keep_tab: impl Fn(&WindowLabel, ViewId) -> bool) 
                         _ => None,
                     },
                     focused: view.focused_slot_id == Some(slot),
+                    expanded: view.expanded && view.focused_slot_id == Some(slot),
                     x: round2(rect.x0),
                     y: round2(rect.y0),
                     w: round2(rect.x1 - rect.x0),

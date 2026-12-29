@@ -56,6 +56,7 @@ fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
         library: row.library,
         presets_of: row.presets_of,
         focused: row.focused,
+        expanded: row.expanded,
         x: row.x,
         y: row.y,
         w: row.w,

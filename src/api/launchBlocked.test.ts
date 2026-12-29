@@ -5,6 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
 }))
 
+import { windowFrame, type WindowFrame } from '../components/layout/dock/windowFrame'
 import { useAgentStore } from '../store/agentStore'
 import { closeBlockedLaunch, useBlockedLaunch } from '../device/blockedLaunch'
 import { BusCommandError } from './agentClient'
@@ -20,6 +21,19 @@ describe('showLaunchBlocked (ADR-0497)', () => {
     const anchor = { x: 10, y: 20, w: 200, h: 28 }
     await expect(showLaunchBlocked('5f0c0d3e-0000-4000-8000-000000000001', anchor)).resolves.toEqual({ shown: 'Opened', reasons: [] })
     expect(invokeMock).toHaveBeenCalledWith('show_launch_blocked', { agentId: '5f0c0d3e-0000-4000-8000-000000000001', anchor })
+  })
+
+  // ADR-0578: the row is measured in page px, the shell places the window in window px.
+  it.each([-3, -1, 0, 1, 6])('sends the anchor times the zoom of the window at level %i', async level => {
+    const zoom = 1.2 ** level
+    vi.spyOn(windowFrame, 'current').mockReturnValue({ zoom } as WindowFrame)
+    invokeMock.mockResolvedValueOnce({ shown: 'Opened', reasons: [] })
+    await showLaunchBlocked('a1', { x: 10, y: 20, w: 200, h: 28 })
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('show_launch_blocked', {
+      agentId: 'a1',
+      anchor: { x: 10 * zoom, y: 20 * zoom, w: 200 * zoom, h: 28 * zoom },
+    })
+    vi.restoreAllMocks()
   })
 
   // ADR-0551: the shell of a phone opens no window; its page shows the reasons.

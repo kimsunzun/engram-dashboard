@@ -37,14 +37,14 @@ type Phase =
   /** `failures` = the runs that did not land, kept as data and worded at render ([`RunLine`], ADR-0373). */
   | { kind: 'ask'; failures: RunResult[] }
 
-/** Makes the layout tab of window `label` holding `slotId` the active one. */
+/** Makes the layout tab of window `label` holding `slotId` the active one, with every slot of it shown — a settings slot never fills its tab (ADR-0574). */
 function showTabOf(label: string, slotId: string): void {
-  const { windows, switchTab } = useViewStore.getState()
+  const { windows, switchTab, collapseSlot } = useViewStore.getState()
   const win = windows[label]
   const tab = win?.tabs.find(tab => tabSlotIds(tab.id).includes(slotId))
-  if (win !== undefined && tab !== undefined && tab.id !== win.active) {
-    void switchTab(label, tab.id).catch(e => console.error('[LeavePrompt] switchTab', e))
-  }
+  if (win === undefined || tab === undefined) return
+  if (tab.id !== win.active) void switchTab(label, tab.id).catch(e => console.error('[LeavePrompt] switchTab', e))
+  void collapseSlot(tab.id).catch(e => console.error('[LeavePrompt] collapseSlot', e))
 }
 
 function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {

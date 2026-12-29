@@ -39,7 +39,7 @@ pub struct InputNow {
     pub scale: f64,
 }
 
-/// The frame of the source window (the dragged tab's window) — `insets` = window frame (CSS px, computed as `window:frame` [`crate::window_facts::frame_insets`]) · `scale` = that window's scale factor. The new window's frame is taken to equal the source window's (popouts and main have the same frame).
+/// The frame of the source window (the dragged tab's window) — `insets` = window frame (window px, computed as `window:frame` [`crate::window_facts::frame_insets`]) · `scale` = that window's scale factor. The new window's frame is taken to equal the source window's (popouts and main have the same frame).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceFrame {
     pub insets: Insets,
@@ -148,7 +148,7 @@ pub fn decide(by: &NewWindowBy, i: &InputNow) -> Decision {
     }
 }
 
-/// The new window's outer top-left (physical px) = `cursor − round((inset_dip + grab) × scale)` — the cursor lands at `grab` of the new window's viewport. `inset_dip` = the window frame's (left, top) (CSS px), `scale` = the dropped-on monitor's scale factor; .5 rounds away from 0.
+/// The new window's outer top-left (physical px) = `cursor − round((inset_dip + grab) × scale)` — the cursor lands at `grab` of the new window's viewport. `inset_dip` = the window frame's (left, top), in window px like `grab`, `scale` = the dropped-on monitor's scale factor; .5 rounds away from 0.
 // TRD S21-slot-docking §3-5
 pub fn new_window_origin(
     cursor: PhysPoint,

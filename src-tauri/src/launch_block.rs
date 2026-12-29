@@ -230,8 +230,8 @@ pub trait BlockedSource: Send + Sync {
     ) -> PortFuture<'a, Result<Attachments, SourceRefusal>>;
 }
 
-/// The row a request is anchored to — its rectangle in CSS px of the calling window's client area
-/// (`getBoundingClientRect` of the agent tree row).
+/// The row a request is anchored to — its rectangle in window px of the calling window's client area
+/// (`getBoundingClientRect` of the agent tree row times the window's zoom, ADR-0578).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct BlockAnchor {

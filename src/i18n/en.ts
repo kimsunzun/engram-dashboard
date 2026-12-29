@@ -33,6 +33,11 @@ export const en = {
     splitTopBottom: 'Split horizontally',
     splitLeftRight: 'Split vertically',
     focus: 'Focus',
+    focusNext: 'Focus next slot', // VS Code: "Focus Next Part", "Focus Previous Part".
+    focusPrevious: 'Focus previous slot',
+    toggleExpand: 'Expand / collapse slot', // Orca: "Expand / collapse pane"; its menu "Expand Pane", "Collapse Pane"; its tab button "Collapse pane".
+    expand: 'Expand slot',
+    collapse: 'Collapse slot',
     popout: 'Pop out',
     empty: 'Clear',
     close: 'Close',
@@ -67,6 +72,10 @@ export const en = {
     raise: 'Bring window to front',
     hideAll: 'Hide all windows',
     showAll: 'Show all windows',
+    // VS Code and Chrome: "Zoom In", "Zoom Out"; VS Code "Reset Zoom".
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
+    zoomReset: 'Reset zoom',
     // Accessible names and tooltips of the title-bar window buttons — kept apart from the command
     //   titles above (the words of the Windows caption buttons).
     captionMinimize: 'Minimize',

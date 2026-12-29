@@ -582,7 +582,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0533](0533-focus-taking-menus-register-as-open-popups-while-open.md) | Focus-taking menus register as open popups while open | Accepted (partly replaced by ADR-0539: the menu on a hidden tab, and where useMenuFocus lives / ADR-0566: where the menus get their registration) |
 | [0534](0534-s25-edition-1-polish-follow-ups-dropped-unacknowledged.md) | S25 edition-1 polish follow-ups: dropped unacknowledged notice sets report a change, per-revision popup measurement, closed-viewer refusal, queued reorder presses, button-anchored menus, agent row hover | Accepted |
 | [0535](0535-a-shown-shortcut-key-is-one-that-would-act-on-that-very.md) | A shown shortcut key is one that would act on that very place | Accepted |
-| [0536](0536-default-keymap-rows-list-every-key-variant-they-accept.md) | Default keymap rows list every key variant they accept | Accepted |
+| [0536](0536-default-keymap-rows-list-every-key-variant-they-accept.md) | Default keymap rows list every key variant they accept | Accepted (partly replaced by ADR-0574: decision 3, Ctrl+Shift+Enter in the chat box) |
 | [0537](0537-modal-keeps-one-light-dismiss-prop-for-the-agent-monitoring.md) | Modal keeps one light-dismiss prop, for the agent monitoring picker only | Accepted |
 | [0538](0538-the-library-screens-and-the-preset-editors-keys-are-default.md) | The library screen's and the preset editor's keys are default keymap rows in two new areas, libraryScreen and presetEditor | Accepted |
 | [0539](0539-popups-in-the-windows-top-layer-go-with-their-tab-and-every.md) | Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour | Accepted (partly replaced by ADR-0566: decision 3 where the hook lives and decision 4 who answers Esc) |
@@ -618,4 +618,6 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0571](0571-f6-moves-the-keyboard-focus-through-every-slot-of-the-tab.md) | F6 moves the keyboard focus through every slot of the tab, and the focus ring stays on the last content slot | Accepted |
 | [0572](0572-the-tab-row-takes-chromes-own-sizes-visible-tab-34-row-40.md) | The tab row takes Chrome's own sizes: visible tab 34, row 40, also when maximized | Accepted |
 | [0573](0573-the-pc-connection-page-says-how-to-connect-each-field-with-a.md) | The PC connection page says how to connect, each field with a label and a help line; Korean leaves out 이 PC | Accepted |
+| [0574](0574-one-slot-can-fill-its-tab-as-a-flag-of-the-tab-in-the-shell.md) | One slot can fill its tab, as a flag of the tab in the shell; showing anything else in the tab ends it | Accepted |
 | [0576](0576-stopping-an-agent-asks-only-while-it-works-and-the-daemon.md) | Stopping an agent asks only while it works, and the daemon checks and stops in one request | Accepted |
+| [0578](0578-zoom-scales-one-windows-whole-page-the-page-converts-to.md) | Zoom scales one window's whole page; the page converts to window pixels where it sends them, and the level is saved per window | Accepted |
