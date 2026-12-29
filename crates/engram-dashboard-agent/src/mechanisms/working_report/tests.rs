@@ -121,6 +121,12 @@ fn a_program_status_that_is_no_report_of_the_program_changes_nothing() {
     for other in [
         &b"\x1b]7501;state=idle:app=tool:kind=question:id=startup/update\x1b\\"[..],
         b"\x1b]7501;id=a:state=clear\x07",
+        b"\x1b]7501;state=clear:id=a b\x07",
+        b"\x1b]7501;id=a b:state=clear\x07",
+        b"\x1b]7501;state=idle:id=\xff\x07",
+        b"\x1b]7501;state=idle:id=\x07",
+        b"\x1b]7501;state=idle:id\x07",
+        b"\x1b]7501;state=idle: id\t= a\x07",
         b"\x1b]7501;?\x07",
         b"\x1b]7501;app=tool\x07",
         b"\x1b]7501;state=paused\x07",
@@ -140,12 +146,15 @@ fn a_program_status_that_is_no_report_of_the_program_changes_nothing() {
 }
 
 #[test]
-fn a_program_status_is_read_past_unknown_keys_bad_pairs_and_a_repeated_state() {
+fn a_program_status_is_read_past_unknown_keys_bad_pairs_whitespace_and_a_repeated_state() {
     let rule = WorkingRule::osc7501();
     for report in [
         &b"\x1b]7501;later=1:kind=question:state=blocked:msg=YWJj\x07"[..],
         b"\x1b]7501;junk::=x:state=working\x07",
         b"\x1b]7501;state=idle:state=working\x07",
+        b"\x1b]7501;state=working:state=id le\x07",
+        b"\x1b]7501; state = working \x07",
+        b"\x1b]7501;app = x :\tstate\t=\tblocked\t:msg=YWJj\x07",
     ] {
         assert_eq!(flags(&rule, &[report]), [true], "{}", report.escape_ascii());
     }

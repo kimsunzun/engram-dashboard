@@ -2050,14 +2050,14 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
 /// What a terminal's output says of its work, in order: a word for the failure text, and whether it says "works".
 type Reports = fn(&[u8]) -> Vec<(String, bool)>;
 
-/// What follows `start` in each ended OSC sequence of `bytes`.
+/// What follows `start` in each complete OSC sequence of `bytes`: the reader has seen such a one before the scene does.
 fn osc_bodies(bytes: &[u8], start: &str) -> Vec<String> {
     String::from_utf8_lossy(bytes)
         .split(&format!("\x1b]{start}"))
         .skip(1)
         .filter_map(|rest| {
-            let end = rest.find(['\x07', '\x1b'])?;
-            Some(rest[..end].to_owned())
+            let (body, end) = rest.split_at(rest.find(['\x07', '\x1b'])?);
+            (end.starts_with('\x07') || end.starts_with("\x1b\\")).then(|| body.to_owned())
         })
         .collect()
 }
@@ -2101,7 +2101,8 @@ fn stop_asks_only_during_a_turn(
     reports: Reports,
     scene: &str,
 ) {
-    const PROMPT: &str = "Write the numbers 1 to 60 in words, one per line. No tools.";
+    // Long enough that the turn still runs when the stop is asked for, right after the first report of it.
+    const PROMPT: &str = "Write the numbers 1 to 200 in words, one per line. No tools.";
     const LAST_WORD: &[u8] = b"tools.";
     let id = profile.id;
     let (info, events) = live.start(profile);
@@ -2112,6 +2113,8 @@ fn stop_asks_only_during_a_turn(
         let from = text.char_indices().rev().nth(1500).map_or(0, |(at, _)| at);
         text[from..].to_owned()
     };
+    // By the latest complete report after `from`; `None` = there is none.
+    let works = |from: usize| reports(&since(from)).last().map(|(_, works)| *works);
     let type_in = |bytes: &[u8]| {
         live.manager
             .write_stdin(id, bytes, InputOrigin::User)
@@ -2130,19 +2133,27 @@ fn stop_asks_only_during_a_turn(
     };
 
     assert!(
-        wait_until(Duration::from_secs(90), || events.saw_bytes(ready)),
-        "{scene}: the input line did not come up: {:?}",
+        wait_until(Duration::from_secs(90), || {
+            events.saw_bytes(ready) && works(0) == Some(false)
+        }),
+        "{scene}: the input line and an idle report did not come: {:?}, {:?}",
+        reports(&since(0)),
         screen()
     );
     let idle = reports(&since(0));
     assert!(
-        !idle.is_empty() && idle.iter().all(|(_, works)| !works),
+        idle.iter().all(|(_, works)| !works),
         "{scene}: before a turn the output says {idle:?}"
     );
 
+    let from = since(0).len();
     type_in(PROMPT.as_bytes());
     assert!(
-        wait_until(Duration::from_secs(30), || { events.saw_bytes(LAST_WORD) }),
+        wait_until(Duration::from_secs(30), || {
+            since(from)
+                .windows(LAST_WORD.len())
+                .any(|word| word == LAST_WORD)
+        }),
         "{scene}: the typed prompt is not on the screen: {:?}",
         screen()
     );
@@ -2152,7 +2163,7 @@ fn stop_asks_only_during_a_turn(
     let mut pressed: Option<Instant> = None;
     assert!(
         wait_until(Duration::from_secs(60), || {
-            if reports(&since(from)).iter().any(|(_, works)| *works) {
+            if works(from) == Some(true) {
                 return true;
             }
             if pressed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
@@ -2172,11 +2183,7 @@ fn stop_asks_only_during_a_turn(
         reports(&since(from))
     );
     assert!(
-        wait_until(TURN_DEADLINE, || {
-            reports(&since(from))
-                .last()
-                .is_some_and(|(_, works)| !works)
-        }),
+        wait_until(TURN_DEADLINE, || works(from) == Some(false)),
         "{scene}: after the turn the output says {:?}",
         reports(&since(from))
     );

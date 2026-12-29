@@ -68,24 +68,19 @@ impl WorkingRule {
     }
 }
 
-/// By the protocol a malformed pair is skipped, the last of a repeated key wins, and a report without a state it knows is ignored.
+/// By the protocol whitespace around a key or a value is removed, a malformed pair is skipped, the last of a repeated key wins, and a report
+///   without a state it knows is ignored. So is every report with an `id` key, ★a malformed one too★: it is about a part of the program and
+///   must not pass for the program's own.
+/// Not checked: the text of `msg` and `title` and the limits of a single key or value, for which the protocol discards a report — such a
+///   report changes a question at most.
 fn program_status(body: &[u8]) -> Option<bool> {
     let record = body.strip_prefix(b"7501;")?;
     let mut state = None;
     for pair in record.split(|&b| b == b':') {
-        let mut halves = pair.splitn(2, |&b| b == b'=');
-        let (Some(key), Some(value)) = (halves.next(), halves.next()) else {
-            continue;
-        };
-        if !value
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.,+/=-".contains(b))
-        {
-            continue;
-        }
-        match key {
-            b"id" => return None,
-            b"state" => state = Some(value),
+        let mut halves = pair.splitn(2, |&b| b == b'=').map(<[u8]>::trim_ascii);
+        match (halves.next(), halves.next()) {
+            (Some(b"id"), _) => return None,
+            (Some(b"state"), Some(value)) if value.iter().all(in_value_set) => state = Some(value),
             _ => {}
         }
     }
@@ -94,6 +89,10 @@ fn program_status(body: &[u8]) -> Option<bool> {
         b"idle" | b"done" | b"error" | b"clear" => Some(false),
         _ => None,
     }
+}
+
+fn in_value_set(byte: &u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"_.,+/=-".contains(byte)
 }
 
 fn title_sign(body: &[u8], signs: &[(char, char)]) -> Option<bool> {

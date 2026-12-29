@@ -68,7 +68,7 @@ pub struct PtyTransport {
     /// How the output says whether the program works; `None` = nothing reads it.
     // ADR-0579
     working_rule: Option<WorkingRule>,
-    /// What the output last said by that rule. Only the pump writes it.
+    /// What the output last said by that rule; `false` again before the pump announces the end. Only the pump writes it.
     working: Arc<AtomicBool>,
     /// Runs under the master lock, right before the watcher closes the terminal of a child that ended by itself.
     #[cfg(test)]
@@ -518,6 +518,7 @@ impl AgentTransport for PtyTransport {
             .clone()
             .map(|rule| WorkingWatch::new(rule, self.working.clone()));
         let deliver = deliver_to(watch, core.clone());
+        let working = self.working.clone();
 
         // ── Natural-exit detection watcher (console only — kept inside PtyTransport) ──
         // Problem: on Windows ConPTY, while the master is alive a child that exits by itself (cmd /c exit) gives the reader no EOF, so the
@@ -636,6 +637,10 @@ impl AgentTransport for PtyTransport {
             //   (ADR-0005).
             let reason = resolve_pump_reason(normal_reason);
 
+            // ADR-0579: before `finish`, on every way here — a program that has ended does not work, whatever it said last, and whoever sees
+            //   the end published must see that too.
+            working.store(false, Ordering::Relaxed);
+
             // ADR-0292: ★do not move finish into the closure above★ — a panic in a finish inside the marker is contained, and a re-called
             //   finish is blocked by the finalize gate, leaving a `Running` with no terminal transition (ADR-0005).
             pump_core.finish(reason);
@@ -660,7 +665,8 @@ impl AgentTransport for PtyTransport {
         accepted
     }
 
-    /// What the program says of itself, by the rule of [`PtyTransport::with_working_rule`]; `false` without a rule or before a report.
+    /// What the program says of itself, by the rule of [`PtyTransport::with_working_rule`]; `false` without a rule, before a report and
+    ///   once the end is announced.
     // ADR-0579
     fn holds_work(&self) -> bool {
         self.working.load(Ordering::Relaxed)
@@ -2566,7 +2572,7 @@ mod console_line {
     }
 }
 
-/// The working flag — what the pump reads by a rule and what it leaves alone. Two tests ★launch a real child process★.
+/// The working flag — what the pump reads by a rule, what it leaves alone, and the end. All but one test ★launch a real child process★.
 // ADR-0579
 #[cfg(test)]
 mod working_flag {
@@ -2574,7 +2580,10 @@ mod working_flag {
     use super::*;
     use crate::output_core::TurnWiring;
     use crate::transport::step_child::{StepChild, NEXT};
-    use crate::types::{OutputFrame, OutputPayload, OutputSink, SinkError, SinkId, StatusSink};
+    use crate::types::{
+        AgentId, AgentInfo, AgentStatus, OutputFrame, OutputPayload, OutputSink, SinkError, SinkId,
+        StatusSink,
+    };
     use engram_dashboard_base::testing::wait_until;
 
     /// Hang guard, never a pass criterion.
@@ -2694,6 +2703,92 @@ mod working_flag {
             }
             transport.shutdown();
             core.join_pump(GUARD);
+        }
+    }
+
+    /// Notes the flag at the moment the end is announced.
+    struct AtEnd {
+        working: Arc<AtomicBool>,
+        seen: Mutex<Vec<(AgentStatus, bool)>>,
+    }
+
+    impl StatusSink for AtEnd {
+        fn status_changed(&self, _id: AgentId, status: AgentStatus, _epoch: u32) {
+            if !status.is_live() {
+                let working = self.working.load(Ordering::Relaxed);
+                self.seen.lock().unwrap().push((status, working));
+            }
+        }
+        fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+    }
+
+    /// A viewer that panics at the first bytes it gets while the flag stands.
+    struct PanicWhileWorking(Arc<AtomicBool>, SinkId);
+
+    impl OutputSink for PanicWhileWorking {
+        fn send(&self, _frame: OutputFrame<'_>) -> Result<(), SinkError> {
+            assert!(!self.0.load(Ordering::Relaxed), "the test's own panic");
+            Ok(())
+        }
+        fn sink_id(&self) -> SinkId {
+            self.1
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        ByItself,
+        Killed,
+        PumpPanic,
+    }
+
+    #[test]
+    fn the_flag_is_down_when_the_end_is_announced_however_the_pump_ends() {
+        for end in [End::ByItself, End::Killed, End::PumpPanic] {
+            let child = StepChild::new(&[b"\x1b]7501;state=working\x07"]);
+            let (transport, _pid) = PtyTransport::open(&child.spec(), 80, 24).expect("open");
+            let transport = transport.with_working_rule(Some(WorkingRule::osc7501()));
+            let at_end = Arc::new(AtEnd {
+                working: transport.working.clone(),
+                seen: Mutex::default(),
+            });
+            let core = Arc::new(OutputCore::new(
+                uuid::Uuid::new_v4(),
+                0,
+                at_end.clone() as Arc<dyn StatusSink>,
+                TurnWiring::detached(),
+            ));
+            if end == End::PumpPanic {
+                let viewer = PanicWhileWorking(transport.working.clone(), SinkId::new_v4());
+                core.subscribe(Arc::new(viewer));
+            }
+            transport.start(core.clone());
+            if end != End::PumpPanic {
+                assert!(wait_until(GUARD, || transport.holds_work()), "{end:?}");
+            }
+            match end {
+                End::ByItself => transport
+                    .send_input(InputEvent::Raw(NEXT.to_vec()))
+                    .expect("within the queue cap"),
+                End::Killed => transport.shutdown(),
+                End::PumpPanic => {}
+            }
+            assert!(
+                wait_until(GUARD, || !at_end.seen.lock().unwrap().is_empty()),
+                "{end:?}: no end was announced"
+            );
+            transport.shutdown();
+            core.join_pump(GUARD);
+            let seen = at_end.seen.lock().unwrap();
+            let as_meant = |status: &AgentStatus| match end {
+                End::ByItself => matches!(status, AgentStatus::Exited { .. }),
+                End::Killed => matches!(status, AgentStatus::Killed),
+                End::PumpPanic => matches!(status, AgentStatus::Failed { .. }),
+            };
+            assert!(
+                matches!(seen.as_slice(), [(status, false)] if as_meant(status)),
+                "{end:?}: {seen:?}"
+            );
         }
     }
 

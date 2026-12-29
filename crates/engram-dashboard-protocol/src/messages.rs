@@ -51,7 +51,8 @@ pub enum AgentCommand {
         #[ts(type = "string")]
         agent_id: AgentId,
         request_id: RequestId,
-        /// Leave an agent that works alone: its turn runs, or an input waits to be sent and the queue is not stopped by an error. Absent = `false`.
+        /// Leave an agent that works alone: its turn runs, or an input waits to be sent and the queue is not stopped by an error, or it is a
+        /// terminal agent whose output says it works. Absent = `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         unless_working: bool,

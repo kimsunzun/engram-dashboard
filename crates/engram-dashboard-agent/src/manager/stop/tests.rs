@@ -400,8 +400,8 @@ fn a_terminal_that_ended_while_it_said_it_works_does_not_work() {
             "the child did not end"
         );
         assert!(
-            terminal.session.holds_work(),
-            "premise: its last report stands"
+            !terminal.session.holds_work(),
+            "its last report outlived it"
         );
         assert!(!terminal.manager.is_working(&terminal.session));
         assert_eq!(terminal.stop(), StopOutcome::Stopped);
