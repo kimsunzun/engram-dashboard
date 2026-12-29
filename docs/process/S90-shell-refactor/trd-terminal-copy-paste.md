@@ -1,6 +1,6 @@
 # TRD - copy and paste in a terminal (S90 item 8, part 6)
 
-- Status: draft 3 · 2026-12-29 · ADR-0568 (the bar for a key; VS Code decides where products differ), ADR-0505, 0526 (keymap), 0513 (hidden confirmations), 0055 (LLM control), 0576 (none of its rules change)
+- Status: Implemented · 2026-12-30 · ADR-0584 · ADR-0568 (the bar for a key; VS Code decides where products differ), ADR-0505, 0526 (keymap), 0513 (hidden confirmations), 0055 (LLM control), 0576 (none of its rules change)
 - Sources: F = the fact search of 2026-12-29 (to be saved as `docs/research/terminal-copy-paste-2026-12-29.md` with this TRD); R = `focus-zoom-fullscreen-2026-12-28.md` F, `shortcut-precedents-2026-12-28.md` i. VS Code and Windows Terminal were read in source, nothing was run but the four shells of F 6.
 
 ## 1. What is wrong today
