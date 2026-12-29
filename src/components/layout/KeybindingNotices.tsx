@@ -1,51 +1,14 @@
-// The command-failure bands and the keymap's file band (failure-reporting rules a and c) — drawn on the notice layer (`NoticeOverlay`) of
-//   every window:
-//   - a failure band per key and command, or per command for a click (`keymap/keyFailures.ts`), closable; what a click's command left undone
-//     although it went through (`done`) has the same band, not worded as a failure;
-//   - the keybindings-file band while the loaded file is not applied (`newer` · `unusable` · `oversized` · `unreadable`) or rows of it
-//     were skipped. Closing it hides it until the shell publishes another snapshot (`rev`).
+// The keymap's file band (failure-reporting rule c) — drawn on the notice layer (`NoticeOverlay`) of every window while the loaded keybindings file is not
+//   applied (`newer` · `unusable` · `oversized` · `unreadable`) or rows of it were skipped. Closing it hides it until the shell publishes another
+//   snapshot (`rev`).
 
 import { useCallback, useState, useSyncExternalStore } from 'react'
 
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../../api/keybindingsClient'
-import { getCommand } from '../../commands/registry'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
-import { dismissKeyFailure, keyFailures, subscribeKeyFailures, type KeyFailure } from '../../keymap/keyFailures'
 import { userRowsOf } from '../../keymap/rows'
 import NoticeBand from './NoticeBand'
-
-function failureSentence({ key, commandId, message, done }: KeyFailure): string {
-  const command = getCommand(commandId)?.title() ?? commandId
-  if (done !== undefined && message !== null) return t('commandFailure.left', { command, item: done, left: message })
-  if (message === null) return key === null ? t('commandFailure.mayFinish', { command }) : t('keybindings.keyRunMayFinish', { key, command })
-  return key === null
-    ? t('commandFailure.failed', { command, error: message })
-    : t('keybindings.keyRunFailed', { key, command, error: message })
-}
-
-export function KeyFailureNotices() {
-  // ADR-0373: the command title and the sentence follow a language change while the band is open.
-  useLanguage()
-  const failures = useSyncExternalStore(subscribeKeyFailures, keyFailures)
-  return (
-    <>
-      {failures.map(f => (
-        <NoticeBand
-          key={f.id}
-          severity={f.message === null || f.done !== undefined ? 'warning' : 'danger'}
-          role="alert"
-          data-key-failure={f.commandId}
-          dismissLabel={f.key === null ? t('commandFailure.dismiss') : t('keybindings.dismissKeyRunFailed')}
-          onDismiss={() => dismissKeyFailure(f.id)}
-        >
-          {/* What was left undone has a line per file. */}
-          <span className="whitespace-pre-line">{failureSentence(f)}</span>
-        </NoticeBand>
-      ))}
-    </>
-  )
-}
 
 function fileSentence(snap: KeybindingsSnapshot): string | null {
   switch (snap.file) {

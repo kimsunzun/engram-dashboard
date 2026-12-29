@@ -7,7 +7,8 @@ import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { setLanguage, t } from '../../i18n'
 import { __resetKeyFailuresForTest, reportKeyFailure } from '../../keymap/keyFailures'
-import { KeybindingsFileNotice, KeyFailureNotices } from './KeybindingNotices'
+import { FailureNotices } from './FailureNotices'
+import { KeybindingsFileNotice } from './KeybindingNotices'
 import NoticeOverlay from './NoticeOverlay'
 
 beforeEach(() => {
@@ -21,9 +22,9 @@ afterEach(() => {
   act(() => setLanguage('en'))
 })
 
-describe('KeyFailureNotices', () => {
+describe('the command-failure bands', () => {
   it('one band per key and command, naming the key, the title and the error; a repeat updates it; ✕ closes it', () => {
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: 'first' }))
     act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: 'second' }))
     const bands = screen.getAllByRole('alert')
@@ -34,7 +35,7 @@ describe('KeyFailureNotices', () => {
   })
 
   it('a failure without a key (a click) names the command and the error, no shortcut; ✕ closes it', () => {
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: 'refused' }))
     expect(screen.getByRole('alert').firstElementChild?.textContent).toBe(
       t('commandFailure.failed', { command: t('tab.next'), error: 'refused' }),
@@ -48,7 +49,7 @@ describe('KeyFailureNotices', () => {
     ['ko', (command: string) => `b.md ${command}: left one\nleft two`],
   ] as const)('what a click left undone (%s): a warning band with its lines, which does not say it failed', (language, text) => {
     act(() => setLanguage(language))
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: 'left one\nleft two', done: 'b.md' }))
     const band = screen.getByRole('alert')
     expect(band.firstElementChild?.textContent).toBe(text(t('tab.next')))
@@ -59,7 +60,7 @@ describe('KeyFailureNotices', () => {
   // settings-ui rule 6: no answer is not a failure.
   it.each(['en', 'ko'] as const)('no answer (%s): a warning band says the command may still finish, for a click and a key; a later failure replaces it', language => {
     act(() => setLanguage(language))
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: null }))
     act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: null }))
     const bands = screen.getAllByRole('alert')
@@ -75,7 +76,7 @@ describe('KeyFailureNotices', () => {
 
   it('switching ui.language with a band open redraws the sentence and the command title in the new language', () => {
     act(() => setLanguage('en'))
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: 'boom' }))
     const english = t('keybindings.keyRunFailed', { key: 'Ctrl+Tab', command: t('tab.next'), error: 'boom' })
     expect(screen.getByRole('alert').firstElementChild?.textContent).toBe(english)
@@ -105,7 +106,7 @@ describe('the keymap bands on the notice layer', () => {
   it('a key-run failure is a danger band, the keybindings file a warning band', () => {
     render(
       <>
-        <KeyFailureNotices />
+        <FailureNotices />
         <KeybindingsFileNotice client={fakeKeybindingsClient({ rev: 3, file: 'newer', bindings: [] }).client} />
       </>,
     )

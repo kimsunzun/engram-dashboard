@@ -1,23 +1,51 @@
 // The failures of "Create agent" that no agent row can carry (failure-reporting rule a, ADR-0550 decision 1): the start was refused before the
 //   agent was saved — a preset that blocks the launch, a chat harness whose program is not installed — or no tree on screen shows the row
-//   of the one that was saved. A lost answer is kept here too, until the agent it may have made appears. Read by `components/layout/CreateFailureNotices.tsx` as bands of this window.
+//   of the one that was saved. A lost answer is kept here too, until the agent it may have made appears.
 
+import { LaunchRefusedError } from '../api/agentClient'
+import { t } from '../i18n'
 import { useAgentStore } from '../store/agentStore'
+import { showFailures, type FailureBand } from '../store/failureBandStore'
+import { blockReasonText } from './launchText'
+import { isNoAnswer } from './refusalCode'
 
 export interface CreateFailure {
   id: number
   /** Set for a lost answer: whether the agent has appeared after all. */
   made?: () => boolean
-  /** The rejection as it came — worded where shown, so it follows a language switch (ADR-0373). */
+  /** The rejection as it came. */
   error: unknown
 }
 
 let failures: readonly CreateFailure[] = []
 let lastId = 0
-const listeners = new Set<() => void>()
 
 /** The watch on the agent list — only while a lost answer is shown. */
 let unwatch: (() => void) | null = null
+
+// A launch block is written from its reasons, in the block window's words, as at a row; any other refusal in its own text.
+function sentence(error: unknown): string {
+  if (isNoAnswer(error)) return t('agentTree.createMayFinish')
+  const refused = error instanceof LaunchRefusedError ? error : null
+  const reasons = refused?.blocked?.reasons ?? []
+  const err =
+    reasons.length > 0
+      ? reasons.map(blockReasonText).join(t('agentTree.blockReasonSeparator'))
+      : error instanceof Error
+        ? error.message
+        : String(error)
+  return refused?.createdAgentId != null ? t('agentTree.createdNotStarted', { err }) : t('agentTree.createFailed', { err })
+}
+
+const bandOf = ({ id, error }: CreateFailure): FailureBand => ({
+  id: String(id),
+  // A lost answer is no failure yet.
+  ...(isNoAnswer(error) ? { severity: 'warning', role: 'status' } : { severity: 'danger', role: 'alert' }),
+  words: () => sentence(error),
+  dismissLabel: () => t('agentTree.dismissCreateFailed'),
+  dismiss: () => set(failures.filter(failure => failure.id !== id)),
+  mark: { 'data-create-failure': '' },
+})
 
 function set(next: readonly CreateFailure[]): void {
   failures = next
@@ -27,7 +55,7 @@ function set(next: readonly CreateFailure[]): void {
     unwatch?.()
     unwatch = null
   }
-  for (const listener of [...listeners]) listener()
+  showFailures('create', next.map(bandOf))
 }
 
 function dropMade(): void {
@@ -40,23 +68,11 @@ export function reportCreateFailure(error: unknown, made?: () => boolean): void 
   if (made?.() !== true) set([...failures, { id: ++lastId, error, ...(made && { made }) }])
 }
 
-export function dismissCreateFailure(id: number): void {
-  set(failures.filter(failure => failure.id !== id))
-}
-
 /** A new try is on its way — what the last one came to is no news any more. */
 export function clearCreateFailures(): void {
   if (failures.length > 0) set([])
 }
 
-/** `useSyncExternalStore` pair — the array identity changes only on a change. */
 export function createFailures(): readonly CreateFailure[] {
   return failures
-}
-
-export function subscribeCreateFailures(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
 }

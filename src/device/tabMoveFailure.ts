@@ -1,32 +1,23 @@
-// The last move of a tab's menu that was refused (failure-reporting rule a: the menu is gone by then, so it is told on a band). Drawn by
-//   `TabMoveNotice.tsx`; the next move takes it away.
+// The band of the last move of a tab's menu that was refused (failure-reporting rule a: the menu is gone by then); the next move takes it away.
 
-let failure: string | null = null
-const listeners = new Set<() => void>()
-
-function set(next: string | null): void {
-  if (next === failure) return
-  failure = next
-  for (const listener of [...listeners]) listener()
-}
+import { t } from '../i18n'
+import { showFailures } from '../store/failureBandStore'
 
 /** `why` = the shell's own sentence. */
 export function reportTabMoveFailure(why: string): void {
-  set(why)
+  showFailures('tabMove', [
+    {
+      id: 'last',
+      severity: 'danger',
+      role: 'alert',
+      words: () => t('touch.tabMoveFailed', { err: why }),
+      dismissLabel: () => t('touch.dismissTabMoveFailed'),
+      dismiss: clearTabMoveFailure,
+      mark: { 'data-tab-move-failure': '' },
+    },
+  ])
 }
 
 export function clearTabMoveFailure(): void {
-  set(null)
-}
-
-/** `useSyncExternalStore` pair. */
-export function tabMoveFailure(): string | null {
-  return failure
-}
-
-export function subscribeTabMoveFailure(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  showFailures('tabMove', [])
 }
