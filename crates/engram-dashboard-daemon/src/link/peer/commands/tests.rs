@@ -12,8 +12,9 @@ use serde_json::{json, Value};
 use super::*;
 use crate::ask_user::fakes::{eventually, FakeApp, FakeDialogs, FakeLanguage, Shown};
 use crate::link::peer::identity::Unreadable;
+use crate::link::peer::runtime::BindFailure;
 use crate::link::peer::testing::{knock, not_started, pc, phone_knock, source, FakeOps};
-use crate::link::peer::trusted::NetworkSettings;
+use crate::link::peer::trusted::{BadValue, ListRefusal, NetworkSettings};
 
 mod phones;
 
@@ -583,6 +584,10 @@ fn a_new_key_answer_says_when_the_trusted_list_is_not_in_use() {
         (true, "until a human accepts the trusted list"),
     ] {
         for asked in [false, true] {
+            if asked && unverified {
+                // Nobody can approve it then (ADR-0586 decision 6).
+                continue;
+            }
             let rig = rig();
             rig.ops.with(|state| {
                 state.save_fails = true;
@@ -680,21 +685,17 @@ fn a_new_id_answer_names_the_operation_performed() {
     );
 }
 
-/// T-221: an approval of a new-key request whose operation changed since it was asked is refused (CONFLICT), applies nothing, and the
+/// T-221: an approval of a new-key request asked while this PC had another ID is refused (CONFLICT), applies nothing, and the
 ///   refusal names the request it is asked again as.
 #[test]
-fn approving_a_new_key_request_whose_operation_changed_asks_it_again() {
+fn approving_a_new_key_request_asked_under_another_id_asks_it_again() {
     let rig = rig();
-    rig.ops.with(|state| {
-        state.status = PeerStatus::AdoptOrFresh {
-            machines: vec!["m".to_string()],
-        }
-    });
     let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap()["request"]
         .as_str()
         .unwrap()
         .to_string();
-    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap();
+    let made = rig.ops.calls();
     let refused = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap_err();
     assert_eq!(refused.code(), ErrorCode::Conflict);
     let listed = run(&rig, LIST, json!({}), &human()).unwrap();
@@ -713,7 +714,7 @@ fn approving_a_new_key_request_whose_operation_changed_asks_it_again() {
         args_of(&refused),
         json!({ "reason": "reasked", "reask": "asked", "request": again })
     );
-    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+    assert_eq!(rig.ops.calls(), made, "no second new ID");
 }
 
 /// The refusal's arguments as one value — `null` when it carries none.
@@ -729,17 +730,18 @@ fn a_re_ask_refusal_names_its_outcome_and_the_request() {
         Ok(Requested {
             id: "r7".to_string(),
             existing,
+            waits_for_ready: false,
         })
     };
     assert_eq!(
-        args_of(&reasked(Moved::Key(KeyChange::NewKey), asked(false))),
+        args_of(&reasked(Moved::Id, asked(false))),
         json!({ "reason": "reasked", "reask": "asked", "request": "r7" })
     );
     assert_eq!(
-        args_of(&reasked(Moved::Key(KeyChange::Fresh), asked(true))),
+        args_of(&reasked(Moved::Network, asked(true))),
         json!({ "reason": "reasked", "reask": "pending", "request": "r7" })
     );
-    let not_asked = reasked(Moved::Key(KeyChange::NewKey), Err(Refusal::Full));
+    let not_asked = reasked(Moved::Id, Err(Refusal::Full));
     assert_eq!(not_asked.code(), ErrorCode::Conflict);
     assert_eq!(
         args_of(&not_asked),
@@ -829,6 +831,7 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
             "addresses",
             "endpoint",
             "endpoint_error",
+            "endpoint_reason",
             "id",
             "knocks",
             "name",
@@ -839,6 +842,7 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
             "phones",
             "reason",
             "requests",
+            "retrying",
             "state"
         ]
     );
@@ -923,7 +927,8 @@ fn peer_list_names_each_state_that_needs_a_human() {
     }
     rig.ops.with(|state| {
         state.status = PeerStatus::Ready;
-        state.endpoint = EndpointView::Error(EndpointError::HelperRefused("bad host".to_string()));
+        let bad = BadValue::new(Field::AddressLookup, "bad host");
+        state.endpoint = EndpointView::Error(EndpointError::HelperRefused(bad));
     });
     let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
     assert_eq!(listed["endpoint"], "error");
@@ -1115,39 +1120,323 @@ fn approve_with_start_fresh_answers_the_adopt_request() {
     assert!(rig.ops.calls().contains(&"startFresh".to_string()));
 }
 
-/// ADR-0549 d6: `actions` says a question was put off — still listed and marked as long as it comes back, gone once it is not asked
-///   again this run.
+/// ADR-0586 d3: the row and `actions` say which of the two a question put off is; it stays listed and named either way.
 #[test]
-fn actions_say_when_the_user_put_the_question_off() {
+fn a_question_put_off_is_listed_with_its_word_and_actions_say_so() {
+    let adopt = PeerStatus::AdoptOrFresh {
+        machines: vec!["m".to_string()],
+    };
+    for (status, no, outcome, word, says) in [
+        (
+            PeerStatus::ListChangedOutside,
+            json!({}),
+            "put_off",
+            "later",
+            "after about 10 minutes",
+        ),
+        (
+            PeerStatus::ListChangedOutside,
+            json!({ "stop_asking": true }),
+            "denied",
+            "run",
+            "until the daemon restarts",
+        ),
+        (
+            adopt,
+            json!({}),
+            "denied",
+            "run",
+            "until the daemon restarts",
+        ),
+    ] {
+        let rig = rig();
+        rig.ops.with(|state| state.status = status.clone());
+        rig.commands.approvals.sync();
+        let listed = || run(&rig, LIST, json!({}), &human()).unwrap();
+        let request = listed()["requests"][0]["request"].clone();
+        assert_eq!(listed()["requests"][0]["put_off"], Value::Null);
+        assert!(!listed()["actions"]
+            .to_string()
+            .contains("put the question off"));
+
+        let mut args = no;
+        args["request"] = request.clone();
+        let answer = run(&rig, DENY, args, &human()).unwrap();
+        assert_eq!(answer["outcome"], outcome);
+        assert!(
+            answer["message"].as_str().unwrap().contains(says),
+            "{answer}"
+        );
+        let row = &listed()["requests"][0];
+        assert_eq!((&row["request"], &row["put_off"]), (&request, &json!(word)));
+        let actions = listed()["actions"].to_string();
+        assert!(actions.contains("put the question off"), "{actions}");
+        assert!(actions.contains(says), "{actions}");
+        assert!(actions.contains(request.as_str().unwrap()), "{actions}");
+    }
+}
+
+/// ADR-0586 d6: an agent hears that its request waits for the state, `peer.list` says so, and an approval is refused for the state with the request
+///   still there.
+#[test]
+fn a_request_the_state_blocks_is_said_to_wait_for_it() {
     let rig = rig();
     rig.ops
         .with(|state| state.status = PeerStatus::ListChangedOutside);
-    rig.commands.approvals.sync_state(&rig.ops.snapshot());
-    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
-    let request = listed["requests"][0]["request"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(listed["actions"].to_string().contains(&request));
-    run(&rig, DENY, json!({ "request": request }), &human()).unwrap();
-    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    rig.commands.approvals.sync();
+    let asked = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    assert_eq!(asked["outcome"], "requested");
+    let message = asked["message"].as_str().unwrap();
+    assert!(
+        message.contains("once the peer state is ready"),
+        "{message}"
+    );
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    let row = &listed["requests"][1];
+    assert_eq!(
+        (&row["request"], &row["waits_for_ready"]),
+        (&asked["request"], &json!(true))
+    );
+    assert_eq!(listed["requests"][0]["waits_for_ready"], false);
     let actions = listed["actions"].to_string();
-    assert!(actions.contains("put the question off"), "{actions}");
-    assert!(actions.contains("after about 10 minutes"), "{actions}");
-    assert_eq!(listed["requests"][0]["request"], request);
-    assert_eq!(listed["requests"][0]["put_off"], true);
-    run(
-        &rig,
-        DENY,
-        json!({ "request": request, "stop_asking": true }),
-        &human(),
-    )
-    .unwrap();
-    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
-    assert_eq!(listed["requests"], json!([]));
-    let actions = listed["actions"].to_string();
-    assert!(actions.contains("for this run"), "{actions}");
-    assert!(!actions.contains(&request), "{actions}");
+    assert!(
+        actions.contains("1 request(s) from agents are not shown to the user yet"),
+        "{actions}"
+    );
+    assert!(!actions.contains("wait for a human's answer"), "{actions}");
+
+    let args = json!({ "request": asked["request"] });
+    let refused = run(&rig, APPROVE, args.clone(), &human()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert_eq!(
+        args_of(&refused),
+        json!({ "reason": "blocked", "state": "list_changed_outside" })
+    );
+    assert_eq!(
+        run(&rig, DENY, args, &human()).unwrap()["outcome"],
+        "denied"
+    );
+}
+
+/// The refusal of `command` with `args`, called by a person.
+fn refusal(rig: &Rig, command: &str, args: Value) -> CommandError {
+    run(rig, command, args.clone(), &human()).expect_err(&format!("{command} {args}"))
+}
+
+/// ADR-0586 d4: every change a blocked state refuses says so with the state's word.
+#[test]
+fn reason_blocked_names_the_state() {
+    let newer = || PeerStatus::ListRefused(ListRefusal::Newer { found: 9 });
+    for (status, word) in [
+        (PeerStatus::ListChangedOutside, "list_changed_outside"),
+        (PeerStatus::ListCorrupt("bad".to_string()), "list_corrupt"),
+        (PeerStatus::IdentityInUse, "identity_in_use"),
+        (newer(), "list_refused"),
+    ] {
+        let rig = rig();
+        office(&rig);
+        rig.ops.with(|state| {
+            state.status = status.clone();
+            state.network_unknown = status == newer();
+        });
+        for (command, args) in [
+            (ADD, json!({ "id": id_text(0x22), "name": "laptop" })),
+            (EDIT, json!({ "name": "office", "address": "none" })),
+            (SET_NETWORK, json!({ "lan": true })),
+            (PHONE_ADD, json!({ "id": id_text(0x33), "name": "pixel" })),
+        ] {
+            let refused = refusal(&rig, command, args);
+            assert_eq!(refused.code(), ErrorCode::Conflict, "{command}");
+            assert_eq!(
+                args_of(&refused),
+                json!({ "reason": "blocked", "state": word }),
+                "{command}"
+            );
+        }
+    }
+}
+
+/// ADR-0586 d4: a value its field's own rule refuses names the field — also a value the arguments' parse refuses, for a person and an agent.
+#[test]
+fn reason_bad_value_names_the_field() {
+    let id = || id_text(0x22);
+    let cases = [
+        (SET_NETWORK, json!({ "relay": "ftp://x" }), "relay"),
+        (
+            SET_NETWORK,
+            json!({ "relay": "https://xn--a.example" }),
+            "relay",
+        ),
+        (SET_NETWORK, json!({ "relay": 5 }), "relay"),
+        (
+            SET_NETWORK,
+            json!({ "address_lookup": "nowhere" }),
+            "address_lookup",
+        ),
+        (
+            SET_NETWORK,
+            json!({ "address_lookup": "https://xn--a.example" }),
+            "address_lookup",
+        ),
+        (SET_NETWORK, json!({ "port": "70000" }), "port"),
+        (SET_NETWORK, json!({ "port": 47120 }), "port"),
+        (SET_NETWORK, json!({ "lan_name": "two words" }), "lan_name"),
+        (ADD, json!({ "id": id(), "name": "a@b" }), "name"),
+        (ADD, json!({ "id": id(), "name": null }), "name"),
+        (EDIT, json!({ "name": "office", "new_name": "a b" }), "name"),
+        (
+            EDIT,
+            json!({ "name": "office", "address": "10.0.0.5" }),
+            "address",
+        ),
+        (
+            ADD,
+            json!({ "id": id(), "name": "x", "address": ["10.0.0.5:1"] }),
+            "address",
+        ),
+    ];
+    for (command, args, field) in cases {
+        for caller in [human(), agent()] {
+            let rig = rig();
+            office(&rig);
+            let refused = run(&rig, command, args.clone(), &caller).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
+            assert_eq!(
+                args_of(&refused),
+                json!({ "reason": "bad_value", "field": field }),
+                "{command} {args} {caller:?}"
+            );
+        }
+    }
+    for (command, args) in [
+        (PHONE_ADD, json!({ "id": id(), "name": " " })),
+        (PHONE_ADD, json!({ "id": id(), "name": 5 })),
+        (PHONE_RENAME, json!({ "name": "pixel", "new_name": "a@b" })),
+    ] {
+        let rig = rig();
+        rig.ops.with(|state| state.phones.push(pixel()));
+        assert_eq!(
+            args_of(&refusal(&rig, command, args)),
+            json!({ "reason": "bad_value", "field": "name" })
+        );
+    }
+    // No field's rule: the ID, and a switch.
+    let rig = rig();
+    for args in [
+        json!({ "id": "x", "name": "y" }),
+        json!({ "id": 5, "name": "y" }),
+    ] {
+        assert_eq!(args_of(&refusal(&rig, ADD, args)), Value::Null);
+    }
+    let refused = refusal(&rig, SET_NETWORK, json!({ "lan": "maybe" }));
+    assert_eq!(args_of(&refused), Value::Null);
+}
+
+fn pixel() -> crate::link::peer::trusted::TrustedPhone {
+    crate::link::peer::trusted::TrustedPhone {
+        id: pc(0x33),
+        name: "pixel".to_string(),
+    }
+}
+
+/// ADR-0586 d4: what stands against an entry — its name, its ID, or that the ID is this PC's own — with what kind of entry it is about.
+#[test]
+fn reasons_name_taken_already_listed_and_own_id_carry_the_kind() {
+    let rig = rig();
+    office(&rig);
+    rig.ops.with(|state| state.phones.push(pixel()));
+    let mut cases = Vec::new();
+    for (id, name, reason, kind) in [
+        (0x22, "OFFICE", "name_taken", "pc"),
+        (0x11, "other", "already_listed", "pc"),
+        (0x33, "other", "already_listed", "phone"),
+        (0xAA, "me", "own_id", "pc"),
+    ] {
+        cases.push((ADD, id, name, reason, kind));
+    }
+    for (id, name, reason, kind) in [
+        (0x22, "PIXEL", "name_taken", "phone"),
+        (0x33, "other", "already_listed", "phone"),
+        (0x11, "other", "already_listed", "pc"),
+        (0xAA, "me", "own_id", "phone"),
+    ] {
+        cases.push((PHONE_ADD, id, name, reason, kind));
+    }
+    for (command, id, name, reason, kind) in cases {
+        let refused = refusal(&rig, command, json!({ "id": id_text(id), "name": name }));
+        assert_eq!(
+            args_of(&refused),
+            json!({ "reason": reason, "kind": kind }),
+            "{command} {name}"
+        );
+    }
+}
+
+/// ADR-0586 d4: a save the file refuses while the state is ready keeps why; a redial the runtime did not take in time says so.
+#[test]
+fn reasons_list_not_writable_and_link_busy() {
+    let rig = rig();
+    office(&rig);
+    rig.ops.with(|state| {
+        state.not_writable = true;
+        state.redial = Err(PeerError::Blocked(Blocked::Busy));
+    });
+    let unsaved = refusal(&rig, ADD, json!({ "id": id_text(0x22), "name": "laptop" }));
+    assert_eq!(args_of(&unsaved), json!({ "reason": "list_not_writable" }));
+    assert!(unsaved.message().contains("a newer Engram"));
+    let busy = refusal(&rig, REDIAL, json!({ "name": "office" }));
+    assert_eq!(busy.code(), ErrorCode::Conflict);
+    assert_eq!(args_of(&busy), json!({ "reason": "link_busy" }));
+}
+
+/// The refusals without a reason keep code and text.
+#[test]
+fn a_refusal_of_another_kind_carries_no_reason() {
+    for e in [
+        PeerError::Blocked(Blocked::Other("w".to_string())),
+        PeerError::Conflict("w".to_string()),
+        PeerError::Invalid(Invalid::Other("w".to_string())),
+    ] {
+        let refused = refused(e);
+        assert_eq!((args_of(&refused), refused.message()), (Value::Null, "w"));
+    }
+}
+
+/// ADR-0586 d4: the endpoint's failure goes with its reason where the types say it; `retrying` says whether the daemon tries again.
+#[test]
+fn peer_list_says_why_the_endpoint_does_not_run_and_whether_the_state_is_retried() {
+    let bind = |port_in_use| {
+        EndpointError::Bind(BindFailure {
+            why: "no".to_string(),
+            port_in_use,
+        })
+    };
+    let refused = |field| EndpointError::HelperRefused(BadValue::new(field, "no"));
+    for (error, reason) in [
+        (
+            refused(Field::Relay),
+            json!({ "reason": "bad_server", "field": "relay", "port": null }),
+        ),
+        (
+            refused(Field::AddressLookup),
+            json!({ "reason": "bad_server", "field": "address_lookup", "port": null }),
+        ),
+        (
+            bind(Some(47120)),
+            json!({ "reason": "port_in_use", "field": null, "port": 47120 }),
+        ),
+        (bind(None), Value::Null),
+    ] {
+        let rig = rig();
+        rig.ops.with(|state| {
+            state.endpoint = EndpointView::Error(error);
+            state.retrying = reason.is_null();
+        });
+        let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+        assert_eq!(listed["endpoint_reason"], reason);
+        assert!(listed["endpoint_error"].is_string());
+        assert_eq!(listed["retrying"], reason.is_null());
+    }
 }
 
 /// "Later" does not answer "denied", and an answer that names the asking before it is refused with a reason, whichever command brings
@@ -1172,7 +1461,7 @@ fn an_answer_names_the_asking_it_saw_and_later_is_not_a_deny() {
         assert_eq!(refused.code(), ErrorCode::Conflict);
         assert_eq!(args_of(&refused), json!({ "reason": "question_changed" }));
     }
-    assert_eq!(row()["put_off"], true, "still as it was");
+    assert_eq!(row()["put_off"], "later", "still as it was");
     run(
         &rig,
         APPROVE,
@@ -1271,6 +1560,10 @@ fn a_network_request_is_refused_while_the_settings_are_unknown() {
             "{}",
             refused.message()
         );
+        assert_eq!(
+            args_of(&refused),
+            json!({ "reason": "blocked", "state": "list_refused" })
+        );
     }
     assert!(run(&rig, LIST, json!({}), &agent()).unwrap()["requests"]
         .as_array()
@@ -1353,6 +1646,7 @@ fn peer_list_shows_each_pcs_agents_and_leaves_them_out_on_request() {
 fn the_app_state_serializes_like_the_peer_list_answer() {
     let ok = PeerListOk {
         state: "ready".to_string(),
+        retrying: true,
         reason: Some("r".to_string()),
         id: Some("id".to_string()),
         addresses: vec!["10.0.0.2:47120".to_string()],
@@ -1371,6 +1665,11 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
         name: Some("office".to_string()),
         endpoint: "up".to_string(),
         endpoint_error: Some("e".to_string()),
+        endpoint_reason: Some(PeerEndpointReason {
+            reason: "er".to_string(),
+            field: Some("ef".to_string()),
+            port: Some(3),
+        }),
         pcs: vec![PeerPcRow {
             id: "p".to_string(),
             name: "office".to_string(),
@@ -1433,7 +1732,8 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
                 value: "dv".to_string(),
             }],
             compare_id: Some("ci".to_string()),
-            put_off: true,
+            put_off: Some("later".to_string()),
+            waits_for_ready: true,
             presentation: Some(9),
             takes_yes: false,
         }],

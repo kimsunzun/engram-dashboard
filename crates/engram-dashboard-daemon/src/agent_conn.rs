@@ -1341,6 +1341,7 @@ mod tests {
         fn state(&self, _: crate::peer_state::Reader) -> engram_dashboard_protocol::PeerState {
             engram_dashboard_protocol::PeerState {
                 state: "ready".into(),
+                retrying: false,
                 reason: None,
                 id: Some("me".into()),
                 addresses: vec![],
@@ -1348,6 +1349,7 @@ mod tests {
                 name: None,
                 endpoint: "off".into(),
                 endpoint_error: None,
+                endpoint_reason: None,
                 pcs: vec![],
                 knocks: vec![],
                 phone_access: false,

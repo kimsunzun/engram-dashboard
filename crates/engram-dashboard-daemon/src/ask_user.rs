@@ -10,39 +10,47 @@
 //!   question.
 //!
 //! Rules (who guarantees what):
-//! - ★Two pickers, one pacing★ (ADR-0468 d3): the dialog thread picks for the OS dialog, the app picker for the app's one slot. At most
-//!   one question per kind is picked to show per [`DIALOG_RATE`] across both routes — the kind's clock is charged when either picks
-//!   one (a dialog that then fails to show, no desktop or an error, included; its retry waits on that charge); the rest queue, oldest
-//!   first.
+//! - ★Two pickers, each with its pace★ (ADR-0586 decision 7): the dialog thread picks for the OS dialog, the app picker for the app's one slot,
+//!   both the oldest question first.
+//!   - The dialog: at most one question per kind per [`DIALOG_RATE`]. The kind's clock is charged when either picker takes one (a dialog that
+//!     then fails to show, no desktop or an error, included; its retry waits on that charge).
+//!   - The app: ★what agents ask comes in sets★ ([`Question::by_agent`]). When a question comes up there and no set runs, all agents' questions
+//!     open at that moment are the set: they follow each other at once, and nothing is added to it. Once a question of it was withdrawn, no
+//!     new set begins for [`AGENT_PAUSE`], whatever the kinds — so an agent that asks again after every answer does not lock the window. The
+//!     clock of the dialog does not count here. A question no agent can make is in no set and waits for nothing but the slot.
 //! - The dialog thread: one dialog at a time, on this module's own thread — never on the daemon's async tasks (the platform call blocks
 //!   until the user ends it). The asker's answer callback runs on that thread, outside this module's lock — never after
 //!   [`AskUser::stop`] began.
-//! - The app picker: its own tokio task and rate timer, so it picks while the dialog thread blocks, and whatever the dialog's state (no
+//! - The app picker: its own tokio task and timer, so it picks while the dialog thread blocks, and whatever the dialog's state (no
 //!   desktop, failing). Its question stays shown until it is answered, withdrawn or the route drops, or a dialog shows it (the dialog
-//!   thread takes it from the app slot when it picks it). It never picks the question a dialog shows; that one becomes eligible for the
-//!   app when its dialog ends without consuming it (no desktop, an error). Every change of the app-shown question calls the asker's
+//!   thread takes it from the app slot when it picks it). It never picks a question whose answer a dialog awaits; that one becomes eligible for
+//!   the app when its dialog ends without consuming it (no desktop, an error). Every change of the app-shown question calls the asker's
 //!   shown-set callback, outside this module's lock — on that task, or on the dialog thread when a dialog takes the app's question.
+//! - ★A dialog that only tells★ ([`Question::dialog_only_tells`], ADR-0586 decision 8): it takes no answer. Closing it leaves the question open for
+//!   the app, and no dialog shows a question of that kind again in this run.
 //! - While the app takes the questions no new dialog opens, however long a question waits there (ADR-0410 d2 — one buried behind other
-//!   windows is the user's to find); a dialog already open stays — whichever answer comes first wins, because the asker consumes its
-//!   question atomically. When the app stops taking them (the app calls [`AskUser::route_changed`], which goes through this module's
+//!   windows is the user's to find). A dialog already open stays — whichever answer comes first wins, because the asker consumes its
+//!   question atomically — but for one that only tells, which is dismissed. When the app stops taking them (the app calls [`AskUser::route_changed`], which goes through this module's
 //!   lock so neither picker can read the old route and then miss the wake-up), the app slot is released and open questions go to the
-//!   dialog — the one the app showed when its kind's clock allows, up to [`DIALOG_RATE`] later (accepted, ADR-0468 d5).
+//!   dialog — the one the app showed when its kind's clock allows, up to [`DIALOG_RATE`] later (accepted, ADR-0468 d5). A set ends with the route; the
+//!   pause after it does not.
 //! - A dialog shows the oldest question it may show and says how many others it could show wait; its answer applies to the question
 //!   shown only.
 //! - ★Every question may take either route★ (ADR-0507 decision 1): there is no app-only question — a question that must stay off the OS
-//!   dialog needs a new decision.
+//!   dialog needs a new decision. The dialog that only tells is one (ADR-0586 decision 8).
+//! - ★The asker can take a question back unanswered★ ([`AskUser::recall`]), to ask it again later: that is no answer, so it begins no pause.
 //! - A dialog whose question is withdrawn (answered in the app, expired, no longer asked) is dismissed; where the platform cannot close
 //!   it, it is left stale and its answer is ignored.
 //! - No desktop (session 0, a non-interactive window station): no dialog is tried again this run; questions wait for the app. A dialog
 //!   that cannot be shown is retried after [`DIALOG_RATE`]; the first failure of a run is a warning, the ones after it until a dialog
 //!   shows are not.
-//! - Closing the dialog without choosing counts as its default choice, deny.
+//! - Closing a dialog that takes an answer without choosing counts as its default choice, deny.
 //! - The language is read when a dialog is about to show ([`LanguageSource`] — the user's `ui.language` as the shell last told the
 //!   daemon; English until it does), so a change applies to the next dialog.
 
-// ADR-0394, ADR-0372, ADR-0410, ADR-0468, ADR-0507
+// ADR-0394, ADR-0372, ADR-0410, ADR-0468, ADR-0507, ADR-0586
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -55,11 +63,14 @@ use engram_dashboard_platform::approval::{
 use engram_dashboard_transport::Clock;
 use tokio::sync::Notify;
 
-// ADR-0467: with no agent deny cooldown left, this per-kind rate alone bounds how often an agent loop puts a question in front of the
-//   user (`agent.new` evades a per-agent guard, ADR-0394) — so both pickers charge and read the one clock per kind (ADR-0468 d3). The
-//   app's request list shows every request at once: agent requests capped by `MAX_PENDING`, plus the system questions.
-/// At most one question per kind is picked to show — OS dialog or app popup — this often.
+// ADR-0467: with no agent deny cooldown left, this rate on the dialog and [`AGENT_PAUSE`] in the app alone bound how often an agent loop puts a
+//   question in front of the user (`agent.new` evades a per-agent guard, ADR-0394).
+/// At most one question per kind is shown in an OS dialog this often.
 pub(crate) const DIALOG_RATE: Duration = Duration::from_secs(60);
+// ADR-0586 decision 7: ★a gap an agent cannot fill★ — it counts for all kinds together, and from the last question of a set that
+//   was answered in the app, written anew or expired ([`AskUser::withdraw`]) — not from one taken back ([`AskUser::recall`]) or answered in a dialog.
+/// No agent's question comes up in the app for this long after the last one of a set.
+pub(crate) const AGENT_PAUSE: Duration = Duration::from_secs(60);
 /// [`AskUser::stop`] waits at most this for the dialog thread to end (it may be applying an answer the user gave just before).
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
@@ -111,8 +122,12 @@ pub(crate) struct QuestionText {
 /// One question, every word written by the asker in each UI language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Question {
-    /// The rate-limit key — one pick to show per kind per [`DIALOG_RATE`], on either route.
+    /// The dialog's rate-limit key — one pick to show per kind per [`DIALOG_RATE`].
     pub(crate) kind: &'static str,
+    /// An agent asks, so it can ask again after every answer — it comes up in the app in a set only (module head).
+    pub(crate) by_agent: bool,
+    /// The dialog tells where to answer and takes no answer itself (module head). ★The same for every question of a kind★.
+    pub(crate) dialog_only_tells: bool,
     pub(crate) en: QuestionText,
     pub(crate) ko: QuestionText,
 }
@@ -228,8 +243,15 @@ struct State {
     shown: Option<(QuestionId, Arc<Closer>)>,
     /// The question the app shows — its one slot, apart from the dialog's.
     app_shown: Option<QuestionId>,
-    /// When a question of each kind was last picked to show, on either route — whether its dialog then showed or not.
+    /// When a question of each kind was last picked to show, on either route — whether its dialog then showed or not. Only the dialog's picks
+    ///   wait on it.
     last_shown: HashMap<&'static str, Instant>,
+    /// The agents' questions still to come up in the app one after another (module head). Empty = no set runs.
+    app_set: BTreeSet<QuestionId>,
+    /// When a question of a set was last withdrawn — [`AGENT_PAUSE`] counts from it.
+    last_left: Option<Instant>,
+    /// The kinds whose dialog, one that only tells, the user closed in this run.
+    told: HashSet<&'static str>,
     no_desktop: bool,
     /// A dialog failed to show and no dialog has shown since — later failures are not warned again.
     failing: bool,
@@ -299,8 +321,15 @@ impl AskUser {
 
     /// Opens a question. Re-asking an open id replaces its text (a dialog already showing it keeps the old text).
     pub(crate) fn ask(&self, id: QuestionId, question: Question) {
+        self.ask_together([(id, question)]);
+    }
+
+    /// Opens several questions as [`AskUser::ask`] does one. ★In one step★: no pick comes between them, so what agents ask in it is one set (module head) —
+    ///   opened one by one, a set of the first alone could begin, and the rest waits out the pause after it.
+    // ADR-0586 decision 7
+    pub(crate) fn ask_together(&self, questions: impl IntoIterator<Item = (QuestionId, Question)>) {
         let mut state = lock(&self.shared.state);
-        state.open.insert(id, question);
+        state.open.extend(questions);
         self.shared.signal(&mut state);
     }
 
@@ -308,24 +337,36 @@ impl AskUser {
     ///   dismissed.
     pub(crate) fn withdraw(&self, id: QuestionId) {
         let mut state = lock(&self.shared.state);
-        state.open.remove(&id);
-        if let Some((shown, closer)) = &state.shown {
-            if *shown == id {
-                if let Err(e) = closer.dismiss() {
-                    tracing::warn!(
-                        question = id,
-                        "an approval dialog whose question was answered elsewhere could not be closed — it stays open as stale and its answer is ignored: {e}"
-                    );
-                }
-            }
+        if state.app_set.contains(&id) {
+            state.last_left = Some(self.shared.clock.now());
         }
-        self.shared.signal(&mut state);
+        self.shared.close(&mut state, id);
+    }
+
+    /// Takes a question back unanswered, to be asked again under a new id: as [`AskUser::withdraw`], but the pause after a set does not begin with it.
+    ///   ★Never for something an agent can bring about★, or it keeps its questions up without a gap.
+    // ADR-0586 decision 6
+    pub(crate) fn recall(&self, id: QuestionId) {
+        let mut state = lock(&self.shared.state);
+        self.shared.close(&mut state, id);
     }
 
     /// The app started or stopped taking the questions — routes the open questions again (the app slot is released and they go to the
     ///   dialog when it stopped). Recorded under the lock, so neither picker can read the old route and then miss this wake-up.
     pub(crate) fn route_changed(&self) {
         let mut state = lock(&self.shared.state);
+        if let Some((id, closer)) = &state.shown {
+            // ADR-0586 decision 8: it told where to answer, and the question is there now.
+            let tells = state.open.get(id).is_some_and(|q| q.dialog_only_tells);
+            if tells && self.shared.app.takes_questions() {
+                if let Err(e) = closer.dismiss() {
+                    tracing::warn!(
+                        question = id,
+                        "an approval dialog the app took over could not be closed — it stays open as stale: {e}"
+                    );
+                }
+            }
+        }
         self.shared.signal(&mut state);
     }
 
@@ -367,6 +408,12 @@ impl AskUser {
     #[cfg(test)]
     pub(crate) fn is_failing(&self) -> bool {
         lock(&self.shared.state).failing
+    }
+
+    /// The wake-ups signalled so far — every change of the open questions is one (tests).
+    #[cfg(test)]
+    pub(crate) fn wakes(&self) -> u64 {
+        lock(&self.shared.state).wakes
     }
 
     /// Whether a stop has begun (tests).
@@ -425,7 +472,11 @@ impl Shared {
                     }
                     let lang = self.language.language();
                     let text = question.text(lang);
-                    let body = with_waiting(&text.body, waiting, lang);
+                    let body = match question.dialog_only_tells {
+                        // ADR-0586 decision 8: one sentence and where to go.
+                        true => text.body.clone(),
+                        false => with_waiting(&text.body, waiting, lang),
+                    };
                     let shown = ApprovalQuestion {
                         title: &text.title,
                         heading: &text.heading,
@@ -448,6 +499,15 @@ impl Shared {
                         state.failing = false;
                     }
                     let answer = match result {
+                        Ok(
+                            ApprovalAnswer::Approve
+                            | ApprovalAnswer::Deny
+                            | ApprovalAnswer::Third
+                            | ApprovalAnswer::Closed,
+                        ) if question.dialog_only_tells => {
+                            state.told.insert(question.kind);
+                            None
+                        }
                         // Only a yes the dialog offered counts.
                         Ok(ApprovalAnswer::Approve) if text.approve.is_some() => {
                             Some(Answer::Approve)
@@ -510,13 +570,16 @@ impl Shared {
             return Next::Idle;
         }
         let now = self.clock.now();
-        let pick = oldest_due(state.open.iter(), &state.last_shown, now);
-        let (id, question) = match pick {
+        let showable = || {
+            let untold = |(_, q): &(&QuestionId, &Question)| !state.told.contains(q.kind);
+            state.open.iter().filter(untold)
+        };
+        let (id, question) = match oldest_due(showable(), &state.last_shown, now) {
             Ok((id, question)) => (id, question.clone()),
             Err(Some(at)) => return Next::WaitFor(at.saturating_duration_since(now)),
             Err(None) => return Next::Idle,
         };
-        let waiting = state.open.len() - 1;
+        let waiting = showable().count() - 1;
         let closer = Arc::new(Closer::default());
         state.last_shown.insert(question.kind, now);
         state.shown = Some((id, closer.clone()));
@@ -526,6 +589,8 @@ impl Shared {
         if app_released {
             state.app_shown = None;
         }
+        // Left in, a question the dialog consumes would keep that set running for good.
+        state.app_set.remove(&id);
         Next::Show {
             id,
             question,
@@ -533,6 +598,23 @@ impl Shared {
             closer,
             app_released,
         }
+    }
+
+    /// Takes a question out — of the open ones, of the running set and off its dialog.
+    fn close(&self, state: &mut State, id: QuestionId) {
+        state.open.remove(&id);
+        state.app_set.remove(&id);
+        if let Some((shown, closer)) = &state.shown {
+            if *shown == id {
+                if let Err(e) = closer.dismiss() {
+                    tracing::warn!(
+                        question = id,
+                        "an approval dialog whose question was closed elsewhere could not be closed — it stays open as stale and its answer is ignored: {e}"
+                    );
+                }
+            }
+        }
+        self.signal(state);
     }
 
     /// Wakes both pickers — under the lock, so a picker that read the state before this change is still to wait (the dialog thread's
@@ -544,7 +626,7 @@ impl Shared {
     }
 
     /// The app picker (module head): a pass after every change (`signal`) — a question asked or withdrawn, an answer, a route change, a
-    ///   release of the dialog slot — and at the next rate deadline of a question it holds back; until a stop begins.
+    ///   release of the dialog slot — and at the end of the pause while a question waits for it; until a stop begins.
     // ADR-0468 d3: its own task and timer — not behind the dialog thread, which blocks in `Dialogs::ask` and stops trying after no desktop.
     async fn pick_for_app(self: Arc<Self>) {
         loop {
@@ -588,16 +670,15 @@ impl Shared {
     }
 
     /// The app slot for now — under the lock (the app route is read here too). Returns whether the app-shown question changed, and when
-    ///   the first question held back by its kind's rate is due while the slot is free.
+    ///   the pause ends that keeps the agents' questions back while the slot is free.
     fn app_pick(&self, state: &mut State, now: Instant) -> (bool, Option<Instant>) {
         let before = state.app_shown;
         // `route_changed` wakes this picker on every change of the app's answer.
         if !self.app.takes_questions() {
             state.app_shown = None;
+            state.app_set.clear();
             return (before.is_some(), None);
         }
-        // ADR-0468 d3: never the question a dialog shows — the dialog keeps it open while it blocks; the release wakes this picker.
-        let dialog = state.shown.as_ref().map(|(id, _)| *id);
         // A question a dialog took is out of the app slot already (`Shared::next`).
         if let Some(id) = before {
             if state.open.contains_key(&id) {
@@ -605,26 +686,42 @@ impl Shared {
             }
             state.app_shown = None;
         }
-        let pick = oldest_due(
-            state.open.iter().filter(|(id, _)| Some(**id) != dialog),
-            &state.last_shown,
-            now,
-        );
-        let due = match pick {
-            Ok((id, question)) => {
-                let kind = question.kind;
-                state.last_shown.insert(kind, now);
-                state.app_shown = Some(id);
-                None
+        // ADR-0468 d3: never a question whose answer a dialog awaits — the dialog keeps it open while it blocks; the release wakes this picker.
+        let dialog = state.shown.as_ref().map(|(id, _)| *id);
+        let candidates: Vec<(QuestionId, bool)> = state
+            .open
+            .iter()
+            .filter(|(id, q)| Some(**id) != dialog || q.dialog_only_tells)
+            .map(|(id, q)| (*id, q.by_agent))
+            .collect();
+        let asked_by_agents = || candidates.iter().filter(|(_, by_agent)| *by_agent);
+        let mut pause_end = None;
+        if state.app_set.is_empty() {
+            pause_end = state
+                .last_left
+                .map(|left| left + AGENT_PAUSE)
+                .filter(|end| *end > now);
+            if pause_end.is_none() {
+                state.app_set = asked_by_agents().map(|(id, _)| *id).collect();
             }
-            Err(due) => due,
-        };
-        (state.app_shown != before, due)
+        }
+        let pick = candidates
+            .iter()
+            .find(|(id, by_agent)| !by_agent || state.app_set.contains(id));
+        if let Some((id, _)) = pick {
+            if let Some(question) = state.open.get(id) {
+                // ADR-0468 d5: should the app go before the answer, the dialog waits a minute from here.
+                state.last_shown.insert(question.kind, now);
+            }
+            state.app_shown = Some(*id);
+        }
+        let waits = state.app_shown.is_none() && asked_by_agents().next().is_some();
+        (state.app_shown != before, pause_end.filter(|_| waits))
     }
 }
 
 /// The oldest of `candidates` whose kind was last picked to show at least [`DIALOG_RATE`] ago — else when the first one held
-///   back is due (none held back: `None`). The one pacing both pickers share (ADR-0468 d3).
+///   back is due (none held back: `None`).
 fn oldest_due<'a>(
     candidates: impl Iterator<Item = (&'a QuestionId, &'a Question)>,
     last_shown: &HashMap<&'static str, Instant>,

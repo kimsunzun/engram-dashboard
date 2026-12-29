@@ -297,6 +297,7 @@ const DIALOGS: Row[] = [
         heading: 'Allow?',
         lines: ['Approving adds it.'],
         popup: true,
+        waits_for_ready: false,
       }
       act(() => usePeerStore.getState().receive(state({ requests: [asks] })))
     },

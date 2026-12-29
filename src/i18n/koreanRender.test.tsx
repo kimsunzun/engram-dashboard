@@ -226,6 +226,7 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
   const filled = o.filled === true
   return {
     state: filled ? 'list_changed_outside' : 'ready',
+    retrying: false,
     reason: null,
     id: id('a'),
     addresses: [],
@@ -244,6 +245,7 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
     name: 'desk-home',
     endpoint: filled ? 'error' : (o.endpoint ?? 'up'),
     endpoint_error: filled ? 'bind: 47120' : null,
+    endpoint_reason: null,
     pcs: filled
       ? ['online', 'refused', 'offline', 'version_mismatch'].map((online, i) => ({
           id: id(String(i)),
@@ -263,11 +265,11 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
           {
             request: 'r1', kind: 'add', summary: '', agent_id: '6f1c2a90-0000-4000-8000-000000000001', agent_name: '"builder"', origin: null,
             asked_at_ms: 0, expires_in_s: 100, title: 'Engram — 승인 필요', // hangul-ok
-            heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, // hangul-ok
+            heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, waits_for_ready: true, // hangul-ok
           },
           {
             request: 's1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
-            title: 'Engram — 승인 필요', heading: '신뢰 PC 목록을 받아들이시겠습니까?', lines: [], popup: false, // hangul-ok
+            title: 'Engram — 승인 필요', heading: '신뢰 PC 목록을 받아들이시겠습니까?', lines: [], popup: false, waits_for_ready: false, // hangul-ok
           },
         ]
       : [],

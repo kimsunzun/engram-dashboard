@@ -66,6 +66,7 @@ const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
 function state(over: Partial<PeerState> = {}): PeerState {
   return {
     state: 'ready',
+    retrying: false,
     reason: null,
     id: MY_ID,
     addresses: [],
@@ -84,6 +85,7 @@ function state(over: Partial<PeerState> = {}): PeerState {
     name: 'DESKTOP-1',
     endpoint: 'up',
     endpoint_error: null,
+    endpoint_reason: null,
     pcs: [],
     knocks: [],
     nearby: [],
@@ -117,6 +119,7 @@ function request(kind: string, over: Partial<PeerState['requests'][number]> = {}
     heading: 'Allow agent “builder” to add PC “office”?',
     lines: [`PC ID: ${groupId(PC_ID)}`, '', 'Approving adds it.'],
     popup: false,
+    waits_for_ready: false,
     ...over,
   }
 }
@@ -1123,11 +1126,20 @@ describe('requests to confirm and system questions', () => {
     const answers = () => within(cardOf('r1')).getAllByRole('button').map(b => b.textContent)
     expect(answers()).toEqual([t('peers.notThisRun'), t('peers.notNow'), t('peers.acceptList')])
     expect(cardOf('r1').textContent).not.toContain(t('pcLink.putOff'))
-    push(question({ put_off: true }))
+    push(question({ put_off: 'later' }))
     expect(answers()).toEqual([t('peers.notThisRun'), t('peers.acceptList')])
     expect(cardOf('r1').textContent).toContain(t('pcLink.putOff'))
     await click(within(cardOf('r1')).getByTestId('peers-not-this-run'))
     expect(sent('peer.deny')).toEqual([['peer.deny', { request: 'r1', stop_asking: true, presentation: 3 }]])
+  })
+
+  // ADR-0586 decision 3
+  it('a question silenced for the run stays on its card and does not say it will be asked again', async () => {
+    await mount(state({ requests: [request('acceptList', { agent_id: null, agent_name: null, put_off: 'run' })] }))
+    const card = cardOf('r1')
+    expect(within(card).queryByTestId('peers-later')).toBeNull()
+    expect(within(card).getByTestId('peers-accept')).toBeTruthy()
+    expect(card.textContent).not.toContain(t('pcLink.putOff'))
   })
 
   // The daemon draws a new number when the list changed again, and lists the question under the same request.
@@ -1189,7 +1201,7 @@ describe('requests to confirm and system questions', () => {
   it('"Later" is said as put off — the daemon answers put_off, not denied — and the question is listed again after that', async () => {
     const question = request('acceptList', { agent_id: null, agent_name: null, heading: 'Accept the list?' })
     await mount(state({ requests: [question] }))
-    const reply = holdCommand(state({ requests: [{ ...question, put_off: true }] }), 'peer.deny')
+    const reply = holdCommand(state({ requests: [{ ...question, put_off: 'later' }] }), 'peer.deny')
     await click(screen.getByTestId('peers-later'))
     await reply({ ok: { outcome: 'put_off', message: 'm' } })
     expect(document.querySelector('[data-ghost="r1"]')!.textContent).toContain(t('peers.answeredPutOff', { what: 'Accept the list?' }))

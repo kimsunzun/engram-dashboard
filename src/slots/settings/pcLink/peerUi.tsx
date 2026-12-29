@@ -240,10 +240,38 @@ const OP_HEAD = {
 const INPUT_OPS: ReadonlySet<string> = new Set<PeerOp>(['add', 'rename', 'setAddress', 'setAddressAfterRename', 'lanName', 'methods', 'phoneAdd', 'phoneRename'])
 
 /**
- * The daemon's refusal reasons (`args.reason`) this build words — the vocabulary on `refused()` in the daemon's peer commands; a new
- * word goes there and here together. A word not here, or on a code it does not go with, reads as no reason.
+ * The daemon's refusal reasons (`args.reason`) and the codes each goes with (`null` = any) — the vocabulary on `refused()` in the daemon's
+ * peer commands; a new word goes there and here together. A word not here, or on a code it does not go with, reads as no reason.
  */
-type RefusalReason = 'link_off' | 'link_down' | 'reasked' | 'applied_failed' | 'question_changed'
+// ADR-0586 decision 4: `blocked` carries `state`; `bad_value` `field`; `name_taken` · `already_listed` · `own_id` `kind` (pc | phone).
+type RefusalReason =
+  | 'link_off'
+  | 'link_down'
+  | 'link_busy'
+  | 'reasked'
+  | 'applied_failed'
+  | 'question_changed'
+  | 'blocked'
+  | 'list_not_writable'
+  | 'bad_value'
+  | 'name_taken'
+  | 'already_listed'
+  | 'own_id'
+
+const REASON_CODES: Record<RefusalReason, readonly string[] | null> = {
+  link_off: ['CONFLICT'],
+  link_down: ['CONFLICT'],
+  link_busy: ['CONFLICT'],
+  reasked: ['CONFLICT'],
+  applied_failed: null,
+  question_changed: ['CONFLICT'],
+  blocked: ['CONFLICT'],
+  list_not_writable: ['CONFLICT'],
+  bad_value: ['INVALID_ARGUMENT'],
+  name_taken: ['CONFLICT', 'INVALID_ARGUMENT'],
+  already_listed: ['CONFLICT', 'INVALID_ARGUMENT'],
+  own_id: ['INVALID_ARGUMENT'],
+}
 
 /** The heads of a `reasked` refusal by its `reask` outcome. */
 const REASK_HEAD = {
@@ -275,9 +303,10 @@ export function HeldBackText({ field, refused }: { field: HoldingField; refused:
 
 function reasonOf(refusal: Refusal): RefusalReason | undefined {
   const word = refusal.args?.reason
-  if (word === 'applied_failed') return word
-  if (refusal.code !== 'CONFLICT') return undefined
-  return word === 'link_off' || word === 'link_down' || word === 'reasked' || word === 'question_changed' ? word : undefined
+  if (typeof word !== 'string' || !Object.prototype.hasOwnProperty.call(REASON_CODES, word)) return undefined
+  const reason = word as RefusalReason
+  const codes = REASON_CODES[reason]
+  return codes === null || (refusal.code !== undefined && codes.includes(refusal.code)) ? reason : undefined
 }
 
 /** The answer named an asking that is not the one listed now — nothing was done. */
@@ -720,7 +749,9 @@ function ListedRequest({
     >
       <div ref={body}>
         <RequestBody request={request} />
-        {request.put_off === true && <p style={{ ...muted, margin: '7px 0 0' }}>{t('pcLink.putOff')}</p>}
+        {request.put_off != null && (
+          <p style={{ ...muted, margin: '7px 0 0' }}>{t(request.put_off === 'run' ? 'peers.notThisRun' : 'pcLink.putOff')}</p>
+        )}
       </div>
     </SettingsRow>
   )
@@ -957,7 +988,7 @@ export function RequestButtons({
             busyLabel={t('pcLink.saving')}
           />
         )}
-        {(asDialog || request.put_off !== true) && (
+        {(asDialog || request.put_off == null) && (
           <SendButton {...send('no', 'peers.deny')} {...no} testId="peers-later" label={t('peers.notNow')} busyLabel={t('pcLink.saving')} />
         )}
         <SendButton {...send('yes', 'peers.approve')} testId="peers-accept" label={t('peers.acceptList')} busyLabel={t('pcLink.accepting')} />

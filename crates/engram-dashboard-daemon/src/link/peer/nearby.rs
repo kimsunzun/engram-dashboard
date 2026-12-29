@@ -6,7 +6,8 @@
 //!   here (`approvals::text::visible`, [`MAX_LAN_NAME_BYTES`]) and are shown as text only, always beside the ID. Bounded: at most
 //!   [`MAX_NEARBY`] rows (the one heard from least recently goes first) and [`MAX_NEARBY_ADDRS`] addresses per row, so a host
 //!   announcing rotating keys or long address lists cannot grow it. This PC and listed PCs are filtered when it is read, not when it is
-//!   fed — a PC removed from the list shows here again without waiting for its next announcement.
+//!   fed — a PC removed from the list shows here at once if it has a row. A listed PC may have none, because it is dialed: the runtime asks the
+//!   LAN for its record when it is removed (`Actor::revoke`).
 
 // ADR-0465
 

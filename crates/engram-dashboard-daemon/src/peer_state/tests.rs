@@ -38,6 +38,7 @@ impl PeerStateSource for FakeSource {
         let n = self.builds.fetch_add(1, Ordering::SeqCst);
         PeerState {
             state: "ready".into(),
+            retrying: false,
             reason: None,
             id: Some(match reader {
                 Reader::App => format!("build-{n}"),
@@ -48,6 +49,7 @@ impl PeerStateSource for FakeSource {
             name: None,
             endpoint: "off".into(),
             endpoint_error: None,
+            endpoint_reason: None,
             pcs: vec![],
             knocks: vec![],
             phone_access: false,

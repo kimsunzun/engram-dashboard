@@ -656,6 +656,7 @@ fn a_method_switched_off_reaches_the_adapter_as_disabled_whatever_it_keeps() {
     let published = Published {
         status: PeerStatus::Ready,
         id: Some(PeerId::from_bytes([1; 32])),
+        keys_made: 0,
         peers: Vec::new(),
         phones: Vec::new(),
         saved_phones: BTreeMap::new(),
@@ -922,6 +923,7 @@ fn a_link_not_running_is_off_only_by_the_saved_settings() {
     let published = |status: PeerStatus, network: Option<NetworkSettings>| Published {
         status,
         id: Some(PeerId::from_bytes([1; 32])),
+        keys_made: 0,
         peers: Vec::new(),
         phones: Vec::new(),
         saved_phones: BTreeMap::new(),
@@ -1883,6 +1885,88 @@ async fn a_stored_helper_url_the_adapter_refuses_is_an_endpoint_error_never_a_fa
     a.stop().await;
 }
 
+/// ADR-0586 d4: a fixed port another socket holds is named; the reason is the OS's own, not read from the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fixed_port_another_program_holds_is_named() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let port = free_port();
+    let held = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    a.set_network(quiet(port)).unwrap();
+    let failed = wait_until(&a, "endpoint error", PATIENCE, |s| {
+        matches!(s.endpoint, EndpointView::Error(_))
+    })
+    .await;
+    let EndpointView::Error(EndpointError::Bind(failure)) = failed.endpoint else {
+        panic!("{:?}", failed.endpoint);
+    };
+    assert_eq!(failure.port_in_use, Some(port), "{failure:?}");
+    drop(held);
+    a.stop().await;
+}
+
+#[test]
+fn only_a_held_port_of_external_direct_is_named() {
+    let held = LinkError {
+        address_in_use: true,
+        ..LinkError::new("bind")
+    };
+    assert_eq!(BindFailure::of(&held, 47120).port_in_use, Some(47120));
+    assert_eq!(BindFailure::of(&held, 0).port_in_use, None);
+    let other = LinkError::new("address already in use");
+    assert_eq!(BindFailure::of(&other, 47120).port_in_use, None);
+}
+
+/// T-301: a listed PC is dialed when it is first heard, so the same network never reported it; taken off the list it is among the PCs nearby at once,
+///   without another announcement — and leaves it when its record expires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pc_first_heard_while_listed_is_nearby_once_it_is_removed() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let lan = adapter::PretendLan::default();
+    *lock(&a.core.pretend_lan) = Some(lan.clone());
+    a.set_network(NetworkSettings {
+        lan: true,
+        ..quiet(free_port())
+    })
+    .unwrap();
+    let laptop = PeerId::from_bytes(adapter::public_key(&[0x61; 32]));
+    let key = *laptop.as_bytes();
+    a.add(entry(laptop, "laptop", None)).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    let at = [SocketAddr::from(([192, 168, 1, 8], 47120))];
+    lan.dialed(&key);
+    lan.heard(&key, "laptop", &at);
+    lan.resolves_ended(&key);
+    // A PC heard after it that nobody dials: once it is there, so would the first be.
+    let other = adapter::public_key(&[0x62; 32]);
+    lan.heard(&other, "other", &at);
+    wait_until(&a, "the other PC is nearby", PATIENCE, |s| {
+        s.nearby.len() == 1
+    })
+    .await;
+    assert_eq!(
+        lock(&a.core.nearby).list(|_| false).len(),
+        1,
+        "no row for it"
+    );
+
+    a.remove(&laptop).unwrap();
+    let nearby = |s: &PeerSnapshot| s.nearby.iter().find(|pc| pc.id == laptop).cloned();
+    let shown = wait_until(&a, "the removed PC is nearby", PATIENCE, |s| {
+        nearby(s).is_some()
+    })
+    .await;
+    let row = nearby(&shown).unwrap();
+    assert_eq!(
+        (row.name.as_deref(), &row.addrs[..]),
+        (Some("laptop"), &at[..])
+    );
+    lan.expired(&key);
+    wait_until(&a, "it left", PATIENCE, |s| nearby(s).is_none()).await;
+    a.stop().await;
+}
+
 /// A stored relay URL the adapter refuses, kept while relay is off, blocks no change that leaves relay off — the switch going off
 ///   included, with the endpoint running — and turning relay on with it while the switch is on is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2423,7 +2507,7 @@ async fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
         })
         .unwrap();
     let waited = tokio::task::block_in_place(|| ask.wait(Duration::from_millis(10)));
-    assert_eq!(waited, Err(PeerError::Blocked(LINK_BUSY.to_string())));
+    assert_eq!(waited, Err(PeerError::Blocked(Blocked::Busy)));
     // … and the actor, free again, takes it after the caller gave up.
     release.send(()).unwrap();
     settled(&a).await;
@@ -3172,5 +3256,29 @@ async fn a_new_key_keeps_the_entry_tokens_and_the_ignores() {
     assert_eq!(lock(&a.core.knocks).ignored(), [(Visitor::Pc, stranger)]);
     a.remove_entry(&listed, &token).unwrap();
     assert!(a.snapshot().peers.is_empty());
+    a.stop().await;
+}
+
+/// An approved new-key request that is refused under the store lock cut nothing before: the phones let in stay, and so does the key.
+// ADR-0586 decision 6
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_new_key_request_cuts_no_phone() {
+    let dir = TempDir::new();
+    let (a, id, _) = pc(&dir).await;
+    let phone = a
+        .core
+        .phones
+        .admissions
+        .admit(PeerId::from_bytes([0x81; 32]));
+    let key = std::fs::read(dir.key_file()).unwrap();
+    assert!(matches!(
+        a.regenerate_as_asked(Some(PeerId::from_bytes([0x75; 32]))),
+        Err(PeerError::NotAsShown(_))
+    ));
+    assert_eq!(phone.mark(), None);
+    assert_eq!(std::fs::read(dir.key_file()).unwrap(), key);
+    let made = a.regenerate_as_asked(Some(id)).unwrap();
+    assert_eq!(made.old, Some(id));
+    assert_eq!(phone.mark(), Some(PhoneCut::GoingAway));
     a.stop().await;
 }

@@ -23,12 +23,12 @@ use super::runtime::{
     PhoneRow, Redialed, IGNORED_FULL,
 };
 use super::store::{
-    ListUnderNewKey, PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval, Regenerated,
-    Removal, SavedPhones, ShownList,
+    Blocked, ListUnderNewKey, PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval,
+    Regenerated, Removal, SavedPhones, ShownList,
 };
 use super::trusted::{
-    check_as_asked, NameBasis, NetworkPatch, NetworkSettings, Permission, TrustedList, TrustedPeer,
-    TrustedPhone,
+    check_as_asked, check_entries, Invalid, NameBasis, NetworkPatch, NetworkSettings, Permission,
+    TrustedList, TrustedPeer, TrustedPhone,
 };
 use super::wire::DirAgent;
 use crate::link::client::Phones;
@@ -42,7 +42,13 @@ pub(crate) fn pc(byte: u8) -> PeerId {
 #[derive(Debug, Clone)]
 pub(crate) struct FakeState {
     pub(crate) status: PeerStatus,
+    pub(crate) retrying: bool,
     pub(crate) id: Option<PeerId>,
+    pub(crate) keys_made: u64,
+    /// The status an adopt leads to.
+    pub(crate) adopts_into: PeerStatus,
+    /// The first key cannot be made.
+    pub(crate) no_first_key: bool,
     pub(crate) peers: Vec<TrustedPeer>,
     pub(crate) phones: Vec<TrustedPhone>,
     pub(crate) connected_phones: HashSet<PeerId>,
@@ -54,6 +60,8 @@ pub(crate) struct FakeState {
     pub(crate) knocks: Knocks,
     /// The next list save is refused.
     pub(crate) save_fails: bool,
+    /// The list's file must not be written now — an add answers so.
+    pub(crate) not_writable: bool,
     /// The settings are not known (the list file could not be read) — the snapshot has none.
     pub(crate) network_unknown: bool,
     /// Link states other than offline, per PC.
@@ -80,7 +88,11 @@ impl Default for FakeState {
     fn default() -> Self {
         Self {
             status: PeerStatus::Ready,
+            retrying: false,
             id: Some(pc(0xAA)),
+            keys_made: 0,
+            adopts_into: PeerStatus::Ready,
+            no_first_key: false,
             peers: Vec::new(),
             phones: Vec::new(),
             connected_phones: HashSet::new(),
@@ -89,6 +101,7 @@ impl Default for FakeState {
             endpoint: EndpointView::Off,
             knocks: Knocks::default(),
             save_fails: false,
+            not_writable: false,
             network_unknown: false,
             online: HashMap::new(),
             agents: HashMap::new(),
@@ -122,6 +135,26 @@ impl FakeState {
         })
     }
 
+    /// As `PeerStore::ensure_identity`.
+    fn ensure_identity(&mut self) -> Result<PeerId, PeerError> {
+        if self.status == PeerStatus::NoIdentityYet {
+            if self.no_first_key {
+                return Err(PeerError::Io("the disk is full".to_string()));
+            }
+            self.status = PeerStatus::Ready;
+            self.id = Some(pc(0xAA));
+            self.keys_made += 1;
+        }
+        self.id
+            .ok_or_else(|| PeerError::Blocked(Blocked::State(self.status.clone())))
+    }
+
+    /// As `PeerStore::insert` and `PeerStore::patch_network` begin.
+    fn ready_for_an_entry(&mut self) -> Result<(), PeerError> {
+        self.ensure_identity()?;
+        self.status.require_ready()
+    }
+
     /// How a list save ends.
     fn save(&self) -> Result<(), PeerError> {
         if self.save_fails {
@@ -137,10 +170,13 @@ impl FakeState {
 pub(crate) struct FakeOps {
     pub(crate) state: Mutex<FakeState>,
     calls: Mutex<Vec<String>>,
-    /// Set: `add` waits for a message on it before it applies.
-    pub(crate) hold_add: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    /// An `add` is waiting on `hold_add`.
-    pub(crate) add_entered: std::sync::atomic::AtomicBool,
+    /// Set: an add, an approved new key, an accept and an adopt wait for a message on it before they apply, as for the store.
+    pub(crate) hold_apply: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// One is waiting on `hold_apply`.
+    pub(crate) apply_entered: std::sync::atomic::AtomicBool,
+    /// Set: the next snapshot, already read, tells the first and waits for the second before it is handed out.
+    pub(crate) hold_snapshot:
+        Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl FakeOps {
@@ -157,39 +193,22 @@ impl FakeOps {
         change(&mut self.state.lock().unwrap());
     }
 
-    /// A test can hold an add on this thread (an answer being applied) — `hold_add`.
+    /// A test can hold an answer being applied on this thread — `hold_apply`.
     fn hold(&self) {
-        if let Some(release) = self.hold_add.lock().unwrap().as_ref() {
-            self.add_entered
+        if let Some(release) = self.hold_apply.lock().unwrap().as_ref() {
+            self.apply_entered
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = release.recv();
         }
     }
 
-    /// Lists `peer` and draws its entry token; the PC leaves the knocks (and the ignored ones), as `PeerLink::add` does.
-    fn insert(state: &mut FakeState, peer: TrustedPeer) -> String {
-        state.knocks.forget(&peer.id);
-        state.next_entry += 1;
-        let token = format!("entry{}", state.next_entry);
-        state.entries.insert(peer.id, token.clone());
-        state.peers.push(peer);
-        token
-    }
-}
-
-/// A started peer link holding `ops` — the [`TrustSource`] the approvals read.
-pub(crate) fn source(ops: Arc<FakeOps>) -> Arc<OnceLock<Arc<FakeOps>>> {
-    let slot = Arc::new(OnceLock::new());
-    let _ = slot.set(ops);
-    slot
-}
-
-impl TrustOps for Arc<FakeOps> {
-    fn snapshot(&self) -> PeerSnapshot {
+    fn read(&self) -> PeerSnapshot {
         let state = self.state.lock().unwrap();
         PeerSnapshot {
             status: state.status.clone(),
+            retrying: state.retrying,
             id: state.id,
+            keys_made: state.keys_made,
             lock_note: None,
             network: (!state.network_unknown).then(|| state.network.clone()),
             name: state.name.clone(),
@@ -243,27 +262,55 @@ impl TrustOps for Arc<FakeOps> {
         }
     }
 
+    /// Lists `peer` and draws its entry token; the PC leaves the knocks (and the ignored ones), as `PeerLink::add` does.
+    fn insert(state: &mut FakeState, peer: TrustedPeer) -> String {
+        state.knocks.forget(&peer.id);
+        state.next_entry += 1;
+        let token = format!("entry{}", state.next_entry);
+        state.entries.insert(peer.id, token.clone());
+        state.peers.push(peer);
+        token
+    }
+}
+
+/// A started peer link holding `ops` — the [`TrustSource`] the approvals read.
+pub(crate) fn source(ops: Arc<FakeOps>) -> Arc<OnceLock<Arc<FakeOps>>> {
+    let slot = Arc::new(OnceLock::new());
+    let _ = slot.set(ops);
+    slot
+}
+
+impl TrustOps for Arc<FakeOps> {
+    fn snapshot(&self) -> PeerSnapshot {
+        let snapshot = self.read();
+        let hold = self.hold_snapshot.lock().unwrap().take();
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            let _ = release.recv();
+        }
+        snapshot
+    }
+
     fn ensure_identity(&self) -> Result<PeerId, PeerError> {
         let mut state = self.state.lock().unwrap();
         self.record("ensureIdentity".to_string());
-        if state.status == PeerStatus::NoIdentityYet {
-            state.status = PeerStatus::Ready;
-            state.id = Some(pc(0xAA));
-        }
-        state
-            .id
-            .ok_or_else(|| PeerError::Blocked("no identity".to_string()))
+        state.ensure_identity()
     }
 
     fn add(&self, peer: TrustedPeer) -> Result<String, PeerError> {
         self.hold();
         let mut state = self.state.lock().unwrap();
+        state.ready_for_an_entry()?;
+        if state.not_writable {
+            return Err(PeerError::ListNotWritable("a newer Engram".to_string()));
+        }
         self.record(format!("add {}", peer.name));
         Ok(FakeOps::insert(&mut state, peer))
     }
 
     fn edit(&self, id: &PeerId, edit: PeerEdit) -> Result<(), PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.status.require_ready()?;
         self.record(format!("edit {id}"));
         let peer = state
             .peers
@@ -281,6 +328,7 @@ impl TrustOps for Arc<FakeOps> {
 
     fn remove(&self, id: &PeerId) -> Result<Removal, PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.status.require_ready()?;
         self.record(format!("remove {id}"));
         let at = state
             .peers
@@ -310,12 +358,13 @@ impl TrustOps for Arc<FakeOps> {
 
     fn patch_network(&self, patch: &NetworkPatch) -> Result<NetworkSettings, PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.ready_for_an_entry()?;
         self.record("setNetwork".to_string());
         let before = state.network.clone();
         let merged = patch.applied_to(&before);
         merged
             .check_for_endpoint(&before)
-            .map_err(PeerError::Invalid)?;
+            .map_err(|bad| PeerError::Invalid(bad.into()))?;
         state.network = merged;
         Ok(before)
     }
@@ -358,6 +407,19 @@ impl TrustOps for Arc<FakeOps> {
 
     fn add_phone(&self, phone: TrustedPhone) -> Result<(), PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.ready_for_an_entry()?;
+        // As `PeerStore::add_phone`.
+        if state.id == Some(phone.id) {
+            return Err(PeerError::Invalid(Invalid::OwnId(Visitor::Phone)));
+        }
+        let mut phones = state.phones.clone();
+        phones.push(phone.clone());
+        let list = TrustedList {
+            peers: state.peers.clone(),
+            phones,
+            network: state.network.clone(),
+        };
+        check_entries(&list).map_err(PeerError::Invalid)?;
         self.record(format!("addPhone {}", phone.name));
         state.knocks.forget(&phone.id);
         state.phones.push(phone);
@@ -366,6 +428,7 @@ impl TrustOps for Arc<FakeOps> {
 
     fn rename_phone(&self, id: &PeerId, name: String) -> Result<(), PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.status.require_ready()?;
         self.record(format!("renamePhone {id}"));
         let phone = state
             .phones
@@ -378,6 +441,7 @@ impl TrustOps for Arc<FakeOps> {
 
     fn remove_phone(&self, id: &PeerId) -> Result<PhoneRemoval, PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.status.require_ready()?;
         self.record(format!("removePhone {id}"));
         let at = state
             .phones
@@ -393,6 +457,7 @@ impl TrustOps for Arc<FakeOps> {
 
     fn switch_phones_on(&self) -> Result<NetworkSettings, PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.ready_for_an_entry()?;
         self.record("phonesOn".to_string());
         let before = state.network.clone();
         state.network = NetworkPatch {
@@ -405,9 +470,25 @@ impl TrustOps for Arc<FakeOps> {
 
     fn switch_phones_off(&self) -> Result<Result<(), PeerError>, PeerError> {
         let mut state = self.state.lock().unwrap();
+        state.status.require_ready()?;
         self.record("phonesOff".to_string());
         state.network.phone_access = false;
         Ok(state.save())
+    }
+
+    fn regenerate_as_asked(&self, asked_id: Option<PeerId>) -> Result<Regenerated, PeerError> {
+        self.hold();
+        {
+            // As `PeerStore::check_new_key_as_asked`.
+            let state = self.state.lock().unwrap();
+            if state.status.blocks_new_key_request() {
+                return Err(PeerError::Blocked(Blocked::State(state.status.clone())));
+            }
+            if state.id != asked_id {
+                return Err(PeerError::NotAsShown("another ID".to_string()));
+            }
+        }
+        self.regenerate()
     }
 
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
@@ -421,6 +502,7 @@ impl TrustOps for Arc<FakeOps> {
         }
         let old = state.id;
         state.id = Some(pc(0xBB));
+        state.keys_made += 1;
         let list = match (state.status.clone(), state.save()) {
             (PeerStatus::Ready, Ok(())) => ListUnderNewKey::InUse,
             (PeerStatus::Ready, Err(e)) => {
@@ -442,6 +524,7 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError> {
+        self.hold();
         let mut state = self.state.lock().unwrap();
         // As `PeerStore::accept_list`.
         if state.list_to_accept().as_ref() != Some(shown) {
@@ -453,6 +536,7 @@ impl TrustOps for Arc<FakeOps> {
     }
 
     fn adopt(&self, machine: &str, shown: &SavedPhones) -> Result<(), PeerError> {
+        self.hold();
         let mut state = self.state.lock().unwrap();
         // As `PeerStore::adopt`.
         let saved = state.saved_phones.get(machine);
@@ -460,7 +544,7 @@ impl TrustOps for Arc<FakeOps> {
             return Err(PeerError::NotAsShown("other phones".to_string()));
         }
         self.record(format!("adopt {machine}"));
-        state.status = PeerStatus::Ready;
+        state.status = state.adopts_into.clone();
         state.id = Some(pc(0xCC));
         Ok(())
     }
@@ -476,6 +560,7 @@ impl TrustOps for Arc<FakeOps> {
         }
         state.status = PeerStatus::Ready;
         state.id = Some(pc(0xDD));
+        state.keys_made += 1;
         Ok(pc(0xDD))
     }
 

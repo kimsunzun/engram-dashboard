@@ -36,13 +36,16 @@ impl fmt::Display for Address {
 }
 
 /// Error the link itself produced. ★Human-readable text, no code for machine branching★ — vocabularies differ per transport; the distinctions that need a branch are
-/// [`crate::ConnectFailure`] (could not connect / connected but rejected), [`DialFailure`] (at the dialing place) and `going_away`.
+/// [`crate::ConnectFailure`] (could not connect / connected but rejected), [`DialFailure`] (at the dialing place), `going_away` and `address_in_use`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkError {
     pub message: String,
     /// The peer closed with [`CloseCode::GOING_AWAY`] before the link was up ([`LinkRefusal::GoingAway`]) — retried like every other failure to connect, but
     /// the peer was reached.
     pub going_away: bool,
+    /// Binding failed because another socket holds the address — read from the OS error, never from the message. Any other bind failure leaves it off.
+    // ADR-0586 decision 4
+    pub address_in_use: bool,
 }
 
 impl LinkError {
@@ -50,13 +53,14 @@ impl LinkError {
         Self {
             message: message.into(),
             going_away: false,
+            address_in_use: false,
         }
     }
 
     pub(crate) fn going_away(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
             going_away: true,
+            ..Self::new(message)
         }
     }
 }

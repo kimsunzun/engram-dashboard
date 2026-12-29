@@ -206,6 +206,66 @@ fn no_key_file_gives_a_fresh_identity_on_first_need_without_a_prompt() {
     assert_eq!(again.id(), Some(id));
 }
 
+/// ADR-0586 decision 1: `Blocked::State` is only for a state that blocks ([`PeerStatus::blocks`]).
+#[test]
+fn a_change_before_the_first_key_is_refused_with_words_of_its_own() {
+    let dir = TempDir::new();
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+    let refusals = [
+        store.switch_phones_off().map(drop),
+        store.remove(&PeerId::from_bytes([1; 32])).map(drop),
+        store.remove_phone(&PeerId::from_bytes([1; 32])).map(drop),
+        store.edit(&PeerId::from_bytes([1; 32]), PeerEdit::default()),
+        store.rename_phone(&PeerId::from_bytes([1; 32]), "x".to_string()),
+    ];
+    for refused in refusals {
+        assert!(
+            matches!(refused, Err(PeerError::Blocked(Blocked::Other(_)))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(store.status(), PeerStatus::NoIdentityYet);
+}
+
+/// What an agent's approved request for a new key is held against: a block other than an unreadable key, and another ID than the one its question had.
+///   A person's own new key ([`PeerStore::regenerate`]) is not held against it.
+// ADR-0586 decision 6
+#[test]
+fn an_approved_new_key_is_refused_under_a_block_and_for_another_id() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = furnished(dir.path(), &os);
+    let asked = store.id();
+    assert_eq!(store.check_new_key_as_asked(asked), Ok(()));
+    assert_eq!(store.keys_made(), 1, "the first one");
+    let made = store.regenerate().unwrap();
+    assert_eq!(store.keys_made(), 2);
+    assert!(matches!(
+        store.check_new_key_as_asked(asked),
+        Err(PeerError::NotAsShown(_))
+    ));
+    assert_eq!(store.check_new_key_as_asked(Some(made.id)), Ok(()));
+    drop(store);
+
+    edit_body(&list_path(dir.path(), ACCOUNT_X, MACHINE_1), |body| {
+        body.replace("\"home\"", "\"evil\"")
+    });
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert_eq!(
+        store.check_new_key_as_asked(store.id()),
+        Err(PeerError::Blocked(Blocked::State(
+            PeerStatus::ListChangedOutside
+        )))
+    );
+    store.regenerate().expect("the person's own");
+    drop(store);
+
+    std::fs::write(key_path(dir.path(), ACCOUNT_X, MACHINE_1), "not a blob").unwrap();
+    let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert!(matches!(store.status(), PeerStatus::KeyUnreadable(_)));
+    assert_eq!(store.check_new_key_as_asked(None), Ok(()), "the way out");
+}
+
 #[test]
 fn the_key_file_holds_the_sealed_blob_not_the_secret() {
     let dir = TempDir::new();
@@ -916,11 +976,15 @@ fn a_newer_list_file_is_refused_and_writes_answer_conflict() {
     );
     assert!(matches!(
         store.add(peer(1, "home")),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::Blocked(Blocked::State(PeerStatus::ListRefused(
+            _
+        ))))
     ));
     assert!(matches!(
         store.set_network(NetworkSettings::default(), |_| {}),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::Blocked(Blocked::State(PeerStatus::ListRefused(
+            _
+        ))))
     ));
     assert!(!store.retry(), "a newer file is not retried");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
@@ -936,7 +1000,7 @@ fn a_newer_list_file_that_appears_during_the_run_is_not_overwritten() {
     std::fs::write(&path, newer).unwrap();
     assert!(matches!(
         store.add(peer(2, "office")),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::ListNotWritable(_))
     ));
     assert_eq!(names(&store), ["home"], "a refused add is not kept");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
@@ -960,7 +1024,9 @@ fn a_list_file_that_cannot_be_read_is_refused_until_it_reads() {
     ));
     assert!(matches!(
         store.add(peer(1, "home")),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::Blocked(Blocked::State(PeerStatus::ListRefused(
+            _
+        ))))
     ));
     std::fs::remove_dir(&path).unwrap();
     assert!(store.retry());
@@ -1089,7 +1155,7 @@ fn entries_follow_the_rules_and_our_own_id_is_refused() {
     mine.id = own;
     assert_eq!(
         store.add(mine),
-        Err(PeerError::Invalid("that is this PC's own ID".to_string()))
+        Err(PeerError::Invalid(Invalid::OwnId(Visitor::Pc)))
     );
     assert!(
         matches!(store.add(peer(1, "again")), Err(PeerError::Invalid(_))),
@@ -1169,7 +1235,7 @@ fn a_removal_whose_save_is_refused_still_revokes_for_this_run() {
     .unwrap();
 
     let removal = store.remove(&PeerId::from_bytes([1; 32])).unwrap();
-    assert!(matches!(removal.saved, Err(PeerError::Conflict(_))));
+    assert!(matches!(removal.saved, Err(PeerError::ListNotWritable(_))));
     assert_eq!(names(&store), ["office"], "revoked in memory");
 }
 

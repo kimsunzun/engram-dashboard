@@ -1134,7 +1134,7 @@ async fn a_write_that_fails_leaves_the_phone_out_for_this_run() {
         ..NetworkPatch::default()
     });
     assert!(
-        matches!(refused, Err(PeerError::Conflict(_))),
+        matches!(refused, Err(PeerError::ListNotWritable(_))),
         "{refused:?}"
     );
     line.end().await;

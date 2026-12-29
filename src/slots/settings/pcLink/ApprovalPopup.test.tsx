@@ -71,6 +71,7 @@ function request(kind: string, over: Partial<PeerStateRequest> = {}): PeerStateR
     heading: 'Allow agent “builder” to add PC “office”?',
     lines: ['Approving adds it.'],
     popup: false,
+    waits_for_ready: false,
     ...over,
   }
 }
@@ -81,6 +82,7 @@ const system = (kind: string, over: Partial<PeerStateRequest> = {}) =>
 function state(requests: PeerStateRequest[]): PeerState {
   return {
     state: 'ready',
+    retrying: false,
     reason: null,
     id: 'a'.repeat(64),
     addresses: [],
@@ -99,6 +101,7 @@ function state(requests: PeerStateRequest[]): PeerState {
     name: 'DESKTOP-1',
     endpoint: 'up',
     endpoint_error: null,
+    endpoint_reason: null,
     pcs: [],
     knocks: [],
     nearby: [],
@@ -175,11 +178,26 @@ describe('what it shows', () => {
   // ADR-0549 decision 6
   it('a question put off is neither shown nor counted', () => {
     render(<ApprovalPopup />)
-    const later = system('acceptList', { request: 's1', put_off: true })
+    const later = system('acceptList', { request: 's1', put_off: 'later' })
     push([request('add', { popup: true }), later])
     expect(screen.queryByTestId('approval-popup-more')).toBeNull()
-    push([{ ...later, popup: true }])
-    expect(popup()).toBeNull()
+    for (const put_off of ['later', 'run']) {
+      push([{ ...later, put_off, popup: true }])
+      expect(popup()).toBeNull()
+    }
+  })
+
+  // ADR-0586 decision 6
+  it('a request the state blocks is not counted: nobody is asked it now', () => {
+    render(<ApprovalPopup />)
+    push([
+      system('acceptList', { request: 's1', popup: true }),
+      request('add', { request: 'r1', waits_for_ready: true }),
+      request('rename', { request: 'r2' }),
+    ])
+    expect(screen.getByTestId('approval-popup-more').textContent).toBe(t('pcLink.moreWaiting', { count: '1' }))
+    push([system('acceptList', { request: 's1', popup: true }), request('add', { request: 'r1', waits_for_ready: true })])
+    expect(screen.queryByTestId('approval-popup-more')).toBeNull()
   })
 
   it('draws the question from the daemon\'s fields: who wants to do what as the title, the change, the ID to compare; the buttons outside what scrolls', () => {
@@ -454,7 +472,7 @@ describe('answers', () => {
     })
     await click(inPopup().getByTestId('peers-accept'))
     expect(answers()).toEqual([t('peers.notNow'), t('peers.acceptList')])
-    push([question({ put_off: true, presentation: 2 })])
+    push([question({ put_off: 'later', presentation: 2 })])
     expect(inPopup().getByRole('status').textContent).toContain('not saved')
     expect(answers()).toEqual([t('pcLink.close')])
     fireEvent.keyDown(box(), { key: 'Escape' })
@@ -466,7 +484,7 @@ describe('answers', () => {
   it('a question put off in another window while it is only shown goes', async () => {
     render(<ApprovalPopup />)
     push([system('acceptList', { popup: true, presentation: 1 })])
-    push([system('acceptList', { put_off: true, presentation: 2 })])
+    push([system('acceptList', { put_off: 'later', presentation: 2 })])
     expect(popup()).toBeNull()
   })
 

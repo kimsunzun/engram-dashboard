@@ -108,6 +108,7 @@ const question = (over: Partial<PeerStateRequest> = {}): PeerStateRequest => ({
   heading: 'Agent “builder” wants to add a PC',
   lines: ['the finished text'],
   popup: false,
+  waits_for_ready: false,
   ...over,
 })
 
@@ -274,6 +275,13 @@ describe('a refusal line (ADR-0519)', () => {
     ['CONFLICT, a re-ask outcome this build does not know', 'CONFLICT', { reason: 'reasked', reask: 'later' }, undefined],
     ['a link reason on a code it does not go with', 'INTERNAL', { reason: 'link_off' }, 'pcLink.refusalTryAgain'],
     ['a re-ask reason on a code it does not go with', 'INTERNAL', { reason: 'reasked', reask: 'asked' }, 'pcLink.refusalTryAgain'],
+    // ADR-0586 decision 4: known, with no line of their own here.
+    ['CONFLICT, blocked', 'CONFLICT', { reason: 'blocked', state: 'list_corrupt' }, undefined],
+    ['CONFLICT, the list not writable', 'CONFLICT', { reason: 'list_not_writable' }, undefined],
+    ['CONFLICT, link busy', 'CONFLICT', { reason: 'link_busy' }, undefined],
+    ['CONFLICT, a name taken', 'CONFLICT', { reason: 'name_taken', kind: 'pc' }, undefined],
+    ['INVALID_ARGUMENT, a bad value', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' }, 'pcLink.refusalCheckValue'],
+    ['INVALID_ARGUMENT, listed already', 'INVALID_ARGUMENT', { reason: 'already_listed', kind: 'phone' }, 'pcLink.refusalCheckValue'],
     ['NOT_FOUND', 'NOT_FOUND', undefined, 'pcLink.refusalNotListed'],
     ['INTERNAL', 'INTERNAL', undefined, 'pcLink.refusalTryAgain'],
     ['any other code', 'PERMISSION_DENIED', undefined, undefined],

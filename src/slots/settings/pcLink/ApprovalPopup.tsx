@@ -1,6 +1,6 @@
 // ADR-0468: the in-app approval popup — main window only (mounted by `AppLayout`), modal over main like the restore question. It shows
-//   the one request whose `popup` flag the daemon set (at most one — the daemon paces it per kind on a clock shared with its OS dialog)
-//   and "{n} more waiting" for the rest, which any open PC connection tab lists at once; a question put off ("Later") is neither (ADR-0549). Nothing shows while no row carries the flag
+//   the one request whose `popup` flag the daemon set (at most one — the daemon paces it, `ask_user.rs`)
+//   and "{n} more waiting" for the rest, which any open PC connection tab lists at once; a question put off is neither (ADR-0549). Nothing shows while no row carries the flag
 //   — nor while the daemon connection is down (`peerStore.dropRequests`), when no answer could reach the daemon (a question answered
 //   here before that stays until its reply — below).
 // ★It answers as the OS dialog does★: the question and its buttons are the tab's (`RequestBody`, `RequestButtons` in `peerUi.tsx`), the buttons
@@ -58,7 +58,7 @@ export default function ApprovalPopup() {
   const [generation, setGeneration] = useState(0)
   // A question put off meanwhile — here or in another window — cannot be answered in the popup: as if its row had gone, only what came of the
   //   answer given here still shows.
-  const row = answered === null ? undefined : requests.find(r => r.request === answered.request.request && r.put_off !== true)
+  const row = answered === null ? undefined : requests.find(r => r.request === answered.request.request && r.put_off == null)
   const listed = row !== undefined
   // Adjusted during render, so no frame shows the old dialog over a row listed again.
   if (answered !== null && !listed && !answered.left) setAnswered({ ...answered, left: true })
@@ -68,7 +68,7 @@ export default function ApprovalPopup() {
   }
   const gone = answered !== null && !listed
   // An answer on its way or refused keeps its question up, also when the daemon has put another one forward meanwhile.
-  const shown = gone ? answered.request : (row ?? requests.find(r => r.popup && r.put_off !== true))
+  const shown = gone ? answered.request : (row ?? requests.find(r => r.popup && r.put_off == null))
   // Kept across questions: the focus goes back when the last one goes.
   useDialogReturn(shown !== undefined)
   if (!shown) return null
@@ -89,7 +89,7 @@ export default function ApprovalPopup() {
       request={shown}
       gone={gone}
       failed={answered?.request.request === shown.request ? answered.failed : null}
-      more={requests.filter(r => r.request !== shown.request && r.put_off !== true).length}
+      more={requests.filter(r => r.request !== shown.request && r.put_off == null && !r.waits_for_ready).length}
       onAnswer={answer}
       onSettled={settled}
       onDismiss={() => setAnswered(null)}
