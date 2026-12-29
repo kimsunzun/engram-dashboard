@@ -1,15 +1,19 @@
 //! Host mechanisms a harness picks by name, with the vendor knowledge only in their parameters (ADR-0438 decision 6):
-//! `pid-json` ([`PidJson`] — a session file per process that names the session id) and `held-file-thread-id`
-//! ([`HeldFileThreadId`] — the child holds a lock file named by its thread id), and the control-channel env every
+//! `pid-json` ([`PidJson`] — a session file per process that names the session id), `held-file-thread-id`
+//! ([`HeldFileThreadId`] — the child holds a lock file named by its thread id), `osc7501` and `title-sign`
+//! ([`working_report`] — the terminal's output says whether the CLI works), and the control-channel env every
 //! launch with a control endpoint gets ([`inject_cli_entrance`]). The native harnesses call the same code with their
 //! own constants; a plugin harness calls it with its manifest's values.
 //!
-//! **Best-effort**: both observers degrade without damage — resume falls back to the id the spawn started with.
+//! **Best-effort**: each degrades without damage — resume falls back to the id the spawn started with, and a stop that
+//! sees no work does not ask.
 // ADR-0004
 // ADR-0218
 // ADR-0438
 
 pub(crate) mod held_file;
+// ADR-0579
+pub mod working_report;
 
 use std::ffi::OsString;
 use std::fs;

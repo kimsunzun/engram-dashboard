@@ -1,7 +1,7 @@
 # ADR-0576: Stopping an agent asks only while it works, and the daemon checks and stops in one request
 
-- Status: Accepted (2026-12-29, basis: user decisions 2026-12-28 on when to ask; how it is checked is Claude's, S92 TRD reviewed by Claude and Codex 2026-12-29)
-- Related: ADR-0001 (kill order) · ADR-0004 (vendor knowledge) · ADR-0113, ADR-0231 (turn facts, the halt after an error) · ADR-0206 (Kill under a full lane) · ADR-0245 (no interrupt for terminals) · ADR-0493, ADR-0513 (confirm dialog, hidden confirmations) · ADR-0547 (a question that comes up by itself) · `docs/process/S92-stop-asks/trd.md` · `docs/research/stop-confirmation-and-working-signal-2026-12-28.md` · `docs/conventions/ui-rules.md` R34, R42
+- Status: Accepted (2026-12-29, basis: user decisions 2026-12-28 on when to ask; how it is checked is Claude's, S92 TRD reviewed by Claude and Codex 2026-12-29) · partly replaced by ADR-0579 (decision 4 terminals do not ask yet)
+- Related: ADR-0001 (kill order) · ADR-0004 (vendor knowledge) · ADR-0113, ADR-0231 (turn facts, the halt after an error) · ADR-0206 (Kill under a full lane) · ADR-0245 (no interrupt for terminals) · ADR-0493, ADR-0513 (confirm dialog, hidden confirmations) · ADR-0547 (a question that comes up by itself) · `docs/process/S92-stop-asks/trd.md` · `docs/research/stop-confirmation-and-working-signal-2026-12-28.md` · `docs/conventions/ui-rules.md` R34, R42 · Amended by ADR-0579 (decision 4 terminals do not ask yet)
 
 ## Context
 "Stop" ends the agent's whole process at once: the running turn, its subagents and the commands it started. The user wants a question first, but only when something is lost (「실제 작업중일때만 물어봐야되는거잖아」), and no red on it, because a stopped agent can be started again. The app did not know whether an agent works: the daemon holds the turn state for mail, the pages do not get it.
