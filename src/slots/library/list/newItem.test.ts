@@ -10,8 +10,9 @@ vi.mock('../../../components/preset/draftReplies', async importOriginal => ({
   followReply: (daemonId: string | null, rows: () => unknown) => drafts.followReply(daemonId, rows),
 }))
 
+import { BusCommandError, OutcomeUnknownError } from '../../../api/agentClient'
 import { escapeControls } from '../../../lib/launchText'
-import { RenameRefused, renameItem } from './newItem'
+import { isStaleGeneration, RenameRefused, renameFailureWhy, renameItem, type ReferencesAsk } from './newItem'
 
 /** The daemon answers the rename of `m/a.md` with this one row. */
 function answering(row: { status: string; code: string | null; args: unknown; to?: string }) {
@@ -28,7 +29,8 @@ function answering(row: { status: string; code: string | null; args: unknown; to
   })
 }
 
-const rename = () => renameItem('m/a.md', 'b.md', 1n, 'd')
+const confirm = vi.fn(async (_ask: ReferencesAsk): Promise<'keep' | 'detach' | null> => null)
+const rename = () => renameItem('m/a.md', 'b.md', 1n, 'd', confirm)
 async function refusal(): Promise<RenameRefused> {
   const e: unknown = await rename().then(
     () => null,
@@ -46,14 +48,14 @@ beforeEach(() => {
 describe("renameItem — the status of the answer's row", () => {
   it('done: resolves the new path, the drafts told once', async () => {
     answering({ status: 'done', to: 'm/b.md', code: null, args: null })
-    expect(await rename()).toEqual({ path: 'm/b.md', drafts: null })
+    expect(await rename()).toEqual({ path: 'm/b.md', left: null })
     expect(daemon.busCommand.mock.calls).toEqual([['library.rename', { path: 'm/a.md', name: 'b.md', root_generation: 1n }]])
     expect(drafts.followReply).toHaveBeenCalledTimes(1)
   })
 
   it('skipped (the item has that name already) is no refusal', async () => {
     answering({ status: 'skipped', code: 'in-place', args: {} })
-    expect(await rename()).toEqual({ path: 'm/b.md', drafts: null })
+    expect(await rename()).toEqual({ path: 'm/b.md', left: null })
   })
 
   it.each([
@@ -78,5 +80,65 @@ describe("renameItem — the status of the answer's row", () => {
     const shown = (await refusal()).why
     expect(shown).toBe(escapeControls(why))
     expect(shown).not.toContain('\x1b')
+  })
+})
+
+describe('renameItem — what did not follow', () => {
+  const done = { items: [], mapping: [], detached: [], written: [], skipped: [], trees: [], agents: [], stopped: null, new_agent_preset: null }
+
+  it('a stop at the agents names no file: its reason does; the drafts that stayed come last', async () => {
+    drafts.followReply.mockResolvedValueOnce('map refused')
+    daemon.busCommand.mockResolvedValue({
+      ...done,
+      skipped: [{ path: 'm/p.yaml', code: 'rev-mismatch', args: { why: 'changed' } }],
+      stopped: { path: null, code: 'profile-store-refused', args: { why: 'agent-profiles.json is read-only' }, message: 'library.rename: profile-store-refused' },
+    })
+    expect((await rename())?.left).toBe(
+      'Some references still name the old path:\nm/p.yaml: changed\nagent-profiles.json is read-only\nUnsaved drafts still name the old paths: map refused',
+    )
+  })
+})
+
+describe('renameItem — skipped rows that are no reference left behind', () => {
+  const skipping = (...skipped: { path: string; code: string }[]) =>
+    daemon.busCommand.mockResolvedValue({
+      items: [], mapping: [], detached: [], written: [], trees: [], agents: [], stopped: null, new_agent_preset: null,
+      skipped: skipped.map(row => ({ ...row, args: {} })),
+    })
+
+  it("a mount's own row (nothing is known of what it holds), a file that is gone and one that is no preset now: nothing is said", async () => {
+    skipping({ path: 'team', code: 'library-unavailable' }, { path: 'm/gone.yaml', code: 'not-found' }, { path: 'm/x.yaml', code: 'wrong-kind' })
+    expect((await rename())?.left).toBeNull()
+  })
+
+  it('a known referrer in a mount that cannot be read has a row of its own, and is told', async () => {
+    skipping({ path: 'team', code: 'library-unavailable' }, { path: 'team/p.yaml', code: 'library-unavailable' })
+    expect((await rename())?.left).toBe('Some references still name the old path:\nteam/p.yaml: its library folder cannot be read')
+  })
+})
+
+describe('renameFailureWhy — an error of the command, in words', () => {
+  const error = (word: string, args: unknown = {}) => new BusCommandError({ code: 'CONFLICT', message: `library.rename: ${word}`, args: { code: word, args } })
+  it.each([
+    ['item-path-invalid', { why: 'a dot or temp name' }, 'the name .x is not valid as a file or folder name'],
+    ['root-generation-stale', { given: 1, current: 2 }, 'the library folders changed since they were read — they are read again, try again'],
+    ['library-unavailable', { mount: 'm' }, 'its library folder cannot be read'],
+    ['a-code-of-tomorrow', { path: 'm/a.md' }, 'an unexpected error occurred'],
+  ])('%s', (word, args, why) => {
+    expect(renameFailureWhy(error(word, args), '.x')).toBe(why)
+    expect(isStaleGeneration(error(word, args))).toBe(word === 'root-generation-stale')
+  })
+
+  it("a refusal without a reason code (the agents' store) shows no code either; a transport error keeps its text", () => {
+    expect(renameFailureWhy(new BusCommandError({ code: 'CONFLICT', message: 'library.rename: read-only' }), 'x')).toBe('an unexpected error occurred')
+    expect(renameFailureWhy(new Error('socket closed'), 'x')).toBe('socket closed')
+  })
+
+  it('a refusal that is no question, or a question without its plan, is not asked but thrown', async () => {
+    for (const e of [error('root-generation-stale'), error('skill-unconfirmed'), new OutcomeUnknownError('lost')]) {
+      daemon.busCommand.mockRejectedValueOnce(e)
+      await expect(rename()).rejects.toBe(e)
+    }
+    expect(confirm).not.toHaveBeenCalled()
   })
 })

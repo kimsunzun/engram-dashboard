@@ -2,8 +2,8 @@
 //   over the rows, drawn through a virtual window (@tanstack/react-virtual) so a long search answer stays light.
 //   It only draws and reports gestures; the pane owns what they do.
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, TriangleAlert } from 'lucide-react'
 
 import { TextLink } from '../../../components/ui/Button'
@@ -47,10 +47,18 @@ export interface ListTableProps {
   selection: ReadonlySet<string>
   /** The one focused row — kept in view (a key moved it, or an item was just made off-screen). */
   focused: string | null
-  /** The item whose name is being edited right after New — its row shows a name field, starting from `draft`, with `error` beside it. */
-  editing: { path: string; draft: string; error: string | null } | null
-  /** `name` null = Esc; `byEnter` false = Esc, or the focus left the field. */
-  onEditDone(path: string, name: string | null, byEnter: boolean): void
+  /**
+   * The item whose name is being edited — its row shows a name field, starting from `draft`, with `error` beside it, is scrolled to and
+   * stays mounted wherever the list is scrolled then. `takesFocus` = the field takes the focus as it is drawn.
+   */
+  editing: { path: string; draft: string; error: string | null; takesFocus: boolean } | null
+  /** Enter, or Esc (`name` null). */
+  onEditDone(path: string, name: string | null): void
+  /** The focus went from the field to somewhere else in this window; whether that ends it is the pane's to say. */
+  onEditLeft(path: string, name: string): void
+  /** The field went while it had the focus. */
+  onEditGone(): void
+  onEditFocused(path: string): void
   /** Each change typed in the name field — kept by the pane, so a field the virtual window draws again starts from it. */
   onEditDraft(path: string, draft: string): void
   onRowClick(item: ListItem, e: ReactMouseEvent): void
@@ -98,6 +106,8 @@ export default function ListTable(props: ListTableProps) {
   const { items, query, emptyLine } = props
   const scrollRef = useRef<HTMLDivElement>(null)
   const rowHeight = useRowHeight(ROW_HEIGHT)
+  const editingPath = props.editing?.path ?? null
+  const editingIndex = editingPath === null ? -1 : items.findIndex(item => item.path === editingPath)
   const virtualizer = useVirtualizer({
     count: emptyLine === null ? items.length : 0,
     getScrollElement: () => scrollRef.current,
@@ -106,12 +116,21 @@ export default function ListTable(props: ListTableProps) {
     paddingStart: HEADER_HEIGHT,
     // A row scrolled to at the top lands under the sticky header, not behind it.
     scrollPaddingStart: HEADER_HEIGHT,
+    // Scrolled out, a field that is taken away would lose the focus and the keys typed next.
+    rangeExtractor: range => {
+      const rows = defaultRangeExtractor(range)
+      return editingIndex < 0 || rows.includes(editingIndex) ? rows : [...rows, editingIndex].sort((a, b) => a - b)
+    },
   })
   useEffect(() => virtualizer.measure(), [rowHeight, virtualizer])
   const focusedIndex = props.focused === null ? -1 : items.findIndex(item => item.path === props.focused)
   useEffect(() => {
     if (focusedIndex >= 0) virtualizer.scrollToIndex(focusedIndex, { align: 'auto' })
   }, [focusedIndex, virtualizer])
+  useEffect(() => {
+    if (editingIndex >= 0) virtualizer.scrollToIndex(editingIndex, { align: 'auto' })
+    // Once per edit: the person may scroll away from the field.
+  }, [editingPath, virtualizer])
   const columns = query === null ? COLUMNS : SEARCH_COLUMNS
   return (
     <div role="grid" aria-label={t('libraryList.items')} aria-rowcount={items.length + 1} className="flex min-h-0 flex-1 flex-col">
@@ -227,8 +246,16 @@ function Row(props: ListTableProps & { item: ListItem; top: number; height: numb
       <div role="gridcell" className="flex min-w-0 items-center gap-2 px-2">
         <Icon size={16} aria-hidden="true" className="shrink-0" />
         {editing?.path === item.path ? (
-          <NameField item={item} draft={editing.draft} error={editing.error} onDraft={draft => props.onEditDraft(item.path, draft)}
-            onDone={(name, byEnter) => props.onEditDone(item.path, name, byEnter)}
+          <NameField
+            item={item}
+            draft={editing.draft}
+            error={editing.error}
+            takesFocus={editing.takesFocus}
+            onDraft={draft => props.onEditDraft(item.path, draft)}
+            onDone={name => props.onEditDone(item.path, name)}
+            onLeft={name => props.onEditLeft(item.path, name)}
+            onGone={props.onEditGone}
+            onFocused={() => props.onEditFocused(item.path)}
           />
         ) : (
           // whitespace-pre keeps a name's own spaces; cut with an ellipsis, the whole name stays in the tooltip.
@@ -321,44 +348,55 @@ function Highlighted({ text, query }: { text: string; query: string | null }) {
 }
 
 /**
- * The name field of an item made just now (PRD R17): the name without its extension starts selected; Enter or leaving the field
- * keeps what is typed, Esc keeps the default name. It reports once.
+ * The name field of an item (PRD R17): the name without its extension starts selected, a name already typed has the caret at its end.
+ * It reports Enter, Esc and the focus going elsewhere in this window; the pane decides what each of them does.
  */
 function NameField({
   item,
   draft,
   error,
+  takesFocus,
   onDraft,
   onDone,
+  onLeft,
+  onGone,
+  onFocused,
 }: {
   item: ListItem
   draft: string
   error: string | null
+  takesFocus: boolean
   onDraft(draft: string): void
-  onDone(name: string | null, byEnter: boolean): void
+  onDone(name: string | null): void
+  onLeft(name: string): void
+  onGone(): void
+  onFocused(): void
 }) {
   // The text as the field opened — a re-fetch while typing brings a new item object and must not select again.
-  const [initial] = useState(() => ({
-    name: draft,
-    stemEnd: item.kind === 'Folder' || item.folderish || draft.lastIndexOf('.') <= 0 ? draft.length : draft.lastIndexOf('.'),
-  }))
+  const [initial] = useState(() => {
+    const dot = draft.lastIndexOf('.')
+    const stemEnd = item.folderish || dot <= 0 ? draft.length : dot
+    return { name: draft, takesFocus, selection: draft === item.name || error !== null ? [0, stemEnd] : [draft.length, draft.length] }
+  })
   const ref = useRef<HTMLInputElement>(null)
-  const reported = useRef(false)
-  const report = (name: string | null, byEnter: boolean) => {
-    if (reported.current) return
-    reported.current = true
-    onDone(name, byEnter)
-  }
+  const gone = useRef(onGone)
+  gone.current = onGone
+  // A field taken away with the focus in it sends no blur: said before its element goes, while the focus is still there.
+  useLayoutEffect(() => {
+    const input = ref.current
+    return () => {
+      if (input !== null && document.activeElement === input) gone.current()
+    }
+  }, [])
   useEffect(() => {
     const input = ref.current
-    if (!input) return
-    // Drawn again by the virtual window after a scroll, it takes the focus back only from nowhere (<body>) or from the list —
-    //   never from a control the focus has moved to meanwhile.
+    if (!input || !initial.takesFocus) return
+    // It takes the focus only from nowhere (<body>) or from the list — never from a control the focus has moved to meanwhile.
     const active = document.activeElement
     const list = input.closest('[data-library-list-body]')
     if (active !== null && active !== document.body && !list?.contains(active)) return
     input.focus()
-    input.setSelectionRange(0, initial.stemEnd)
+    input.setSelectionRange(initial.selection[0], initial.selection[1])
   }, [initial])
   return (
     <TextField
@@ -372,11 +410,17 @@ function NameField({
       onChange={e => onDraft(e.currentTarget.value)}
       onClick={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
+      onFocus={onFocused}
       onKeyDown={e => {
-        if (e.key === 'Enter') report(e.currentTarget.value, true)
-        else if (e.key === 'Escape') report(null, false)
+        // An Enter or Esc of the IME's own composition (isComposing, keyCode 229 in WebView2) is not the field's.
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+        if (e.key === 'Enter') onDone(e.currentTarget.value)
+        else if (e.key === 'Escape') onDone(null)
       }}
-      onBlur={e => report(e.currentTarget.value, false)}
+      onBlur={e => {
+        // Still the page's focus: the window lost it (Alt+Tab), and gives it back to the field.
+        if (document.activeElement !== e.currentTarget) onLeft(e.currentTarget.value)
+      }}
     />
   )
 }

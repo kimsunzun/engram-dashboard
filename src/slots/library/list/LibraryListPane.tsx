@@ -2,7 +2,7 @@
 //   the search box above them (PRD R12 · R13). Sort, filter, selection and the folder are the number's view state in the shell: a
 //   gesture is a `libraryView.*` write (`actions`) and the list redraws from the shell's notice. The search text is not view state.
 // Each gesture's LLM path: navigate / select / setLayout / back / forward = the shell bus commands `libraryView.*`; New = the daemon's
-//   `library.newFolder` / `library.newFile`, the name edit after it = `library.rename`, Refresh = `library.refresh`, search =
+//   `library.newFolder` / `library.newFile`, the name edit after it, F2's and the menu's = `library.rename`, Refresh = `library.refresh`, search =
 //   `library.list {folder, query}`, "Show in reference graph" = `referenceGraph.show {item}` (its own group before Refresh, on item
 //   rows only — a plain folder is no graph node); a double-click's open is the screen-only `os_open_path` (ADR-0496).
 // ADR-0428
@@ -16,12 +16,20 @@ import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
 import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
 import { IconButton } from '../../../components/ui/Button'
 import { Chip } from '../../../components/ui/Chip'
+import { useConfirm, type ConfirmAnswer, type ConfirmOptions } from '../../../components/ui/ConfirmDialog'
+import { modalOpen } from '../../../components/ui/modalStack'
+import { focusOnBody, returnFocus } from '../../../components/ui/returnFocus'
+import { useTabShown } from '../../../components/ui/tabShown'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { SearchField } from '../../../components/ui/Field'
 import { useOpenerPress } from '../../../components/ui/openerPress'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
+import { fireAndForget } from '../../../commands/dispatch'
+import { CommandFailure } from '../../../commands/registry'
+import { useKeyLabels, usePlaceChain } from '../../../keymap/labels'
 import { isMenuKey } from '../../../lib/contextMenuKey'
+import { problemReason } from '../../../lib/launchText'
 import { pathKey } from '../../../lib/libraryPath'
 import { isNoAnswer } from '../../../lib/refusalCode'
 import { useUnsavedKeys, watchDrafts } from '../../../components/preset/draftSummary'
@@ -29,9 +37,10 @@ import type { LibrarySortColumn } from '../libraryActions'
 import { invalidateLibrary, readErrorText, useLibraryFolders, useLibraryList } from '../libraryQueries'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
-import { attachListKeys, registerListCommands } from './listCommands'
+import { attachListKeys, LIBRARY_COMMANDS, registerListCommands, type ListKeyHandlers } from './listCommands'
 import {
   BUILTIN_MOUNT,
+  changesExtension,
   doubleClickAction,
   FILTER_KINDS,
   filterWireKinds,
@@ -39,6 +48,7 @@ import {
   NEW_ITEM_KINDS,
   newItemRow,
   parentFolder,
+  renameBlock,
   selectionKind,
   sortItems,
   toggledFilter,
@@ -47,7 +57,8 @@ import {
   type NewItemKind,
 } from './listRows'
 import ListTable from './ListTable'
-import { createNewItem, RenameRefused, renameItem } from './newItem'
+import { createNewItem, isStaleGeneration, renameFailureWhy, renameItem } from './newItem'
+import { extensionQuestion, referencesQuestion } from './renameQuestions'
 import { restoreDeletedDefaults, restoreDeletedNotice } from '../tree/mountActions'
 import './libraryList.css'
 
@@ -124,21 +135,32 @@ function revealInBox(box: HTMLElement, line: HTMLElement): void {
   else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = Math.min(top, bottom - box.clientHeight)
 }
 
-/** The name field of an item made just now: its row, the mounts' generation it was made under, and a refused rename to show. */
+/**
+ * An open name field: its row, the mounts' generation as it opened (after New, the one the item was made under), and a refused rename to
+ * show. `made` = New's: its row is drawn also while the list does not show it. `was` = the path its row had until a rename that went
+ * through while the field was open: the row stands there until the list answers with the new one. `byPerson` = a person opened it or has
+ * the focus in it; an agent's own takes no focus.
+ */
 interface NameEdit {
   item: ListItem
+  made: boolean
+  was?: string
+  byPerson: boolean
   generation: bigint
   draft: string
   error: string | null
 }
 
 /**
- * The one New in progress (`nameFlow` below). `folder` = where the list must stay for it: the folder New started in, then the one
- * it goes to. `phase`: the item is being made · its name field is open · the name typed there with Enter awaits its rename's answer.
+ * The one New or rename in progress (`nameFlow` below). `folder` = where the list must stay for it: the folder it started in, for New
+ * then the one it goes to. `phase`: the item is being made · its name field is open · the name typed there with Enter awaits its rename's
+ * answer, a question about it included.
  */
 interface NameFlow {
   folder: string | null
   phase: 'creating' | 'editing' | 'renaming'
+  /** Still the event that opened its field: the keymap's listener may run before this pane's, which then sees the same F2. */
+  opening?: boolean
 }
 
 interface Menu {
@@ -157,7 +179,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const searchRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<Menu | null>(null)
-  /** The item made just now whose name field is open — drawn even before (or without) the list answering with it. */
+  /** The item whose name field is open. */
   const [editing, setEditing] = useState<NameEdit | null>(null)
   const [notice, setNoticeText] = useState<string | null>(null)
   /** What last entered the notice box — the rule stated above the box; `count` makes the same arrival again a new one. */
@@ -182,45 +204,69 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   viewSelectionNow.current = view.selection
 
   /**
-   * The one owner of the New in progress, from its create request until its name is settled — `editing` is set only while it is.
-   * Ended by: a newer New, the list showing another folder than the flow's, leaving the name field (Esc, or the focus going
-   * elsewhere — what is typed is still sent), and any press or key in the window while the item is being made, while its field is
-   * not drawn or does not hold the focus (as leaving it), or while its Enter's rename awaits the answer. Once ended, its item stays
-   * made but no name field opens or reopens for it, nothing of it takes the focus or the selection from something newer, and a
-   * refused rename goes to the notice line instead.
+   * The one owner of the New or rename in progress, until its name is settled — `editing` is set only while it is.
+   * ★What is typed is sent only by the person's own act★: Enter in the field, a key pressed in it that takes the focus elsewhere (Tab,
+   * Ctrl+F), a press elsewhere. A focus taken by anything else (a dialog, a command of an agent, another window) leaves the field open as
+   * it is, and a field whose row is gone sends nothing.
+   * Ended by: a newer one, the list showing another folder than the flow's, leaving the name field (Esc, or those acts), a no to its
+   * question, and any press or key in the window while the item is being made, while its field is not drawn, or while its Enter's rename
+   * awaits the answer — none of them under a dialog. Once ended, an item made stays made but no name field opens or reopens for it,
+   * nothing of it takes the focus or the selection from something newer, and a refused rename goes to the notice line instead.
    */
   const nameFlow = useRef<NameFlow | null>(null)
   const editingNow = useRef(editing)
   editingNow.current = editing
   const mounted = useRef(false)
+  const tabShown = useRef(true)
+  tabShown.current = useTabShown()
+  /** The person's own act that may take the focus out of the field is under way: a key in it, or a press elsewhere. */
+  const leaving = useRef(false)
+  const setField = (edit: NameEdit | null) => {
+    // For the rest of this event too: a key that ended one field may open the next before a render.
+    editingNow.current = edit
+    setEditing(edit)
+  }
   const endNameFlow = () => {
     nameFlow.current = null
-    setEditing(null)
+    setField(null)
   }
+  const nameField = () => rootRef.current?.querySelector<HTMLInputElement>('[data-library-name-field]') ?? null
   const finishEditNow = useRef<(path: string, typedName: string | null, byEnter: boolean) => void>(() => {})
   useEffect(() => {
     mounted.current = true
     const onAction = (e: Event) => {
       if (e instanceof KeyboardEvent && (e.repeat || NON_ACTION_KEYS.has(e.key))) return
       const flow = nameFlow.current
-      if (flow === null) return
-      if (flow.phase !== 'editing') {
+      if (flow === null || flow.opening || modalOpen()) return
+      const field = nameField()
+      const edit = editingNow.current
+      if (flow.phase !== 'editing' || field === null || edit === null) {
         endNameFlow()
         return
       }
-      // A field holding the focus ends by its own Enter, Esc or blur. One not drawn yet, or scrolled out of the virtual window
-      //   (its removal sends no blur), has no blur to come: the action leaves it as a blur would.
-      const field = rootRef.current?.querySelector('[data-library-name-field]') ?? null
-      if (field !== null && (field === document.activeElement || field.contains(e.target as Node))) return
-      const edit = editingNow.current
-      if (edit === null) endNameFlow()
+      const inside = field.contains(e.target as Node)
+      if (e instanceof KeyboardEvent) {
+        leaving.current = inside
+        // The focus moves within the key's own event, if it does.
+        if (inside) setTimeout(stay, 0)
+      } else if (inside) stay()
+      // The focus moves later, for a finger once it is lifted: until the click, or the next act.
+      else if (field === document.activeElement) leaving.current = true
       else finishEditNow.current(edit.item.path, edit.draft, false)
     }
+    const stay = () => {
+      leaving.current = false
+    }
+    const pressDone = () => setTimeout(stay, 0)
+    window.addEventListener('click', pressDone, true)
+    window.addEventListener('pointercancel', stay, true)
     window.addEventListener('pointerdown', onAction, true)
     window.addEventListener('keydown', onAction, true)
     return () => {
       mounted.current = false
       nameFlow.current = null
+      window.removeEventListener('click', pressDone, true)
+      window.removeEventListener('pointercancel', stay, true)
       window.removeEventListener('pointerdown', onAction, true)
       window.removeEventListener('keydown', onAction, true)
     }
@@ -268,9 +314,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const termNow = useRef(term)
   termNow.current = term
   const items = useMemo(() => {
-    const made = editing?.item ?? null
+    const made = editing?.made ? editing.item : null
+    // The renamed row of an open field, under its new path at once: the field would go with the old row and come back with the new one.
+    const moved = editing?.was !== undefined && !listed.some(i => i.path === editing.item.path) ? editing : null
+    const rows = moved === null ? listed : listed.map(i => (i.path === moved.was ? moved.item : i))
     const pinned = made !== null && term === null && parentFolder(made.path) === folder && !listed.some(i => i.path === made.path)
-    return sortItems(pinned ? [...listed, made] : listed, sortColumn, view.sort_descending, folder === null && term === null)
+    return sortItems(pinned ? [...rows, made] : rows, sortColumn, view.sort_descending, folder === null && term === null)
   }, [listed, sortColumn, view.sort_descending, folder, term, editing])
   useEffect(() => {
     for (const item of items) knownKinds.current.set(item.path, selectionKind(item))
@@ -375,10 +424,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       .catch(fail('library.refresh', err => t('libraryList.refreshFailed', { err })))
   }
 
-  // F5 and Ctrl+F reach the list through the slot's key commands, wherever the focus is in the slot.
-  const keys = useRef({ refresh, find: () => {} })
+  // F5, Ctrl+F and F2 reach the list through the slot's key commands.
+  const keys = useRef<ListKeyHandlers>({ refresh, find: () => {}, rename: () => false })
   keys.current = {
     refresh,
+    rename: (path, byPerson) => startRename(path, byPerson),
     find: () => {
       searchRef.current?.focus()
       searchRef.current?.select()
@@ -387,7 +437,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   useEffect(() => {
     const slot = rootRef.current?.closest(`[${LIBRARY_SLOT_ATTR}]`)
     if (!slot) return
-    return attachListKeys(slot, { refresh: () => keys.current.refresh(), find: () => keys.current.find() })
+    return attachListKeys(slot, {
+      refresh: () => keys.current.refresh(),
+      find: () => keys.current.find(),
+      rename: (path, byPerson) => keys.current.rename(path, byPerson),
+    })
   }, [])
 
   /**
@@ -424,7 +478,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         if (kind.file === 'Hook') nameFlow.current = null
         else {
           flow.phase = 'editing'
-          setEditing({ item: newItemRow(path, kind), generation, draft: path.slice(path.lastIndexOf('/') + 1), error: null })
+          setField({ item: newItemRow(path, kind), made: true, byPerson: true, generation, draft: path.slice(path.lastIndexOf('/') + 1), error: null })
         }
         setFocused(path)
         anchor.current = path
@@ -437,8 +491,72 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       })
   }
 
+  const listBody = () => rootRef.current?.querySelector<HTMLElement>('[data-library-list-body]') ?? null
+  const { ask, dialog } = useConfirm({ fallback: listBody })
+
   /**
-   * Ends the name field (`byEnter` false = Esc, or the focus left it). Only an Enter keeps the `nameFlow` while its rename is
+   * Opens the name field on the row at `path`, absent = the focused one, and leaves the selection as it is; `false` = the list shows no
+   * such row, or it keeps its name. A person's field that is still open gets the focus back instead: nothing typed is lost or sent.
+   * `byPerson` false = an agent: neither the focus nor the focused row moves, and what the person has in progress is not touched — it is
+   * refused with the reason.
+   */
+  const startRename = (path: string | undefined, byPerson: boolean): boolean => {
+    const refuse = (message: string) => new CommandFailure('CONFLICT', `[${LIBRARY_COMMANDS.rename}] ${message}`)
+    const open = editingNow.current
+    const inProgress = nameFlow.current !== null && (nameFlow.current.phase !== 'editing' || open?.byPerson === true)
+    if (!byPerson && inProgress) throw refuse('a person is naming an item in this list; call again once that is done')
+    const item = items.find(i => i.path === (path ?? focused))
+    const field = nameField()
+    if (byPerson && field !== null && (open?.byPerson || open?.item.path === item?.path)) {
+      field.focus()
+      return true
+    }
+    if (item === undefined || renameBlock(item) !== null) return false
+    // ADR-0581: the rename goes under the generation the person sees now, or not at all.
+    const generation = status.data?.root_generation
+    if (generation === undefined) {
+      if (!byPerson) throw refuse('the library status is not read yet; call again in a moment')
+      setNotice(t('libraryList.renameFailed', { name: item.name, err: t('libraryMount.unavailable') }))
+      return false
+    }
+    const flow: NameFlow = { folder, phase: 'editing', opening: true }
+    nameFlow.current = flow
+    setTimeout(() => {
+      flow.opening = false
+    }, 0)
+    if (byPerson) {
+      setNotice(null)
+      setFocused(item.path)
+      // The field takes the focus from the list alone.
+      listBody()?.focus()
+    }
+    setField({ item, made: false, byPerson, generation, draft: item.name, error: null })
+    return true
+  }
+
+  /** The focus left the field at `path`, which stays open unless the person left it (`nameFlow`). */
+  const leaveEdit = (path: string, typedName: string) => {
+    if (leaving.current) {
+      finishEdit(path, typedName, false)
+      return
+    }
+    // A key's command may have moved the focus before this pane saw the key: the keymap listens first.
+    setTimeout(() => {
+      if (leaving.current && nameField() !== document.activeElement) finishEditNow.current(path, typedName, false)
+    }, 0)
+  }
+
+  /** ADR-0569: the field went with the focus in it, its row gone. Where the person went elsewhere the focus is not on the page's body. */
+  const fieldGone = () =>
+    queueMicrotask(() => {
+      if (mounted.current && tabShown.current && focusOnBody()) returnFocus(null, null, listBody)
+    })
+
+  /** The renames under way by the path they started from; each answers the item as it is after it. */
+  const moving = useRef(new Map<string, Promise<ListItem>>())
+
+  /**
+   * Ends the name field (`byEnter` false = Esc, or it was left). Only an Enter keeps the `nameFlow` while its rename is
    * answered, so a refusal can open the field again with what was typed and the refusal beside it — while its row is still shown;
    * otherwise the refusal goes to the notice line. Enter and Esc hand the focus to the list, whose focused row is the item — the
    * field going leaves it on <body> otherwise.
@@ -446,50 +564,101 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   // ADR-0581
   const finishEdit = (path: string, typedName: string | null, byEnter: boolean) => {
     const edit = editingNow.current
+    // The late blur of a field that ended already.
+    if (edit === null || edit.item.path !== path) return
     const flow = nameFlow.current
-    if (byEnter || typedName === null) rootRef.current?.querySelector<HTMLElement>('[data-library-list-body]')?.focus()
-    setEditing(null)
+    setField(null)
+    if (byEnter || typedName === null) listBody()?.focus()
     const name = typedName?.trim() ?? ''
-    const renaming = edit !== null && name !== '' && name !== edit.item.name
+    // The name as it was, with spaces of its own at the ends too, is no new one.
+    const renaming = name !== '' && typedName !== edit.item.name && name !== edit.item.name
     if (flow !== null) {
       if (renaming && byEnter) flow.phase = 'renaming'
       else nameFlow.current = null
     }
     if (!renaming) return
+    const chosen = selectionNow()
+    const send = (item: ListItem) =>
+      rename({ ...edit, item }, name, byEnter ? flow : null, chosen.map(at => (at === path ? item.path : at)))
+    // The item's last rename is not answered yet: this one goes to where that one leaves it.
+    const before = moving.current.get(path)
+    const moved = before === undefined ? send(edit.item) : before.then(send)
+    moving.current.set(path, moved)
+    void moved.then(() => {
+      if (moving.current.get(path) === moved) moving.current.delete(path)
+    })
+  }
+
+  const selectionNow = () => pending.current ?? viewSelectionNow.current
+
+  /**
+   * Renames the item of `edit` to `name`, asking first where it must, and answers the item as it is then; never rejects. `flow` = the
+   * Enter's, `null` = the field was left. `chosen` = the selection as the name was sent.
+   */
+  const rename = async (edit: NameEdit, name: string, flow: NameFlow | null, chosen: string[]): Promise<ListItem> => {
+    const path = edit.item.path
     // A row only its field kept drawn (left out by the filter, or not listed yet) went with the field: opening it brings the row back.
-    const pinned = !listed.some(i => i.path === path)
-    renameItem(path, name, edit.generation, daemonId)
-      .then(({ path: renamed, drafts }) => {
-        // ADR-0525 decision 3: the rename stands; the person who made it hears that the unsaved drafts kept the old path.
-        if (drafts !== null && mounted.current) setNotice(t('presetDrafts.notFollowed', { why: drafts }))
-        knownKinds.current.set(renamed, selectionKind(edit.item))
-        if (flow !== null && nameFlow.current === flow) nameFlow.current = null
+    const pinned = edit.made && !listedNow.current.some(i => i.path === path)
+    const settle = () => {
+      if (flow !== null && nameFlow.current === flow) nameFlow.current = null
+    }
+    // With the pane gone nobody is there to answer.
+    const question = (options: ConfirmOptions): Promise<ConfirmAnswer> => (mounted.current ? ask(options) : Promise.resolve('cancel'))
+    try {
+      if (name === edit.item.name) {
+        settle()
+        return edit.item
+      }
+      if (changesExtension(edit.item, name)) {
+        // The press that took the focus out of the field has yet to put it somewhere: a dialog opened now would find it nowhere.
+        if (flow === null) await new Promise(resolve => setTimeout(resolve, 0))
+        if ((await question(extensionQuestion(edit.item.name, name))) !== 'confirm') {
+          settle()
+          return edit.item
+        }
+      }
+      const renamed = await renameItem(path, name, edit.generation, daemonId, async asked => {
+        const answer = await question(referencesQuestion(path, name, asked))
+        return answer === 'cancel' ? null : answer === 'alternative' ? 'detach' : 'keep'
+      })
+      settle()
+      if (renamed === null) return edit.item
+      const item = { ...edit.item, path: renamed.path, name }
+      knownKinds.current.set(renamed.path, selectionKind(edit.item))
+      if (mounted.current) {
+        // The rename stands; the person who made it hears what did not follow it (ADR-0525 decision 3 for the drafts).
+        if (renamed.left !== null) setNotice(renamed.left)
+        // The field opened again on the item meanwhile goes on with what is typed in it.
+        const open = editingNow.current
+        if (open?.item.path === path) setField({ ...open, item, was: path, draft: open.draft === open.item.name ? name : open.draft })
         // Only where nothing newer took the focus or the selection — and not from a pane gone since (its refs are stale).
-        if (mounted.current) {
-          if (focusedNow.current === path) {
-            setFocused(renamed)
-            anchor.current = renamed
-          }
-          if (sameSet(pending.current ?? viewSelectionNow.current, [path])) select([renamed])
+        if (focusedNow.current === path) {
+          setFocused(renamed.path)
+          anchor.current = renamed.path
         }
-        return invalidateLibrary()
-      })
-      .catch((e: unknown) => {
-        console.error(`[LibraryListPane] library.rename failed: ${String(e)}`)
-        const err = e instanceof RenameRefused ? e.why : e instanceof Error ? e.message : String(e)
-        const text = isNoAnswer(e) ? t('pcLink.noAnswerName') : t('libraryList.renameFailed', { name: edit.item.name, err })
-        const waiting = flow !== null && nameFlow.current === flow
-        const shown = pinned
-          ? termNow.current === null && folderNow.current === parentFolder(path)
-          : listedNow.current.some(i => i.path === path)
-        if (waiting && shown) {
-          flow.phase = 'editing'
-          setEditing({ ...edit, draft: name, error: text })
-        } else {
-          if (waiting) nameFlow.current = null
-          setNotice(text)
-        }
-      })
+        if (sameSet(selectionNow(), chosen)) select([renamed.path])
+      }
+      void invalidateLibrary()
+      return item
+    } catch (e) {
+      console.error(`[LibraryListPane] library.rename failed: ${String(e)}`)
+      const text = isNoAnswer(e) ? t('pcLink.noAnswerName') : t('libraryList.renameFailed', { name: edit.item.name, err: renameFailureWhy(e, name) })
+      const waiting = flow !== null && nameFlow.current === flow
+      const shown = pinned
+        ? termNow.current === null && folderNow.current === parentFolder(path)
+        : listedNow.current.some(i => i.path === path)
+      // ADR-0581: a stale generation ends the edit; the mounts are read anew, for the person's next try.
+      const stale = isStaleGeneration(e)
+      if (waiting && shown && !stale) {
+        flow.phase = 'editing'
+        setField({ ...edit, byPerson: true, draft: name, error: text })
+      } else {
+        settle()
+        setNotice(text)
+      }
+      if (stale) void invalidateLibrary()
+      return edit.item
+    }
   }
   finishEditNow.current = finishEdit
 
@@ -564,6 +733,28 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     select([item.path])
   }
 
+  const labels = useKeyLabels()
+  const rowsPlace = usePlaceChain(rootRef, listBody)
+  const renameKey = labels(LIBRARY_COMMANDS.rename, rowsPlace) ?? undefined
+
+  const renameItemRow = (item: ListItem, separatorBefore: boolean): ContextMenuItem => {
+    const block = renameBlock(item)
+    const reason =
+      block === 'link' && item.problem !== null
+        ? problemReason(item.problem)
+        : block === 'builtin'
+          ? t('libraryList.renameBuiltin')
+          : t('libraryList.renameInTree')
+    return {
+      id: 'rename',
+      label: t('libraryList.rename'),
+      separatorBefore,
+      ...(block === null ? {} : { disabled: true, disabledReason: reason }),
+      keyLabel: renameKey,
+      onSelect: () => fireAndForget(LIBRARY_COMMANDS.rename, { number, path: item.path }),
+    }
+  }
+
   /** ui-rules R34: the one list of a row's actions, for its right-click, the Menu key and its ⋮ button. */
   const rowMenuItems = (item: ListItem): ContextMenuItem[] => {
     const rows: ContextMenuItem[] = []
@@ -606,6 +797,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onSelect: () => restoreDefault(item),
       })
     }
+    rows.push(renameItemRow(item, rows.length > 0))
     rows.push({ ...refreshItem, separatorBefore: rows.length > 0 })
     return rows
   }
@@ -762,8 +954,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onSort={onSort}
         selection={selection}
         focused={focused}
-        editing={editing && { path: editing.item.path, draft: editing.draft, error: editing.error }}
-        onEditDone={finishEdit}
+        editing={editing && { path: editing.item.path, draft: editing.draft, error: editing.error, takesFocus: editing.byPerson }}
+        onEditDone={(path, name) => finishEdit(path, name, name !== null)}
+        onEditLeft={leaveEdit}
+        onEditGone={fieldGone}
+        onEditFocused={path => setEditing(e => (e !== null && e.item.path === path && !e.byPerson ? { ...e, byPerson: true } : e))}
         onEditDraft={(path, draft) => setEditing(e => (e !== null && e.item.path === path ? { ...e, draft } : e))}
         onRowClick={onRowClick}
         onRowDoubleClick={open}
@@ -780,6 +975,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         unsaved={path => unsavedKeys.has(pathKey(path))}
       />
       {menu && <ContextMenu {...menu.at} items={menu.items} onClose={() => setMenu(null)} markerPrefix="library-list-menu" />}
+      {dialog}
     </div>
   )
 }

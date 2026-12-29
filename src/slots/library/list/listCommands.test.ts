@@ -32,7 +32,7 @@ function focusInLibrary(number: number): void {
 }
 
 describe('the library key commands', () => {
-  it('registers back, forward, refresh and find once — a second call keeps the first (no duplicate warning)', () => {
+  it('registers back, forward, refresh, find and rename once — a second call keeps the first (no duplicate warning)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     registerListCommands()
     registerListCommands()
@@ -41,12 +41,13 @@ describe('the library key commands', () => {
       LIBRARY_COMMANDS.forward,
       LIBRARY_COMMANDS.refresh,
       LIBRARY_COMMANDS.find,
+      LIBRARY_COMMANDS.rename,
     ])
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
   })
 
-  it('they are not offered on the bus (no help) — the LLM uses libraryView.back / forward', () => {
+  it('they are not offered on the bus (no help) — the LLM uses libraryView.back / forward and library.rename', () => {
     registerListCommands()
     for (const id of Object.values(LIBRARY_COMMANDS)) expect(list().find(c => c.id === id)?.help).toBeUndefined()
   })
@@ -80,8 +81,8 @@ describe('the library key commands', () => {
     }
     const one = slot('1')
     const two = slot('2')
-    const listOne = { refresh: vi.fn(), find: vi.fn() }
-    const listTwo = { refresh: vi.fn(), find: vi.fn() }
+    const listOne = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true) }
+    const listTwo = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true) }
     attachListKeys(one.root, listOne)
     const release = attachListKeys(two.root, listTwo)
     two.button.focus()
@@ -122,7 +123,7 @@ describe('the library keys', () => {
     focusInLibrary(2)
     const button = document.activeElement as HTMLButtonElement
     const root = button.parentElement as HTMLElement
-    const list = { refresh: vi.fn(), find: vi.fn() }
+    const list = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true) }
     attachListKeys(root, list)
     const steps = () => shell.invoke.mock.calls.map(([, args]) => (args as { name: string }).name)
     const field = () => {
@@ -182,6 +183,34 @@ describe('the library keys', () => {
     install()
     expect(press(outside, { key: 'F5' }).defaultPrevented).toBe(false)
     expect(list.refresh).not.toHaveBeenCalled()
+  })
+
+  it('F2 on the list renames its focused row, once while it is held; elsewhere in the slot, in a text field and outside it falls through', () => {
+    const { button, list, field } = library()
+    const rows = button.parentElement!.appendChild(document.createElement('div'))
+    rows.setAttribute('data-library-list-body', '')
+    rows.tabIndex = 0
+    install()
+    // The tree, the detail pane: the slot holds the focus, not the list.
+    expect(press(button, { key: 'F2' }).defaultPrevented).toBe(false)
+    expect(press(field(), { key: 'F2' }).defaultPrevented).toBe(false)
+    const name = rows.appendChild(document.createElement('input'))
+    name.focus()
+    expect(press(name, { key: 'F2' }).defaultPrevented).toBe(false)
+    expect(press(outsideButton(), { key: 'F2' }).defaultPrevented).toBe(false)
+    expect(list.rename).not.toHaveBeenCalled()
+    rows.focus()
+    expect(press(rows, { key: 'F2' }).defaultPrevented).toBe(true)
+    expect(press(rows, { key: 'F2', repeat: true }).defaultPrevented).toBe(true)
+    expect(list.rename.mock.calls).toEqual([[undefined, true]])
+  })
+
+  it('Mac: F2 is not taken', () => {
+    const { button, list } = library()
+    button.setAttribute('data-library-list-body', '')
+    install(true)
+    expect(press(button, { key: 'F2' }).defaultPrevented).toBe(false)
+    expect(list.rename).not.toHaveBeenCalled()
   })
 
   it('Mac: Cmd+R / Cmd+F run refresh / find; F5 does not', () => {

@@ -20,7 +20,7 @@ vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
 import { BusCommandError, OutcomeUnknownError } from '../../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { LIBRARY_COMMANDS } from './listCommands'
-import { __resetRegistryForTest, CommandFailure, getCommand } from '../../../commands/registry'
+import { __resetRegistryForTest, CommandFailure, getCommand, run as runCommand } from '../../../commands/registry'
 import type { LibraryActions } from '../libraryActions'
 import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../libraryQueries'
 import type { LibraryViewState } from '../libraryViewStore'
@@ -136,6 +136,10 @@ function renameAnswer(path: string, name: string, refusal?: { status: 'conflict'
     ? { ...none, items: [{ path, status: 'done', to, trashed: [], original: null, left: [], code: null, args: null }], mapping: [{ from: path, to, exact: false }] }
     : { ...none, items: [{ path, to: null, trashed: [], original: null, left: [], ...refusal }], mapping: [] }
 }
+/** A refusal of `library.rename` as the daemon sends it. */
+const renameRefusal = (code: 'CONFLICT' | 'INVALID_ARGUMENT', word: string, args: unknown) =>
+  new BusCommandError({ code, message: `library.rename: ${word}`, args: { code: word, args } })
+const invalidName = (name: string) => renameRefusal('INVALID_ARGUMENT', 'item-path-invalid', { path: name, why: "':' is not allowed" })
 /** `library.rename` done as asked. */
 function renamedAs(args: unknown): LibraryRenameOk {
   const { path, name } = args as { path: string; name: string }
@@ -144,6 +148,12 @@ function renamedAs(args: unknown): LibraryRenameOk {
 const listCalls = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.list').map(([, a]) => a)
 const menuItem = (id: string) => document.querySelector(`[data-library-list-menu-item="${id}"]`) as HTMLElement
 const body = () => document.querySelector('[data-library-list-body]') as HTMLElement
+/** The person presses `el`: the press, then the focus it takes. */
+const pressOn = (el: HTMLElement) =>
+  act(() => {
+    fireEvent.pointerDown(el)
+    el.focus()
+  })
 
 beforeEach(() => {
   __resetRegistryForTest()
@@ -647,7 +657,7 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
         if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
         if (name === 'library.newFile') return { path: 'm/New markdown (2).md' }
         if (name === 'library.rename') {
-          return { items: [], mapping: [{ from: 'm/New markdown (2).md', to: 'm/notes.md', exact: false }], detached: [], written: [] }
+          return renameAnswer('m/New markdown (2).md', 'notes.md')
         }
         return {}
       })
@@ -1505,7 +1515,7 @@ describe('LibraryListPane — review round 2', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     answering(name => {
       if (name === 'library.rename') {
-        throw new BusCommandError({ code: 'CONFLICT', message: 'mounts changed', args: { code: 'root-generation-stale' } })
+        throw invalidName('team.yaml')
       }
       return undefined
     })
@@ -1524,7 +1534,7 @@ describe('LibraryListPane — review round 2', () => {
     const again = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
     expect(again.value).toBe('team.yaml')
     expect(again.getAttribute('aria-invalid')).toBe('true')
-    expect(screen.getByRole('alert').textContent).toBe('Could not rename New preset.yaml: CONFLICT: mounts changed')
+    expect(screen.getByRole('alert').textContent).toBe('Could not rename New preset.yaml: the name team.yaml is not valid as a file or folder name')
     fireEvent.keyDown(again, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
   })
@@ -1588,21 +1598,21 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
     graph.show.mockImplementation(async () => {})
   })
 
-  it('an item row has it in its own group directly before Refresh; a folder row has none', async () => {
+  it('an item row has it in its own group before Rename; a folder row has none', async () => {
     renderPane()
     await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
     fireEvent.contextMenu(rowOf('m/b.md'))
-    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
     expect(menuItem('show-in-graph').textContent).toBe('Show in reference graph')
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(rowOf('m/skill'))
-    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(rowOf('m/a.yaml'))
-    expect(menuShape()).toEqual(['new', '|', 'show-in-graph', '|', 'refresh'])
+    expect(menuShape()).toEqual(['new', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(rowOf('m/sub'))
-    expect(menuShape()).toEqual(['open', 'new', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', 'new', '|', 'rename', '|', 'refresh'])
   })
 
   it('it shows the row in the reference graph; a failure shows in the dismissable line', async () => {
@@ -1631,7 +1641,7 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'ab' } })
     await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md']))
     fireEvent.contextMenu(rowOf('m/sub/Abc.md'))
-    expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
   })
 })
 
@@ -1666,7 +1676,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
   }
   const calls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name).map(([, a]) => a)
   const selected = (actions: ReturnType<typeof makeActions>, path: string) => actions.select.mock.calls.some(([paths]) => paths.includes(path))
-  const refused = () => new BusCommandError({ code: 'INVALID', message: 'bad name', args: { code: 'name-invalid' } })
+  const refused = () => invalidName('bad:name')
 
   it('New before the first status reply reads the status first; the create and the rename both carry that one generation', async () => {
     daemonHolding({}, { ...STATUS, root_generation: 7n })
@@ -1764,7 +1774,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New folder', name: 'bad:name', root_generation: 1n }]))
       fireEvent.change(box, { target: { value: 'ab' } })
       await act(async () => renamed.settle.no(refused()))
-      expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: INVALID: bad name')
+      expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: the name bad:name is not valid as a file or folder name')
       expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
       expect(document.activeElement).toBe(box)
       expect(box.value).toBe('ab')
@@ -1783,7 +1793,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
       fireEvent.pointerDown(rowOf('m/b.md'))
       await act(async () => renamed.settle.no(refused()))
-      expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: INVALID: bad name')
+      expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: the name bad:name is not valid as a file or folder name')
       expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
     })
   })
@@ -1798,7 +1808,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
     field.focus()
     fireEvent.change(field, { target: { value: 'notes' } })
     // Leaving the field for the list keeps what was typed — the rename goes out — and the click selects another row.
-    body().focus()
+    pressOn(body())
     await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
     fireEvent.click(rowOf('m/b.md'))
     await act(async () => renamed.settle.ok(renameAnswer('m/New folder', 'notes')))
@@ -1905,8 +1915,8 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
     })
 
     it.each(cases)('%s after a click elsewhere: the reason is in the notice line, no field opens, nothing is selected, the drafts are left alone', async (_status, refusal, text) => {
-      const { actions, field, renamed } = await typedNotes()
-      fireEvent.blur(field)
+      const { actions, renamed } = await typedNotes()
+      pressOn(body())
       await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
       const selects = actions.select.mock.calls.length
       await act(async () => renamed.settle.ok(renameAnswer('m/New folder', 'notes', refusal)))
@@ -2040,7 +2050,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
     expect(document.activeElement).toBe(body())
   })
 
-  describe('a name field scrolled out of the virtual window', () => {
+  describe('a name field scrolled out of the drawn window', () => {
     const scrollBody = (top: number) =>
       act(() => {
         Object.defineProperty(body(), 'scrollTop', { configurable: true, value: top })
@@ -2052,38 +2062,833 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       renderPane()
       await waitFor(() => expect(rowOf('m/a00.md')).toBeTruthy())
       newFrom(body(), 'folder')
-      const field = await screen.findByRole('textbox', { name: 'Name' })
-      field.focus()
+      const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
       fireEvent.change(field, { target: { value: 'typed' } })
       scrollBody(36 * 60)
-      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull())
+      await waitFor(() => expect(rowOf('m/a00.md')).toBeUndefined())
+      return field
     }
 
-    it('comes back with what was typed and the focus', async () => {
-      await typedThenScrolledOut()
-      scrollBody(0)
-      const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+    it('stays mounted with what was typed and the focus, so a key typed then still goes into it and sends nothing', async () => {
+      const field = await typedThenScrolledOut()
+      expect(field.isConnected).toBe(true)
       expect(field.value).toBe('typed')
       expect(document.activeElement).toBe(field)
+      fireEvent.keyDown(field, { key: 'a' })
+      expect(calls('library.rename')).toEqual([])
+      expect(field.isConnected).toBe(true)
     })
 
-    it('comes back with what was typed but leaves the focus where it moved meanwhile', async () => {
+    it('a press elsewhere leaves it: what was typed is sent and no field comes back', async () => {
       await typedThenScrolledOut()
-      const box = screen.getByRole('searchbox', { name: 'Search' })
-      box.focus()
-      scrollBody(0)
-      const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
-      expect(field.value).toBe('typed')
-      expect(document.activeElement).toBe(box)
-    })
-
-    it('a press elsewhere meanwhile leaves it as a blur would: what was typed is sent and no field comes back', async () => {
-      await typedThenScrolledOut()
-      fireEvent.pointerDown(screen.getByRole('searchbox', { name: 'Search' }))
+      pressOn(screen.getByRole('searchbox', { name: 'Search' }))
       await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New folder', name: 'typed', root_generation: 1n }]))
       scrollBody(0)
       await waitFor(() => expect(rowOf('m/a00.md')).toBeTruthy())
       expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
     })
+  })
+})
+
+describe('LibraryListPane — rename (S90, ADR-0581)', () => {
+  const ROWS = [
+    row('m/b.md', 'Instruction'),
+    row('m/a.yaml', 'Preset'),
+    row('m/skill', 'Skill'),
+    row('m/hook', 'Hook'),
+    row('m/hooks.json', 'HookFile'),
+    row('m/link', null, { state: { code: 'path-through-link', args: {} } }),
+  ]
+  let dispose: (() => void) | null = null
+  let rename: (args: Record<string, unknown>) => Promise<unknown>
+  let drafts: ReturnType<typeof installFakeDraftShell>
+  let errors: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    drafts = installFakeDraftShell()
+    dispose = installKeybindings()
+    rename = async args => renamedAs(args)
+    listAnswer = async () => answer(ROWS, [{ path: 'm/v1.2', name: 'v1.2' }])
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.status') return STATUS
+      if (name === 'library.newFile') return { path: 'm/New markdown.md' }
+      if (name === 'library.rename') return rename(args as Record<string, unknown>)
+      return {}
+    })
+  })
+  afterEach(() => {
+    dispose?.()
+    dispose = null
+    removeFakeDraftShell()
+    errors.mockRestore()
+  })
+
+  const sent = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.rename').map(([, a]) => a)
+  const field = () => screen.queryByRole('textbox', { name: 'Name' }) as HTMLInputElement | null
+  const notice = () => document.querySelector('[data-library-list-notice]')?.textContent ?? null
+  const dialog = (id: string) => screen.queryByTestId(`library-rename-${id}-overlay`)
+  const press = (id: string) => act(async () => pressButton(screen.getByTestId(`library-rename-${id}`)))
+  async function shown(over: Partial<LibraryViewState> = {}, status?: LibraryPaneProps['status']) {
+    const pane = renderPane(over, status)
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    return pane
+  }
+  /** Clicks the row, then F2 with the focus on the list. */
+  function f2(path: string, click: MouseEventInit = {}) {
+    fireEvent.click(rowOf(path), click)
+    body().focus()
+    return fireEvent.keyDown(body(), { key: 'F2' })
+  }
+  async function type(name: string) {
+    const input = field()!
+    fireEvent.change(input, { target: { value: name } })
+    await act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+  }
+
+  describe('F2', () => {
+    it.each([
+      ['m/b.md', 'b'],
+      ['m/a.yaml', 'a'],
+      ['m/hooks.json', 'hooks'],
+      ['m/skill', 'skill'],
+      ['m/hook', 'hook'],
+      ['m/v1.2', 'v1.2'],
+    ])('on %s opens its name field with "%s" selected and the focus in it; the key goes no further', async (path, stem) => {
+      await shown()
+      expect(f2(path)).toBe(false)
+      const input = field()!
+      expect(rowOf(path).contains(input)).toBe(true)
+      expect(document.activeElement).toBe(input)
+      expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe(stem)
+      expect(input.value).toBe(path.slice(2))
+    })
+
+    it('with several selected renames the focused one alone; then the new path is the selection', async () => {
+      const { actions } = await shown()
+      fireEvent.click(rowOf('m/a.yaml'))
+      f2('m/b.md', { ctrlKey: true })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/a.yaml', 'm/b.md'], ['preset', 'instruction'])
+      expect(rowOf('m/b.md').contains(field())).toBe(true)
+      await type('c.md')
+      expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
+      expect(actions.select).toHaveBeenLastCalledWith(['m/c.md'], ['instruction'])
+      expect(document.activeElement).toBe(body())
+    })
+
+    it('Enter on the unchanged name and Esc send nothing and give the focus to the list', async () => {
+      listAnswer = async () => answer([row('m/b.md', 'Instruction'), row('m/ spaced.md', 'Instruction')])
+      await shown()
+      f2('m/ spaced.md')
+      await type(' spaced.md')
+      expect(field()).toBeNull()
+      f2('m/b.md')
+      fireEvent.change(field()!, { target: { value: 'c.md' } })
+      fireEvent.keyDown(field()!, { key: 'Escape' })
+      expect(field()).toBeNull()
+      expect(document.activeElement).toBe(body())
+      expect(sent()).toEqual([])
+    })
+
+    it('does nothing on a focused row the list no longer shows, nor with no focused row', async () => {
+      await shown()
+      body().focus()
+      fireEvent.keyDown(body(), { key: 'F2' })
+      expect(field()).toBeNull()
+      fireEvent.click(rowOf('m/b.md'))
+      listAnswer = async () => answer([row('m/a.yaml', 'Preset')])
+      await act(async () => invalidateLibrary())
+      await waitFor(() => expect(rowOf('m/b.md')).toBeUndefined())
+      body().focus()
+      fireEvent.keyDown(body(), { key: 'F2' })
+      expect(field()).toBeNull()
+    })
+
+    it('is left alone in the search box and in the name field', async () => {
+      await shown()
+      fireEvent.click(rowOf('m/b.md'))
+      const box = screen.getByRole('searchbox', { name: 'Search' })
+      box.focus()
+      expect(fireEvent.keyDown(box, { key: 'F2' })).toBe(true)
+      expect(field()).toBeNull()
+      f2('m/b.md')
+      expect(fireEvent.keyDown(field()!, { key: 'F2' })).toBe(true)
+      expect(field()).not.toBeNull()
+    })
+
+    it('scrolls to the focused row first when it is out of the drawn window', async () => {
+      const scrollTo = vi.fn()
+      const before = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo')
+      Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, value: scrollTo })
+      try {
+        listAnswer = async () => answer(Array.from({ length: 80 }, (_, i) => row(`m/b${i === 0 ? '' : String(i).padStart(2, '0')}.md`, 'Instruction')))
+        await shown()
+        fireEvent.click(rowOf('m/b.md'))
+        act(() => {
+          Object.defineProperty(body(), 'scrollTop', { configurable: true, value: 36 * 60 })
+          body().dispatchEvent(new Event('scroll'))
+        })
+        await waitFor(() => expect(rowOf('m/b.md')).toBeUndefined())
+        scrollTo.mockClear()
+        body().focus()
+        fireEvent.keyDown(body(), { key: 'F2' })
+        await waitFor(() => expect(scrollTo).toHaveBeenCalled())
+        expect(scrollTo.mock.calls[0][0]).toMatchObject({ top: 0 })
+      } finally {
+        if (before) Object.defineProperty(Element.prototype, 'scrollTo', before)
+        else delete (Element.prototype as { scrollTo?: unknown }).scrollTo
+      }
+    })
+
+    it('before the library status is read the rename is refused with that reason, and nothing opens', async () => {
+      await shown({}, { data: undefined, error: null, isPending: true, isFetching: true })
+      f2('m/b.md')
+      expect(field()).toBeNull()
+      expect(notice()).toContain('Could not rename b.md: The library is not ready yet — try again.')
+    })
+
+    it('the rename goes under the generation read as the field opened', async () => {
+      const { rerender } = await shown()
+      f2('m/b.md')
+      rerender({}, { ...STATUS_READ, data: { ...STATUS, root_generation: 2n } })
+      await type('c.md')
+      expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
+    })
+
+    it('a row that leaves the list while its field is open is not drawn on', async () => {
+      await shown()
+      f2('m/b.md')
+      listAnswer = async () => answer([row('m/a.yaml', 'Preset')])
+      await act(async () => invalidateLibrary())
+      await waitFor(() => expect(rowOf('m/b.md')).toBeUndefined())
+      expect(field()).toBeNull()
+    })
+  })
+
+  describe('the menu', () => {
+    it("has Rename with its key after what modifies the item; it renames the menu's own row and takes the focus into the field", async () => {
+      await shown()
+      fireEvent.click(rowOf('m/a.yaml'))
+      screen.getByRole('searchbox', { name: 'Search' }).focus()
+      fireEvent.contextMenu(rowOf('m/b.md'))
+      expect(menuItem('rename').textContent).toBe('RenameF2')
+      await act(async () => void fireEvent.click(menuItem('rename')))
+      expect(rowOf('m/b.md').contains(field())).toBe(true)
+      expect(document.activeElement).toBe(field())
+    })
+
+    it('a finger gets there by a long press, and the field takes the focus', async () => {
+      await shown()
+      try {
+        mainPointer('finger')
+        longPress(rowOf('m/b.md'))
+        await act(async () => void tap(menuItem('rename'), 1000))
+        expect(rowOf('m/b.md').contains(field())).toBe(true)
+        expect(document.activeElement).toBe(field())
+      } finally {
+        mainPointer('mouse')
+      }
+    })
+
+    it('on a row inside a selection of several, the row it opened on', async () => {
+      const { actions } = await shown({ selection: ['m/a.yaml', 'm/b.md'] })
+      fireEvent.contextMenu(rowOf('m/a.yaml'))
+      await act(async () => void fireEvent.click(menuItem('rename')))
+      expect(rowOf('m/a.yaml').contains(field())).toBe(true)
+      expect(actions.select).not.toHaveBeenCalled()
+    })
+
+    it('the row of a folder behind a link has it dimmed with the reason, and F2 does nothing', async () => {
+      await shown()
+      fireEvent.contextMenu(rowOf('m/link'))
+      expect(menuItem('rename').getAttribute('aria-disabled')).toBe('true')
+      expect(menuItem('rename').title).toBe('the path goes through a link inside the library')
+      fireEvent.keyDown(menuItem('rename'), { key: 'Escape' })
+      f2('m/link')
+      expect(field()).toBeNull()
+    })
+
+    it.each([
+      ['m', 'Rename this folder in the folder tree'],
+      ['built-in', 'The built-in folder cannot be renamed'],
+    ])("at the library's top the row %s has it dimmed with the reason, and F2 does nothing", async (path, reason) => {
+      listAnswer = async () => answer([], [{ path: 'm', name: 'm', state: 'ok' }, { path: 'built-in', name: 'built-in', state: 'ok' }])
+      renderPane({ folder: null })
+      await waitFor(() => expect(rowOf(path)).toBeTruthy())
+      fireEvent.contextMenu(rowOf(path))
+      expect(menuItem('rename').getAttribute('aria-disabled')).toBe('true')
+      expect(menuItem('rename').title).toBe(reason)
+      fireEvent.keyDown(menuItem('rename'), { key: 'Escape' })
+      f2(path)
+      expect(field()).toBeNull()
+    })
+  })
+
+  describe('the command, as an agent runs it', () => {
+    const run = (args?: Record<string, unknown>) => {
+      let answered: unknown
+      act(() => {
+        answered = runCommand(LIBRARY_COMMANDS.rename, args)
+      })
+      return answered
+    }
+    it('takes a library number and a path, and leaves the focus where the person has it', async () => {
+      await shown()
+      const box = screen.getByRole('searchbox', { name: 'Search' })
+      box.focus()
+      expect(run({ number: 2, path: 'm/b.md' })).toBe(true)
+      expect(rowOf('m/b.md').contains(field())).toBe(true)
+      expect(document.activeElement).toBe(box)
+      expect(run({ number: 2, path: 'm/none.md' })).toBe(false)
+      expect(run({ number: 3, path: 'm/b.md' })).toBe(false)
+      expect(run({ number: 2, path: 'm/link' })).toBe(false)
+      expect(() => run({ number: '2' })).toThrow('number')
+      expect(() => run({ path: 2 })).toThrow('path')
+    })
+  })
+
+  describe('a changed extension', () => {
+    it.each([
+      ['changed', 'm/b.md', 'b.txt'],
+      ['dropped', 'm/b.md', 'b'],
+      ['of a preset', 'm/a.yaml', 'a.md'],
+      ['of hooks.json', 'm/hooks.json', 'hooks.txt'],
+    ])('%s asks first, Cancel the default: a no sends nothing and gives the focus back to the list', async (_what, path, name) => {
+      await shown()
+      f2(path)
+      await type(name)
+      const box = await screen.findByTestId('library-rename-extension-overlay')
+      expect(box.textContent).toContain(`Rename '${path.slice(2)}' to '${name}'?`)
+      expect(box.textContent).toContain('If you change a file name extension, the file might become unusable.')
+      expect(document.activeElement).toBe(screen.getByTestId('library-rename-extension-cancel'))
+      await press('extension-cancel')
+      expect(dialog('extension')).toBeNull()
+      expect(sent()).toEqual([])
+      expect(field()).toBeNull()
+      expect(notice()).toBeNull()
+      expect(document.activeElement).toBe(body())
+    })
+
+    it('a yes renames, and the drafts of the preset follow', async () => {
+      const { actions } = await shown()
+      f2('m/a.yaml')
+      await type('a.yml')
+      await press('extension-confirm')
+      expect(sent()).toEqual([{ path: 'm/a.yaml', name: 'a.yml', root_generation: 1n }])
+      expect(drafts.callsOf('draft_apply_map')).toHaveLength(1)
+      expect(actions.select).toHaveBeenLastCalledWith(['m/a.yml'], ['preset'])
+      expect(document.activeElement).toBe(body())
+    })
+
+    it('a refusal after the yes opens the field again with what was typed', async () => {
+      rename = async () => renameAnswer('m/b.md', 'b.txt', { status: 'conflict', code: 'name-exists', args: {} })
+      await shown()
+      f2('m/b.md')
+      await type('b.txt')
+      // The press of the answer is not one that leaves the rename — nor, by now, still the F2 that opened the field.
+      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
+      fireEvent.pointerDown(screen.getByTestId('library-rename-extension-confirm'))
+      await press('extension-confirm')
+      expect(field()!.value).toBe('b.txt')
+      expect(field()!.title).toBe('Could not rename b.md: the name b.txt is already used')
+      expect(document.activeElement).toBe(field())
+    })
+
+    it('it asks after a click elsewhere too, and the focus goes back to what was clicked', async () => {
+      await shown()
+      f2('m/b.md')
+      const box = screen.getByRole('searchbox', { name: 'Search' })
+      // The press is another event than the F2 that opened the field.
+      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
+      fireEvent.change(field()!, { target: { value: 'b.txt' } })
+      pressOn(box)
+      expect(dialog('extension')).toBeNull()
+      await screen.findByTestId('library-rename-extension-overlay')
+      await press('extension-cancel')
+      expect(sent()).toEqual([])
+      expect(document.activeElement).toBe(box)
+    })
+
+    it('it asks for the name field after New too', async () => {
+      await shown()
+      fireEvent.contextMenu(body())
+      fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+      fireEvent.click(menuItem('markdown'))
+      await screen.findByRole('textbox', { name: 'Name' })
+      await type('notes.txt')
+      await press('extension-confirm')
+      expect(sent()).toEqual([{ path: 'm/New markdown.md', name: 'notes.txt', root_generation: 1n }])
+    })
+
+    it.each([
+      ['its letter case', 'm/b.md', 'B.MD'],
+      ['a folder with a dot', 'm/v1.2', 'v2'],
+      ['a skill folder', 'm/skill', 'skill.old'],
+    ])('no question for %s', async (_what, path, name) => {
+      await shown()
+      f2(path)
+      await type(name)
+      expect(dialog('extension')).toBeNull()
+      expect(sent()).toEqual([{ path, name, root_generation: 1n }])
+    })
+  })
+
+  describe('a question of the daemon', () => {
+    const plan = { presets: ['m/p.yaml', 'm/q.yaml'], agents: [] }
+    const marker = (word: string, digest = 'dg', over: object = plan) =>
+      renameRefusal('CONFLICT', word, {
+        plan: over,
+        plan_digest: digest,
+        forms: { keep: { yes: true }, detach: { yes: true, detach_refs: true, plan_digest: digest } },
+      })
+    /** Refuses as `asks` say, one per call, then renames. */
+    const asking = (...asks: BusCommandError[]) => {
+      rename = async args => {
+        const next = asks.shift()
+        if (next) throw next
+        return renamedAs(args)
+      }
+    }
+    const SKILL = 'm/review/SKILL.md'
+    async function renameMarker(path = SKILL, name = 'old.md') {
+      listAnswer = async () => answer([row('m/b.md', 'Instruction'), row(path, path.endsWith('SKILL.md') ? 'SkillFile' : 'HookFile')])
+      const pane = await shown()
+      f2(path)
+      await type(name)
+      return pane
+    }
+
+    it.each([
+      ['skill-unconfirmed', SKILL, 'old.md', 'Without this file, the skill review disappears.'],
+      ['hook-unconfirmed', 'm/stop/hooks.json', 'old.json', 'Without this file, the hook stop disappears.'],
+    ])('%s: every referrer in a row, three buttons, Cancel the default; Cancel sends nothing more', async (word, path, name, line) => {
+      asking(marker(word))
+      await renameMarker(path, name)
+      const box = await screen.findByTestId('library-rename-references-overlay')
+      expect(box.textContent).toContain(line)
+      expect(box.textContent).toContain('2 items reference it.')
+      expect([...screen.getByTestId('library-referrers').querySelectorAll('li')].map(li => li.textContent)).toEqual(['m/p.yaml', 'm/q.yaml'])
+      expect([...box.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Rename and remove references too', 'Cancel', 'Rename'])
+      expect(document.activeElement).toBe(screen.getByTestId('library-rename-references-cancel'))
+      await press('references-cancel')
+      expect(sent()).toHaveLength(1)
+      expect(field()).toBeNull()
+      expect(notice()).toBeNull()
+      expect(document.activeElement).toBe(body())
+    })
+
+    it('Rename keeps the references: a plain yes', async () => {
+      asking(marker('skill-unconfirmed'))
+      const { actions } = await renameMarker()
+      await press('references-confirm')
+      expect(sent()[1]).toEqual({ path: SKILL, name: 'old.md', root_generation: 1n, yes: true })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/review/old.md'], ['skill'])
+    })
+
+    it('Rename and remove references too sends the digest; a plan that changed meanwhile asks again with the new one', async () => {
+      asking(marker('skill-unconfirmed', 'one'), marker('skill-unconfirmed', 'two', { presets: ['m/p.yaml'], agents: [] }))
+      await renameMarker()
+      expect(screen.getByTestId('library-rename-references-overlay').textContent).not.toContain('The library changed in the meantime')
+      await press('references-alternative')
+      await waitFor(() => expect(screen.getByTestId('library-rename-references-overlay').textContent).toContain('The library changed in the meantime'))
+      expect(screen.getByTestId('library-rename-references-overlay').textContent).toContain('1 item references it.')
+      // The shared dialog holds one that follows another for its first second.
+      await waitFor(
+        async () => {
+          await press('references-alternative')
+          expect(sent()).toHaveLength(3)
+        },
+        { timeout: 3000 },
+      )
+      const digests = sent().map(args => (args as { plan_digest?: string }).plan_digest)
+      expect(digests).toEqual([undefined, 'one', 'two'])
+      expect(sent()[2]).toEqual({ path: SKILL, name: 'old.md', root_generation: 1n, yes: true, detach_refs: true, plan_digest: 'two' })
+    })
+
+    it('a well-known built-in path: Cancel and Rename alone, with its lines', async () => {
+      asking(
+        renameRefusal('CONFLICT', 'well-known-unconfirmed', {
+          plan: {
+            presets: [],
+            agents: [],
+            default_slot: [{ id: '1', name: 'builder' }, { id: '2', name: 'builder' }],
+            new_agent_preset_unset: true,
+            roles: [{ role: 'priming', path: 'x' }, { role: 'default-settings', path: 'y' }],
+          },
+          plan_digest: 'dg',
+          forms: { keep: { yes: true } },
+        }),
+      )
+      await shown()
+      f2('m/v1.2')
+      await type('gone')
+      const box = await screen.findByTestId('library-rename-references-overlay')
+      expect([...box.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Cancel', 'Rename'])
+      for (const line of [
+        '3 items reference it.',
+        'Default slot of 2 agents',
+        'Preset attached to new agents (not set)',
+        'The priming will not load until restored.',
+        'The default settings will not apply until restored.',
+      ])
+        expect(box.textContent).toContain(line)
+      expect(box.textContent).not.toContain('disappears')
+      expect([...box.querySelectorAll('li')].map(li => li.textContent)).toEqual(['builder', 'builder'])
+      expect(document.activeElement).toBe(screen.getByTestId('library-rename-references-cancel'))
+      await press('references-confirm')
+      expect(sent()[1]).toEqual({ path: 'm/v1.2', name: 'gone', root_generation: 1n, yes: true })
+    })
+  })
+
+  it('an invalid name opens the field again with the reason in words', async () => {
+    rename = async () => {
+      throw invalidName('a:b.md')
+    }
+    await shown()
+    f2('m/b.md')
+    await type('a:b.md')
+    expect(field()!.value).toBe('a:b.md')
+    expect(field()!.title).toBe('Could not rename b.md: the name a:b.md is not valid as a file or folder name')
+  })
+
+  it('a stale generation ends the edit with a notice, is not sent again, and the status is read anew', async () => {
+    rename = async () => {
+      throw renameRefusal('CONFLICT', 'root-generation-stale', { given: 1, current: 2 })
+    }
+    const { actions } = await shown()
+    f2('m/b.md')
+    const reads = listCalls().length
+    const selects = actions.select.mock.calls.length
+    await type('c.md')
+    expect(field()).toBeNull()
+    expect(notice()).toBe('Could not rename b.md: the library folders changed since they were read — they are read again, try again')
+    expect(sent()).toHaveLength(1)
+    expect(actions.select).toHaveBeenCalledTimes(selects)
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(reads))
+  })
+
+  it('references that did not follow are told in the notice line, a line for each with why; the rename stands', async () => {
+    rename = async args => ({
+      ...renamedAs(args),
+      skipped: [
+        { path: 'team', code: 'library-unavailable', args: { mount: 'team' } },
+        { path: 'team/q.yaml', code: 'library-unavailable', args: { mount: 'team' } },
+      ],
+      stopped: { path: 'm/p.yaml', code: 'library-write-failed', args: { why: 'Access is denied.' }, message: 'library.rename: library-write-failed' },
+    })
+    const { actions } = await shown()
+    f2('m/b.md')
+    await type('c.md')
+    expect(actions.select).toHaveBeenLastCalledWith(['m/c.md'], ['instruction'])
+    expect(notice()).toBe('Some references still name the old path:\nteam/q.yaml: its library folder cannot be read\nm/p.yaml: Access is denied.')
+  })
+
+  it('a library folder that cannot be read says nothing about this item: a rename then ends without a notice', async () => {
+    rename = async args => ({ ...renamedAs(args), skipped: [{ path: 'team', code: 'library-unavailable', args: { mount: 'team' } }] })
+    const { actions } = await shown()
+    f2('m/b.md')
+    await type('c.md')
+    expect(actions.select).toHaveBeenLastCalledWith(['m/c.md'], ['instruction'])
+    expect(notice()).toBeNull()
+  })
+
+  describe('what is typed is sent only by the person’s own act', () => {
+    const settled = () => act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
+    const search = () => screen.getByRole('searchbox', { name: 'Search' })
+    const half = (name = 'half') => fireEvent.change(field()!, { target: { value: name } })
+    /** The renames wait for the test, in the order they were sent. */
+    function holding() {
+      const waiting: { ok: () => void; no: (e: unknown) => void }[] = []
+      rename = args => new Promise((resolve, reject) => waiting.push({ ok: () => resolve(renamedAs(args)), no: reject }))
+      return waiting
+    }
+
+    it('Tab sends it', async () => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half('c.md')
+      act(() => {
+        fireEvent.keyDown(field()!, { key: 'Tab' })
+        search().focus()
+      })
+      await settled()
+      expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
+      expect(field()).toBeNull()
+    })
+
+    it('a focus taken by a program sends nothing and leaves the field open with the text; a press elsewhere then sends it', async () => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half('c.md')
+      fireEvent.keyDown(field()!, { key: 'd' })
+      await settled()
+      act(() => search().focus())
+      await settled()
+      expect(sent()).toEqual([])
+      expect(field()!.value).toBe('c.md')
+      // Keys typed where the focus is now are not for the field.
+      fireEvent.keyDown(search(), { key: 'x' })
+      await settled()
+      expect(sent()).toEqual([])
+      expect(field()!.value).toBe('c.md')
+      pressOn(search())
+      await settled()
+      expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
+    })
+
+    it('F2 with the focus back on the list goes to the field still open, whatever row is focused', async () => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half('c.md')
+      act(() => body().focus())
+      fireEvent.keyDown(body(), { key: 'ArrowUp' })
+      fireEvent.keyDown(body(), { key: 'F2' })
+      expect(rowOf('m/b.md').contains(document.activeElement)).toBe(true)
+      expect(field()!.value).toBe('c.md')
+      expect(sent()).toEqual([])
+    })
+
+    it('a question for an earlier rename takes the focus and gives it back: the second row’s half-typed name stays, also while it is answered', async () => {
+      const waiting = holding()
+      await shown()
+      f2('m/hooks.json')
+      await type('stop.json')
+      f2('m/b.md')
+      await settled()
+      half()
+      await act(async () =>
+        waiting[0].no(renameRefusal('CONFLICT', 'hook-unconfirmed', { plan: { presets: ['m/p.yaml'], agents: [] }, plan_digest: 'dg', forms: { keep: { yes: true } } })),
+      )
+      expect(dialog('references')).not.toBeNull()
+      expect(document.activeElement).toBe(screen.getByTestId('library-rename-references-cancel'))
+      await settled()
+      fireEvent.pointerDown(screen.getByTestId('library-rename-references-cancel'))
+      fireEvent.keyDown(screen.getByTestId('library-rename-references-cancel'), { key: 'Tab' })
+      await settled()
+      await press('references-cancel')
+      expect(sent()).toEqual([{ path: 'm/hooks.json', name: 'stop.json', root_generation: 1n }])
+      expect(field()!.value).toBe('half')
+      expect(document.activeElement).toBe(field())
+    })
+
+    it.each([
+      ['a key', () => fireEvent.keyDown(document.body, { key: 'x' })],
+      ['a press', () => fireEvent.pointerDown(document.body)],
+    ])('the row left the list: %s sends nothing, and the field does not come back with the row', async (_what, act2) => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half()
+      listAnswer = async () => answer([row('m/a.yaml', 'Preset')])
+      await act(async () => invalidateLibrary())
+      await waitFor(() => expect(field()).toBeNull())
+      act2()
+      listAnswer = async () => answer(ROWS)
+      await act(async () => invalidateLibrary())
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      await settled()
+      expect(sent()).toEqual([])
+      expect(field()).toBeNull()
+    })
+
+    it("an agent's run while the person's field is open is refused with the reason, and touches neither the text nor the focus", async () => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half()
+      expect(() => runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/a.yaml' })).toThrow(/a person is naming an item/)
+      expect(() => runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/b.md' })).toThrow(CommandFailure)
+      await settled()
+      expect(sent()).toEqual([])
+      expect(field()!.value).toBe('half')
+      expect(document.activeElement).toBe(field())
+    })
+
+    it("an agent's run is refused too while the person's Enter is answered; its own untouched field gives way", async () => {
+      const waiting = holding()
+      await shown()
+      f2('m/b.md')
+      await type('c.md')
+      expect(() => runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/a.yaml' })).toThrow(/a person is naming an item/)
+      await act(async () => waiting[0].ok())
+      const agent = (path: string) => act(() => void runCommand(LIBRARY_COMMANDS.rename, { number: 2, path }))
+      agent('m/a.yaml')
+      agent('m/skill')
+      expect(rowOf('m/skill').contains(field())).toBe(true)
+      // The person takes it over by going into it.
+      act(() => field()!.focus())
+      expect(() => runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/a.yaml' })).toThrow(/a person is naming an item/)
+      expect(sent()).toHaveLength(1)
+    })
+
+    it('Alt+Tab leaves the field open with the text and the focus; Enter sends it after', async () => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half('c.md')
+      // The window loses the focus: the field is told of a blur and stays the page's focused element.
+      fireEvent.blur(field()!)
+      await settled()
+      expect(sent()).toEqual([])
+      expect(document.activeElement).toBe(field())
+      // Also after a press that moved no focus (the title row, which drags the window).
+      fireEvent.pointerDown(document.body)
+      fireEvent.blur(field()!)
+      await settled()
+      expect(sent()).toEqual([])
+      expect(document.activeElement).toBe(field())
+      await act(async () => void fireEvent.keyDown(field()!, { key: 'Enter' }))
+      expect(sent()).toHaveLength(1)
+    })
+
+    it.each([
+      ['isComposing', { isComposing: true }],
+      ['keyCode 229', { keyCode: 229 }],
+    ])('an Enter or Esc of the IME (%s) does not end the field', async (_what, init) => {
+      await shown()
+      f2('m/b.md')
+      await settled()
+      half()
+      fireEvent.keyDown(field()!, { key: 'Enter', ...init })
+      fireEvent.keyDown(field()!, { key: 'Escape', ...init })
+      await settled()
+      expect(sent()).toEqual([])
+      expect(field()!.value).toBe('half')
+      expect(document.activeElement).toBe(field())
+    })
+
+    describe('F2 again on the row before its rename is answered', () => {
+      async function again(typed: string | null) {
+        const waiting = holding()
+        const pane = await shown()
+        f2('m/b.md')
+        await type('c.md')
+        f2('m/b.md')
+        await settled()
+        if (typed !== null) half(typed)
+        return { waiting, ...pane }
+      }
+
+      it.each([
+        ['what is typed stays, with the caret at its end', 'dra', 'dra', [3, 3]],
+        ['an untouched field takes the new name, selected', null, 'c.md', [0, 1]],
+      ])('%s, on the row under its new path, with the focus', async (_what, typed, value, selection) => {
+        const { waiting } = await again(typed)
+        await act(async () => waiting[0].ok())
+        // The list has not answered with the new path yet.
+        expect(rowOf('m/b.md')).toBeUndefined()
+        expect(rowOf('m/c.md').contains(field())).toBe(true)
+        expect(field()!.value).toBe(value)
+        await waitFor(() => expect(document.activeElement).toBe(field()))
+        expect([field()!.selectionStart, field()!.selectionEnd]).toEqual(selection)
+        listAnswer = async () => answer([row('m/c.md', 'Instruction'), row('m/a.yaml', 'Preset')])
+        await act(async () => invalidateLibrary())
+        await waitFor(() => expect(rowPaths()).toEqual(['m/a.yaml', 'm/c.md']))
+        expect(field()!.value).toBe(value)
+        expect(document.activeElement).toBe(field())
+      })
+
+      it('its own Enter before the answer goes to the new path, once the first is answered', async () => {
+        const { waiting, actions } = await again('d.md')
+        await act(async () => void fireEvent.keyDown(field()!, { key: 'Enter' }))
+        expect(sent()).toHaveLength(1)
+        await act(async () => waiting[0].ok())
+        expect(sent()[1]).toEqual({ path: 'm/c.md', name: 'd.md', root_generation: 1n })
+        await act(async () => waiting[1].ok())
+        expect(actions.select).toHaveBeenLastCalledWith(['m/d.md'], ['instruction'])
+        expect(document.activeElement).toBe(body())
+      })
+
+      it('a refusal of the first leaves the field alone and is told in the notice line', async () => {
+        const { waiting } = await again('dra')
+        await act(async () => waiting[0].no(invalidName('c.md')))
+        expect(notice()).toContain('Could not rename b.md')
+        expect(rowOf('m/b.md').contains(field())).toBe(true)
+        expect(field()!.value).toBe('dra')
+        expect(document.activeElement).toBe(field())
+      })
+    })
+
+    describe('the field goes with its row', () => {
+      const rowGone = async () => {
+        listAnswer = async () => answer([row('m/a.yaml', 'Preset')])
+        await act(async () => invalidateLibrary())
+        await waitFor(() => expect(field()).toBeNull())
+        await settled()
+      }
+      it('the list takes the focus it had', async () => {
+        await shown()
+        f2('m/b.md')
+        await rowGone()
+        expect(document.activeElement).toBe(body())
+      })
+
+      it('an agent’s move of the list to another folder too', async () => {
+        const { rerender } = await shown()
+        f2('m/b.md')
+        await settled()
+        half()
+        rerender({ folder: 'elsewhere' })
+        await settled()
+        expect(field()).toBeNull()
+        expect(document.activeElement).toBe(body())
+        expect(sent()).toEqual([])
+      })
+
+      it('not where the person went elsewhere', async () => {
+        await shown()
+        f2('m/b.md')
+        await settled()
+        act(() => search().focus())
+        await rowGone()
+        expect(document.activeElement).toBe(search())
+      })
+    })
+
+    it("an agent's run moves neither the focus nor the focused row, also with the focus on the list", async () => {
+      const { actions } = await shown()
+      fireEvent.click(rowOf('m/a.yaml'))
+      act(() => body().focus())
+      const selects = actions.select.mock.calls.length
+      act(() => void runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/b.md' }))
+      await settled()
+      expect(rowOf('m/b.md').contains(field())).toBe(true)
+      expect(document.activeElement).toBe(body())
+      expect(rowOf('m/a.yaml').hasAttribute('data-focused')).toBe(true)
+      expect(actions.select).toHaveBeenCalledTimes(selects)
+    })
+
+    it("an agent's run before the library status is read is refused with that reason, not told to the person", async () => {
+      await shown({}, { data: undefined, error: null, isPending: true, isFetching: true })
+      expect(() => runCommand(LIBRARY_COMMANDS.rename, { number: 2, path: 'm/b.md' })).toThrow(/status is not read yet/)
+      expect(notice()).toBeNull()
+      expect(field()).toBeNull()
+    })
+  })
+
+  it('a rename answered after the person selected another row leaves that selection', async () => {
+    let settle: (answer: unknown) => void = () => {}
+    rename = args => new Promise(resolve => (settle = () => resolve(renamedAs(args))))
+    const { actions } = await shown()
+    f2('m/b.md')
+    await type('c.md')
+    fireEvent.click(rowOf('m/a.yaml'))
+    await act(async () => settle(null))
+    expect(actions.select).toHaveBeenLastCalledWith(['m/a.yaml'], ['preset'])
+    expect(rowOf('m/a.yaml').hasAttribute('data-focused')).toBe(true)
+  })
+
+  it('a renamed item a search no longer shows leaves the focus on the list', async () => {
+    listAnswer = async ({ query }) => (query && sent().length > 0 ? answer([]) : answer([row('m/b.md', 'Instruction')]))
+    await shown()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'b' } })
+    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Location' })).toBeTruthy())
+    f2('m/b.md')
+    await type('zzz.md')
+    await waitFor(() => expect(rowPaths()).toEqual([]))
+    expect(document.activeElement).toBe(body())
   })
 })

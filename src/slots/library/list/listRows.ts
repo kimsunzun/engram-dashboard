@@ -198,6 +198,24 @@ export function doubleClickAction(item: ListItem): 'enter' | 'open' | null {
   return isPhone() ? null : 'open'
 }
 
+/** Why an item keeps its name: a mount's top (the tree renames it; the built-in never), or behind a link. `null` = it can be renamed. */
+export function renameBlock(item: ListItem): 'mount' | 'builtin' | 'link' | null {
+  if (item.path === BUILTIN_MOUNT) return 'builtin'
+  if (parentFolder(item.path) === null) return 'mount'
+  return item.problem?.code === 'path-through-link' ? 'link' : null
+}
+
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot).toLowerCase() : ''
+}
+
+/** Whether the file `item` loses or changes its extension as `name`; a folder has none, whatever dots its name holds. */
+export function changesExtension(item: ListItem, name: string): boolean {
+  const extension = extensionOf(item.name)
+  return !item.folderish && extension !== '' && extension !== extensionOf(name)
+}
+
 /** The parts of `text` matching `query` (case-insensitive, every occurrence), for highlighting a search hit. */
 export function matchParts(text: string, query: string): { text: string; hit: boolean }[] {
   const needle = query.toLocaleLowerCase()

@@ -930,7 +930,27 @@ export const en = {
     refreshFailed: 'Could not refresh: {err}',
     refreshErrors: 'Refresh met {count} errors.',
     createFailed: 'Could not create {name}: {err}',
+    rename: 'Rename', // The menu item and the button of its questions (File Explorer, VS Code — from knowledge).
+    // Why the menu item is dimmed; behind a link: `launch.pathThroughLink`. No product's wording was found for these two.
+    renameInTree: 'Rename this folder in the folder tree',
+    renameBuiltin: 'The built-in folder cannot be renamed',
+    // File Explorer's warning, without its question (from knowledge); the title over it is `libraryMount.planTitle`.
+    extensionBody: 'If you change a file name extension, the file might become unusable.',
+    // A rename others refer to. The words are the delete dialog's (PRD R17 and R18) and the plan lines of the S25 TRD, step 11a.
+    renameDetach: 'Rename and remove references too',
+    referencedBy: '{n} items reference it.',
+    referencedByOne: '1 item references it.',
+    withoutSkill: 'Without this file, the skill {name} disappears.',
+    withoutHook: 'Without this file, the hook {name} disappears.',
+    defaultSlotOf: 'Default slot of {n} agents',
+    defaultSlotOfOne: 'Default slot of 1 agent',
+    newAgentPresetUnset: 'Preset attached to new agents (not set)',
+    rolePriming: 'The priming will not load until restored.',
+    roleDefaultSettings: 'The default settings will not apply until restored.',
+    // A rename that went through, as `presetDrafts.notFollowed` says it of the drafts; a line per file with why goes under it.
+    referencesLeft: 'Some references still name the old path:',
     renameFailed: 'Could not rename {name}: {err}',
+    nameInvalid: 'the name {name} is not valid as a file or folder name', // VS Code (`fileActions.ts`, from knowledge).
     nameTaken: 'the name {name} is already used',
     // As File Explorer words a failure it cannot name: "An unexpected error is keeping you from renaming the file" (from knowledge).
     whyUnexpected: 'an unexpected error occurred',

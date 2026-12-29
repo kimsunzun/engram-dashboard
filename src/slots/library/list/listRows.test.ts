@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { LibraryListOk } from '../../../api/busTypes'
 import {
+  changesExtension,
   doubleClickAction,
   filterWireKinds,
   firstFreeNumber,
@@ -11,6 +12,7 @@ import {
   newItemRow,
   numberedName,
   parentFolder,
+  renameBlock,
   selectionKind,
   sortItems,
   toggledFilter,
@@ -159,6 +161,27 @@ describe('row helpers', () => {
       'preset',
       'file',
     ])
+  })
+
+  it("a mount's top and a folder behind a link keep their names; everything else can be renamed, in the built-in too", () => {
+    const blocked = (path: string, extra: Partial<ListItem> = {}) => renameBlock(item('Folder', { path, ...extra }))
+    expect(blocked('team')).toBe('mount')
+    expect(blocked('built-in')).toBe('builtin')
+    expect(blocked('team/link', { kind: null, problem: { code: 'path-through-link', args: {} } })).toBe('link')
+    expect(blocked('team/broken.yaml', { kind: null, problem: { code: 'yaml-syntax', args: {} } })).toBeNull()
+    expect(blocked('built-in/presets')).toBeNull()
+  })
+
+  it.each([
+    ['a.md', 'a.txt', true],
+    ['a.md', 'a', true],
+    ['a.b.md', 'a.b', true],
+    ['a.md', 'b.md', false],
+    ['a.md', 'a.MD', false],
+    ['LICENSE', 'LICENSE.md', false],
+  ])('a file %s renamed to %s changes or drops its extension: %s; a folder never does', (from, to, changes) => {
+    expect(changesExtension(item('Instruction', { name: from }), to)).toBe(changes)
+    expect(changesExtension(item('Folder', { name: from }), to)).toBe(false)
   })
 
   it('a double-click enters a folder, opens a file, does nothing on a preset or a folder behind a link', () => {

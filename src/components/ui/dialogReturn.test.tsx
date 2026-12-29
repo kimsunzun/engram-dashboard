@@ -7,7 +7,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useRef, useState, type ReactElement } from 'react'
 import ts from 'typescript'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({
   killAgent: vi.fn(async (_id: string, _condition?: unknown) => ({ reason: 'working', epoch: 1 })),
@@ -21,7 +21,8 @@ vi.mock('../../api/clientFactory', () => ({
     busCommand: async (name: string) => {
       if (name === 'library.renameMount' && refusal.rename !== null) throw refusal.rename
       if (name === 'host.folders') return { path: '', display: '', parent: null, entries: [], truncated: false, unspellable: 0 }
-      return { rows: [], folders: [], unavailable: [], errors: [] }
+      const rows = name === 'library.list' ? [{ path: 'team/a.md', name: 'a.md', kind: 'Instruction', references: 0, description: '' }] : []
+      return { rows, folders: [], unavailable: [], errors: [] }
     },
     connectionState: 'connected',
     connectionBand: null,
@@ -52,6 +53,7 @@ import { PhoneDialogs } from '../../device/PhoneDialogs'
 import type { LibraryActions } from '../../slots/library/libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { resetLibraryViewStoreForTest } from '../../slots/library/libraryViewStore'
+import LibraryListPane from '../../slots/library/list/LibraryListPane'
 import LibraryTreePane from '../../slots/library/tree/LibraryTreePane'
 import { askedLeave, confirmLeave, register } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
@@ -190,16 +192,20 @@ const fromButton = (name: string, file: string, Host: Row['Host'], button: strin
 const ACTIONS = new Proxy({}, { get: () => async () => {} }) as LibraryActions
 const MOUNT = { name: 'team', path: 'C:/lib/team', default: false, builtin: false, writable: true, state: 'ok' } as const
 const VIEW = { folder: null, selection: [], selection_kinds: [], expanded: [], show_builtin: true, widths: [], sort_column: null, sort_descending: false, filter: [], locked: null }
+const STATUS = { data: { daemon_id: 'd', mounts: [MOUNT], config: 'ok', suggested_new: '', root_generation: 1n }, error: null, isPending: false, isFetching: false }
 const Library = () => (
   <LibraryQueryProvider>
-    <LibraryTreePane
-      number={1}
-      view={VIEW}
-      status={{ data: { daemon_id: 'd', mounts: [MOUNT], config: 'ok', suggested_new: '', root_generation: 1n }, error: null, isPending: false, isFetching: false }}
-      actions={ACTIONS}
-    />
+    <LibraryTreePane number={1} view={VIEW} status={STATUS} actions={ACTIONS} />
   </LibraryQueryProvider>
 )
+const LibraryList = () => (
+  <LibraryQueryProvider>
+    <div data-library-slot="1">
+      <LibraryListPane number={1} view={{ ...VIEW, folder: 'team' }} status={STATUS} actions={ACTIONS} />
+    </div>
+  </LibraryQueryProvider>
+)
+const listBody = () => document.querySelector<HTMLElement>('[data-library-list-body]')!
 const treeEl = () => screen.getByRole('tree', { hidden: true })
 const mountRow = () => screen.getByRole('treeitem', { hidden: true })
 async function mountItem(item: string) {
@@ -311,6 +317,24 @@ const DIALOGS: Row[] = [
     host: undefined,
     open: () => mountItem('remove'),
     close: clicks('library-mount-remove-cancel'),
+  }),
+  libraryRow({
+    name: "a file's extension, changed in the library list",
+    dialog: 'slots/library/list/LibraryListPane.tsx',
+    host: undefined,
+    Host: LibraryList,
+    open: async () => {
+      const row = await until(() => document.querySelector<HTMLElement>('[data-library-list-row]'))
+      act(() => listBody().focus())
+      fireEvent.contextMenu(row)
+      await press(await until(() => document.querySelector<HTMLElement>('[data-library-list-menu-item="rename"]')))
+      const field = await until(() => screen.queryByRole('textbox', { name: 'Name' }))
+      fireEvent.change(field, { target: { value: 'a.txt' } })
+      await act(async () => void fireEvent.keyDown(field, { key: 'Enter' }))
+    },
+    close: clicks('library-rename-extension-cancel'),
+    back: listBody,
+    instead: undefined,
   }),
   libraryRow({
     name: 'discard all drafts',
@@ -430,6 +454,16 @@ async function close(row: Row, then?: () => void) {
   await until(() => !modalOpen())
   await advance()
 }
+
+// The library list draws the rows that fit its height; jsdom lays nothing out.
+const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
+})
+afterAll(() => {
+  if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight)
+  else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+})
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
