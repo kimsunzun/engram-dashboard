@@ -60,12 +60,11 @@ describe('App — boot wiring', () => {
     render(<App />)
     expect(screen.getByTestId('app-layout')).toBeTruthy()
     await waitFor(() => expect(wiring.getAgents).toHaveBeenCalled())
-    // `installPhoneLink`, `installNetworkCheck` and the wait of its own are a phone's.
-    const { waitForTransportInit, installPhoneLink, installNetworkCheck, ...everywhere } = wiring
+    // `installPhoneLink` and `installNetworkCheck` are a phone's.
+    const { installPhoneLink, installNetworkCheck, ...everywhere } = wiring
     for (const [name, fn] of Object.entries(everywhere)) expect(fn, name).toHaveBeenCalled()
     expect(installPhoneLink).not.toHaveBeenCalled()
     expect(installNetworkCheck).not.toHaveBeenCalled()
-    expect(waitForTransportInit).not.toHaveBeenCalled()
   })
 
   // Its first try of a PC that is off ends after 20 s, and its tabs come from the bus.
@@ -83,15 +82,23 @@ describe('App — boot wiring', () => {
     }
   })
 
-  it('a PC window waits for the attach before it reads anything', async () => {
+  it('the bus starts once the transport is up, and the agents and profiles are read only after the attach', async () => {
     window.location.hash = '#/'
+    let transportUp = () => {}
     let attached = () => {}
+    wiring.waitForTransportInit.mockReturnValueOnce(new Promise<void>(resolve => (transportUp = resolve)))
     wiring.attachDaemonAtBoot.mockReturnValueOnce(new Promise<void>(resolve => (attached = resolve)))
     render(<App />)
     await act(async () => {})
+    expect(wiring.attachDaemonAtBoot).toHaveBeenCalled()
     expect(wiring.initEventBus).not.toHaveBeenCalled()
-    attached()
-    await waitFor(() => expect(wiring.initEventBus).toHaveBeenCalled())
+    await act(async () => transportUp())
+    expect(wiring.initEventBus).toHaveBeenCalledTimes(1)
+    expect(wiring.getAgents).not.toHaveBeenCalled()
+    expect(wiring.listProfiles).not.toHaveBeenCalled()
+    await act(async () => attached())
+    expect(wiring.getAgents).toHaveBeenCalledTimes(1)
+    expect(wiring.listProfiles).toHaveBeenCalledTimes(1)
   })
 })
 
