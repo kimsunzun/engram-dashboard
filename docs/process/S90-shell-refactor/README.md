@@ -51,7 +51,7 @@ The user (2026-12-28): all by convention, all agreed keys registered. Source: `.
 - Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
 - No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
 
-## The zoom percentage - decided by the user on 2026-12-29, not built
+## The zoom percentage - decided by the user on 2026-12-29, built (`trd-zoom-percentage.md`, ADR-0589)
 
 The whole window zooms, not one slot; a zoom per slot is not wanted (「구지 각각하면 복잡해지니 할 필요가 없음」). Pictures shown: `zoom-indicator-mocks.html`.
 

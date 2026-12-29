@@ -41,6 +41,7 @@ vi.mock('./pages/PopoutPage', () => ({ default: () => <div data-testid="popout-p
 
 import App from './App'
 import { setLanguage } from './i18n'
+import { useZoomPercentStore } from './store/zoomPercentStore'
 
 const origHash = window.location.hash
 
@@ -95,6 +96,15 @@ describe('App — boot wiring', () => {
 })
 
 // ADR-0373: a language switch re-renders the tree from `App`.
+// ADR-0589
+it.each(['#/', '#/popup'])('a window at %s shows the percentage of a zoom key', async hash => {
+  window.location.hash = hash
+  render(<App />)
+  act(() => useZoomPercentStore.getState().show(120))
+  expect(screen.getByText('120%')).toBeTruthy()
+  act(() => useZoomPercentStore.getState().hide())
+})
+
 describe('App — language switch', () => {
   afterEach(() => {
     act(() => {

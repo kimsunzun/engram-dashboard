@@ -413,7 +413,7 @@ mod tests {
     // ── table ──
 
     #[test]
-    fn the_table_has_fifteen_unique_keys() {
+    fn the_table_has_sixteen_unique_keys() {
         assert_eq!(SETTINGS.len(), 16);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();

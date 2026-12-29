@@ -25,6 +25,7 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
 vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
 
 import { settingsClient } from '../../../api/settingsClient'
+import registrySource from '../../../../src-tauri/src/settings/registry.rs?raw'
 import '../../../commands/zoomCommands'
 import { setLanguage } from '../../../i18n'
 import { en } from '../../../i18n/en'
@@ -170,6 +171,8 @@ describe('GeneralTab: the default zoom', () => {
     expect(zoom().textContent).toBe('100%')
     fireEvent.click(zoom())
     const items = screen.getAllByRole('menuitemcheckbox')
+    const choices = /key: "zoom\.default",\s*kind: Kind::Choice\(&\[([^\]]*)\]/.exec(registrySource)?.[1].match(/\d+/g)
+    expect(items.map(item => item.textContent?.replace(/\D/g, ''))).toEqual(choices)
     expect(items.map(item => item.textContent)).toEqual(['58%', '69%', '83%', '✓100%', '120%', '144%', '173%', '207%', '249%', '299%'])
     expect(items.map(item => item.getAttribute('aria-checked')).indexOf('true')).toBe(3)
     ipc.invoke.mockClear()

@@ -4974,7 +4974,15 @@ impl WindowControl for Zooms {
 }
 
 fn change_default_zoom(state: &LayoutState, level: i8) {
-    zoom::change_default_zoom(state, &Zooms(Probe::new(state)), || level).unwrap();
+    let stored = || {
+        // Of two hooks that run in the wrong order the one that reads last wins only if it reads under the lock.
+        assert!(
+            state.0.try_lock().is_err(),
+            "the setting is read under the layout lock"
+        );
+        level
+    };
+    zoom::change_default_zoom(state, &Zooms(Probe::new(state)), stored).unwrap();
 }
 
 impl World {
