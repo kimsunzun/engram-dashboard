@@ -1,79 +1,64 @@
-# S90 refactoring: eleven pieces are on master; next: the default shortcuts (item 8), once S91 is merged
+# S90 shortcuts: F11 is built and tested, master must be merged in once more, then its merge; next the library's F2 and Del
 
-## Know first
-- Everything started in this session is on master (33ac175cb). No worker, build or CI run of mine is left. The next work is on this branch, `v0.5.0/feat/default-shortcuts` (cut from 33ac175cb, holds only the S90 README and this handoff).
-- **Limit the load on this PC.** Builds of several sessions made it unusable for the user. Set: `~/.cargo/config.toml` jobs = 3; user environment VITEST_MAX_WORKERS=4 and RUST_TEST_THREADS=4 (only sessions started since see them: check with `echo $VITEST_MAX_WORKERS`, else put them into the commands). Rule, in global-rules and worker-rules: one agent of a session builds or runs a full test at a time. Prefer the full CI run to a full local run.
-- wt2-Tracking owns bugs and tracking items; this line of work is refactoring and shortcuts. Its S91 (branch v0.5.0/fix/screen-bugs, worktree wt5) is reviewed and green and waits for the user's word to merge. Until then do not edit TerminalSlot.tsx, en.ts / ko.ts, RichSlot.tsx, StructuredTextView.tsx, AgentList.tsx, WindowLayout.tsx. Free at once: src/keymap, src/commands/tabCommands.ts. TerminalSlot.tsx also has T-358 coming on their side: ask before touching it.
-- The user reads short Korean, answer first, explained by what happens on screen; asks "what is this?" about terms (rustc, cargo, keymap): say it in one line. Do not start app windows without asking: the user works on this PC.
+## What to know first
+- **Nothing is half done and no worker runs.** The user asked to stop here (context), not because of a problem.
+- **A key or a behaviour needs a widely known product that does the same** (Windows, Chrome, Edge, VS Code, Windows Terminal); Orca and herdr are the apps of the same kind the user looks at. No such product: ask, do not build. Where products differ, VS Code decides (ADR-0568).
+- **The app may be run only so that it does not disturb the user**: no real keyboard or mouse input, no window on their desktop, nothing in the foreground. Way that worked: the production bundle with an own identifier on a separate Windows desktop (CreateDesktopW, STARTUPINFO.lpDesktop), keys through CDP, a watcher on the user's desktop. GetForegroundWindow is always 0 there and there is no taskbar. In the first GUI run a test window showed for 17 s and one took the foreground for 2.7 s; the user was told.
+- One build or test run at a time, cargo jobs 3, VITEST_MAX_WORKERS=4, --test-threads=4, no test that starts the real claude or codex (skip the six as CI does).
+- Bash `$` in a script merges stderr into stdout: take the LAST line of a git write-tree, git warnings come first.
 
 ## One-line status · next first action
-All merged. Next first action (proposal): check whether S91 is on master (`git merge-base --is-ancestor v0.5.0/fix/screen-bugs origin/master`); then item 8 as settled in `docs/process/S90-shell-refactor/README.md` "Item 8, default shortcuts". Start with an inventory: which of the listed actions have a command, and whether WebView2 takes the keys first (not checked).
+- On master since cddd88641: default keys for tabs and settings with the focus rules (e1f08fad0), F6 and one slot over the whole tab (e7c8af98e), zoom (714dc4356), and S93 / S94 of the other session, merged from here with the user's word (55be22c13).
+- **Next first action (proposal):** in wt3 on `v0.5.0/feat/full-screen` merge origin/master again (S92, 9c6a5b241). A dry run showed conflicts in src/components/layout/titleRow/TitleRow.tsx and its test, docs/tracking.md, docs/decisions/0303-*.md and README.md. Then a light review of both merges (the first one, d9eb51115, joined keybindings.ts and ShownTabFocus.ts and is **not reviewed**), a short look in the app at F6, Ctrl+Shift+Enter and F11 together with S93, S94 and S92 (**never looked at together**), `node scripts/integrate.mjs start`, merge.
 
-## What is on master since 6b576e2ba
-| Merge | What |
-|---|---|
-| 8ccee9476 | one body per layout write, for a click and an LLM command |
-| 729361af5 | the shell's command table is src-tauri/src/bus/; no import cycle between the top-level modules, held by tests/pc_boundary.rs |
-| 0bd80e99e | src-tauri/src/preset_drafts/ split by subject |
-| da7e744fd | base::file::save; a daemon broadcast without an arm does not compile |
-| dfc9e6f2b | agent manager.rs split into manager/ |
-| 917780440 | one palette block per theme; a colour written elsewhere fails a test |
-| 33ac175cb | popups through usePopup (ADR-0566), dialogs through useDialogReturn / useDialogSubmit (ui-rules R44), slot kind table, PC / phone tidy-up |
-
-## Open, in the order proposed (numbers = S90 README)
-1. Item 8, default shortcuts.
-2. Item 13, a streaming chat renders once per frame: what a user feels most (39 ms per message at 100 turns); needs S91 in.
-3. Item 10, one refusal-to-text function; new wording in the library list is visible: show it.
-4. T-363, what the dialog focus rule leaves open; "Move under…" and the delete question of AgentList.tsx onto useDialogReturn.
-5. Item 14, small ones; T-334 has the daemon's peer table onto CommandTable::plug.
-6. T-228 first step (error code and args on AgentEvent::Error), before notifications: system survey F1.
-Questions for the user, not urgent: the colour of a failed action (red or amber, show mocks: colour survey F4); the frontend split T-148 (logic survey F1: the library's data layer out of its screen takes 56 cross-screen imports to 19); whether hidden chats may lag; low priority for all builds by a global hook (asked twice, not answered).
+## Then, in this order (the user: finish every shortcut by convention, then optimisation)
+1. F2 and Del in the library list: `docs/process/S90-shell-refactor/trd-library-rename-delete.md` (ADR-0581), reviewed PASS, no code. Unit 1 is a bug fix on its own: a rename to a taken name counts as done and selects the other file (`newItem.ts`).
+2. Terminal copy and paste (Ctrl+C with a selection, Ctrl+V, the multi-line warning): `trd-view-keys.md` does not cover it; precedents with the exact texts in `docs/research/focus-zoom-fullscreen-2026-12-28.md` F. TerminalSlot.tsx is free since 55be22c13. Traps: a keymap run always prevents the default, so the browser's own paste does not come; an unbind row hands Ctrl+V to xterm, which sends 0x16 (PSReadLine pastes by itself today).
+3. F2 and Del in the agent tree (AgentList.tsx is free since S92 is on master): F2 on the focused row = `beginEdit`; Del asks as the menu does and does nothing for a running agent.
+4. Item 13 of the S90 README: a streaming chat renders once per frame. Then look for further optimisations and clean-ups, without asking for each.
 
 ## Verification state
-- Every merge: review without an open must and a green full CI run. Second attempts: dfc9e6f2b (phone::link_tests::an_endpoint_on_its_way_out_lets_nobody_in, T-362) and 33ac175cb (T-320); neither touches the change. S91 has the fix for T-320 (12e57aa74).
-- Reviews were by Claude only (user setting); no cross-family check.
-- **Not verified: nothing of 33ac175cb was looked at in the app or on a phone.** The checks are the six S90 rows at the top of docs/unverified-tests.md "To test" (user's decision). Not measured: any performance claim of the surveys; the effect of the build limits.
-- Re-run: `node scripts/affected-tests.mjs`.
+- F11 at 1d529078e: review full, two rounds, PASS; QA PASS, ten scenes in the app. At the merge d9eb51115: tsc, 7290 page tests, 2769 shell tests, 41 gates pass; daemon and cli tests not run there, no full CI run, no review, no look in the app.
+- All reviews by one family (the user's setting), labelled so in the commits.
+- **Not verified:** real keys in WebView2, a real taskbar, the Korean IME with F6 and F11, two real monitors: the first row of `docs/unverified-tests.md`; the user tests it later and wants no other rows cut before that.
+- Re-run: `node scripts/affected-tests.mjs`; CI `node scripts/integrate.mjs start`.
 
-## Failed approaches (do-not)
-- A snapshot tree for a review: copy the real index BEFORE exporting GIT_INDEX_FILE (`I="$(git rev-parse --git-path index)"; cp "$I" x; export GIT_INDEX_FILE=x`). The other order gives an empty index and a diff that deletes the repository.
-- The CI gates run locally in a child bash need `export -f rg` first, else 35 of 41 fail for want of rg. Run them before the push whenever a file moved: scripts/harness-word-gate.txt names files and items.
-- `Get-CimInstance Win32_Process` hangs for a minute on a loaded PC; `Get-Process` twice with a pause is enough to see who loads it.
-- Stopping a worker leaves the build it started running for a while: look for cargo / rustc afterwards.
-- Merging while another branch of mine waits: each merge of code to master costs the waiting branch a merge and a new CI run. Merge what needs no look first, collect the rest in one branch.
+## Failed approaches (do not)
+- Full screen straight from maximized loses the normal window place for good; entering while minimized breaks the window (`measured-zoom-fullscreen.md`).
+- `--hidden` makes no page, so it is no way to test the page hidden.
+- `git switch -c` to a branch name that exists fails, and a merge typed after it then runs on the branch that was checked out: check the branch first.
+- Printing a conflict of docs/unverified-tests.md: the whole file conflicts by line ends and is huge; let a worker do it.
 
-## Repo state (measured 20261228-222018)
-- wt3 = this branch, HEAD f73986b14 before this handoff, 1 ahead of origin/master, 0 behind, not pushed before this handoff. Untracked docs/process/S52-agent-harness-plugins/structure.html is not ours.
-- wt6 = v0.5.0/refactor/popup-behaviour, merged, clean, no longer needed. wt3 has a warm target/. Drive I: 97 GB free.
-- I:/Engram (rules): the rule commit dd84c3e and 17 others are local only; push was refused, origin/master there has commits this PC lacks, and settings.json has another session's changes. Left alone; the user was told.
-- A vite server of another session still runs from I:/engram-qa/wt-before on port 1431 (since 2026-12-28 04:28).
+## Repo state (measured 20261229-110757, before this handoff's commits)
+- wt3: v0.5.0/feat/full-screen at d9eb51115, level with its origin, clean; 6 ahead of and 21 behind origin/master (9c6a5b241).
+- wt6: v0.5.0/fix/small-tracking-bugs at 05661d606, merged, clean, no longer needed. I: has 162 GB free.
+- A release app and daemon from wt2 (pids 21724, 7004 at 10:18) are not ours.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline --first-parent -5 origin/master; git -C I:/Engram/apps/engram-dashboard-wt3 status -sb | head -3; git -C I:/Engram/apps/engram-dashboard-wt3 merge-base --is-ancestor v0.5.0/fix/screen-bugs origin/master && echo "S91 merged"`
+`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 status -sb | head -3; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline --first-parent -4 origin/master; git -C I:/Engram/apps/engram-dashboard-wt3 rev-list --left-right --count origin/master...HEAD`
 
 ## Decisions
 User decided:
-- (묻지 않음) 추적 항목과 리팩토링 나누기 · 상황: 추적 세션이 따로 돌고 있었음, 이 세션은 채팅 대기 줄 버그를 제안한 상태 · 선택지 없음 · 고른 것 「일단 트레킹은 저쪽에서 수정하고 있어서 섞이지 않게 하면 될것같은데? 만약에 지금 수정 가능하면 트레킹 쪽으로 넘기고 너는 리펙토링만 보면 될듯」 · 추천과 —
-- `manager.rs` 나누기를 지금 시작할지 · 상황: 다른 두 브랜치의 머지 전, 겹치는 줄은 적음 · 선택지 지금 시작 ★ / 안 함 · 고른 것 「음? 나누기는 기다리고 하던지. 다른거 리펙토링 할거있나 찾아보면 될듯?」 · 추천과 갈림
-- (묻지 않음) 통과한 리팩토링을 묻지 않고 머지할지 · 상황: 첫 항목 구현 중, 되돌릴 수 있음, 리뷰와 전체 CI 통과가 전제 · 선택지 머지 / 안 함 · 고른 것 「다 되면 알아서 머지하면되는데 어떤것들 작업한거지? 그리고 다른것도 탐색해주면 될것같은데?」 · 추천과 —
-- 화면 동작이 바뀌는 공용화도 지금 구현할지 · 상황: 모양에 대한 대화가 끝나지 않아 바뀔 수 있음, 팝업 다섯 곳이 닫는 코드를 따로 가짐 · 선택지 구현 / 안 함 ★ · 고른 것 「아니 구현하고 이것까지 포함해서 하면될듯. esc? 이건 단축키 시스템? 에 편입시키면 되려나?」 · 추천과 갈림
-- (묻지 않음) 기본 단축키를 유명 앱에 맞추기 · 상황: 흔한 동작에도 기본 키가 거의 없음 · 선택지 없음 · 고른 것 「그런것들 구글이나 마소 윈도우? 그런거 참고해서 기본 설정? 정도는 매칭시킬수 있잖아.」 · 추천과 —
-- 터미널 안에서 Ctrl+W가 단어를 지울지 탭을 닫을지 · 상황: 앱 키와 셸 키가 겹침, 나중에 바꾸기 쉬움 · 선택지 터미널 안에서는 앱 키를 Ctrl+Shift로 ★ / 어디서나 Ctrl+W로 탭 닫기 · 고른 것 「어쨋든 단축키 다 등록하고, 터미널은 터미널 만의 명령? 있나? 어쨋든 무조건 관례 기준으로 단축키 구성하면 될듯.」 · 추천과 같음 · 근거: 무조건 관례 기준
-- (묻지 않음) 빌드의 CPU 제한 · 상황: 여러 세션의 빌드와 테스트가 겹쳐 사용자가 PC를 쓰지 못함, 제한이 전혀 없었음 · 선택지 없음 · 고른 것 「아니다 어쨋든 빌드 때문에 끊긴다는거아냐. cpu 제한수가 있어야될듯?」 · 추천과 — · 근거: 빌드 때문에 끊김
-- 세션끼리 무거운 작업을 어떻게 나눌지 · 상황: 두 세션이 동시에 빌드함, Claude가 잠금 폴더 규칙을 제안함 · 선택지 한 번에 하나만(잠금 폴더) ★ / 동시 실행 수만 제한 · 고른 것 「아니 그냥 빌드하거나 테스트할때 너무 멀티로 하지만 않으면 될듯」 · 추천과 갈림
-- 한 세션에서 빌드하는 에이전트 수를 전역 규칙에 넣을지 · 상황: 워커 둘이 동시에 빌드하고 있었음, 설정으로는 막을 수 없음 · 선택지 규칙 두 줄 ★ / 안 함 · 고른 것 「ㅇㅇ 넣고」 · 추천과 같음 · 근거: 「겹치는건 서로 모르니 어쩔수 없다치고, 빌드 및 다중 에이전트 테스트? 수량 자체는 제한해야지」
-- (묻지 않음) 끝나면 다음 일을 스스로 찾을지 · 상황: 첫 리팩토링 테스트 중 · 선택지 없음 · 고른 것 「ㅇㅇ 쭉쭉 진행하고, 완료하면 다음거 물색하고 물색하고 하면 될듯?」 · 추천과 —
-- 앱을 띄워 확인한 뒤 머지할지 · 상황: 리뷰와 CI는 통과, 화면 동작이 바뀐 네 작업이 앱 확인만 남음 · 선택지 지금 창을 띄워 확인 ★ / 테스트 목록에 넣고 머지 · 고른 것 「그리고 내가 확인? 해야될게 너무 쌓이긴해서. 테스트 목록? 에 넣으면 될것같은데?」 · 추천과 갈림 · 근거: 확인할 것이 너무 쌓임
-- (묻지 않음) 마무리 순서 · 상황: 머지 직전에 멈춘 상태, 추적 세션도 머지를 앞둠 · 선택지 없음 · 고른 것 「트레킹쪽하고 알아서 조율해서 해봐. 어쨋든 다 끝나고 핸드오프.」 · 추천과 —
+- (묻지 않음) 단축키와 화면 동작의 근거 기준 · 상황: 기본 단축키 구현 직전, 이름 없는 프로젝트도 조사 근거에 섞여 있었음 · 선택지 없음 · 고른 것 「뭐든것은 오픈소스나 어디 대형 소프트웨어 사례가 있어야 진행하고 없으면 물어봐야될듯. 어디 구석에 있는 이름도 모르는 그런게 있다고 진행하지 말고」 · 추천과 —
+- F11 전체 화면에서 탭 줄을 숨길지 · 상황: 없던 기능, 제품마다 다름, 되돌리기 쉬움 · 선택지 숨김 ★ / 유지 · 고른 것 「안쓰는모드긴하는데 그러면 확대하고 차이가 없잖아. 터미널 같이 하면 될것같은데」 · 추천과 같음 · 근거: 최대화와 차이가 없음
+- 앱을 띄워 키를 눌러 확인해도 될지 · 상황: 사용자가 PC를 쓰는 중, 자동 테스트로는 키가 먹는지 모름 · 선택지 띄워 확인 ★ / 안 함 · 고른 것 「쭉쭉 알아서해. 근데 키 누르는게 내 입력? 에 방해되는건아니지?」 · 추천과 같음 · 조건: 「내 입력? 에 방해되는건아니지?」
+- 실제 키보드 확인을 누가 할지 · 상황: 앱 내부로 보낸 키로는 증명되지 않음 · 선택지 미상 · 고른 것 「ㅇㅇ 그건 나중에 내가 테스트할게.」 · 추천과 같음
+- 테스트 목록 162줄을 다시 나눌지 · 상황: 확인을 기다리는 줄이 계속 늘어남 · 선택지 다시 나누기 ★ / 안 함 · 고른 것 「아냐 일단 써놓고 내가 실 테스트할때 줄일게」 · 추천과 갈림
+- 라이브러리 목록에 F2 이름 변경과 Del 삭제를 만들지 · 상황: 화면 기능부터 없음, Del은 먼저 묻는 안 · 선택지 만들기 ★ / 안 함 · 고른 것 「단축키 싹 정리하고 최적화 쪽으로 넘어가면 될듯. 어차피 단축키는 관례가 있어서 그 방향으로 다 하고 관례 벗어나지 말고.」 · 추천과 같음 · 조건: 「관례 벗어나지 말고」
+- (묻지 않음) 끝난 뒤 할 일 · 상황: 단축키 구현 중 · 선택지 없음 · 고른 것 「어쨋든 다 하면 다른 거 최적화나 뭐 그런거 없나 쭉 물색하면 될듯.」 · 추천과 —
+- (묻지 않음) 단축키 시스템의 구조와 테스트를 나중에 함께 보기 (T-369) · 상황: 사용자가 아직 구조를 보지 않음 · 선택지 없음 · 고른 것 「단축키도 나중에 시스템 한번 봐야되긴함. 아직 테스트나 구조도 안봄.」 · 추천과 —
+- 다른 세션의 끝난 브랜치(S93, S94)를 머지할지 · 상황: 전체 CI 통과, 사용자 답을 기다리던 상태 · 선택지 머지 ★ / 안 함 · 고른 것 「머지는 알아서 하고, 어쨋든 단축키 기계적으로 들어가는거라서 나중에 구조 봐주고 문제있으면 수정요청하면될듯」 · 추천과 같음
+- (묻지 않음) 어디서 끊을지 · 상황: 컨텍스트 25% 남음, F11 합치는 중 · 선택지 없음 · 고른 것 「무리하게 하지말고 끊을수 있는 타이밍에 ㄱㄱ」 · 추천과 —
 Claude decided:
-- A dialog that comes up by itself does not close an open popover (against the letter of ADR-0530 decision 1, recorded in ADR-0566): what was typed would be lost, and it survived before.
-- jobs = 3, not 6: another session had measured 14 linkers at once taking 62 of 64 GB, and no stutter with 3.
-- The popup fix of the tracking session (aae7b9d7d) was dropped for usePopup, which covers more; agreed with that session.
-- No slot registry, no layout crate, no plugin seam now: the surveys found saved screens already keep unknown slot kinds.
+- One slot over the whole tab (Ctrl+Shift+Enter, ADR-0574) is **decision pending**: offered with a recommendation, the user said 「쭉쭉 알아서해」 without naming it. It is on master; f5ee6436d is its commit.
+- Ctrl+Shift+W closes the focused slot, not the tab (Windows Terminal, Konsole). In a terminal the app keeps F6, F11, Ctrl+1 to 9 and zoom (VS Code). F11 works under a dialog (Chrome by its code; the user's rule that a window stays movable under one).
+- Zoom scales the title row too below 100% (herdr-app; VS Code does not): the other way needs two pixel units in the page.
+- No "Do not ask me again" on a library delete until the trash view exists.
+Open for the user: whether to keep Ctrl+Shift+Enter; a zoom indicator (pictures first); T-340 (8) of the other session.
 
 ## Stop conditions
-- Launching the app window, anything that loads the PC beyond the limits, a visible change without a named outside basis: the user's word first.
-- Merging: allowed for S90 items once review and the full CI run pass; what changes the screen goes to docs/unverified-tests.md. Ask once whether that also holds for the shortcuts, which are new behaviour.
+- A key or behaviour without a known product; a delete that could reach a file the person did not mean; anything on the user's desktop.
+- Merging S90 work: allowed once review, QA and the full CI run pass (the user, 2026-12-28 and 2026-12-29).
 
 ## Reference paths
-- docs/process/S90-shell-refactor/README.md (the queue) · docs/refactoring/shell-survey-2026-12-28/ · docs/refactoring/page-survey-2026-12-28/ · docs/research/default-shortcuts-2026-12-28.md · docs/research/terminal-focus-shortcuts-2026-12-06.md · docs/decisions/0505, 0526, 0527, 0530, 0566
+- docs/process/S90-shell-refactor/README.md, trd-view-keys.md, trd-library-rename-delete.md, measured-zoom-fullscreen.md · docs/decisions/0568, 0569, 0571, 0574, 0577, 0578, 0580, 0581 · docs/tracking.md T-368 (small things left open), T-369
