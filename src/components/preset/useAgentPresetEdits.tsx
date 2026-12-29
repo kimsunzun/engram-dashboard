@@ -331,7 +331,6 @@ export function useAgentPresetEdits({
         title: t('agentPresetsEdit.detachDefaultTitle'),
         body: t('agentPresetsEdit.detachDefaultBody'),
         confirmLabel: t('agentPresetsEdit.detach'),
-        danger: true,
         hideId: 'detach-default',
       })
       .then(answer => {

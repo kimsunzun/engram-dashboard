@@ -322,6 +322,8 @@ describe('the PC', () => {
     await menu('edit')
     expect(el('phone-pc-id').textContent).toBe(groupId(PC_ID))
     expect(isOff(el('phone-pc-save'))).toBe(true)
+    // A phone has no External direct connection to use the address with.
+    expect(el('phone-pc-address-help').textContent).toBe('Leave it empty to find it automatically.')
     type(el('phone-pc-address'), '')
     await click(el('phone-pc-save'))
     expect(calls('phone_link_set_pc')).toEqual([{ id: PC_ID, name: 'desk', address: null }])
@@ -332,6 +334,7 @@ describe('the PC', () => {
     await menu('remove')
     refuse('disk full')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(el('phone-pc-remove-confirm').hasAttribute('data-danger')).toBe(true)
     await click(el('phone-pc-remove-confirm'))
     expect(screen.getByRole('alertdialog').textContent).toContain('Couldn’t remove the PC. disk full')
     await click(el('phone-pc-remove-confirm'))
@@ -354,12 +357,26 @@ describe('this phone', () => {
     await click(el('phone-new-id'))
     await advance(MODAL_GUARD_MS)
     expect(calls('phone_link_new_id')).toHaveLength(0)
+    // ui-rules R34: red is for what removes something.
+    expect(el('phone-new-id').hasAttribute('data-danger')).toBe(false)
+    expect(el('phone-new-id-confirm').hasAttribute('data-danger')).toBe(false)
     await click(el('phone-new-id-confirm'))
     expect(calls('phone_link_new_id')).toHaveLength(1)
   })
 })
 
 describe('the methods', () => {
+  it('the relay field is named by its label and described by its help line, as on the PC', async () => {
+    await mount()
+    const input = within(el('phone-methods')).getByRole('textbox', { name: 'Server address' }) as HTMLInputElement
+    expect(input).toBe(el('phone-relay-value'))
+    expect(input.placeholder).toBe('Default server')
+    expect(input.getAttribute('aria-describedby')).toBe(el('phone-relay-value-help').id)
+    expect(el('phone-relay-value-help').textContent).toBe(
+      'Leave empty to use n0’s public servers. If you run your own, enter its address (https://…).',
+    )
+  })
+
   it('a switch sends all of them, with the value on screen', async () => {
     await mount({ methods: { lan: true, relay_on: false, relay: 'https://r.example' } })
     await click(el('phone-method-relay'))

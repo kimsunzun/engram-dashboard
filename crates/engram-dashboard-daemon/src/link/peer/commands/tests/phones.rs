@@ -96,7 +96,7 @@ fn a_person_adds_renames_and_removes_phones_and_switches_access() {
     let on = run(&rig, PHONE_SET_ACCESS, json!({ "enabled": true }), &human()).unwrap();
     assert_eq!(on["access"], true);
     assert!(
-        on["message"].as_str().unwrap().contains("Same network"),
+        on["message"].as_str().unwrap().contains("Local network"),
         "no method was on: {on}"
     );
     rig.ops.with(|state| {
@@ -248,12 +248,12 @@ fn the_answers_say_what_keeps_the_phones_from_connecting() {
     let now = "can connect now";
 
     let first = on();
-    assert!(first.contains("Same network was turned on"), "{first}");
+    assert!(first.contains("Local network was turned on"), "{first}");
     assert!(
         first.contains("once this PC's endpoint is up") && !first.contains(now),
         "{first}"
     );
-    // Another method on changes nothing about that; with Same network on already there is nothing to tell.
+    // Another method on changes nothing about that; with Local network on already there is nothing to tell.
     for (lan, told) in [(false, true), (true, false)] {
         rig.ops.with(|state| {
             state.network.phone_access = false;
@@ -261,10 +261,10 @@ fn the_answers_say_what_keeps_the_phones_from_connecting() {
             state.network.lan = lan;
         });
         let said = on();
-        assert_eq!(said.contains("Same network was turned on"), told, "{said}");
+        assert_eq!(said.contains("Local network was turned on"), told, "{said}");
         assert!(!said.contains("restart"), "no PC was linked: {said}");
     }
-    // One endpoint: what ran for the PCs is built anew when Same network goes on, and only then.
+    // One endpoint: what ran for the PCs is built anew when Local network goes on, and only then.
     for (lan, told) in [(false, true), (true, false)] {
         rig.ops.with(|state| {
             state.network.enabled = true;
@@ -285,7 +285,7 @@ fn the_answers_say_what_keeps_the_phones_from_connecting() {
     for said in [on(), add(0x81)] {
         assert!(said.contains("no connection method is on"), "{said}");
         assert!(
-            !said.contains("Same network") && !said.contains(now),
+            !said.contains("Local network") && !said.contains(now),
             "{said}"
         );
     }

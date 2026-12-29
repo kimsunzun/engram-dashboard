@@ -211,7 +211,10 @@ pub(crate) struct LinkPorts {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// Every event is emitted without turn observation; the turn table holds the publication `Progress`.
+    /// Every event is emitted without turn observation; the turn table holds the publication `Progress` (a restart: the cancelled turn's).
+    ///   ★Left only under the state lock that also covers the end fold of that hold★ (`turn::release_handshake_hold`, `turn::finish_restart`):
+    ///   the stop check reads the phase, then the table (`AgentManager::is_working`).
+    // ADR-0576
     Handshake,
     /// The ready fold applied and `LinkResolution::Ready` is being delivered: no prompt is written yet, and a startup failure
     ///   report is only recorded — the switch to `Ready` turns it into the terminal teardown.
@@ -688,6 +691,13 @@ impl AcpLink {
     pub(super) fn inner(&self) -> &Arc<Inner> {
         &self.inner
     }
+
+    /// This very link once more, for a session of the manager beside the handle a test keeps.
+    pub(super) fn same_link(&self) -> AcpLink {
+        AcpLink {
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 /// Starts a named link thread; a thread that cannot start closes the link with that reason.
@@ -809,6 +819,16 @@ impl AgentTransport for AcpLink {
 
     fn withdraw(&self, id: &str) -> Withdraw {
         turn::withdraw(&self.inner, id)
+    }
+
+    fn in_handshake(&self) -> bool {
+        sync::lock(&self.inner.state).phase == Phase::Handshake
+    }
+
+    /// An ended or stopping link sends nothing more, so what it still holds is no work.
+    fn holds_work(&self) -> bool {
+        let st = sync::lock(&self.inner.state);
+        !turn::stopped(&self.inner, &st) && st.turn.holds_work(st.phase == Phase::Handshake)
     }
 
     fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {

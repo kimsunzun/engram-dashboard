@@ -142,7 +142,7 @@ pub(crate) struct NetworkSettings {
     /// Allow phones to connect — stored beside the phones ([`StoredList`]).
     #[serde(skip)]
     pub(crate) phone_access: bool,
-    /// Same network: announce this PC (and its LAN name) and find nearby PCs by mDNS.
+    /// Local network: announce this PC (and its LAN name) and find nearby PCs by mDNS.
     #[serde(default)]
     pub(crate) lan: bool,
     #[serde(default)]
@@ -285,7 +285,7 @@ pub(crate) fn check_helpers(relay: Option<&Helper>, lookup: Option<&Helper>) -> 
 /// [`NetworkSettings::exposure`] — the methods that run and what each contacts or opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Exposure {
-    /// The name announced, while Same network is on — `None` inside only while there is no ID yet ([`lan_name`]).
+    /// The name announced, while Local network is on — `None` inside only while there is no ID yet ([`lan_name`]).
     pub(crate) lan: Option<Option<String>>,
     /// The relay server, while relay is on.
     pub(crate) relay: Option<Helper>,
@@ -329,7 +329,7 @@ pub(crate) fn check_as_asked(
             return Err("connecting with other PCs was on when this request was asked and is off now, so approving would turn it on without the question having shown what starts — nothing was applied".to_string());
         }
         if shown != started {
-            return Err("the connection methods, their servers, the port or the name on the same network changed after this request was asked, so turning on would start something the question did not show — nothing was applied".to_string());
+            return Err("the connection methods, their servers, the port or the name on the local network changed after this request was asked, so turning on would start something the question did not show — nothing was applied".to_string());
         }
         return Ok(());
     }
@@ -351,7 +351,7 @@ pub(crate) fn check_as_asked(
         started.lookup.is_some(),
         shown.lookup == started.lookup,
     ) {
-        return Err("connecting with other PCs, a connection method this request changes, or its server, port or name on the same network changed after it was asked, so approving would put something into use that the question did not show as in use — nothing was applied".to_string());
+        return Err("connecting with other PCs, a connection method this request changes, or its server, port or name on the local network changed after it was asked, so approving would put something into use that the question did not show as in use — nothing was applied".to_string());
     }
     Ok(())
 }
@@ -430,7 +430,7 @@ impl NetworkPatch {
         !from.phone_access && self.phone_access == Some(true)
     }
 
-    /// `base` with the named fields replaced — and Same network on when this turns one of the two switches on and does not name `lan`,
+    /// `base` with the named fields replaced — and Local network on when this turns one of the two switches on and does not name `lan`,
     ///   whatever methods are on. ★The one place of that rule★: the page, the CLI, an agent's request and its question all read the result here.
     // ADR-0548 decision 5
     pub(crate) fn applied_to(&self, base: &NetworkSettings) -> NetworkSettings {
@@ -1213,7 +1213,7 @@ mod tests {
             ..NetworkPatch::default()
         };
         assert!(check_as_asked(&enable, &asked, &asked, NameBasis::default()).is_ok());
-        // A kept value changing does not matter while its method is off — the LAN name too when the request keeps Same network off.
+        // A kept value changing does not matter while its method is off — the LAN name too when the request keeps Local network off.
         let lookup_moved = NetworkSettings {
             address_lookup: Helper::Url("https://dns.example.net".to_string()),
             ..asked.clone()
@@ -1228,7 +1228,7 @@ mod tests {
             ..enable.clone()
         };
         assert!(check_as_asked(&without_lan, &asked, &renamed, NameBasis::default()).is_ok());
-        // Same network starts with the switch, so its going on meanwhile starts nothing new — and its name is part of what starts.
+        // Local network starts with the switch, so its going on meanwhile starts nothing new — and its name is part of what starts.
         let lan_since = NetworkSettings {
             lan: true,
             ..asked.clone()
@@ -1336,7 +1336,7 @@ mod tests {
         };
         assert!(
             check_as_asked(&enable, &off, &off, rekeyed).is_err(),
-            "the switch turns Same network on, which announces it"
+            "the switch turns Local network on, which announces it"
         );
         let without_lan = NetworkPatch {
             lan: Some(false),
@@ -1344,7 +1344,7 @@ mod tests {
         };
         assert!(
             check_as_asked(&without_lan, &off, &off, rekeyed).is_ok(),
-            "Same network off announces nothing"
+            "Local network off announces nothing"
         );
     }
 
@@ -1484,7 +1484,7 @@ mod tests {
         .is_enable_only());
     }
 
-    /// ADR-0548 d5: off → on with `lan` not named turns Same network on, whatever methods are on or named — and nothing else ever does.
+    /// ADR-0548 d5: off → on with `lan` not named turns Local network on, whatever methods are on or named — and nothing else ever does.
     #[test]
     fn the_switch_going_on_always_turns_same_network_on_unless_the_change_names_it() {
         let off = NetworkSettings::default();
@@ -1500,7 +1500,7 @@ mod tests {
                 lan: true,
                 ..NetworkSettings::default()
             },
-            "Same network only — never the relay, direct or lookup"
+            "Local network only — never the relay, direct or lookup"
         );
         assert!(!on.named().contains(&"lan"), "it stays a turn-on request");
 
@@ -1722,7 +1722,7 @@ mod tests {
         }
     }
 
-    /// ADR-0548 decision 5 for the phones' switch: Same network goes on with it, whatever methods are on and whether PCs may link already.
+    /// ADR-0548 decision 5 for the phones' switch: Local network goes on with it, whatever methods are on and whether PCs may link already.
     #[test]
     fn switching_phones_on_always_turns_same_network_on() {
         let on = NetworkPatch {
@@ -1800,7 +1800,7 @@ mod tests {
         assert!(check_as_asked(&relay, &phones_since, &phones_since, NameBasis::default()).is_ok());
     }
 
-    /// The question of a turn-on shows Same network starting; approved after a method went on it would start another set — refused.
+    /// The question of a turn-on shows Local network starting; approved after a method went on it would start another set — refused.
     #[test]
     fn a_turn_on_asked_with_same_network_is_refused_once_another_method_is_on() {
         let asked = NetworkSettings::default();

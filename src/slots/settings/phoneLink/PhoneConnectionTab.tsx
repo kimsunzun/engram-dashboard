@@ -28,7 +28,7 @@ import { OtherPcsSection } from '../pcLink/otherPcs'
 import { PcDialogHost, type PcDialogRequest } from '../pcLink/PcDialogs'
 import { CopyButton, groupId, NoticeLine, Outside, peerCall, ProblemText, Sentence, type Notice } from '../pcLink/peerUi'
 import { sectionOf, StateDot, useLostFocus } from '../pcLink/rowParts'
-import { BusySwitch, SentField } from '../pcLink/settingControls'
+import { BusySwitch, ServerField } from '../pcLink/settingControls'
 import type { SettingValue } from '../settingSender'
 import { useSettingSend } from '../useSettingSend'
 import { useSaysNoPc } from './NoPcAdded'
@@ -248,7 +248,7 @@ function NewIdRow({ page }: { page: RefObject<HTMLElement | null> }) {
         name={t('pcLink.newKey')}
         description={t('phone.newIdLine')}
         control={
-          <Button danger testId="phone-new-id" disabled={wait.waiting} onClick={() => setAsking(true)}>
+          <Button testId="phone-new-id" disabled={wait.waiting} onClick={() => setAsking(true)}>
             {t('pcLink.newKeyButton')}
           </Button>
         }
@@ -261,7 +261,6 @@ function NewIdRow({ page }: { page: RefObject<HTMLElement | null> }) {
           title={t('pcLink.newKeyTitle')}
           body={t('phone.newIdBody')}
           confirmLabel={t('pcLink.newKeyConfirm')}
-          danger
           onAnswer={answer => (answer === 'confirm' ? void make() : setAsking(false))}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />
@@ -326,17 +325,7 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
           />
         )}
       >
-        {ids => (
-          <SentField
-            control={relay}
-            field="relay"
-            testId="phone-relay-value"
-            noAnswer="pcLink.noAnswerMethods"
-            aria-labelledby={ids.nameId}
-            width={290}
-            placeholder={t('pcLink.helperDefault')}
-          />
-        )}
+        <ServerField control={relay} field="relay" testId="phone-relay-value" />
       </SettingsRow>
     </SettingsGroup>
   )

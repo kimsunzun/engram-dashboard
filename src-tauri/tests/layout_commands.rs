@@ -3861,7 +3861,7 @@ async fn an_unknown_confirmation_id_is_an_invalid_argument_with_args() {
                 "key": "confirm.hidden",
                 "unknown": [unknown],
                 "unknown_count": 1,
-                "known": ["app.quit", "detach-default", "mount-remove"],
+                "known": ["agent-stop", "app.quit", "detach-default", "mount-remove"],
             }),
             "{value}"
         );

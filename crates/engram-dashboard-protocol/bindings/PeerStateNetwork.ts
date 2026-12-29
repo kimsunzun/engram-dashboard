@@ -10,7 +10,7 @@ export type PeerStateNetwork = {
  */
 enabled: boolean, 
 /**
- * Same network.
+ * Local network.
  */
 lan: boolean, relay_on: boolean, 
 /**

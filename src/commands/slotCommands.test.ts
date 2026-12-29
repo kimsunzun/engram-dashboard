@@ -17,7 +17,7 @@ vi.mock('../store/viewStore', () => ({
 
 const clientMock = vi.hoisted(() => ({
   spawnAgent: vi.fn(async (): Promise<unknown> => ({ agent: { id: 'spawned' }, notices: [], noticeToken: null, noticesChanged: false })),
-  killAgent: vi.fn(async () => undefined),
+  killAgent: vi.fn(async (): Promise<unknown> => undefined),
 }))
 vi.mock('../api/clientFactory', () => ({
   agentClient: {
@@ -38,7 +38,10 @@ vi.mock('../api/libraryScreenCommand', () => libraryMock)
 import './slotCommands' // side-effect register
 import './slotContentCommands' // side-effect register
 import './agentCommands' // side-effect register — the agent tree slot's items
-import { setLanguage } from '../i18n'
+import { stopQuestion } from '../components/agent/stopAgent'
+import { setLanguage, t } from '../i18n'
+import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
+import { fireAndForget } from './dispatch'
 import { list, run, runAsHuman } from './registry'
 import { askedLeave, register as registerPanel } from '../slots/settings/leaveCheck'
 import { buildSlotMenu } from './slotMenu'
@@ -51,6 +54,7 @@ beforeEach(() => {
   clientMock.spawnAgent.mockClear(); clientMock.killAgent.mockClear()
   pickMock.pickFolder.mockClear(); pickMock.pickFolder.mockResolvedValue(null)
   libraryMock.runLibraryScreenCommand.mockClear()
+  __resetKeyFailuresForTest()
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -131,6 +135,31 @@ describe('core content (slotContentCommands) routing', () => {
     run('agent.kill', { agentId: 'a9' })
     expect(clientMock.killAgent).toHaveBeenCalledWith('a9')
   })
+  // ADR-0576: only a person is asked, and only while the agent works.
+  it('agent.kill from a program: one request without a condition', async () => {
+    await run('agent.kill', { agentId: 'a9' }, { human: true })
+    expect(clientMock.killAgent.mock.calls).toEqual([['a9']])
+    expect(stopQuestion()).toBeNull()
+  })
+  it('agent.kill from a person: asks while the agent works, and [Cancel] is no failure', async () => {
+    clientMock.killAgent.mockResolvedValueOnce({ reason: 'working', epoch: 7 })
+    const stop = runAsHuman('agent.kill', { agentId: 'a9' }) as Promise<unknown>
+    await vi.waitFor(() => expect(stopQuestion()).not.toBeNull())
+    expect(clientMock.killAgent.mock.calls).toEqual([['a9', { unlessWorking: true }]])
+    stopQuestion()!.answer(false)
+    await expect(stop).resolves.toBeUndefined()
+    expect(clientMock.killAgent).toHaveBeenCalledTimes(1)
+  })
+  it('agent.kill from a person: an agent started again meanwhile is said, by the place that shows a failed click', async () => {
+    clientMock.killAgent.mockResolvedValueOnce({ reason: 'working', epoch: 7 }).mockResolvedValueOnce({ reason: 'replaced', epoch: 8 })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fireAndForget('agent.kill', { agentId: 'a9' })
+    await vi.waitFor(() => expect(stopQuestion()).not.toBeNull())
+    stopQuestion()!.answer(true)
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()[0]).toMatchObject({ commandId: 'agent.kill', message: t('agent.stopReplaced') })
+    warn.mockRestore()
+  })
   it('agent.kill: agentId missing → throw', () => {
     expect(() => run('agent.kill', {})).toThrow(/agentId/)
     expect(clientMock.killAgent).not.toHaveBeenCalled()
@@ -177,15 +206,15 @@ describe('core content (slotContentCommands) routing', () => {
   })
 })
 
-// ui-rules R34: red is for what removes or ends something. Closing or clearing a slot ends no agent.
+// ui-rules R34: red is for what removes something for good. A slot menu holds nothing of the kind: a stopped agent can be started again.
 describe('the red items of the slot menus', () => {
   type Item = ReturnType<typeof buildSlotMenu>[number]
   const red = (items: Item[]): string[] => items.flatMap(i => [...(i.danger ? [i.id] : []), ...red(i.children ?? [])])
 
-  it('"Stop agent" in an agent slot, and no other item of any slot', () => {
+  it('none: "Stop agent" removes nothing', () => {
     const types = ['agent', 'empty', 'agent_list', 'usage', 'reference_graph', 'settings', 'library', 'agent_presets'] as const
     expect(Object.fromEntries(types.map(type => [type, red(buildSlotMenu(type))]))).toEqual({
-      agent: ['agent.kill'],
+      agent: [],
       empty: [],
       agent_list: [],
       usage: [],

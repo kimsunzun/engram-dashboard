@@ -1,6 +1,6 @@
 // What every settings tab is built from (ui-rules R26, R32): the page, a card per group with its title above it, the row, and the list of tabs. A tab
 //   gives its rows and controls and draws no card, title or spacing of its own.
-// ★A row's description is always visible★ (settings-ui-conventions rule 8): one short line, a second only for what leaves this PC or cannot be undone.
+// ★A row's description is always visible★ (settings-ui-conventions rule 8): one short line, a second only where ui-rules R32 allows one.
 
 import { useId, type HTMLAttributes, type ReactNode } from 'react'
 
@@ -96,6 +96,38 @@ export function SettingsRow({ name, description, control, children, error, testI
       </div>
       {hasContent(controls) && <div className="ui-settings-control">{controls}</div>}
     </div>
+  )
+}
+
+/**
+ * A field under a row's description: its label at its left, and its help line below both, as wide as the row. The field takes `id` (the label is then
+ * its name) and `aria-describedby={helpId}`.
+ */
+export function SettingsField({
+  label,
+  help,
+  testId,
+  children,
+}: {
+  label: ReactNode
+  help: ReactNode
+  /** The field's own; the help line carries it with `-help` added. */
+  testId?: string
+  children: (ids: { id: string; helpId: string }) => ReactNode
+}) {
+  const id = useId()
+  const helpId = `${id}-help`
+  return (
+    <>
+      {/* On the baseline: a problem under the field makes it taller. */}
+      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+        <label htmlFor={id}>{label}</label>
+        {children({ id, helpId })}
+      </div>
+      <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>
+        {help}
+      </div>
+    </>
   )
 }
 

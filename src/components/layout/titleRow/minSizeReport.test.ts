@@ -278,13 +278,13 @@ describe('reportMinWindowSize', () => {
 // ADR-0578 — the shell takes window px.
 describe('the window zoom', () => {
   it.each([
-    [-3, { width: 182, height: 38 }],
-    [-1, { width: 262, height: 54 }],
-    [0, { width: 314, height: 64 }],
-    [1, { width: 377, height: 77 }],
-    [6, { width: 938, height: 192 }],
+    [-3, { width: 189, height: 41 }],
+    [-1, { width: 271, height: 59 }],
+    [0, { width: 325, height: 70 }],
+    [1, { width: 390, height: 84 }],
+    [6, { width: 971, height: 210 }],
   ])('level %i: the size goes out times the factor, rounded up', async (level, want) => {
-    report({ width: 314, height: 64 }, 1.2 ** level)
+    report({ width: 325, height: 70 }, 1.2 ** level)
     await flush()
     expect(sent()).toEqual([want])
   })

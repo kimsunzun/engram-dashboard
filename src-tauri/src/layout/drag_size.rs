@@ -39,7 +39,7 @@ pub struct SourceWindow {
     pub insets: Insets,
     pub viewport: SizeCss,
     pub work: SizeCss,
-    /// Chrome of the new window (it opens in the normal state) = viewport − tab canvas (title bar height · left margin etc.) + title bar height difference (normal − the source's current; not 0 if the source is maximized · TRD S26-window-chrome §7-6). The caller adds the difference and passes it in; the web mirror adds it (`rowGrowth` of `useTabDragSource`). The shell has no production consumer yet (golden only — the first is the LLM command T-65).
+    /// Chrome of the new window = viewport − tab canvas (title bar height · left margin etc.) — the source's own, since the title bar is as high maximized as it is in the normal state. The shell has no production consumer yet (golden only — the first is the LLM command T-65).
     pub chrome: SizeCss,
     pub single: bool,
 }

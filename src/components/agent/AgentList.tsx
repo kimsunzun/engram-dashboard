@@ -6,7 +6,7 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first) — the shared `ContextMenu`, also opened from the keyboard on the focused row
+//! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first, kill while the agent works (`stopAgent.ts`)) — the shared `ContextMenu`, also opened from the keyboard on the focused row
 //!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
@@ -74,6 +74,7 @@ import {
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
 import { showAgentHere } from './showAgentHere'
+import { stopAsPerson } from './stopAgent'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary, type RosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
@@ -113,6 +114,7 @@ type RowError =
       key:
         | 'agent.openFailedNoSlot'
         | 'agent.openFailedNoEmptySlot'
+        | 'agent.stopReplaced'
         // On a row of another PC's agent.
         | 'agentTree.copyMailAddressFailed'
     }
@@ -1149,9 +1151,13 @@ export default function AgentList() {
   const killAgentGuarded = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
-    const shown = stopShown(agentId, listsNow())
-    agentClient
-      .killAgent(agentId)
+    // The first request stops what the row stands for; the confirmed one names its incarnation, which the row may not have shown yet.
+    const listed = listsNow().agents.find(a => a.id === agentId)?.epoch
+    let shown = stopShown(agentId, [listed])
+    stopAsPerson(agentId, epoch => (shown = stopShown(agentId, [epoch, listed])))
+      .then(result => {
+        if (result === 'replaced') setError(agentId, { key: 'agent.stopReplaced' })
+      })
       .catch(e => {
         console.error('[kill]', e)
         if (answerLost(agentId, 'kill', e, 'agent.killMayFinish', shown)) return
@@ -1281,7 +1287,7 @@ export default function AgentList() {
   }
   /** The agents `agentId` can go under. */
   const moveTargets = (agentId: string): AgentTreeNode[] => forest.filter(root => root.hasProfile && root.id !== agentId)
-  // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the red item that ends or removes it — a separator between.
+  // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the item that ends it or, red, removes it — a separator between.
   const agentRowItems = (agentId: string, kind: 'running' | 'reserved'): ContextMenuItem[] => {
     const busy = busyIds.has(agentId)
     // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile it shows the Error inline (not fabricated).
@@ -1328,7 +1334,7 @@ export default function AgentList() {
       ...moveUnder,
       // ★Coming soon (no backend command)★: protocolClient has no dedicated restart command (only kill→re-spawn). Do not fabricate — wire it when a real command exists (ADR-0011).
       { id: 'restart', label: t('agent.rowRestart'), disabled: true },
-      { id: 'kill', label: t('agent.rowKill'), danger: true, separatorBefore: true, disabled: busy, onSelect: () => killAgentGuarded(agentId) },
+      { id: 'kill', label: t('agent.rowKill'), separatorBefore: true, disabled: busy, onSelect: () => killAgentGuarded(agentId) },
     ]
   }
   // ADR-0373: `id` is the React key — a label is translated text and must not be one.

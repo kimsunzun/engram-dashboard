@@ -231,7 +231,7 @@ async fn next_search_error(search_error: &mut Option<watch::Receiver<Option<Stri
             if let Some(why) = &*error.borrow_and_update() {
                 tracing::warn!(
                     module = "phone_link",
-                    "Same network search not started: {why}"
+                    "Local network search not started: {why}"
                 );
             }
             return;
@@ -566,7 +566,7 @@ mod tests {
                 front.send_replace(false);
             }
             let mut up = make(wanted(1), Arc::new(SystemClock)).await.unwrap();
-            // As with Same network on, but without a search beyond this machine: the lock is what is measured.
+            // As with Local network on, but without a search beyond this machine: the lock is what is measured.
             up.lan = lan;
             endpoint
                 .slot

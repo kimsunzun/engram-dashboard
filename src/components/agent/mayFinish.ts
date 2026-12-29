@@ -17,11 +17,13 @@ export function activateShown(id: string): ShownByLists {
   return ({ agents }) => agents.some(agent => agent.id === id && (agent.status.type === 'Running' || agent.status.type === 'Preparing'))
 }
 
-/** `Exiting` is still on its way. An agent started again since is another incarnation (`epoch`): the stopped one is gone. */
-export function stopShown(id: string, before: AgentLists): ShownByLists {
-  const epoch = before.agents.find(agent => agent.id === id)?.epoch
+/**
+ * `Exiting` is still on its way. An agent started again since is another incarnation (`epoch`): the stopped one is gone. `epochs` = the one the
+ * stop was for, and an older one the list still showed at the press — a list that has not moved on from it says nothing.
+ */
+export function stopShown(id: string, epochs: readonly (number | undefined)[]): ShownByLists {
   const up: ReadonlySet<AgentInfo['status']['type']> = new Set(['Preparing', 'Running', 'Exiting'])
-  return ({ agents }) => !agents.some(agent => agent.id === id && agent.epoch === epoch && up.has(agent.status.type))
+  return ({ agents }) => !agents.some(agent => agent.id === id && epochs.includes(agent.epoch) && up.has(agent.status.type))
 }
 
 export function deleteShown(id: string): ShownByLists {

@@ -29,9 +29,9 @@ import { localDrag, type StripGeometry } from '../dock/localDrag'
 import { tabDropClient } from '../dock/tabDrop'
 import { buildTabDragType, buildTabDragValue, shapeOf } from '../dock/tabDragData'
 import { windowFrame, windowZoom } from '../dock/windowFrame'
-import { titleRowHeight } from '../titleRow/metrics'
 import { createAppIdentifier } from './appIdentifier'
 import { createDragSource, type DragSource, type DragSourcePorts, type DragSourceSnapshot, type DragStart } from './dragSource'
+import { TAB_STRIP_INSET } from './layout'
 import { measureStrip, stripZoneArea } from './measure'
 import { grabOffset, type StripBounds } from './reorderGeometry'
 
@@ -94,7 +94,7 @@ export interface UseTabDragSourceOptions {
   canvas?: () => Element | null
   /** Receive window facts (`window_frame` · `window:frame`) — default `true`. A waiting window is outside the shell window model (the pull would fail with `WindowNotFound`), so it is `false`. Pulled anew every time it turns `true`. */
   pullFrame?: boolean
-  /** The title row holding this tab bar (TRD S26-window-chrome §7-9 · R14 · D9): if present, the tab bar zone base spans this row vertically (a drop on the top margin above the tabs · `+` still counts). Horizontally always first tab ~ right end of `+` — the empty draggable area · number badge · window buttons are not the zone (`measure.ts` `stripZoneArea`). Absent → the tab bar row. */
+  /** The title row holding this tab bar (TRD S26-window-chrome §7-9 · R14 · D9): if present, the tab bar zone base spans this row vertically (a drop on the top margin above the tabs · `+` still counts). Horizontally always from just before the first tab to the right end of `+` — the empty draggable area · number badge · window buttons are not the zone (`measure.ts` `stripZoneArea`). Absent → the tab bar row. */
   titleRow?: RefObject<HTMLElement | null>
 }
 
@@ -295,22 +295,21 @@ function plan(
   //   multiplied. The new window starts with this window's zoom, so its tab bar is drawn as large as this one.
   const zoom = windowZoom()
   const viewport: SizeCss = { w: window.innerWidth, h: window.innerHeight }
-  // The new window (or the restored one for a single-tab popout) comes up in normal state — the maximized source's title row has no top margin (TRD S26-window-chrome §7-6), so the new chrome and tab bar vertical position differ by that amount; not subtracting it would shift the new window from the cursor.
-  const rowGrowth = o.titleRow?.current == null ? 0 : titleRowHeight(false) - titleRowHeight(maximized)
   const sizes = dragSizes({
     restored,
     maximized,
     insets: frame?.insets ?? NO_INSETS,
     viewport: scaled(viewport, zoom),
     work: { w: window.screen.availWidth, h: window.screen.availHeight },
-    chrome: scaled(chromeOf(o.canvas?.() ?? null, viewport, rowGrowth), zoom),
+    chrome: scaled(chromeOf(o.canvas?.() ?? null, viewport), zoom),
     single,
   })
-  // W1 of `dragGrab` = the single-tab head width in the new window's tab bar: the popout tab bar row is the whole inner width and `+` the same width as here (no chrome left/right of the tab bar — `PopoutPage` · [untested] TRD §9-2 · M2 measures it). A maximized single-tab popout uses the restored window width (TRD §3-5).
+  // W1 of `dragGrab` = the single-tab head width in the new window's tab bar: the popout tab bar is the whole inner width, its row starts `TAB_STRIP_INSET` in, and `+` has the same width as here (no other chrome left/right of the tab bar — `PopoutPage` · [untested] TRD §9-2 · M2 measures it). A maximized single-tab popout uses the restored window width (TRD §3-5).
   const newWidth = sizes.size !== null ? sizes.size.w : maximized && restored !== null ? restored.w : null
   const addW = o.add.current?.getBoundingClientRect().width ?? 0
-  const headRoom = newWidth === null ? null : Math.max(0, newWidth / zoom - addW)
-  const at0 = dragGrab({ pressed: { x: pressed.x, y: pressed.y + rowGrowth }, head, stripLeft, headRoom, single, maximized })
+  // `TAB_STRIP_INSET` and `addW` are page px, so the new width is taken to page px first.
+  const headRoom = newWidth === null ? null : Math.max(0, newWidth / zoom - TAB_STRIP_INSET - addW)
+  const at0 = dragGrab({ pressed, head, stripLeft, headRoom, single, maximized })
   const grab: PointCss = { x: at0.x * zoom, y: at0.y * zoom }
 
   const drag = crypto.randomUUID()
@@ -332,11 +331,11 @@ function plan(
   }
 }
 
-/** New window chrome = viewport − tab canvas (negative becomes 0) · `rowGrowth` is added vertically. If the canvas cannot be measured, it is 0. */
-function chromeOf(canvas: Element | null, viewport: SizeCss, rowGrowth: number): SizeCss {
+/** New window chrome = viewport − tab canvas (negative becomes 0). If the canvas cannot be measured, it is 0. */
+function chromeOf(canvas: Element | null, viewport: SizeCss): SizeCss {
   const c = canvas?.getBoundingClientRect()
   if (c === undefined || !(c.width > 0 && c.height > 0)) return { w: 0, h: 0 }
-  return { w: Math.max(0, viewport.w - c.width), h: Math.max(0, viewport.h - c.height) + rowGrowth }
+  return { w: Math.max(0, viewport.w - c.width), h: Math.max(0, viewport.h - c.height) }
 }
 
 /** Decision material of this tab bar — the row is measured at that time (so it is right even if the window size changes). */
@@ -345,7 +344,7 @@ function geometryOf(o: UseTabDragSourceOptions, d: DrawnStrip | null): StripGeom
   if (row === null || d === null) return null
   const m = measureStrip({ row, add: o.add.current })
   const title = o.titleRow?.current?.getBoundingClientRect()
-  // Base = first tab ~ `+` × title row (the tab bar row if absent) — to its right is not the zone (`stripZoneArea` · T-66).
+  // Base = just before the first tab ~ `+` × title row (the tab bar row if absent) — to its right is not the zone (`stripZoneArea` · T-66).
   const area = stripZoneArea(m, d.bounds, title === undefined ? null : { top: title.top, bottom: title.bottom })
   return { left: m.left, bounds: d.bounds, available: d.available, zoneViewport: stripZone(area), tabs: d.order }
 }

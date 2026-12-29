@@ -41,6 +41,7 @@ import { windowFrame } from './dock/windowFrame'
 import { useWindowDrop } from './dock/useWindowDrop'
 import { useShownTab } from './tabStrip/useTabDragSource'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
+import StopQuestion from '../agent/StopQuestion'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
 import { TabShownContext } from '../ui/tabShown'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
@@ -356,11 +357,13 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       <ShownTabFocus shown={shown} bar={titleRowRef} />
       {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
       <LeavePrompt label={label} />
+      {/* ADR-0576: the question of a person's stop — here and not in the agent tree, which a pop-out has none of. */}
+      <StopQuestion />
     </div>
   )
 }
 
-// The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's row height · maximize button follow the window state.
+// The tab bar position of the screen before tabs are received — like the tab bar it takes the remaining width, puts the window buttons at the right end, and is a draggable area. Window facts (maximized · front window) are received like the tab bar's, so this screen's maximize button and dimming follow the window state.
 function TabBarStandIn({ pullFrame }: { pullFrame: boolean }) {
   useEffect(() => (pullFrame ? windowFrame.install() : undefined), [pullFrame])
   return <div data-testid="tab-bar-standin" aria-hidden {...dragProps()} style={TAB_BAR_STAND_IN} />

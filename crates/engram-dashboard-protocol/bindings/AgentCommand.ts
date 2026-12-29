@@ -5,7 +5,16 @@ import type { EnvelopeFormat } from "./EnvelopeFormat";
 import type { RequestId } from "./RequestId";
 import type { SpawnDelivery } from "./SpawnDelivery";
 
-export type AgentCommand = { "Spawn": { profile_id: string, request_id: RequestId, } } | { "Kill": { agent_id: string, request_id: RequestId, } } | { "Interrupt": { agent_id: string, request_id: RequestId, } } | { "WriteStdin": { agent_id: string, data: number[], request_id: RequestId, } } | { "Resize": { agent_id: string, cols: number, rows: number, viewport_id: string | null, } } | { "Subscribe": { agent_id: string, epoch: number | null, after_seq: number | null, } } | { "Unsubscribe": { agent_id: string, } } | { "AcquireInput": { agent_id: string, request_id: RequestId, } } | { "ReleaseInput": { agent_id: string, request_id: RequestId, } } | { "ListAgents": { request_id: RequestId, } } | { "StopDaemon": { force: boolean, kill_agents: boolean, request_id: RequestId, } } | { "SpawnByCwd": { cwd: string, launch: AgentSpawnCommand | null, request_id: RequestId, 
+export type AgentCommand = { "Spawn": { profile_id: string, request_id: RequestId, } } | { "Kill": { agent_id: string, request_id: RequestId, 
+/**
+ * Leave an agent that works alone: its turn runs, or an input waits to be sent and the queue is not stopped by an error. Absent = `false`.
+ */
+unless_working?: boolean, 
+/**
+ * Stop this incarnation only (the `epoch` of a [`AgentEvent::KillHeld`]) — another one, or a pending launch, is left alone; with no
+ * agent there any more the answer is `Ack`.
+ */
+epoch?: number, } } | { "Interrupt": { agent_id: string, request_id: RequestId, } } | { "WriteStdin": { agent_id: string, data: number[], request_id: RequestId, } } | { "Resize": { agent_id: string, cols: number, rows: number, viewport_id: string | null, } } | { "Subscribe": { agent_id: string, epoch: number | null, after_seq: number | null, } } | { "Unsubscribe": { agent_id: string, } } | { "AcquireInput": { agent_id: string, request_id: RequestId, } } | { "ReleaseInput": { agent_id: string, request_id: RequestId, } } | { "ListAgents": { request_id: RequestId, } } | { "StopDaemon": { force: boolean, kill_agents: boolean, request_id: RequestId, } } | { "SpawnByCwd": { cwd: string, launch: AgentSpawnCommand | null, request_id: RequestId, 
 /**
  * Who records the reply's `notices` as shown for the new agent ([`SpawnDelivery`]). Absent = withheld.
  */
