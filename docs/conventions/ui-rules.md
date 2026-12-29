@@ -8,12 +8,11 @@ The way the 2026-12-27 session settled R24 – R41 (user: 「이걸 공용룰에
 
 1. **Order the decisions first:** the look (background, grouping, type) → shared parts (dialogs, buttons) → how values are saved → the page's order → details and wording → new behaviour. A later one rests on the earlier ones.
 2. **Look outside before drawing.** One research worker reads sources and official pages; collect real screenshots of apps the user knows (Chrome, VS Code, Visual Studio, Windows, PowerToys) and of the closest product for that job (Mouse Without Borders and Syncthing for linking PCs).
-3. **Show, do not describe.** One HTML page: the screen as it is now beside three or four alternatives, each named after the app it follows, with a recommendation and what it costs. Use the app's real texts, and made-up names and IDs. Draw only what has a basis; do not mark open points on the picture. Save the page in the task's folder, `docs/process/<task>/<what-is-decided>.html`, not in `.claude/explain/`.
+3. **Show, do not describe.** One HTML page: the screen as it is now beside three or four alternatives, each named after the app it follows, with a recommendation and what it costs. Use the app's real texts, and made-up names and IDs. Draw only what has a basis; do not mark open points on the picture. Save the page in the task's folder, `docs/process/<task>/<what-is-decided>.html`.
 4. **Ask one thing at a time,** in words about what is seen on the screen. No list of open items above the question.
 5. **Apply the answer everywhere at once:** redraw the page that holds every screen (`docs/process/S37-multi-daemon/ui-all-chrome-style.html`), so parts that no longer match show.
 6. **Write it down before going on:** the rule here with the user's words, its source in `ui-conventions.md`, the survey in `docs/research/` (and its line in that folder's `README.md`). Say when it changes an earlier decision.
-   - **Keep how it was decided, small choices too** (one opacity value counts). Commit the comparison page together with an entry under 「How it was decided」 in the task's `README.md`: the problem in the user's words → the alternatives shown and what each follows → what you recommended → what the user chose, in their words → a link to the page. Example: `docs/process/S92-stop-asks/README.md`.
-   - One page per comparison: leave out its earlier versions and the captures taken only to check the work. The repository is public: no real names, paths or accounts on a page.
+   - Commit the page with its entry under 「How it was decided」 in the task's `README.md` (`CLAUDE.md` 「Development order」), for a single opacity value too: name the app each alternative follows, and what you recommended.
 7. **With a basis, go ahead without asking; without one, change nothing and list it.** Ask where products split or an earlier user decision would change.
 8. **Code only after that,** from the shared parts, and check the built screen against the page.
 

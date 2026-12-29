@@ -1,0 +1,68 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>PC 연결 칸 — 스케치</title>
+<style>
+body{background:#16181d;color:#d6d9e0;font:13px/1.5 "Segoe UI","Malgun Gothic",sans-serif;margin:24px}
+h1{font-size:15px;margin:0 0 12px}.tabs button{background:#252830;color:#aab;border:1px solid #333;padding:4px 10px;margin-right:4px;cursor:pointer;border-radius:4px}
+.tabs button.on{background:#3a4560;color:#fff}.note{color:#889;font-size:12px;margin:8px 0 16px}
+.slot{width:420px;border:1px solid #333a46;border-radius:6px;background:#1d2027;overflow:hidden}
+.hd{display:flex;align-items:center;padding:8px 10px;border-bottom:1px solid #2b303a;font-weight:600}.hd .sp{flex:1}
+.btn{background:#2a2f3a;border:1px solid #3a4150;color:#cdd;padding:2px 8px;border-radius:4px;font-size:12px;margin-left:4px;cursor:pointer}
+.btn.ok{background:#2d5a3d;border-color:#3d7a52}.btn.no{background:#5a2d2d;border-color:#7a3d3d}
+.req{background:#3a3220;border-bottom:1px solid #5a4a20;padding:8px 10px}.req b{color:#f0c060}
+.card{display:flex;align-items:center;margin-top:6px;background:#2a2618;padding:6px 8px;border-radius:4px}.card .t{flex:1}
+.row{display:flex;align-items:center;padding:7px 10px;border-bottom:1px solid #262a33}.row .n{flex:1}
+.dot{width:8px;height:8px;border-radius:50%;margin-right:8px}.g{background:#4caf50}.x{background:#666}.r{background:#e05050}
+.sub{color:#889;font-size:12px;margin-left:6px}.exp{background:#191c22;padding:6px 10px 8px 26px;color:#aab;font-size:12px;border-bottom:1px solid #262a33}
+.empty{padding:18px 14px;color:#aab}.id{font-family:Consolas,monospace;background:#111;padding:4px 6px;border-radius:3px;display:inline-block;margin:6px 0}
+.warn{background:#4a2222;color:#f0a0a0;padding:6px 10px;font-size:12px;border-bottom:1px solid #6a3030}
+.dlg{width:340px;border:1px solid #445;border-radius:6px;background:#222631;padding:12px;margin-top:14px}.dlg h2{font-size:13px;margin:0 0 8px}
+.f{display:flex;align-items:center;margin:5px 0}.f label{width:110px;color:#99a}.f input{flex:1;background:#14161b;border:1px solid #333;color:#ccd;padding:3px 6px}
+.v{display:none}.v.on{display:block}
+</style></head><body>
+<h1>PC 연결 칸 — 스케치 (상태별로 눌러 보기)</h1>
+<div class="tabs"><button class="on" onclick="s(0,this)">1 평소</button><button onclick="s(1,this)">2 응답 대기</button><button onclick="s(2,this)">3 처음 / PC 추가</button><button onclick="s(3,this)">4 설정 / 문제</button></div>
+<div class="note">위 버튼은 시안 넘기기용입니다. 앱에는 아래 칸 하나만 있습니다.</div>
+
+<div class="v on">
+<div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div>
+<div class="row"><span class="dot g"></span><span class="n">이 PC <span class="sub">desk-home</span></span><span class="btn">ID 복사</span></div>
+<div class="row"><span class="dot g"></span><span class="n">회사PC <span class="sub">연결됨</span></span>▾</div>
+<div class="exp">주소 192.168.0.12:7421 · ID 7f3a9c…e21 · 에이전트 4<br><span class="btn">이름 변경</span><span class="btn">주소 수정</span><span class="btn no">제거</span></div>
+<div class="row"><span class="dot x"></span><span class="n">노트북 <span class="sub">끊김</span></span>▸</div>
+<div class="row"><span class="dot r"></span><span class="n">테스트PC <span class="sub">거부됨 — 그쪽에서도 이 PC를 추가하세요</span></span>▸</div>
+</div></div>
+
+<div class="v">
+<div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div>
+<div class="req"><b>⚠ 응답 대기 2건</b>
+<div class="card"><span class="t">「회사PC」 추가 <span class="sub">— 에이전트 builder가 요청</span></span><span class="btn ok">승인</span><span class="btn no">거절</span></div>
+<div class="card"><span class="t">연결을 시도한 PC 4b1e…90a <span class="sub">3회</span></span><span class="btn">추가</span><span class="btn">무시</span></div>
+</div>
+<div class="row"><span class="dot g"></span><span class="n">이 PC <span class="sub">desk-home</span></span><span class="btn">ID 복사</span></div>
+<div class="row"><span class="dot x"></span><span class="n">노트북 <span class="sub">끊김</span></span>▸</div>
+</div></div>
+
+<div class="v">
+<div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div>
+<div class="empty">아직 연결한 PC가 없습니다.<br>이 PC의 ID를 다른 PC에 넣고, 그 PC의 ID를 여기 추가하세요 — 양쪽 모두 추가해야 연결됩니다.<br>
+<span class="id">7c21d0e4a9…b8f3</span> <span class="btn">복사</span></div></div>
+<div class="dlg"><h2>PC 추가</h2>
+<div class="f"><label>ID</label><input value="그 PC의 ID 붙여넣기"></div>
+<div class="f"><label>이름</label><input value="회사PC"></div>
+<div class="f"><label>주소 (선택)</label><input value="ip:port"></div>
+<div style="text-align:right;margin-top:8px"><span class="btn">취소</span><span class="btn ok">추가</span></div></div>
+</div>
+
+<div class="v">
+<div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div>
+<div class="warn">신뢰 PC 목록이 Engram 밖에서 바뀌었습니다 — 수락할 때까지 PC 연결이 꺼집니다. <span class="btn">수락</span></div>
+<div class="row"><span class="dot x"></span><span class="n">회사PC <span class="sub">끊김</span></span>▸</div></div>
+<div class="dlg"><h2>네트워크 설정</h2>
+<div class="f"><label>포트</label><input value="기본 (7421)"></div>
+<div class="f"><label>릴레이 서버</label><input value="default"></div>
+<div class="f"><label>주소 조회</label><input value="default"></div>
+<div class="f"><label></label><span>☑ 같은 네트워크의 PC 찾기 (mDNS)</span></div>
+<div style="text-align:right;margin-top:8px"><span class="btn">취소</span><span class="btn ok">적용</span></div>
+<hr style="border-color:#333"><span class="btn no">새 ID 키 만들기</span> <span class="sub">모든 PC와 다시 페어링해야 함</span></div>
+</div>
+<script>function s(i,b){document.querySelectorAll('.v').forEach((e,j)=>e.classList.toggle('on',i==j));document.querySelectorAll('.tabs button').forEach(e=>e.classList.remove('on'));b.classList.add('on')}</script>
+</body></html>

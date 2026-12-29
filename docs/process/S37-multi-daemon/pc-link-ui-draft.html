@@ -1,0 +1,70 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>PC 연결 UI 시안</title><style>
+body{background:#16181d;color:#d6d9e0;font:13px/1.5 "Segoe UI","Malgun Gothic",sans-serif;margin:24px}
+h1{font-size:15px;margin:0 0 12px}.tabs button{background:#252830;color:#aab;border:1px solid #333;padding:4px 10px;margin-right:4px;cursor:pointer;border-radius:4px}
+.tabs button.on{background:#3a4560;color:#fff}.note{color:#889;font-size:12px;margin:8px 0 16px}
+.slot{width:420px;border:1px solid #333a46;border-radius:6px;background:#1d2027;overflow:hidden}
+.hd{display:flex;align-items:center;padding:8px 10px;border-bottom:1px solid #2b303a;font-weight:600}.hd .sp{flex:1}
+.btn{background:#2a2f3a;border:1px solid #3a4150;color:#cdd;padding:2px 8px;border-radius:4px;font-size:12px;margin-left:4px;cursor:pointer}
+.btn.ok{background:#2d5a3d;border-color:#3d7a52}.btn.no{background:#5a2d2d;border-color:#7a3d3d}
+.req{background:#3a3220;border-bottom:1px solid #5a4a20;padding:8px 10px}.req b{color:#f0c060}
+.card{display:flex;align-items:center;margin-top:6px;background:#2a2618;padding:6px 8px;border-radius:4px}.card .t{flex:1}
+.row{display:flex;align-items:center;padding:7px 10px;border-bottom:1px solid #262a33}.row .n{flex:1}
+.dot{width:8px;height:8px;border-radius:50%;margin-right:8px}.g{background:#4caf50}.x{background:#666}.r{background:#e05050}
+.sub{color:#889;font-size:12px;margin-left:6px}.exp{background:#191c22;padding:6px 10px 8px 26px;color:#aab;font-size:12px;border-bottom:1px solid #262a33}
+.empty{padding:18px 14px;color:#aab}.id{font-family:Consolas,monospace;background:#111;padding:4px 6px;border-radius:3px;display:inline-block;margin:6px 0}
+.warn{background:#4a2222;color:#f0a0a0;padding:6px 10px;font-size:12px;border-bottom:1px solid #6a3030}
+.dlg{width:340px;border:1px solid #445;border-radius:6px;background:#222631;padding:12px;margin-top:14px}.dlg h2{font-size:13px;margin:0 0 8px}
+.f{display:flex;align-items:center;margin:5px 0}.f label{width:110px;color:#99a}.f input{flex:1;background:#14161b;border:1px solid #333;color:#ccd;padding:3px 6px}
+.v{display:none}.v.on{display:block}
+
+.win{width:780px;border:1px solid #3a4150;border-radius:6px;background:#1b1e25;display:flex;min-height:460px}
+.nav{width:140px;border-right:1px solid #2b303a;padding:8px 0}.nav div{padding:6px 14px;color:#99a}.nav .on{background:#2a3247;color:#fff}.nav .dim{color:#555}
+.main{flex:1;padding:10px 16px}.main h2{font-size:13px;margin:16px 0 6px;color:#9fb4e0;display:flex;align-items:center}.main h2 .sp{flex:1}
+table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:5px 6px;border-bottom:1px solid #2a2e37;text-align:left}th{color:#778;font-weight:normal}
+.tag{font-size:10px;color:#c9a050;border:1px solid #6a5520;border-radius:3px;padding:0 4px;margin-left:6px;font-weight:normal}
+.pill{font-size:11px;border-radius:9px;padding:0 7px;background:#2a3040;color:#aab}.pill.full{background:#3a2a50;color:#c9b0f0}.pill.lim{background:#203a40;color:#90d0e0}
+.tree{width:300px}.grp{padding:5px 10px;color:#9fb4e0;font-size:12px;border-bottom:1px solid #262a33;background:#1a1d24}
+.ag{padding:4px 10px 4px 24px;border-bottom:1px solid #22262e}.ag .sub{margin-left:4px}
+.flex{display:flex;gap:18px;align-items:flex-start}.cap{font-size:11px;color:#778;margin:4px 0}
+</style></head><body>
+<h1>PC 연결 UI 시안 <span class="tag">나중</span> = 클라 연결 주제에서 채울 자리</h1>
+<div class="tabs"><button class="on" onclick="s(0,this)">1 PC 연결 칸</button><button class="" onclick="s(1,this)">2 설정 창</button><button class="" onclick="s(2,this)">3 처음 연결</button><button class="" onclick="s(3,this)">4 에이전트 트리</button></div>
+<div class="note">위 버튼은 시안 넘기기용입니다.</div>
+<div class="v on"><div class="flex"><div><div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div>
+<div class="req"><b>⚠ 응답 대기 2</b>
+<div class="card"><span class="t">「회사PC」 추가 <span class="sub">— 에이전트 builder 요청</span></span><span class="btn ok">승인</span><span class="btn no">거절</span></div>
+<div class="card"><span class="t">연결을 시도한 PC 4b1e…90a <span class="sub">3회</span></span><span class="btn">추가</span><span class="btn">무시</span></div></div>
+<div class="row"><span class="dot g"></span><span class="n">이 PC <span class="sub">desk-home</span></span><span class="btn">ID 복사</span></div>
+<div class="grp">다른 PC</div>
+<div class="row"><span class="dot g"></span><span class="n">회사PC <span class="sub">연결됨 · 에이전트 4</span></span>▾</div>
+<div class="exp">주소 10.0.3.21:47120 · ID 9d04…c71<br><span class="btn">이름 변경</span><span class="btn">주소 수정</span><span class="btn no">제거</span></div>
+<div class="row"><span class="dot x"></span><span class="n">노트북 <span class="sub">끊김</span></span>▸</div>
+<div class="grp">이 데몬에 붙은 앱 <span class="tag">나중</span></div>
+<div class="row"><span class="dot g"></span><span class="n">이 PC의 앱 <span class="sub">지금 이 창</span></span></div>
+<div class="row"><span class="dot g"></span><span class="n">노트북의 앱 <span class="pill full">전체</span></span><span class="btn">끊기</span></div>
+</div></div><div class="cap" style="max-width:300px">· 평소 보는 곳: 승인 + 상태<br>· 칸이 열려 있으면 승인 질문이 여기로 옴 (없으면 OS 대화상자)<br>· ⚙ → 설정 창의 PC 연결 탭<br>· 「붙은 앱」 묶음은 클라 연결 주제에서 채움</div></div></div>
+<div class="v"><div class="win"><div class="nav"><div class="on">PC 연결</div><div class="dim">일반 (나중)</div><div class="dim">플러그인별 탭… (나중)</div></div><div class="main">
+<h2>이 PC</h2><div>desk-home · ID <span class="id">7c21d0e4a9…b8f3</span> <span class="btn">복사</span> <span class="sub">직접 주소 192.168.0.5:47120</span></div>
+<h2>다른 PC의 데몬 <span class="sub">&nbsp;— 우편 · 에이전트 목록</span><span class="sp"></span><span class="btn">+ PC 추가</span></h2>
+<table><tr><th>PC</th><th>상태</th><th>에이전트</th><th>주소</th><th></th></tr>
+<tr><td><span class="dot g" style="display:inline-block"></span> 회사PC</td><td>연결됨</td><td>4</td><td>자동</td><td><span class="btn">⋯</span></td></tr>
+<tr><td><span class="dot x" style="display:inline-block"></span> 노트북</td><td>끊김</td><td>2</td><td>10.0.3.40:47120</td><td><span class="btn">⋯</span></td></tr></table>
+<h2>내 데몬에 붙을 수 있는 앱 <span class="tag">나중</span><span class="sp"></span><span class="btn">+ 앱 연결 코드 만들기</span></h2>
+<table><tr><th>기기</th><th>권한</th><th>마지막 접속</th><th></th></tr>
+<tr><td>노트북의 앱</td><td><span class="pill full">전체</span></td><td>지금 접속 중</td><td><span class="btn no">취소</span></td></tr>
+<tr><td>휴대폰</td><td><span class="pill lim">보기 + 승인</span></td><td>어제</td><td><span class="btn no">취소</span></td></tr></table>
+<h2>이 앱이 붙는 데몬 <span class="tag">나중</span><span class="sp"></span><span class="btn">+ 원격 데몬 추가</span></h2>
+<table><tr><td>● 이 PC 데몬 <span class="sub">기본</span></td><td></td></tr><tr><td>○ 회사PC 데몬 <span class="sub">원격 · 코드로 연결됨</span></td><td><span class="btn">끊기</span></td></tr></table>
+<h2>네트워크 ▸ <span class="sub">&nbsp;포트 · 릴레이 서버 · 주소 조회 · 같은 망 찾기 · 키 재발급</span></h2>
+</div></div></div>
+<div class="v"><div class="flex">
+<div><div class="cap">① 회사PC: [ID 복사]</div><div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div><div class="row"><span class="dot g"></span><span class="n">이 PC <span class="sub">office</span></span><span class="btn ok">ID 복사</span></div><div class="empty">아직 연결한 PC가 없습니다.</div></div></div>
+<div><div class="cap">② 집PC: [+ PC 추가] → ID 붙여넣기</div><div class="dlg" style="margin-top:0"><h2>PC 추가</h2><div class="f"><label>ID</label><input value="9d04…c71"></div><div class="f"><label>이름</label><input value="회사PC"></div><div class="f"><label>주소 (선택)</label><input value="망이 다르고 서버를 껐을 때만"></div><div style="text-align:right"><span class="btn ok">추가</span></div></div></div>
+<div><div class="cap">③ 회사PC: 배너에서 [추가] → 양쪽 연결됨</div><div class="slot"><div class="hd">PC 연결<span class="sp"></span><span class="btn">+ PC 추가</span><span class="btn">⚙</span></div><div class="req"><b>⚠ 연결을 시도한 PC</b><div class="card"><span class="t">집PC 7c21…b8f3</span><span class="btn ok">추가</span></div></div></div></div>
+</div><div class="cap" style="margin-top:10px">같은 망 찾기를 넣으면 ①② 대신 「이 네트워크에서 찾은 PC: 집PC [추가]」 한 줄 <span class="tag">선택</span></div></div>
+<div class="v"><div class="flex"><div class="slot tree"><div class="hd">에이전트</div>
+<div class="grp">이 PC</div><div class="ag">● builder <span class="sub">작업 중</span></div><div class="ag">○ reviewer <span class="sub">대기</span></div>
+<div class="grp">회사PC <span class="sub">연결됨</span></div><div class="ag">● ue-build <span class="sub">작업 중</span></div><div class="ag">○ docs <span class="sub">잠듦</span></div>
+<div class="grp" style="color:#667">노트북 <span class="sub">끊김 — 끊기기 전 목록</span></div><div class="ag" style="color:#667">○ test-runner</div></div>
+<div class="cap" style="max-width:330px">· 다른 PC 에이전트 목록은 지금도 데이터가 옴 → 트리에 PC별 묶음으로<br>· 지금 가능: 이름 보고 우편 보내기(에이전트 경유)<br>· 클릭해서 대화·터미널 열기 <span class="tag">나중</span> — 클라 연결 주제</div></div></div>
+<script>function s(i,b){document.querySelectorAll('.v').forEach((e,j)=>e.classList.toggle('on',i==j));document.querySelectorAll('.tabs button').forEach(e=>e.classList.remove('on'));b.classList.add('on')}</script></body></html>

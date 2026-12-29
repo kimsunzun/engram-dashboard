@@ -1,6 +1,6 @@
 # How multi-agent and multi-terminal tools are used from a phone — usage patterns survey (2026-12-22)
 
-- **Status:** survey · no decision. Feeds the mobile client topic (T-183) before its PRD. Korean briefing for the user: `.claude/explain/2026-12-22-mobile-usage.html` (local, contains third-party store screenshots — do not commit).
+- **Status:** survey · no decision. Feeds the mobile client topic (T-183) before its PRD. Korean briefing for the user: `../process/S75-mobile-client/mobile-usage.html`.
 - **Tier:** medium, design-decision mode — **degraded: cross-family review not run** (the user declined the Codex review for the mobile research on 2026-12-13; carried over). Confidence is capped at *likely*.
 - **Method:** six primary-family collectors in parallel (closest peers · other local-agent phone apps · vendor apps · terminal multiplexers · user reports · our own app) + main grounding (list at the end). Nothing was run on a real phone; screens come from official screenshots, docs and source.
 - **Complements:** `mobile-client-survey-2026-12-13.md` (framework, iroh, push, pairing, distribution). This one covers situations, screens and steps, which the earlier survey had only inferred from file names.

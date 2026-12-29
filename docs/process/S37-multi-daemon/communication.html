@@ -1,0 +1,289 @@
+<title>S37 멀티 데몬 통신 구조</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column; each section = claim line, figure, short notes. Two PCs read left-to-right. */
+:root {
+  --bg: #12161b; --surface: #1a2028; --line: #2c3540; --fg: #dbe3ea; --muted: #8b98a6;
+  --link: #4fc3d9; --gate: #e0a458; --ok: #7cc79a;
+  --display: "Space Grotesk", "IBM Plex Sans KR", system-ui, sans-serif;
+  --body: "IBM Plex Sans KR", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+  --bg: #f5f7f9; --surface: #ffffff; --line: #d3dae1; --fg: #1b232b; --muted: #5d6b78;
+  --link: #0d7f96; --gate: #a8661b; --ok: #2f8a55; color-scheme: light } }
+:root[data-theme="light"] {
+  --bg: #f5f7f9; --surface: #ffffff; --line: #d3dae1; --fg: #1b232b; --muted: #5d6b78;
+  --link: #0d7f96; --gate: #a8661b; --ok: #2f8a55; color-scheme: light }
+body { background: var(--bg); color: var(--fg); font-family: var(--body); line-height: 1.65; }
+main { max-width: 920px; margin: 0 auto; padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 44px; }
+h1, h2 { font-family: var(--display); text-wrap: balance; margin: 0; }
+h1 { font-size: 1.9rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.25rem; }
+p { margin: 0; max-width: 68ch; }
+section { display: grid; gap: 14px; min-width: 0; }
+.lead { font-size: 1.05rem; }
+.claim { color: var(--muted); }
+ul.points { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; max-width: 72ch; }
+.eyebrow { font-family: var(--mono); font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+code, .mono { font-family: var(--mono); font-size: .88em; }
+figure { margin: 0; display: grid; gap: 8px; }
+.fig { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.fig svg { display: block; width: 100%; min-width: 640px; height: auto; color: var(--fg); }
+figcaption { color: var(--muted); font-size: .92rem; }
+.verify { border-left: 3px solid var(--ok); padding: 6px 0 6px 14px; display: grid; gap: 4px; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: .82rem; letter-spacing: .04em; }
+td:first-child { white-space: nowrap; }
+details { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; background: var(--surface); }
+summary { cursor: pointer; font-weight: 500; }
+summary:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+.tag { display: inline-block; font-family: var(--mono); font-size: .75rem; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.tag.open { border-color: var(--gate); color: var(--gate); }
+</style>
+
+<main>
+  <header style="display:grid;gap:10px">
+    <div class="eyebrow">S37 · multi-daemon · 2026-11-24</div>
+    <h1>S37 멀티 데몬 통신 구조</h1>
+    <p class="lead">PC끼리는 <b>데몬과 데몬이 iroh로 직접</b> 잇습니다. 그 연결로 오가는 것은 우편, 에이전트 목록, 연결 관리 메시지 세 종류뿐이고, PC 신뢰를 바꾸는 일은 사람이 승인해야만 적용됩니다.</p>
+  </header>
+
+  <section class="verify" aria-label="확인 상태">
+    <div class="eyebrow">어떻게 확인했나</div>
+    <ul class="points">
+      <li>원격 우편(<code>e866ffc2</code>)과 앱의 PC 목록 칸(<code>d5b516f3</code>)이 커밋·push됐고 CI 세 잡이 초록입니다.</li>
+      <li>로컬 QA: 워크스페이스 테스트 6030개 통과, 실제 claude 레인, 변이 확인, 앱 화면(칸 표시 · 승인 카드 · 대화상자 넘김 · 언어 전환) 통과.</li>
+      <li>아직 안 본 것: 두 PC 실측(직접 하시기로 한 U5), 창을 올린 직후 첫 클릭이 WebView2에서 막히는지(화면 잠금으로 미확인).</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>전체 그림</h2>
+    <p class="claim">앱과 데몬은 같은 PC 안에서 WS로, 데몬끼리는 PC를 넘어 iroh로 붙습니다. 두 연결 모두 transport crate 하나를 씁니다.</p>
+    <figure>
+      <div class="fig">
+        <svg viewBox="0 0 880 380" role="img" aria-label="PC A와 PC B 각각 앱과 데몬이 WS로 연결되고, 두 데몬의 link/peer가 iroh로 직접 연결된다">
+          <defs>
+            <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+            <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--link)"/></marker>
+          </defs>
+          <g font-family="IBM Plex Sans KR, system-ui, sans-serif" font-size="13" fill="currentColor">
+            <rect x="16" y="16" width="400" height="348" rx="10" fill="none" stroke="var(--muted)" stroke-dasharray="5 5"/>
+            <text x="32" y="40" font-weight="700">PC A</text>
+            <rect x="464" y="16" width="400" height="348" rx="10" fill="none" stroke="var(--muted)" stroke-dasharray="5 5"/>
+            <text x="480" y="40" font-weight="700">PC B</text>
+
+            <rect x="40" y="56" width="352" height="64" rx="6" fill="none" stroke="currentColor"/>
+            <text x="56" y="82" font-weight="700">앱</text>
+            <text x="56" y="104" fill="var(--muted)" font-size="12">프론트(React) · 셸(Tauri) — PC 목록 칸</text>
+            <line x1="216" y1="120" x2="216" y2="174" stroke="currentColor" marker-start="url(#a1)" marker-end="url(#a1)"/>
+            <text x="228" y="152" font-size="12" fill="var(--muted)">WS · localhost · protocol v9</text>
+
+            <rect x="40" y="176" width="352" height="164" rx="6" fill="none" stroke="currentColor"/>
+            <text x="56" y="198" font-weight="700">데몬 A</text>
+            <rect x="56" y="210" width="150" height="50" rx="4" fill="none" stroke="var(--muted)"/>
+            <text x="68" y="231">messaging</text><text x="68" y="249" font-size="11" fill="var(--muted)">우편 커널 · 이름 해석</text>
+            <rect x="226" y="210" width="150" height="50" rx="4" fill="none" stroke="var(--muted)"/>
+            <text x="238" y="231">control HTTP</text><text x="238" y="249" font-size="11" fill="var(--muted)">◀ engram.exe (에이전트)</text>
+            <rect x="56" y="276" width="320" height="50" rx="4" fill="none" stroke="var(--link)" stroke-width="1.6"/>
+            <text x="68" y="297">link/peer</text><text x="68" y="315" font-size="11" fill="var(--muted)">신뢰·승인 · 우편 대기열 · 목록 사본 · transport/iroh.rs</text>
+
+            <rect x="488" y="56" width="352" height="64" rx="6" fill="none" stroke="var(--muted)" stroke-dasharray="3 4"/>
+            <text x="504" y="82" fill="var(--muted)" font-weight="700">앱</text>
+            <text x="504" y="104" fill="var(--muted)" font-size="12">꺼져 있어도 됨 — 에이전트는 데몬이 소유</text>
+            <line x1="664" y1="120" x2="664" y2="174" stroke="var(--muted)" stroke-dasharray="3 4"/>
+
+            <rect x="488" y="176" width="352" height="164" rx="6" fill="none" stroke="currentColor"/>
+            <text x="504" y="198" font-weight="700">데몬 B</text>
+            <rect x="504" y="210" width="150" height="50" rx="4" fill="none" stroke="var(--muted)"/>
+            <text x="516" y="231">messaging</text><text x="516" y="249" font-size="11" fill="var(--muted)">입구 검사 · 주입</text>
+            <rect x="674" y="210" width="150" height="50" rx="4" fill="none" stroke="var(--muted)"/>
+            <text x="686" y="231">control HTTP</text><text x="686" y="249" font-size="11" fill="var(--muted)">◀ engram.exe</text>
+            <rect x="504" y="276" width="320" height="50" rx="4" fill="none" stroke="var(--link)" stroke-width="1.6"/>
+            <text x="516" y="297">link/peer</text><text x="516" y="315" font-size="11" fill="var(--muted)">같은 구조</text>
+
+            <line x1="378" y1="301" x2="502" y2="301" stroke="var(--link)" stroke-width="2" marker-start="url(#a2)" marker-end="url(#a2)"/>
+            <text x="440" y="290" text-anchor="middle" font-size="12" fill="var(--link)" font-weight="700">iroh · QUIC</text>
+            <text x="440" y="344" text-anchor="middle" font-size="11" fill="var(--muted)">노드 키 인증 · 신뢰한 PC만</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>PC를 넘는 선은 데몬끼리의 iroh 하나뿐입니다. 다른 PC의 앱과는 직접 말하지 않습니다.</figcaption>
+    </figure>
+    <ul class="points">
+      <li><b>iroh 코드 위치:</b> <code>transport/src/iroh.rs</code> 한 파일. 데몬은 iroh 라이브러리를 직접 의존하지 않고 이 어댑터의 함수만 부릅니다. 같은 crate의 <code>ws.rs</code>가 앱↔데몬 연결입니다.</li>
+      <li><b>다른 PC가 할 수 있는 것은 우편 보내기뿐</b>입니다(ADR-0390). 에이전트를 띄우거나 설정을 바꾸는 메시지는 아예 없습니다.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>우편 한 통의 경로</h2>
+    <p class="claim">에이전트가 이름만 써도, 데몬이 다른 PC의 에이전트 목록 사본에서 찾아 그 PC로 보내고, 결과(판정)가 같은 연결로 돌아옵니다.</p>
+    <figure>
+      <div class="fig">
+        <svg viewBox="0 0 880 420" role="img" aria-label="에이전트 A가 보낸 우편이 데몬 A의 이름 해석을 거쳐 iroh로 데몬 B에 가고, 대기열과 입구 검사 뒤 에이전트 B에 주입되며, 판정이 데몬 A로 돌아온다">
+          <defs>
+            <marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+            <marker id="b2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--link)"/></marker>
+          </defs>
+          <g font-family="IBM Plex Sans KR, system-ui, sans-serif" font-size="12" fill="currentColor">
+            <text x="90" y="28" text-anchor="middle" font-weight="700" font-size="13">에이전트 tester</text>
+            <text x="300" y="28" text-anchor="middle" font-weight="700" font-size="13">데몬 A</text>
+            <text x="580" y="28" text-anchor="middle" font-weight="700" font-size="13">데몬 B</text>
+            <text x="790" y="28" text-anchor="middle" font-weight="700" font-size="13">에이전트 dev</text>
+            <line x1="90" y1="40" x2="90" y2="404" stroke="var(--line)"/>
+            <line x1="300" y1="40" x2="300" y2="404" stroke="var(--line)"/>
+            <line x1="580" y1="40" x2="580" y2="404" stroke="var(--line)"/>
+            <line x1="790" y1="40" x2="790" y2="404" stroke="var(--line)"/>
+
+            <line x1="90" y1="70" x2="296" y2="70" stroke="currentColor" marker-end="url(#b1)"/>
+            <text x="195" y="62" text-anchor="middle">engram mail send dev "…"</text>
+
+            <rect x="310" y="92" width="250" height="44" rx="4" fill="none" stroke="var(--muted)"/>
+            <text x="320" y="110">이름 해석: 로컬에 dev 없음</text>
+            <text x="320" y="127" fill="var(--muted)">→ PC B 목록 사본에 있음 → 원격</text>
+
+            <line x1="300" y1="164" x2="576" y2="164" stroke="var(--link)" stroke-width="2" marker-end="url(#b2)"/>
+            <text x="440" y="156" text-anchor="middle" fill="var(--link)" font-weight="700">Mail</text>
+            <text x="440" y="182" text-anchor="middle" fill="var(--muted)">PC당 64줄 · 텍스트 512KB 넘으면 거절</text>
+
+            <rect x="590" y="200" width="180" height="62" rx="4" fill="none" stroke="var(--gate)"/>
+            <text x="600" y="219">PC별 대기열</text>
+            <text x="600" y="236" fill="var(--muted)">동시 4 · 최대 64 · 120초</text>
+            <text x="600" y="253" fill="var(--muted)">→ 입구 검사(신뢰 · 계약)</text>
+
+            <line x1="580" y1="290" x2="786" y2="290" stroke="currentColor" marker-end="url(#b1)"/>
+            <text x="685" y="282" text-anchor="middle">봉투 주입 (보낸이 tester@PC-A)</text>
+
+            <line x1="580" y1="334" x2="304" y2="334" stroke="var(--link)" stroke-width="2" marker-end="url(#b2)"/>
+            <text x="440" y="326" text-anchor="middle" fill="var(--link)" font-weight="700">MailVerdict</text>
+            <text x="440" y="352" text-anchor="middle" fill="var(--muted)">전달 · 대기 · 거절 · 수신자 없음</text>
+
+            <line x1="300" y1="386" x2="94" y2="386" stroke="currentColor" marker-end="url(#b1)"/>
+            <text x="195" y="378" text-anchor="middle">결과 행 (원격 판정까지 기다림)</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>파란 선만 PC를 넘습니다. 대기열 크기 제한은 받는 쪽 데몬이 스스로 지킵니다.</figcaption>
+    </figure>
+    <ul class="points">
+      <li><b>주소 쓰는 법:</b> 이름만 쓰면 모든 PC에서 찾고, 여러 PC에 같은 이름이 있으면 <code>dev@PC-B</code> 후보를 돌려주며 다시 보내라고 합니다. <code>이름@PC</code>는 그 PC로만 갑니다.</li>
+      <li><b>답장 기한이 지나면</b> 받는 쪽 PC가 <code>ReplyOverdue</code>를 한 번 보냅니다.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>에이전트 목록 동기화</h2>
+    <p class="claim">각 PC는 자기 에이전트 목록(id · 이름 · 상태)만 내보내고, 상대 PC는 그 사본을 들고 이름 해석에 씁니다. 타이머 없이 바뀔 때만 보냅니다.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>언제</th><th>메시지</th><th>내용</th></tr></thead>
+        <tbody>
+          <tr><td>연결이 처음 선택될 때</td><td><code>DirSnapshot</code></td><td>목록 전체를 <b>한 덩어리</b>로. 4MB(약 4만 개)를 넘으면 넘는 줄은 빼고 경고만 남김 — 쪼개지 않음(ADR-0411)</td></tr>
+          <tr><td>에이전트 생성·삭제·이름 변경·켜짐/잠듦</td><td><code>DirDelta</code></td><td>바뀐 줄만, 250ms 모아서. 번호(rev)가 이어져야 적용</td></tr>
+          <tr><td>번호가 끊겼을 때</td><td><code>DirResync</code></td><td>"전체를 다시 보내 줘" — 링크당 한 번에 하나, 1초 간격</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="points">
+      <li><b>사본 검사:</b> 이쪽 에이전트와 id가 겹치는 줄, 원격 이름 규칙을 어기는 줄은 받을 때 버립니다.</li>
+      <li><b>앱에는 목록이 안 갑니다:</b> PC 목록 칸은 PC마다 연결 상태만 보여 주고, 에이전트 줄은 빼고 받습니다(메시지 16MB 한도 보호).</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>PC 신뢰를 바꾸는 승인 흐름</h2>
+    <p class="claim">에이전트는 요청만 하고, 사람이 앱의 PC 목록 칸이나 윈도우 대화상자에서 승인해야 적용됩니다.</p>
+    <figure>
+      <div class="fig">
+        <svg viewBox="0 0 880 290" role="img" aria-label="에이전트의 peer.add 요청은 대기 요청이 되고, 앱이 연결돼 PC 목록 칸이 열려 있으면 칸의 승인 카드로, 아니면 윈도우 대화상자로 간다">
+          <defs><marker id="c1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+          <g font-family="IBM Plex Sans KR, system-ui, sans-serif" font-size="12" fill="currentColor">
+            <rect x="16" y="118" width="150" height="56" rx="6" fill="none" stroke="currentColor"/>
+            <text x="91" y="141" text-anchor="middle" font-weight="700">에이전트</text>
+            <text x="91" y="160" text-anchor="middle" fill="var(--muted)">peer.add 요청</text>
+            <line x1="166" y1="146" x2="206" y2="146" stroke="currentColor" marker-end="url(#c1)"/>
+
+            <rect x="208" y="118" width="170" height="56" rx="6" fill="none" stroke="currentColor"/>
+            <text x="293" y="141" text-anchor="middle" font-weight="700">데몬: 대기 요청</text>
+            <text x="293" y="160" text-anchor="middle" fill="var(--muted)">24시간 · 최대 8건</text>
+            <line x1="378" y1="146" x2="404" y2="146" stroke="currentColor" marker-end="url(#c1)"/>
+
+            <polygon points="490,86 576,146 490,206 404,146" fill="none" stroke="var(--gate)" stroke-width="1.6"/>
+            <text x="490" y="140" text-anchor="middle">앱 연결 +</text>
+            <text x="490" y="157" text-anchor="middle">PC 목록 칸 열림?</text>
+
+            <polyline points="490,86 490,56 610,56" fill="none" stroke="currentColor" marker-end="url(#c1)"/>
+            <text x="500" y="48" fill="var(--ok)" font-weight="700">예</text>
+            <rect x="612" y="28" width="252" height="58" rx="6" fill="none" stroke="currentColor"/>
+            <text x="624" y="50" font-weight="700">앱의 승인 카드</text>
+            <text x="624" y="70" fill="var(--muted)">WS PeerStateUpdated · 오클릭 방지 1초</text>
+
+            <polyline points="490,206 490,236 610,236" fill="none" stroke="currentColor" marker-end="url(#c1)"/>
+            <text x="500" y="256" fill="var(--gate)" font-weight="700">아니오</text>
+            <rect x="612" y="206" width="252" height="58" rx="6" fill="none" stroke="currentColor"/>
+            <text x="624" y="228" font-weight="700">윈도우 대화상자</text>
+            <text x="624" y="248" fill="var(--muted)">Task Dialog · 기본값 거부</text>
+
+            <text x="738" y="150" text-anchor="middle" fill="var(--muted)">사람이 승인/거부</text>
+            <text x="738" y="168" text-anchor="middle" fill="var(--muted)">→ 데몬이 적용</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>칸이 열려 있기만 하면 창이 가려져 있어도 앱으로 갑니다(ADR-0410). 마지막 칸을 닫거나 앱이 끊기면 대화상자로 넘어갑니다.</figcaption>
+    </figure>
+    <ul class="points">
+      <li><b>사람만 승인:</b> 승인·거부 동작은 사람 경로로만 실행되고, 에이전트는 그 명령을 부를 수 없습니다(ADR-0394).</li>
+      <li><b>오클릭 방지:</b> 카드나 칸이 움직이거나 창이 포커스를 받은 직후 1초 동안 "승인" 쪽 버튼이 눌리지 않습니다. "거부"는 항상 눌립니다.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>이번 세션에 바뀐 것</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>무엇</th><th>바뀐 내용</th><th>기록</th></tr></thead>
+        <tbody>
+          <tr><td>목록 전송</td><td>512KB씩 쪼개던 것을 없애고 한 덩어리(최대 4MB)로. 쪼개고 합치는 일은 QUIC가 함</td><td>ADR-0411</td></tr>
+          <tr><td>받는 우편 크기</td><td>텍스트 합계 512KB 넘는 우편은 대기열에 넣기 전에 거절</td><td>ADR-0413</td></tr>
+          <tr><td>승인 질문 위치</td><td>보이는지·포커스 감지와 30초 넘김을 빼고 "앱 연결 + 칸 열림"으로 단순화</td><td>ADR-0410</td></tr>
+          <tr><td>앱이 받는 PC 상태</td><td>에이전트 줄은 빼고 PC 연결 상태만</td><td>TRD U4</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>결정을 기다리는 것</h2>
+    <ul class="points">
+      <li><span class="tag open">T-129</span> 메인 창을 트레이로 닫은 상태를 "앱 없음"으로 보고 대화상자를 띄울지 — 추천: 예</li>
+      <li><span class="tag open">T-128</span> 원래 있던 경합(바로 보낸 우편이 "전달" 대신 "대기"로 답함, 실제 전달은 정상)을 테스트만 고칠지, 커널을 고칠지</li>
+      <li><span class="tag open">T-130</span> 다른 PC 목록 사본에 줄 수 상한을 둘지</li>
+    </ul>
+  </section>
+
+  <details>
+    <summary>PC 사이 메시지 전체 목록 (찾아보기)</summary>
+    <div class="tablewrap" style="margin-top:10px">
+      <table>
+        <thead><tr><th>메시지</th><th>방향</th><th>용도</th></tr></thead>
+        <tbody>
+          <tr><td><code>Hello</code></td><td>양쪽</td><td>연결 직후 인사 · 프로토콜 버전 · 이번 실행 id</td></tr>
+          <tr><td><code>Mail</code> / <code>MailVerdict</code></td><td>요청 / 응답</td><td>우편 한 통(PC당 최대 64줄)과 줄별 판정</td></tr>
+          <tr><td><code>ReplyOverdue</code></td><td>받은 쪽 → 보낸 쪽</td><td>답장 기한 지남 알림(한 번만)</td></tr>
+          <tr><td><code>DirSnapshot</code> · <code>DirDelta</code> · <code>DirResync</code></td><td>목록 주인 → 사본 / 사본 → 주인</td><td>에이전트 목록 동기화</td></tr>
+          <tr><td><code>Probe</code> / <code>ProbeAck</code></td><td>양쪽</td><td>같은 키로 두 연결이 있을 때 살아 있는 쪽 확인</td></tr>
+          <tr><td><code>Duplicate</code></td><td>양쪽</td><td>같은 PC ID를 쓰는 사본이 둘이라는 경고</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="claim" style="margin-top:8px">한 프레임 최대 4MB(<code>MAX_FRAME_BYTES</code>) · JSON 텍스트 · 정의 = <code>crates/engram-dashboard-daemon/src/link/peer/wire.rs</code></p>
+  </details>
+</main>

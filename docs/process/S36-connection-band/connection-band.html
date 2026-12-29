@@ -1,0 +1,341 @@
+<title>연결 안내 띠</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column; mock bands drawn like the app's top band, then flow figure, then lookup tables. Dark-first. */
+:root {
+  --bg: #15171c;
+  --surface: #1d2027;
+  --elevated: #252932;
+  --fg: #e6e8ee;
+  --muted: #9aa1b0;
+  --line: #343a46;
+  --accent: #7fb0ff;
+  --danger: #f06a6a;
+  --ok: #5fc98f;
+  --btn: #2f3644;
+  --btn-fg: #e6e8ee;
+  --code-bg: #10131a;
+  --font-body: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", Consolas, "D2Coding", monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f5f6f9; --surface: #ffffff; --elevated: #eef0f5; --fg: #1b1e25; --muted: #5d6474;
+    --line: #d6dae3; --accent: #2a62c9; --danger: #c93a3a; --ok: #1f8a54; --btn: #dfe3ec; --btn-fg: #1b1e25;
+    --code-bg: #eef0f5; color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f5f6f9; --surface: #ffffff; --elevated: #eef0f5; --fg: #1b1e25; --muted: #5d6474;
+  --line: #d6dae3; --accent: #2a62c9; --danger: #c93a3a; --ok: #1f8a54; --btn: #dfe3ec; --btn-fg: #1b1e25;
+  --code-bg: #eef0f5; color-scheme: light;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.7; }
+.wrap { max-width: 780px; margin: 0 auto; padding-inline: 16px; padding-block: 40px 64px; display: grid; gap: 40px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.3; margin: 0; }
+h1 { font-size: 28px; font-weight: 700; }
+h2 { font-size: 20px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 0; max-width: 65ch; }
+section { display: grid; gap: 14px; min-width: 0; }
+.lead { font-size: 16px; color: var(--fg); }
+.muted { color: var(--muted); font-size: 13px; }
+code { font-family: var(--font-mono); font-size: 13px; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.eyebrow { font-size: 12px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+
+/* Mock of the app's top band (ConnectionNotice look: elevated fill, 3px danger rule on the left). */
+.mock { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.mock-cap { font-size: 12px; color: var(--muted); padding: 6px 12px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.band { display: flex; align-items: flex-start; gap: 12px; padding: 9px 14px; background: var(--elevated); border-left: 3px solid var(--danger); font-size: 14px; flex-wrap: wrap; }
+.band .msg { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.band .msg b { font-weight: 600; }
+.band .msg span { opacity: .9; }
+.band .acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.b { font: inherit; font-size: 13px; padding: 2px 10px; border-radius: 5px; border: 1px solid var(--line); background: var(--btn); color: var(--btn-fg); white-space: nowrap; }
+.b.primary { border-color: var(--accent); }
+.b.danger { border-color: var(--danger); color: var(--danger); }
+.b[disabled] { opacity: .55; }
+.x { opacity: .7; padding: 0 6px; }
+.canvas { height: 46px; background: repeating-linear-gradient(90deg, transparent 0 22px, var(--line) 22px 23px); opacity: .35; }
+.confirm { flex-basis: 100%; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 4px; font-size: 13px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.grid2 > * { min-width: 0; }
+
+/* Flow figure */
+figure { margin: 0; display: grid; gap: 8px; }
+.fig-scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+svg.flow { display: block; width: 100%; min-width: 600px; height: auto; color: var(--fg); font-family: var(--font-body); }
+svg.flow .node { fill: var(--elevated); stroke: var(--line); }
+svg.flow .node.bad { stroke: var(--danger); stroke-width: 1.5; }
+svg.flow .node.good { stroke: var(--ok); stroke-width: 1.5; }
+svg.flow .lbl { fill: var(--fg); font-size: 13px; font-weight: 600; }
+svg.flow .edge { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+svg.flow .edge.user { stroke: var(--accent); stroke-width: 1.8; }
+svg.flow .et { fill: var(--muted); font-size: 12px; }
+svg.flow .et.user { fill: var(--accent); font-weight: 600; }
+svg.flow .ah { fill: var(--muted); }
+svg.flow .ah.user { fill: var(--accent); }
+figcaption { font-size: 13px; color: var(--muted); }
+
+/* Tables */
+.tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { background: var(--surface); font-weight: 600; font-size: 13px; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td.k { white-space: nowrap; font-weight: 500; }
+.tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; border: 1px solid var(--danger); color: var(--danger); white-space: nowrap; }
+.tag.v { border-color: var(--accent); color: var(--accent); }
+.tag.n { border-color: var(--line); color: var(--muted); }
+pre { margin: 0; font-family: var(--font-mono); font-size: 12.5px; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; line-height: 1.55; }
+
+details { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 10px 14px; }
+details > summary { cursor: pointer; font-weight: 600; }
+details[open] > summary { margin-bottom: 10px; }
+details ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.canvas.tall { height: 84px; }
+.empty-note { font-size: 13px; color: var(--muted); padding: 6px 12px 10px; }
+.figstack { display: grid; gap: 10px; min-width: 0; }
+
+/* Revision display: sticky bar on top, log at the bottom. Markers: .chg = changed/new in that revision, .old / .oldfig = the text / figure just before it. */
+.revbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 13px; }
+.revbar b { font-weight: 600; }
+.old, .oldfig { display: none; }
+.old.show { display: inline; text-decoration: line-through; color: var(--muted); margin-right: 6px; }
+.oldfig.show { display: block; opacity: .45; }
+.oldfig-cap { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.chg.hl { outline: 2px dashed var(--accent); outline-offset: 3px; border-radius: 4px; }
+.log { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.log button { font: inherit; font-size: 14px; text-align: left; width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); cursor: pointer; }
+.log button[aria-current="true"] { border-color: var(--accent); }
+.log .n { font-variant-numeric: tabular-nums; color: var(--muted); margin-right: 8px; }
+</style>
+
+<div class="revbar" role="region" aria-label="변경 표시">
+  <span id="revState">변경 표시 켜짐 · <b>회차 2</b></span>
+  <button class="b" type="button" id="revToggle">끄기</button>
+</div>
+
+<div class="wrap">
+
+<header style="display:grid;gap:12px">
+  <div class="eyebrow">engram-dashboard · 다음 주제 미리보기</div>
+  <h1>연결 안내 띠</h1>
+  <p class="lead">데몬과 연결이 안 되면 화면 위에 띠가 뜨고, <b>띠에서 바로 고칠 수 있게</b> 됩니다. 띠는 「연결 안 됨」과 「버전 다름」 두 종류이고, 같은 조작을 LLM 명령으로도 할 수 있습니다.</p>
+  <p class="muted">새로 정하는 동작은 없습니다. 모두 이전에 정하신 결정(맨 아래 접힌 칸)을 화면에 옮긴 것입니다. 셸 쪽 판정은 이미 master에 있고, 이번 작업은 프론트 화면과 LLM 명령입니다.</p>
+</header>
+
+<section>
+  <h2>지금과 바뀐 뒤</h2>
+  <p><span class="old" data-r="2">지금 띠는 시작 실패 원인이 있을 때만 뜨고 버튼이 없습니다. 데몬이 쓰다가 죽거나 버전이 달라도 띠가 안 떠서, 트레이 메뉴로 가야 했습니다.</span><span class="chg" data-r="2">지금 띠는 데몬을 띄우고 붙는 단계가 실패했을 때만, 그 실패 원인 문구로 뜹니다. 버튼은 없습니다. 쓰다가 데몬이 죽으면(강제 종료 포함) 아무 표시가 없어서 트레이 메뉴로 가야 했습니다.</span></p>
+  <h3 class="chg" data-r="2">앱 시작 때 데몬이 못 뜸</h3>
+  <div class="grid2">
+    <div class="mock">
+      <div class="mock-cap"><span>지금</span><span>원인 문구가 있을 때만</span></div>
+      <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b> <span>데이터 폴더에 쓸 수 없습니다 …</span></div><span class="x">✕</span></div>
+      <div class="canvas"></div>
+    </div>
+    <div class="figstack">
+      <div class="oldfig" data-r="2">
+        <div class="oldfig-cap">회차 2 직전 판</div>
+        <div class="mock">
+          <div class="mock-cap"><span>바뀐 뒤</span><span>연결이 안 되면 항상</span></div>
+          <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b></div><div class="acts"><button class="b primary" type="button">다시 연결</button><span class="x">✕</span></div></div>
+          <div class="canvas"></div>
+        </div>
+      </div>
+      <div class="mock chg" data-r="2">
+        <div class="mock-cap"><span>바뀐 뒤</span><span>원인 문구 + 버튼</span></div>
+        <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b> <span>데이터 폴더에 쓸 수 없습니다 …</span></div><div class="acts"><button class="b primary" type="button">다시 연결</button><span class="x">✕</span></div></div>
+        <div class="canvas"></div>
+      </div>
+    </div>
+  </div>
+  <h3 class="chg" data-r="2">쓰다가 데몬이 죽음 (강제 종료 포함)</h3>
+  <div class="grid2 chg" data-r="2">
+    <div class="mock">
+      <div class="mock-cap"><span>지금</span><span>띠 없음</span></div>
+      <div class="canvas tall"></div>
+      <div class="empty-note">아무 표시 없음</div>
+    </div>
+    <div class="mock">
+      <div class="mock-cap"><span>바뀐 뒤</span><span>재연결 1회 실패 뒤</span></div>
+      <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b></div><div class="acts"><button class="b primary" type="button">다시 연결</button><span class="x">✕</span></div></div>
+      <div class="canvas"></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>두 가지 띠</h2>
+  <h3>① 연결 안 됨 · 「다시 연결」</h3>
+  <p>「다시 연결」은 앱을 켤 때와 같은 일을 합니다. 데몬이 없으면 띄우고 붙습니다.</p>
+  <div class="mock">
+    <div class="mock-cap"><span>평소</span><span>원인을 알면 뒤에 붙음</span></div>
+    <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b> <span>데몬이 이 앱의 인증을 거절했습니다</span></div><div class="acts"><button class="b primary" type="button">다시 연결</button><span class="x">✕</span></div></div>
+    <div class="mock-cap" style="border-top:1px solid var(--line)"><span>누른 뒤</span><span>연결되면 띠가 사라짐</span></div>
+    <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b></div><div class="acts"><button class="b primary" type="button" disabled>연결 중…</button><span class="x">✕</span></div></div>
+  </div>
+
+  <h3 style="margin-top:8px">② 버전 다름 · 「데몬 끄기」</h3>
+  <p>앱을 업데이트했는데 옛 데몬이 아직 떠 있을 때 뜹니다. 버튼은 <b>데몬이 앱보다 옛 버전일 때만</b> 나옵니다. 끄면 실행 중인 에이전트가 멈추므로 한 번 확인합니다. 끈 뒤 새 데몬을 자동으로 켜지는 않습니다. 띠가 ①로 바뀌고, 「다시 연결」을 누르면 새 데몬이 켜집니다.</p>
+  <div class="mock">
+    <div class="mock-cap"><span>평소</span><span>옛 데몬일 때</span></div>
+    <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b> <span>실행 중인 데몬이 이 앱과 버전이 다릅니다</span></div><div class="acts"><button class="b danger" type="button">데몬 끄기</button><span class="x">✕</span></div></div>
+    <div class="mock-cap" style="border-top:1px solid var(--line)"><span>「데몬 끄기」를 누르면</span><span>띠 안에서 확인</span></div>
+    <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b> <span>실행 중인 데몬이 이 앱과 버전이 다릅니다</span></div><span class="x">✕</span>
+      <div class="confirm"><span>이전 데몬을 끕니다. 실행 중인 에이전트가 멈춥니다 — 나중에 이어서 실행할 수 있지만 진행 중인 응답은 사라집니다</span><button class="b danger" type="button">끄기</button><button class="b" type="button">취소</button></div></div>
+    <div class="mock-cap" style="border-top:1px solid var(--line)"><span>「끄기」 뒤</span><span>최대 10초, 꺼지면 ①로 바뀜</span></div>
+    <div class="band"><div class="msg"><b>데몬에 연결하지 못했습니다.</b> <span>실행 중인 데몬이 이 앱과 버전이 다릅니다</span></div><div class="acts"><button class="b danger" type="button" disabled>끄는 중…</button><span class="x">✕</span></div></div>
+  </div>
+  <p class="muted">데몬이 앱보다 새 버전이면 같은 문구에 버튼만 없습니다. 끄기가 실패하면 따로 문구 없이 버튼이 원래대로 돌아옵니다.</p>
+</section>
+
+<section>
+  <h2>흐름</h2>
+  <figure>
+    <div class="fig-scroll">
+      <svg class="flow" viewBox="0 0 720 300" role="img" aria-label="연결 상태 흐름: 연결이 끊기면 재연결을 한 번 시도하고 실패하면 ① 띠가 뜬다. 버전이 다르면 ② 띠가 뜨고, 데몬을 끄면 ①로 바뀐 뒤 「다시 연결」로 연결된다.">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+          <marker id="ahu" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah user" d="M0,0 L10,5 L0,10 z"/></marker>
+        </defs>
+        <!-- nodes -->
+        <rect class="node" x="15" y="28" width="150" height="44" rx="6"/>
+        <text class="lbl" x="90" y="55" text-anchor="middle">앱 시작</text>
+        <rect class="node good" x="255" y="28" width="150" height="44" rx="6"/>
+        <text class="lbl" x="330" y="55" text-anchor="middle">연결됨 · 띠 없음</text>
+        <rect class="node" x="515" y="28" width="150" height="44" rx="6"/>
+        <text class="lbl" x="590" y="55" text-anchor="middle">재연결 중 · 띠 없음</text>
+        <rect class="node bad" x="15" y="188" width="150" height="44" rx="6"/>
+        <text class="lbl" x="90" y="215" text-anchor="middle">② 버전 다름</text>
+        <rect class="node bad" x="255" y="188" width="150" height="44" rx="6"/>
+        <text class="lbl" x="330" y="215" text-anchor="middle">② 끄는 중…</text>
+        <rect class="node bad" x="515" y="188" width="150" height="44" rx="6"/>
+        <text class="lbl" x="590" y="215" text-anchor="middle">① 연결 안 됨</text>
+        <!-- edges -->
+        <line class="edge" x1="165" y1="50" x2="253" y2="50" marker-end="url(#ah)"/>
+        <text class="et" x="209" y="42" text-anchor="middle">연결 성공</text>
+        <line class="edge" x1="405" y1="42" x2="513" y2="42" marker-end="url(#ah)"/>
+        <text class="et" x="460" y="34" text-anchor="middle">데몬 끊김</text>
+        <line class="edge" x1="515" y1="62" x2="407" y2="62" marker-end="url(#ah)"/>
+        <text class="et" x="460" y="80" text-anchor="middle">재연결 성공</text>
+        <line class="edge" x1="590" y1="72" x2="590" y2="186" marker-end="url(#ah)"/>
+        <text class="et" x="600" y="134">재연결 1회 실패</text>
+        <line class="edge" x1="90" y1="72" x2="90" y2="186" marker-end="url(#ah)"/>
+        <text class="et" x="100" y="134">버전이 다름</text>
+        <line class="edge user" x1="165" y1="210" x2="253" y2="210" marker-end="url(#ahu)"/>
+        <text class="et user" x="209" y="202" text-anchor="middle">「데몬 끄기」</text>
+        <text class="et" x="209" y="227" text-anchor="middle">확인 후</text>
+        <line class="edge" x1="405" y1="210" x2="513" y2="210" marker-end="url(#ah)"/>
+        <text class="et" x="460" y="202" text-anchor="middle">꺼짐</text>
+        <line class="edge user" x1="530" y1="188" x2="383" y2="74" marker-end="url(#ahu)"/>
+        <text class="et user" x="444" y="128" text-anchor="end">「다시 연결」</text>
+        <path class="edge" d="M15 60 H6 V272 H590 V234" marker-end="url(#ah)"/>
+        <text class="et" x="330" y="266" text-anchor="middle">처음부터 연결 실패</text>
+      </svg>
+    </div>
+    <figcaption>사용자가 누르는 것은 파란 화살표 둘뿐입니다. 데몬이 끊기면 바로 띠를 띄우지 않고 재연결을 한 번 시도한 뒤 실패하면 ①을 띄웁니다. 「다시 연결」을 눌렀는데 옛 데몬이 떠 있으면 ②로 갑니다.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>상황별로 보이는 것</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>상황</th><th>띠</th><th>할 일</th></tr></thead>
+    <tbody>
+      <tr><td>앱을 켰는데 데몬 시작 실패 (예: 데이터 폴더에 쓸 수 없음)</td><td><span class="tag">①</span> + 실패 원인 문구</td><td>원인을 고치고 「다시 연결」</td></tr>
+      <tr><td>쓰다가 데몬이 죽음</td><td>잠깐 없음 → 재연결 한 번 실패하면 <span class="tag">①</span></td><td>「다시 연결」 (데몬이 새로 켜짐)</td></tr>
+      <tr><td>앱 업데이트 후 옛 데몬이 떠 있음</td><td><span class="tag">②</span> + 「데몬 끄기」</td><td>끄기 → 확인 → ①로 바뀜 → 「다시 연결」</td></tr>
+      <tr><td>데몬이 앱보다 새 버전</td><td><span class="tag">②</span> 버튼 없음</td><td>새 버전 앱을 씀</td></tr>
+      <tr><td>트레이에서 「데몬 끄기」</td><td><span class="tag">①</span> (특별한 문구 없음)</td><td>필요하면 「다시 연결」</td></tr>
+      <tr><td>데몬이 이 앱의 인증을 거절</td><td><span class="tag">①</span> + 「데몬이 이 앱의 인증을 거절했습니다」</td><td>「다시 연결」</td></tr>
+      <tr><td>✕로 닫음</td><td><span class="tag n">숨김</span></td><td>같은 띠는 연결될 때까지 다시 안 뜸. 다른 띠는 뜸</td></tr>
+      <tr><td>팝아웃 창</td><td>문구만, 버튼 없음</td><td>주 창에서 조작</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>LLM 명령</h2>
+  <p>주 창에서만 됩니다. 띠 버튼과 같은 일을 합니다.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>명령</th><th>하는 일</th><th>응답 예</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>connection.status</code></td><td>지금 연결 상태와 띠를 읽음</td><td><pre>{ "state": "down",
+  "band": { "kind": "version", "can_stop": true },
+  "text": "데몬에 연결하지 못했습니다. 실행 중인 데몬이 이 앱과 버전이 다릅니다" }</pre></td></tr>
+      <tr><td class="k"><code>connection.reconnect</code></td><td>「다시 연결」과 같음 (데몬이 없으면 띄움)</td><td>시도 뒤의 상태 (위와 같은 모양)</td></tr>
+      <tr><td class="k"><code>daemon.stop</code></td><td>데몬 끄기. <b>확인 없이 바로</b></td><td><pre>{ "outcome": "closed", "reason": null }</pre><span class="muted">outcome = closed · killed · timeout · no_target</span></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>이번에 넣지 않는 것</h2>
+  <p>보관해 둔 코드에는 있었지만 빼는 것들입니다. 모두 드문 순서에서만 화면이 달라집니다.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>빼는 것</th><th>빼면 생길 수 있는 일</th></tr></thead>
+    <tbody>
+      <tr><td>띠가 바뀌면 열린 확인을 닫기</td><td>확인을 연 채로 띠가 사라졌다 돌아오면 확인이 열린 채로 보임</td></tr>
+      <tr><td>키보드 포커스 처리</td><td>키보드만으로 조작할 때 확인 뒤 포커스가 엉뚱한 곳으로 감</td></tr>
+      <tr><td>예전 실패 원인 숨기기 보강</td><td>드물게 지난 시작 실패 원인이 나중의 ① 띠에 붙어 보임 (연결되거나 새로 시도하면 지워지는 건 유지)</td></tr>
+      <tr><td>LLM 응답 정확도 보강</td><td><code>connection.reconnect</code> 응답의 띠 값이 한 박자 늦을 수 있음. 버전 다름일 때 전용 오류 없이 상태만 돌려줌</td></tr>
+      <tr><td>부팅 시 데몬 시작은 주 창만</td><td>화면 차이 없음. 창마다 시작 시도가 로그에 남음</td></tr>
+    </tbody>
+  </table></div>
+  <p class="muted">이미 master에 들어간 셸 쪽 장치(끄기 요청 합치기 등)도 이번에는 건드리지 않습니다. 평소 사용에서 보이는 차이가 없어서입니다.</p>
+</section>
+
+<details>
+  <summary>근거가 된 결정</summary>
+  <ul>
+    <li>띠 두 종류 — 「버전 다름 하고 연결안됨」</li>
+    <li>끊기면 재연결 한 번 실패 뒤 띠 (D1, 11-09) — 「끊기고 한번 실패해서 띄우는게 맞아보이는데」</li>
+    <li>「다시 연결」은 데몬이 없으면 띄우고 붙음 (D2, 11-09)</li>
+    <li>버전 다름 띠의 「데몬 끄기」, 확인 1회, 자동 재시작 없음, 옛 데몬일 때만 버튼 (ADR-0344, 11-05)</li>
+    <li>끈 뒤는 그냥 ① 띠, 특별 문구 없음 (U4, 11-09) — 「문구는 너무 디테일하게 말고 심플하게」</li>
+    <li>끄기 실패 시 문구 없이 버튼만 원래대로 — 「버튼이 원래대로 돌아오는게 사인아님?」</li>
+    <li>✕로 닫은 띠는 지금 동작 유지 (U1, 11-08)</li>
+    <li>인증 거절 문구는 이유만 짧게 (U2, 11-08) — 「이유만 짧게」</li>
+    <li>팝아웃은 문구만 (TRD R9) · <code>daemon.stop</code>은 확인 없음 (TRD D5)</li>
+  </ul>
+</details>
+
+<section id="history">
+  <h2>변경 이력</h2>
+  <ol class="log">
+    <li><button type="button" data-go="1"><span class="n">회차 1</span>2026-11-10 · 처음 작성</button></li>
+    <li><button type="button" data-go="2"><span class="n">회차 2</span>2026-11-10 · 「지금과 바뀐 뒤」에 쓰다가 데몬이 죽는 경우 추가 · 지금 동작 설명 바로잡음</button></li>
+  </ol>
+</section>
+
+</div>
+
+<script>
+(function () {
+  var last = 2, cur = last, on = true;
+  var state = document.getElementById('revState');
+  var toggle = document.getElementById('revToggle');
+  function render() {
+    document.querySelectorAll('[data-r]').forEach(function (el) {
+      var match = on && el.getAttribute('data-r') === String(cur);
+      if (el.classList.contains('old') || el.classList.contains('oldfig')) el.classList.toggle('show', match);
+      else el.classList.toggle('hl', match);
+    });
+    state.innerHTML = on ? '변경 표시 켜짐 · <b>회차 ' + cur + '</b>' : '변경 표시 꺼짐 · 최종본';
+    toggle.textContent = on ? '끄기' : '켜기';
+    document.querySelectorAll('.log button').forEach(function (b) {
+      b.setAttribute('aria-current', on && b.getAttribute('data-go') === String(cur) ? 'true' : 'false');
+    });
+  }
+  toggle.addEventListener('click', function () { on = !on; render(); });
+  document.querySelectorAll('.log button').forEach(function (b) {
+    b.addEventListener('click', function () { cur = Number(b.getAttribute('data-go')); on = true; render(); });
+  });
+  render();
+})();
+</script>

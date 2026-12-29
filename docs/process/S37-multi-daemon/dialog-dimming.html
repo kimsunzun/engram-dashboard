@@ -1,0 +1,105 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>대화상자 뒤 어둡게 — 비교</title>
+<style>
+:root{--bg:#121419;--fg:#dde1e8;--muted:#8a93a3;--win:#1e2128;--panel:#252a33;--line:#333a46;--accent:#6fa8ff;--ok:#4fbf7f;--bad:#e06a6a;color-scheme:dark}
+[hidden]{display:none!important}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 "Segoe UI","Malgun Gothic",sans-serif;padding-block:24px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto;display:grid;gap:18px}
+h1{font-size:20px;margin:0}p{margin:0;max-width:80ch}.m{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:20px}
+.cell{margin:0;display:grid;gap:6px;min-width:0}
+figcaption{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}figcaption span{color:var(--muted);font-size:13px}
+.app{position:relative;height:330px;border:1px solid #3a4150;border-radius:8px;overflow:hidden;background:var(--win);font-size:12.5px}
+.tb{display:flex;align-items:center;height:30px;padding:0 10px;background:#17191f;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+.sp{flex:1}
+.body{display:flex;height:calc(100% - 30px)}
+.nav{width:130px;border-right:1px solid var(--line);padding:8px 0}.nav div{padding:6px 12px;color:var(--muted)}.nav .on{background:#2a3247;color:#fff}
+.main{flex:1;padding:10px 16px;display:grid;align-content:start;gap:4px}
+.h{font-weight:600;display:flex;align-items:center;gap:10px}
+.sw{width:30px;height:16px;border-radius:8px;background:var(--accent);display:inline-block}
+.sec{color:#9fb4e0;font-weight:600;margin-top:6px}
+.row{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid #2a2f39}
+.dot{width:8px;height:8px;border-radius:50%;background:#666;display:inline-block}.dot.g{background:var(--ok)}
+.mono{font-family:Consolas,monospace;background:#111;padding:0 5px;border-radius:3px}
+.inp{display:inline-block;background:#14161b;border:1px solid #333a46;padding:1px 8px;border-radius:3px;font-family:Consolas,monospace;font-size:12px;flex:1}.inp.ph{color:#6b7280}
+.btn{display:inline-flex;background:#2a2f3a;border:1px solid #3a4150;padding:1px 9px;border-radius:4px;font-size:12px}
+.btn.ok{background:#2d5a3d;border-color:#3d7a52}.btn.danger{color:var(--bad)}.btn.dangerfill{background:#7a2e2e;border-color:#a04040;color:#fff}
+.ov{position:absolute;inset:0}
+.dlg{position:absolute;left:50%;top:52%;transform:translate(-50%,-50%);width:300px;background:#262b35;border:1px solid #4a5366;border-radius:6px;padding:12px 14px;display:grid;gap:8px;box-shadow:0 8px 28px rgba(0,0,0,.45)}
+.dlg.under{top:50%}.dlg.top{width:240px;top:56%}
+.dlg .t{font-weight:600}.f{display:flex;align-items:center;gap:8px}.f label{width:58px;color:var(--muted)}.dim{color:var(--muted)}
+.foot{display:flex;gap:6px;justify-content:flex-end}
+</style></head><body><div class="wrap">
+<h1>대화상자 뒤를 얼마나 어둡게 하나 — 같은 화면, 네 가지</h1>
+<p class="m">같은 설정 화면 위에 PC 편집 대화상자를 띄웠습니다. 다른 건 뒤에 깐 검은 막의 진하기뿐입니다. 실제 앱이 아니라 그림이고, 실제 앱 화면 색과는 조금 다를 수 있습니다.</p>
+<div class="grid">
+<figure class="cell"><figcaption><b>① 안 어둡게 (0%)</b><span>메모장 · 탐색기 같은 기존 Windows 창</span></figcaption>
+  <div class="app"><div class="tb">Engram Dashboard<span class="sp"></span>— ☐ ✕</div>
+    <div class="body"><div class="nav"><div class="on">PC connection</div><div>General</div><div>Agents</div><div>Appearance</div></div>
+      <div class="main">
+        <div class="h">Connect with other PCs <span class="sw"></span></div>
+        <div class="sec">This PC</div><div class="row">Name <span class="inp" style="width:140px">desk-home</span></div><div class="row">ID <span class="mono">7c21d0e4-a9…-b8f3</span> <span class="btn">Copy</span></div>
+        <div class="sec">Other PCs</div>
+        <div class="row"><span class="dot g"></span>office-pc · Connected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="row"><span class="dot"></span>laptop · Disconnected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="sec">PCs nearby</div><div class="row">living-room-pc …41c7<span class="sp"></span><span class="btn">Add</span></div>
+      </div></div>
+    <div class="ov" style="background:rgba(0,0,0,0)"></div><div class="dlg "><div class="t">Edit “office-pc”</div>
+      <div class="f"><label>ID</label><span class="dim">7d02-91ac-…-e4b0</span></div>
+      <div class="f"><label>Name</label><span class="inp">office-pc</span></div>
+      <div class="f"><label>Address</label><span class="inp ph">ip:port</span></div>
+      <div class="foot"><span class="btn danger" style="margin-right:auto">Remove</span><span class="btn">Close</span><span class="btn ok">Save</span></div></div>
+  </div></figure>
+<figure class="cell"><figcaption><b>② 연하게 (30%)</b><span>Windows 11 부품 ContentDialog 기본값 — Windows Terminal 확인 창</span></figcaption>
+  <div class="app"><div class="tb">Engram Dashboard<span class="sp"></span>— ☐ ✕</div>
+    <div class="body"><div class="nav"><div class="on">PC connection</div><div>General</div><div>Agents</div><div>Appearance</div></div>
+      <div class="main">
+        <div class="h">Connect with other PCs <span class="sw"></span></div>
+        <div class="sec">This PC</div><div class="row">Name <span class="inp" style="width:140px">desk-home</span></div><div class="row">ID <span class="mono">7c21d0e4-a9…-b8f3</span> <span class="btn">Copy</span></div>
+        <div class="sec">Other PCs</div>
+        <div class="row"><span class="dot g"></span>office-pc · Connected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="row"><span class="dot"></span>laptop · Disconnected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="sec">PCs nearby</div><div class="row">living-room-pc …41c7<span class="sp"></span><span class="btn">Add</span></div>
+      </div></div>
+    <div class="ov" style="background:rgba(0,0,0,0.3)"></div><div class="dlg "><div class="t">Edit “office-pc”</div>
+      <div class="f"><label>ID</label><span class="dim">7d02-91ac-…-e4b0</span></div>
+      <div class="f"><label>Name</label><span class="inp">office-pc</span></div>
+      <div class="f"><label>Address</label><span class="inp ph">ip:port</span></div>
+      <div class="foot"><span class="btn danger" style="margin-right:auto">Remove</span><span class="btn">Close</span><span class="btn ok">Save</span></div></div>
+  </div></figure>
+<figure class="cell"><figcaption><b>③ 지금 우리 앱 (55%)</b><span>Modal.tsx rgba(0,0,0,0.55)</span></figcaption>
+  <div class="app"><div class="tb">Engram Dashboard<span class="sp"></span>— ☐ ✕</div>
+    <div class="body"><div class="nav"><div class="on">PC connection</div><div>General</div><div>Agents</div><div>Appearance</div></div>
+      <div class="main">
+        <div class="h">Connect with other PCs <span class="sw"></span></div>
+        <div class="sec">This PC</div><div class="row">Name <span class="inp" style="width:140px">desk-home</span></div><div class="row">ID <span class="mono">7c21d0e4-a9…-b8f3</span> <span class="btn">Copy</span></div>
+        <div class="sec">Other PCs</div>
+        <div class="row"><span class="dot g"></span>office-pc · Connected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="row"><span class="dot"></span>laptop · Disconnected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="sec">PCs nearby</div><div class="row">living-room-pc …41c7<span class="sp"></span><span class="btn">Add</span></div>
+      </div></div>
+    <div class="ov" style="background:rgba(0,0,0,0.55)"></div><div class="dlg "><div class="t">Edit “office-pc”</div>
+      <div class="f"><label>ID</label><span class="dim">7d02-91ac-…-e4b0</span></div>
+      <div class="f"><label>Name</label><span class="inp">office-pc</span></div>
+      <div class="f"><label>Address</label><span class="inp ph">ip:port</span></div>
+      <div class="foot"><span class="btn danger" style="margin-right:auto">Remove</span><span class="btn">Close</span><span class="btn ok">Save</span></div></div>
+  </div></figure>
+<figure class="cell"><figcaption><b>④ 지금 우리 앱 — 확인 창이 겹칠 때</b><span>55% 위에 55% 한 겹 더 (규칙 11로 없앨 화면)</span></figcaption>
+  <div class="app"><div class="tb">Engram Dashboard<span class="sp"></span>— ☐ ✕</div>
+    <div class="body"><div class="nav"><div class="on">PC connection</div><div>General</div><div>Agents</div><div>Appearance</div></div>
+      <div class="main">
+        <div class="h">Connect with other PCs <span class="sw"></span></div>
+        <div class="sec">This PC</div><div class="row">Name <span class="inp" style="width:140px">desk-home</span></div><div class="row">ID <span class="mono">7c21d0e4-a9…-b8f3</span> <span class="btn">Copy</span></div>
+        <div class="sec">Other PCs</div>
+        <div class="row"><span class="dot g"></span>office-pc · Connected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="row"><span class="dot"></span>laptop · Disconnected<span class="sp"></span><span class="btn">Edit</span></div>
+        <div class="sec">PCs nearby</div><div class="row">living-room-pc …41c7<span class="sp"></span><span class="btn">Add</span></div>
+      </div></div>
+    <div class="ov" style="background:rgba(0,0,0,0.55)"></div><div class="dlg under"><div class="t">Edit “office-pc”</div>
+      <div class="f"><label>ID</label><span class="dim">7d02-91ac-…-e4b0</span></div>
+      <div class="f"><label>Name</label><span class="inp">office-pc</span></div>
+      <div class="f"><label>Address</label><span class="inp ph">ip:port</span></div>
+      <div class="foot"><span class="btn danger" style="margin-right:auto">Remove</span><span class="btn">Close</span><span class="btn ok">Save</span></div></div><div class="ov" style="background:rgba(0,0,0,0.55)"></div><div class="dlg top"><div class="t">Remove “office-pc”?</div><div class="foot"><span class="btn">Cancel</span><span class="btn dangerfill">Remove</span></div></div>
+  </div></figure>
+</div>
+</div></body></html>

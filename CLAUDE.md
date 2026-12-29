@@ -9,6 +9,10 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 - Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
 - Make code changes with `/engram-implement`.
 - Record significant decisions as an ADR (`/engram-adr`) the moment they are made.
+- Keep how each task got to its result, so that a person can follow the work later: entries under 「How it was decided」 in the task's `docs/process/<task>/README.md`, for every kind of work — behaviour, structure, wording, screens, a cause that was found — small choices too. Example: `docs/process/S92-stop-asks/README.md`.
+  - One entry per question, written when it is settled: the problem → what was looked at or tried → what changed on the way (a wrong turn, a correction by the user) → what was chosen and why. Quote the user and link the sources; link an ADR that holds the decision instead of repeating it. A step that settled nothing gets no entry.
+  - Save every page the user is shown for it (explanation, figure, mock) in that folder, not in `.claude/explain/`, and commit it with the entry. Drop what was only passing: earlier versions of the same page, captures taken to check the work.
+  - The repository is public: no real names, paths, accounts, device IDs or company marks on a page. A picture of another app may stay, with the app's name and its source.
 
 ## Conventions first
 

@@ -12,7 +12,18 @@
 
 ## How it was decided
 
-Choices the user made by looking at a comparison page. Open the page to see what they saw; the values built are in `ui-feedback-2026-12-29.md`.
+What was asked, what was looked at and what came out. Open a page to see what the user saw; the values built are in `ui-feedback-2026-12-29.md`.
+
+- **When stopping an agent asks first** (2026-12-28) - ADR-0576, `trd.md`
+  - Problem: Stop ends the whole process at once, subagents and running commands too. 「실제 작업중일때만 물어봐야되는거잖아」
+  - Looked at: other apps' Stop buttons first. The user: 「야 좀 다르잖아. 우리 멈추기는 esc 잖아.」 Those end a turn, as our Esc does, so only apps that end the process were compared again (`../../research/stop-confirmation-and-working-signal-2026-12-28.md`).
+  - Changed on the way: the first design read the agent's state and then stopped it. The review found that a failed or late read could stop a working agent unasked; now the daemon checks and stops in one request.
+  - Chosen: ask only while a chat agent works. Terminals do not ask yet, because the app cannot tell whether they work (stage B).
+- **What this PC is called in Korean** (2026-12-29) - [pc-connection-wording.html](pc-connection-wording.html), ADR-0573
+  - Problem: 「이 피씨는 뭔가 미국 직번역 느낌인데?」
+  - Looked at: the Korean texts of VS Code, Chrome, LocalSend and Syncthing; none of them says "이 PC".
+  - Recommended: keep "이 PC", then "이 컴퓨터".
+  - Chosen: 「그냥 PC라고 그냥 냅둬. 현재 PC?」 - "현재 PC" as a label, and nothing where the sentence reads without it.
 
 - **How faint the unrelated nodes of the reference graph are** (2026-12-29) - [graph-dimming.html](graph-dimming.html)
   - Problem: 「비활성된 노드? 가 너무 흐릿한데?」 They were drawn at 20%.
