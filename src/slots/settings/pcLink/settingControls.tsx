@@ -11,7 +11,17 @@ import type { SettingFields } from '../settingSender'
 import type { SettingSend } from '../useSettingSend'
 import { ProblemText, refusedName, refusedValue } from './peerUi'
 
-/** The spinner of a switch that has waited a while, before it so that it does not move. */
+/** Where a switch stands once its value is known: nothing beside it moves then. */
+export function SwitchPlace() {
+  return (
+    <>
+      <span className="w-4 flex-none" />
+      <span aria-hidden className="ui-switch invisible" />
+    </>
+  )
+}
+
+/** The spinner of a switch that has waited a while stands before it, in a place kept for it: neither the switch nor the row's words move. */
 export function BusySwitch<F extends SettingFields>({
   control,
   checked,
@@ -29,7 +39,7 @@ export function BusySwitch<F extends SettingFields>({
 }) {
   return (
     <>
-      {control.showing && <Spinner />}
+      <span className="inline-flex w-4 flex-none">{control.showing && <Spinner />}</span>
       <Switch checked={checked} busy={control.waiting} aria-labelledby={labelledBy} aria-describedby={describedBy} testId={testId} onChange={onChange} />
     </>
   )

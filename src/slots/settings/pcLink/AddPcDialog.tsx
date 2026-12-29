@@ -21,8 +21,8 @@
 //   only the first add's own entry token is taken up. Reached without the token, the wait offers no [Cancel adding]. A repeat refused
 //   while the list holds the ID says "already added". Once the dialog closes its run leaves the panel's wait scope, so no leave waits
 //   for that later answer.
-// ★With the peer link not up★ (switch off, every method off, endpoint error) the dialog says how to turn it on, and [Add] adds without
-//   waiting and closes; if the link goes down while it waits, the dialog says so and offers only [Close] — a redial would be refused;
+// ★With the peer link not up★ (every method off, endpoint error; the switch, if it goes off while the dialog is open) the dialog says why, as the page
+//   does ([`NotLinkingText`]), and [Add] adds without waiting and closes; if the link goes down while it waits, the dialog says so and offers only [Close] — a redial would be refused;
 //   when it is up again with the PC still listed, the wait starts again.
 // ★[Cancel adding] is a button of its own, left of [Close]★, which stays where it is with the same meaning: the token can arrive in the
 //   middle of a press aimed at [Close], and one spot that turned from Close into Cancel would remove the PC. ★It removes only the entry this
@@ -50,7 +50,7 @@ import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { useBlocked } from './pageBlock'
 import { pcNameError } from './pcName'
-import { DialogLine, EndpointProblem, groupId, pcsMayLink, peerCall, refusedAt, Sentence, useForgetNotice, type Notice } from './peerUi'
+import { DialogLine, groupId, NotLinkingText, pcsMayLink, peerCall, refusedAt, Sentence, useForgetNotice, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in
@@ -400,14 +400,9 @@ export function AddPcDialog({
     </Button>
   )
   // Not the reason while the page is blocked.
-  const turnOn = !blocked && (
-    <div role="alert" data-testid="pc-add-turn-on">
-      <div>{t('pcLink.turnOnHint')}</div>
-      {state.endpoint === 'error' && state.endpoint_error !== null && (
-        <div>
-          <EndpointProblem state={state} />
-        </div>
-      )}
+  const whyNot = !blocked && (
+    <div role="alert" data-testid="pc-add-not-linking">
+      <NotLinkingText state={state} />
     </div>
   )
   /** What the dialog is now: its title, what is under it and its buttons. */
@@ -459,7 +454,7 @@ export function AddPcDialog({
                 setRefusal(undefined)
               }}
             />
-            {!up && turnOn}
+            {!up && whyNot}
           </>
         ),
         actions: (
@@ -540,7 +535,7 @@ export function AddPcDialog({
       title: t('pcLink.addPc'),
       body: (
         <>
-          {phase === 'down' && turnOn}
+          {phase === 'down' && whyNot}
           {outcome !== null && (
             <p role="alert" data-testid="pc-add-outcome">
               {t(OUTCOME_KEY[outcome])}

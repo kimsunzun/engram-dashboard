@@ -253,7 +253,7 @@ pub struct IrohConfig {
     pub loopback_only: bool,
     /// Relay servers. With [`Helper::Disabled`] only direct paths are tried.
     pub relay: Helper,
-    /// The lookup server this node publishes its id and addresses to and looks peers up by id through (n0 = pkarr + DNS; a URL = a pkarr relay).
+    /// The lookup server this node publishes its id and relay address to (its direct addresses stay out; the server sees the IP that asks) and looks peers up by id through (n0 = pkarr + DNS; a URL = a pkarr relay).
     /// ★[`Helper::Disabled`] = no lookup server★ — nothing goes to a pkarr or DNS server, so beyond the LAN a peer is reached only through the relay map
     /// and the direct addresses a dial gives. mDNS ([`IrohConfig::lan`]) is not part of this setting.
     pub address_lookup: Helper,

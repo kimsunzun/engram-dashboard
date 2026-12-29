@@ -285,6 +285,9 @@
     background: transparent;
     color: color-mix(in srgb, var(--text) 43%, transparent);
   }
+  .ui-input[aria-disabled='true']::placeholder {
+    color: inherit;
+  }
 
   /* R30: the search field and the switch are the only pills. */
   .ui-search {
@@ -494,6 +497,23 @@
     background: var(--bg);
     color: var(--text);
   }
+  /* A settings group in a dialog (a list opened from its row): on the dialog's own surface, with a title below the dialog's. */
+  .ui-dialog-body .ui-settings-group {
+    color: var(--text);
+  }
+  .ui-dialog-body .ui-settings-group:not(:first-child) {
+    margin-top: 16px;
+  }
+  .ui-dialog-body .ui-settings-head {
+    margin-bottom: 6px;
+  }
+  .ui-dialog-body .ui-settings-head > h3 {
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ui-dialog-body .ui-settings-card {
+    background: var(--bg);
+  }
   .ui-dialog-actions {
     display: flex;
     flex-wrap: wrap;
@@ -519,6 +539,12 @@
     font-size: 13px;
     line-height: 20px;
   }
+  /* Korean breaks at spaces, and beside a bracket; what has no space to break at still does not run out. */
+  .ui-settings-page,
+  .ui-settings-group {
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
   .ui-settings-group:not(:first-child) {
     margin-top: 28px;
   }
@@ -541,7 +567,12 @@
     background: var(--surface-elevated);
     box-shadow: var(--card-shadow);
   }
-  .ui-settings-card > * + * {
+  /* Two rows of a name and one line, and the line between them. */
+  .ui-settings-scroll-list {
+    height: 127px;
+    overflow-y: auto;
+  }
+  :is(.ui-settings-card, .ui-settings-scroll-list) > * + * {
     border-top: 1px solid var(--border);
   }
   .ui-settings-note {
@@ -583,6 +614,19 @@
   /* A group or a row that is off: its words have the colour of its controls. Not its title, its note, which can say why, or an error. */
   :is(.ui-settings-group, .ui-settings-row)[data-off] :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
     color: color-mix(in srgb, var(--text) 43%, transparent);
+  }
+  /* The colour of a state before its word. */
+  .ui-state-dot {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    margin-right: 7px;
+    border-radius: 9999px;
+    background: currentColor;
+  }
+  :is(.ui-settings-group, .ui-settings-row)[data-off] .ui-state-dot {
+    background: color-mix(in srgb, currentColor 43%, transparent);
   }
   .ui-settings-control {
     display: flex;
@@ -719,6 +763,10 @@
     :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
     color: var(--text);
     font-style: italic;
+  }
+  /* No grey here: a dot keeps its colour. */
+  :root[data-theme='e-ink'] :is(.ui-settings-group, .ui-settings-row)[data-off] .ui-state-dot {
+    background: currentColor;
   }
   /* The white line around what is black on a black row. */
   :root[data-theme='e-ink'] :is(.ui-button[data-kind='main'], .ui-switch, .ui-checkbox > input) {

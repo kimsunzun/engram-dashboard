@@ -382,6 +382,12 @@ export function refusedValue(problem: SettingProblem | null, field: string): str
   return refused?.field === field ? refused.words : null
 }
 
+/** The value of a connection method that a link switch is refused for — one stored as well as one typed; `null` = it is refused for something else. */
+export function refusedMethodValue(refusal: Refusal | undefined): CardKey | null {
+  const field = refusal !== undefined && reasonOf(refusal) === 'bad_value' ? refusal.args?.field : undefined
+  return typeof field === 'string' && isCardKey(field) ? field : null
+}
+
 /** As [`refusedValue`], for a PC name: the daemon does not say which part of the rule it breaks, the page's own check may. */
 export function refusedName(problem: SettingProblem | null, field: string, text: string): string | null {
   const words = refusedValue(problem, field)
@@ -496,13 +502,64 @@ export function ProblemText({ problem, noAnswer }: { problem: SettingProblem; no
   return problem.refusal === undefined ? <>{t(noAnswer)}</> : <RefusalText refusal={problem.refusal} />
 }
 
-/** Why nothing links although a switch is on: the page's sentence where the daemon says what it comes down to, else the daemon's text. */
-export function EndpointProblem({ state: { endpoint_error: error, endpoint_reason: why } }: { state: PeerState }) {
-  if (why?.reason === 'bad_server' && (why.field === 'relay' || why.field === 'address_lookup')) {
-    return <>{t('pcLink.endpointBadServer', { field: cardFieldLabel(why.field) })}</>
+/** What keeps the endpoint from running although a switch is on; `unknown` = the page has no words for the cause, the daemon's text says it. */
+export type EndpointCause = 'relay' | 'address_lookup' | 'port' | 'unknown'
+
+export function endpointCause({ endpoint, endpoint_error: error, endpoint_reason: why }: PeerState): EndpointCause | null {
+  if (endpoint !== 'error' || error === null) return null
+  if (why?.reason === 'bad_server' && (why.field === 'relay' || why.field === 'address_lookup')) return why.field
+  return why?.reason === 'port_in_use' && typeof why.port === 'number' ? 'port' : 'unknown'
+}
+
+/** The page's sentence for `cause`; `port` = the one in use. */
+export function endpointWords(cause: EndpointCause, port: number): string {
+  switch (cause) {
+    case 'relay':
+    case 'address_lookup':
+      return t('pcLink.endpointBadServer', { field: cardFieldLabel(cause) })
+    case 'port':
+      return t('pcLink.endpointPortInUse', { port: String(port) })
+    case 'unknown':
+      return t('pcLink.endpointFailed')
   }
-  if (why?.reason === 'port_in_use' && typeof why.port === 'number') return <>{t('pcLink.endpointPortInUse', { port: String(why.port) })}</>
-  return <Sentence text={t('peers.endpointError', { error: '{error}' })} values={{ error: error ?? '' }} />
+}
+
+/** Why no PC links now; `null` = they do. `waits` = nothing is wrong, the endpoint is not up yet. */
+export type NotLinking = 'off' | 'noMethod' | 'error' | 'waits'
+
+export function notLinking(state: PeerState): NotLinking | null {
+  const { network } = state
+  if (pcsMayLink(state)) return null
+  if (network?.enabled === false) return 'off'
+  if (network !== null && !network.lan && !network.relay_on && !network.direct && !network.lookup_on) return 'noMethod'
+  return endpointCause(state) !== null ? 'error' : 'waits'
+}
+
+/** [`notLinking`] in words, for a dialog. */
+export function NotLinkingText({ state }: { state: PeerState }) {
+  const cause = endpointCause(state)
+  switch (notLinking(state)) {
+    case null:
+      return null
+    case 'off':
+      return <>{t('pcLink.othersOff')}</>
+    case 'noMethod':
+      return <>{t('pcLink.othersNoMethod')}</>
+    case 'waits':
+      return <>{t('pcLink.linkStarting')}</>
+    case 'error':
+      return (
+        <>
+          {cause !== null && endpointWords(cause, state.endpoint_reason?.port ?? 0)}
+          {cause === 'unknown' && (
+            <>
+              {' '}
+              <Outside>{state.endpoint_error ?? ''}</Outside>
+            </>
+          )}
+        </>
+      )
+  }
 }
 
 /** A settled run's line, as a leave that waited for it shows it: the caller's line when set, else the refusal's. */
@@ -590,19 +647,13 @@ export function ConfirmButton({
   )
 }
 
-export function CopyButton({ text, testId }: { text: string; testId?: string }) {
+/** What the copy came to stands in the label's place for a moment. `text` `null` = there is nothing to copy yet: the button is off. */
+export function CopyButton({ text, testId }: { text: string | null; testId?: string }) {
   const { result, copy } = useCopyResult('pcLink')
   return (
-    <>
-      <Button testId={testId} onClick={() => copy(text)}>
-        {result === 'copied' ? t('peers.copied') : t('peers.copy')}
-      </Button>
-      {result === 'failed' && (
-        <div style={{ flexBasis: '100%', textAlign: 'right' }}>
-          <CopyFailed />
-        </div>
-      )}
-    </>
+    <Button testId={testId} disabled={text === null} onClick={() => text !== null && copy(text)}>
+      {result === 'copied' ? t('peers.copied') : result === 'failed' ? <span role="alert">{t('peers.copyFailed')}</span> : t('peers.copy')}
+    </Button>
   )
 }
 

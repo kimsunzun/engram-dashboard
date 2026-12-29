@@ -149,9 +149,14 @@ describe('the line', () => {
     ['key_unreadable', en.pcLink.idUnreadable],
     ['key_transient', en.pcLink.idUnreadable],
     ['unavailable', en.pcLink.idUnreadable],
-  ])('%s without an ID: its row says no ID yet only where there is none', async (word, text) => {
+    ['list_refused', en.peers.stateNoIdentity],
+    // A PC with an ID reads it at every start.
+    ['not_started', en.pcLink.idLoading],
+    ['a_word_from_a_newer_daemon', ''],
+  ])('%s without an ID: its row says no ID yet only where there is none; [Copy] is off', async (word, text) => {
     await mount(page({ state: word, id: null }))
-    expect(within(screen.getByTestId('pc-this')).getByText(text)).toBeTruthy()
+    expect(screen.getByTestId('pc-no-id').textContent).toBe(text)
+    expect(isOff(screen.getByTestId('pc-id-copy'))).toBe(true)
   })
 
   it('a state without a button brings line and grey only once it has lasted a second', async () => {
@@ -195,14 +200,15 @@ describe('the line', () => {
 })
 
 describe('what is off meanwhile', () => {
-  const REFUSED = ['pc-switch', 'pc-name', 'pc-knock-add', 'pc-knock-ignore', 'pc-add', 'pc-nearby-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
+  const REFUSED = ['pc-switch', 'pc-name', 'pc-asking-review', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
 
   it('everything the daemon refuses, its values readable and without a reason there; the ID, its [Copy], Copy ID and a new key stay', async () => {
     await mount(changed())
     expect(REFUSED.filter(id => !isOff(screen.getByTestId(id)))).toEqual([])
     expect([value('pc-name'), value('pc-relay-value')]).toEqual(['desk', 'https://relay.example.com'])
     expect(document.querySelectorAll('.ui-settings-error, .ui-field-error')).toHaveLength(0)
-    expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
+    expect(screen.getByTestId('pc-others-why').textContent).toBe('')
+    expect(screen.getByTestId('pc-nearby-list').textContent).toBe(en.pcLink.nearbyBlocked)
     expect(isOff(screen.getByTestId('pc-id-copy'))).toBe(false)
     expect(isOff(screen.getByTestId('pc-new-key'))).toBe(false)
     await click(screen.getByTestId('pc-more'))
@@ -251,13 +257,14 @@ describe('a refusal `blocked`', () => {
 
   it.each([
     ['a switch', 'peer.setNetwork', 'pc-method-direct'],
-    ['[Ignore]', 'peer.ignore', 'pc-knock-ignore'],
+    ['[Ignore]', 'peer.ignore', 'pc-asking-review'],
   ])('one that comes while the line stands draws nothing: %s', async (_name, command, button) => {
     await mount(page())
     const answer = later<never>()
     const refusal = new BusCommandError({ code: 'CONFLICT', message: 'no', args: { reason: 'blocked', state: 'list_changed_outside' } })
     daemon.answers[command] = () => answer.promise.then(() => Promise.reject(refusal))
     await click(screen.getByTestId(button))
+    if (command === 'peer.ignore') await click(screen.getByTestId('pc-knock-ignore'))
     push(changed())
     await act(async () => answer.resolve(undefined as never))
     push(page())
@@ -352,7 +359,7 @@ describe('a dialog open when the block begins', () => {
     push(changed({ endpoint: 'off' }))
     expect(isOff(screen.getByTestId('pc-add-submit'))).toBe(true)
     expect(value('pc-add-id').replace(/ /g, '')).toBe('e'.repeat(64))
-    expect(screen.queryByTestId('pc-add-turn-on')).toBeNull()
+    expect(screen.queryByTestId('pc-add-not-linking')).toBeNull()
     expect(said()).toBe(en.peers.stateListChangedOutside)
   })
 
@@ -400,10 +407,10 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
   it.each([
     ['a refused address', { reason: 'bad_server', field: 'relay' }, en.pcLink.endpointBadServer.replace('{field}', en.pcLink.methodRelay)],
     ['a port in use', { reason: 'port_in_use', port: 47120 }, en.pcLink.endpointPortInUse.replace('{port}', '47120')],
-    ['a cause it does not know', null, en.peers.endpointError.replace('{error}', 'bind failed')],
+    ['a cause it does not know', null, en.pcLink.endpointFailed],
   ])('%s of the endpoint is said at both switches', async (_name, endpoint_reason, words) => {
     await mount(page({ endpoint: 'error', endpoint_error: 'bind failed', endpoint_reason, phone_access: true }))
-    expect(['pc-switch-row-error', 'phone-access-row-error'].map(id => screen.getByTestId(id).textContent)).toEqual([words, words])
+    expect(['pc-switch-line', 'phone-access-line'].map(id => within(screen.getByTestId(id)).getByRole('alert').textContent)).toEqual([words, words])
   })
 
   it('the address of the Edit dialog: at its field, and after a rename in the same Save that the name was saved', async () => {

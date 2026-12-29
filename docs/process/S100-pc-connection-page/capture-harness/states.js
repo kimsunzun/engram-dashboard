@@ -40,7 +40,7 @@ const askAdd = request({ id: '9c41e07ab52d', kind: 'add', summary: 'add PC "stud
   title: '「builder」 에이전트가 PC를 추가하려고 합니다',
   changes: [{ label: 'PC 이름', from: null, to: '"studio"' }, { label: '직접 주소', from: null, to: '없음' }],
   compare_id: group(ID.studio),
-  consequence: '허용하면 신뢰 PC 목록에 추가됩니다. 해당 PC가 현재 PC에 연결하고 현재 PC의 에이전트에게 메일을 보낼 수 있습니다. 해당 PC에 표시된 ID와 같은지 확인하세요.', details: [] })
+  consequence: '허용하면 PC 목록에 추가됩니다. 해당 PC가 현재 PC에 연결하고 현재 PC의 에이전트에게 메일을 보낼 수 있습니다. 해당 PC에 표시된 ID와 같은지 확인하세요.', details: [] })
 const askRename = request({ id: '27f0b8d3e61c', kind: 'rename', summary: 'rename PC ' + group(ID.laptop) + ' to "studio"',
   title: '「builder」 에이전트가 「laptop」 PC의 이름을 바꾸려고 합니다',
   changes: [{ label: '', from: '"laptop"', to: '"studio"' }],
@@ -124,6 +124,7 @@ const unhandled = []
 const push = next => { peer = next; emit('peer-state-updated', peer) }
 const reply = (request_id, outcome) => ({ CommandReply: { reply: { request_id, outcome }, socket_epoch: 1 } })
 function bus({ name, request_id, args }) {
+  if (name === 'peer.list' && q.get('stale')) return reply(request_id, { Err: { code: 'INTERNAL', message: 'no answer', args: null } })
   if (name === 'peer.list') return reply(request_id, { Ok: peer })
   if (name === 'peer.add') {
     push({ ...peer, pcs: [...peer.pcs, { ...pc('studio'), id: args.id, name: args.name, address: args.address ?? null }] })
@@ -158,8 +159,8 @@ const COMMANDS = {
   list_tabs: () => tabs, list_windows: () => ['main'], get_view: () => snapshot,
   window_role: () => ({ role: 'model', generation: null }),
   window_frame: () => ({ restored: { w: innerWidth, h: innerHeight }, maximized: false, fullscreen: false, insets: { t: 0, r: 8, b: 8, l: 8 }, focused: true, caption: { buttons: true, leading_inset: 0, snap_overlay: false }, zoom: 1 }),
-  get_ui_settings: () => ({ theme: 'dark' }),
-  settings_get: () => ({ rev: 0, items: [{ key: 'ui.language', value: q.get('lang') ?? 'ko', is_default: false }, { key: 'theme.default', value: 'dark', is_default: true }] }),
+  get_ui_settings: () => ({ theme: q.get('theme') ?? 'dark' }),
+  settings_get: () => ({ rev: 0, items: [{ key: 'ui.language', value: q.get('lang') ?? 'ko', is_default: false }, { key: 'theme.default', value: q.get('theme') ?? 'dark', is_default: true }] }),
   keybindings_get: () => ({ rev: 0, file: 'missing', bindings: [] }),
   restore_status: () => ({ crash_copy: 'none', saved_at_ms: null, windows: null, tabs: null, durable: null, saves: true, state_file: 'ok' }),
   peer_state_cached: () => peer, peer_agents_cached: () => agentsOf,
@@ -171,4 +172,42 @@ window.__TAURI_INTERNALS__ = {
   unregisterCallback: id => cbs.delete(id), runCallback: (id, d) => cbs.get(id)?.(d), callbacks: cbs, convertFileSrc: p => p,
   invoke: async (cmd, args) => { const f = COMMANDS[cmd]; if (f) return f(args ?? {}); if (!unhandled.includes(cmd)) unhandled.push(cmd); return null },
 }
-window.__shots = { STATES, full, askList, unhandled, push, ID, group, get peer() { return peer } }
+// Everything that changes by itself on the PC connection page, from one page with three PCs and a phone ("node shoot.mjs heights"). The page keeps its height
+//   through all of them but the last group, which adds the line that says a block.
+const base = o => state({ pcs: [laptop(), office(), studio()], phones: [{ id: ID.near, name: 'pixel', connected: true, last_connected_ms: NOW - 5 * HOUR }], ...o })
+const DUPLICATE = "suspected duplicate identity — this PC's link to it keeps being replaced"
+const manyIds = n => Array.from({ length: n }, (_, i) => String(i + 1).repeat(64))
+const nearBy = (n, name) => manyIds(n).map((id, i) => ({ id, name: name && i % 2 === 0 ? 'near-' + i : null, addresses: ['192.168.0.' + (30 + i) + ':50962'], last_seen_ms: NOW }))
+const asking = (n, kind) => manyIds(n).map(id => ({ kind, id, name: null, count: 1, last_at_ms: NOW - 4 * MIN }))
+const failed = (reason, o) => base({ endpoint: 'error', endpoint_error: 'the endpoint could not bind: ' + 'a long cause from outside '.repeat(6), endpoint_reason: reason, ...o })
+const switchedOff = { endpoint: 'off', addresses: [], pcs: [laptop, office, studio].map(p => p({ online: 'offline' })) }
+const HEIGHTS = {
+  'all linked': () => base({ pcs: [laptop(), office({ online: 'online' }), studio({ online: 'online' })] }),
+  'as listed': () => base(),
+  'all dropped': () => base({ pcs: [laptop, office, studio].map(p => p({ online: 'offline', last_connected_ms: NOW - 3 * HOUR })), phones: [{ id: ID.near, name: 'pixel', connected: false, last_connected_ms: NOW - 5 * HOUR }] }),
+  'waiting for the others': () => base({ pcs: [laptop, office, studio].map(p => p({ online: 'refused' })) }),
+  'two copies': () => base({ pcs: [laptop({ online: 'duplicate_identity', warning: DUPLICATE }), office({ warning: DUPLICATE }), studio()] }),
+  'relay off': () => base({ network: net({ relay_on: false }), pcs: [laptop, office, studio].map(p => p({ online: 'offline' })) }),
+  'every method off': () => base({ ...switchedOff, network: net({ lan: false, relay_on: false }) }),
+  'endpoint off for a moment': () => base({ endpoint: 'off' }),
+  'endpoint: no known cause': () => failed(null),
+  'endpoint: relay address': () => failed({ reason: 'bad_server', field: 'relay' }),
+  'endpoint: lookup address, phones on': () => failed({ reason: 'bad_server', field: 'address_lookup' }, { phone_access: true }),
+  'endpoint: port': () => failed({ reason: 'port_in_use', port: 47120 }),
+  'switch off': () => base({ ...switchedOff, network: net({ enabled: false }) }),
+  'switch off, phones on': () => base({ network: net({ enabled: false }), phone_access: true, pcs: switchedOff.pcs }),
+  'one nearby': () => base({ nearby: nearBy(1, true) }),
+  'five nearby': () => base({ nearby: nearBy(5, true) }),
+  'one PC asks': () => base({ knocks: asking(1, 'pc') }),
+  'five PCs ask': () => base({ knocks: asking(5, 'pc') }),
+  'five phones ask': () => base({ knocks: asking(5, 'phone') }),
+  'no ID yet': () => base({ state: 'no_identity', id: null }),
+  'no name yet': () => base({ name: null }),
+}
+const BLOCKS = {
+  'not started': () => base({ state: 'not_started', id: null, name: null, network: null, endpoint: 'off' }),
+  'list changed outside': () => base({ ...switchedOff, state: 'list_changed_outside', requests: [askList()] }),
+  'key not readable': () => base({ ...switchedOff, state: 'key_unreadable', id: null }),
+  'key not readable now': () => base({ ...switchedOff, state: 'key_transient', retrying: true, id: null }),
+}
+window.__shots = { STATES, HEIGHTS, BLOCKS, full, askList, unhandled, push, ID, group, get peer() { return peer } }

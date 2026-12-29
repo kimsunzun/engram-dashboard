@@ -136,7 +136,7 @@ const clicks = (testId: string) => () => void fireEvent.click(el(testId))
 // ── the PC's page and its dialogs ──
 let request: (request: PcDialogRequest | null) => void = () => {}
 const pcState = (over: Partial<PeerState> = {}) =>
-  state({ pcs: [pc('online')], phones: [{ id: PHONE, name: 'Pixel 9', connected: false, last_connected_ms: null }], ...over })
+  state({ pcs: [pc('online')], phones: [{ id: PHONE, name: 'Pixel 9', connected: false, last_connected_ms: null }], knocks: [{ id: 'd'.repeat(64), name: null, count: 1, last_at_ms: 0 }], ...over })
 function PcDialogTab() {
   const [asked, ask] = useState<PcDialogRequest | null>(null)
   const page = useRef<HTMLDivElement>(null)
@@ -278,6 +278,7 @@ const DIALOGS: Row[] = [
   pcDialog('rename a phone', 'RenamePhoneDialog', { kind: 'renamePhone', id: PHONE }, 'phone-rename-close'),
   removal('remove a PC', 'pc-more', 'pc-menu', 'pc-remove'),
   removal('remove a phone', 'phone-more', 'phone-menu', 'phone-remove'),
+  { ...fromButton('those that ask to connect', 'slots/settings/pcLink/knocks.tsx', PcPage, 'pc-asking-review'), close: clicks('pc-asking-close') },
   fromButton("a new key for this PC's ID", 'slots/settings/pcLink/PcConnectionTab.tsx', PcPage, 'pc-new-key'),
   {
     name: 'an approval, which comes by itself',

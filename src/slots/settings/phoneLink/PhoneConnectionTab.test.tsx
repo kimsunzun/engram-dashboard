@@ -347,17 +347,17 @@ describe('the PC', () => {
 
 describe('a copy that failed', () => {
   it.each([
-    ['Copy ID of the PC, under its group', () => menu('copy-id'), 'phone-pc'],
-    ["[Copy] of this phone's ID, beside it", () => click(within(el('phone-this')).getByRole('button', { name: en.peers.copy })), 'phone-this'],
-  ])('%s: it says so for a moment', async (_name, copy, group) => {
+    ['Copy ID of the PC, under its group', () => menu('copy-id'), 'phone-pc', en.pcLink.copyFailed],
+    ["[Copy] of this phone's ID, beside it", () => click(within(el('phone-this')).getByRole('button', { name: en.peers.copy })), 'phone-this', en.peers.copyFailed],
+  ])('%s: it says so for a moment', async (_name, copy, group, words) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: () => Promise.reject(new Error('denied')) } })
     try {
       await mount()
       await copy()
-      expect(within(el(group)).getByText(en.pcLink.copyFailed)).toBeTruthy()
+      expect(within(el(group)).getByText(words)).toBeTruthy()
       await advance(1500)
-      expect(within(el(group)).queryByText(en.pcLink.copyFailed)).toBeNull()
+      expect(within(el(group)).queryByText(words)).toBeNull()
     } finally {
       vi.unstubAllGlobals()
       warn.mockRestore()
@@ -433,7 +433,7 @@ describe('the other PCs of the PC', () => {
     expect(client.peerCommand).toHaveBeenCalledWith('peer.list', { agents: false })
     expect(el('pc-others').textContent).toContain('office')
     expect(screen.queryByTestId('pc-add')).toBeNull()
-    expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
+    expect(screen.queryByTestId('pc-others-why')).toBeNull()
   })
 
   // Nothing here adds a PC, so the list has no [Add PC] for the focus to go to.

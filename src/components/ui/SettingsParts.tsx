@@ -64,6 +64,15 @@ export function StaysOn({ children }: { children: ReactNode }) {
   return <GroupOffContext value={false}>{children}</GroupOffContext>
 }
 
+/** A list in a card that others fill (what the network finds): two rows high whatever it holds, with its own scroll, so nothing below it moves. */
+export function SettingsScrollList({ testId, children }: Marked & { children: ReactNode }) {
+  return (
+    <div className="ui-settings-scroll-list" data-testid={testId}>
+      {children}
+    </div>
+  )
+}
+
 /** What a row's control is tied to: `aria-labelledby={nameId}`, `aria-describedby={descriptionId}` (absent when the row has no description). */
 export interface SettingsRowIds {
   nameId: string

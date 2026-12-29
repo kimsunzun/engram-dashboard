@@ -479,25 +479,32 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
-  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
+  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, their groups off), and every section filled:
   //   an agent request, a system question, each row state of the other PCs, a nearby PC and a PC asking to connect, a link error, and the new-ID-key confirm open.
   it.each<[string, () => PeerState]>([
     ['a fresh install', () => peerFixture({ endpoint: 'off', enabled: false, lan: false })],
     ['every section filled', () => peerFixture({ filled: true })],
-  ])('PcConnectionTab — %s', async (_name, make) => {
+    ['every section filled, nothing blocked', () => ({ ...peerFixture({ filled: true }), state: 'ready' })],
+  ])('PcConnectionTab — %s', async (name, make) => {
     client.peerState = make()
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
     render(<PcConnectionTab />)
     await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
     expectNoEnglish()
+    if (name.endsWith('nothing blocked')) {
+      fireEvent.click(document.querySelector('[data-testid="pc-asking-review"]') as HTMLElement)
+      expect(document.querySelector('[data-knock]')).not.toBeNull()
+      expectNoEnglish()
+      fireEvent.click(document.querySelector('[data-testid="pc-asking-close"]') as HTMLElement)
+    }
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()
   })
 
-  // ADR-0463: the add dialog — the ID checks and the turn-on line, then waiting and no response (fake timers for the hold and the
+  // ADR-0463: the add dialog — the ID checks and why nothing links, then waiting and no response (fake timers for the hold and the
   //   wait) — and the edit dialog.
-  it('PcDialogs — the add dialog (an ID error, the turn-on line, connecting, no response)', async () => {
+  it('PcDialogs — the add dialog (an ID error, why nothing links, connecting, no response)', async () => {
     vi.useFakeTimers()
     try {
       const s = peerFixture({ endpoint: 'off' })
@@ -505,7 +512,7 @@ describe('Korean render shows no English table text', () => {
       const { rerender } = render(<PcDialogHost request={{ kind: 'add' }} state={s} onClose={() => {}} />)
       fireEvent.change(document.querySelector('[data-testid="pc-add-id"]') as HTMLElement, { target: { value: 'zz' } })
       expect(document.querySelector('[data-testid="pc-add-id-error"]')).not.toBeNull()
-      expect(document.querySelector('[data-testid="pc-add-turn-on"]')).not.toBeNull()
+      expect(document.querySelector('[data-testid="pc-add-not-linking"]')).not.toBeNull()
       expectNoEnglish()
       const up = peerFixture({})
       client.peerCommand.mockImplementation(async (name: string) =>

@@ -1,4 +1,6 @@
 // Real app components with made-up states, in headless Edge. Never starts a daemon, never turns the PC link on. Copy this folder to a scratch folder first: it writes out/, .vite/ and edge-profile/ beside itself.
+// node shoot.mjs heights  — checks that the PC connection page keeps its height (ADR-0586 decision 9): the panel's scrollHeight in every state of `HEIGHTS` and
+//   `BLOCKS` (`states.js`, a new state goes there) at 970 and 580 px, in English and Korean. Prints each one that differs; exit 1 = one did.
 // node shoot.mjs [name ...]  — starts its own dev server and headless Edge, writes out/<name>.png, stops both. "serve" = the dev server only.
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -84,9 +86,6 @@ const menu = async (pcName, item) => {
 const HOLD = 1300 // a dialog's first second is held (dimmed buttons)
 
 
-const STYLE = "const st = document.createElement('style'); st.textContent = '[data-grey] .ui-settings-row > :first-child, [data-greyrow] > :first-child { opacity: .45 } [data-reason] { color: var(--text-muted); font-size: 13px; padding: 8px 4px 0 } .mk-bar { display: flex; gap: 12px; align-items: center; border: 1px solid var(--band-warning-border); background: var(--band-warning-bg); border-radius: 8px; padding: 12px 16px; font-size: 13px; line-height: 20px; margin-bottom: 4px } .mk-bar b { font-size: 14px; display: block } .mk-bar .ui-button { margin-left: auto; flex-shrink: 0 }'; document.head.append(st);"
-const HELP = "const G = id => document.querySelector('[data-testid=\"' + id + '\"]'); const off = (g, skip) => { if (!g) return; g.dataset.grey = ''; g.querySelectorAll('button,input,[role=switch]').forEach(e => { if (!(skip && skip(e))) e.setAttribute('aria-disabled', 'true') }) }; const ICON = '<svg width=18 height=18 viewBox=\"0 0 24 24\" fill=none stroke=\"var(--status-blocked)\" stroke-width=2 style=\"flex-shrink:0\"><path d=\"m21.7 18-8-14a2 2 0 0 0-3.5 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3M12 9v4M12 17h.01\"/></svg>';"
-const run = code => js('(() => {' + STYLE + HELP + code + ' return 1 })()')
 const IDS = "[...document.querySelectorAll('[data-testid]')].map(e => e.dataset.testid + ':' + e.tagName + ':' + e.className).filter(x => /^(pc-|phone|settings)/.test(x)).join('\\n')"
 const win = (name, w, h) => [name, async () => { await open('plain', w, h); await shot(name) }]
 const APP_SHOTS = {
@@ -121,13 +120,66 @@ const APP_SHOTS = {
   },
 }
 
+const heights = async () => {
+  const HEIGHT = PANEL + '.scrollHeight'
+  // Without the line of a block, which is the one exception, and the border between it and the next row.
+  const REST = '(() => { const line = ' + T('pc-state-line') + '; return ' + HEIGHT + ' - (line ? line.offsetHeight + 1 : 0) })()'
+  let bad = 0, measured = 0
+  for (const w of [970, 580]) for (const lang of ['en', 'ko']) {
+    const got = {}
+    const load = stale => open('plain&lang=' + lang + (stale ? '&stale=1' : ''), w, 750)
+    await load(false)
+    for (const [group, wants] of [['HEIGHTS', false], ['BLOCKS', true]]) for (const name of await js('Object.keys(__shots.' + group + ')')) {
+      await js('__shots.push(__shots.' + group + '[' + JSON.stringify(name) + ']())')
+      if (wants) await until(T('pc-state-line'), 5000); else await until('!' + T('pc-state-line'), 5000)
+      await wait(120)
+      got[name] = await js(REST)
+    }
+    await js('__shots.push(__shots.HEIGHTS["as listed"]())'); await wait(120)
+    const texts = await js(T('pc-switch-line') + '.textContent')
+    await load(true)
+    await js('new Promise(r => setTimeout(r, 300))')
+    if ((await js(T('pc-switch-line') + '.textContent')) === texts) throw new Error('the state is not said to be out of date')
+    // The page of this load has the same rows but no phone: compared with the same state, read well.
+    const stale = await js(REST)
+    await js('__shots.push(__shots.peer)'); await wait(120)
+    const fresh = await js(REST)
+    if (stale !== fresh) { bad++; console.log(w, lang, 'out of date', stale, 'not', fresh) }
+    const want = got['as listed']
+    for (const [name, h] of Object.entries(got)) { measured++; if (h !== want) { bad++; console.log(w, lang, name, h, 'not', want) } }
+    console.log(w, lang, 'height', want)
+  }
+  console.log(bad === 0 ? 'PASS heights, ' + measured + ' measured' : 'FAIL heights: ' + bad)
+  if (bad > 0) failed++
+}
+
+/** `set` = a state of `HEIGHTS` or `BLOCKS`; the picture as the window opens and, with -full added, of the whole page. */
+const pageShot = (name, set, then = null, w = 970, query = '') => [name, async () => {
+  await open('plain' + query, w, 750)
+  await js('__shots.push((' + set + '))'); await wait(1300)
+  if (then) await then()
+  await shot(name); await fit(w); await shot(name + '-full')
+}]
+const H = key => '__shots.HEIGHTS[' + JSON.stringify(key) + ']()'
+const TWO_ASK = '({ ...' + H('one PC asks') + ', knocks: [...' + H('one PC asks') + '.knocks, { ...' + H('five phones ask') + '.knocks[1], last_at_ms: Date.now() - 60000 }] })'
+
 const SHOTS = Object.fromEntries([
+  ['heights', heights],
+  pageShot('page-on', '({ ...' + H('all linked') + ', nearby: ' + H('five nearby') + '.nearby })'),
+  pageShot('page-off', H('switch off')),
+  pageShot('page-off-light', H('switch off'), null, 970, '&theme=light'),
+  pageShot('page-off-e-ink', H('switch off'), null, 970, '&theme=e-ink'),
+  pageShot('page-off-phones-on', H('switch off, phones on')),
+  pageShot('page-dropped', H('all dropped')),
+  pageShot('page-asking-2', TWO_ASK),
+  pageShot('page-block', '__shots.BLOCKS["list changed outside"]()'),
+  pageShot('page-endpoint', H('endpoint: no known cause'), () => click(T('pc-switch-line') + '.querySelector("button")')),
+  pageShot('page-warning', H('two copies')),
+  pageShot('page-narrow', H('switch off'), null, 580),
+  ['asking', async () => { await open('plain', 970, 750); await js('__shots.push(' + TWO_ASK + ')'); await click(T('pc-asking-review')); await until(T('pc-asking-overlay')); await wait(HOLD); await shot('asking') }],
+  ['asking-none', async () => { await open('plain', 970, 750); await js('__shots.push(' + TWO_ASK + ')'); await click(T('pc-asking-review')); await until(T('pc-asking-overlay')); await js('__shots.push(' + H('as listed') + ')'); await wait(HOLD); await shot('asking-none') }],
   ...Object.entries(APP_SHOTS),
   win('w-720', 720, 500), win('w-900', 900, 700), win('w-970', 970, 750), win('w-1100', 1100, 850),
-  ['b-bar', async () => { await open('blocked', 1000, 900); await run("G('settings-pc-connection').insertAdjacentHTML('afterbegin', '<div class=mk-bar>' + ICON + '<div><b>지금은 PC 연결 설정을 바꿀 수 없습니다</b>신뢰 PC 목록이 Engram 밖에서 바뀌었습니다. 목록을 확인하고 받아들이면 다시 바꿀 수 있습니다.</div><button class=\"ui-press ui-button\">목록 확인…</button></div>'); G('pc-this').querySelector('.ui-settings-row').remove(); G('pc-turn-on-hint').remove(); ['pc-switch-section','pc-others','pc-nearby','phones','pc-methods'].forEach(i => off(G(i))); const n = G('pc-name'); n.setAttribute('aria-disabled','true'); n.closest('.ui-settings-row').dataset.greyrow = '';"); await fit(1000); await shot('b-bar') }],
-  ['b-card', async () => { await open('blocked', 1000, 900); await run("const row = G('pc-switch-row'); const h0 = row.offsetHeight; const d = row.querySelector('.ui-settings-description').children; d[0].textContent = '지금은 PC 연결 설정을 바꿀 수 없습니다'; d[0].style.cssText = 'color:var(--text-primary, #fff);font-weight:600'; d[1].textContent = 'PC 목록이 Engram 밖에서 바뀌었습니다. 확인하고 받아들이면 다시 바꿀 수 있습니다.'; d[1].style.color = 'var(--text-primary, #ddd)'; const card = row.parentElement; card.style.background = 'var(--band-warning-bg)'; card.style.boxShadow = 'inset 0 0 0 1px var(--band-warning-border)'; row.insertAdjacentHTML('afterbegin', ICON); row.style.columnGap = '14px'; row.querySelector('.ui-settings-control').style.gap = '14px'; row.querySelector('.ui-settings-control').insertAdjacentHTML('afterbegin', '<button class=\"ui-press ui-button\">목록 확인…</button>'); G('pc-switch').setAttribute('aria-disabled', 'true'); G('pc-this').querySelector('.ui-settings-row').remove(); G('pc-turn-on-hint').remove(); ['pc-others','pc-nearby','phones','pc-methods'].forEach(i => off(G(i))); const n = G('pc-name'); n.setAttribute('aria-disabled','true'); n.closest('.ui-settings-row').dataset.greyrow = ''; window.__h = [h0, row.offsetHeight];"); console.log('row height before/after', JSON.stringify(await js('__h'))); await fit(1000); await shot('b-card') }],
-  ['b-row', async () => { await open('blocked', 1000, 900); await run("G('pc-turn-on-hint').remove(); G('pc-this').querySelector('.ui-settings-row').querySelector('[role=alert]').insertAdjacentHTML('afterend', ' <button class=\"ui-press ui-button\" style=\"float:right\">목록 확인…</button>'); ['pc-switch-section','pc-others','pc-nearby','phones','pc-methods'].forEach(i => off(G(i))); const n = G('pc-name'); n.setAttribute('aria-disabled','true'); n.closest('.ui-settings-row').dataset.greyrow = ''; document.querySelectorAll('[data-grey] .ui-settings-control, [data-greyrow] .ui-settings-control').forEach(c => { c.style.display = 'flex'; c.style.gap = '10px'; c.style.alignItems = 'center'; c.insertAdjacentHTML('afterbegin', ICON) });"); await fit(1000); await shot('b-row') }],
-  ...[['s-line', 1], ['s-quiet', 0], ['s-gnome', 2]].map(([name, mode]) => [name, async () => { await open('link-off', 1000, 900); await run("const mode = " + mode + "; const why = t => { const d = document.createElement('div'); d.dataset.reason = ''; d.textContent = t; return d }; G('pc-turn-on-hint').remove(); const o = G('pc-others'), n = G('pc-nearby'), m = G('pc-methods'); if (mode === 2) { [n, m].forEach(e => e.remove()); o.querySelector('.ui-settings-card').innerHTML = '<div class=ui-settings-row style=\"justify-content:center;text-align:center;padding:36px\"><div><div style=\"font-size:15px;font-weight:600\">다른 PC와의 연결이 꺼져 있습니다</div><div class=ui-settings-description>켜면 추가한 PC와 근처 PC, 연결 방법이 여기에 나옵니다.</div></div></div>'; G('pc-add').setAttribute('aria-disabled', 'true') } else { off(o, e => e.dataset.testid === 'pc-more'); off(n); off(m); m.querySelectorAll('.ui-settings-group > :not(.ui-settings-head):not(.ui-settings-card)').forEach(e => e.remove()); const card = n.querySelector('.ui-settings-card'); if (mode === 1) { o.append(why('「다른 PC와 연결」을 켜면 연결됩니다.')); [...card.querySelectorAll('*')].filter(e => !e.children.length).forEach(e => { e.textContent = '「다른 PC와 연결」을 켜면 근처 PC를 찾습니다.' }); m.append(why('「다른 PC와 연결」을 켜면 바꿀 수 있습니다.')) } }"); await fit(1000); await shot(name) }]),
   ['ids', async () => { await open('blocked', 1000, 900); console.log(await js(IDS)); console.log(await js("document.querySelector('[data-testid=pc-methods]').outerHTML.slice(0, 1500)")) }],
   ['b-now', async () => { await open('blocked', 1000, 900); await fit(1000); for (let i = 0; i < 4; i++) { await js("document.querySelectorAll('[data-testid=pc-methods] [role=switch]')[" + i + "].click()"); await wait(400) } await wait(600); await fit(1000); await shot('b-now') }],
 ])

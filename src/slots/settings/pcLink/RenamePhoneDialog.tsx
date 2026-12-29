@@ -47,6 +47,10 @@ export function RenamePhoneDialog({ id, state, onClose }: { id: string; state: P
       testId="phone-rename-overlay"
       title={<Sentence text={t('phones.renameTitle', { name: '{name}' })} values={{ name: lastName.current }} />}
       maxWidth={440}
+      // Gone while another dialog stood over this one, where the focus could not be placed.
+      onTopAgain={() => {
+        if (gone) closeButton.current?.focus()
+      }}
       {...save.dialog}
       actions={
         <>
