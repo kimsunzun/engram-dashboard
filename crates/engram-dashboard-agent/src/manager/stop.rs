@@ -73,13 +73,15 @@ impl AgentManager {
         Ok(StopOutcome::Stopped)
     }
 
-    /// Whether a stop of this incarnation loses work: its turn runs, or its link holds an accepted input that no error stopped
-    ///   ([`crate::transport::AgentTransport::holds_work`]). One that has ended or gives no turn signal (a terminal) does not work.
+    /// Whether a stop of this incarnation loses work: its turn runs, or its link knows of work — an accepted input that no error stopped, or
+    ///   a terminal's program that says it works ([`crate::transport::AgentTransport::holds_work`]). One that has ended, or a terminal that
+    ///   says nothing (a plain shell), does not work.
     /// ★The link is read before the turn table★, each lock released before the next: it folds a handshake's hold before it leaves the handshake, so
     ///   the other way round that hold is taken for a turn, and an input handed over between two reads can be seen by neither.
     /// ★Not from the waiting list or the table's error mark★: those are mail's facts and miss work the link has (`holds_work`).
     // ADR-0006
     // ADR-0576
+    // ADR-0579
     pub(super) fn is_working(&self, session: &AgentSession) -> bool {
         let held = session.holds_work();
         let handshake = session.in_handshake();

@@ -27,11 +27,16 @@ use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
     LaunchArtifacts, LaunchKit, LaunchPlan, RawSetting, SkillRef, StdLaunchFs,
 };
+use engram_dashboard_agent::output_core::{OutputCore, TurnWiring};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use engram_dashboard_agent::runtime::store::AdapterLaunch;
 use engram_dashboard_agent::session_id::SessionId;
-use engram_dashboard_agent::types::CommandSpec;
+use engram_dashboard_agent::transport::step_child::{StepChild, NEXT};
+use engram_dashboard_agent::types::{
+    AgentId, AgentInfo, AgentStatus, CommandSpec, InputEvent, StatusSink,
+};
 use engram_dashboard_agent_harness_api as api;
+use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_plugin_host::{
     HarnessRegistry, HostEngine, LiveBearers, PluginFolders, PluginHarness, PluginState,
@@ -1136,6 +1141,67 @@ fn the_builtin_terminal_launches_reproduce_the_native_argv_golden() {
         replayed, 10,
         "every terminal case of the golden (claude 6, codex 4)"
     );
+}
+
+// ── Whether a terminal works, read from its output ──────────────────────────────────────────────────────────────────
+
+struct NoStatus;
+
+impl StatusSink for NoStatus {
+    fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+    fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+}
+
+/// The manifest's rule reaches the terminal `open_spawn` starts, on a real child that prints what each CLI prints.
+// ADR-0579
+#[test]
+fn a_builtin_terminal_works_while_its_output_says_so() {
+    let (builtin, _) = Builtin::load(None);
+    for (id, working, idle) in [
+        (
+            "claude",
+            "\x1b]0;\u{25D0} Task\x07",
+            "\x1b]0;\u{2733} Task\x07",
+        ),
+        (
+            "codex",
+            "\x1b]7501;state=working:app=codex\x1b\\",
+            "\x1b]7501;state=done:app=codex\x1b\\",
+        ),
+    ] {
+        let plugin = builtin.registry.get(id).expect("admitted");
+        let child = StepChild::new(&[working.as_bytes(), idle.as_bytes()]);
+        let parts = AgentHarness::open_spawn(
+            &plugin,
+            &launch(id, AgentOutputFormat::Terminal),
+            &child.spec(),
+            80,
+            24,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &LaunchArtifacts::default(),
+        )
+        .expect("the terminal spawn");
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            Arc::new(NoStatus),
+            TurnWiring::detached(),
+        ));
+        parts.transport.start(core.clone());
+        let guard = Duration::from_secs(60);
+        let works = wait_until(guard, || parts.transport.holds_work());
+        let typed = parts.transport.send_input(InputEvent::Raw(NEXT.to_vec()));
+        let stops = wait_until(guard, || !parts.transport.holds_work());
+        parts.transport.shutdown();
+        core.join_pump(guard);
+        assert!(typed.is_ok(), "{id}");
+        assert!(works, "{id}: its working output was not read");
+        assert!(stops, "{id}: its idle output was not read");
+    }
 }
 
 // ── The codex terminal session-id capture on a real process tree (S52.3b chunk 7) ──────────────────────────────────

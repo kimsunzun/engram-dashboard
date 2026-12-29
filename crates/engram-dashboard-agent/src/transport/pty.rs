@@ -16,6 +16,7 @@ use engram_dashboard_platform::pty::{
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
+use crate::mechanisms::working_report::{WorkingRule, WorkingWatch};
 use crate::output_core::OutputCore;
 use crate::output_pause::PauseGate;
 use crate::transport::input_queue::{self, InputQueue};
@@ -64,6 +65,11 @@ pub struct PtyTransport {
     ///   `tests/transport_smoke.rs`) never reach the PTY, so the premise stays.
     /// ★Write `Release`★, read with `Acquire`, so 「input was accepted」 orders against the observer instead of leaning on an accidental barrier.
     input_seen: Arc<AtomicBool>,
+    /// How the output says whether the program works; `None` = nothing reads it.
+    // ADR-0579
+    working_rule: Option<WorkingRule>,
+    /// What the output last said by that rule; `false` again before the pump announces the end. Only the pump writes it.
+    working: Arc<AtomicBool>,
     /// Runs under the master lock, right before the watcher closes the terminal of a child that ended by itself.
     #[cfg(test)]
     on_natural_close: Arc<Mutex<Option<CloseHook>>>,
@@ -100,12 +106,21 @@ impl PtyTransport {
             pause_gate: Mutex::new(None),
             reader: Mutex::new(Some(reader)),
             input_seen: Arc::new(AtomicBool::new(false)),
+            working_rule: None,
+            working: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             on_natural_close: Arc::default(),
             group,
         };
 
         Ok((transport, child_pid))
+    }
+
+    /// Lets the pump read by `rule` whether the program works ([`AgentTransport::holds_work`]) — before `start()`.
+    // ADR-0579
+    pub fn with_working_rule(mut self, rule: Option<WorkingRule>) -> Self {
+        self.working_rule = rule;
+        self
     }
 }
 
@@ -439,6 +454,17 @@ fn run_pump(
     }
 }
 
+/// What the pump does with the bytes of each read: `watch` looks at them, then `core` gets the same ones.
+// ADR-0579
+fn deliver_to(mut watch: Option<WorkingWatch>, core: Arc<OutputCore>) -> impl FnMut(&[u8]) {
+    move |bytes| {
+        if let Some(watch) = &mut watch {
+            watch.look(bytes);
+        }
+        core.emit(OutputEvent::TerminalBytes(bytes.to_vec()));
+    }
+}
+
 impl AgentTransport for PtyTransport {
     fn start(&self, core: Arc<OutputCore>) {
         let taken = self.reader.lock().expect("reader poisoned").take();
@@ -487,6 +513,12 @@ impl AgentTransport for PtyTransport {
         let pause_gate = core.pause_gate().clone();
         *sync::lock(&self.pause_gate) = Some(pause_gate.clone());
         let writer_stop = WriterStop(self.input.clone());
+        let watch = self
+            .working_rule
+            .clone()
+            .map(|rule| WorkingWatch::new(rule, self.working.clone()));
+        let deliver = deliver_to(watch, core.clone());
+        let working = self.working.clone();
 
         // ── Natural-exit detection watcher (console only — kept inside PtyTransport) ──
         // Problem: on Windows ConPTY, while the master is alive a child that exits by itself (cmd /c exit) gives the reader no EOF, so the
@@ -570,14 +602,14 @@ impl AgentTransport for PtyTransport {
             // A pump-thread panic (emit/read/try_wait) would silence that agent's output permanently with no detection or state transition
             //   (a §5 violation). Catch the body with contain; on panic make it a Failed transition via core.finish(Error), visible to user/LLM.
             //
-            // UnwindSafe: the closure's captures (reader, child, shutdown, master_closed, pause_gate, pump_core) are unused after a panic
-            //   except `pump_core`, whose finish runs outside the mark, and the thread ends right after — no logical invariant breaks;
-            //   `AssertUnwindSafe` says so (the `dyn Read` reader is not `UnwindSafe`).
+            // UnwindSafe: the closure's captures (reader, child, shutdown, master_closed, pause_gate, and deliver with the core and this
+            //   agent's working watch) are unused after a panic except the core, whose finish runs outside the mark, and the thread ends
+            //   right after — no logical invariant breaks; `AssertUnwindSafe` says so (the `dyn Read` reader is not `UnwindSafe`).
             // ★The capture list is **specific to this agent** — the premise of the poison scope argument below★: **resources shared by
             //   several agents** (a global registry) must not go through this closure, or this thread's panic becomes another agent's re-panic.
             //   ★Fix the list **together** when captures change★.
             // ★Mutex poison scope★: only the child lock in the reason production below is poison-tolerant (`sync::lock`) — it is this
-            //   agent's own. A panic inside pump_core.emit() (holding replay/subscribers locks) poisons core Mutexes that are not
+            //   agent's own. A panic inside the core's emit (holding replay/subscribers locks) poisons core Mutexes that are not
             //   poison-tolerant → the next
             //   `.expect("...poisoned")` re-panics; the finish outside the marker takes replay first, so usually the hook ends the daemon
             //   there. No real panic source exists on the emit path now (the output sink's send returns Err). The core lock stays fail-fast
@@ -590,7 +622,7 @@ impl AgentTransport for PtyTransport {
                     &master_closed,
                     CLOSE_NEEDS_DRAIN,
                     || pause_gate.wait_until_free(),
-                    |bytes| pump_core.emit(OutputEvent::TerminalBytes(bytes.to_vec())),
+                    deliver,
                     // On the kill path `shutdown`'s kill + wait may already have reaped the child, so this can be `None` — harmless
                     //   (reason `Killed`, code unused).
                     || match sync::lock(&child).try_wait() {
@@ -604,6 +636,10 @@ impl AgentTransport for PtyTransport {
             //   (normal → the closure's; panic → Error), and overlapping calls pass exactly once via OutputCore.finalized.swap(AcqRel)
             //   (ADR-0005).
             let reason = resolve_pump_reason(normal_reason);
+
+            // ADR-0579: before `finish`, on every way here — a program that has ended does not work, whatever it said last, and whoever sees
+            //   the end published must see that too.
+            working.store(false, Ordering::Relaxed);
 
             // ADR-0292: ★do not move finish into the closure above★ — a panic in a finish inside the marker is contained, and a re-called
             //   finish is blocked by the finalize gate, leaving a `Running` with no terminal transition (ADR-0005).
@@ -627,6 +663,13 @@ impl AgentTransport for PtyTransport {
             self.input_seen.store(true, Ordering::Release);
         }
         accepted
+    }
+
+    /// What the program says of itself, by the rule of [`PtyTransport::with_working_rule`]; `false` without a rule, before a report and
+    ///   once the end is announced.
+    // ADR-0579
+    fn holds_work(&self) -> bool {
+        self.working.load(Ordering::Relaxed)
     }
 
     fn flush_input(&self, timeout: Duration) -> Result<(), PtyError> {
@@ -2526,6 +2569,244 @@ mod console_line {
             core.status()
         );
         transport.shutdown();
+    }
+}
+
+/// The working flag — what the pump reads by a rule, what it leaves alone, and the end. All but one test ★launch a real child process★.
+// ADR-0579
+#[cfg(test)]
+mod working_flag {
+    use super::tests::CapturingStatusSink;
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::transport::step_child::{StepChild, NEXT};
+    use crate::types::{
+        AgentId, AgentInfo, AgentStatus, OutputFrame, OutputPayload, OutputSink, SinkError, SinkId,
+        StatusSink,
+    };
+    use engram_dashboard_base::testing::wait_until;
+
+    /// Hang guard, never a pass criterion.
+    const GUARD: Duration = Duration::from_secs(60);
+
+    fn sign_rule() -> WorkingRule {
+        WorkingRule::title_sign(vec![('\u{25D0}', '\u{25D3}')]).expect("an ordered range")
+    }
+
+    fn core() -> Arc<OutputCore> {
+        Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            CapturingStatusSink::new() as Arc<dyn StatusSink>,
+            TurnWiring::detached(),
+        ))
+    }
+
+    struct Bytes(Mutex<Vec<u8>>, SinkId);
+
+    impl OutputSink for Bytes {
+        fn send(&self, frame: OutputFrame<'_>) -> Result<(), SinkError> {
+            if let OutputPayload::Bytes(bytes) = frame.payload {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+            }
+            Ok(())
+        }
+        fn sink_id(&self) -> SinkId {
+            self.1
+        }
+    }
+
+    #[test]
+    fn a_viewer_gets_every_byte_unchanged_whatever_the_rule_reads() {
+        let title = "\x1b]0;\u{25D0} Task\x07".as_bytes();
+        let output = [
+            title,
+            b"text\r\n\xff\x00\x1b[31m\x1b]7501;state=working\x1b\\",
+            b"\x1b]0;",
+            &[b'x'; 5000],
+            b"\x07\x1b]0;broken\x1b[0m",
+            title,
+            b"\x1b]0;unended",
+        ]
+        .concat();
+        for rule in [None, Some(WorkingRule::osc7501()), Some(sign_rule())] {
+            for size in [1, 7, 4096] {
+                let working = Arc::new(AtomicBool::new(false));
+                let watch = rule
+                    .clone()
+                    .map(|rule| WorkingWatch::new(rule, working.clone()));
+                let core = core();
+                let viewer = Arc::new(Bytes(Mutex::default(), SinkId::new_v4()));
+                core.subscribe(viewer.clone());
+                let mut deliver = deliver_to(watch, core);
+                for read in output.chunks(size) {
+                    deliver(read);
+                }
+                assert!(
+                    *viewer.0.lock().unwrap() == output,
+                    "{rule:?}, reads of {size}"
+                );
+                assert_eq!(
+                    working.load(Ordering::Relaxed),
+                    rule.is_some(),
+                    "premise: {rule:?} read the output"
+                );
+            }
+        }
+    }
+
+    fn started(child: &StepChild, rule: Option<WorkingRule>) -> (PtyTransport, Arc<OutputCore>) {
+        let (transport, _pid) = PtyTransport::open(&child.spec(), 80, 24).expect("open");
+        let transport = transport.with_working_rule(rule);
+        assert!(!transport.holds_work(), "a terminal that has said nothing");
+        let core = core();
+        transport.start(core.clone());
+        (transport, core)
+    }
+
+    #[test]
+    fn a_real_terminal_works_while_its_program_says_so() {
+        let cases: [(WorkingRule, [&str; 4]); 2] = [
+            (
+                WorkingRule::osc7501(),
+                [
+                    "\x1b]7501;state=working:app=x\x1b\\",
+                    "\x1b]7501;state=done:app=x\x1b\\",
+                    "\x1b]7501;state=blocked:app=x:kind=question\x07",
+                    "\x1b]7501;state=idle:app=x\x07",
+                ],
+            ),
+            (
+                sign_rule(),
+                [
+                    "\x1b]0;\u{25D0} Task\x07",
+                    "\x1b]0;\u{2733} Task\x07",
+                    "\x1b]2;\u{25D1} Task\x1b\\",
+                    "\x1b]2;Task\x1b\\",
+                ],
+            ),
+        ];
+        for (rule, steps) in cases {
+            let child = StepChild::new(&steps.map(str::as_bytes));
+            let (transport, core) = started(&child, Some(rule));
+            for (n, step) in steps.iter().enumerate() {
+                if n > 0 {
+                    transport
+                        .send_input(InputEvent::Raw(NEXT.to_vec()))
+                        .expect("within the queue cap");
+                }
+                assert!(
+                    wait_until(GUARD, || transport.holds_work() == (n % 2 == 0)),
+                    "step {n}, {step:?}: {}",
+                    core.terminal_tail(4096).escape_ascii()
+                );
+            }
+            transport.shutdown();
+            core.join_pump(GUARD);
+        }
+    }
+
+    /// Notes the flag at the moment the end is announced.
+    struct AtEnd {
+        working: Arc<AtomicBool>,
+        seen: Mutex<Vec<(AgentStatus, bool)>>,
+    }
+
+    impl StatusSink for AtEnd {
+        fn status_changed(&self, _id: AgentId, status: AgentStatus, _epoch: u32) {
+            if !status.is_live() {
+                let working = self.working.load(Ordering::Relaxed);
+                self.seen.lock().unwrap().push((status, working));
+            }
+        }
+        fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+    }
+
+    /// A viewer that panics at the first bytes it gets while the flag stands.
+    struct PanicWhileWorking(Arc<AtomicBool>, SinkId);
+
+    impl OutputSink for PanicWhileWorking {
+        fn send(&self, _frame: OutputFrame<'_>) -> Result<(), SinkError> {
+            assert!(!self.0.load(Ordering::Relaxed), "the test's own panic");
+            Ok(())
+        }
+        fn sink_id(&self) -> SinkId {
+            self.1
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        ByItself,
+        Killed,
+        PumpPanic,
+    }
+
+    #[test]
+    fn the_flag_is_down_when_the_end_is_announced_however_the_pump_ends() {
+        for end in [End::ByItself, End::Killed, End::PumpPanic] {
+            let child = StepChild::new(&[b"\x1b]7501;state=working\x07"]);
+            let (transport, _pid) = PtyTransport::open(&child.spec(), 80, 24).expect("open");
+            let transport = transport.with_working_rule(Some(WorkingRule::osc7501()));
+            let at_end = Arc::new(AtEnd {
+                working: transport.working.clone(),
+                seen: Mutex::default(),
+            });
+            let core = Arc::new(OutputCore::new(
+                uuid::Uuid::new_v4(),
+                0,
+                at_end.clone() as Arc<dyn StatusSink>,
+                TurnWiring::detached(),
+            ));
+            if end == End::PumpPanic {
+                let viewer = PanicWhileWorking(transport.working.clone(), SinkId::new_v4());
+                core.subscribe(Arc::new(viewer));
+            }
+            transport.start(core.clone());
+            if end != End::PumpPanic {
+                assert!(wait_until(GUARD, || transport.holds_work()), "{end:?}");
+            }
+            match end {
+                End::ByItself => transport
+                    .send_input(InputEvent::Raw(NEXT.to_vec()))
+                    .expect("within the queue cap"),
+                End::Killed => transport.shutdown(),
+                End::PumpPanic => {}
+            }
+            assert!(
+                wait_until(GUARD, || !at_end.seen.lock().unwrap().is_empty()),
+                "{end:?}: no end was announced"
+            );
+            transport.shutdown();
+            core.join_pump(GUARD);
+            let seen = at_end.seen.lock().unwrap();
+            let as_meant = |status: &AgentStatus| match end {
+                End::ByItself => matches!(status, AgentStatus::Exited { .. }),
+                End::Killed => matches!(status, AgentStatus::Killed),
+                End::PumpPanic => matches!(status, AgentStatus::Failed { .. }),
+            };
+            assert!(
+                matches!(seen.as_slice(), [(status, false)] if as_meant(status)),
+                "{end:?}: {seen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_terminal_without_a_rule_never_works() {
+        const SAID: &str = "engram-said-it";
+        let step = format!("\x1b]7501;state=working\x07\x1b]0;\u{25D0} Task\x07{SAID}");
+        let child = StepChild::new(&[step.as_bytes()]);
+        let (transport, core) = started(&child, None);
+        assert!(
+            wait_until(GUARD, || {
+                String::from_utf8_lossy(&core.terminal_tail(4096)).contains(SAID)
+            }),
+            "the step never reached the pump"
+        );
+        assert!(!transport.holds_work());
+        transport.shutdown();
+        core.join_pump(GUARD);
     }
 }
 
