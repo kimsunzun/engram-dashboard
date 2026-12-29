@@ -644,7 +644,7 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** measure the bytes the daemon sends over the relay on an idle link; look up the public relay's limits in the n0 docs.
 
 ### T-301. A PC removed from the list does not show under "PCs nearby" though it is on the same network
-- **Status:** not started · found 2026-12-27 in the S37 two-PC test (release build c7977225) · user 「연결을 시도한 pc로 뜨는데 저기도 끌까?」.
+- **Status:** not started · found 2026-12-27 in the S37 two-PC test (release build c7977225) · user 「연결을 시도한 pc로 뜨는데 저기도 끌까?」. Seen again 2026-12-30 (both PCs on 73ff139bf, only "Local network" on; user 「이렇게 되면 근처 pc 가 떠야되는거 아님?」).
 - **Seen:** both PCs behind one router, only "Same network" on, linked. The PC was removed on one side: it showed under "PCs that tried to connect" (the other PC still lists this one) but "PCs nearby" stayed "No PCs found nearby" for more than a minute. Its announcements did arrive: 35 mDNS answers naming the service from its address in 35 s, counted on this PC.
 - **Cause (from the source, not traced at run time):** `iroh-mdns-address-lookup` 0.6.1 does not report an endpoint this one is resolving (dialing) at that moment, and does not report a refresh that changes nothing; both are listed at `LanEvents` in `crates/engram-dashboard-transport/src/iroh.rs`. A listed PC is being dialed when it is first heard, so `Nearby` never gets its row; after the removal its record does not change, so none comes.
 - **Wrong premise:** `nearby.rs` keeps a listed PC's row and hides it when read, "shown again once no longer listed" — the row is not there in this case.
