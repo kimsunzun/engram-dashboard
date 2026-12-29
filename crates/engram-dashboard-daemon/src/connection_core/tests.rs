@@ -6815,7 +6815,9 @@ mod launch_replies {
     }
 
     /// A WS create blocked after the add answers `INTERNAL` with the shared created-asleep wording, the block's
-    /// reasons and the id of the row it left — registered, asleep, marked `Other` — and announces the roster once.
+    /// reasons and the id of the row it left — registered, asleep, with no last failure, since the roster summary finds
+    /// the block's rows itself — and announces the roster once.
+    // ADR-0582
     #[tokio::test]
     async fn a_ws_create_blocked_after_the_add_names_the_asleep_agent() {
         let (core, fanout) = test_core_with_kits(Arc::new(BlocksAfterTheAdd {
@@ -6851,7 +6853,7 @@ mod launch_replies {
             }
             other => panic!("one created-asleep Error expected: {other:?}"),
         }
-        assert_eq!(row.last_failure, Some(CoreFailureKind::Other));
+        assert_eq!(row.last_failure, None);
         assert!(core.manager.list_agents().is_empty(), "nothing started");
         assert_eq!(
             broadcast_kinds(&fanout, before),

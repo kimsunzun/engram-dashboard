@@ -367,9 +367,11 @@ pub struct AgentProfile {
     ///   (`failure::AgentFailureKind`).
     /// ★Writing points★: `manager::AgentManager::note_activation_result` (success = clear / failure = record) — its comment is the
     ///   canonical 「why」 — and a preparing launch's failure settlement (`manager/preparing.rs`, ADR-0475). More callers
-    ///   would split the causality (cf. ADR-0127).
+    ///   would split the causality (cf. ADR-0127). The refusals that record nothing and leave an older record: `leaves_no_failure`
+    ///   (`manager/activation.rs`).
     /// ★A snapshot cannot revert it★: `upsert_preserving_hierarchy` keeps the live value.
     // ADR-0172
+    // ADR-0582
     #[serde(skip)]
     pub last_failure: Option<AgentFailureKind>,
 
@@ -381,7 +383,7 @@ pub struct AgentProfile {
     #[serde(skip)]
     pub last_failure_reason: Option<String>,
 
-    /// The working-folder and command-line rows ([`crate::launch::LaunchBlocked::launch_only`]) the last launch a person
+    /// The rows only the launch check finds ([`crate::launch::LaunchBlocked::launch_only`]) that the last launch a person
     /// asked for from the screen was refused with — the roster summary shows them beside the rows it resolves itself,
     /// so a refusal of an agent whose block window does not open (only the Default slot on) stays visible at
     /// its row. Empty = none.

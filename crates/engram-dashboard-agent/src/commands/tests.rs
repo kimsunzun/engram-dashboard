@@ -1179,7 +1179,7 @@ fn blocked() -> LaunchBlocked {
 
 /// A wake refused before any process is a `CONFLICT` — the daemon then releases the request id
 /// (`command_delivery::retains_the_id`), so the retry after the fix is not swallowed — and carries every reason in
-/// `args`. The roster is still announced (the failure is recorded — ADR-0172).
+/// `args`. The roster is still announced: on it the pages read the roster summary again (ADR-0582).
 #[test]
 fn a_blocked_wake_is_a_conflict_carrying_the_reasons() {
     let host = FakeHost::new();

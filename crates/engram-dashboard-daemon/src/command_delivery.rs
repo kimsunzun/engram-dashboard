@@ -1342,7 +1342,7 @@ type LocalJoin = Result<
 ///   ★One exception — a decision refusal of waking (`target` of `agent.spawn`)★: waking saves its registration and its session-id clearing separately, each only when it changes the entry (a launch that waits for its adapter saves once unchanged, to prove the store), so the second can be refused after the first was saved (ADR-0291 §3-9 partial success) — a retry gives the same result so releasing is fine.
 ///   A launch refusal of create-and-launch leaves the created agent so it comes out as `INTERNAL`, not `CONFLICT` (agent `create_and_start`).
 ///   A wake's launch refusal (blocked or raced, TRD S25 step 16) is a second such `CONFLICT` after a write: it
-///   records the last failure (and a race consumes an epoch) — releasing is still safe, a rerun gives the same answer.
+///   may record the last failure (and a race consumes an epoch) — releasing is still safe, a rerun gives the same answer.
 /// - **Everything else is held** — `INTERNAL`·`OUTCOME_UNKNOWN` fall here. The latter especially is a code that **states in its wording** "part may already have been applied" (`control::commands::drive_to_completion`).
 /// - **Empty-handed is released** — it is certain the table ran nothing ([`fold_local`] folds it into an `INTERNAL` reply but the decision looks at the table's outcome, not the reply).
 /// - **Death is held** — it is not known how far it got.
