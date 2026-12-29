@@ -3,8 +3,10 @@
 import type { ReactNode } from 'react'
 
 import { TextField } from '../../../components/ui/Field'
+import { SettingsField } from '../../../components/ui/SettingsParts'
 import { Spinner } from '../../../components/ui/Spinner'
 import { Switch } from '../../../components/ui/Switch'
+import { t } from '../../../i18n'
 import type { SettingFields } from '../settingSender'
 import type { SettingSend } from '../useSettingSend'
 import { ProblemText } from './peerUi'
@@ -47,10 +49,10 @@ export function SentField<F extends SettingFields>({
   error?: ReactNode
   noAnswer: 'pcLink.noAnswerName' | 'pcLink.noAnswerMethods'
   testId: string
+  id?: string
   width?: number
   placeholder?: string
   inputMode?: 'numeric'
-  'aria-label'?: string
   'aria-labelledby'?: string
   'aria-describedby'?: string
 }) {
@@ -68,5 +70,25 @@ export function SentField<F extends SettingFields>({
         if (e.key === 'Enter' && !(e.nativeEvent.isComposing || e.keyCode === 229)) control.commit()
       }}
     />
+  )
+}
+
+/** The address of a relay or lookup server; empty = the default one. */
+export function ServerField<F extends SettingFields>({ control, field, testId }: { control: SettingSend<F>; field: keyof F & string; testId: string }) {
+  return (
+    <SettingsField label={t('pcLink.serverAddress')} help={t('pcLink.serverHelp')} testId={testId}>
+      {({ id, helpId }) => (
+        <SentField
+          control={control}
+          field={field}
+          testId={testId}
+          noAnswer="pcLink.noAnswerMethods"
+          id={id}
+          aria-describedby={helpId}
+          width={290}
+          placeholder={t('pcLink.helperDefault')}
+        />
+      )}
+    </SettingsField>
   )
 }

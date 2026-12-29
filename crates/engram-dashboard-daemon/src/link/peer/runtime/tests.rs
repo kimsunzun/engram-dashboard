@@ -334,7 +334,7 @@ async fn the_switch_off_closes_the_links_and_on_reconnects() {
         a.snapshot().peers.iter().any(|p| p.peer.id == b_id),
         "the list stays"
     );
-    // Same network named off: the switch would turn it on, and this test runs no mDNS.
+    // Local network named off: the switch would turn it on, and this test runs no mDNS.
     a.patch_network(&NetworkPatch {
         enabled: Some(true),
         lan: Some(false),
@@ -696,7 +696,7 @@ fn a_dev_daemon_stays_on_this_machine_only_when_its_environment_asks_for_it() {
     }
 }
 
-/// ADR-0464 decision 3: the typed address only with External direct on; the last addresses with Same network or External direct on.
+/// ADR-0464 decision 3: the typed address only with External direct on; the last addresses with Local network or External direct on.
 #[test]
 fn a_dial_gives_the_typed_address_and_the_last_ones_by_the_methods_on() {
     let typed: SocketAddr = "203.0.113.5:47120".parse().unwrap();

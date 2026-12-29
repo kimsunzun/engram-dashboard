@@ -82,7 +82,7 @@ The emulator reaches the loopback of this PC as `10.0.2.2`. A debug daemon keeps
 3. On the phone: [Add PC], or Settings › PC connection, with the PC's ID and the address `10.0.2.2:47199`. By command: `node scripts/cdp.mjs eval "window.__engramCmd.run('phoneLink.setPc', { id: '<PC ID>', name: 'pc', address: '10.0.2.2:47199' })"`, `phoneLink.status`, `connection.status`.
 4. In the PC's app: Settings › PC connection, [Add] beside the phone's ID. By command, as the PC's app: `phone.add {"id": "<phone ID>", "name": "emulator"}`. An agent, so `engram.exe` too, is refused here (ADR-0553).
 
-Adding a PC turns Same network on in the app, and the emulator hands multicast on to the PC's network. Where that must not happen, close the way inside the emulator at every fresh boot, before the app starts (`adb root`, then an `iptables` rule on `OUTPUT` that lets only `10.0.2.0/24` through).
+Adding a PC turns Local network on in the app, and the emulator hands multicast on to the PC's network. Where that must not happen, close the way inside the emulator at every fresh boot, before the app starts (`adb root`, then an `iptables` rule on `OUTPUT` that lets only `10.0.2.0/24` through).
 
 ## What is not here
 

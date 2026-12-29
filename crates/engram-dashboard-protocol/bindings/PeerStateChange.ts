@@ -3,7 +3,11 @@
 /**
  * One line of what a request changes.
  */
-export type PeerStateChange = { label: string, 
+export type PeerStateChange = { 
+/**
+ * Empty where the title already says what changes.
+ */
+label: string, 
 /**
  * Absent = nothing to compare with; only what it will be.
  */

@@ -117,7 +117,7 @@ describe('RequestBody (ADR-0549)', () => {
     title_text: 'Agent “builder” wants to add a PC',
     changes: [
       { label: 'PC name', to: '"office"' },
-      { label: 'Same network', from: 'off', to: 'on' },
+      { label: 'Local network', from: 'off', to: 'on' },
     ],
     compare_id: groupId(ID),
     consequence: 'It may link to this PC.',
@@ -127,7 +127,7 @@ describe('RequestBody (ADR-0549)', () => {
 
   it('shows what changes, the whole ID to compare, what follows and the notes; the details only once opened', () => {
     render(<RequestBody request={fields} />)
-    expect(screen.getByTestId('peers-request-changes').textContent).toBe(`PC name "office"Same network off → on${groupId(ID)}`)
+    expect(screen.getByTestId('peers-request-changes').textContent).toBe(`PC name "office"Local network off → on${groupId(ID)}`)
     expect(screen.getByTestId('peers-request-compare-id').textContent).toBe(groupId(ID))
     expect(screen.getByText('It may link to this PC.')).toBeTruthy()
     expect(screen.getByText('It asks after mail from PC "laptop".')).toBeTruthy()
@@ -135,6 +135,18 @@ describe('RequestBody (ADR-0549)', () => {
     expect(screen.queryByTestId('peers-request-details')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: t('pcLink.details') }))
     expect(screen.getByTestId('peers-request-details').textContent).toBe('Request r1')
+  })
+
+  // jsdom measures nothing: what is checked is that the last line gives back no margin, which the popup's scroller would count as 2 px to scroll.
+  it('the closed details line keeps no negative margin below it', () => {
+    render(<RequestBody request={fields} />)
+    const margins = screen.getByRole('button', { name: t('pcLink.details') }).className.split(' ').filter(c => /^-?m[yb]-/.test(c))
+    expect(margins).toEqual(['-my-0.5', 'mb-0'])
+  })
+
+  it('a change without a label shows only its values', () => {
+    render(<RequestBody request={question({ title_text: 'Agent “builder” wants to rename the PC “laptop”', changes: [{ label: '', from: '"laptop"', to: '"office"' }] })} />)
+    expect(screen.getByTestId('peers-request-changes').textContent).toBe('"laptop" → "office"')
   })
 
   it('a daemon without the fields: its finished lines and who asks', () => {

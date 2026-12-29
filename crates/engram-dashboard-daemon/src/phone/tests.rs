@@ -612,6 +612,8 @@ fn no_blocking_body_starts_after_the_cut() {
         ("Kill", |manager| AgentCommand::Kill {
             agent_id: queued_seam::insert(manager, 1, Vec::new(), &[]),
             request_id: rid(),
+            unless_working: false,
+            epoch: None,
         }),
         ("SpawnByCwd", |_| AgentCommand::SpawnByCwd {
             cwd: "C:/work/adhoc".into(),

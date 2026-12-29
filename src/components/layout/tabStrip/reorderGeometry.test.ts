@@ -40,9 +40,9 @@ const EMPTY: StripBounds = { tabs: [], visible: [], lastVisible: -1 }
 const FOUR = stripOf([100, 100, 100, 100])
 /** Stage B — active (dragged tab) A · inactive I and in between (the shapes `layout.ts` produces). */
 const PHASE_B = stripOf([I, A, I, I])
-/** Overflow — after the three visible (A · I · I), the two hidden stand at their own width beyond the visible end 116 (116–148 · 148–180). */
+/** Overflow — after the three visible (A · I · I), the two hidden stand at their own width beyond the visible end 109 (109–141 · 141–173). */
 const OVERFLOW = stripOf([A, I, I, I, I], 3)
-/** Overflow · the dragged tab (active) is 4 beyond the end — the layout hides it but it is the dragged tab so it is counted as visible (hidden 3 = 96–128 · 4 = 128–180). */
+/** Overflow · the dragged tab (active) is 4 beyond the end — the layout hides it but it is the dragged tab so it is counted as visible (hidden 3 = 96–128 · 4 = 128–173). */
 const DRAGGED_HIDDEN = stripOf([I, I, I, I, A], 3, 4)
 
 describe('idealBounds — accumulated computed width of all tabs · visibility · last visible index', () => {
@@ -79,7 +79,7 @@ describe('dragAreaWidth — the measured width · if it cannot be measured the s
     { name: 'up to the empty place after the last tab (measured width is wide)', available: 500, B: FOUR, out: 500 },
     { name: 'measured width even if the tab width sum is wider (Chrome tab bar width ≤ usable width)', available: 300, B: FOUR, out: 300 },
     { name: 'measured width even if visible tabs fill the measured width', available: 100, B: OVERFLOW, out: 100 },
-    { name: 'measured width even when the dragged tab hidden by the layout is counted as visible (135, not 96 + 52 = 148)', available: 135, B: DRAGGED_HIDDEN, out: 135 },
+    { name: 'measured width even when the dragged tab hidden by the layout is counted as visible (135, not 96 + 45 = 141)', available: 135, B: DRAGGED_HIDDEN, out: 135 },
     { name: 'a fractional width as is', available: 450.5, B: FOUR, out: 450.5 },
     { name: 'unmeasurable (null) = tab width sum', available: null, B: FOUR, out: 400 },
     { name: 'unmeasurable · hidden tabs are not in the sum', available: null, B: OVERFLOW, out: A + 2 * I },
@@ -172,14 +172,14 @@ describe('insertionIndex — Chromium CalculateInsertionIndex', () => {
     { name: 'd=3 · in place', B: FOUR, d: 3, L: 251, out: 3 },
     { name: 'd=3 · very front', B: FOUR, d: 3, L: 0, out: 0 },
 
-    // ── different widths (stage B · dragged tab = active A, d=1) — k0 0 · k1 32 · k3 116 − 52 = 64 · k4 96 ──
+    // ── different widths (stage B · dragged tab = active A, d=1) — k0 0 · k1 32 · k3 109 − 45 = 64 · k4 96 ──
     { name: 'stage B · k1 · k3 center (48) tie → k1 = in place', B: PHASE_B, d: 1, L: 48, out: 1 },
     { name: 'stage B · past the center → k3 → 2', B: PHASE_B, d: 1, L: 48.5, out: 2 },
     { name: 'stage B · k3 · k4 center (80) tie → 2', B: PHASE_B, d: 1, L: 80, out: 2 },
     { name: 'stage B · k4 → 3', B: PHASE_B, d: 1, L: 81, out: 3 },
 
     // ── overflowing tab bar — hidden tabs are clipped to their own width · the last visible position ──
-    // OVERFLOW · d=0(A): k0 0 · k2 32 · k3 64 · k4 148 − 52 = 96 · k5 128.
+    // OVERFLOW · d=0(A): k0 0 · k2 32 · k3 64 · k4 141 − 45 = 96 · k5 128.
     { name: 'overflow · even if the candidate between hidden tabs (k4 → 3) wins it clips to the last visible index 2', B: OVERFLOW, d: 0, L: 93, out: 2 },
     { name: 'overflow · inside the visible range as is (k3 → 2)', B: OVERFLOW, d: 0, L: 64, out: 2 },
     { name: 'overflow · inside the visible range (k2 → 1)', B: OVERFLOW, d: 0, L: 40, out: 1 },
@@ -229,7 +229,7 @@ describe('reorderThreshold — round(current-position tab width ÷ 160 × 16)', 
   const CASES: { name: string; widths: number[]; to: number; out: number }[] = [
     { name: 'standard width = 16', widths: [160, 160], to: 1, out: 16 },
     { name: '100 → 10', widths: [100, 100], to: 0, out: 10 },
-    { name: 'active minimum A (52) → 5.2 → 5', widths: [A, I], to: 0, out: 5 },
+    { name: 'active minimum A (45) → 4.5 → 5', widths: [A, I], to: 0, out: 5 },
     { name: '45 → 4.5 → 5(.5 rounds up)', widths: [32, 45], to: 1, out: 5 },
     { name: 'inactive minimum I (32) → 3.2 → 3', widths: [A, I], to: 1, out: 3 },
     { name: 'uses the tab width at index to (not the width of the dragged tab)', widths: [A, I, I], to: 2, out: 3 },
@@ -303,7 +303,7 @@ describe('dropIndex · dropMarkerX — drop position · vertical line of another
   })
 
   it('a tab bar overflowed by hidden tabs clips at the position after the last visible head (R24)', () => {
-    // The three visible = 0–52 · 52–84 · 84–116 · the two hidden stand at 116–148 · 148–180 at their own width.
+    // The three visible = 0–45 · 45–77 · 77–109 · the two hidden stand at 109–141 · 141–173 at their own width.
     expect(dropIndex(OVERFLOW, 120, null)).toBe(3)
     expect(dropIndex(OVERFLOW, 160, null)).toBe(3)
     expect(dropMarkerX(OVERFLOW, 3, null)).toBe(A + 2 * I)

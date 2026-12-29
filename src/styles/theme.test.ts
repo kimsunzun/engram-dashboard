@@ -114,6 +114,7 @@ describe('surface, field and button tokens', () => {
     '--dialog-shadow',
     '--menu-shadow',
     '--card-shadow',
+    '--graph-node-shadow',
     '--field-border',
     '--on-accent',
     '--button-bg',
@@ -133,7 +134,7 @@ describe('surface, field and button tokens', () => {
 
   it('e-ink has no shadow and no scrim; a dialog is told apart by a 2px border', () => {
     const tokens = surfaceTokens('e-ink')
-    expect([tokens.get('--dialog-shadow'), tokens.get('--menu-shadow'), tokens.get('--card-shadow')]).toEqual(['none', 'none', 'none'])
+    expect([tokens.get('--dialog-shadow'), tokens.get('--menu-shadow'), tokens.get('--card-shadow'), tokens.get('--graph-node-shadow')]).toEqual(['none', 'none', 'none', 'none'])
     expect(tokens.get('--scrim')).toBe('transparent')
     expect(tokens.get('--dialog-border-width')).toBe('2px')
   })

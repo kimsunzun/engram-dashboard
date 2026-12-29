@@ -11,7 +11,7 @@ mod fake;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,21 +32,26 @@ use super::sweep::LaunchRoles;
 use super::turn::{FirstTurnEvidence, RESTART_AFTER};
 use super::worker::LinkGuest;
 use super::MARKER;
-use crate::backend::HarnessCallError;
+use crate::backend::{HarnessCallError, InputEncoder};
 use crate::inputs_pending::InputsPendingTable;
 use crate::launch::{
     notice_text, Notice, ACP_INSTRUCTIONS_DEFERRED, ACP_NO_SYSTEM_PROMPT,
     ACP_RESUMED_WITHOUT_HISTORY,
 };
+use crate::manager::{AgentManager, StopCondition, StopOutcome};
 use crate::output_core::{DoorSignal, OutputCore, QueuedWiring, TurnWiring};
+use crate::persistence::FileProfileStore;
+use crate::profile::ProfileRegistry;
 use crate::queued_input::QueuedInputs;
+use crate::session::AgentSession;
 use crate::session_id::SessionId;
+use crate::session_tracker::{SessionTracker, TrackerConfig};
 use crate::transport::{AgentTransport, LinkResolution};
 use crate::turn::TurnObservations;
 use crate::types::{
-    AgentId, AgentInfo, AgentStatus, CommandSpec, DropCause, InputEvent, InputOrigin, OutputEvent,
-    OutputFrame, OutputPayload, OutputSink, QueuedInputEvent, SinkError, SinkId, StatusSink,
-    ToolOutcome, TurnInput, TurnOutcome, TOKEN_ENV,
+    AgentId, AgentInfo, AgentStatus, BackendCaps, CommandSpec, DropCause, InputEvent, InputOrigin,
+    ModelCaps, OutputEvent, OutputFrame, OutputPayload, OutputSink, QueuedInputEvent, SessionCaps,
+    SinkError, SinkId, StatusSink, ToolOutcome, TurnInput, TurnOutcome, TOKEN_ENV,
 };
 use crate::usage::UsageObservation;
 
@@ -328,6 +333,25 @@ impl Harness {
         before_start: impl FnOnce(&AcpLink, &Arc<Attach>, &Arc<ManualClock>),
         guest: Option<Arc<Guest>>,
     ) -> Self {
+        let tables = (
+            Arc::new(TurnObservations::new()),
+            Arc::new(InputsPendingTable::new()),
+        );
+        let h = Self::publish(dir, script, binds, configure, guest, tables);
+        before_start(&h.link, &h.attach, &h.clock);
+        h.link.start(h.core.clone());
+        h
+    }
+
+    /// Everything of [`Self::start`] before the link's `start`, over these fact tables — a manager's own, for a test that goes through it.
+    fn publish(
+        dir: Scratch,
+        script: Script,
+        binds: bool,
+        configure: impl FnOnce(&mut AcpLaunch),
+        guest: Option<Arc<Guest>>,
+        (turns, pending): (Arc<TurnObservations>, Arc<InputsPendingTable>),
+    ) -> Self {
         script
             .record(&dir.path("record.jsonl"))
             .write_to(&dir.path("script.json"));
@@ -372,8 +396,6 @@ impl Harness {
         let (link, _pid) = open(launch, ports).expect("spawn the fake ACP agent");
 
         let id = AgentId::new_v4();
-        let turns = Arc::new(TurnObservations::new());
-        let pending = Arc::new(InputsPendingTable::new());
         turns.register(id, 1);
         pending.register(id, 1);
         let status = Arc::new(Status::default());
@@ -394,8 +416,6 @@ impl Harness {
         core.observe_turn_signal(DoorSignal::Progress);
         let held_at_publication = turns.is_in_turn(id, 1);
         let published_signal = turns.get(id, 1).map(|o| o.last_signal);
-        before_start(&link, &attach, &clock);
-        link.start(core.clone());
         Self {
             link,
             core,
@@ -1363,6 +1383,7 @@ fn mail_sent_while_the_handshake_waits_is_held_until_ready() {
         h.in_turn(),
         "the publication hold keeps the agent busy for mail"
     );
+    assert!(h.link.in_handshake());
     h.mail("M");
     assert_eq!(
         h.turn(|s| (s.phase == Phase::Handshake, s.turn.queued())),
@@ -4211,8 +4232,13 @@ fn caps_both() -> Value {
 
 /// The first adapter keeps the cancelled prompt open forever; a restarted one answers every prompt.
 fn restart_script(dir: &Scratch, caps: Value) -> Script {
+    then_restart(Script::new(), dir, caps)
+}
+
+/// [`restart_script`] behind the rules `script` has already: the first rule that matches answers.
+fn then_restart(script: Script, dir: &Scratch, caps: Value) -> Script {
     let first = dir.path("first-prompt");
-    Script::new()
+    script
         .on("initialize", vec![respond(initialize_result(caps))])
         .on("session/new", vec![respond(new_session_result("s"))])
         .on("session/resume", vec![respond(json!({}))])
@@ -4324,6 +4350,374 @@ fn a_restart_reopens_the_session_closes_the_hold_and_drops_the_old_adapters_late
     );
     assert_eq!(h.first_turns.lock().unwrap().len(), 1);
     assert_eq!(restarts_done(&h), 1);
+}
+
+/// What a stop's check asks the link (ADR-0576): a cancel hold is the cancelled turn still ending, a restart is a handshake.
+#[test]
+fn a_cancel_hold_is_no_handshake_and_a_restart_is_one_until_it_is_done() {
+    let dir = Scratch::new();
+    let script = restart_script(&dir, caps_both());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    assert!(!h.link.in_handshake());
+    let (entered, released) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    {
+        let (entered, released) = (entered.clone(), released.clone());
+        *sync::lock(&h.link.inner().seams.after_respawn) = Some(Box::new(move || {
+            entered.store(true, Ordering::SeqCst);
+            assert!(wait_until(GUARD, || released.load(Ordering::SeqCst)));
+        }));
+    }
+    h.user("A");
+    h.wait_events("the first turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    assert!(h.turn(|s| s.turn.holding()));
+    assert!(h.in_turn() && !h.link.in_handshake(), "the hold");
+
+    h.clock.advance(RESTART_AFTER);
+    assert!(wait_until(GUARD, || entered.load(Ordering::SeqCst)));
+    assert!(h.in_turn() && h.link.in_handshake(), "the restart");
+    released.store(true, Ordering::SeqCst);
+    assert!(wait_until(GUARD, || h.turn(|s| s.phase == Phase::Ready)));
+    assert!(!h.in_turn() && !h.link.in_handshake());
+}
+
+// ── What a stop loses, asked of the link (ADR-0576) ──────────────────────────────────
+
+/// A link in a session of a manager, so `stop_agent` judges it as in production.
+struct Stopping {
+    h: Harness,
+    manager: AgentManager,
+}
+
+impl Stopping {
+    /// Published, not started: the publication gap.
+    fn published(
+        dir: Scratch,
+        script: Script,
+        binds: bool,
+        configure: impl FnOnce(&mut AcpLaunch),
+    ) -> Self {
+        let store = FileProfileStore::new(dir.path("profiles"));
+        let tracker = TrackerConfig {
+            enabled: false,
+            poll_interval: Duration::from_secs(1),
+        };
+        let manager = AgentManager::new(
+            Arc::new(Status::default()),
+            Arc::new(ProfileRegistry::new(Arc::new(store))),
+            Arc::new(SessionTracker::new(tracker, Arc::new(|_, _| {}))),
+        );
+        let tables = (manager.turns(), manager.inputs_pending());
+        let h = Harness::publish(dir, script, binds, configure, None, tables);
+        manager.insert_test_session(Arc::new(AgentSession::new(
+            h.id,
+            PathBuf::from("."),
+            1,
+            80,
+            24,
+            Arc::new(AtomicU8::new(0)),
+            BackendCaps {
+                session: SessionCaps {
+                    resume: true,
+                    snapshot: false,
+                    cwd_env: false,
+                },
+                model: ModelCaps {
+                    select: false,
+                    temperature: false,
+                    max_tokens: false,
+                },
+            },
+            InputEncoder::TransportFramed,
+            true,
+            h.core.clone(),
+            Box::new(h.link.same_link()),
+        )));
+        Self { h, manager }
+    }
+
+    fn start(dir: Scratch, script: Script) -> Self {
+        let s = Self::published(dir, script, true, |_| {});
+        s.h.link.start(s.h.core.clone());
+        s.h.ready_and_idle();
+        s
+    }
+
+    fn take(&self, input: Option<InputOrigin>) {
+        if let Some(origin) = input {
+            self.h.input("waiting", origin);
+        }
+    }
+
+    fn stop(&self) -> StopOutcome {
+        let condition = StopCondition {
+            unless_working: true,
+            epoch: None,
+        };
+        self.manager.stop_agent(self.h.id, condition).unwrap()
+    }
+
+    fn assert_works(&self, what: &str) {
+        assert_eq!(self.stop(), StopOutcome::Working { epoch: 1 }, "{what}");
+        assert!(!retiring(self.h.link.inner()), "{what}: it was touched");
+    }
+
+    fn assert_stops(&self, what: &str) {
+        assert_eq!(self.stop(), StopOutcome::Stopped, "{what}");
+        assert!(retiring(self.h.link.inner()), "{what}: it was not stopped");
+    }
+
+    fn last_end_failed(&self) -> bool {
+        self.h.turns.get(self.h.id, 1).unwrap().last_end_failed
+    }
+}
+
+fn retiring(inner: &super::link::Inner) -> bool {
+    inner.retiring.load(Ordering::SeqCst)
+}
+
+/// A place a link thread is held at until `open` is set or the link is stopped.
+struct Held {
+    entered: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+}
+
+impl Held {
+    /// The first `pass` calls of the returned function go through.
+    fn after(pass: usize, h: &Harness) -> (Self, impl Fn() + Send + Sync + 'static) {
+        let held = Self {
+            entered: Arc::default(),
+            open: Arc::default(),
+        };
+        let (entered, open) = (held.entered.clone(), held.open.clone());
+        let (inner, calls) = (Arc::downgrade(h.link.inner()), AtomicUsize::new(0));
+        let hold = move || {
+            if calls.fetch_add(1, Ordering::SeqCst) < pass {
+                return;
+            }
+            entered.store(true, Ordering::SeqCst);
+            assert!(wait_until(GUARD, || open.load(Ordering::SeqCst)
+                || inner.upgrade().is_none_or(|i| retiring(&i))));
+        };
+        (held, hold)
+    }
+
+    fn wait_entered(&self) {
+        assert!(wait_until(GUARD, || self.entered.load(Ordering::SeqCst)));
+    }
+}
+
+const EITHER_INPUT: [InputOrigin; 2] = [InputOrigin::User, InputOrigin::Mail];
+
+#[test]
+fn a_stop_leaves_a_running_turn_and_ends_the_agent_after_it() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            wait_file(&gate),
+            respond(prompt_result("end_turn", Some((1, 1)))),
+        ],
+    );
+    let s = Stopping::start(dir, script);
+    s.h.user("A");
+    assert!(wait_until(GUARD, || s.h.in_turn()));
+    s.assert_works("in a turn");
+    // The hand-over reaches the turn table only after the link's own state changed, so the link answers for the turn too.
+    assert!(s.h.link.holds_work());
+
+    s.h.open_gate(&gate);
+    assert!(wait_until(GUARD, || !s.h.in_turn()));
+    s.assert_stops("the turn ended");
+}
+
+#[test]
+fn a_stop_leaves_an_input_the_link_took_before_its_waiting_list_says_so() {
+    for origin in EITHER_INPUT {
+        let dir = Scratch::new();
+        let script = Script::new()
+            .handshake(caps_load(), "s")
+            .on("session/prompt", ok_turn());
+        let s = Stopping::published(dir, script, true, |_| {});
+        s.take(Some(origin));
+        assert!(s.h.core.queued_inputs().lock().is_empty(), "premise");
+        s.assert_works(&format!("{origin:?} before its Queued"));
+    }
+}
+
+#[test]
+fn a_stop_leaves_an_input_in_the_writers_hand() {
+    for origin in EITHER_INPUT {
+        for writing in [false, true] {
+            let dir = Scratch::new();
+            let script = Script::new()
+                .handshake(caps_load(), "s")
+                .on("session/prompt", ok_turn());
+            let s = Stopping::start(dir, script);
+            let (held, hold) = Held::after(0, &s.h);
+            let seams = &s.h.link.inner().seams;
+            if writing {
+                *sync::lock(&seams.before_prompt_write) = Some(Box::new(move || {
+                    hold();
+                    Ok(())
+                }));
+            } else {
+                *sync::lock(&seams.on_reserved) = Some(Box::new(hold));
+            }
+            s.take(Some(origin));
+            held.wait_entered();
+            assert!(!s.h.in_turn(), "premise");
+            s.assert_works(&format!("{origin:?}, writing = {writing}"));
+        }
+    }
+}
+
+/// The turn table keeps the error until a clean end; the link lifts its halt at the next prompt.
+#[test]
+fn a_stop_leaves_the_prompt_after_a_cancelled_one_behind_a_failed_turn() {
+    let dir = Scratch::new();
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth("session/prompt", 1, vec![error(-32000, "boom")])
+        .on_nth(
+            "session/prompt",
+            2,
+            vec![
+                update(message_chunk(json!("old"))),
+                wait_for("session/cancel", 1),
+                respond_to("session/prompt", prompt_result("cancelled", None)),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let s = Stopping::start(dir, script);
+    let (held, hold) = Held::after(2, &s.h);
+    *sync::lock(&s.h.link.inner().seams.on_reserved) = Some(Box::new(hold));
+    s.h.user("fails");
+    s.h.wait_events("the failed end", |e| turn_ends(e).len() == 1);
+    s.h.user("cancelled");
+    s.h.wait_events("the second turn runs", |e| {
+        texts(e).contains(&"old".to_owned())
+    });
+    s.h.user("next");
+    s.h.link.interrupt().unwrap();
+    held.wait_entered();
+    assert!(s.last_end_failed() && !s.h.in_turn(), "premise");
+    s.assert_works("the hold closed, the next prompt is not handed over");
+}
+
+#[test]
+fn a_stop_during_a_restart_leaves_what_waits_behind_it_and_ends_an_agent_with_nothing_waiting() {
+    for after_failure in [false, true] {
+        for input in [None, Some(InputOrigin::User), Some(InputOrigin::Mail)] {
+            let what = format!("{input:?} waits, after a failed turn = {after_failure}");
+            let dir = Scratch::new();
+            let mut script = Script::new();
+            if after_failure {
+                script = script.on_nth("session/prompt", 1, vec![error(-32000, "boom")]);
+            }
+            let script = then_restart(script, &dir, caps_both());
+            let s = Stopping::start(dir, script);
+            let (held, hold) = Held::after(0, &s.h);
+            *sync::lock(&s.h.link.inner().seams.after_respawn) = Some(Box::new(hold));
+            if after_failure {
+                s.h.user("fails");
+                s.h.wait_events("the failed end", |e| turn_ends(e).len() == 1);
+            }
+            s.h.user("cancelled");
+            s.h.wait_events("the turn runs", |e| texts(e).contains(&"old".to_owned()));
+            s.take(input);
+            s.h.link.interrupt().unwrap();
+            s.h.wait_sent("session/cancel", 1);
+            assert!(s.h.turn(|st| st.turn.holding()), "premise");
+            s.assert_works(&format!("in the cancel hold; {what}"));
+
+            s.h.clock.advance(RESTART_AFTER);
+            held.wait_entered();
+            assert!(s.h.link.in_handshake(), "premise");
+            assert_eq!(s.last_end_failed(), after_failure, "premise");
+            if input.is_some() {
+                s.assert_works(&what);
+            } else {
+                s.assert_stops(&what);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_ends_an_agent_whose_inputs_wait_behind_a_halt() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![wait_file(&gate), error(-32000, "boom")],
+    );
+    let s = Stopping::start(dir, script);
+    s.h.user("fails");
+    s.h.wait_sent("session/prompt", 1);
+    for origin in EITHER_INPUT {
+        s.take(Some(origin));
+    }
+    s.h.open_gate(&gate);
+    s.h.wait_events("the failed end", |e| turn_ends(e).len() == 1);
+    assert_eq!(
+        s.h.turn(|st| (st.turn.is_halted(), st.turn.queued())),
+        (true, 2),
+        "premise"
+    );
+    s.assert_stops("the queue is halted");
+}
+
+#[test]
+fn a_stop_during_the_first_handshake_leaves_an_accepted_input_and_ends_an_agent_without_one() {
+    for input in [None, Some(InputOrigin::User), Some(InputOrigin::Mail)] {
+        let dir = Scratch::new();
+        let script = Script::new()
+            .handshake(caps_load(), "s")
+            .on("session/prompt", ok_turn());
+        let s = Stopping::published(dir, script, false, |l| l.chat.mcp = mcp("tok-1"));
+        s.h.link.start(s.h.core.clone());
+        assert!(wait_until(GUARD, || !s
+            .h
+            .attach
+            .asked
+            .lock()
+            .unwrap()
+            .is_empty()));
+        assert!(s.h.in_turn() && s.h.link.in_handshake(), "premise");
+        s.take(input);
+        if input.is_some() {
+            s.assert_works(&format!("{input:?}"));
+        } else {
+            s.assert_stops("nothing accepted");
+        }
+    }
+}
+
+#[test]
+fn an_input_left_behind_by_an_adapter_that_ended_is_no_work() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on("session/prompt", vec![wait_file(&gate), exit(3)]);
+    let s = Stopping::start(dir, script);
+    s.h.user("A");
+    s.h.wait_sent("session/prompt", 1);
+    s.h.user("B");
+    s.h.open_gate(&gate);
+    s.h.terminal_status();
+    assert_eq!(s.h.turn(|st| st.turn.queued()), 1, "premise");
+    assert!(!s.h.link.holds_work());
+    s.assert_stops("the agent ended");
 }
 
 #[test]

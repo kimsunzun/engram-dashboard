@@ -93,7 +93,7 @@ pub(crate) struct PhoneLinkPc {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub(crate) struct PhoneLinkMethods {
-    /// Same network.
+    /// Local network.
     pub lan: bool,
     pub relay_on: bool,
     /// `default` or a URL — kept while `relay_on` is off. The PC has to use the same one.
@@ -520,7 +520,7 @@ fn snapshot(
         EndpointView::Starting => (PhoneEndpointWord::Starting, None),
         EndpointView::Up { search_error } => {
             search_problem =
-                search_error.map(|why| format!("the same network could not be searched: {why}"));
+                search_error.map(|why| format!("the local network could not be searched: {why}"));
             (PhoneEndpointWord::Up, None)
         }
         EndpointView::Failed(why) => (PhoneEndpointWord::Failed, Some(why)),

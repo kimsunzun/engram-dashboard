@@ -72,7 +72,7 @@ declare_commands! {
     //   `popup` (ADR-0468). v4: `peer.ignore` (ADR-0506); the accept-new window (`peer.acceptNew`, `accept_new`, the `acceptNew` and
     //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`. v5: a request row's question in
     //   fields, `put_off` and `presentation` (ADR-0549), which `peer.approve` / `peer.deny` take back; `peer.deny` answers `put_off` for
-    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Same network on
+    //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Local network on
     //   (ADR-0548). v6: `phone.*` (ADR-0552, ADR-0553); `peer.list` carries `phone_access`, `phones` and `knocks[].kind`;
     //   a request row carries `takes_yes`.
     catalog_version: 6;
@@ -81,7 +81,7 @@ declare_commands! {
     struct PeerNetworkRow {
         /// Connect with other PCs.
         enabled: bool,
-        /// Same network.
+        /// Local network.
         lan: bool,
         relay_on: bool,
         /// default | a URL.
@@ -95,11 +95,11 @@ declare_commands! {
         lookup_on: bool,
         /// default | a URL.
         address_lookup: String,
-        /// This PC's name on the same network as set; absent = the computer name (also when a stored one breaks the name rules).
+        /// This PC's name on the local network as set; absent = the computer name (also when a stored one breaks the name rules).
         lan_name: Option<String>,
     }
 
-    /// An Engram PC on the same network — what it announces, unauthenticated.
+    /// An Engram PC on the local network — what it announces, unauthenticated.
     struct PeerNearbyRow {
         id: String,
         /// The name it announces (made visible, at most 63 bytes); absent = none.
@@ -152,13 +152,13 @@ declare_commands! {
         /// pc | phone.
         kind: String,
         id: String,
-        /// The name that PC announces on the same network, if it does (unauthenticated); never for a phone — the user names it when adding it.
+        /// The name that PC announces on the local network, if it does (unauthenticated); never for a phone — the user names it when adding it.
         name: Option<String>,
         count: u64,
         last_at_ms: i64,
     }
 
-    /// One line of what a request changes; `from` absent = nothing to compare with.
+    /// One line of what a request changes; `label` empty = the title says it, `from` absent = nothing to compare with.
     struct PeerChangeRow {
         label: String,
         from: Option<String>,
@@ -212,7 +212,7 @@ declare_commands! {
     }
 
     /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
-    /// its link state, warnings, agents and last link-up, the phones, PCs nearby on the same network, refused PCs and phones, requests
+    /// its link state, warnings, agents and last link-up, the phones, PCs nearby on the local network, refused PCs and phones, requests
     /// waiting for a human, and the actions a human must take. `--name` / `--id` narrow it to one PC (`--id` also to one phone);
     /// `--agents false` leaves the agent rows out.
     #[effect(Read)]
@@ -229,7 +229,7 @@ declare_commands! {
         id: Option<String>,
         addresses: Vec<String>,
         network: Option<PeerNetworkRow>,
-        /// This PC's name on the same network — `lan_name`, else the computer name, else `PC-` + the ID end; absent while the network
+        /// This PC's name on the local network — `lan_name`, else the computer name, else `PC-` + the ID end; absent while the network
         /// settings are not known, or while there is neither an ID nor a readable computer name.
         name: Option<String>,
         /// off | up | error.
@@ -240,7 +240,7 @@ declare_commands! {
         phone_access: bool,
         phones: Vec<PeerPhoneRow>,
         knocks: Vec<PeerKnockRow>,
-        /// Engram PCs on the same network, not listed here — empty unless the endpoint runs with Same network on and PCs may link.
+        /// Engram PCs on the local network, not listed here — empty unless the endpoint runs with Local network on and PCs may link.
         nearby: Vec<PeerNearbyRow>,
         requests: Vec<PeerRequestRow>,
         actions: Vec<String>,
@@ -295,14 +295,14 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Changes how this PC reaches others; absent fields keep their value. A method switched off keeps its value. `--enabled true` over a
-    /// switch that is off turns Same network on too unless `--lan` is given; if phones could connect without it, their connections restart.
+    /// switch that is off turns Local network on too unless `--lan` is given; if phones could connect without it, their connections restart.
     /// An agent's call only requests it.
     #[effect(Write)]
     #[since(1)]
     "peer.setNetwork" => args PeerSetNetworkArgs {
         /// Connect with other PCs.
         enabled: Option<bool>,
-        /// Same network.
+        /// Local network.
         lan: Option<bool>,
         relay_on: Option<bool>,
         /// default | an http(s) URL.
@@ -314,7 +314,7 @@ declare_commands! {
         lookup_on: Option<bool>,
         /// default | an http(s) URL.
         address_lookup: Option<String>,
-        /// This PC's name on the same network, or `default` (the computer name).
+        /// This PC's name on the local network, or `default` (the computer name).
         lan_name: Option<String>,
     } -> ok PeerSetNetworkOk {
         /// applied | requested.
@@ -475,7 +475,7 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Allows phones to connect, or not. Off closes every phone's connection at once and keeps the list; an agent may switch it off, only a
-    /// human on. On turns Same network on too, whatever connection methods are on; if it was off, the links to other
+    /// human on. On turns Local network on too, whatever connection methods are on; if it was off, the links to other
     /// PCs restart. A refused save of off is reported (`saved` false) and access stays off for this run.
     #[effect(Write)]
     #[since(6)]
@@ -667,7 +667,7 @@ impl PeerCommands {
                         && !before.lan
                         && patch.applied_to(&before).lan
                     {
-                        message.push_str("; the connections to phones restart, because Same network was turned on with it");
+                        message.push_str("; the connections to phones restart, because Local network was turned on with it");
                     }
                     Ok(PeerSetNetworkOk {
                         outcome: "applied".to_string(),
@@ -889,22 +889,33 @@ impl PeerCommands {
         }
     }
 
-    /// An agent's call: `None` = run the handler, `Some` = answered here (a pending request), `Err` = refused.
+    /// An agent's call: `None` = run the handler on `args`, `Some` = answered here (a pending request), `Err` = refused.
     fn gate(
         &self,
         name: &str,
-        args: &serde_json::Value,
+        args: &mut serde_json::Value,
         agent: &Requester,
     ) -> Result<Option<serde_json::Value>, CommandError> {
         let (change, snapshot) = match agent_policy(name) {
             Some(AgentPolicy::Open) => return Ok(None),
             Some(AgentPolicy::OpenUnlessRename) => {
-                let args: PeerEditArgs = parse(args)?;
-                if args.new_name.is_none() {
+                let asked: PeerEditArgs = parse(args)?;
+                if asked.new_name.is_none() {
                     return Ok(None);
                 }
                 let snapshot = running(&self.approvals)?.snapshot();
-                let (id, edit) = edit_of(args, &snapshot)?;
+                let (id, edit) = edit_of(asked, &snapshot)?;
+                let named_so = snapshot
+                    .peers
+                    .iter()
+                    .any(|row| row.peer.id == id && Some(&row.peer.name) == edit.name.as_ref());
+                if named_so {
+                    if let Some(given) = args.as_object_mut() {
+                        // ADR-0394: the handler reads the list again, so a name left in would undo a rename a person makes meanwhile — unasked.
+                        given.remove("new_name");
+                        return Ok(None);
+                    }
+                }
                 (Change::Edit { id, edit }, snapshot)
             }
             // One read of the state: the change is checked against it and the request is written from it.

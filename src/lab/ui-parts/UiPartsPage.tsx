@@ -152,7 +152,7 @@ function Settings() {
             description="Other PCs show this name"
             control={ids => <TextField aria-labelledby={ids.nameId} defaultValue="desk-home" />}
           />
-          <SettingsRow name="New ID key" description="Every other PC has to add this PC again" control={<Button danger>Create…</Button>} />
+          <SettingsRow name="New ID key" description="Every other PC has to add this PC again" control={<Button>Create…</Button>} />
         </SettingsGroup>
         <SettingsGroup title="Other PCs" action={<Button>Add PC</Button>}>
           <SettingsRow name="laptop" description="Connected" control={<RowMenu items={ROW_ITEMS} label="More actions for laptop" />} />

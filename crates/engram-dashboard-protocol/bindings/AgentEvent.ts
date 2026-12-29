@@ -5,6 +5,7 @@ import type { AgentProfile } from "./AgentProfile";
 import type { AgentStatus } from "./AgentStatus";
 import type { Capabilities } from "./Capabilities";
 import type { CommandListEntry } from "./CommandListEntry";
+import type { KillHeldReason } from "./KillHeldReason";
 import type { OutputChunk } from "./OutputChunk";
 import type { PeerAgents } from "./PeerAgents";
 import type { PeerState } from "./PeerState";
@@ -22,7 +23,7 @@ export type AgentEvent = { "Hello": { protocol_version: number, daemon_version: 
 /**
  * Daemon-wide capability (per-agent capability is in AgentInfo).
  */
-capabilities: Capabilities | null, } } | { "Ack": { request_id: RequestId, } } | { "SubscribeAck": { agent_id: string, action: SubscribeAction, current_epoch: number, oldest_seq: number, latest_seq: number, 
+capabilities: Capabilities | null, } } | { "Ack": { request_id: RequestId, } } | { "KillHeld": { request_id: RequestId, agent_id: string, reason: KillHeldReason, epoch: number, } } | { "SubscribeAck": { agent_id: string, action: SubscribeAction, current_epoch: number, oldest_seq: number, latest_seq: number, 
 /**
  * The head of this replay — the seq actually sent first. If nothing was sent, the next seq to issue for an empty ring,
  * or `after_seq+1` if there is no tail to resume. ★It is not the dedup basis (「the last seen seq」)★ — the view

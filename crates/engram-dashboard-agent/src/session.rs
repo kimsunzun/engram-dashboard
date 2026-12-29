@@ -503,6 +503,18 @@ impl AgentSession {
         (overlay_unconfirmed(rows, &unconfirmed), as_of_seq)
     }
 
+    /// Whether the link is in a handshake now ([`AgentTransport::in_handshake`]).
+    // ADR-0576
+    pub(crate) fn in_handshake(&self) -> bool {
+        self.transport.in_handshake()
+    }
+
+    /// Whether the link holds an accepted input it has yet to send or that has no response yet ([`AgentTransport::holds_work`]).
+    // ADR-0576
+    pub(crate) fn holds_work(&self) -> bool {
+        self.transport.holds_work()
+    }
+
     /// `true` = the size is another one now. ★One resize at a time★, the terminal's own included: of two that overlap, the size kept here would
     ///   otherwise not have to be the terminal's, and neither might see a change. ★The only way to a new size★ — one that goes past it leaves the
     ///   replay's list of sizes wrong (`OutputCore::record_pty_size`).

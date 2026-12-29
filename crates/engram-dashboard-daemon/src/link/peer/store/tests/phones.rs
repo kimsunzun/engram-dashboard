@@ -17,7 +17,7 @@ fn phones_on() -> NetworkPatch {
     }
 }
 
-/// The first switch-on of a fresh PC: the key is made, Same network goes on with it, PCs stay off, and all of it is in the file.
+/// The first switch-on of a fresh PC: the key is made, Local network goes on with it, PCs stay off, and all of it is in the file.
 #[test]
 fn the_first_switch_on_makes_the_identity_and_turns_same_network_on() {
     let dir = TempDir::new();

@@ -105,7 +105,7 @@ pub struct SlotZones {
     pub centre: RectCss,
 }
 
-/// Tab bar zone — `area` (base rectangle · viewport CSS px) widened up and down by [`STRIP_ZONE_PX`]. The base is decided by the webview (`tabStrip/measure.ts` `stripZoneArea`): horizontal = from the left of the first head to the right end of `+` (user decision 2026-10-26 · T-66 — only where tabs are is the tab bar zone · TRD S26-window-chrome §7-9) × vertical = the title row if the tab bar is inside it, else the tab bar row. The vertical decision is exactly Chrome's `DoesTabStripContain` (TDC#1461-1477 · `DoesRectContainVerticalPointExpanded` TDC#234).
+/// Tab bar zone — `area` (base rectangle · viewport CSS px) widened up and down by [`STRIP_ZONE_PX`]. The base is decided by the webview (`tabStrip/measure.ts` `stripZoneArea`): horizontal = from the left end of the tab bar, the empty 12 px before the first head included, to the right end of `+` (user decision 2026-10-26 · T-66 — the empty space right of `+` is not the zone · TRD S26-window-chrome §7-9) × vertical = the title row if the tab bar is inside it, else the tab bar row. The vertical decision is exactly Chrome's `DoesTabStripContain` (TDC#1461-1477 · `DoesRectContainVerticalPointExpanded` TDC#234).
 // ADR-0295
 pub fn strip_zone(area: RectCss) -> RectCss {
     RectCss {

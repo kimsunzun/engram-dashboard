@@ -678,6 +678,18 @@ describe('buttons per kind (the tab\'s, in their dialog form)', () => {
     expect(answerButtons().map(b => b.dataset.kind)).toEqual(['ordinary', 'ordinary'])
   })
 
+  // ui-rules R34: starting fresh leaves the saved identity where it is.
+  it('Start fresh is not red, armed or not', async () => {
+    render(<ApprovalPopup />)
+    push([system('adopt', { popup: true })])
+    const isRed = () => inPopup().getByTestId('peers-start-fresh').hasAttribute('data-danger')
+    expect(isRed()).toBe(false)
+    await pastHold()
+    await click(inPopup().getByTestId('peers-start-fresh'))
+    expect(inPopup().getByTestId('peers-start-fresh').textContent).toBe(t('peers.confirmAgain'))
+    expect(isRed()).toBe(false)
+  })
+
   it('Start fresh is behind its confirm — a second click no sooner than the hold', async () => {
     render(<ApprovalPopup />)
     push([system('adopt', { popup: true })])

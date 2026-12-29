@@ -3,7 +3,7 @@
 //   line or the focus), This PC (state word, system questions, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection
 //   methods.
 // ★It only shows the daemon's peer state and calls `peer.*` and `phone.*`★ through the `humanOnly` commands of `commands/peerCommands.ts` run by
-//   `runAsHuman` — every behaviour is the daemon's (that the switch turns Same network on, too); an agent does the same through the daemon's
+//   `runAsHuman` — every behaviour is the daemon's (that the switch turns Local network on, too); an agent does the same through the daemon's
 //   own `peer.*`, where its trust changes become requests.
 // ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and every `peers.*` action reads it again; the pushed state
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
@@ -14,7 +14,7 @@
 // ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
 // ★No [Save]★ (ADR-0548): the switch, the Name and each connection method are one control each, sent by the rules of `../settingSender.ts`. A
 //   method and its value go together when it is turned on; the master switch and the phones' go on only once the Name — turning on always announces
-//   it — and the values of the methods that are on landed. Same network turned on while one of them is on waits for the Name too.
+//   it — and the values of the methods that are on landed. Local network turned on while one of them is on waits for the Name too.
 // ★Waiting for the daemon★ (`docs/conventions/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each control is one lock
 //   group — a settings control still takes a newer value meanwhile, every other one (a request's answers, a knock row's [Add] and [Ignore],
 //   the new-ID-key confirm, each dialog, an entry's Remove — `removal.tsx`) is off while its own send waits. ★Every group joins the wait
@@ -32,7 +32,7 @@ import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
-import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { SettingsField, SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
@@ -70,7 +70,7 @@ import {
 } from './peerUi'
 import { PhonesSection } from './phones'
 import { AnnouncedName, endOf, sectionOf } from './rowParts'
-import { BusySwitch, SentField } from './settingControls'
+import { BusySwitch, SentField, ServerField } from './settingControls'
 
 /** Where a notice shows — next to what was acted on. */
 type Scope = 'requests' | 'system' | 'my' | 'key' | 'knocks' | 'phoneKnocks'
@@ -149,7 +149,7 @@ type MethodId = keyof typeof METHODS
 
 const METHOD_IDS = Object.keys(METHODS) as MethodId[]
 /**
- * The methods that start with the switch as their own switches show them. Not Same network: the daemon turns it on with the switch, whatever its
+ * The methods that start with the switch as their own switches show them. Not Local network: the daemon turns it on with the switch, whatever its
  * switch showed (ADR-0548 decision 5).
  */
 const AS_SHOWN = METHOD_IDS.filter(id => id !== 'lan')
@@ -205,7 +205,7 @@ function nameError(name: SettingSend<Network>): ReturnType<typeof pcNameError> {
 
 /**
  * What turns the link on: the Name and everything the screen shows of the methods, so that nothing another window or an agent changed meanwhile
- * starts unseen — each method's switch, and the value of each that is on. `lan` is left out: only then does the daemon turn Same network on
+ * starts unseen — each method's switch, and the value of each that is on. `lan` is left out: only then does the daemon turn Local network on
  * (ADR-0548 decision 5).
  */
 function turningOn({ methods, name }: Waited): Partial<Network> {
@@ -266,7 +266,7 @@ function useNetworkControls(state: PeerState | null) {
       while (name.sending()) await name.idle()
       if (superseded()) return NOT_SENT
       if (!mounted.current) {
-        console.warn('[pcLink] Same network was not turned on: its page went while it waited')
+        console.warn('[pcLink] Local network was not turned on: its page went while it waited')
         return NOT_SENT
       }
       if (linkOn() && !name.landed('lan_name')) {
@@ -509,8 +509,8 @@ function useDismissSettled({ dismissProblem }: SettingSend<Network>, settled: bo
 }
 
 /**
- * A switch that lets others link: PCs or phones. Its second line says what leaves this PC (ui-rules R32). ★What holds it back is said as it is now★: the line follows the
- * method or the Name it names, and goes once that has landed or, for a method's value, the method is off. ★It has a way out★: where only an on or off
+ * A switch that lets others link: PCs or phones. ★What holds it back is said as it is now★: the line follows the method or the Name it names, and
+ * goes once that has landed or, for a method's value, the method is off. ★It has a way out★: where only an on or off
  * did not land, a press made once the line could be read ([`HOLD_MS`] — not the second click of a double click) takes the method as the
  * screen shows it now; the send names it so. A value the daemon refused, or does not have for a method that is on, holds it still, and so
  * does the Name.
@@ -609,7 +609,7 @@ function SwitchSection({ state, controls }: { state: PeerState; controls: Networ
         lines={
           <>
             <div>{t('pcLink.switchLine')}</div>
-            <div>{t('pcLink.switchExposes')}</div>
+            <div>{t('pcLink.switchHow')}</div>
           </>
         }
         // With only the phones' switch on, the endpoint is theirs and its row says it.
@@ -632,7 +632,7 @@ function PhoneAccessSwitch({ state, controls }: { state: PeerState; controls: Ne
       lines={
         <>
           <div>{t('phones.accessLine')}</div>
-          <div>{t('pcLink.switchExposes')}</div>
+          <div>{t('phones.accessExposes')}</div>
         </>
       }
       linkError={state.phone_access === true ? endpointError(state) : null}
@@ -719,8 +719,8 @@ function MethodRow({
   description: ReactNode
   /** Instead of the control's own problem. */
   error?: ReactNode
-  /** The value's field, tied to the row's name. */
-  children?: (nameId: string) => ReactNode
+  /** The value's field. */
+  children?: ReactNode
 }) {
   const { on, value }: MethodSpec = METHODS[id]
   const { problem } = control
@@ -745,14 +745,14 @@ function MethodRow({
         />
       )}
     >
-      {children && (ids => children(ids.nameId))}
+      {children}
     </SettingsRow>
   )
 }
 
 /**
  * The connection methods (ADR-0463 d2: one switched off keeps its value, so the values stay editable whatever the switches say). A change
- * of a method that is on restarts this PC's link. What the Name holds back at Same network is said as it is now, as at the master switch.
+ * of a method that is on restarts this PC's link. What the Name holds back at Local network is said as it is now, as at the master switch.
  */
 function MethodsSection({ network, controls }: { network: PeerStateNetwork; controls: NetworkControls }) {
   const { methods, name, master, phones } = controls
@@ -760,19 +760,6 @@ function MethodsSection({ network, controls }: { network: PeerStateNetwork; cont
   const phonesOn = phones.shown('phone_access') === true
   const nameHolds = (master.shown('enabled') === true || phonesOn) && !name.landed('lan_name')
   useDismissSettled(methods.lan, lanHeld && !nameHolds)
-  // The port sits where `{n}` is in "Port {n}", so the words keep each language's order.
-  const [portBefore, portAfter] = t('pcLink.port', { n: '\0' }).split('\0')
-  const url = (id: 'relay' | 'lookup', field: 'relay' | 'address_lookup') => (nameId: string) => (
-    <SentField
-      control={methods[id]}
-      field={field}
-      testId={`pc-${id}-value`}
-      noAnswer="pcLink.noAnswerMethods"
-      aria-labelledby={nameId}
-      width={290}
-      placeholder={t('pcLink.helperDefault')}
-    />
-  )
   return (
     <SettingsGroup title={t('pcLink.methods')} testId="pc-methods" note={t('pcLink.methodsNote')}>
       <MethodRow
@@ -793,28 +780,41 @@ function MethodsSection({ network, controls }: { network: PeerStateNetwork; cont
           </>
         }
       >
-        {url('relay', 'relay')}
+        <ServerField control={methods.relay} field="relay" testId="pc-relay-value" />
       </MethodRow>
       <MethodRow id="direct" control={methods.direct} name={t('pcLink.methodDirect')} description={t('pcLink.descDirect')}>
-        {() => (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {portBefore.trim() !== '' && <span>{portBefore.trim()}</span>}
+        <SettingsField
+          label={t('pcLink.port')}
+          help={t('pcLink.portHelp', { port: String(network.port ?? network.listen_port) })}
+          testId="pc-port-value"
+        >
+          {({ id, helpId }) => (
             <SentField
               control={methods.direct}
               field="port"
               testId="pc-port-value"
               noAnswer="pcLink.noAnswerMethods"
-              aria-label={t('pcLink.port', { n: '' }).trim()}
+              id={id}
+              aria-describedby={helpId}
               inputMode="numeric"
               width={methods.direct.problem === null ? 80 : 290}
               placeholder={String(network.listen_port)}
             />
-            {portAfter.trim() !== '' && <span>{portAfter.trim()}</span>}
-          </div>
-        )}
+          )}
+        </SettingsField>
       </MethodRow>
-      <MethodRow id="lookup" control={methods.lookup} name={t('pcLink.methodLookup')} description={t('pcLink.descLookup')}>
-        {url('lookup', 'address_lookup')}
+      <MethodRow
+        id="lookup"
+        control={methods.lookup}
+        name={t('pcLink.methodLookup')}
+        description={
+          <>
+            <div>{t('pcLink.descLookup')}</div>
+            <div>{t('pcLink.descLookupExposes')}</div>
+          </>
+        }
+      >
+        <ServerField control={methods.lookup} field="address_lookup" testId="pc-lookup-value" />
       </MethodRow>
     </SettingsGroup>
   )
@@ -859,7 +859,7 @@ function NewKeyRow({
         name={t('pcLink.newKey')}
         description={t('pcLink.newKeyLine')}
         control={
-          <Button danger testId="pc-new-key" disabled={wait.waiting} onClick={() => setAsking(true)}>
+          <Button testId="pc-new-key" disabled={wait.waiting} onClick={() => setAsking(true)}>
             {t('pcLink.newKeyButton')}
           </Button>
         }
@@ -872,7 +872,6 @@ function NewKeyRow({
           title={t('pcLink.newKeyTitle')}
           body={t('pcLink.newKeyBody')}
           confirmLabel={t('pcLink.newKeyConfirm')}
-          danger
           onAnswer={answer => (answer === 'confirm' ? void make() : close())}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />

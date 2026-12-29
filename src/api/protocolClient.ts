@@ -31,6 +31,7 @@ import type {
   AgentClient,
   BusCommands,
   ConnectionState,
+  HeldStop,
   OutputChunk,
   OutputSubscription,
   QueuedInputListing,
@@ -40,6 +41,7 @@ import type {
   RuntimeReading,
   PeerCommandName,
   SpawnAnswer,
+  StopCondition,
   UsageSnapshotPull,
   ViewOutputState,
   ViewPhase,
@@ -751,6 +753,13 @@ export class ProtocolClient implements AgentClient {
       this.resolvePending((msg.Ack as { request_id: string }).request_id, undefined)
       return
     }
+    // ADR-0576: the other answer of `killAgent` — without this branch that promise never settles.
+    if ('KillHeld' in msg) {
+      const k = msg.KillHeld as HeldStop & { request_id: string }
+      const held: HeldStop = { reason: k.reason, epoch: k.epoch }
+      this.resolvePending(k.request_id, held)
+      return
+    }
     if ('Created' in msg) {
       const c = msg.Created as { request_id: string; profile: AgentProfile }
       this.resolvePending(c.request_id, c.profile)
@@ -1134,8 +1143,15 @@ export class ProtocolClient implements AgentClient {
       SpawnByCwd: { cwd, launch: harnessLaunch(harness, mode, []), request_id, delivery: 'PopupAcknowledged' },
     }))
   }
-  killAgent(agentId: string): Promise<void> {
-    return this.sendCommand<void>((request_id) => ({ Kill: { agent_id: agentId, request_id } }))
+  killAgent(agentId: string, { unlessWorking, epoch }: StopCondition = {}): Promise<HeldStop | undefined> {
+    return this.sendCommand<HeldStop | undefined>((request_id): WireCommand => ({
+      Kill: {
+        agent_id: agentId,
+        request_id,
+        ...(unlessWorking ? { unless_working: true } : {}),
+        ...(epoch === undefined ? {} : { epoch }),
+      },
+    }))
   }
   interruptAgent(agentId: string): Promise<void> {
     return this.sendCommand<void>((request_id) => ({

@@ -73,7 +73,7 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     expect(screenCommand.run.mock.calls).toEqual([['libraryView.reveal', { path: 'team/a.yaml', preset: true }]])
   })
 
-  it('[Save All] is the main button, [Discard All] an ordinary one in red (ui-rules R34)', async () => {
+  it('[Save All] is the main button, [Discard All] an ordinary one without red: it opens the question (ui-rules R34)', async () => {
     dirty('team/a.yaml')
     render(<UnsavedDrafts daemonId="d" />)
     await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
@@ -83,7 +83,7 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
       return { kind, danger: danger !== undefined }
     }
     expect(look('Save All')).toEqual({ kind: 'main', danger: false })
-    expect(look('Discard All')).toEqual({ kind: 'ordinary', danger: true })
+    expect(look('Discard All')).toEqual({ kind: 'ordinary', danger: false })
   })
 
   it('Back closes the list and puts the focus back on its button', async () => {

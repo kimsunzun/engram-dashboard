@@ -5,25 +5,38 @@
 /** Width of one head when there is room (`S`, CSS px, `border-box` — padding · border included): our scale of Chrome `TabStyle::GetStandardWidth()` (256 dp). */
 export const TAB_STANDARD_W = 160
 
-/** Circle diameter of the close (×) · new tab (+) buttons (CSS px — ADR-0298 decision 5). The active minimum width holds the × circle, so it lives here (`TabBar.tsx` draws with it). */
-export const TAB_BUTTON_SIZE = 22
+/** Empty width left of the first head (CSS px) — the active first tab's left flare is drawn in it (`TabBar.tsx` root). The tab bar row starts after it, so x 0 of the row is still the left of the first head. */
+// ADR-0572
+export const TAB_STRIP_INSET = 12
 
-/** Gap before the `+` circle (CSS px) so it does not touch the separator (±2.5) straddling the last head's right edge. `+` box width = this gap + `TAB_BUTTON_SIZE` (`TabBar.tsx` `ADD_STYLE` · minimum window width `titleRow/metrics.ts`). */
+/** Circle diameter of the buttons in a head (CSS px): close (×), and the one that shows all slots of the tab again (ADR-0574). The active minimum width holds the close button. */
+// ADR-0572
+export const TAB_CLOSE_SIZE = 22
+
+/** Circle diameter of the new tab (+) button (CSS px — Chrome `kButtonSize`). */
+// ADR-0572
+export const TAB_ADD_SIZE = 28
+
+/** Gap before the `+` circle (CSS px) so it does not touch the separator (±2.5) straddling the last head's right edge. `+` box width = this gap + `TAB_ADD_SIZE` (`TabBar.tsx` `ADD_STYLE` · minimum window width `titleRow/metrics.ts`). */
 export const TAB_ADD_GAP = 4
 
-/** Left and right padding of the head content area (CSS px — `HEAD_CONTENT` of `TabBar.tsx`). */
-export const TAB_HEAD_PAD = 12
+/** Left padding of the head content area (CSS px — `HEAD_CONTENT` of `TabBar.tsx`). */
+export const TAB_HEAD_PAD_LEFT = 12
+
+/** Right padding of the head content area (CSS px) — with it the × glyph inside its circle, not the circle, ends 12 px from the head's edge. */
+// ADR-0572
+export const TAB_HEAD_PAD_RIGHT = 5
 
 /** Gap between the name and × in the head content area (CSS px — `HEAD_CONTENT` of `TabBar.tsx`). */
 export const TAB_HEAD_GAP = 6
 
 /** Minimum width of an active head (`A`) = the width in which the close button fits (Chrome `GetMinimumActiveWidth()`): left padding + name 0 + gap + close circle + right padding (ADR-0298 decision 5; the head has no border). */
-export const TAB_MIN_ACTIVE_W = TAB_HEAD_PAD + 0 + TAB_HEAD_GAP + TAB_BUTTON_SIZE + TAB_HEAD_PAD
+export const TAB_MIN_ACTIVE_W = TAB_HEAD_PAD_LEFT + 0 + TAB_HEAD_GAP + TAB_CLOSE_SIZE + TAB_HEAD_PAD_RIGHT
 
-/** Width in which the button that shows all slots of the tab again fits too, before the close button (ADR-0574) — our own: Chrome has no such button. */
-export const TAB_EXPANDED_W = TAB_MIN_ACTIVE_W + TAB_HEAD_GAP + TAB_BUTTON_SIZE
+/** Width in which the button that shows all slots of the tab again fits too, before the close button and as large as it (ADR-0574) — our own: Chrome has no such button. */
+export const TAB_EXPANDED_W = TAB_MIN_ACTIVE_W + TAB_HEAD_GAP + TAB_CLOSE_SIZE
 
-/** Minimum width of an inactive head (`I`) = Chrome `GetMinimumInactiveWidth()` ≈ 32 dp: only the name field left after removing left/right padding (`TAB_HEAD_PAD` × 2); the close button does not fit (a head narrower than `A` hides it). */
+/** Minimum width of an inactive head (`I`) = Chrome `GetMinimumInactiveWidth()` ≈ 32 dp: only the name field left between the two paddings; the close button does not fit (a head narrower than `A` hides it). */
 export const TAB_MIN_INACTIVE_W = 32
 
 export interface TabStripLayout {

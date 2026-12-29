@@ -534,6 +534,8 @@ describe('detach built-in/presets/default.yaml — the confirmation (ADR-0498 d2
     expect(dialog.textContent).toContain('The agent loses the Engram guide, Engram messages and the control channel.')
     expect(dialog.textContent).toContain('Do not ask me again')
     expect(screen.getByTestId('detach-default-confirm').textContent).toBe('Detach')
+    // ui-rules R34: it can be attached again.
+    expect(screen.getByTestId('detach-default-confirm').hasAttribute('data-danger')).toBe(false)
     fireEvent.click(screen.getByTestId('detach-default-cancel'))
     await advance()
     expect(screen.queryByRole('alertdialog')).toBeNull()
