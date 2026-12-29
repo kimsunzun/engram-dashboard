@@ -1,6 +1,6 @@
 # TRD — a letter waits until claude's terminal takes input
 
-- Status: v3, 2026-12-30 · Canonical ADRs: ADR-0579 (the reader), ADR-0104 · ADR-0113 · ADR-0231 (when mail waits), ADR-0116 decision 7 (terminals have no idle gate)
+- Status: v3, 2026-12-30 · Implemented · Canonical ADRs: ADR-0579 (the reader), ADR-0104 · ADR-0113 · ADR-0231 (when mail waits), ADR-0116 decision 7 (terminals have no idle gate)
 - Tracking: T-28 · Measured: `docs/research/claude-ready-for-a-letter-2026-12-29.md`
 
 ## 1. What and why
@@ -83,7 +83,7 @@ One. Coding, code review `full`, QA = affected set, both lanes, one app scene (a
 
 One ADR after the review: the fact `starting` and its two evidences, no clock, the write bound to the incarnation, codex left out. It amends ADR-0116 decision 7, ADR-0579 decisions 3 and 4, ADR-0438 decision 6 (list of host mechanisms), ADR-0104 (immediate injection without a turn signal) and ADR-0231 (what busy means). The write bound to the incarnation goes against the wording of ADR-0089 ("epoch pinning" rejected), ADR-0086 §F5 and ADR-0111 decision 6 ("discard the epoch binding"), not against their reason: they feared loss in a restart, and here the letter goes back to the queue and reaches the new incarnation. The address stays the agent. Comments that say the old rule go with the code: the heads of `working_report.rs` ("advice only") and `busy.rs` ("without asking this gate"), `holds_work` in `transport/mod.rs`, "do not revive `inject_if_epoch`" in `service/types.rs`, the doc of `write_stdin_observed_if_epoch`, and what `send.rs` says about the dormant row and about who rings.
 
-Tracking, not part of this: a letter sent while codex shows a start question can answer it, as today.
+Tracking, not part of this: T-389.
 
 ## 10. Review record
 
