@@ -21,6 +21,12 @@ export interface SlotMenuCtx {
   expanded?: boolean
   /** It is the tab's only slot. */
   alone?: boolean
+  /**
+   * The slot shows a terminal: whether text is selected in it, and whether a paste would reach a program now. As they were when the menu opened, not
+   * followed after that. Absent = it shows none: a chat, the DOM view, any other content.
+   */
+  // ADR-0584
+  terminal?: { selected: boolean; takesPaste: boolean }
 }
 
 /**
@@ -38,13 +44,15 @@ export interface SlotMenuItem {
   title?: () => string
   /** The row's text when it follows the slot's state; omitted = the command's title. Same rule as `checked` (★reads only ctx★). Not for containers. */
   label?: (ctx: SlotMenuCtx) => string
-  /** Sort axis 1 — 'content' before 'slot-ops' (GROUP_ORDER). */
+  /** Sort axis 1 — `GROUP_ORDER`. */
   group: string
   order: number
   /** ADR-0065 exclusion — hides the item in slots of the listed content types (subtraction only, not an allowlist). E.g. `['empty']` keeps the '*' registration but drops it from empty slots. */
   hideOn?: SlotContent['type'][]
   /** ADR-0065 · ADR-0514 submenu children — execution items, or containers down to the second submenu level. Present → container. */
   children?: SlotMenuItem[]
+  /** False → left out, at the top level only. Same rule as `checked` (★reads only ctx★), for what the content type does not tell (`hideOn`). */
+  shown?: (ctx: SlotMenuCtx) => boolean
   /**
    * Toggle ☑ (renderer = `menuitemcheckbox`); not for containers. ★Reads only ctx, never the store★ (ADR-0064) — the title is fixed at build time, so ctx is the only state carrier.
    */
@@ -74,9 +82,11 @@ export interface ResolvedSlotMenuItem {
 }
 
 // ★Group render order★ (ADR-0064 §5): 'content' above 'slot-ops'. Unlisted groups sort last by name — add a new group here to fix its order.
+// ADR-0584: 'clipboard' first
 const GROUP_ORDER: Record<string, number> = {
-  content: 0,
-  'slot-ops': 1,
+  clipboard: 0,
+  content: 1,
+  'slot-ops': 2,
 }
 
 function groupRank(group: string): number {
@@ -220,6 +230,18 @@ function resolveContainer(item: SlotMenuItem, contentType: SlotContent['type'], 
   }
 }
 
+/** A verdict that throws leaves the item out: it runs while the menu is drawn, as `resolveRunnable` does. */
+function isShown(item: SlotMenuItem, ctx: SlotMenuCtx | undefined): boolean {
+  if (!item.shown) return true
+  if (!ctx) return false
+  try {
+    return item.shown(ctx)
+  } catch (err) {
+    console.error(`[slotMenu] shown verdict failed — leaving "${itemKey(item)}" out:`, err)
+    return false
+  }
+}
+
 /**
  * Contributions for contentType ∪ '*', sorted, resolved against the registry.
  * ★Order is independent of registration order★ (ADR-0064): (GROUP_ORDER rank, order), ties by key — no wobble from import/HMR order.
@@ -228,12 +250,13 @@ function resolveContainer(item: SlotMenuItem, contentType: SlotContent['type'], 
  * ★dedupe (FIX-2)★: same key from '*' and contentType → keep the first in final order (defensive; content sorts before slot-ops).
  * ★fail-loud but crash-free (FIX-1)★: unregistered commandId or shape violation → console.error + skip, never throw.
  * separatorBefore: true on the first item of each new group (not the very first).
+ * `ctx` = the open menu's; without it an item that needs it to say whether it is `shown` is left out.
  */
-export function buildSlotMenu(contentType: SlotContent['type']): ResolvedSlotMenuItem[] {
+export function buildSlotMenu(contentType: SlotContent['type'], ctx?: SlotMenuCtx): ResolvedSlotMenuItem[] {
   const merged: SlotMenuItem[] = [...(contributions.get('*') ?? []), ...(contributions.get(contentType) ?? [])]
 
   const phone = isPhone()
-  const visible = merged.filter(item => !(item.hideOn?.includes(contentType) ?? false) && !(phone && item.pcOnly))
+  const visible = merged.filter(item => !(item.hideOn?.includes(contentType) ?? false) && !(phone && item.pcOnly) && isShown(item, ctx))
 
   const sorted = visible.slice().sort(compareItems)
 

@@ -258,6 +258,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-29 | [terminal-copy-paste](terminal-copy-paste-2026-12-29.md) | How do VS Code and Windows Terminal copy and paste in a terminal, and what do xterm.js, WebView2 and the shells do under it? | Ctrl+C copies with a selection; several lines ask only without bracketed paste; PowerShell gets 0x16; xterm 6.0.0 does not clean ESC in a bracket. |
 | 2026-12-20 | [popup-escape-conventions](popup-escape-conventions-2026-12-20.md) | Should Esc close a non-modal popup when focus is outside? | Yes by convention; recommends a global keymap row active while the popup is open, after focused-area rows. |
 | 2026-12-17 | [error-message-wording](error-message-wording-2026-12-17.md) | How should localized daemon error messages be worded? | Plain localized 'couldn't ... try again' sentences; raw codes and daemon detail go to logs or a muted secondary line. |
 | 2026-12-14 | [pc-link-copy](pc-link-copy-2026-12-14.md) | What English and Korean copy should the PC connection tab use? | No conclusion stated; holds per-key string changes citing conventions, such as dropping 'pair' and 'PC link'. |

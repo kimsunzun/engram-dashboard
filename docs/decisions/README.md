@@ -630,3 +630,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0581](0581-a-delete-in-the-library-always-asks-with-its-consequences.md) | A delete in the library always asks with its consequences, over paths fixed at the press; library.deletePlan answers them without deleting | Accepted |
 | [0582](0582-a-start-refused-by-what-the-roster-summary-finds-itself-is.md) | A start refused by what the roster summary finds itself is not recorded as a failure | Accepted (partly replaced by ADR-0583: decision 1 and decision 2 for the refusal before it and for a launch from the bus) |
 | [0583](0583-a-start-whose-working-folder-is-not-there-is-refused-and.md) | A start whose working folder is not there is refused, and every refused start keeps its reason | Accepted |
+| [0584](0584-copy-and-paste-in-a-terminal-follow-vs-code-every-pasted.md) | Copy and paste in a terminal follow VS Code, every pasted text is cleaned, and paste stays the person's | Accepted |

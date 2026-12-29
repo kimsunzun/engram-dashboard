@@ -1,6 +1,6 @@
 # TRD - copy and paste in a terminal (S90 item 8, part 6)
 
-- Status: draft 3 · 2026-12-29 · ADR-0568 (the bar for a key; VS Code decides where products differ), ADR-0505, 0526 (keymap), 0513 (hidden confirmations), 0055 (LLM control), 0576 (none of its rules change)
+- Status: Implemented · 2026-12-30 · ADR-0584 · ADR-0568 (the bar for a key; VS Code decides where products differ), ADR-0505, 0526 (keymap), 0513 (hidden confirmations), 0055 (LLM control), 0576 (none of its rules change)
 - Sources: F = the fact search of 2026-12-29 (to be saved as `docs/research/terminal-copy-paste-2026-12-29.md` with this TRD); R = `focus-zoom-fullscreen-2026-12-28.md` F, `shortcut-precedents-2026-12-28.md` i. VS Code and Windows Terminal were read in source, nothing was run but the four shells of F 6.
 
 ## 1. What is wrong today
@@ -32,7 +32,7 @@ In a terminal Ctrl+C always interrupts, also with text selected, so nothing can 
 15. The slot menu of a terminal starts with **Copy** (dimmed without a selection) and **Paste**, with their keys, in a group of their own (VS Code: Copy, Paste). For it the menu gets a `shown(ctx)` field and `SlotMenuCtx` the facts "a terminal is shown" (not a chat or DOM view), "has a selection", "input off", and the group its place in `GROUP_ORDER`. A right press keeps opening the menu (the app's rule; both products paste on it by default: not taken over). Select All, copy on selection, Copy as HTML: not in this piece.
 
 ### An LLM
-16. An agent's run of either is refused with a reason that names the daemon's way to read a terminal and to write into it (`run` looks at `context.human`; `humanOnly` would also refuse a person's own row, which copy must allow, ADR-0528 decision 4). For paste `noKeyRows` stands beside it (decision 5). The clipboard may hold a password. Recorded as an exception by ADR and in `llm-command-conventions.md`.
+16. An agent's run of either is refused with a reason that names what it has instead (`__ENGRAM_AGENT__.getSnapshot` and `writeStdin` inside a window; the CLI and the bus have none) (`run` looks at `context.human`; `humanOnly` would also refuse a person's own row, which copy must allow, ADR-0528 decision 4). For paste `noKeyRows` stands beside it (decision 5). The clipboard may hold a password. Recorded as an exception by ADR and in `llm-command-conventions.md`.
 
 ## 3. Boundaries
 Page: `TerminalSlot.tsx`, a new `src/components/slot/terminal/` part for the paste rule (pure function: text, mode, shell, place → send / ask / 0x16), `src/commands/terminalCommands.ts`, `keybindings.ts` (decision 12), slot menu context, `confirmHidden.ts`, `en.ts` / `ko.ts`. Shell: `settings/registry.rs` (the id), the plugin and its capability (decision 13). Agent crate: `output_core.rs` (the mode at the ring's oldest item, decision 8). `prompts/engram-help.md`: the id.

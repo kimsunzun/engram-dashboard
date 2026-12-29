@@ -7,7 +7,7 @@ import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { __resetRegistryForTest, register, type RunContext } from './registry'
-import { handleKeydown, installKeybindings, pauseKeybindings } from './keybindings'
+import { handleKeydown, heldKeyIsUnbound, installKeybindings, pauseKeybindings } from './keybindings'
 import { useThemeStore } from '../store/themeStore'
 
 let dispose: (() => void) | null = null
@@ -529,6 +529,39 @@ describe('installKeybindings — user rows from the keybindings file', () => {
     f.set(snap)
     f.set(snap)
     expect(warn.mock.calls.filter(c => String(c[0]).startsWith('[keymap]'))).toHaveLength(1)
+  })
+})
+
+// ADR-0584
+describe('a key the browser answers itself', () => {
+  it('keepsDefault: the command runs and the key goes no further, but its default stays', () => {
+    const spy = vi.fn()
+    register({ id: 'tab.next', title: () => 'next', keepsDefault: true, run: spy })
+    install()
+    const input = document.body.appendChild(document.createElement('input'))
+    const reached = vi.fn()
+    input.addEventListener('keydown', reached)
+    expect(fire(input).defaultPrevented).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(reached).not.toHaveBeenCalled()
+  })
+
+  it('heldKeyIsUnbound: from the press that met an unbind row, its repeats too, to the release or the next press', () => {
+    register({ id: 'tab.next', title: () => 'next', run: () => {} })
+    install(fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: null }] }).client)
+    const k = { key: 'k', code: 'KeyK', ctrlKey: true }
+    const tab = { key: 'Tab', code: 'Tab', ctrlKey: true }
+    fire(document.body, k)
+    expect(heldKeyIsUnbound()).toBe(false)
+    fire(document.body)
+    expect(heldKeyIsUnbound()).toBe(true)
+    fire(document.body, { ...tab, repeat: true })
+    expect(heldKeyIsUnbound()).toBe(true)
+    document.body.dispatchEvent(new KeyboardEvent('keyup', { ...tab, bubbles: true }))
+    expect(heldKeyIsUnbound()).toBe(false)
+    fire(document.body)
+    fire(document.body, k)
+    expect(heldKeyIsUnbound()).toBe(false)
   })
 })
 
