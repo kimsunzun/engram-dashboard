@@ -35,6 +35,8 @@ One small helper beside `RichSlot.tsx`, pure of React (`changed()`, `flush()`, `
 ## 5. Risks
 - An answer's text is up to 50 ms and a drawing later on the screen while it streams.
 - Scroll follow (ADR-0242) sees fewer, larger steps.
+- Known limit: a late message drawn just after a send, then Esc, then `Queued` and the hand-over, all within 50 ms, leave "interrupting" on until the turn ends. Cure if it is ever seen: flush instead of `defer()` while an interrupt is pending and no turn runs (tried in the review, all tests pass).
+- When the hand-over comes later than 50 ms after `Queued`, a sent text is in neither the box nor the list for 55 to 71 ms (4 to 22 ms before); the wait row stands meanwhile.
 
 ## Review record
 Passed 2026-12-30 with this draft · one reviewer, one family (user setting) · one round: three musts (one drawing per frame bounds nothing; the end of an interrupted turn; two writes of the queued list) and five recommendations, all worked in. The wait counted from the commit is the reviewer's idea.
