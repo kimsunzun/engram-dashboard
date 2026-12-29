@@ -23,6 +23,7 @@ import { RootErrorBoundary } from './components/ui/RootErrorBoundary'
 // ADR-0491: the bottom-right popup column, once per window (this root renders the main and the pop-out windows alike); importing
 //   the launch-notice popup registers it as a column item.
 import { BottomRightColumn } from './components/ui/BottomRightColumn'
+import { ZoomPercent } from './components/layout/ZoomPercent'
 import DraftQuestionHost from './components/preset/DraftQuestionHost'
 import './components/launch/LaunchNoticePopup'
 import { useLanguage } from './i18n/react'
@@ -94,6 +95,7 @@ function App() {
         </div>
       </HashRouter>
       <BottomRightColumn />
+      <ZoomPercent />
       {/* ADR-0338 decision 10: the close question of a tab, slot or pop-out showing an unsaved preset draft — once per window. */}
       <DraftQuestionHost />
     </RootErrorBoundary>

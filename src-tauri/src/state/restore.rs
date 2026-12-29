@@ -698,6 +698,7 @@ impl RestoreCoordinator {
     fn prepare(&self, copy: &CrashCopy) -> Result<Prepared, String> {
         let Restored {
             mut layout,
+            main_is_new,
             warnings,
         } = ViewManager::from_persisted(copy.file.windows.clone(), self.labels.as_ref());
         warnings.iter().for_each(report_restore_warning);
@@ -709,6 +710,13 @@ impl RestoreCoordinator {
         {
             return Err(format!("could not build the restore model: {reason}"));
         }
+        let default_zoom = self
+            .layout
+            .0
+            .lock()
+            .map_err(|_| "the layout lock is poisoned".to_string())?
+            .default_zoom();
+        layout.start_default_zoom(default_zoom, main_is_new);
         let main = layout
             .window_attrs(MAIN_WINDOW_LABEL)
             .map_err(|e| format!("the restore model has no main: {e}"))?;
@@ -2089,6 +2097,29 @@ mod tests {
         for (label, level) in &given {
             assert_eq!(mgr.window_attrs(label).unwrap().zoom_level, *level);
         }
+    }
+
+    // ADR-0589
+    #[test]
+    fn an_accept_of_a_copy_without_a_main_entry_starts_main_at_the_default_zoom() {
+        let rig = Rig::new(None);
+        rig.attach();
+        let live = &rig.windows.layout.0;
+        live.lock().unwrap().start_default_zoom(3, true);
+        let mut prev = ViewManager::new();
+        prev.create_window("slot-popup-70").unwrap();
+        let mut windows = to_persisted(&prev);
+        windows.retain(|entry| entry.id != MAIN_WINDOW_LABEL);
+        rig.service
+            .set_boot(Some(copy_of(windows)), StateFileStatus::Ok, true);
+
+        rig.coordinator.answer(true).unwrap();
+
+        let given = rig.windows.zoomed.lock().unwrap().clone();
+        let levels: Vec<i8> = given.iter().map(|(_, level)| *level).collect();
+        assert_eq!(levels, [0, 3], "the copy's popout, then main: {given:?}");
+        let mgr = live.lock().unwrap();
+        assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom_level, 3);
     }
 
     /// Even if it fails before commit, the popout theme decided in advance does not remain — if the same label is used later, it would receive someone else's theme.

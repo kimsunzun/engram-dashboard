@@ -3,7 +3,7 @@ use super::ports::{
     LabelSource, LayoutEvents, SpareClaim, SubscriptionSync, WindowHost, WindowTabsPayload,
     ONE_WINDOW,
 };
-use crate::layout::manager::{ViewManager, WindowLabel};
+use crate::layout::manager::{ViewId, ViewManager, WindowLabel};
 use crate::layout::types::ViewSnapshot;
 use crate::layout::LayoutState;
 
@@ -35,10 +35,54 @@ pub(super) fn withdraw_new_window(host: &dyn WindowHost, label: &str, claim: Opt
     }
 }
 
-// The new window entry entered the model and was notified: if it is a handed-over window, confirm it, then record the first position (the first `window:frame` comes after the confirm). (TRD §3-8)
-pub(super) fn settle_new_window(host: &dyn WindowHost, label: &str, claim: Option<&SpareClaim>) {
+/// The zoom a new window is opened with. A window is opened before it is in the model, and the default zoom can change in between: one that was opened at the default then enters the model at the new default ([`Self::enter`]), as it would have moved had it been there already.
+// ADR-0589
+#[derive(Clone, Copy)]
+pub(super) struct FirstZoom {
+    pub(super) level: i8,
+    at_default: bool,
+}
+
+impl FirstZoom {
+    pub(super) fn default_of(mgr: &ViewManager) -> Self {
+        Self {
+            level: mgr.default_zoom(),
+            at_default: true,
+        }
+    }
+
+    // ADR-0578: a window made from a tab or slot of another starts with that window's zoom.
+    pub(super) fn of_window_with(mgr: &ViewManager, view: ViewId) -> Self {
+        let level = mgr.zoom_level_of(view);
+        Self {
+            level,
+            at_default: level == mgr.default_zoom(),
+        }
+    }
+
+    // Called in the lock that put the window into the model (which gave it the default). `true` = its entry has another level than it was opened with ([`settle_new_window`]).
+    pub(super) fn enter(self, mgr: &mut ViewManager, label: &str) -> bool {
+        if self.at_default {
+            return mgr.default_zoom() != self.level;
+        }
+        // The window went into the model just before.
+        let _ = mgr.set_window_zoom(label, self.level);
+        false
+    }
+}
+
+// The new window entry entered the model and was notified: if it is a handed-over window, confirm it, then record the first position (the first `window:frame` comes after the confirm). `rezoom` = the answer of [`FirstZoom::enter`]. (TRD §3-8)
+pub(super) fn settle_new_window(
+    host: &dyn WindowHost,
+    label: &str,
+    claim: Option<&SpareClaim>,
+    rezoom: bool,
+) {
     if let Some(claim) = claim {
         host.committed(claim);
+    }
+    if rezoom {
+        host.apply_zoom(label);
     }
     host.record_placement(label);
 }
@@ -109,8 +153,9 @@ pub fn create_window(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
 ) -> Result<NewWindow, String> {
+    let zoom = FirstZoom::default_of(&*state.0.lock().map_err(|e| e.to_string())?);
     let (label, claim) = new_window_label(host, labels)?;
-    host.open(&label, 0)?;
+    host.open(&label, zoom.level)?;
 
     let inserted = state
         .0
@@ -118,10 +163,11 @@ pub fn create_window(
         .map_err(|e| e.to_string())
         .and_then(|mut mgr| {
             mgr.create_window(&label).map_err(|e| e.to_string())?;
+            let rezoom = zoom.enter(&mut mgr, &label);
             subs.resync(&mgr);
-            Ok((mgr.windows.len(), tabs_payload(&mgr, &label)))
+            Ok((mgr.windows.len(), tabs_payload(&mgr, &label), rezoom))
         });
-    let (n_windows, tabs) = match inserted {
+    let (n_windows, tabs, rezoom) = match inserted {
         Ok(inserted) => inserted,
         Err(e) => {
             withdraw_new_window(host, &label, claim.as_ref());
@@ -136,7 +182,7 @@ pub fn create_window(
         );
     }
     announce(events, None::<&ViewSnapshot>, tabs.as_ref());
-    settle_new_window(host, &label, claim.as_ref());
+    settle_new_window(host, &label, claim.as_ref(), rezoom);
 
     tracing::info!(label = %label, "empty new window created (create_window)");
     window_answer(&label, tabs.as_ref())

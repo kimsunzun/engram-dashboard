@@ -3,7 +3,7 @@
 //!
 //! - The window theme lives in the screen-state model (the `ViewManager` window entry, `WindowAttrs::theme`), dies with the window, and is carried in `state.json` by the recorder.
 //! - ★The effective value is computed only in [`EffectiveThemes`]★: the boot pull (`get_ui_settings`), the push (`ui:settings-updated`) and `window.getTheme` must see the same source, or a window would get a different theme from boot and from push.
-//! - ★Lock order = theme gate › {settings-state lock · `ViewManager` lock · out-of-model window theme table}★: only the gate is outer; the other three are each taken briefly, one at a time, never overlapping. The side that changes the theme finishes saving, releases all locks, then pushes.
+//! - ★Lock order = theme gate › {settings-state lock · `ViewManager` lock · out-of-model window theme table}★: only the gate is outer; the other three are each taken briefly, one at a time, never overlapping (outside the theme one overlap exists: `layout::zoom::change_default_zoom` reads a setting under the `ViewManager` lock, so nothing may take that lock while it holds settings-state). The side that changes the theme finishes saving, releases all locks, then pushes.
 //! - The sending side is injected by the caller ([`ThemeWindows`]) — Tauri is not brought into this module.
 // ADR-0265 (TRD S21-storage §6-3; TRD §6-3)
 

@@ -13,7 +13,7 @@ use crate::layout::window_ctl::{
     self, Applied, CloseOutcome, HideOrigin, ShowAll, UnloadAll, WindowAction, WindowCtlError,
     QUITTING,
 };
-use crate::layout::zoom::{self, WindowZoom, ZoomError};
+use crate::layout::zoom::{self, ZoomError};
 use crate::theme::{ThemeError, WindowTheme};
 use crate::ui_theme::UiTheme;
 
@@ -155,11 +155,11 @@ pub(super) fn verb_window_get_zoom(
     args: WindowGetZoomArgs,
 ) -> Result<WindowGetZoomOk, CommandError> {
     let window = window_label(ports, "window", &args.window)?;
-    let WindowZoom { level, percent } =
-        zoom::window_zoom(&ports.state, &window).map_err(zoom_error)?;
+    let zoom = zoom::window_zoom(&ports.state, &window).map_err(zoom_error)?;
     Ok(WindowGetZoomOk {
-        level: i32::from(level),
-        percent,
+        level: i32::from(zoom.level),
+        percent: zoom.percent,
+        default_level: i32::from(zoom.default_level),
     })
 }
 
@@ -168,7 +168,7 @@ pub(super) fn verb_window_set_zoom(
     args: WindowSetZoomArgs,
 ) -> Result<WindowSetZoomOk, CommandError> {
     let window = window_label(ports, "window", &args.window)?;
-    let WindowZoom { level, percent } = zoom::set_window_zoom(
+    let zoom = zoom::set_window_zoom(
         &ports.state,
         ports.control.as_ref(),
         &window,
@@ -176,8 +176,9 @@ pub(super) fn verb_window_set_zoom(
     )
     .map_err(zoom_error)?;
     Ok(WindowSetZoomOk {
-        level: i32::from(level),
-        percent,
+        level: i32::from(zoom.level),
+        percent: zoom.percent,
+        default_level: i32::from(zoom.default_level),
     })
 }
 

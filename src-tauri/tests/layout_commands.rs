@@ -70,7 +70,7 @@ use engram_dashboard_lib::layout::{
     WindowHost, WindowPlace, WindowTabsPayload, MAIN_WINDOW_LABEL,
 };
 use engram_dashboard_lib::settings::{
-    SettingItem, SettingsEvents, SettingsService, SettingsSnapshot, THEME_DEFAULT,
+    SettingItem, SettingsEvents, SettingsService, SettingsSnapshot, THEME_DEFAULT, ZOOM_DEFAULT,
 };
 use engram_dashboard_lib::state::boot_plugin::StateSession;
 use engram_dashboard_lib::state::convert::to_persisted;
@@ -596,6 +596,8 @@ impl SettingsEvents for FakeSettingsEvents {
     fn ui_language_changed(&self) {}
 
     fn daemon_start_on_launch_changed(&self) {}
+
+    fn zoom_default_changed(&self) {}
 }
 
 impl FakeSettingsEvents {
@@ -1100,7 +1102,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 44: `slot.expand` · `slot.collapse` · `expanded` in the area row and the `tab.list` row (ADR-0574).
     // 45: `window.getZoom` · `window.setZoom` · `zoom_level` in the `window.list` row (ADR-0578).
     // 46: `window.enterFullScreen` · `window.exitFullScreen` · `fullscreen` in the `window.list` row (ADR-0580).
-    assert_eq!(CATALOG_VERSION, 46);
+    // 47: `default_level` in the `window.getZoom` · `window.setZoom` answers (ADR-0589).
+    assert_eq!(CATALOG_VERSION, 47);
     assert_eq!(COMMAND_SPECS.len(), 59);
     // ADR-0580
     assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
@@ -3163,7 +3166,7 @@ async fn window_set_zoom_writes_the_level_hands_it_to_the_window_and_get_zoom_re
         world.control.calls.lock().unwrap().clear();
         let args = json!({ "window": MAIN_WINDOW_LABEL, "level": given });
         let set = call(&receiver, &queue, &world.mail, "window.setZoom", args).await;
-        let want = json!({ "level": level, "percent": percent });
+        let want = json!({ "level": level, "percent": percent, "default_level": 0 });
         assert_eq!(set.outcome.expect("success reply"), want, "{given}");
         assert_eq!(i64::from(zoom_level(&world, MAIN_WINDOW_LABEL)), level);
         assert_eq!(
@@ -3236,6 +3239,79 @@ fn a_zoom_key_steps_the_calling_window_and_stops_at_the_ends() {
         zoom::step_window_zoom(&world.state, &*world.control, "slot-popup-9", ZoomStep::In)
             .is_err()
     );
+}
+
+// ADR-0589: the page shows the percentage only for a step that changed something.
+#[test]
+fn a_zoom_key_says_whether_it_changed_the_zoom() {
+    let (world, _ports) = World::build();
+    let press = |step| {
+        zoom::step_window_zoom(&world.state, &*world.control, MAIN_WINDOW_LABEL, step)
+            .unwrap()
+            .changed
+    };
+    assert!(!press(ZoomStep::Reset), "at the default already");
+    for (step, steps) in [(ZoomStep::In, 6), (ZoomStep::Out, 9)] {
+        for n in 0..steps {
+            assert!(press(step), "{step:?} {n}");
+        }
+        assert!(!press(step), "{step:?} at the limit");
+    }
+    assert!(press(ZoomStep::Reset));
+    assert!(
+        !zoom::window_zoom(&world.state, MAIN_WINDOW_LABEL)
+            .unwrap()
+            .changed
+    );
+}
+
+// ADR-0589
+#[test]
+fn a_changed_default_zoom_moves_the_windows_that_stand_at_the_old_one_and_a_reset_goes_to_it() {
+    const FOLLOWS: &str = "slot-popup-90";
+    const ZOOMED: &str = "slot-popup-91";
+    const AT_THE_NEW_ONE: &str = "slot-popup-92";
+    let (world, _ports) = World::build();
+    {
+        let mut mgr = world.state.0.lock().unwrap();
+        for (label, level) in [(FOLLOWS, 0), (ZOOMED, 2), (AT_THE_NEW_ONE, 5)] {
+            mgr.create_window(label).unwrap();
+            mgr.set_window_zoom(label, level).unwrap();
+        }
+    }
+    let change = |level| {
+        world.control.calls.lock().unwrap().clear();
+        zoom::change_default_zoom(&world.state, &*world.control, || level).unwrap();
+        let mut told = world.control.calls();
+        told.sort();
+        told
+    };
+    let told = |labels: &[&str]| -> Vec<String> {
+        labels.iter().map(|l| format!("apply_zoom:{l}")).collect()
+    };
+    let levels = || {
+        [MAIN_WINDOW_LABEL, FOLLOWS, ZOOMED, AT_THE_NEW_ONE].map(|label| zoom_level(&world, label))
+    };
+
+    assert_eq!(change(5), told(&[MAIN_WINDOW_LABEL, FOLLOWS]));
+    assert_eq!(levels(), [5, 5, 2, 5]);
+    assert_eq!(change(5), told(&[]), "the same default again");
+    assert_eq!(
+        change(-1),
+        told(&[MAIN_WINDOW_LABEL, FOLLOWS, AT_THE_NEW_ONE]),
+        "a window at the default follows it, however it came there"
+    );
+    assert_eq!(levels(), [-1, -1, 2, -1]);
+
+    let reset = |label| {
+        zoom::step_window_zoom(&world.state, &*world.control, label, ZoomStep::Reset).unwrap()
+    };
+    let back = reset(ZOOMED);
+    assert_eq!(
+        (back.level, back.percent, back.default_level, back.changed),
+        (-1, 83, -1, true)
+    );
+    assert!(!reset(ZOOMED).changed, "at the default");
 }
 
 #[tokio::test]
@@ -3637,7 +3713,7 @@ async fn settings_get_answers_from_the_shared_service() {
         .expect("success reply");
     assert_eq!(all["rev"], 0);
     let items = all["items"].as_array().expect("items");
-    assert_eq!(items.len(), 15);
+    assert_eq!(items.len(), 16);
     assert_eq!(
         items[0],
         json!({"key": "theme.default", "value": "dark", "is_default": true})
@@ -4225,7 +4301,82 @@ async fn settings_schema_describes_the_keys() {
         .await
         .outcome
         .expect("success reply");
-    assert_eq!(all["items"].as_array().expect("items").len(), 15);
+    assert_eq!(all["items"].as_array().expect("items").len(), 16);
+}
+
+/// ADR-0589: the LLM path of a `zoom.default` write reaches the zoom hook, which here does what production does (`TauriSettingsEvents`).
+#[tokio::test]
+async fn a_bus_default_zoom_write_moves_the_window_and_takes_only_the_steps() {
+    struct Applying {
+        settings: Arc<SettingsService>,
+        state: LayoutState,
+        control: Arc<Control>,
+    }
+
+    impl SettingsEvents for Applying {
+        fn changed(&self, _change: &SettingsSnapshot) {}
+
+        fn theme_default_changed(&self) {}
+
+        fn ui_language_changed(&self) {}
+
+        fn daemon_start_on_launch_changed(&self) {}
+
+        fn zoom_default_changed(&self) {
+            let stored = || zoom::level_of_setting(self.settings.effective(ZOOM_DEFAULT));
+            zoom::change_default_zoom(&self.state, &*self.control, stored).unwrap();
+        }
+    }
+
+    let (world, mut ports) = World::build();
+    ports.settings_events = Arc::new(Applying {
+        settings: Arc::clone(&world.settings),
+        state: world.state.clone(),
+        control: Arc::clone(&world.control),
+    });
+    let queue = Arc::new(Queued::default());
+    let receiver = InboundReceiver::new(
+        make_table(ports),
+        Arc::clone(&queue) as Arc<dyn TaskSpawner>,
+        CATALOG_VERSION,
+    );
+    let verb = async |name: &str, args: serde_json::Value| {
+        call(&receiver, &queue, &Mailbox::default(), name, args)
+            .await
+            .outcome
+    };
+    let read = async || {
+        verb("window.getZoom", json!({ "window": MAIN_WINDOW_LABEL }))
+            .await
+            .expect("success reply")
+    };
+
+    let schema = verb("settings.schema", json!({ "key": ZOOM_DEFAULT })).await;
+    let steps: Vec<String> = (-3..=6)
+        .map(|level| format!("{:.0}", zoom::zoom_factor(level) * 100.0))
+        .collect();
+    let row = schema.expect("success reply")["items"][0].clone();
+    assert_eq!(row["choices"], json!(steps));
+    assert_eq!(row["default"], "100");
+
+    let set = json!({ "key": ZOOM_DEFAULT, "value": "120" });
+    verb("settings.set", set).await.expect("success reply");
+    let at_120 = json!({ "level": 1, "percent": 120, "default_level": 1 });
+    assert_eq!(read().await, at_120);
+
+    for value in ["110", "120%"] {
+        let set = json!({ "key": ZOOM_DEFAULT, "value": value });
+        let refused = verb("settings.set", set).await.expect_err("refused");
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{value}");
+    }
+    assert_eq!(read().await, at_120);
+
+    let reset = json!({ "key": ZOOM_DEFAULT });
+    verb("settings.reset", reset).await.expect("success reply");
+    assert_eq!(
+        read().await,
+        json!({ "level": 0, "percent": 100, "default_level": 0 })
+    );
 }
 
 /// ADR-0373: the LLM path of a `ui.language` write reaches the language hook, which here does what production does to the layout (`apply::language_changed`), so `tab.list` answers in the new language.
@@ -4254,6 +4405,8 @@ async fn a_bus_ui_language_write_reaches_the_language_hook_and_renames_auto_tabs
         }
 
         fn daemon_start_on_launch_changed(&self) {}
+
+        fn zoom_default_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();
@@ -4337,6 +4490,8 @@ async fn a_bus_theme_default_write_reaches_every_window_without_its_own_theme() 
         fn ui_language_changed(&self) {}
 
         fn daemon_start_on_launch_changed(&self) {}
+
+        fn zoom_default_changed(&self) {}
     }
 
     let (world, mut ports) = World::build();

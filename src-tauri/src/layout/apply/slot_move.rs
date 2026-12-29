@@ -3,7 +3,9 @@ use uuid::Uuid;
 use super::notices::{announce, owner_tabs, tabs_payload};
 use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost};
 use super::target_write::{applied, lock_for, pick_slot, TargetError, Wrote};
-use super::windows::{new_window_label, settle_new_window, window_answer, withdraw_new_window};
+use super::windows::{
+    new_window_label, settle_new_window, window_answer, withdraw_new_window, FirstZoom,
+};
 use crate::layout::manager::{ViewId, ViewManager};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target::Target;
@@ -113,11 +115,10 @@ fn move_slot<T>(
             slot_id,
             picked,
             detached,
-            mgr.zoom_level_of(view_id),
+            FirstZoom::of_window_with(&mgr, view_id),
         ))
     });
-    // ADR-0578: a new window starts with the zoom of the window the slot comes from — read here once, for the OS window and the model alike.
-    let (view_id, slot_id, picked, (tmp_view, src_content), zoom_level) = match detached {
+    let (view_id, slot_id, picked, (tmp_view, src_content), zoom) = match detached {
         Ok(detached) => detached,
         Err(e) => {
             // No window opened yet; only the handed-over prewarmed window is returned.
@@ -130,7 +131,7 @@ fn move_slot<T>(
 
     // ── phase B (unlocked): a new-window target builds the webview; an existing-window target only confirms existence ─────────────────
     if is_new_window {
-        if let Err(e) = host.open(&target_label, zoom_level) {
+        if let Err(e) = host.open(&target_label, zoom.level) {
             rollback_detached(state, subs, tmp_view);
             return Err(TargetError::Apply(e));
         }
@@ -142,7 +143,7 @@ fn move_slot<T>(
     }
 
     // ── phase C (lock): insert the temporary View as a tab of the target window (★re-verify an existing window★) + close the source slot ───────────
-    let (src_tabs, tgt_tabs, src_layout, rows) = {
+    let (src_tabs, tgt_tabs, src_layout, rows, rezoom) = {
         // If the lock is poisoned the temporary View cannot be reaped (as `rollback_detached`), but the opened window is; on `Err` no floating new window remains (window port contract).
         let mut mgr = match lock_for(state) {
             Ok(mgr) => mgr,
@@ -184,7 +185,6 @@ fn move_slot<T>(
         }
         let inserted = if is_new_window {
             mgr.attach_view_as_new_window(&target_label, tmp_view)
-                .and_then(|()| mgr.set_window_zoom(&target_label, zoom_level))
         } else {
             mgr.insert_tab_into(&target_label, tmp_view)
         };
@@ -200,6 +200,7 @@ fn move_slot<T>(
                 "tab insertion failed (rollback): {e}"
             )));
         }
+        let rezoom = is_new_window && zoom.enter(&mut mgr, &target_label);
 
         // ★MOVE→COPY degradation is an intended best-effort★ (never for a library slot — its number was revalidated above, ADR-0428): if the source slot is reassigned during phase B (unlocked), still_ours=false and the close is skipped. "Not deleting reassigned wrong content" has top priority, at the price of the original content remaining in both the target tab and the source slot; harmless because the model allows two Views with the same content (progress independent — ADR-0046), so no strict rollback. The same comparison applies when what moved is an empty area: if it was filled in between it mismatches and the filled content survives (ADR-0228).
         // ★load-bearing★: if the source View itself vanished in the gap (tab/window closed), `slot_content` gives `Err`, the comparison fails and the close is skipped; this prevents a malfunction/panic from closing an already-vanished source (do not modify).
@@ -225,7 +226,7 @@ fn move_slot<T>(
         } else {
             Vec::new()
         };
-        (src_tabs, tgt_tabs, src_layout, rows)
+        (src_tabs, tgt_tabs, src_layout, rows, rezoom)
     };
 
     announce(
@@ -236,7 +237,7 @@ fn move_slot<T>(
     // Confirmation · the first place record come after the notification: the window fact (`window:frame`) that record emits must follow the new window's tab notification (same order as docking new window).
     // ADR-0299 (TRD S21-slot-docking §3-9)
     if is_new_window {
-        settle_new_window(host, &target_label, claim.as_ref());
+        settle_new_window(host, &target_label, claim.as_ref(), rezoom);
     }
 
     tracing::info!(window = %target_label, view = %tmp_view, "slot MOVE done (detach)");
