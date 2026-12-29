@@ -16,7 +16,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
 | 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
-| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | several | parts 1 (tabs, settings, focus), F6, one slot over the tab, zoom and F11 are on master; F2 / Del in the library: `trd-library-rename-delete.md`, built; F2 / Del in the agent tree: built (`v0.5.0/feat/agent-tree-keys`); terminal copy / paste: `trd-terminal-copy-paste.md`, reviewed; the zoom percentage: decided, not started |
+| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | several | parts 1 (tabs, settings, focus), F6, one slot over the tab, zoom and F11 are on master; F2 / Del in the library: `trd-library-rename-delete.md`, built; F2 / Del in the agent tree: on master; terminal copy / paste: `trd-terminal-copy-paste.md`, built on `v0.5.0/feat/terminal-copy-paste`, one review finding and the app check open; the zoom percentage: decided, not started |
 | 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
@@ -32,7 +32,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 - Going on (2026-12-28): 「쭉쭉 진행하고, 완료하면 다음거 물색하고 물색하고 하면 될듯?」 - the items above run one after the other without asking; when they are done, look for the next ones and go on. What changes the look or needs a choice of the user is still asked first.
 - Bugs and tracking items belong to the tracking session (wt2), not here.
 
-Open: the colour of a failed action (red or amber, colour F4); the page's library data layer and the criterion of the frontend split (T-148, logic F1).
+Open: how a tab shows that one slot fills it - the user finds the button beside the × odd (2026-12-30 「이거 뭔가 이상한데 관행 맞는지 확인해보고」); offered: a sign before the name without a button (Windows Terminal, recommended), a button in the slot's corner (VS Code, Zed, Konsole), as now (Orca alone); sources in `../../research/pane-fill-fullscreen-zoom-2026-12-29.md` 2; the colour of a failed action (red or amber, colour F4); the page's library data layer and the criterion of the frontend split (T-148, logic F1).
 
 ## Documents
 
