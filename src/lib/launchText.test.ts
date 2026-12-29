@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { LaunchNoticeRow, ProblemRow } from '../api/busTypes'
 import { setLanguage, t } from '../i18n'
-import { blockReasonText, FOLDER_LISTING_CAP, launchNoticeText, TAG_KEY_FIX_REMOVE, TAG_KEY_FIX_RENAME } from './launchText'
+import {
+  blockReasonText,
+  blockReasonTooltip,
+  FOLDER_LISTING_CAP,
+  launchNoticeText,
+  TAG_KEY_FIX_REMOVE,
+  TAG_KEY_FIX_RENAME,
+} from './launchText'
 import launchTextSource from './launchText.ts?raw'
 import agentLaunchSource from '../../crates/engram-dashboard-agent/src/launch.rs?raw'
 import hookAssemblySource from '../../plugins/builtin-agent-harnesses/src/codex/hook_assembly.rs?raw'
@@ -242,6 +249,38 @@ describe('launch-block reasons', () => {
     expect(blockReasonText(broken('folder-unreadable', { path: 'D:/f', why: 'Access is denied.' }, 'folder:D:/f'))).not.toContain(
       'Access is denied.',
     )
+  })
+})
+
+// ui-rules R50
+describe('a launch-block reason in the tooltip of a tree row: why, then what it is about', () => {
+  it('the working folder and a folder entry: the bare path, in both languages', () => {
+    const working = broken('working-folder-not-found', { cwd: 'I:/demo/projA', why: 'missing' }, 'working-folder:I:/demo/projA')
+    const entry: ProblemRow = { ...broken('folder-unreadable', {}, 'folder:D:/rules'), via: ['team/p.yaml'], line: 3 }
+    expect(blockReasonTooltip(working)).toBe('Folder not found\nI:\\demo\\projA')
+    expect(blockReasonTooltip(entry)).toBe('The folder cannot be read\nD:\\rules')
+    setLanguage('ko')
+    expect(blockReasonTooltip(working)).toBe('폴더를 찾을 수 없음\nI:\\demo\\projA') // hangul-ok
+    expect(blockReasonTooltip(entry)).toBe('폴더를 읽을 수 없음\nD:\\rules') // hangul-ok
+  })
+
+  it('anything else: the subject the other lines have, with the presets it came through', () => {
+    const item: ProblemRow = { ...broken('preset-cycle'), via: ['team/p.yaml'], line: 7 }
+    expect(blockReasonTooltip(item)).toBe('The preset includes itself\nteam/x.yaml (via team/p.yaml, line 7)')
+    const mount: ProblemRow = { kind: 'library_unavailable', code: 'library-unavailable', args: { mount: 'team', message: 'missing' } }
+    expect(blockReasonTooltip(mount)).toBe('Cannot be read (missing)\nlibrary mount team')
+  })
+
+  it('every reason starts its line with a capital in English, but a file name keeps its own; Korean is left as it is', () => {
+    for (const code of BLOCK_CODES) {
+      expect(blockReasonTooltip(broken(code)), code).toMatch(code === 'hook-shape-invalid' ? /^hooks\.json / : /^[A-Z]/)
+    }
+    setLanguage('ko')
+    expect(blockReasonTooltip(broken('codex-config-not-a-list')).startsWith(t('launch.codexConfigNotAList'))).toBe(true)
+  })
+
+  it('a control character in a path makes no line of its own', () => {
+    expect(blockReasonTooltip(broken('folder-not-found', {}, 'folder:D:/a\nb')).split('\n')).toHaveLength(2)
   })
 })
 

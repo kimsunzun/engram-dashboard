@@ -5,7 +5,7 @@
 //   before they are placed into a line.
 
 import type { LaunchNoticeRow, ProblemRow } from '../api/busTypes'
-import { t } from '../i18n'
+import { getLanguage, t } from '../i18n'
 import { displayOsPath } from './osPath'
 
 /** Shown items before "and N more" in a long list — the daemon's own notice wording names three. */
@@ -252,6 +252,12 @@ export function launchNoticeText(row: LaunchNoticeRow): string {
   return noticeOwnText(row) ?? escapeControls(row.text)
 }
 
+/** The path of a folder entry or of the working folder, as an OS path; `null` = the row is about something else. */
+function itemPath(item: string): string | null {
+  const prefix = [FOLDER_ITEM_PREFIX, WORKING_FOLDER_PREFIX].find((p) => item.startsWith(p))
+  return prefix === undefined ? null : displayOsPath(item.slice(prefix.length))
+}
+
 /** What a row is about; a folder entry's and the working folder's path are shown as OS paths (`displayOsPath`). */
 function itemSubject(item: string): string {
   if (item.startsWith(FOLDER_ITEM_PREFIX)) {
@@ -441,4 +447,18 @@ export function blockReasonParts(row: ProblemRow): { subject: string; reason: st
 /** One reason of a launch block as a line in the UI language: what it is about, then why. */
 export function blockReasonText(row: ProblemRow): string {
   return t('launch.blockLine', blockReasonParts(row))
+}
+
+/**
+ * One reason of a launch block as the agent tree's tooltip says it (ui-rules R50): why, and on the next line what it is about — of a folder
+ * entry and the working folder the bare path.
+ */
+export function blockReasonTooltip(row: ProblemRow): string {
+  const { subject, reason } = blockReasonParts(row)
+  return `${standingAlone(reason)}\n${itemPath(escapeControls(row.item ?? '')) ?? subject}`
+}
+
+/** A `launch.*` reason, written to follow what it is about, as the start of a line: a capital in English, but not on a file name (hooks.json). */
+function standingAlone(reason: string): string {
+  return getLanguage() === 'en' ? reason.replace(/^[a-z]+(?= |$)/, (word) => word[0].toUpperCase() + word.slice(1)) : reason
 }

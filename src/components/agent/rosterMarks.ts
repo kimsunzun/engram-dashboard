@@ -8,14 +8,14 @@
 import type { RosterSummaryRow } from '../../../crates/engram-dashboard-agent/bindings/RosterSummaryRow'
 import type { AgentFailureKind } from '../../api/types'
 import { t } from '../../i18n'
-import { blockReasonText, launchNoticeText } from '../../lib/launchText'
+import { blockReasonText, blockReasonTooltip, launchNoticeText } from '../../lib/launchText'
 import { failureLine } from './failureKinds'
 import { isFailureBlocked, type RowMarkKind } from './statusGlyph'
 
 /**
- * A row's mark: `kind` = the symbol it takes (`null` = none — a running row), `lines` = its lines in the row's hover, one
- * reason per line; `blockReasons` = the lines are the summary's launch-block reasons (`reasons` · `last_refusal`), which a
- * reserved row's hover puts before its own last action error (main's Q7).
+ * A row's mark: `kind` = the symbol it takes (`null` = none — a running row), `lines` = what it says in the row's hover, one
+ * entry per reason; `blockReasons` = they are the summary's launch-block reasons (`reasons` · `last_refusal`, two lines each,
+ * `blockReasonTooltip`), which the hover says instead of the launch block this page was refused with, once they are newer (main's Q7).
  */
 export interface RowMark {
   kind: RowMarkKind
@@ -52,7 +52,7 @@ export function rowMark(
   const beside = besideLines.length > 0 ? { beside: besideLines } : {}
   const summaryBlocked = summary?.severity === 'blocked'
   if (summaryBlocked || isFailureBlocked(status, lastFailure)) {
-    const reasons = summaryBlocked ? [...summary.reasons, ...summary.last_refusal].map(blockReasonText) : []
+    const reasons = summaryBlocked ? [...summary.reasons, ...summary.last_refusal].map(blockReasonTooltip) : []
     if (reasons.length > 0) return { kind: kindIfDown('blocked'), lines: reasons, blockReasons: true, ...beside }
     // ADR-0475: a preparing launch's failure carries the store's reason (`last_failure_reason`), which takes the action's place.
     const line = failureLine(lastFailure, lastFailureReason)
