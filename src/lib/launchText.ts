@@ -377,6 +377,16 @@ export function problemReason(row: Pick<ProblemRow, 'code' | 'args'>): string {
     // ADR-0420
     case 'hooks-not-loaded':
       return t('launch.hooksNotLoaded')
+    // ADR-0583: the subject names the folder, so the reason does not repeat it.
+    case 'working-folder-not-found':
+      switch (args.why) {
+        case 'missing':
+          return t('launch.workingFolderMissing')
+        case 'not a folder':
+          return t('launch.workingFolderNotAFolder')
+        default:
+          return t('launch.folderNotFound')
+      }
     // harness-word-gate-begin refusal-cases
     // ADR-0420
     case 'codex-passthrough-hooks': {

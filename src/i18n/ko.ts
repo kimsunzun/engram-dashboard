@@ -628,6 +628,8 @@ export const ko = {
     withDetail: '{reason} ({detail})',
     notFound: '찾을 수 없음',
     folderNotFound: '폴더가 없거나 폴더가 아님',
+    workingFolderMissing: '폴더를 찾을 수 없음',
+    workingFolderNotAFolder: '폴더가 아님',
     folderUnreadable: '폴더를 읽을 수 없음',
     yamlSyntax: 'YAML 구문 오류',
     kindUnknown: '종류를 알 수 없음',

@@ -2155,6 +2155,30 @@ describe('roster marks (agent.rosterSummary — main default Q7)', () => {
       expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
     })
 
+    // ADR-0583: the daemon ends the refusal's record with `agent.setWorkspace` and sends the profile list.
+    it('a changed working folder takes the mark, its hover and the text at the row with the profile list', async () => {
+      const gone = {
+        kind: 'broken', item: 'working-folder:C:/a', via: [], code: 'working-folder-not-found', args: { cwd: 'C:/a', why: 'missing' },
+      }
+      await refusedRow(() => Promise.reject(new LaunchRefusedError('launch blocked', { reasons: [gone] }, null)))
+      const profileList = async (cwd: string, failure: AgentProfile['last_failure'], over: Record<string, unknown>) => {
+        clientMock.busCommand.mockImplementation(summary(over))
+        act(() => {
+          useAgentStore.setState({ profiles: [profile('p1', cwd, 0, null, null, failure)] })
+          for (const fire of clientMock.listeners.profiles) fire()
+        })
+        await flush()
+      }
+      await profileList('C:/a', 'Other', { severity: 'blocked', last_refusal: [gone] })
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+      expect(rowOf('p1').getAttribute('title')).toBe(blockReasonText(gone))
+
+      await profileList('C:/b', null, {})
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+      expect(errorOf('p1')).toBeNull()
+      expect(rowOf('p1').getAttribute('title')).toBe(t('agent.doubleClickToActivate'))
+    })
+
     it('an answer whose read began before the refusal does not clear it; the read after it does', async () => {
       const answers: Array<() => void> = []
       clientMock.busCommand.mockImplementation(() => new Promise(resolve => answers.push(() => resolve({ agents: [row('p1', {})] }))))
@@ -2803,6 +2827,43 @@ describe('agent tree polish (S25 edition 1)', () => {
     expect(rowOf(ID1).outerHTML).not.toContain('codex-working-folder-unsafe')
     vi.mocked(console.error).mockRestore()
     vi.mocked(console.info).mockRestore()
+  })
+
+  // ADR-0583
+  it.each([
+    ['en', 'folder not found — working folder C:\\w\\gone', 'working folder C:\\w\\gone: folder not found'],
+    ['ko', '폴더를 찾을 수 없음 — 작업 폴더 C:\\w\\gone', '작업 폴더 C:\\w\\gone: 폴더를 찾을 수 없음'], // hangul-ok
+  ] as const)('a missing working folder (%s): the row after a refused double click and the hover name it once', async (language, atRow, hover) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    setLanguage(language)
+    try {
+      const reason = {
+        kind: 'broken', item: 'working-folder:C:/w/gone', via: [], code: 'working-folder-not-found', args: { cwd: 'C:/w/gone', why: 'missing' },
+      }
+      // A start another agent asked for: this page got no reply, only the summary that kept the row.
+      clientMock.busCommand.mockImplementation(async () => ({
+        agents: [summaryRow(ID1, { severity: 'blocked', last_refusal: [reason] })],
+      }))
+      useAgentStore.setState({ profiles: [{ ...profile(ID1, 'C:/w/gone'), last_failure: 'Other' }] })
+      render(<AgentList />)
+      await flush()
+      expect(rowOf(ID1).getAttribute('title')).toBe(hover)
+      expect(errorOf(ID1)).toBeUndefined()
+
+      invokeMock.mockImplementation(async () => ({ shown: 'NoWindow', reasons: [] }))
+      clientMock.spawnProfile.mockImplementationOnce(() =>
+        Promise.reject(new LaunchRefusedError('launch blocked', { reasons: [reason] }, null)),
+      )
+      fireEvent.doubleClick(rowOf(ID1))
+      await flush()
+      expect(errorOf(ID1)).toBe(atRow)
+      expect(rowOf(ID1).getAttribute('title')).toBe(hover)
+    } finally {
+      setLanguage('en')
+      vi.mocked(console.error).mockRestore()
+      vi.mocked(console.info).mockRestore()
+    }
   })
 
   it("an action failure on a running row stays on its error span; the row's hover keeps the working folder and the mark lines", async () => {

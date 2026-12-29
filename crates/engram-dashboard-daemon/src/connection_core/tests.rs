@@ -9,9 +9,7 @@ use engram_dashboard_agent::harness_lookup::{
     door_ids, HarnessHandle, HarnessListing, HarnessUnavailable,
 };
 use engram_dashboard_agent::launch::Notice;
-use engram_dashboard_agent::manager::{
-    LaunchOrigin, NoticeDelivery, RenameOutcome as CoreRenameOutcome,
-};
+use engram_dashboard_agent::manager::{NoticeDelivery, RenameOutcome as CoreRenameOutcome};
 use engram_dashboard_agent::persistence::PROFILES_FILE;
 use engram_dashboard_agent::profile::{
     fold_harness_id, AgentLaunch as CoreSpawnCommand, AgentOutputFormat as CoreAgentOutputFormat,
@@ -4169,8 +4167,8 @@ async fn create_profile_without_a_backend_is_refused() {
     );
 }
 
-/// A nonexistent folder as cwd for the refusal-branch tests: that branch ignores cwd, and a regression opening it would end in an OS error instead of launching a real claude·codex
-/// (that OS-error path is unverified).
+/// A nonexistent folder as cwd for the refusal-branch tests: that branch ignores cwd, and a regression opening it would be refused for the folder instead of launching a real claude·codex
+/// (ADR-0583).
 fn missing_cwd() -> String {
     std::env::temp_dir()
         .join(format!("engram-no-such-dir-{}", uuid::Uuid::new_v4()))
@@ -6590,12 +6588,7 @@ mod launch_replies {
             let id = profile.id;
             let activated = core
                 .manager
-                .create_and_activate(
-                    &profile,
-                    delivery_for(delivery),
-                    LaunchOrigin::Screen,
-                    &|_| true,
-                )
+                .create_and_activate(&profile, delivery_for(delivery), &|_| true)
                 .expect("created and started");
             let req = rid();
             let token = match spawned_event(req, &activated) {

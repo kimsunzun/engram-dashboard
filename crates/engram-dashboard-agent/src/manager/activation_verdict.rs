@@ -62,8 +62,8 @@ pub(super) enum EarlyVerdict {
     /// It passed the window and no evidence stood = activation holds. ★**Weak** success evidence★ — only 「did not die within N seconds」;
     /// links without a connection axis (shell · terminal mode) have only this.
     Alive,
-    /// The agent **signaled it is ready to take input** = activation holds. Split from `Alive` because ① this is a positive signal (codex
-    /// handshake completion) with nothing to wait for, and ② this optimistic success **does not clear** the last-failure record (the clearing
+    /// The agent **signaled it is ready to take input** = activation holds. Split from `Alive` because ① this is a positive signal (the
+    /// link's handshake completed) with nothing to wait for, and ② this optimistic success **does not clear** the last-failure record (the clearing
     /// rule is in `AgentManager::resume_no_fallback`). `notices` = the link's run notices ([`LinkResolution::Ready`]).
     // ADR-0420
     Ready { notices: Vec<Notice> },

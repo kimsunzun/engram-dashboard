@@ -701,6 +701,8 @@ export const en = {
     withDetail: '{reason} ({detail})',
     notFound: 'not found',
     folderNotFound: 'folder not found or not a folder',
+    workingFolderMissing: 'folder not found',
+    workingFolderNotAFolder: 'not a folder',
     folderUnreadable: 'the folder cannot be read',
     yamlSyntax: 'YAML syntax error',
     kindUnknown: 'the kind is not known',

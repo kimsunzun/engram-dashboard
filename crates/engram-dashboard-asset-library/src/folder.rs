@@ -55,7 +55,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_agent::backend::settings_check::FolderEntry;
-use engram_dashboard_agent::launch::FOLDER_LISTING_CAP;
+use engram_dashboard_agent::launch::{FOLDER_LISTING_CAP, STAT_MISSING, STAT_NOT_A_FOLDER};
 use engram_dashboard_agent::types::{
     LAUNCH_ADVISORY_FOLDER_WAIT_SECS, LAUNCH_REQUIRED_FOLDER_WAIT_SECS,
 };
@@ -193,8 +193,8 @@ impl FolderStatus {
     pub fn why(&self) -> String {
         match self {
             FolderStatus::Ok => "ok".to_owned(),
-            FolderStatus::Missing => "missing".to_owned(),
-            FolderStatus::NotADirectory => "not a folder".to_owned(),
+            FolderStatus::Missing => STAT_MISSING.to_owned(),
+            FolderStatus::NotADirectory => STAT_NOT_A_FOLDER.to_owned(),
             FolderStatus::Unreadable(why) => why.clone(),
         }
     }
@@ -530,7 +530,8 @@ impl BoundedIo {
     /// on a network share (platform `share_root`) has its share root stat'ed as an ordinary required key on `io` (so
     /// one per volume root per launch, on the same budget); a root that does not stat as a folder turns the path's
     /// answer into `Unreadable(`[`SHARE_NOT_REACHABLE`]`)`. A `Missing` answer stored by an earlier advisory ask of
-    /// the same path is probed too. Advisory paths are never probed — there `Missing` and `Unreadable` mean the same.
+    /// the same path is probed too. Advisory paths are never probed: `Missing` there may be a share that is not
+    /// reachable, so a caller to whom that differs asks a `Missing` path again as required (a launch's working folder).
     // ADR-0387: Windows answers `NotFound` for a path on a share that does not answer, so `Missing` alone is not absent.
     pub fn stat_all(
         &self,

@@ -1,7 +1,7 @@
 # ADR-0202: Do not erase activation evidence — neither the stored handle nor the failure record
 
-- Status: Accepted (2026-09-15, basis: user decision + independent findings by two reviewers + mutation verification)
-- Related: ADR-0201 · ADR-0082(keep the failure cause so an LLM can analyze·escalate) · ADR-0185(the issuer of the sid is neutral) · ADR-0173(if running, "running" wins) · `profile.rs::upsert_preserving_hierarchy` · `manager.rs::note_activation_result`
+- Status: Accepted (2026-09-15, basis: user decision + independent findings by two reviewers + mutation verification) · partly replaced by ADR-0583 (a refusal that a later start disproves)
+- Related: ADR-0201 · ADR-0082(keep the failure cause so an LLM can analyze·escalate) · ADR-0185(the issuer of the sid is neutral) · ADR-0173(if running, "running" wins) · `profile.rs::upsert_preserving_hierarchy` · `manager.rs::note_activation_result` · Amended by ADR-0583 (a refusal that a later start disproves)
 
 ## Context
 

@@ -29,8 +29,9 @@ skipped: Array<ProblemRow>,
 omissions: Array<LaunchNoticeRow>, 
 /**
  * The rows only a launch finds — the working folder, the command line, a folder entry or library file it could
- * not read, a harness that did not answer — its last launch from the
- * screen was refused with, less those in `reasons`; empty = none (no such refusal since a launch of it last started a process, or since
- * the daemon started).
+ * not read, a harness that did not answer — its last launch was refused with, whoever asked for it, less those in
+ * `reasons`. A launch refused for a mount that cannot be read looks at none of these, so the rows of the one before
+ * it stay. Empty = its last launch started a process or failed for another reason, its working folder was
+ * changed since (the working-folder rows), or no launch was refused since the daemon started.
  */
 last_refusal: Array<ProblemRow>, };

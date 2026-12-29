@@ -63,7 +63,7 @@ mod stop;
 #[cfg(test)]
 mod tests;
 
-pub use activation::{launch_budget, Activated, LaunchOrigin};
+pub use activation::{launch_budget, Activated};
 pub(crate) use activation_verdict::{EARLY_EXIT_WINDOW, LINK_RESOLUTION_BACKSTOP};
 pub use creation::{NotStarted, RenameOutcome, MAX_ROSTER_SIZE};
 pub use launch_notices::NoticeDelivery;

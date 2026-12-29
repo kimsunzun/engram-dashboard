@@ -11,6 +11,8 @@
 //!   (launches take reservation → gate in the same order).
 //! - **duplicate order**: the name-allocation gate → one roster read (ceiling + name) → one locked registry section that
 //!   reads the original and inserts the copy.
+//! - **Another folder ends the refusal of the old one**: the registry write that sets it drops the kept working-folder rows,
+//!   and with the last row the last failure (`ProfileRegistry::try_set_workspace`); the caller's roster notice carries it.
 //! - **A refusal writes nothing** — both registry writes are conditional (`ProfileRegistry::try_set_workspace` ·
 //!   `try_insert_copy`), so a refusal saves nothing of its own and a store error cannot replace it.
 //! - Neither calls the library (no library lock).
@@ -18,6 +20,7 @@
 // ADR-0132
 // ADR-0321
 // ADR-0386
+// ADR-0583
 
 use std::path::PathBuf;
 
@@ -209,8 +212,8 @@ mod tests {
     use super::*;
     use crate::failure::AgentFailureKind;
     use crate::launch::{
-        LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts, NoopLaunchKits,
-        PrepareError,
+        BlockReason, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts,
+        NoopLaunchKits, PrepareError, Reason,
     };
     use crate::profile::scripted_store::{Outcome, ScriptedStore, FAILURES};
     use crate::profile::{AgentLaunch, AttachedPreset, RestartPolicy};
@@ -546,6 +549,110 @@ mod tests {
             assert_eq!(stored.cwd, Path::new("C:/old/alpha"), "{failure:?}");
             assert_eq!(stored.display_name, None, "{failure:?}: not pinned");
             assert!(!manager.profiles.is_dirty(), "{failure:?}");
+        }
+    }
+
+    fn refusal_row(item: &str) -> BlockReason {
+        BlockReason::Broken {
+            item: item.to_owned(),
+            via: Vec::new(),
+            reason: Reason {
+                code: "a-code".to_owned(),
+                args: serde_json::json!({}),
+                line: None,
+            },
+        }
+    }
+
+    /// Keeps `rows` as the refusal of `id`'s last launch.
+    fn refuse_with(manager: &AgentManager, id: AgentId, rows: &[BlockReason]) {
+        assert!(manager.profiles.set_last_refusal(
+            id,
+            None,
+            AgentFailureKind::RuntimeFailed,
+            Some("why".to_owned()),
+            rows.to_vec()
+        ));
+    }
+
+    /// (rows, kind, reason) of `id`'s last failure.
+    fn failure_record(
+        manager: &AgentManager,
+        id: AgentId,
+    ) -> (Vec<BlockReason>, Option<AgentFailureKind>, Option<String>) {
+        let p = manager.profiles.get(id).expect("in the roster");
+        (p.last_refusal, p.last_failure, p.last_failure_reason)
+    }
+
+    /// Another folder ends what was said about the old one: every working-folder row goes, the harness's too (it names the
+    /// canonical folder), and with the last row the failure and its reason. A row of another kind stays with the failure, and a
+    /// failure that kept no row is not about the folder.
+    // ADR-0583
+    #[test]
+    fn another_folder_ends_the_refusal_of_the_old_one_and_no_other() {
+        let old = refusal_row("working-folder:C:/old/alpha");
+        let canonical = refusal_row("working-folder:C:/real/a&b");
+        let line = refusal_row("command-line:codex");
+        let failed = (
+            Some(AgentFailureKind::RuntimeFailed),
+            Some("why".to_owned()),
+        );
+        for (rows, left, failure) in [
+            (vec![old.clone(), canonical], vec![], (None, None)),
+            (vec![old, line.clone()], vec![line.clone()], failed.clone()),
+            (vec![line.clone()], vec![line], failed.clone()),
+            (vec![], vec![], failed),
+        ] {
+            let (manager, _store, id) = seeded(Some("a"));
+            refuse_with(&manager, id, &rows);
+
+            manager.try_set_workspace(id, &existing_folder()).unwrap();
+
+            assert_eq!(
+                failure_record(&manager, id),
+                (left, failure.0, failure.1),
+                "{rows:?}"
+            );
+        }
+    }
+
+    /// The same folder set again, and a write the store did not take, leave the record of the refusal as it is — also when the
+    /// call has a name to pin, or spells the folder in another case where the OS does not tell the two apart.
+    // ADR-0583
+    #[test]
+    fn the_same_folder_and_a_failed_save_leave_the_refusal_as_it_is() {
+        let target = existing_folder();
+        let mut same = vec![target.clone()];
+        let other_case = target.to_uppercase();
+        if engram_dashboard_platform::fs::same_path(Path::new(&target), Path::new(&other_case)) {
+            same.push(other_case);
+        }
+        let rows = [refusal_row("working-folder:C:/old/alpha")];
+        for spelling in same {
+            for name in [None, Some("a")] {
+                let (manager, _store) = scripted_manager();
+                let p = agent_profile(&target, name);
+                let id = p.id;
+                manager.profiles.upsert(p);
+                refuse_with(&manager, id, &rows);
+                let before = failure_record(&manager, id);
+
+                manager.try_set_workspace(id, &spelling).unwrap();
+
+                assert_eq!(failure_record(&manager, id), before, "{spelling} {name:?}");
+            }
+        }
+        for failure in FAILURES {
+            let (manager, store, id) = seeded(None);
+            refuse_with(&manager, id, &rows);
+            let before = failure_record(&manager, id);
+            store.set(failure);
+
+            manager
+                .try_set_workspace(id, &target)
+                .expect_err("not saved");
+
+            assert_eq!(failure_record(&manager, id), before, "{failure:?}");
         }
     }
 

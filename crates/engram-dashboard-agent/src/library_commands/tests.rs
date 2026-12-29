@@ -14,8 +14,7 @@ use crate::commands::{
 use crate::harness_lookup::{door_ids, HarnessLookup};
 use crate::launch::{put_reason, BlockReason, Reason};
 use crate::manager::{
-    Activated, LaunchOrigin, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal,
-    WorkspaceSet,
+    Activated, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal, WorkspaceSet,
 };
 use crate::persistence::PROFILES_FILE;
 use crate::profile::{AgentProfile, NewAgentPreset, Refusal, SpawnMode, StoreError, StoreStatus};
@@ -87,7 +86,6 @@ impl AgentCommandHost for Roster {
         &self,
         _: &AgentProfile,
         _: NoticeDelivery,
-        _: LaunchOrigin,
         _: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
         unreachable!("not a library call")

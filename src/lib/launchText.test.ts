@@ -96,6 +96,7 @@ const BLOCK_CODES = [
   'codex-skill-name-too-long',
   'codex-skill-description-empty',
   'codex-working-folder-unsafe',
+  'working-folder-not-found',
 ]
 
 describe('launch notices', () => {
@@ -223,6 +224,20 @@ describe('launch-block reasons', () => {
     )
   })
 
+  // ADR-0583
+  it('a working folder that is not there: missing or not a folder, its path once', () => {
+    const line = (why: string) =>
+      blockReasonText(broken('working-folder-not-found', { cwd: 'D:/work/app', why }, 'working-folder:D:/work/app'))
+    const missing = rustConst(agentLaunchSource, 'STAT_MISSING')
+    const notAFolder = rustConst(agentLaunchSource, 'STAT_NOT_A_FOLDER')
+    expect(line(missing)).toBe('working folder D:\\work\\app: folder not found')
+    expect(line(notAFolder)).toBe('working folder D:\\work\\app: not a folder')
+    expect(line('a newer word')).toBe('working folder D:\\work\\app: folder not found or not a folder')
+    setLanguage('ko')
+    expect(line(missing)).toBe('작업 폴더 D:\\work\\app: 폴더를 찾을 수 없음') // hangul-ok
+    expect(line(notAFolder)).toBe('작업 폴더 D:\\work\\app: 폴더가 아님') // hangul-ok
+  })
+
   it("a folder that cannot be read names no cause — `why` is for the log", () => {
     expect(blockReasonText(broken('folder-unreadable', { path: 'D:/f', why: 'Access is denied.' }, 'folder:D:/f'))).not.toContain(
       'Access is denied.',
@@ -275,6 +290,7 @@ describe('the codes the daemon declares', () => {
       rustConst(backendHooksSource, 'HOOK_PATH_UNSAFE'),
       rustConst(libraryCommandsSource, 'TAG_KEY_RENAMED'),
       rustConst(agentLaunchSource, 'AGENT_HARNESS_UNAVAILABLE'),
+      rustConst(agentLaunchSource, 'WORKING_FOLDER_NOT_FOUND'),
       ...documentedCodes(hookAssemblySource, /^Problem code:/),
     ]
     expect(codes).toContain('codex-passthrough-hooks')

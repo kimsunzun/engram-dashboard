@@ -21,7 +21,7 @@ use super::session_handle::fresh_spawn_release_session_id;
 use super::spawn::{
     profile_vanished_mid_spawn, Entry, HeldLaunch, OpenFailure, ReservationHolder, SpawnReservation,
 };
-use super::{launch_budget, AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
+use super::{launch_budget, AgentManager, NoticeDelivery, SpawnOutcome};
 use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::failure::AgentFailureKind;
 use crate::launch::{escape_controls, BlockReason};
@@ -166,20 +166,13 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
-        origin: LaunchOrigin,
         key: RuntimeKey,
         call: &CallCtx,
     ) -> Result<AgentInfo, PtyError> {
-        if !profile.cwd.is_dir() {
-            return Err(PtyError::SpawnFailed(format!(
-                "the working folder {} is not a folder that exists (agent {})",
-                profile.cwd.display(),
-                profile.id
-            )));
-        }
-        // The entry's own launch scope, for the pre-create check of an agent made on the spot; its open runs in another
-        //   (`open_reserved`). The merge below runs before any launch check — the open checks the merged roster values.
+        // The entry's own launch scope, for the folder's refusal and the pre-create check of an agent made on the spot; its
+        //   open runs in another (`open_reserved`). The merge below runs before any launch check — the open checks the merged roster values.
         let scope = self.launch.kits.begin_launch();
+        self.refuse_missing_folder(&scope, profile, call)?;
         if !self.ensure_registered(&scope, profile, entry, call)? {
             self.register_for_spawn(profile, entry)?;
         }
@@ -214,7 +207,6 @@ impl AgentManager {
                 epoch,
                 key,
                 mode,
-                origin,
                 phase: Phase::Waiting,
                 created: Instant::now(),
                 // The registry's working folder, not the caller's copy — the registration keeps the roster's
@@ -355,19 +347,20 @@ impl AgentManager {
         opener: Option<u64>,
         reason: &str,
     ) {
-        self.settle_pending_refusal(id, epoch, opener, reason, None);
+        self.settle_pending_refusal(id, epoch, opener, reason, Vec::new());
     }
 
-    /// [`AgentManager::settle_pending_failure`] that also writes `refusal`, when given, as the agent's kept refusal rows
-    ///   ([`AgentProfile::last_refusal`]) in the same section as the failure record — a screen launch's block.
+    /// [`AgentManager::settle_pending_failure`] whose record also carries `refusal` — a launch block's launch-only rows, else empty
+    ///   ([`AgentProfile::last_refusal`]).
     // ADR-0172
+    // ADR-0583
     fn settle_pending_refusal(
         &self,
         id: AgentId,
         epoch: u32,
         opener: Option<u64>,
         reason: &str,
-        refusal: Option<Vec<BlockReason>>,
+        refusal: Vec<BlockReason>,
     ) {
         let reason = failure_reason(reason);
         let settled = {
@@ -379,16 +372,13 @@ impl AgentManager {
                 Some(withheld) => Err(withheld),
                 None => {
                     let entry = state.entries.remove(&id);
-                    self.profiles.set_last_failure(
+                    self.profiles.set_last_refusal(
                         id,
                         Some(epoch),
-                        Some(AgentFailureKind::RuntimeFailed),
+                        AgentFailureKind::RuntimeFailed,
                         Some(reason.clone()),
+                        refusal,
                     );
-                    // A block refuses before any incarnation — no epoch to compare, as the direct path records it.
-                    if let Some(rows) = refusal {
-                        self.note_refusal(id, None, rows);
-                    }
                     Ok(entry)
                 }
             }
@@ -717,7 +707,7 @@ impl AgentManager {
     ///   the current profile, ③ run the shared launch body with the entry's tag, ④ whose publication section settles the entry,
     ///   ⑤ then wait for the link verdict as the ordinary path does, with the reservation held until it — so a handshake that
     ///   fails writes the same launch-failure record, and a ready one clears a runtime-preparation failure
-    ///   ([`AgentManager::clear_runtime_failure`]); a start clears the agent's kept refusal, as the direct path's start does. A failure anywhere before the publication settles the entry as failed; a
+    ///   ([`AgentManager::clear_runtime_failure`]); a start ends the record of the agent's kept refusal, as the direct path's start does. A failure anywhere before the publication settles the entry as failed; a
     ///   publication an earlier event withheld was settled in its section, so nothing more is settled here. Every settlement keys
     ///   on this opening's ticket, so an opener that unwinds after its entry went back to waiting and opened again touches nothing.
     fn open_pending(&self, id: AgentId, open: PendingOpen) {
@@ -728,11 +718,11 @@ impl AgentManager {
                     state
                         .entries
                         .get(&id)
-                        .map(|entry| (entry.key.clone(), entry.mode, entry.origin))
+                        .map(|entry| (entry.key.clone(), entry.mode))
                 })
                 .flatten()
         };
-        let Some((key, mode, origin)) = opening else {
+        let Some((key, mode)) = opening else {
             return;
         };
         let (epoch, ticket) = (open.epoch, Some(open.ticket));
@@ -791,22 +781,23 @@ impl AgentManager {
                 self.pending_point(PendingPoint::OpenStarted);
             }
         }
-        // ADR-0172: as the direct path (`spawn_fresh_settled`, `resume_verdict`) — a process started, so the checks a kept
-        //   refusal holds passed; in every mode, whatever the verdict below.
-        if let Ok((SpawnOutcome::Started(info), _, _)) = &opened {
-            self.note_refusal(id, Some(info.epoch), Vec::new());
-        }
+        // ADR-0583: as the direct path (`spawn_fresh_settled`, `resume_verdict`) — a process started, so the checks a kept
+        //   refusal holds passed and its record ends; in every mode, whatever the verdict below.
+        let refusal_ended = match &opened {
+            Ok((SpawnOutcome::Started(info), _, _)) => {
+                self.profiles.end_last_refusal(id, Some(info.epoch))
+            }
+            _ => false,
+        };
         match opened {
             // The publication section settled the entry and logged why.
             Err(OpenFailure::Withheld(_)) => {}
             Err(OpenFailure::Failed(e)) => {
-                // ADR-0172: a screen launch's block keeps its launch-only rows, as `activate_through` keeps them — the block
+                // ADR-0172 · ADR-0583: a block keeps its launch-only rows, as the direct path (`note_refused`) — the block
                 //   window and the tree read them, since no reply carries this refusal.
-                let refusal = match (&e, origin) {
-                    (PtyError::LaunchBlocked(blocked), LaunchOrigin::Screen) => {
-                        Some(blocked.launch_only.clone())
-                    }
-                    _ => None,
+                let refusal = match &e {
+                    PtyError::LaunchBlocked(blocked) => blocked.launch_only.clone(),
+                    _ => Vec::new(),
                 };
                 self.settle_pending_refusal(id, epoch, ticket, &e.to_string(), refusal)
             }
@@ -860,6 +851,10 @@ impl AgentManager {
             // The launch body answers `Started` only.
             Ok(_) => {}
         }
+        // No caller announces it, and the clears above find nothing left to announce.
+        if refusal_ended {
+            self.status_sink.profiles_changed(self.profiles.list());
+        }
         #[cfg(test)]
         self.pending_point(PendingPoint::OpenEnded);
     }
@@ -880,7 +875,8 @@ impl AgentManager {
     ///   ADR-0202 keeps it (readiness says nothing about what follows, and a resume without a link has not passed its early-exit
     ///   window). A Fresh open with no link does not come here: its start clears every kind, as the ordinary no-link Fresh start
     ///   does (`open_pending`). Scoped to `epoch`, the open's incarnation, so a newer incarnation's record is never touched; the
-    ///   profile list goes out when the record changed.
+    ///   profile list goes out when the record changed. The failure of a refused open that kept rows is gone before this: the start
+    ///   ended it (`open_pending`, ADR-0583).
     // ADR-0202
     // ADR-0475
     fn clear_runtime_failure(&self, id: AgentId, epoch: u32) {

@@ -1305,7 +1305,7 @@ fn the_caller_verbs_commit_and_persist_when_the_store_saves() {
 
 /// A profile that stays claude so session id clearing and resume branches run, but process opening fails: working folder and child PATH are the same empty folder (a regression past the save `Err` would not launch real claude
 /// and the first assertion catches it); the caller deletes `cwd`. ★Blocked by PATH, not program name★: the backend pins `cmd.exe /c claude`, and an empty-folder PATH makes CreateProcessW fail on `cmd.exe` (os error 2) — only
-/// the PTY link (JSON output makes std `Command` search System32). ★The folder must exist★ — portable-pty replaces a nonexistent one with the home folder (real claude launched).
+/// the PTY link (JSON output makes std `Command` search System32). ★The folder must exist★ — a missing one is refused before the process opening these tests are about (ADR-0583).
 pub(super) fn claude_profile_that_cannot_launch() -> AgentProfile {
     let dir = std::env::temp_dir().join(format!("engram-no-claude-{}", Uuid::new_v4()));
     std::fs::create_dir(&dir).expect("create an empty folder");

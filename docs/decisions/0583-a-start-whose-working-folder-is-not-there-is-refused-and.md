@@ -1,7 +1,7 @@
 # ADR-0583: A start whose working folder is not there is refused, and every refused start keeps its reason
 
 - Status: Accepted (2026-12-29, basis: user in conversation 2026-12-29 「작업폴더가 없으면 시작하지 않는게 맞지 않음?」, and yes to showing the reason of a refused start in the same change; the mechanism is Claude's)
-- Related: ADR-0353 (the check and the start use one folder) · ADR-0386 (the folder stat of `agent.setWorkspace`) · ADR-0387 (what blocks a launch) · tracking T-374 · Amends ADR-0348 (a missing cwd as a failure after the add) · Amends ADR-0582 (decision 2 a launch from the bus keeps no refusal rows)
+- Related: ADR-0353 (the check and the start use one folder) · ADR-0386 (the folder stat of `agent.setWorkspace`) · ADR-0387 (what blocks a launch) · tracking T-374 · Amends ADR-0348 (a missing cwd as a failure after the add) · Amends ADR-0582 (decision 1 and decision 2 for the refusal before it and for a launch from the bus) · Amends ADR-0172 (decision 4 for a changed working folder) · Amends ADR-0202 (a refusal that a later start disproves)
 
 ## Context
 An agent whose working folder was deleted or renamed started in the user's home folder, without an error: `portable-pty` replaces a folder that is not there with `USERPROFILE`. This held for every agent on a terminal: programs, claude and codex. What the person or the agent then did "in the project" happened in the home folder, and claude, which keeps its conversations per folder, did not find the earlier one. Chat agents were refused by the operating system, with its own words. And a start asked for by another agent showed ⊘ with "Try again" only, because the rows only the launch finds were kept for starts from the screen alone.
@@ -11,7 +11,10 @@ An agent whose working folder was deleted or renamed started in the user's home 
 2. **The row is one only the launch finds** (ADR-0582 decision 2): it is recorded, and its mark stays until a start succeeds.
 3. **A folder that does not answer in time is not "missing"** and is not refused by this rule.
 4. **The terminal link refuses a folder that is not there as well,** so no path into it, and no folder that goes between the check and the start, reaches `portable-pty`'s fallback.
-5. **Every refused start keeps its launch-only rows** (`last_refusal`), whoever asked for it. The last refusal wins.
+5. **Every refused start keeps its launch-only rows** (`last_refusal`), whoever asked for it. **Rows and the last failure are one record:** a refusal writes both together, and any later failure drops the rows of the refusal before it. So kept rows always give the reason of the last failure, never an older one. What disproves the rows ends the record, both parts of it:
+   - A start that opens a process, also on a link that reports ready: ADR-0202 keeps a last failure there because being ready says nothing about it, but a refusal is answered by the start itself. Any other failure is kept as ADR-0202 says.
+   - A later block without launch-only rows, since that check looked at them again (amends ADR-0582 decision 1). Not when it refused for a mount that cannot be read: that check ends before it looks at them.
+   - **A changed working folder ends what was said about the old one:** when `agent.setWorkspace` changes the folder, the working-folder rows go, and when no row is left the last failure of that refusal goes too (amends ADR-0172 decision 4, success as the only clearing).
 6. A create with a folder that is not there is refused before the agent is registered, like every other launch block (ADR-0348 decision 2).
 
 ## Rejected alternatives
@@ -27,3 +30,7 @@ An agent whose working folder was deleted or renamed started in the user's home 
 ## Consequences / invariants
 - ★No start may hand `portable-pty` a folder nobody looked at★: a second way to open a terminal needs the same refusal.
 - A folder that comes back does not take the mark away by itself; the next start does.
+- A network share that cannot be reached is not "missing" for the check; the terminal link then refuses with the system's words, and a create leaves its agent behind.
+- Known gap: a change of the folder in the instant between a refusal and its record leaves the old folder's row until the next start.
+- Known gap: a folder that goes in the instant between the link's look and `portable-pty`'s own still ends in the home folder.
+- An unreadable library mount refuses a launch without folder reads (ADR-0400 decision 19); the look at the working folder is the one exception.

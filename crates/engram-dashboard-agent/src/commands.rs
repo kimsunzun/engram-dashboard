@@ -1116,9 +1116,10 @@ declare_commands! {
         /// What this agent's harness and mode leave out of its presets (a launch carries it as a notice).
         omissions: Vec<LaunchNoticeRow>,
         /// The rows only a launch finds — the working folder, the command line, a folder entry or library file it could
-        /// not read, a harness that did not answer — its last launch from the
-        /// screen was refused with, less those in `reasons`; empty = none (no such refusal since a launch of it last started a process, or since
-        /// the daemon started).
+        /// not read, a harness that did not answer — its last launch was refused with, whoever asked for it, less those in
+        /// `reasons`. A launch refused for a mount that cannot be read looks at none of these, so the rows of the one before
+        /// it stay. Empty = its last launch started a process or failed for another reason, its working folder was
+        /// changed since (the working-folder rows), or no launch was refused since the daemon started.
         last_refusal: Vec<ProblemRow>,
     }
 
@@ -1157,7 +1158,9 @@ declare_commands! {
     /// A preset item that is not found, or the items of a library mount that is not registered or not there, do not
     /// block: they are left out and named in `notices` (one notice per mount, with `mount`). A blocked launch starts
     /// nothing and is `CONFLICT` with `args.reasons`, one row per reason by `kind`: `broken` {kind, item, via, code,
-    /// args, line?} (a folder entry that cannot be read included) · `conflict` {kind, items: [{item, via}], code, args,
+    /// args, line?} (a folder entry that cannot be read included; a working folder that is not there is the item
+    /// `working-folder:<path>`, code `working-folder-not-found`, args {cwd, why: `missing` | `not a folder`} — restore
+    /// it, or change it with `agent.setWorkspace` while the agent has never conversed) · `conflict` {kind, items: [{item, via}], code, args,
     /// line?} · `library_unavailable` {kind, code, args: {mount, message}, line?} (a library mount that exists but
     /// cannot be read). Fix the listed items, then start again.
     /// With `cwd`, a launch blocked before the agent is added answers `CONFLICT` with `args.reasons` and creates
@@ -1169,6 +1172,7 @@ declare_commands! {
     // ADR-0387
     // ADR-0490
     // ADR-0520 decision 6
+    // ADR-0583
     #[effect(Write)]
     #[since(1)]
     #[deadline(Launch)]
@@ -2448,9 +2452,9 @@ declare_commands! {
     /// Per agent, what launching it now would meet from its presets — resolved as a launch resolves them (the mounts
     /// they reach, folder entries, links of not-found rows), without the working-folder and command-line checks
     /// (`agent.launchBlocks`) — and the rows only a launch finds (those two checks, a folder entry or library file it could
-    /// not read, a harness that did not answer) that the last launch from the screen was refused with
-    /// (`last_refusal`, less those in `reasons`; kept in memory until a launch of it starts a process or the daemon restarts — a launch through
-    /// `agent.spawn` or the CLI never writes it; the shell's `agent.spawnInto` counts as a screen launch). `severity` = `blocked` (a launch would be refused — `reasons`, the launch refusal's rows — or
+    /// not read, a harness that did not answer) that its last launch was refused with, whoever asked for it
+    /// (`last_refusal`, less those in `reasons`; kept in memory until a launch of it starts a process or fails for another
+    /// reason — other than a mount that cannot be read, where none of these is looked at —, or the daemon restarts; `agent.setWorkspace` to another folder drops the working-folder rows). `severity` = `blocked` (a launch would be refused — `reasons`, the launch refusal's rows — or
     /// `last_refusal` is not empty) | `warning` (only rows a launch skips —
     /// `skipped` — or what its backend and mode leave out — `omissions`, e.g. a codex terminal agent's instructions and
     /// skills) | `none`. `takes_presets` false = its backend takes no preset (`reasons`, `skipped` and `omissions`

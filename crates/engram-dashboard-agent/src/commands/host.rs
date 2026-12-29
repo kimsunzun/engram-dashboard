@@ -1,8 +1,8 @@
 use crate::backend::CallCtx;
 use crate::launch::Notice;
 use crate::manager::{
-    Activated, AgentManager, LaunchOrigin, NotStarted, NoticeDelivery, RenameOutcome,
-    WorkspaceRefusal, WorkspaceSet,
+    Activated, AgentManager, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal,
+    WorkspaceSet,
 };
 use crate::profile::{AgentProfile, NewAgentPreset, Reparent, SpawnMode, StoreError, StoreStatus};
 use crate::queued_input::QueuedListing;
@@ -108,8 +108,7 @@ pub trait AgentCommandHost: Send + Sync {
         call: &CallCtx,
     ) -> Result<SpawnMode, PtyError>;
     /// Create-and-start for a profile whose id is not in the roster ([`AgentManager::create_and_activate`]) — the
-    /// host call of [`create_and_start`](super::create_and_start). `delivery` = whether the caller shows the returned notices; `origin` = who
-    /// asked.
+    /// host call of [`create_and_start`](super::create_and_start). `delivery` = whether the caller shows the returned notices.
     /// `Err(NotStarted { created: true, .. })` = the agent was registered and stays asleep.
     /// The add inserts only while `still`, asked inside the registry lock with the registry's "Preset attached to new
     /// agents", answers `true` — else nothing is registered (`created: false`).
@@ -119,7 +118,6 @@ pub trait AgentCommandHost: Send + Sync {
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
         still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted>;
     fn rename_agent(
@@ -226,15 +224,8 @@ impl AgentCommandHost for AgentManager {
         mode: SpawnMode,
         call: &CallCtx,
     ) -> Result<StartedAgent, PtyError> {
-        AgentManager::activate_profile_within(
-            self,
-            profile,
-            mode,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-            call,
-        )
-        .map(StartedAgent::from)
+        AgentManager::activate_profile_within(self, profile, mode, NoticeDelivery::Delivered, call)
+            .map(StartedAgent::from)
     }
 
     fn activation_mode(
@@ -249,10 +240,9 @@ impl AgentCommandHost for AgentManager {
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
         still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
-        AgentManager::create_and_activate(self, profile, delivery, origin, still)
+        AgentManager::create_and_activate(self, profile, delivery, still)
     }
 
     fn rename_agent(

@@ -30,7 +30,7 @@ use engram_dashboard_agent::library_commands::{
     LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetCandidates,
     PresetDraftInput, PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
-use engram_dashboard_agent::manager::{Activated, AgentManager, LaunchOrigin, NoticeDelivery};
+use engram_dashboard_agent::manager::{Activated, AgentManager, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, RestoreOutcome,
@@ -785,8 +785,8 @@ impl ControlChannel for FailingControl {
 /// ★spawn is driven to fail **without launching a process** yet still passes the clearing point★ (clearing comes **before** link creation).
 /// ★The rows stop at different places★: a backend that **uses** the control channel is cut at provision fail-closed by [`FailingControl`];
 ///   one that does **not** never goes through provision, so a nonexistent cwd makes link creation fail.
-/// ★One cwd cannot block both rows (measured 2026-09-14 — do not revive)★: with a nonexistent cwd the ConPTY link launched anyway and the
-///   real `cmd.exe /c claude` started.
+/// ★One cwd is not leaned on for both rows★: the terminal link once started a real claude in the home folder for a nonexistent cwd
+///   (measured 2026-09-14); it refuses now (ADR-0583), and the control channel still stops the claude row before any link.
 // ADR-0226
 #[test]
 fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
@@ -1261,12 +1261,7 @@ fn notice(code: &str, args: serde_json::Value, line: Option<u32>) -> Notice {
 
 fn delivered(manager: &AgentManager, profile: &AgentProfile, mode: SpawnMode) -> Activated {
     manager
-        .activate_profile_reporting(
-            profile,
-            mode,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-        )
+        .activate_profile_reporting(profile, mode, NoticeDelivery::Delivered)
         .expect("the activation succeeds")
 }
 
@@ -1357,12 +1352,7 @@ fn a_withheld_or_moot_activation_records_nothing() {
     kits.set(x.clone());
 
     let withheld = manager
-        .activate_profile_reporting(
-            &profile,
-            SpawnMode::Fresh,
-            NoticeDelivery::Withheld,
-            LaunchOrigin::Other,
-        )
+        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Withheld)
         .expect("starts");
     assert_eq!(withheld.notices, x, "the notices are returned either way");
     assert_eq!(
@@ -1396,12 +1386,7 @@ fn a_withheld_or_moot_activation_records_nothing() {
 
 fn acknowledging(manager: &AgentManager, profile: &AgentProfile) -> Activated {
     manager
-        .activate_profile_reporting(
-            profile,
-            SpawnMode::Fresh,
-            NoticeDelivery::OnAcknowledgement,
-            LaunchOrigin::Screen,
-        )
+        .activate_profile_reporting(profile, SpawnMode::Fresh, NoticeDelivery::OnAcknowledgement)
         .expect("the activation succeeds")
 }
 
@@ -1552,11 +1537,12 @@ fn boot_restore_records_no_notice_fingerprint() {
     let _ = std::fs::remove_file(&batch);
 }
 
-/// TRD 11a (7): a launch a person asked for from the screen keeps its block's launch-only rows (the working folder,
-/// the command line) — not the library rows a resolution finds again —; a bus launch's block does not overwrite them;
-/// a start that opens a process clears them, Fresh and Resume.
+/// A refused launch keeps its block's launch-only rows (the working folder, the command line) — not the library rows a
+/// resolution finds again — and the last refusal wins; a start that opens a process clears them, Fresh
+/// and Resume.
+// ADR-0583
 #[test]
-fn a_screen_launch_keeps_its_launch_only_refusal_until_a_start() {
+fn a_refused_launch_keeps_its_launch_only_rows_until_a_start() {
     let (manager, kits, profiles) = noticing_manager("refusal-kept");
     let (profile, batch, count) = long_lived_profile("refusal-kept");
     let id = profile.id;
@@ -1575,38 +1561,33 @@ fn a_screen_launch_keeps_its_launch_only_refusal_until_a_start() {
             launch_only: vec![launch_only.clone()],
         })
     };
-    let launch = |mode, origin| {
-        manager.activate_profile_reporting(&profile, mode, NoticeDelivery::Withheld, origin)
-    };
+    let launch =
+        |mode| manager.activate_profile_reporting(&profile, mode, NoticeDelivery::Withheld);
     let kept = || profiles.get(id).unwrap().last_refusal;
 
     *kits.block.lock().unwrap() = block(&folder);
-    launch(SpawnMode::Fresh, LaunchOrigin::Screen).expect_err("blocked");
+    launch(SpawnMode::Fresh).expect_err("blocked");
     assert_eq!(kept(), [folder.clone()], "only the launch-only rows");
 
     *kits.block.lock().unwrap() = block(&line);
-    launch(SpawnMode::Fresh, LaunchOrigin::Other).expect_err("blocked");
-    assert_eq!(
-        kept(),
-        [folder.clone()],
-        "a bus launch's block does not overwrite it"
-    );
+    launch(SpawnMode::Fresh).expect_err("blocked");
+    assert_eq!(kept(), [line], "a later block is kept, and replaces it");
     assert_eq!(
         profiles.get(id).unwrap().last_failure,
         Some(AgentFailureKind::Other),
-        "premise: the bus block is the last failure"
+        "premise: the later block is the last failure"
     );
 
     *kits.block.lock().unwrap() = None;
-    launch(SpawnMode::Fresh, LaunchOrigin::Other).expect("starts");
+    launch(SpawnMode::Fresh).expect("starts");
     assert!(kept().is_empty(), "a Fresh start clears it");
     kill_and_reap(&manager, id);
 
     *kits.block.lock().unwrap() = block(&folder);
-    launch(SpawnMode::Resume, LaunchOrigin::Screen).expect_err("blocked");
-    assert_eq!(kept(), [folder], "premise: kept again");
+    launch(SpawnMode::Resume).expect_err("blocked");
+    assert_eq!(kept(), [folder], "a refused resume too");
     *kits.block.lock().unwrap() = None;
-    launch(SpawnMode::Resume, LaunchOrigin::Other).expect("resumes");
+    launch(SpawnMode::Resume).expect("resumes");
     assert!(kept().is_empty(), "a Resume start clears it");
     kill_and_reap(&manager, id);
     let _ = std::fs::remove_file(&count);
@@ -1625,12 +1606,8 @@ fn a_post_start_failure_records_no_notice_fingerprint() {
     profiles.try_upsert(profile.clone()).expect("save succeeds");
     kits.set(vec![notice("omitted", json!({ "names": ["s"] }), None)]);
 
-    let result = manager.activate_profile_reporting(
-        &profile,
-        SpawnMode::Resume,
-        NoticeDelivery::Delivered,
-        LaunchOrigin::Other,
-    );
+    let result =
+        manager.activate_profile_reporting(&profile, SpawnMode::Resume, NoticeDelivery::Delivered);
     assert!(
         result.is_err(),
         "premise: the resume exits early — got {result:?}"
@@ -2069,12 +2046,7 @@ fn a_delivered_create_registers_starts_and_shows_the_notices_once() {
     kits.set(x.clone());
 
     let created = manager
-        .create_and_activate(
-            &profile,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-            &|_| true,
-        )
+        .create_and_activate(&profile, NoticeDelivery::Delivered, &|_| true)
         .expect("the create starts");
     assert_eq!(created.info.id, id);
     assert_eq!(created.notices, x);
@@ -2087,12 +2059,7 @@ fn a_delivered_create_registers_starts_and_shows_the_notices_once() {
     kill_and_reap(&manager, id);
 
     let woken = manager
-        .activate_profile_reporting(
-            &profile,
-            SpawnMode::Fresh,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-        )
+        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
         .expect("the wake starts");
     assert!(
         woken.notices.is_empty(),
@@ -2114,12 +2081,7 @@ fn a_withheld_create_records_nothing_and_the_next_delivered_wake_shows_the_set()
     kits.set(x.clone());
 
     let created = manager
-        .create_and_activate(
-            &profile,
-            NoticeDelivery::Withheld,
-            LaunchOrigin::Other,
-            &|_| true,
-        )
+        .create_and_activate(&profile, NoticeDelivery::Withheld, &|_| true)
         .expect("the create starts");
     assert_eq!(created.notices, x, "returned either way");
     assert_eq!(
@@ -2153,12 +2115,7 @@ fn a_create_blocked_before_the_add_leaves_no_row_and_no_last_failure() {
     *kits.block.lock().unwrap() = Some(blocked);
 
     let refused = manager
-        .create_and_activate(
-            &profile,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-            &|_| true,
-        )
+        .create_and_activate(&profile, NoticeDelivery::Delivered, &|_| true)
         .expect_err("the launch is blocked");
     assert!(!refused.created, "nothing was registered");
     assert!(
@@ -2230,12 +2187,7 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_only_for_a_launch_
         let id = profile.id;
 
         let refused = manager
-            .create_and_activate(
-                &profile,
-                NoticeDelivery::Delivered,
-                LaunchOrigin::Other,
-                &|_| true,
-            )
+            .create_and_activate(&profile, NoticeDelivery::Delivered, &|_| true)
             .expect_err("the prelaunch is blocked");
         assert!(refused.created, "the add happened");
         assert!(
@@ -2254,10 +2206,10 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_only_for_a_launch_
     }
 }
 
-/// A folder that does not exist is a failure after the add: the row stays asleep, marked `SpawnFailed`. The agent is a chat
-/// launch over ACP ([`PipedChat`] — the piped spawn sets the child's working folder; the PTY transport was observed to start
-/// anyway with a missing folder — where it runs is unverified), and its program is the fake ACP agent, so nothing real could
-/// start.
+/// A folder that goes between the launch check and the start is a failure after the add: the row stays asleep, marked
+/// `SpawnFailed` (the check refuses one that is already gone before the add — ADR-0583 —; the kits here look at no folder). The
+/// agent is a chat launch over ACP ([`PipedChat`] — the piped spawn sets the child's working folder), and its program is the
+/// fake ACP agent, so nothing real could start.
 #[test]
 fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
     let (manager, _sink, profiles) = make_manager("create-missing-cwd");
@@ -2274,12 +2226,7 @@ fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
     let id = profile.id;
 
     let refused = manager
-        .create_and_activate(
-            &profile,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-            &|_| true,
-        )
+        .create_and_activate(&profile, NoticeDelivery::Delivered, &|_| true)
         .expect_err("the spawn fails");
     assert!(refused.created, "the add happened: {:?}", refused.error);
     assert_eq!(
@@ -2411,12 +2358,7 @@ fn a_create_of_an_id_already_in_the_roster_is_refused_and_starts_nothing() {
     profiles.try_upsert(profile.clone()).expect("save succeeds");
 
     let refused = manager
-        .create_and_activate(
-            &profile,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-            &|_| true,
-        )
+        .create_and_activate(&profile, NoticeDelivery::Delivered, &|_| true)
         .expect_err("the id is taken");
     assert!(!refused.created, "this call registered nothing");
     assert!(

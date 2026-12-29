@@ -91,7 +91,7 @@ pub(super) const WORKING_FOLDER_CHANGING_CAUSE: &str =
 /// used here.
 pub(super) fn launch_blocked_reason(blocked: &LaunchBlocked) -> String {
     format!(
-        "its launch is blocked — {} reason(s) in args.reasons (a broken or unreadable item, a conflict, or a library mount that cannot be read)",
+        "its launch is blocked — {} reason(s) in args.reasons (a broken or unreadable item, a conflict, a library mount that cannot be read, or a working folder that is not there)",
         blocked.reasons.len()
     )
 }
