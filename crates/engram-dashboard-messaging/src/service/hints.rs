@@ -1,7 +1,7 @@
 //! The texts a sending agent reads beside a row that is not `delivered`. Which one a row gets = `send.rs` (`send_pipeline`, `admission`), `remote.rs`
 //! `remote_answer_row`, `queries.rs` `row_hint`; for a drain that did not send the letter = `pending_hint` here (from `drain.rs`
 //! `DrainReport`).
-// ADR-0114, ADR-0116, ADR-0231
+// ADR-0114, ADR-0116, ADR-0231, ADR-0590
 // ADR-0390, ADR-0391, ADR-0393
 
 use super::drain::DrainReport;
@@ -35,6 +35,11 @@ pub(super) fn park_hint_dormant(display: &str) -> String {
 // ADR-0231
 pub(super) fn park_hint_busy(display: &str, reason: BusyReason) -> String {
     match reason {
+        // No vendor name (ADR-0004); what can keep the sign away is said, because nothing else tells the sender.
+        // ADR-0590
+        BusyReason::Starting => format!(
+            "'{display}' is still starting, or a question at its start waits for a person — queued; it will be delivered when it takes input. Nobody is notified if it expires first (24h TTL), so check with `eg_messages` if it matters. If this lasts although '{display}' works, its window title may be switched off."
+        ),
         BusyReason::HaltedAfterError => format!(
             "'{display}' stopped after a failed turn — queued; it will be delivered after the user's next turn succeeds. Nobody is notified if it expires first (24h TTL), so check with `eg_messages` if it matters."
         ),
@@ -62,7 +67,7 @@ fn park_hint_overlapping(display: &str) -> String {
     )
 }
 
-/// At drain time the agent of that id was not in the roster so it stayed in the queue (ADR-0309).
+/// At drain time the agent of that id was not in the roster (ADR-0309), or it restarted under the drain (ADR-0590), so it stayed in the queue.
 fn park_hint_queued(display: &str) -> String {
     format!(
         "'{display}' could not be reached by this drain — it stays queued and goes out on the next occasion (appearance / idle transition / a later send's drain)."
@@ -148,7 +153,7 @@ pub(super) fn awaiting_hint(display: &str, pc: &str) -> String {
 
 pub(super) fn held_hint(display: &str, pc: &str) -> String {
     format!(
-        "Held on PC '{pc}': '{display}' is asleep or busy there — parked on that PC, to be delivered when it can take it. Nobody is notified if it expires there first (24h TTL) and no receipt follows. Ask later if it matters; resend only once it could have expired (24h), or the agent gets it twice."
+        "Held on PC '{pc}': '{display}' is asleep, starting or busy there — parked on that PC, to be delivered when it can take it. Nobody is notified if it expires there first (24h TTL) and no receipt follows. Ask later if it matters; resend only once it could have expired (24h), or the agent gets it twice."
     )
 }
 

@@ -140,6 +140,8 @@ impl AgentManager {
             turn_classifier: acp::map::classify_turn,
             reads_messages: harness.reads_messages(),
             mid_turn: MidTurnPolicy::TransportOwned,
+            // Its handshake holds mail (`SpawnIncarnation::handshake_hold`).
+            starts_unready: false,
         })
     }
 }

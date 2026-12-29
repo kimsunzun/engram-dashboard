@@ -931,6 +931,7 @@ impl AgentManager {
             turn_classifier,
             reads_messages,
             mid_turn,
+            starts_unready,
         } = parts;
 
         // ADR-0113: plug in the shared turn observation table + this backend's signal classifier together — without them only this session falls out of observation.
@@ -1003,6 +1004,11 @@ impl AgentManager {
             //   (random markers order correctly only half the time — `turn::TurnObservations::register`).
             // ADR-0113
             self.turns.register(id, epoch);
+            // Before the insert too: a letter that arrives at publication must find that the program takes no input yet.
+            // ADR-0590
+            if starts_unready {
+                self.turns.begin_starting(id, epoch);
+            }
             // The waiting-list table goes in the same place for the same reason — it drops unregistered writes, so a late registration leaves that incarnation's list invisible to mail.
             // ADR-0231
             self.inputs_pending.register(id, epoch);

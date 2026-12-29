@@ -2,15 +2,15 @@
 //!
 //! ★Role★: holds **messages not yet injected** in per-recipient FIFO queues. Queue key = recipient **agent id** (ADR-0309 — a name becomes
 //!   an id at the entrance).
-//! Three parking reasons: ① busy kinds — recipient mid-turn, or joining FIFO behind earlier parked items (batch flush on entering idle) ②
+//! Three parking reasons: ① busy kinds — recipient mid-turn, still starting (ADR-0590), or joining FIFO behind earlier parked items (batch flush on entering idle) ②
 //!   injection (write) failure — waits for the next flush
 //! trigger (idle, reappearance) ③ **sleeping** — process closed but the agent has a real profile (trigger = reappearance via the roster
 //!   diff). The upper service empties the queue with `drain` and injects
 //! one batch, oldest first.
 //! ★Kinds that do not come in (ADR-0116 decision 1)★: a name existing nowhere → `RECIPIENT_NOT_FOUND` row; several agents with one name at
 //!   any layer → `RECIPIENT_AMBIGUOUS` row. Turning these back into
-//! parking violates ADR-0116. ★A live session without turn signals is a delivery kind, not parking (decision 7)★: injected at once without
-//!   a gate, so it enters this queue only via ②.
+//! parking violates ADR-0116. ★A live session without turn signals is a delivery kind, not parking (decision 7)★: once its program takes
+//!   input it is injected at once whatever its turn, so it waits in this queue only while it starts (ADR-0590) or via ②.
 //! (The amendment-4 draft's `RECIPIENT_UNREACHABLE` bounce is **discarded** — do not revive it.)
 //!
 //! ★Invariants★:

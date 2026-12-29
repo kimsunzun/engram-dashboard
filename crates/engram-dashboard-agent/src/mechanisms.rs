@@ -1,15 +1,17 @@
 //! Host mechanisms a harness picks by name, with the vendor knowledge only in their parameters (ADR-0438 decision 6):
 //! `pid-json` ([`PidJson`] — a session file per process that names the session id), `held-file-thread-id`
 //! ([`HeldFileThreadId`] — the child holds a lock file named by its thread id), `osc7501` and `title-sign`
-//! ([`working_report`] — the terminal's output says whether the CLI works), and the control-channel env every
-//! launch with a control endpoint gets ([`inject_cli_entrance`]). The native harnesses call the same code with their
-//! own constants; a plugin harness calls it with its manifest's values.
+//! ([`working_report`] — the terminal's output says whether the CLI works and, by `title-sign`, that it takes input), and
+//! the control-channel env every launch with a control endpoint gets ([`inject_cli_entrance`]). The native harnesses call
+//! the same code with their own constants; a plugin harness calls it with its manifest's values.
 //!
 //! **Best-effort**: each degrades without damage — resume falls back to the id the spawn started with, and a stop that
-//! sees no work does not ask.
+//! sees no work does not ask. Only a sign for "takes input" that never comes costs something: mail waits in its queue until the
+//! agent's first tool call.
 // ADR-0004
 // ADR-0218
 // ADR-0438
+// ADR-0590
 
 pub(crate) mod held_file;
 // ADR-0579

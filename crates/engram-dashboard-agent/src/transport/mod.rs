@@ -31,7 +31,7 @@ pub struct PipedForTests(#[allow(dead_code)] spawn::PipedChild);
 
 // ★No seam that flows PTY output bytes into a backend's closure (ADR-0217/ADR-0218)★ — it puts someone else's code above the pump (the
 //   only PTY reader): a lock there becomes child backpressure, a panic a 「healthy session reported as Failed」. What the output says of
-//   the program is read by the host's own code, by a rule the backend names (`mechanisms/working_report.rs`).
+//   the program is read by the host's own code, by rules the backend names (`mechanisms/working_report.rs`).
 // ADR-0217
 // ADR-0218
 // ADR-0579
@@ -90,8 +90,9 @@ pub trait AgentTransport: Send + Sync {
     /// - ACP: an input it has accepted — a person's or mail — that it will send or that has no response yet, but not one behind a queue an
     ///   error halted. ★The link answers from its own state★: the waiting list has no mail and gets an input a moment after the link took
     ///   it, and the turn table keeps an error after the next prompt lifted the halt.
-    /// - PTY: the program in the terminal says that it works. ★Only here★ — mail and the turn table see nothing of it. It is advice: without
-    ///   a report the answer is no, and a report can be late (a slow viewer holds the pump).
+    /// - PTY: the program in the terminal says that it works. ★Only here★ — mail and the turn table see nothing of it; what the same output says
+    ///   of its start goes to the turn table and holds mail (ADR-0590). It is advice: without a report the answer is no, and a report can be
+    ///   late (a slow viewer holds the pump).
     // ADR-0576
     // ADR-0579
     fn holds_work(&self) -> bool {

@@ -45,15 +45,15 @@ use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
 use engram_dashboard_agent::turn::{TurnObservation, TurnObservations};
 use engram_dashboard_agent::types::{
-    AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, StatusSink,
+    AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, StatusSink, SubmitOutcome,
 };
 use engram_dashboard_messaging::busy::{BusyGate, BusyPolicy, IdleNotifier, TurnFact, TurnFacts};
 use engram_dashboard_messaging::envelope::{DeliveryObservation, EnvelopeFormat};
 use engram_dashboard_messaging::service::{
     remote_msg_id_ok, remote_name_ok, AddressingSources, ControlPlanePort, DeliveryPort,
-    DirectoryEntry, DormantAgent, FailCode, InboundMail, InboundOutcome, InboundRow, InjectReceipt,
-    LiveAgent, MessagingService, OutboundMail, PcLink, RemoteDeliveryPort, RemoteLimits,
-    RemoteOutcome, RemotePc, RemoteRowVerdict, REMOTE_REASON_MAX_BYTES,
+    DirectoryEntry, DormantAgent, FailCode, InboundMail, InboundOutcome, InboundRow, InjectError,
+    InjectReceipt, LiveAgent, MessagingService, OutboundMail, PcLink, RemoteDeliveryPort,
+    RemoteLimits, RemoteOutcome, RemotePc, RemoteRowVerdict, REMOTE_REASON_MAX_BYTES,
 };
 use engram_dashboard_messaging::{NodeRef, PeerId};
 
@@ -164,19 +164,29 @@ fn receipt(o: engram_dashboard_agent::types::WriteOutcome) -> InjectReceipt {
 }
 
 impl DeliveryPort for ManagerDeliveryPort {
-    /// Must be `submit_stdin_observed` (do not go back to `write_stdin_observed`): with only envelope bytes written, a terminal (TUI)
-    ///   recipient keeps them in its input box and never starts a turn — delivery means "the recipient took it as a turn"
-    ///   (`DeliveryPort::inject` contract).
+    /// Must be `submit_stdin_observed_if_epoch` (do not go back to `write_stdin_observed` or `write_stdin_observed_if_epoch`): with only envelope
+    ///   bytes written, a terminal (TUI) recipient keeps them in its input box and never starts a turn — delivery means "the recipient took it
+    ///   as a turn" (`DeliveryPort::inject` contract).
     /// The receipt must mean landing, not acceptance: the bounded input queue makes `send_input`'s `Ok` mean "received", so recording it
-    ///   would log an unsent envelope as delivered. Only `submit_stdin_observed` confirms the landing (`AgentSession::submit_input_observed`
+    ///   would log an unsent envelope as delivered. That verb confirms the landing (`AgentSession::submit_input_observed`
     ///   → `AgentTransport::flush_input`). Whether a backend needs submission is the backend's decision (ADR-0004).
     /// The source is fixed to `Mail`: mail never reaches the user's pending list even mid-turn (ADR-0231); `write_stdin` takes a source
     ///   and would make the caller choose again.
-    fn inject(&self, to_id: PeerId, bytes: &[u8]) -> Result<InjectReceipt, String> {
-        self.manager
-            .submit_stdin_observed(to_id, bytes)
-            .map(receipt)
-            .map_err(|e| e.to_string())
+    // ADR-0590
+    fn inject(
+        &self,
+        to_id: PeerId,
+        epoch: u32,
+        bytes: &[u8],
+    ) -> Result<InjectReceipt, InjectError> {
+        match self
+            .manager
+            .submit_stdin_observed_if_epoch(to_id, epoch, bytes)
+        {
+            Ok(SubmitOutcome::Submitted(outcome)) => Ok(receipt(outcome)),
+            Ok(SubmitOutcome::Replaced { .. }) => Err(InjectError::Replaced),
+            Err(e) => Err(InjectError::Failed(e.to_string())),
+        }
     }
 
     /// Sort = (name, id) ascending (load-bearing — `@all` determinism).
@@ -333,6 +343,7 @@ impl TurnFacts for ManagerTurnFacts {
                 last_signal: o.last_signal,
                 inputs_pending: pending.unwrap_or(false),
                 last_end_failed: o.last_end_failed,
+                starting: o.starting,
             }),
             // A full list without a turn observation: the fact of being busy is not discarded. `last_signal` is read only when `in_turn`.
             (None, Some(true)) => Some(TurnFact {
@@ -340,6 +351,7 @@ impl TurnFacts for ManagerTurnFacts {
                 last_signal: Instant::now(),
                 inputs_pending: true,
                 last_end_failed: false,
+                starting: false,
             }),
             (None, _) => None,
         }
@@ -797,7 +809,8 @@ pub fn busy_gate_for_manager(
 pub enum FlushMsg {
     /// Roster appearance/incarnation change — flush the parked mail of that agent (queue key = id, ADR-0309).
     Appear { id: AgentId },
-    /// Turn end (idle transition) observed — inject that id's parked mail oldest-first (C2 idle gate, ADR-0104 decision 3).
+    /// Turn end (idle transition) or the end of a start (ADR-0590) observed, or a kernel doorbell — inject that id's parked mail oldest-first
+    ///   (C2 idle gate, ADR-0104 decision 3).
     Idle { id: AgentId },
 }
 
@@ -840,7 +853,7 @@ impl IdleCoalescer {
 ///   share one channel (C2); both mean "flush that id's parking queue".
 ///
 /// Non-blocking contract (load-bearing): `enqueue` runs on whichever thread emitted the signal (`MessagingFlushSink::turn_ended` ·
-/// `inputs_drained` — the pump, the ACP link's threads, a caller withdrawing an input),
+/// `inputs_drained` · `input_ready` — the pump, the ACP link's threads, a caller withdrawing an input, a thread serving an agent's tool call),
 /// `notify_idle` on the sweep task, `request_flush` on the sweep task, the sender (MCP/HTTP) threads and the delivery lane;
 /// an unbounded `send` is non-blocking and await-free. A closed channel (worker ended) is ignored — the daemon is going down and
 /// parking is in memory (spec §0 no persistence).
@@ -931,7 +944,7 @@ impl RosterDiff {
 
         // Collects all live (Running|Exiting) agents as id → incarnation marker. No structured condition applies (ADR-0116 decision 7, 4th
         //   amendment): capability was dropped from roster eligibility, so a session with no turn signal can hold parked mail too (via
-        //   injection failure, spec §5 branch 3); reviving the condition would leave that mail without a reappearance flush until the 24h TTL.
+        //   injection failure, spec §5 branch 3, or while it starts, ADR-0590); reviving the condition would leave that mail without a reappearance flush until the 24h TTL.
         // Key = id, the name is not looked at (ADR-0309 decision 1 · TRD S29 X4): the queue is keyed by id, so same-name agents each flush their own
         //   queue and a rename (same id · same incarnation) is not an appearance. The old "flush only when the name is unique" skip existed
         //   because a name-keyed queue could go to the wrong namesake — reviving it ties up both twins' mail until the next trigger.
@@ -1224,7 +1237,7 @@ fn advance_lane(
 /// while it keeps emptying `lane_rx`. Breaking that brings head-of-line blocking straight back.
 /// Appear is not folded: queueing is lossless (a flush drains the recipient's parked mail whole), while dropping it would strand that id's
 /// mail until the TTL. Coalescing is for the notifying-side Idle only (`IdleCoalescer`).
-/// spawn_blocking isolation (executor starvation): the `inject` inside `flush_for` is `AgentManager::submit_stdin_observed` = a
+/// spawn_blocking isolation (executor starvation): the `inject` inside `flush_for` is `AgentManager::submit_stdin_observed_if_epoch` = a
 /// synchronous call that can block (on a PTY it waits for the write to land, up to the session's flush
 /// budget). Called directly in an async task it occupies a
 /// runtime worker; on a current-thread/single-worker runtime that starves other tasks (`shutdown_all`, the 5s join belt). So each flush runs on
@@ -1321,6 +1334,13 @@ impl StatusSink for MessagingFlushSink {
         self.idle.enqueue(id);
         self.inner.inputs_drained(id, epoch);
     }
+
+    /// "Takes input" push → the same flush doorbell, for the mail that waited for the program's start. Passed on as in `turn_ended`.
+    // ADR-0590
+    fn input_ready(&self, id: AgentId, epoch: u32) {
+        self.idle.enqueue(id);
+        self.inner.input_ready(id, epoch);
+    }
 }
 
 #[cfg(test)]
@@ -1358,6 +1378,7 @@ mod tests {
                 last_signal: t0,
                 inputs_pending: false,
                 last_end_failed: false,
+                starting: false,
             })
         );
         assert_eq!(f.in_turn_snapshot(), vec![(id, 0, t0)]);
@@ -1370,6 +1391,7 @@ mod tests {
                 last_signal: t0,
                 inputs_pending: false,
                 last_end_failed: false,
+                starting: false,
             })
         );
         assert!(
@@ -1397,6 +1419,7 @@ mod tests {
                 last_signal: t0,
                 inputs_pending: true,
                 last_end_failed: true,
+                starting: false,
             })
         );
         assert!(
@@ -1417,6 +1440,31 @@ mod tests {
             None,
             "no fact in either table means unobserved"
         );
+    }
+
+    /// The core's start fact is a hold of its own: the gate reads it, and the 30-minute sweep of the turns neither sees nor ends it.
+    // ADR-0590
+    #[test]
+    fn a_start_in_the_turn_table_holds_mail_and_is_no_turn_to_the_sweep() {
+        struct Nobody;
+        impl IdleNotifier for Nobody {
+            fn notify_idle(&self, id: PeerId) {
+                panic!("the sweep woke {id}");
+            }
+        }
+        let turns = Arc::new(TurnObservations::new());
+        let f = facts(Arc::new(InputsPendingTable::new()), turns.clone());
+        let policy = BusyPolicy::new(Arc::new(f), Arc::new(Nobody));
+        let id = AgentId::new_v4();
+        let t0 = Instant::now();
+        turns.register_at(id, 3, t0);
+        assert!(!policy.starting(id, 3));
+        turns.begin_starting(id, 3);
+        let late = t0 + 2 * engram_dashboard_messaging::busy::BUSY_MAX_TURN;
+        assert_eq!(policy.sweep_stale_busy(late), 0);
+        assert!(policy.starting(id, 3) && !policy.starting(id, 4));
+        assert!(turns.end_starting(id, 3));
+        assert!(!policy.starting(id, 3));
     }
 
     /// Two fake tables that write the read order on one line.
@@ -1942,6 +1990,25 @@ mod tests {
         fn inputs_drained(&self, id: AgentId, epoch: u32) {
             self.seen.lock().unwrap().push((id, epoch));
         }
+        fn input_ready(&self, id: AgentId, epoch: u32) {
+            self.seen.lock().unwrap().push((id, epoch));
+        }
+    }
+
+    // ADR-0590
+    #[test]
+    fn a_ready_push_rings_the_same_coalesced_doorbell_and_is_forwarded() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<FlushMsg>();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = MessagingFlushSink::new_test(
+            Box::new(DrainedInner { seen: seen.clone() }),
+            tx,
+            Arc::new(IdleCoalescer::new()),
+        );
+        let id = AgentId::new_v4();
+        sink.input_ready(id, 7);
+        assert_eq!(drain_msgs(&mut rx), vec![FlushMsg::Idle { id }]);
+        assert_eq!(*seen.lock().unwrap(), vec![(id, 7)], "decorator contract");
     }
 
     // ADR-0231
@@ -2118,7 +2185,7 @@ mod tests {
     ///   - Injection (`inject`): an awake recipient's drain calls it with that id; the only marker carrying the recipient.
     ///
     /// Mail is parked while asleep (`park_while_asleep`): a send to an awake recipient drains at once on the test thread (the marker is stamped
-    /// outside the lane); a send to a dormant recipient only parks.
+    /// outside the lane); a send to a dormant recipient parks and rings, and [`SwallowedBell`] keeps that ring out of the lane.
     struct LaneProbe {
         agents: Vec<(AgentId, String)>,
         /// False = everyone dormant (roster empty, seen only on the dormant side) · true = everyone awake.
@@ -2175,7 +2242,12 @@ mod tests {
     }
 
     impl DeliveryPort for LaneProbe {
-        fn inject(&self, to_id: PeerId, bytes: &[u8]) -> Result<InjectReceipt, String> {
+        fn inject(
+            &self,
+            to_id: PeerId,
+            _epoch: u32,
+            bytes: &[u8],
+        ) -> Result<InjectReceipt, InjectError> {
             self.checkpoint(Probe::EnterInject(to_id), Probe::ExitInject(to_id));
             Ok(InjectReceipt {
                 bytes_requested: bytes.len(),
@@ -2212,6 +2284,13 @@ mod tests {
         }
     }
 
+    /// The kernel's own doorbell, unanswered: only what a test puts on the channel runs in the lane. Without a doorbell the send would drain
+    ///   on the test thread.
+    struct SwallowedBell;
+    impl engram_dashboard_messaging::service::FlushTrigger for SwallowedBell {
+        fn request_flush(&self, _id: PeerId) {}
+    }
+
     struct LaneHarness {
         handles: FlushWorkerHandles,
         tx: mpsc::UnboundedSender<FlushMsg>,
@@ -2222,7 +2301,7 @@ mod tests {
     }
 
     impl LaneHarness {
-        /// Parks one letter for a dormant recipient — only parks, no flush (`LaneProbe` header).
+        /// Parks one letter for a dormant recipient — no flush (`LaneProbe` header).
         fn park_while_asleep(&self, name: &str) {
             let rows = self
                 .svc
@@ -2261,10 +2340,10 @@ mod tests {
             inflight: std::sync::atomic::AtomicUsize::new(0),
             peak_inflight: std::sync::atomic::AtomicUsize::new(0),
         });
-        let svc = Arc::new(MessagingService::new(
-            probe.clone(),
-            Arc::new(ControlRegistry::new()),
-        ));
+        let svc = Arc::new(
+            MessagingService::new(probe.clone(), Arc::new(ControlRegistry::new()))
+                .with_flush_trigger(Arc::new(SwallowedBell)),
+        );
         let slot = Arc::new(crate::control::mcp_server::MessagingSlot::new());
         slot.set(svc.clone());
         let (tx, rx) = mpsc::unbounded_channel::<FlushMsg>();

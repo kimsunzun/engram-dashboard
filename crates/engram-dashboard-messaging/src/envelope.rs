@@ -213,9 +213,9 @@ pub struct DeliveryObservation {
     /// Session-level replay-dedup key of this user turn (Some on write success).
     pub msg_uuid: Option<uuid::Uuid>,
     /// ★Epoch of the recipient incarnation the write actually landed on (ADR-0088 Stage 1, Some on success)★: `InjectReceipt.epoch` as is
-    ///   = the session that **executed** the write, not the resolve-time snapshot
-    /// (that asymmetry is the point). It closes oracle 5's limit ("the record alone cannot say which incarnation received it"): a
-    ///   mid-flight epoch race can be asserted from the record alone. None on failure
+    ///   = the session that **executed** the write. A write is made only to the
+    /// incarnation the drain asked the gate about (ADR-0590), so it is that one. It closes oracle 5's limit ("the record alone cannot say
+    ///   which incarnation received it"). None on failure
     /// (nothing written; same as msg_uuid/bytes_written).
     pub to_epoch: Option<u32>,
     /// ★Reply-contract observation (ADR-0088 extension — roundtrip-smoke `--seed-request`)★: which request this delivery replies to — None
@@ -234,7 +234,7 @@ pub struct DeliveryObservation {
 }
 
 impl DeliveryObservation {
-    /// ★Completeness basis = `error.is_none()`★: `Ok` comes from the delivery verb (`submit_stdin_observed`) **after confirming the bytes
+    /// ★Completeness basis = `error.is_none()`★: `Ok` comes from the delivery verb (`submit_stdin_observed_if_epoch`) **after confirming the bytes
     ///   went to the OS**. ★The old "= session write_all is Ok" is stale★: with a bounded
     /// input queue `write_all` no longer happens on the calling thread, and landing confirmation moved to `AgentTransport::flush_input`.
     ///   ★On a channel with no means of confirming completion (codex app-server) this

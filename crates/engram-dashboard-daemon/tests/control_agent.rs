@@ -1974,8 +1974,8 @@ mod resolver_alignment {
     use engram_dashboard_command::ErrorCode;
     use engram_dashboard_messaging::envelope::{DeliveryObservation, Entrance, EnvelopeFormat};
     use engram_dashboard_messaging::service::{
-        AddressingSources, ControlPlanePort, DeliveryPort, FailCode, InjectReceipt, LiveAgent,
-        MessagingService, SendMeta, SendStatus,
+        AddressingSources, ControlPlanePort, DeliveryPort, FailCode, InjectError, InjectReceipt,
+        LiveAgent, MessagingService, SendMeta, SendStatus,
     };
     use engram_dashboard_messaging::{PeerId, SenderIdentity};
 
@@ -1988,7 +1988,12 @@ mod resolver_alignment {
     }
 
     impl DeliveryPort for FixturePort {
-        fn inject(&self, to_id: PeerId, bytes: &[u8]) -> Result<InjectReceipt, String> {
+        fn inject(
+            &self,
+            to_id: PeerId,
+            _epoch: u32,
+            bytes: &[u8],
+        ) -> Result<InjectReceipt, InjectError> {
             self.injected.lock().expect("poisoned").push(to_id);
             Ok(InjectReceipt {
                 bytes_requested: bytes.len(),

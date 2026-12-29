@@ -42,8 +42,8 @@ use crate::turn::TurnObservations;
 use crate::types::CommandSpec;
 use crate::types::{
     AgentId, AgentInfo, CancelError, CancelOutcome, ControlChannel, InputOrigin,
-    NoopControlChannel, OutputChunk, OutputSink, PtyError, SinkId, StatusSink, SubscribeReply,
-    TerminationIntent,
+    NoopControlChannel, OutputChunk, OutputSink, PtyError, SinkId, StatusSink, SubmitOutcome,
+    SubscribeReply, TerminationIntent,
 };
 
 mod acp_launch;
@@ -136,8 +136,8 @@ pub struct AgentManager {
     // ADR-0006
     name_allocation: Arc<Mutex<()>>,
 
-    /// The turn observation table (the ADR-0113 fact layer) — shared by every `OutputCore` this manager launched. Written by `OutputCore` alone
-    /// (`emit` and its signal door, ★several calling threads★ — turn.rs header), cleaned by
+    /// The turn observation table (the ADR-0113 fact layer) — shared by every `OutputCore` this manager launched. Written by `OutputCore`
+    /// (★several calling threads★ — turn.rs header) and by the publication in `spawn_session`, cleaned by
     /// `OutputCore::finish` (★not the reaper★: the late-emit race must close at the finalize flag — ADR-0127 decision 5), read by consumers (the
     /// mail idle gate). ★A leaf★: nothing takes sessions/profiles while holding it (ADR-0006).
     // ADR-0113
@@ -610,25 +610,50 @@ impl AgentManager {
         })
     }
 
-    /// The **submit-including** version of `write_stdin_observed` — if the backend requires submit bytes (terminal) they go out again as a separate write after the body
-    /// (`AgentSession::submit_input_observed`). ★Which to call★: this for "one completed message = one turn" (mail delivery); `write_stdin`/`write_stdin_observed` for
-    /// keystroke streaming where a person types Enter.
-    pub fn submit_stdin_observed(
+    /// The mail delivery verb: one completed message = one turn, for the one incarnation the caller asked about. If the backend requires submit bytes (terminal) they go out
+    /// again as a separate write after the body (`AgentSession::submit_input_observed`); keystrokes, where a person types Enter, go through `write_stdin`.
+    /// ★Another incarnation gets nothing (`Replaced`)★: it can be starting, and then the text stands in its input box and the Enter answers whatever question is open.
+    /// ★Comparison and write use the same session★: `input_session` clones the `Arc<AgentSession>` and releases the map (ADR-0006), and `AgentSession.epoch` is immutable, so
+    /// text, pause and Enter go to exactly the session that was compared, also when the agent restarts in between.
+    /// The address of a letter stays the agent (ADR-0111): the caller queues a refused one again and asks about the new incarnation.
+    // ADR-0111
+    // ADR-0590
+    pub fn submit_stdin_observed_if_epoch(
         &self,
         agent_id: AgentId,
+        expected_epoch: u32,
         data: &[u8],
-    ) -> Result<crate::types::WriteOutcome, PtyError> {
-        self.input_session(agent_id)?.submit_input_observed(data)
+    ) -> Result<SubmitOutcome, PtyError> {
+        let session = self.input_session(agent_id)?;
+        if session.epoch != expected_epoch {
+            return Ok(SubmitOutcome::Replaced {
+                epoch: session.epoch,
+            });
+        }
+        session
+            .submit_input_observed(data)
+            .map(SubmitOutcome::Submitted)
+    }
+
+    /// The agent of this incarnation called a tool of ours, which its model does only in a turn: its program has passed its start even if its output never said so. Does nothing for
+    /// another incarnation, or one that is not starting. Non-blocking: the sessions lock, released, then the turn table's.
+    // ADR-0006
+    // ADR-0590
+    pub fn input_ready(&self, agent_id: AgentId, epoch: u32) {
+        if let Ok(session) = self.get_session(agent_id) {
+            if session.epoch == epoch {
+                session.input_ready();
+            }
+        }
     }
 
     /// ★Incarnation-conditional write★ — writes only when `expected_epoch` equals the epoch of the session the AgentId points at **now**; otherwise it touches nothing and
-    /// returns `Err`.
+    /// returns `Err`. ★It sends no submit bytes★: mail goes through [`Self::submit_stdin_observed_if_epoch`].
     ///
     /// ★Why (check-then-write TOCTOU — load-bearing)★: deciding the recipient by `(id, epoch)` then calling `write_stdin_observed(id, ..)` lets a restart in between land the
     /// write on **the new incarnation**; the window closes only by pulling the decision into **the same unit as the write**.
-    /// ★★No consumers (since ADR-0111 decision 6)★★: the only caller was the daemon messaging group broadcast ("only to the incarnation alive at sending"), **abolished** —
-    /// parked mail also goes to a new incarnation of the same name. ★Kept · revival condition★: if "only the incarnation at sending" returns it is to be added as a v2
-    /// **personal mail option** (spec §8), needing exactly this write; reviving it as a group-only rule without reopening violates ADR-0111.
+    /// ★★No consumers★★: the only caller was the daemon messaging group broadcast ("only to the incarnation alive at sending"), abolished by ADR-0111 decision 6 — mail is
+    /// addressed to the agent. A rule that drops mail for a new incarnation needs that decision reopened (a v2 personal mail option, spec §8).
     /// ★Why it really closes the window (ADR-0006)★: `get_session` clones the `Arc<AgentSession>` and **releases**; comparison and write use **the same Arc** and
     /// `AgentSession.epoch` is immutable, so `Ok` means "wrote to exactly the session with epoch == expected".
     /// ★Mismatch = `PtyError::Unsupported` (no dedicated variant)★: the caller only needs "could not be performed **on this target now**, nothing written"; the message carries
