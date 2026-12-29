@@ -1,6 +1,6 @@
 # S100 TRD — the PC connection page that says why, and a settings window that opens where the person is
 
-- Status: draft 3 · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1). To be written after the review: one for part A (amends ADR-0519 decisions 1 and 3, ADR-0549 decision 5, ADR-0463 decision 2 as the page shows it, ADR-0548 decision 2 for a refusal of the whole page), one for part B (adds to ADR-0462, amends ADR-0303 decision 9 on the cap of the minimum).
+- Status: draft 3, reviewed · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1). To be written after the review: one for part A (amends ADR-0519 decisions 1 and 3, ADR-0549 decision 5, ADR-0463 decision 2 as the page shows it, ADR-0548 decision 2 for a refusal of the whole page), one for part B (adds to ADR-0462, amends ADR-0303 decision 9 on the cap of the minimum).
 - What · why: `docs/tracking.md` T-377 – T-381, T-370, the PC-link part of T-228. No PRD: the user stated what is wanted there and on 2026-12-30 「ㅇㅇ 쭉 진행해」.
 - Evidence: `docs/research/settings-window-and-blocked-page-2026-12-30.md` (cited as RES + part). Pictures shown to the user: `settings-mocks.html`.
 - Piece 1 (a new key signs the verified list again) is coded and has its own review.
@@ -123,4 +123,4 @@ Applies only to a **settings window**: a pop-out whose only tab holds only the s
 
 ## Review record
 
-(none yet)
+- PRD+TRD review passed 2026-12-30 · full (Claude + Codex, checker, two re-reviews by the lead reviewer) · PASS · reviewed version 4968c62b9.
