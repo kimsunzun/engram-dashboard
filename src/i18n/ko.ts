@@ -410,6 +410,14 @@ export const ko = {
     contentPrivate: '내용 비공개',
     noPath: '(경로 없음)',
   },
+  terminal: {
+    copy: '복사',
+    copyRefused: '클립보드에 넣지 못했습니다',
+    paste: '붙여넣기',
+    pasteByShell: '붙여넣기(PowerShell)',
+    pasteTitle: '텍스트 {count}줄을 터미널에 붙여넣으시겠습니까?',
+    pasteAsOneLine: '한 줄로 붙여넣기',
+  },
   // ADR-0493: the shared confirmation dialog (`components/ui/ConfirmDialog.tsx`).
   confirm: {
     cancel: '취소',

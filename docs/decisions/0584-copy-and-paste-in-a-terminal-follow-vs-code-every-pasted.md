@@ -11,7 +11,7 @@ Ctrl+C always interrupted, also with text selected, so nothing could be copied f
 2. **Several lines ask first unless the program has bracketed paste on**, in VS Code's words. A lone CR counts as a line break.
 3. **Every text the app sends is cleaned**: control characters but tab and line breaks go, and inside a bracket ESC becomes U+241B.
 4. **Paste can be unbound but not moved to another key**, by a person or an agent.
-5. **An agent runs neither command.** It reads and writes a terminal through the daemon.
+5. **An agent runs neither command.** Inside a window it has `__ENGRAM_AGENT__.getSnapshot` and `writeStdin`; the CLI and the bus have no way to read or write a terminal today.
 6. The replay ring keeps the state of bracketed paste past what it drops.
 7. The menu reads the clipboard through the clipboard plugin with a capability for the app's own windows.
 

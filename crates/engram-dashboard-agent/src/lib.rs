@@ -14,6 +14,7 @@
 // ADR-0475
 pub mod acp;
 pub mod backend;
+pub(crate) mod bracketed_paste;
 // ADR-0155
 pub mod commands;
 // ADR-0172

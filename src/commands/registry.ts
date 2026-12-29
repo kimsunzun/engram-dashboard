@@ -150,6 +150,12 @@ export interface Command {
    */
   oncePerPress?: true
   /**
+   * The browser still does what it does by itself on the key, because that is what the command is for (a paste). The key goes neither to the element nor
+   * to outer areas, as for every command.
+   */
+  // ADR-0584
+  keepsDefault?: true
+  /**
    * Its key also runs it while a dialog is open, when every other row waits (`handleKeydown`). ★Only for what a person needs to get the window itself
    * back★: a dialog is answered before anything beneath it changes (ADR-0484).
    */
