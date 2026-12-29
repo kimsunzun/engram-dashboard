@@ -628,3 +628,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0580](0580-f11-covers-the-screen-and-hides-the-tab-bar-the-shell.md) | F11 covers the screen and hides the tab bar; the shell remembers the window before it, and F11 also works under a dialog | Accepted |
 | [0581](0581-a-delete-in-the-library-always-asks-with-its-consequences.md) | A delete in the library always asks with its consequences, over paths fixed at the press; library.deletePlan answers them without deleting | Accepted |
 | [0582](0582-a-start-refused-by-what-the-roster-summary-finds-itself-is.md) | A start refused by what the roster summary finds itself is not recorded as a failure | Accepted |
+| [0583](0583-a-start-whose-working-folder-is-not-there-is-refused-and.md) | A start whose working folder is not there is refused, and every refused start keeps its reason | Accepted |
