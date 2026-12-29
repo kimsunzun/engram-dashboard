@@ -3,10 +3,9 @@
 // Rectangle = physical px of this window's client — CSS px × `devicePixelRatio`, snapped outward (to cover the whole button). Re-measured when the window size changes (the button touches the right end so its position moves) and when the button size changes. ★A scale-only change with the same CSS size (moving to a monitor with a different scale) is not re-measured★ — it is measured on the day it is turned on (TRD §14 W8).
 // invoke/listen are called directly because it is a measurement report, not a bus command (ADR-0227 · same as `minSizeReport.ts`).
 
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useState, type RefObject } from 'react'
+
+import { windowIpc } from '../../../api/shellMirror'
 
 export const CMD_REPORT_MAX_BUTTON_RECT = 'report_max_button_rect'
 export const EVT_SNAP_HOVER = 'window:snap-hover'
@@ -25,12 +24,6 @@ export interface SnapOverlayIpc {
   listen(event: string, handler: (payload: unknown) => void): Promise<() => void>
 }
 
-const tauriIpc: SnapOverlayIpc = {
-  invoke: (cmd, args) => invoke(cmd, args),
-  // ★`target` = its own label★ — listening with the default target `Any` would hold another window's hover as its own (same as `dock/windowFrame.ts`).
-  listen: (event, handler) => listen<unknown>(event, e => handler(e.payload), { target: getCurrentWindow().label }),
-}
-
 /** CSS px rectangle → physical px rectangle (snapped outward). If empty (width · height 0 — the button is not visible), `null` = withdraw. */
 export function physicalRect(r: { left: number; top: number; right: number; bottom: number }, dpr: number): PhysRect | null {
   const x = Math.floor(r.left * dpr)
@@ -46,7 +39,7 @@ const keyOf = (r: PhysRect | null): string => (r === null ? '' : `${r.x},${r.y},
  * While `enabled`, report the rectangle of `button` (the same value is not sent again) and return the overlay hover. When turned off or detached,
  * withdraw the overlay (`rect: null`). If `enabled` is false, nothing is called and it is always false.
  */
-export function useSnapOverlay(enabled: boolean, button: RefObject<HTMLElement | null>, ipc: SnapOverlayIpc = tauriIpc): boolean {
+export function useSnapOverlay(enabled: boolean, button: RefObject<HTMLElement | null>, ipc: SnapOverlayIpc = windowIpc): boolean {
   const [hover, setHover] = useState(false)
   useEffect(() => {
     const el = button.current

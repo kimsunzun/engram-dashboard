@@ -5,16 +5,12 @@
 //   `settingsClient.ts` (ADR-0265), cut at the same IPC seam so tests plug in a fake (ADR-0012).
 // ADR-0529: no file watcher — a hand edit reaches this window only after the shell reloads it (next start, or a write's byte check).
 
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
-
 import type { KeybindingsEntry } from '../../src-tauri/bindings/KeybindingsEntry'
 import type { KeybindingsFile } from '../../src-tauri/bindings/KeybindingsFile'
 import type { KeybindingsSnapshot } from '../../src-tauri/bindings/KeybindingsSnapshot'
 import type { KeybindingsWriteError } from '../../src-tauri/bindings/KeybindingsWriteError'
 import type { KeybindingsWritten } from '../../src-tauri/bindings/KeybindingsWritten'
-import { retryAsync, RetryCancelledError } from '../util/retryInvoke'
-import type { SettingsIpc } from './settingsClient'
+import { listenThen, readRetried, shellIpc, type ShellIpc } from './shellMirror'
 
 export type { KeybindingsEntry, KeybindingsFile, KeybindingsSnapshot, KeybindingsWriteError, KeybindingsWritten }
 
@@ -22,8 +18,7 @@ const EVT_KEYBINDINGS_CHANGED = 'keybindings:changed'
 const CMD_GET = 'keybindings_get'
 const CMD_WRITE = 'keybindings_write'
 
-/** The contact point with Tauri — the same shape as the settings client's. */
-export type KeybindingsIpc = SettingsIpc
+export type KeybindingsIpc = ShellIpc
 
 export type KeybindingsListener = (snapshot: KeybindingsSnapshot) => void
 
@@ -109,70 +104,27 @@ export function createKeybindingsClient(ipc: KeybindingsIpc): KeybindingsClient 
       return applied ?? snap
     },
 
-    install() {
-      let disposed = false
-      let unlisten: (() => void) | undefined
-
-      void (async () => {
-        // ★Pull **after** the subscription registration finishes★ (same clause as `settingsClient.ts`): reversed, a notice arriving
-        //   before registration never reaches this window and a late answer may be older than it.
-        try {
-          const off = await retryAsync(
-            () =>
-              ipc.listen(EVT_KEYBINDINGS_CHANGED, payload => {
-                if (disposed) return
-                applyRaw(payload, EVT_KEYBINDINGS_CHANGED)
-              }),
-            {
-              isCancelled: () => disposed,
-              onRetry: (err, attempt) => {
-                console.warn(`[keybindings] retrying the ${EVT_KEYBINDINGS_CHANGED} subscription #${attempt}:`, err)
-              },
-            },
-          )
-          if (disposed) {
-            off()
-            return
-          }
-          unlisten = off
-        } catch (e) {
-          if (e instanceof RetryCancelledError) return
-          console.error(
-            `[keybindings] subscribing to ${EVT_KEYBINDINGS_CHANGED} failed — this window will not receive later keybinding changes:`,
-            e,
-          )
-        }
-
-        try {
-          const answer = await retryAsync(() => ipc.invoke<unknown>(CMD_GET), {
-            isCancelled: () => disposed,
-            onRetry: (err, attempt) => {
-              console.warn(`[keybindings] retrying ${CMD_GET} #${attempt}:`, err)
-            },
-          })
-          if (disposed) return
-          applyRaw(answer, CMD_GET)
-        } catch (e) {
-          if (e instanceof RetryCancelledError) return
-          // Until a snapshot arrives only the default rows apply.
-          console.error(`[keybindings] ${CMD_GET} finally failed:`, e)
-        }
-      })()
-
-      return () => {
-        disposed = true
-        unlisten?.()
-        unlisten = undefined
-      }
-    },
+    install: () =>
+      listenThen(
+        {
+          tag: 'keybindings',
+          event: EVT_KEYBINDINGS_CHANGED,
+          listen: ipc.listen,
+          onEvent: payload => applyRaw(payload, EVT_KEYBINDINGS_CHANGED),
+          deaf: 'this window will not receive later keybinding changes',
+        },
+        (_listening, isCancelled) =>
+          readRetried({
+            tag: 'keybindings',
+            cmd: CMD_GET,
+            read: () => ipc.invoke<unknown>(CMD_GET),
+            onAnswer: answer => applyRaw(answer, CMD_GET),
+            unread: 'only the default rows apply until a snapshot arrives',
+            isCancelled,
+          }),
+      ),
   }
 }
 
-// ★Do not pass `target`★ — the shell sends this notice to every webview in one envelope.
-const tauriIpc: KeybindingsIpc = {
-  listen: (event, handler) => listen<unknown>(event, e => handler(e.payload)),
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args),
-}
-
 /** One per window — `main.tsx` installs it. */
-export const keybindingsClient: KeybindingsClient = createKeybindingsClient(tauriIpc)
+export const keybindingsClient: KeybindingsClient = createKeybindingsClient(shellIpc)

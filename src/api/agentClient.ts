@@ -1,7 +1,7 @@
 // AgentClient — the single control surface the frontend depends on (daemon-design §3-a).
 //
 // Agent and daemon traffic goes only through it: components and stores call no invoke/Channel/WS for that. What the shell owns (layout, windows, settings, restore, preset drafts) is no daemon traffic —
-//   its modules call Tauri invoke/listen directly (`viewStore.ts` · `settingsClient.ts` · `presetDrafts.ts`; ADR-0011 · ADR-0035), and so does the explicit daemon start (`daemonControl.ts`).
+//   its modules call Tauri invoke/listen directly (`viewStore.ts` · `shellMirror.ts` · `presetDrafts.ts`; ADR-0011 · ADR-0035), and so does the explicit daemon start (`daemonControl.ts`).
 // Single implementation: ProtocolClient (protocol semantics) + a carrier (TauriTransport, ADR-0020); daemon-only (ADR-0029).
 // Transport and base64/decoding stay inside the transport — the interface exposes only decoded byte chunks.
 

@@ -129,6 +129,26 @@ describe('installViewCommandBridge — the envelope goes through the registry an
     )
   })
 
+  it.each([
+    ['refused once: attaches on the next try and then reports', 1, 2, ['report_view_commands']],
+    ['refused every time: reports nothing, so the shell does not pick this window', 4, 4, []],
+  ])('a subscription %s', async (_name, refusals, tries, reported) => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (let i = 0; i < refusals; i++) listenMock.mockRejectedValueOnce(new Error('not ready'))
+      const dispose = installViewCommandBridge()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(listenMock).toHaveBeenCalledTimes(tries)
+      expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(reported)
+      dispose()
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('envelope → run(id, args) → success outcome (same correlation key)', async () => {
     const spy = vi.fn((args?: Record<string, unknown>) => ({ got: args?.window }))
     register({ id: 'tab.next', title: () => 'next', help: { summary: 'Next tab', effect: 'write' }, run: spy })

@@ -1,16 +1,13 @@
 // Attaches the crash-copy "restore?" prompt state to the main window — holds the last pulled `restore_status` and passes it to subscribers (the restore modal · the state file notice). The only answer is the shell command `restore_answer` (TRD S21-storage §6-7).
-// ★Calls invoke/listen directly★: the shell owns restore state, not the daemon (same exception as `settingsClient.ts`); the two are cut at `RestoreIpc` so tests plug in a fake (ADR-0012). The LLM path is the bus `restore.status` / `restore.answer`, so no new global handle — when that side answers, `restore:changed` arrives and this window follows.
+// The LLM path is the bus `restore.status` / `restore.answer`, so no new global handle — when that side answers, `restore:changed` arrives and this window follows.
 // ★Main window only★: the shell emits `restore:changed` to main only; the main route (`AppLayout`) installs it.
-
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { AnswerReply } from '../../src-tauri/bindings/AnswerReply'
 import type { CrashCopyStatus } from '../../src-tauri/bindings/CrashCopyStatus'
 import type { RestoreStatusView } from '../../src-tauri/bindings/RestoreStatusView'
 import type { StateFileStatus } from '../../src-tauri/bindings/StateFileStatus'
 import { retryAsync, RetryCancelledError } from '../util/retryInvoke'
+import { listenThen, windowIpc, type ShellIpc } from './shellMirror'
 
 export type { AnswerReply, CrashCopyStatus, RestoreStatusView, StateFileStatus }
 
@@ -29,11 +26,7 @@ export const CMD_RESTORE_ANSWER = 'restore_answer'
 /** The interval for pulling again after the boot pull failed through all the bounded retries. */
 export const BOOT_REPULL_INTERVAL_MS = 2000
 
-/** The contact point with Tauri. `listen` resolves to a function that releases the registration once it is done. */
-export interface RestoreIpc {
-  listen(event: string, handler: (payload: unknown) => void): Promise<() => void>
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>
-}
+export type RestoreIpc = ShellIpc
 
 export interface RestoreClient {
   /** The last received state — `null` if none was ever received. Returns the same object while it does not change. */
@@ -142,7 +135,6 @@ export function createRestoreClient(ipc: RestoreIpc): RestoreClient {
 
     install() {
       let disposed = false
-      let unlisten: (() => void) | undefined
       let repullTimer: ReturnType<typeof setTimeout> | undefined
       // The issue number just before the boot pull was issued — if a pull issued after this one painted, it was received (state left by an earlier install does not count).
       let bootFloor = 0
@@ -178,58 +170,27 @@ export function createRestoreClient(ipc: RestoreIpc): RestoreClient {
         }, BOOT_REPULL_INTERVAL_MS)
       }
 
-      void (async () => {
-        // ★Pull **after** the subscription registration finishes — not side by side★ (same clause as `theme/uiSettings.ts`): reversed, answers between the pull and the registration (`answered` · reverted) are missed and the modal stays on the old state.
-        // ★Known residual★: if `listen()` never resolves without rejecting, the pull never goes out either (retry covers only rejections — same as `settingsClient.ts`); the state stays `null` and the boot re-pull below does not start.
-        try {
-          const off = await retryAsync(
-            () =>
-              ipc.listen(EVT_RESTORE_CHANGED, () => {
-                // The payload (the single `crash_copy` field) has no revision number, so we pull again.
-                if (disposed) return
-                refresh(EVT_RESTORE_CHANGED)
-              }),
-            {
-              isCancelled,
-              onRetry: (err, attempt) => {
-                console.warn(`[restore] retrying the ${EVT_RESTORE_CHANGED} subscription #${attempt}:`, err)
-              },
-            },
-          )
-          if (disposed) {
-            off()
-            return
-          }
-          unlisten = off
-        } catch (e) {
-          if (e instanceof RetryCancelledError) return
-          // Issue the pull even if the subscription died — even if we cannot follow answers sent over the bus, we must know whether it is asking now.
-          console.error(
-            `[restore] subscribing to ${EVT_RESTORE_CHANGED} failed — this window will not receive later restore state changes:`,
-            e,
-          )
-        }
-        if (disposed) return
-        bootPull()
-      })()
+      const stopListening = listenThen(
+        {
+          tag: 'restore',
+          event: EVT_RESTORE_CHANGED,
+          listen: ipc.listen,
+          // The payload (the single `crash_copy` field) has no revision number, so we pull again.
+          onEvent: () => refresh(EVT_RESTORE_CHANGED),
+          deaf: 'this window will not receive later restore state changes',
+        },
+        bootPull,
+      )
 
       return () => {
         disposed = true
         clearTimeout(repullTimer)
         repullTimer = undefined
-        unlisten?.()
-        unlisten = undefined
+        stopListening()
       }
     },
   }
 }
 
-const tauriIpc: RestoreIpc = {
-  // ★`target` = own label★: the default `Any` of `listen()` also receives notices addressed to another window (same clause as `theme/uiSettings.ts`).
-  listen: (event, handler) =>
-    listen<unknown>(event, e => handler(e.payload), { target: getCurrentWindow().label }),
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args),
-}
-
 /** One per window — main's `AppLayout` installs it. */
-export const restoreClient: RestoreClient = createRestoreClient(tauriIpc)
+export const restoreClient: RestoreClient = createRestoreClient(windowIpc)
