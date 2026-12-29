@@ -1,6 +1,6 @@
 # TRD — a letter waits until claude's terminal takes input
 
-- Status: v2, 2026-12-30 · Canonical ADRs: ADR-0579 (the reader), ADR-0104 · ADR-0113 · ADR-0231 (when mail waits), ADR-0116 decision 7 (terminals have no idle gate)
+- Status: v3, 2026-12-30 · Canonical ADRs: ADR-0579 (the reader), ADR-0104 · ADR-0113 · ADR-0231 (when mail waits), ADR-0116 decision 7 (terminals have no idle gate)
 - Tracking: T-28 · Measured: `docs/research/claude-ready-for-a-letter-2026-12-29.md`
 
 ## 1. What and why
@@ -40,7 +40,7 @@ No wire message, command, file format or screen changes. Host and plugin ship to
 ## 4. Order
 
 1. **Fact, then bell.** The drain reads the fact under the mail lock, in the span in which it puts the letters back. Either it sees "ready", or the letters are in the queue before the bell's drain looks. The appearance flush may come before or after the first hit; both are fine.
-2. **The write goes to the incarnation the gate was asked about.** Today the drain asks for (id, epoch) of a roster snapshot and then writes to whatever has the id. In a send to several agents 0.5 s and more pass between the two, and a restart in that time puts the letter into a program that is starting. `inject` gets the epoch and refuses another one without writing (the way of `write_stdin_observed_if_epoch`). The drain takes this refusal apart from a failed write: the rest of the batch goes back in order, and the drain rings for that recipient after it has settled, because the new incarnation's own bells can be over. The next drain takes a new roster, so this ends. Mail stays addressed to the agent, not to the incarnation (ADR-0111).
+2. **The write goes to the incarnation the gate was asked about.** Today the drain asks for (id, epoch) of a roster snapshot and then writes to whatever has the id. In a send to several agents 0.5 s and more pass between the two, and a restart in that time puts the letter into a program that is starting. `inject` gets the epoch and refuses another one without writing: a new submitting verb of `AgentManager` that compares and writes on the same session (the existing `write_stdin_observed_if_epoch` sends no Enter), and an error type of the port with "replaced" apart from "failed"; no session at all is "failed". A refusal is no delivery attempt: no `observe_failure` record, the row stays `pending`, the sender gets the hint of a letter that stays queued. The drain takes this refusal apart from a failed write: the rest of the batch goes back in order, and the drain rings for that recipient after it has settled, because the new incarnation's own bells can be over. The next drain takes a new roster, so this ends. Mail stays addressed to the agent, not to the incarnation (ADR-0111).
 3. **A row resolved as asleep rings too.** The agent can appear, get ready and ring both bells between the sender's snapshot and the park. The dormant branch then rings once after the park; with nobody there the drain keeps the letter, as today.
 
 ## 5. The gate
@@ -48,7 +48,7 @@ No wire message, command, file format or screen changes. Host and plugin ship to
 - `gate_busy_reason` stays the one place that asks. For a recipient without turn signals it asks only the new verb `BusyGate::starting(id, epoch)`; turn, waiting list and halt stay out for them (ADR-0116 decision 7, amended by this one exception). For the others `busy_reason` answers as today; `Starting` is part of it so that `is_busy == busy_reason.is_some()` holds.
 - `Starting` has no time limit, like the waiting list and the halt.
 - No entry = not starting; an entry of another epoch is caught by section 4.2.
-- Hint to the sender: still starting, or a question at its start waits for a person; queued; delivered when it takes input; after 24 h it expires and nobody is notified; if this lasts although the agent works, claude's window title may be switched off. `held_hint` and the late verdict notice for mail to another PC say "asleep, starting or busy".
+- Hint to the sender: still starting, or a question at its start waits for a person; queued; delivered when it takes input; after 24 h it expires and nobody is notified; if this lasts although the agent works, its window title may be switched off. No vendor name: the text stands in the kernel (ADR-0004). It keeps the wording of the neighbours on expiry; the separate overdue notice of a request with a deadline is unchanged and can come before the letter is delivered. `held_hint` and the late verdict notice for mail to another PC say "asleep, starting or busy".
 - The drain's log line names the reason instead of "in a turn".
 
 ## 6. What counts as "takes input"
@@ -62,7 +62,7 @@ No wire message, command, file format or screen changes. Host and plugin ship to
 | the person switched the title or its mark off (`CLAUDE_CODE_DISABLE_TERMINAL_TITLE`, or the built-in plugin of the mark) | **known limit**: letters wait until the agent uses an Engram tool for the first time, and expire if it never does. Today those that arrive after the start are delivered. Decision pending (user): keep, or write at once for the variable |
 | a version with other signs | the same, until the lane test finds it; the cure is a line in the plugin |
 
-Rejected: a time limit (settled) · writing the variable or the plugin setting into the launch ourselves (overrides the person's choice; the variable also stops a model request) · reading claude's settings files (several places with an order of their own) · a person's Enter as the sign (it can answer the first of two start questions) · an `off_env` key now (the effective environment stands only in `transport/pty.rs`; it can be added alone if the user wants it).
+Rejected: a time limit (settled) · writing the variable or the plugin setting into the launch ourselves (overrides the person's choice; the variable also stops a model request) · reading claude's settings files (several places with an order of their own) · a person's Enter as the sign (it can answer the first of two start questions) · the title `Claude Code` without a mark as a sign for a mark that is switched off (tells the two apart in 2 runs each, no letter was tried at it) · an `off_env` key now (the effective environment stands only in `transport/pty.rs`; it can be added alone if the user wants it).
 
 ## 7. Tests
 
@@ -81,8 +81,10 @@ One. Coding, code review `full`, QA = affected set, both lanes, one app scene (a
 
 ## 9. Decisions
 
-One ADR after the review: the fact `starting` and its two evidences, no clock, the write bound to the incarnation, codex left out. It amends ADR-0116 decision 7, ADR-0579 decisions 3 and 4, ADR-0438 decision 6 (list of host mechanisms), ADR-0104 (immediate injection without a turn signal) and ADR-0231 (what busy means). Comments that say the old rule go with the code: the heads of `working_report.rs` ("advice only") and `busy.rs` ("without asking this gate"), and `holds_work` in `transport/mod.rs`.
+One ADR after the review: the fact `starting` and its two evidences, no clock, the write bound to the incarnation, codex left out. It amends ADR-0116 decision 7, ADR-0579 decisions 3 and 4, ADR-0438 decision 6 (list of host mechanisms), ADR-0104 (immediate injection without a turn signal) and ADR-0231 (what busy means). The write bound to the incarnation goes against the wording of ADR-0089 ("epoch pinning" rejected), ADR-0086 §F5 and ADR-0111 decision 6 ("discard the epoch binding"), not against their reason: they feared loss in a restart, and here the letter goes back to the queue and reaches the new incarnation. The address stays the agent. Comments that say the old rule go with the code: the heads of `working_report.rs` ("advice only") and `busy.rs` ("without asking this gate"), `holds_work` in `transport/mod.rs`, "do not revive `inject_if_epoch`" in `service/types.rs`, the doc of `write_stdin_observed_if_epoch`, and what `send.rs` says about the dormant row and about who rings.
 
 Tracking, not part of this: a letter sent while codex shows a start question can answer it, as today.
 
 ## 10. Review record
+
+- Design review passed 2026-12-30, full (Claude and Codex, then a checker), version 8041009e9; its last remarks are worked in.
