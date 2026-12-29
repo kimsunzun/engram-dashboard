@@ -12,7 +12,7 @@ The way the 2026-12-27 session settled R24 – R41 (user: 「이걸 공용룰에
 4. **Ask one thing at a time,** in words about what is seen on the screen. No list of open items above the question.
 5. **Apply the answer everywhere at once:** redraw the page that holds every screen (`docs/process/S37-multi-daemon/ui-all-chrome-style.html`), so parts that no longer match show.
 6. **Write it down before going on:** the rule here with the user's words, its source in `ui-conventions.md`, the survey in `docs/research/` (and its line in that folder's `README.md`). Say when it changes an earlier decision.
-   - Commit the page with its entry under 「How it was decided」 in the task's `README.md` (`CLAUDE.md` 「Development order」), for a single opacity value too: name the app each alternative follows, and what you recommended.
+   - Commit the page with its line in the task's `README.md` (`CLAUDE.md` 「Development order」), for a single opacity value too.
 7. **With a basis, go ahead without asking; without one, change nothing and list it.** Ask where products split or an earlier user decision would change.
 8. **Code only after that,** from the shared parts, and check the built screen against the page.
 
