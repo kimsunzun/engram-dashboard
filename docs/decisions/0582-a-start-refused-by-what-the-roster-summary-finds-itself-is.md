@@ -1,7 +1,7 @@
 # ADR-0582: A start refused by what the roster summary finds itself is not recorded as a failure
 
-- Status: Accepted (2026-12-29, basis: user in conversation 2026-12-29 「이건 그냥 버그 아니야?」 when shown that the mark stays after the preset is repaired; the rule itself is Claude's)
-- Related: ADR-0173 (the failure mark in the tree) · ADR-0387 (what blocks a launch) · ADR-0426 (when the page reads the summary again) · tracking T-340 (8) · Amends ADR-0172 (decision 1 for a launch block the summary finds) · Amends ADR-0348 (decision 6 for a launch block the summary finds)
+- Status: Accepted (2026-12-29, basis: user in conversation 2026-12-29 「이건 그냥 버그 아니야?」 when shown that the mark stays after the preset is repaired; the rule itself is Claude's) · partly replaced by ADR-0583 (decision 2 a launch from the bus keeps no refusal rows)
+- Related: ADR-0173 (the failure mark in the tree) · ADR-0387 (what blocks a launch) · ADR-0426 (when the page reads the summary again) · tracking T-340 (8) · Amends ADR-0172 (decision 1 for a launch block the summary finds) · Amends ADR-0348 (decision 6 for a launch block the summary finds) · Amended by ADR-0583 (decision 2 a launch from the bus keeps no refusal rows)
 
 ## Context
 An agent whose preset has a problem is refused at its start and gets ⊘ in the agent tree. After the preset was repaired the reason went away, but ⊘ stayed until the next successful start. Two sources draw that mark: `agent.rosterSummary`, which resolves the agent's presets on every read and so follows a repair, and the agent's last failure (ADR-0172), which only a successful start clears. The refusal was written into both.
