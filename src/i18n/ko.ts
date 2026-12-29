@@ -849,6 +849,8 @@ export const ko = {
     refreshErrors: '새로 고침 중 오류 {count}개가 났습니다.',
     createFailed: '{name}을(를) 만들지 못했습니다: {err}',
     renameFailed: '{name}의 이름을 바꾸지 못했습니다: {err}',
+    nameTaken: '{name} 이름은 이미 쓰고 있습니다',
+    whyUnexpected: '예기치 않은 오류가 발생했습니다',
     editedDefault: '편집됨 — Engram이 제공한 파일과 다름',
     restoreDefault: '기본값 복원',
     restoreDefaultFailed: '{name}을(를) 복원하지 못했습니다: {err}',

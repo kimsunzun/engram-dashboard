@@ -931,6 +931,9 @@ export const en = {
     refreshErrors: 'Refresh met {count} errors.',
     createFailed: 'Could not create {name}: {err}',
     renameFailed: 'Could not rename {name}: {err}',
+    nameTaken: 'the name {name} is already used',
+    // As File Explorer words a failure it cannot name: "An unexpected error is keeping you from renaming the file" (from knowledge).
+    whyUnexpected: 'an unexpected error occurred',
     // ADR-0515 decision 4: a built-in file that differs from the one Engram ships, and the two ways back.
     editedDefault: 'Edited — differs from the file Engram ships',
     restoreDefault: 'Restore default',

@@ -47,7 +47,7 @@ import {
   type NewItemKind,
 } from './listRows'
 import ListTable from './ListTable'
-import { createNewItem, renameItem } from './newItem'
+import { createNewItem, RenameRefused, renameItem } from './newItem'
 import { restoreDeletedDefaults, restoreDeletedNotice } from '../tree/mountActions'
 import './libraryList.css'
 
@@ -258,14 +258,20 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   // Its own read is the tree's (the same cache); here only the cue watches it.
   const folders = useLibraryFolders()
   const sortColumn = sortColumnOf(view.sort_column)
-  const items = useMemo(() => {
+  const listed = useMemo(() => {
     // A refused read draws no rows but the pinned new one; a search never draws folder lines (the folder's answer may stand in for it).
     const answered = list.data && !list.error ? listItems(list.data, view.show_builtin) : []
-    const listed = term === null ? answered : answered.filter(i => i.kind !== 'Folder')
+    return term === null ? answered : answered.filter(i => i.kind !== 'Folder')
+  }, [list.data, list.error, view.show_builtin, term])
+  const listedNow = useRef(listed)
+  listedNow.current = listed
+  const termNow = useRef(term)
+  termNow.current = term
+  const items = useMemo(() => {
     const made = editing?.item ?? null
     const pinned = made !== null && term === null && parentFolder(made.path) === folder && !listed.some(i => i.path === made.path)
     return sortItems(pinned ? [...listed, made] : listed, sortColumn, view.sort_descending, folder === null && term === null)
-  }, [list.data, list.error, view.show_builtin, sortColumn, view.sort_descending, folder, term, editing])
+  }, [listed, sortColumn, view.sort_descending, folder, term, editing])
   useEffect(() => {
     for (const item of items) knownKinds.current.set(item.path, selectionKind(item))
   }, [items])
@@ -433,9 +439,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
 
   /**
    * Ends the name field (`byEnter` false = Esc, or the focus left it). Only an Enter keeps the `nameFlow` while its rename is
-   * answered, so a refusal can open the field again with what was typed and the refusal beside it. Enter and Esc hand the focus to
-   * the list, whose focused row is the item — the field going leaves it on <body> otherwise.
+   * answered, so a refusal can open the field again with what was typed and the refusal beside it — while its row is still shown;
+   * otherwise the refusal goes to the notice line. Enter and Esc hand the focus to the list, whose focused row is the item — the
+   * field going leaves it on <body> otherwise.
    */
+  // ADR-0581
   const finishEdit = (path: string, typedName: string | null, byEnter: boolean) => {
     const edit = editingNow.current
     const flow = nameFlow.current
@@ -448,6 +456,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       else nameFlow.current = null
     }
     if (!renaming) return
+    // A row only its field kept drawn (left out by the filter, or not listed yet) went with the field: opening it brings the row back.
+    const pinned = !listed.some(i => i.path === path)
     renameItem(path, name, edit.generation, daemonId)
       .then(({ path: renamed, drafts }) => {
         // ADR-0525 decision 3: the rename stands; the person who made it hears that the unsaved drafts kept the old path.
@@ -466,12 +476,19 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       })
       .catch((e: unknown) => {
         console.error(`[LibraryListPane] library.rename failed: ${String(e)}`)
-        const err = e instanceof Error ? e.message : String(e)
+        const err = e instanceof RenameRefused ? e.why : e instanceof Error ? e.message : String(e)
         const text = isNoAnswer(e) ? t('pcLink.noAnswerName') : t('libraryList.renameFailed', { name: edit.item.name, err })
-        if (flow !== null && nameFlow.current === flow && folderNow.current === parentFolder(path)) {
+        const waiting = flow !== null && nameFlow.current === flow
+        const shown = pinned
+          ? termNow.current === null && folderNow.current === parentFolder(path)
+          : listedNow.current.some(i => i.path === path)
+        if (waiting && shown) {
           flow.phase = 'editing'
           setEditing({ ...edit, draft: name, error: text })
-        } else setNotice(text)
+        } else {
+          if (waiting) nameFlow.current = null
+          setNotice(text)
+        }
       })
   }
   finishEditNow.current = finishEdit
