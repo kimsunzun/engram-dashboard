@@ -69,7 +69,7 @@ pub(crate) struct MinReport {
     pub(crate) plan: MinPlan,
 }
 
-/// The minimum window size the web measured for that window's title row (window px, sent anew after each zoom step (ADR-0578), normal-state based — TRD S26-window-chrome §7-7). Both values are `1..=MIN_SIZE_MAX` ([`MinSize::new`]).
+/// The minimum window size the web measured for that window's title row (window px, sent anew after each zoom step (ADR-0578); applied to a normal-size window only — TRD S26-window-chrome §7-7). Both values are `1..=MIN_SIZE_MAX` ([`MinSize::new`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MinSize {
     pub(crate) width: u32,
