@@ -9,6 +9,9 @@ The user tried the PC connection page on 2026-12-30 and could not test on: after
 
 ## Pieces
 
-1. Daemon: a new key signs the verified list again (T-380 (1), (2)) — in work.
-2. PC connection page: one notice for a block of the whole page, controls that cannot be used are off, texts, the copy button (T-377, T-379, T-380 (3) – (5), T-381, T-370) — mocks first.
-3. Shell: the settings window's first size and place (T-378) — research and mocks first.
+1. Daemon: a new key signs the verified list again (T-380 (1), (2)) — done, reviewed (deep), QA passed (`test-result.html`).
+2. PC connection page: one notice for a block of the whole page, controls that cannot be used are off, texts, the copy button (T-377, T-379, T-380 (3) – (5), T-381, T-370) — TRD reviewed, then changed by the user (`trd.md` "Changes after the review").
+3. Shell: the settings window's first size and place (T-378) — TRD reviewed, mocks shown (`settings-mocks.html`).
+4. From the two-PC test: T-383, T-384, T-382, T-301 — in the same section of `trd.md`.
+
+`capture-harness/` renders the app's own components with made-up states (link on, blocked, off) for mocks and result pages.

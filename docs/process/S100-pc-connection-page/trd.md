@@ -1,9 +1,21 @@
 # S100 TRD — the PC connection page that says why, and a settings window that opens where the person is
 
-- Status: draft 3, reviewed · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1). To be written after the review: one for part A (amends ADR-0519 decisions 1 and 3, ADR-0549 decision 5, ADR-0463 decision 2 as the page shows it, ADR-0548 decision 2 for a refusal of the whole page), one for part B (adds to ADR-0462, amends ADR-0303 decision 9 on the cap of the minimum).
+- Status: draft 3, reviewed · **the section "Changes after the review" wins over the rest and is not worked in or reviewed yet** · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1). To be written after the review: one for part A (amends ADR-0519 decisions 1 and 3, ADR-0549 decision 5, ADR-0463 decision 2 as the page shows it, ADR-0548 decision 2 for a refusal of the whole page), one for part B (adds to ADR-0462, amends ADR-0303 decision 9 on the cap of the minimum).
 - What · why: `docs/tracking.md` T-377 – T-381, T-370, the PC-link part of T-228. No PRD: the user stated what is wanted there and on 2026-12-30 「ㅇㅇ 쭉 진행해」.
 - Evidence: `docs/research/settings-window-and-blocked-page-2026-12-30.md` (cited as RES + part). Pictures shown to the user: `settings-mocks.html`.
 - Piece 1 (a new key signs the verified list again) is coded and has its own review.
+
+## Changes after the review (2026-12-30, by the user; to be worked into draft 4)
+
+1. **No question is answered inside the settings page.** 「레이아웃이 왜저러냐고 저기 들어가는거 맞아?」: a question in the settings row's frame squeezes its text to the left half and floats its buttons. All of them go into a dialog: text on top in full width, buttons at the bottom.
+2. **"Requests to confirm" goes from the page** (「구지 이렇게 해야됨?」). An agent's request is asked by the approval popup only, which cannot be closed without an answer and counts the rest. So that nothing waits behind the pace of one per minute: after an answer the next waiting one shows at once (changes ADR-0468 decision 3's pacing for the app; the OS dialog keeps it).
+3. **A state that changes by itself never changes the page's length** (T-384, decided). So A1's bar in the flow is out: **the card of the switch "Connect with other PCs" becomes the notice**, same height, its two description lines become title and cause, with the button and the greyed switch at the right. A4's lines and every other moving part as in the table of `docs/research/still-pages-and-active-pane-2026-12-30.md` part 1; the relay hint leaves the PC rows and always stands in the Relay server row (changes R31). PCs and phones asking to connect: one row that is always there, with a count and a button that opens the list. PCs nearby: a box of fixed height with its own scroll. Test: the page's `scrollHeight` is the same in every link and block state, in a real browser. The rule goes into `ui-rules.md` for every settings page.
+4. **The adopt question** ("an identity of this account saved under another machine ID") asks in plain words: "Do you still use Engram on the old PC?" / 「예전 PC에서도 Engram을 계속 쓰나요?」, answers "Start with a new ID" / 「새 ID로 시작」 and "Keep using the old ID" / 「예전 ID 계속 쓰기」, and [Cancel]. No "Not this run": closing it leaves the button on the page. The user met it on the other PC right away, so it is not rare; it needs the same account number on both PCs (work or school account) and a copied folder.
+5. **The Windows dialog for a list changed outside is cut down** (「이건 뭐길레 번잡해」): one sentence and "check it in Engram"; the list, the IDs and [Accept] only in the app (replaces ADR-0549 decision 8; its rule "never Accept what is not shown whole" holds since it offers no Accept).
+6. **T-383**: "Starting…" right after the name, dimmed, cut before the name (report part 3).
+7. **T-301**: a PC removed from the list shows under PCs nearby again; cause and next step in `docs/tracking.md`.
+8. **T-382**: the focus frame. Report part 2 recommends 1 px `#737373`, only with two or more content slots. The user dislikes the blue; build the recommendation and show it on the result page beside the old one.
+9. Not in this batch: T-385 (agents of another PC), a new feature with its own design.
 
 ## Scope
 
