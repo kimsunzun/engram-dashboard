@@ -1,7 +1,7 @@
 # ADR-0172: Agent failures are not detected in advance but recorded where they fail
 
-- Status: Accepted (2026-08-19, basis: user decision + code investigation 2026-08-19)
-- Related: ADR-0082 (no automatic fresh fallback on restore failure) · ADR-0008 (sid is controlled · claude files are best-effort) · ADR-0171 (layer 3 of the home criterion) · ADR-0173 (display rules) · ADR-0127 (do not add cleanup points)
+- Status: Accepted (2026-08-19, basis: user decision + code investigation 2026-08-19) · partly replaced by ADR-0582 (decision 1 for a launch block the summary finds)
+- Related: ADR-0082 (no automatic fresh fallback on restore failure) · ADR-0008 (sid is controlled · claude files are best-effort) · ADR-0171 (layer 3 of the home criterion) · ADR-0173 (display rules) · ADR-0127 (do not add cleanup points) · Amended by ADR-0582 (decision 1 for a launch block the summary finds)
 
 ## Context
 

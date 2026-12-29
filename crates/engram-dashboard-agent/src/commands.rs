@@ -1115,8 +1115,9 @@ declare_commands! {
         skipped: Vec<ProblemRow>,
         /// What this agent's harness and mode leave out of its presets (a launch carries it as a notice).
         omissions: Vec<LaunchNoticeRow>,
-        /// The working-folder and command-line rows — which `reasons` does not check — its last launch from the
-        /// screen was refused with; empty = none (no such refusal since a launch of it last started a process, or since
+        /// The rows only a launch finds — the working folder, the command line, a folder entry or library file it could
+        /// not read, a harness that did not answer — its last launch from the
+        /// screen was refused with, less those in `reasons`; empty = none (no such refusal since a launch of it last started a process, or since
         /// the daemon started).
         last_refusal: Vec<ProblemRow>,
     }
@@ -2446,8 +2447,9 @@ declare_commands! {
 
     /// Per agent, what launching it now would meet from its presets — resolved as a launch resolves them (the mounts
     /// they reach, folder entries, links of not-found rows), without the working-folder and command-line checks
-    /// (`agent.launchBlocks`) — and the rows of those two checks the last launch from the screen was refused with
-    /// (`last_refusal`; kept in memory until a launch of it starts a process or the daemon restarts — a launch through
+    /// (`agent.launchBlocks`) — and the rows only a launch finds (those two checks, a folder entry or library file it could
+    /// not read, a harness that did not answer) that the last launch from the screen was refused with
+    /// (`last_refusal`, less those in `reasons`; kept in memory until a launch of it starts a process or the daemon restarts — a launch through
     /// `agent.spawn` or the CLI never writes it; the shell's `agent.spawnInto` counts as a screen launch). `severity` = `blocked` (a launch would be refused — `reasons`, the launch refusal's rows — or
     /// `last_refusal` is not empty) | `warning` (only rows a launch skips —
     /// `skipped` — or what its backend and mode leave out — `omissions`, e.g. a codex terminal agent's instructions and
