@@ -224,8 +224,14 @@ describe('the vendor argument of ⟳ = that one vendor', () => {
     expect(refreshSpy).not.toHaveBeenCalled()
   })
 
+  it('vendor null = not given: every vendor that is on', async () => {
+    seed({ claude: 'Ready', codex: 'Ready' })
+    await run('usageSlot.refresh', { content: usage(true, true), vendor: null })
+    expect(refreshSpy.mock.calls).toEqual([['claude'], ['codex']])
+  })
+
   it('throws on an unknown vendor · a non-string value · the content contract stays', () => {
-    for (const vendor of ['gemini', '', null, 1, 'toString', 'show_claude']) {
+    for (const vendor of ['gemini', '', 1, 'toString', 'show_claude']) {
       expect(() => run('usageSlot.refresh', { content: usage(true, true), vendor })).toThrow(/vendor must be one of claude·codex/)
     }
     expect(() => run('usageSlot.refresh', { vendor: 'claude' })).toThrow(/content required/)

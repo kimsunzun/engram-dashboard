@@ -9,6 +9,7 @@ import type { AgentBackendKind } from '../api/types'
 import { t } from '../i18n'
 import { blocksRefresh, refreshableVendors, useUsageStore } from '../store/usageStore'
 import { useViewStore } from '../store/viewStore'
+import { quoteArg, requireCoords } from './args'
 import { register, type CommandArgs } from './registry'
 
 type UsageContent = Extract<SlotContent, { type: 'usage' }>
@@ -29,10 +30,10 @@ function isVendor(value: unknown): value is AgentBackendKind {
 function requireUsageContent(args: CommandArgs | undefined, cmd: string): UsageContent {
   const content = args?.content as Partial<Record<string, unknown>> | undefined
   if (content?.type !== 'usage') {
-    throw new Error(`[${cmd}] usage slot content required (got: ${JSON.stringify(args?.content)})`)
+    throw new Error(`[${cmd}] usage slot content required (got: ${quoteArg(args?.content)})`)
   }
   if (typeof content.show_claude !== 'boolean' || typeof content.show_codex !== 'boolean') {
-    throw new Error(`[${cmd}] content's show_claude·show_codex must both be booleans (got: ${JSON.stringify(content)})`)
+    throw new Error(`[${cmd}] content's show_claude·show_codex must both be booleans (got: ${quoteArg(content)})`)
   }
   return content as UsageContent
 }
@@ -47,10 +48,10 @@ register({
     const content = requireUsageContent(args, cmd)
     const usage = useUsageStore.getState()
     // Not swallowed as a silent no-op — the caller would read it as "done". Both ⟳ block the press when there is nowhere to send (`UsageSlot`), so what reaches here is only the gap where a rejection arrived after drawing and before the press; that throw is caught by the `fireAndForget` the button calls, which logs it and shows the failure band.
-    const vendor = args?.vendor
+    const vendor = args?.vendor ?? undefined
     if (vendor !== undefined) {
       if (!isVendor(vendor)) {
-        throw new Error(`[${cmd}] vendor must be one of ${Object.keys(SHOW_FIELD).join('·')} (got: ${JSON.stringify(vendor)})`)
+        throw new Error(`[${cmd}] vendor must be one of ${Object.keys(SHOW_FIELD).join('·')} (got: ${quoteArg(vendor)})`)
       }
       if (!content[SHOW_FIELD[vendor]]) throw new Error(`[${cmd}] ${vendor} is turned off in this slot`)
       if (blocksRefresh(usage.vendors[vendor]?.snapshot.state)) {
@@ -71,10 +72,7 @@ function registerToggle(id: string, vendor: AgentBackendKind): void {
     category: 'usage',
     requires: ['viewId', 'slotId', 'content'],
     run: args => {
-      const viewId = args?.viewId
-      const slotId = args?.slotId
-      if (typeof viewId !== 'string' || viewId.length === 0) throw new Error(`[${id}] viewId required`)
-      if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${id}] slotId required`)
+      const { viewId, slotId } = requireCoords(args, id)
       const current = requireUsageContent(args, id)
       const shows = vendor === 'claude' ? { show_claude: !current.show_claude } : { show_codex: !current.show_codex }
       return useViewStore.getState().setUsageSlot(viewId, slotId, shows)

@@ -74,7 +74,8 @@ function listOf(number: number | undefined): ListKeyHandlers | undefined {
 
 /** `{number?, path?}` — the menu names its own row; the key names none. */
 function rename(args: CommandArgs = {}, byPerson: boolean): boolean {
-  const { number, path } = args
+  const number = args.number ?? undefined
+  const path = args.path ?? undefined
   if (number !== undefined && typeof number !== 'number') throw new CommandFailure('INVALID_ARGUMENT', 'number must be a library number')
   if (path !== undefined && typeof path !== 'string') throw new CommandFailure('INVALID_ARGUMENT', 'path must be a library path')
   return listOf(number)?.rename(path, byPerson) ?? false
@@ -82,7 +83,8 @@ function rename(args: CommandArgs = {}, byPerson: boolean): boolean {
 
 /** `{number?, paths?}` — the menu names its rows; the key names none. */
 function remove(args: CommandArgs = {}, byPerson: boolean): boolean {
-  const { number, paths } = args
+  const number = args.number ?? undefined
+  const paths = args.paths ?? undefined
   if (number !== undefined && typeof number !== 'number') throw new CommandFailure('INVALID_ARGUMENT', 'number must be a library number')
   if (paths !== undefined && !(Array.isArray(paths) && paths.every(path => typeof path === 'string'))) {
     throw new CommandFailure('INVALID_ARGUMENT', 'paths must be an array of library paths')

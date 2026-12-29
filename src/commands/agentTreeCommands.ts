@@ -14,6 +14,7 @@ import { AREA } from '../keymap/areas'
 import { isMacPlatform } from '../keymap/platform'
 import { registerDefaultKeybindings, type DefaultRowInput } from '../keymap/rows'
 import { AGENT_ROW_COMMAND } from './agentLinks'
+import { isUuid, quoteArg } from './args'
 import { CommandFailure, register, type KeyContext } from './registry'
 
 /**
@@ -31,8 +32,6 @@ export function offerAgentRowSelect(select: AgentRowSelect): () => void {
     offered.delete(select)
   }
 }
-
-const AGENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 register({
   id: AGENT_ROW_COMMAND,
@@ -57,13 +56,13 @@ register({
     if (typeof agent !== 'string') {
       throw new CommandFailure(
         'INVALID_ARGUMENT',
-        `[${AGENT_ROW_COMMAND}] agent must be a string — an agent name or id (the daemon bus resolves a name; an in-window call takes the id); got ${JSON.stringify(args?.agent)}`,
+        `[${AGENT_ROW_COMMAND}] agent must be a string — an agent name or id (the daemon bus resolves a name; an in-window call takes the id); got ${quoteArg(args?.agent)}`,
       )
     }
-    if (!AGENT_ID.test(agent)) {
+    if (!isUuid(agent)) {
       throw new CommandFailure(
         'INVALID_ARGUMENT',
-        `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${JSON.stringify(args?.agent)}`,
+        `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${quoteArg(args?.agent)}`,
       )
     }
     // ADR-0302: only a person's call moves the keyboard focus — an LLM's never takes it from what the person is typing in.
@@ -113,9 +112,9 @@ register({
   when: onTreeItself,
   oncePerPress: true,
   run: (args, context) => {
-    const agent = args?.agent
-    if (agent !== undefined && (typeof agent !== 'string' || !AGENT_ID.test(agent))) {
-      throw new CommandFailure('INVALID_ARGUMENT', `[${AGENT_TREE_COMMANDS.rename}] agent takes the agent id (a UUID); got ${JSON.stringify(agent)}`)
+    const agent = args?.agent ?? undefined
+    if (agent !== undefined && !isUuid(agent)) {
+      throw new CommandFailure('INVALID_ARGUMENT', `[${AGENT_TREE_COMMANDS.rename}] agent takes the agent id (a UUID); got ${quoteArg(agent)}`)
     }
     const byPerson = context?.human === true
     if (!byPerson && [...trees].some(tree => tree.current.naming())) {

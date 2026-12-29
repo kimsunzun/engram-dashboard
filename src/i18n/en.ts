@@ -1327,7 +1327,7 @@ export const en = {
     moreAgents: '{count} more',
     copyMailAddress: 'Copy mail address',
     copyMailAddressFailed: 'Could not copy the mail address.',
-    // "Create agent" with no row to say it at — a band (`CreateFailureNotices`).
+    // "Create agent" with no row to say it at — a band (`createFailures.ts`).
     createFailed: 'Could not create the agent: {err}',
     createdNotStarted: 'The agent was created but not started: {err}',
     createMayFinish: 'The agent may still be created — check the agent tree.',

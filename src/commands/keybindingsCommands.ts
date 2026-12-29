@@ -95,7 +95,7 @@ function invalid(id: string, message: string, args: Record<string, unknown> | nu
 }
 
 function parseKey(id: string, raw: unknown): string | undefined {
-  if (raw === undefined) return undefined
+  if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'string') throw invalid(id, `key must be a string — ${KEY_EXAMPLE}`)
   const parsed = canonicalKey(raw)
   if (!parsed.ok) throw invalid(id, parsed.message)
@@ -103,7 +103,7 @@ function parseKey(id: string, raw: unknown): string | undefined {
 }
 
 function parseArea(id: string, raw: unknown): AreaValue | undefined {
-  if (raw === undefined) return undefined
+  if (raw === undefined || raw === null) return undefined
   const area = matchArea(raw)
   if (area === undefined) {
     throw invalid(
@@ -116,15 +116,21 @@ function parseArea(id: string, raw: unknown): AreaValue | undefined {
 }
 
 function parseFlag(id: string, name: string, raw: unknown): boolean {
-  if (raw === undefined) return false
+  if (raw === undefined || raw === null) return false
   if (typeof raw !== 'boolean') throw invalid(id, `${name} must be true or false (got: ${quoteValue(raw)})`)
   return raw
 }
 
 function parseCommandId(id: string, raw: unknown, example: string): string | undefined {
-  if (raw === undefined) return undefined
+  if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'string' || raw.length === 0) throw invalid(id, `command must be a command id, ${example}`)
   return raw
+}
+
+/** `command` as a filter: `null` is how a row says unbound, so it is neither "not given" nor a filter (`args.ts`). */
+function parseCommandFilter(id: string, raw: unknown, example: string, instead: string): string | undefined {
+  if (raw === null) throw invalid(id, `command null marks an unbound key in a row, it is no filter — ${instead}`)
+  return parseCommandId(id, raw, example)
 }
 
 function editDistance(a: string, b: string): number {
@@ -386,7 +392,12 @@ function namesCommand(filter: string, id: string | null | undefined): boolean {
 async function listKeybindings(store: KeybindingsStore, args: CommandArgs | undefined): Promise<ListAnswer> {
   const area = parseArea(LIST, args?.area)
   const key = parseKey(LIST, args?.key)
-  const command = parseCommandId(LIST, args?.command, 'or a prefix ending with a dot, e.g. "tab.next" or "tab."')
+  const command = parseCommandFilter(
+    LIST,
+    args?.command,
+    'or a prefix ending with a dot, e.g. "tab.next" or "tab."',
+    'leave command out and read the rows whose command is null',
+  )
   const changedOnly = parseFlag(LIST, 'changed', args?.changed)
 
   // Only `reset` accepts an id that is not registered (to remove rows naming it); a list filter names a registered command.
@@ -444,7 +455,7 @@ function parseSetIntent(args: CommandArgs | undefined): SetIntent {
     throw invalid(SET, `give exactly one of command (a command id) or unbind true — ${SET_EXAMPLE}`)
   }
   const area = parseArea(SET, args?.area)
-  const rowArgs = args?.args
+  const rowArgs = args?.args ?? undefined
   if (rowArgs !== undefined && !isPlainObject(rowArgs)) {
     throw invalid(SET, `args must be a JSON object of the command's arguments, e.g. {"view":"<tab id>"}`)
   }
@@ -577,7 +588,12 @@ export interface ResetAnswer {
 function parseResetFilters(args: CommandArgs | undefined): ResetFilters {
   const key = parseKey(RESET, args?.key)
   const area = parseArea(RESET, args?.area)
-  const command = parseCommandId(RESET, args?.command, 'e.g. --command tab.next')
+  const command = parseCommandFilter(
+    RESET,
+    args?.command,
+    'e.g. --command tab.next',
+    'to remove unbind rows, name each by its key and area; leave command out for every row the other filters match',
+  )
   const all = parseFlag(RESET, 'all', args?.all)
   const filtered = key !== undefined || area !== undefined || command !== undefined
   if (!filtered && !all) {

@@ -9,6 +9,7 @@ import type { SettingsShown } from '../api/layoutTypes'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
+import { quoteArg } from './args'
 import { register } from './registry'
 
 register({
@@ -19,7 +20,7 @@ register({
   run: args => {
     const tab = args?.tab
     if (tab !== undefined && tab !== null && typeof tab !== 'string') {
-      throw new Error(`[settings.open] tab must be a string (got: ${JSON.stringify(tab)})`)
+      throw new Error(`[settings.open] tab must be a string (got: ${quoteArg(tab)})`)
     }
     return invoke<SettingsShown>('open_settings', { tab: tab ?? null })
   },

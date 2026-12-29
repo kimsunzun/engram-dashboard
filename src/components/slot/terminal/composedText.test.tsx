@@ -95,8 +95,11 @@ beforeEach(async () => {
   await vi.waitFor(() => expect(terminalOf(field())!.pasteTarget()).not.toBeNull())
   state.sent = []
 })
-afterEach(() => {
+afterEach(async () => {
   off()
+  // A test may leave a composition open. xterm then places its box again at every render, from a timer: run on a closed terminal it throws, outside any test.
+  if (field() !== null) ime('compositionend', '')
+  await timers()
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()

@@ -289,6 +289,19 @@ describe('WindowLayout — boot pull retry/surfacing (ADR-0102)', () => {
     expect(screen.queryByTestId('tab-bar')).toBeNull()
   })
 
+  it('a listen registration refused once is tried again → the tab bar appears', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    rejectListen.add('window:tabs-updated')
+    render(<WindowLayout label="main" />)
+    await waitFor(() => expect(ipcOrder).toContain('listen:window:tabs-updated'))
+    expect(listeners.has('window:tabs-updated')).toBe(false)
+    rejectListen.clear()
+    await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy(), { timeout: 3000 })
+    expect(listeners.has('window:tabs-updated')).toBe(true)
+    expect(screen.queryByTestId('window-boot-error')).toBeNull()
+    warn.mockRestore()
+  })
+
   // listen() used to await outside the try, so a rejected registration killed the async IIFE unhandled — the pull never started and bootFailed was never set. Now a listen failure surfaces as bootFailed like a pull failure.
   it('listen registration rejects → boot-error is surfaced rather than quietly stuck loading (FIX-2)', async () => {
     listenShouldReject = true
