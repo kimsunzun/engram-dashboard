@@ -40,7 +40,8 @@ impl StepChild {
 
     pub fn spec(&self) -> CommandSpec {
         let (program, args): (&str, &[&str]) = if windows_paths() {
-            ("cmd.exe", &["/d", "/c", "steps.cmd"])
+            // With the path: `NoDefaultCurrentDirectoryInExePath` keeps cmd from looking in the current folder.
+            ("cmd.exe", &["/d", "/c", r".\steps.cmd"])
         } else {
             ("sh", &["steps.cmd"])
         };

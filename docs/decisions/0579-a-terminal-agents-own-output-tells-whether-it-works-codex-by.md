@@ -1,6 +1,6 @@
 # ADR-0579: A terminal agent's own output tells whether it works: codex by OSC 7501, claude by the sign in its title
 
-- Status: Accepted (2026-12-29, basis: the user left the way to Claude, 「터미널은 음.. 다른데는 어떻게 했는지보고 처리해」; S92 terminals TRD reviewed by Claude and Codex 2026-12-29; not built yet)
+- Status: Accepted (2026-12-29, basis: the user left the way to Claude, 「터미널은 음.. 다른데는 어떻게 했는지보고 처리해」; S92 terminals TRD reviewed by Claude and Codex 2026-12-29)
 - Related: Amends ADR-0576 (decision 4 terminals do not ask yet) · Amends ADR-0217 (decision 3 removal of the PTY observer seam) · Amends ADR-0438 (decision 6 list of host mechanisms) · ADR-0004 (vendor knowledge) · ADR-0216 (pump rules of an output reader) · ADR-0562 (the pump waits for a slow viewer) · `docs/process/S92-stop-asks/trd-terminals.md` · `docs/research/osc-7501-through-conpty-2026-12-28.md` · `docs/research/claude-http-hooks-in-a-terminal-2026-12-29.md`
 
 ## Context

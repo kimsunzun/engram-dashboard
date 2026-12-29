@@ -1,6 +1,6 @@
 # TRD - Stop asks for terminal agents too (S92, stage B)
 
-**Status:** version 3, 2026-12-29. Reviewed, not built. Canonical ADR: 0579.
+**Status:** version 3, 2026-12-29. Implemented. Canonical ADR: 0579.
 
 Parent: `trd.md` (stage A, implemented: the question, `Kill` with `unless_working`). This stage only gives the daemon the missing fact: does this terminal agent work? RO = `docs/research/osc-7501-through-conpty-2026-12-28.md`, RH = `docs/research/claude-http-hooks-in-a-terminal-2026-12-29.md`, RS = `docs/research/stop-confirmation-and-working-signal-2026-12-28.md`.
 
