@@ -1,7 +1,7 @@
 # ADR-0578: Zoom scales one window's whole page; the page converts to window pixels where it sends them, and the level is saved per window
 
-- Status: Accepted (2026-12-29, basis: TRD trd-view-keys.md, passed in review, and measurements of 2026-12-29; the user asked for all agreed keys by convention, quoted in ADR-0568)
-- Related: ADR-0568 (the keys and their bar) · ADR-0265 (window attributes live with the window entry) · ADR-0302 (window state is a bus command) · ADR-0564 (one resize step) · `docs/process/S90-shell-refactor/trd-view-keys.md` D · `docs/process/S90-shell-refactor/measured-zoom-fullscreen.md`
+- Status: Accepted (2026-12-29, basis: TRD trd-view-keys.md, passed in review, and measurements of 2026-12-29; the user asked for all agreed keys by convention, quoted in ADR-0568) · partly replaced by ADR-0589 (decisions 1 and 3: Ctrl+0 goes back to the default zoom, not to 100%, and a new window starts at it)
+- Related: ADR-0568 (the keys and their bar) · ADR-0265 (window attributes live with the window entry) · ADR-0302 (window state is a bus command) · ADR-0564 (one resize step) · `docs/process/S90-shell-refactor/trd-view-keys.md` D · `docs/process/S90-shell-refactor/measured-zoom-fullscreen.md` · Amended by ADR-0589 (decisions 1 and 3: Ctrl+0 goes back to the default zoom, not to 100%, and a new window starts at it)
 
 ## Context
 Ctrl+Plus, Ctrl+Minus and Ctrl+0 zoom in every browser and in VS Code; here they did nothing. The shell counted page pixels and window pixels as the same, which is true only at 100%.
